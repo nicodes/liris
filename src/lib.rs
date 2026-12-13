@@ -12,6 +12,9 @@ mod boolean;
 mod bounds;
 mod docs;
 mod groups;
+mod openraster;
+pub use openraster::ORA_MAX_BYTES;
+use openraster::OpenRasterInfo;
 mod path;
 mod png_render;
 mod presentation;
@@ -58,6 +61,7 @@ pub struct Document {
     layers: Vec<Layer>,
     groups: Vec<Group>,
     artboards: Option<Vec<Artboard>>,
+    openraster: Option<OpenRasterInfo>,
     timeline: Option<Timeline>,
     selection: Option<String>,
     assets: Assets,
@@ -78,6 +82,8 @@ struct DocumentData {
     groups: Vec<Group>,
     #[serde(default, deserialize_with = "present")]
     artboards: Option<Vec<Artboard>>,
+    #[serde(default, deserialize_with = "present")]
+    openraster: Option<OpenRasterInfo>,
     #[serde(default, deserialize_with = "present")]
     timeline: Option<Timeline>,
     selection: Option<String>,
@@ -128,6 +134,7 @@ impl DocumentData {
             layers: data.layers,
             groups: data.groups,
             artboards: data.artboards,
+            openraster: data.openraster,
             timeline: data.timeline,
             selection: data.selection,
             assets,
@@ -153,6 +160,8 @@ struct DocumentView<'a> {
     groups: &'a [Group],
     #[serde(skip_serializing_if = "Option::is_none")]
     artboards: Option<&'a [Artboard]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    openraster: Option<&'a OpenRasterInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     timeline: Option<Timeline>,
     selection: Option<&'a str>,
@@ -561,6 +570,7 @@ impl Document {
             layers: Vec::new(),
             groups: Vec::new(),
             artboards: None,
+            openraster: None,
             timeline: None,
             selection: None,
             assets: Vec::new(),
@@ -651,6 +661,7 @@ impl Document {
             layers: &self.layers,
             groups: &self.groups,
             artboards: self.artboards.as_deref(),
+            openraster: self.openraster.as_ref(),
             timeline: self.timeline,
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
@@ -1075,6 +1086,9 @@ impl Document {
             return Err(format!("selection refers to unknown layer {selection:?}"));
         }
         self.validate_artboards()?;
+        if let Some(info) = &self.openraster {
+            info.validate()?;
+        }
         self.validate_timeline()?;
         if let Some(audio) = &self.audio {
             audio.validate()?;

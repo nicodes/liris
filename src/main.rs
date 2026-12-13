@@ -12,9 +12,9 @@ use liris::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
     AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, AnimationOptions, BLEND_MODES, DOCX_IMPORT_MAX_BYTES,
     Document, EditBatch, MAX_DISPLAY_NAME_BYTES, MAX_FILE_BYTES, OBJ_IMPORT_MAX_BYTES,
-    PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES,
-    ProjectEdit, ProjectFile, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, Snapshot,
-    TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
+    ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE,
+    PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile, SCULPT_PNG_MAX_DIMENSION,
+    SCULPT_PNG_MAX_PIXELS, Snapshot, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
 };
 use serde_json::{Value, json};
 use std::{
@@ -386,11 +386,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "sound.json mix.wav --start 3600 --end 12000".into(),
         ),
         "import" if workspace == Workspace::Photo => (
-            vec![argument("source", "png-file-or-stdin", true)],
+            vec![argument("source", "png-or-ora-file-or-stdin", true)],
             vec![
-                json!({"name":"--id","type":"new-layer-id","required":false,"default":photo::DEFAULT_ID}),
+                json!({"name":"--id","type":"new-layer-id","required":false,"default":photo::DEFAULT_ID,"format":"png"}),
+                json!({"name":"--format","type":"enum","values":["png","ora"],"required":false}),
             ],
-            "IMAGE.png|- [--id ID]",
+            "INPUT.png|INPUT.ora|- [--format png|ora] [--id ID]",
             "drawing.json scan.png --id scan".into(),
         ),
         "place" => (
@@ -624,6 +625,20 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             format!("drawing.json '{}'", batch_example(workspace)),
         ),
         "undo" | "redo" => (vec![], vec![], "", "drawing.json".into()),
+        "export" if workspace == Workspace::Photo => (
+            vec![argument(
+                "output",
+                "svg-or-ora-file-directory-or-stdout",
+                true,
+            )],
+            vec![
+                option("board", "board-id", false),
+                option("range", "one-based-board-range", false),
+                json!({"name":"--format","type":"enum","values":["svg","ora"],"required":false}),
+            ],
+            "OUTPUT.svg|- [--board ID] or DIRECTORY --range 1-3,5, optionally --format svg, or OUTPUT.ora|- [--format ora]",
+            "drawing.json drawing.svg".into(),
+        ),
         "export" => (
             vec![argument("output", "file-directory-or-stdout", true)],
             vec![
@@ -837,6 +852,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 format!("liris {namespace} export drawing.json cover.svg --board cover"),
                 format!("liris {namespace} export drawing.json boards --range 1-3,5"),
             ]);
+            if workspace == Workspace::Photo {
+                description["openraster"] = json!({
+                    "behavior":"A .ora suffix selects OpenRaster, case-insensitively. Use --format ora for binary stdout. --board and --range apply to SVG only. All file outputs refuse existing destinations.",
+                    "scope":photo::ORA_SCOPE,
+                    "maximum_output_bytes":ORA_MAX_BYTES,
+                    "file_response":["revision","output","format","bytes"]
+                });
+                description["examples"].as_array_mut().unwrap().extend([
+                    json!("liris photo export drawing.json drawing.ora"),
+                    json!("liris photo export drawing.json - --format ora"),
+                ]);
+            }
         }
         "adjust" => {
             description["exactly_one_of"] = json!(photo::ADJUST_FLAGS);
@@ -1041,13 +1068,21 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             });
             description["behavior"] = if verb == "import" {
                 json!(
-                    "Creates a revision-zero project sized to the PNG with its image layer selected. The image is embedded in the project. The destination must be new."
+                    "Creates a revision-zero project from PNG or layered OpenRaster. A .ora suffix selects OpenRaster, case-insensitively. Stdin defaults to PNG. Use --format ora for OpenRaster stdin. The destination must be new."
                 )
             } else {
                 json!(
                     "Embeds an image at document coordinates and selects the new layer. Placement is one undoable edit."
                 )
             };
+            if verb == "import" {
+                description["openraster"] =
+                    json!({"scope":photo::ORA_SCOPE,"maximum_input_bytes":ORA_MAX_BYTES});
+                description["examples"].as_array_mut().unwrap().extend([
+                    json!("liris photo import drawing.json drawing.ora"),
+                    json!("liris photo import drawing.json - --format ora"),
+                ]);
+            }
         }
         "set-timeline" => {
             description["behavior"] = json!("Sets the project frame rate and total frame count.");
@@ -1283,7 +1318,7 @@ fn help(workspace: Workspace) -> Value {
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
         if workspace == Workspace::Photo {
             help["image_options"] = json!(
-                "Import opens a new project from PNG. Place adds an image to the current project. Both keep the image embedded."
+                "Import opens a new project from PNG or OpenRaster. Place adds an embedded PNG. Export writes SVG or layered OpenRaster. Use describe import and describe export for formats and scope."
             );
         }
         help["edit_options"] =
@@ -1873,6 +1908,7 @@ fn run() -> Result<Option<Value>> {
             return match workspace {
                 Workspace::Sculpt => sculpt_cli::export(&snapshot, args),
                 Workspace::Docs => docs_cli::export(&snapshot, args),
+                Workspace::Photo => photo::export(&snapshot, args),
                 _ => canvas::export(&snapshot, args),
             };
         }

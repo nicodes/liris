@@ -38,6 +38,19 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Writes an OpenRaster export without replacing an existing file.
+    pub fn write_ora(&self, path: &Path) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_ora()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes the normalized Sculpt material texture without replacing an existing file.
     pub fn write_texture_png(
         &self,
@@ -956,6 +969,30 @@ mod tests {
 
     fn raster_png() -> Vec<u8> {
         crate::png_render::encode_png(2, 1, vec![20, 90, 220, 255, 98, 12, 180, 144]).unwrap()
+    }
+
+    #[test]
+    fn ora_snapshot_export_is_atomic_and_reports_file_collision() {
+        let work = TestDirectory::new();
+        let file = ProjectFile::new(work.0.join("base.json"));
+        let doc = Document::from_png(&raster_png(), "image").unwrap();
+        let initial = file.create(doc).unwrap();
+        let existing = work.0.join("existing.ora");
+        fs::write(&existing, b"existing").unwrap();
+        assert!(matches!(
+            initial.write_ora(&existing),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&existing).unwrap(), b"existing");
+        let output = work.0.join("base.ora");
+        let count = initial.write_ora(&output).unwrap();
+        let bytes = fs::read(&output).unwrap();
+        assert_eq!(count, bytes.len());
+        let reopened = Document::from_ora(&bytes).unwrap();
+        assert_eq!(
+            reopened.render_png(None, 1, None),
+            initial.document.render_png(None, 1, None)
+        );
     }
 
     #[test]

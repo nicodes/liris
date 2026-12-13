@@ -18,7 +18,7 @@ macro_rules! blend_modes {
         }
 
         impl Blend {
-            fn css(self) -> Option<&'static str> {
+            pub(super) fn css(self) -> Option<&'static str> {
                 match self {
                     $(Self::$variant => Some($css),)+
                     Self::PassThrough => None,

@@ -5399,3 +5399,163 @@ fn photo_blends_embedded_png_pixels_with_the_shared_artwork() {
         assert!(actual.abs_diff(expected) <= 1);
     }
 }
+
+#[test]
+fn photo_openraster_round_trips_edited_layers_and_preserves_png_svg_defaults() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("photo", args);
+    let import = photo(&["describe", "import"]);
+    assert_eq!(import["options"][1]["values"], json!(["png", "ora"]));
+    assert_eq!(
+        import["openraster"]["maximum_input_bytes"],
+        32 * 1024 * 1024
+    );
+    let export = photo(&["describe", "export"]);
+    assert_eq!(export["options"][2]["values"], json!(["svg", "ora"]));
+
+    fs::write(
+        workspace.0.join("back.png"),
+        support::photo_png([40, 214, 131, 255]),
+    )
+    .unwrap();
+    fs::write(
+        workspace.0.join("front.png"),
+        support::photo_png([111, 61, 226, 255]),
+    )
+    .unwrap();
+    photo(&["new", PROJECT, "--width", "8", "--height", "8"]);
+    photo(&["place", PROJECT, "back", "back.png", "--x", "1", "--y", "1"]);
+    photo(&[
+        "place",
+        PROJECT,
+        "front",
+        "front.png",
+        "--x",
+        "2",
+        "--y",
+        "-1",
+    ]);
+    photo(&[
+        "set",
+        PROJECT,
+        "front",
+        "--name",
+        "雪 & Paint",
+        "--opacity",
+        "0.625",
+        "--blend",
+        "screen",
+    ]);
+    photo(&["group", PROJECT, "scene", "back", "front"]);
+    photo(&[
+        "set",
+        PROJECT,
+        "scene",
+        "--name",
+        "Ink & snow",
+        "--blend",
+        "normal",
+    ]);
+    let original_project = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let snapshot = photo(&["export", PROJECT, "scene.ORA"]);
+    let bytes = fs::read(workspace.0.join("scene.ORA")).unwrap();
+    assert_eq!(
+        snapshot,
+        json!({"revision":5,"output":"scene.ORA","format":"ora","bytes":bytes.len()})
+    );
+    let raw = |args: &[&str]| {
+        let output = workspace.workspace_command("photo", args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    assert_eq!(bytes, raw(&["export", PROJECT, "-", "--format", "ora"]));
+    assert!(bytes.starts_with(b"PK\x03\x04"));
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    assert_eq!(zip.by_index(0).unwrap().name().unwrap(), "mimetype");
+    assert!(zip.by_name("stack.xml").is_ok());
+    assert!(zip.by_name("mergedimage.png").is_ok());
+
+    photo(&["import", "reopened.json", "scene.ORA"]);
+    let reopened = photo(&["inspect", "reopened.json"]);
+    assert_eq!(reopened["revision"], 0);
+    assert_eq!(reopened["layers"][1]["name"], "雪 & Paint");
+    assert_eq!(reopened["layers"][1]["blend"], "screen");
+    assert_eq!(reopened["layers"][1]["y"].as_f64(), Some(-1.0));
+    assert_eq!(reopened["groups"][0]["name"], "Ink & snow");
+    assert_eq!(reopened["groups"][0]["blend"], "normal");
+    assert_eq!(
+        raw(&["render", PROJECT, "-"]),
+        raw(&["render", "reopened.json", "-"])
+    );
+
+    let mut process = workspace
+        .workspace_command("photo", &["import", "piped.json", "-", "--format", "ora"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    process.stdin.take().unwrap().write_all(&bytes).unwrap();
+    let output = process.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(photo(&["inspect", "piped.json"]), reopened);
+
+    photo(&[
+        "import", "png.json", "back.png", "--format", "png", "--id", "base",
+    ]);
+    assert_eq!(photo(&["inspect", "png.json"])["layers"][0]["id"], "base");
+    let svg = raw(&["export", "png.json", "-"]);
+    assert_eq!(svg, raw(&["export", "png.json", "-", "--format", "svg"]));
+    assert!(String::from_utf8(svg).unwrap().starts_with("<svg"));
+    for args in [
+        &["import", "bad.json", "scene.ORA", "--format", "png"][..],
+        &["import", "bad.json", "back.png", "--format", "ora"],
+        &["import", "bad.json", "scene.ORA", "--id", "ignored"],
+        &["import", PROJECT, "scene.ORA"],
+        &["export", PROJECT, "bad.svg", "--format", "ora"],
+        &["export", PROJECT, "bad.ora", "--format", "svg"],
+        &[
+            "export", PROJECT, "bad.ora", "--format", "ora", "--format", "ora",
+        ],
+        &["export", PROJECT, "bad.ora", "--board", "main"],
+        &["export", PROJECT, "bad.ora", "--range", "1"],
+        &["export", PROJECT, "scene.ORA"],
+    ] {
+        fail(args);
+    }
+    for path in ["bad.json", "bad.ora", "bad.svg"] {
+        assert!(!workspace.0.join(path).exists());
+    }
+    assert_eq!(fs::read(workspace.0.join("scene.ORA")).unwrap(), bytes);
+    assert_eq!(
+        fs::read(workspace.0.join(PROJECT)).unwrap(),
+        original_project
+    );
+
+    workspace.ok(&["new", "vector.json", "--width", "8", "--height", "8"]);
+    workspace.ok(&[
+        "create",
+        "vector.json",
+        "rectangle",
+        "mark",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "4",
+        "--height",
+        "4",
+    ]);
+    fail(&["export", "vector.json", "vector.ora"]);
+    assert!(!workspace.0.join("vector.ora").exists());
+}

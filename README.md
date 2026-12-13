@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dc8d8d26250b2ac353a3c7917bb0751b3988b34898cd323b88a15bb95b2d4e33 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c9fb7c21608de537e1b7e5f45a6fce9bf25c030e582a4d5e452f269d79e598df -->
 
 # Liris
 
@@ -142,7 +142,7 @@ The scaled raster can have up to 9,000,000 pixels, with neither dimension exceed
 
 ## Work with PNG layers in Photo
 
-In Studio choose **Open PNG** to create a project at the image's original dimensions. Choose **Place PNG** to add a layer at the upper left of the active artboard. You can then move, resize, rotate, hide or reorder the layer and adjust its opacity.
+In Studio choose **Open PNG or ORA** to create a project at the image's original dimensions. Choose **Place PNG** to add a layer at the upper left of the active artboard. You can then move, resize, rotate, hide or reorder the layer and adjust its opacity.
 
 The CLI accepts a file path or `-` for PNG input on standard input. Placement coordinates use document pixels. The example uses the lake image and badge project from above.
 
@@ -159,6 +159,25 @@ liris photo export montage.json montage.svg
 Use static 8-bit RGB or RGBA PNGs in sRGB. Liris treats untagged images as sRGB and rejects embedded ICC profiles, cICP tags and animation. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. Visible images together can use up to 36 million source pixels per render, counting each placement.
 
 Liris embeds each distinct normalized PNG once across the project and its history. The asset pool holds up to 128 images and 72 million source pixels within the project size limit. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
+
+## Exchange layered images with OpenRaster
+
+In Photo, choose **Open PNG or ORA** to open a layered `.ora` file in a new project. To save the latest project revision as ORA, open the menu next to **Export SVG** and choose **Download ORA**. Use **Export PNG** in the same menu for a flattened image.
+
+```sh
+liris photo export montage.json layered.ora
+liris photo import reopened.json layered.ora
+liris photo inspect reopened.json
+liris photo export reopened.json - --format ora | liris photo import streamed.json - --format ora
+```
+
+A `.ora` suffix selects OpenRaster. On streams, use `--format ora` on both commands. The defaults for streams are PNG input and SVG output. Import creates a new project with new layer and group IDs. Use `inspect` to find the IDs. Pass `--id` only for PNG input.
+
+ORA preserves native-size PNG layers, nested groups, names, layer edit locks, signed whole-pixel offsets, visibility, opacity, blend modes and image resolution. Missing resolution defaults to 72 on each axis. Exports include a merged image and a thumbnail with a longest side of at most 256 pixels. The export uses the base artwork. Keep the Liris project for history, original adjustment sources, animation, other workspaces and revision tracking.
+
+Use one origin-zero artboard matching the document with whole-pixel dimensions. Liris folds whole-pixel layer translations into offsets. It rejects vector artwork, resized or rotated images, masks, group transforms, group locks and pass-through groups with reduced opacity. Choose **Normal** on a group to isolate its contents before fading it.
+
+An archive can contain up to 512 entries, 4,096 layers and groups together, and 64 nested group levels. The archive limit is 32 MiB with at most 64 MiB of expanded entries and a 2 MiB `stack.xml`. Each PNG must fit the PNG import limits. The native project must also fit its size limits.
 
 ## Name and blend layers
 
@@ -227,7 +246,7 @@ liris draw render scene.json sequence --format sequence --from 6 --to 9
 
 Both endpoints are inclusive and zero-based. Omit them for the full timeline. Use `-` as the APNG output to write binary data to standard output. For individual PNGs, give the CLI a new directory. Sequence filenames count from one, so frames 6 through 9 produce `frame_00007.png` through `frame_00010.png`. Existing files and directories are protected. An interruption may leave an incomplete sequence.
 
-A single animated export accepts up to 600 frames, 240 million output pixels and 240 million input image pixels across the range. The usual per-frame PNG limits apply. Animated PNGs are limited to 32 MiB. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data and blend processing. Each additional pixel processed for hue, saturation, color or luminosity counts as one byte toward that budget. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo imports static PNG images only.
+A single animated export accepts up to 600 frames, 240 million output pixels and 240 million input image pixels across the range. The usual per-frame PNG limits apply. Animated PNGs are limited to 32 MiB. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data and blend processing. Each additional pixel processed for hue, saturation, color or luminosity counts as one byte toward that budget. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo accepts static PNGs and layered OpenRaster files.
 
 ## Edit and mix WAV clips
 

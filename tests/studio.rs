@@ -2720,3 +2720,115 @@ fn studio_layer_names_and_blends_match_cli_and_fail_atomically() {
         .assert_status(200);
     assert_eq!(studio.get("/export.png").body, exported.body);
 }
+
+#[test]
+fn studio_openraster_import_export_is_project_scoped_and_revision_guarded() {
+    const ORA: &str = "image/openraster";
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    workspace.draw(&[
+        "create",
+        "main.json",
+        "rectangle",
+        "blocked",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "4",
+        "--height",
+        "4",
+    ]);
+    fs::write(
+        workspace.0.join("source.png"),
+        support::photo_png([40, 214, 131, 255]),
+    )
+    .unwrap();
+    let photo = |args: &[&str]| {
+        let output = workspace.liris().arg("photo").args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    photo(&["import", "source.json", "source.png", "--id", "source"]);
+    photo(&["set", "source.json", "source", "--name", "雪 & ink"]);
+    let bytes = photo(&["export", "source.json", "-", "--format", "ora"]);
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/export.ora?revision=1").assert_status(422);
+    let upload = |path: &str, media: &str, data: &[u8], length: usize| {
+        studio.raw(&format!(
+            "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nX-Liris-Filename: Winter%20ink.ORA\r\nContent-Length: {length}\r\n\r\n",
+            studio.authority,
+        ), data)
+    };
+    let imported = upload("/import-ora", ORA, &bytes, bytes.len());
+    imported.assert_status(201);
+    let info = imported.json();
+    assert_eq!(info["name"], "Winter ink");
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let get = |uri: &str| studio.get(&format!("{prefix}{uri}"));
+    let initially = get("/state").json();
+    assert_eq!(initially["revision"], 0);
+    assert_eq!(initially["layers"][0]["name"], "雪 & ink");
+    let project = get("/setup").json()["project"].as_str().unwrap().to_owned();
+    let before = fs::read(&project).unwrap();
+    let attachment = get("/export.ora?revision=0");
+    attachment.assert_status(200);
+    assert!(
+        attachment
+            .headers
+            .contains("content-type: image/openraster")
+    );
+    assert!(
+        attachment
+            .headers
+            .contains("content-disposition: attachment; filename=\"winter-ink.ora\"")
+    );
+    assert!(
+        attachment
+            .headers
+            .contains("x-content-type-options: nosniff")
+    );
+    assert_eq!(
+        attachment.body,
+        photo(&["export", &project, "-", "--format", "ora"])
+    );
+    assert_eq!(fs::read(&project).unwrap(), before);
+
+    let id = initially["layers"][0]["id"].as_str().unwrap();
+    photo(&[
+        "set",
+        &project,
+        id,
+        "--name",
+        "different",
+        "--if-revision",
+        "0",
+    ]);
+    get("/export.ora?revision=0").assert_status(409);
+    let updated = get("/export.ora?revision=1");
+    updated.assert_status(200);
+    assert_ne!(updated.body, attachment.body);
+    assert_eq!(
+        updated.body,
+        photo(&["export", &project, "-", "--format", "ora"])
+    );
+
+    for query in [
+        "",
+        "?revision=-1",
+        "?revision=1&revision=1",
+        "?revision=1&board=main",
+    ] {
+        get(&format!("/export.ora{query}")).assert_status(400);
+    }
+    upload("/import-ora", "application/zip", &bytes, bytes.len()).assert_status(400);
+    upload("/import-ora", ORA, b"bad", 3).assert_status(422);
+    upload("/import-ora", ORA, b"", liris::ORA_MAX_BYTES + 1).assert_status(400);
+    upload("/import-ora?mode=other", ORA, &bytes, bytes.len()).assert_status(400);
+    upload(&format!("{prefix}/import-ora"), ORA, &bytes, bytes.len()).assert_status(404);
+}

@@ -79,6 +79,11 @@ function changeView(nextMode, nextId, method) {
     audioDownload?.abort()
   }
   if (mode === 'docs') docsDownload?.abort()
+  if (mode === 'photo' && nextMode !== 'photo') {
+    oraDownload?.abort()
+    const menu = $('#photo-export-menu')
+    if (menu.matches(':popover-open')) menu.hidePopover()
+  }
   if (mode === 'sculpt') leaveSculpt()
   const nextBoard = artboards().find(board => board.id === nextId) || artboards()[0]
   if (drag) {
@@ -267,7 +272,7 @@ function mount() {
       <div class="project-actions">
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
-        <button type="button" data-action="open-png">${icon('image')}Open PNG as project…</button>
+        <button type="button" data-action="open-png">${icon('image')}Open PNG or ORA as project…</button>
         <button type="button" data-action="place-png">${icon('plus')}Place PNG…</button>
         <button type="button" data-action="audio-open">${icon('waves')}Open WAV as project…</button>
         <button type="button" data-action="audio-place">${icon('plus')}Place WAV…</button>
@@ -279,7 +284,7 @@ function mount() {
       </div>
     </section>
     <input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden>
-    <input id="open-png-file" type="file" accept=".png,image/png" hidden>
+    <input id="open-png-file" type="file" accept=".png,.ora,image/png,${ORA_MEDIA}" hidden>
     <input id="place-png-file" type="file" accept=".png,image/png" hidden>
     <input id="open-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
     <input id="place-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
@@ -314,6 +319,13 @@ function mount() {
         aria-haspopup="dialog" aria-label="PNG export settings" title="Export PNG">${icon('chevron-down')}</button>
       <button class="cta" id="video-export" popovertarget="png-export" type="button"
         aria-haspopup="dialog" aria-label="Export Video PNG" title="Export still frame or animated PNG" hidden>${icon('download')}Export PNG</button>
+      <section id="photo-export-menu" role="dialog" popover aria-label="Photo export options">
+        <button type="button" id="photo-export-png" data-action="photo-export-png" aria-haspopup="dialog">${icon('image')}Export PNG…</button>
+        <button type="button" id="photo-export-ora" data-action="photo-export-ora">${icon('layers')}Download ORA</button>
+        <p class="muted">ORA exports the saved raster layers.</p>
+        <p id="photo-ora-status" class="muted" role="status" hidden></p>
+        <p id="photo-ora-error" role="alert" hidden></p>
+      </section>
     </div>
     <section id="png-export" role="dialog" popover aria-labelledby="png-heading">
       <h2 id="png-heading">Export PNG</h2>
@@ -393,7 +405,7 @@ function mount() {
   $('#open-new-project').addEventListener('click', openNewProject)
   $('#import-svg').addEventListener('click', () => $('#svg-file').click())
   $('#svg-file').addEventListener('change', importSvg)
-  $('#open-png-file').addEventListener('change', importPng)
+  $('#open-png-file').addEventListener('change', importPhoto)
   $('#place-png-file').addEventListener('change', placePng)
   $('#open-wav-file').addEventListener('change', event => loadWav(event, false))
   $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
@@ -812,7 +824,11 @@ function syncWorkspace() {
   $('#artwork-zoom').hidden = audio || docs || sculpt
   $('#video-transport').hidden = !video
   $('#video-export').hidden = !video
-  $('#png-settings').hidden = video || audio || docs || sculpt
+  const photo = mode === 'photo', imageExport = $('#png-settings')
+  imageExport.hidden = video || audio || docs || sculpt
+  imageExport.setAttribute('popovertarget', photo ? 'photo-export-menu' : 'png-export')
+  imageExport.setAttribute('aria-label', photo ? 'Photo export options' : 'PNG export settings')
+  imageExport.title = photo ? 'Export PNG or ORA' : 'Export PNG'
   $('.export-actions [data-board-export]').hidden = video || audio || docs || sculpt
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   document.title = `Liris ${name} · ${project.name}`
@@ -2042,8 +2058,8 @@ async function editAudioClip(form) {
 }
 
 function photoTools() {
-  return `<div class="photo-tools" role="group" aria-label="PNG images">
-    <button type="button" data-action="open-png">${icon('folder-open')}Open PNG…</button>
+  return `<div class="photo-tools" role="group" aria-label="Photo files">
+    <button type="button" data-action="open-png">${icon('folder-open')}Open PNG or ORA…</button>
     <button type="button" class="cta" data-action="place-png">${icon('plus')}Place PNG…</button>
   </div>`
 }
@@ -4490,7 +4506,9 @@ async function loadProjects() {
 }
 
 const PNG_IMPORT_MAX_BYTES = 16 * 1024 * 1024
-let pngPlacement
+const ORA_IMPORT_MAX_BYTES = 32 * 1024 * 1024
+const ORA_MEDIA = 'image/openraster'
+let pngPlacement, oraDownload
 
 function choosePng(action) {
   if (busy || importing || drag) return
@@ -4516,14 +4534,21 @@ function takePng(input) {
   return file
 }
 
-async function importPng(event) {
-  const file = takePng(event.currentTarget)
+async function importPhoto(event) {
+  const input = event.currentTarget, file = input.files[0]
+  input.value = ''
   if (!file || importing || busy) return
+  const ora = /\.ora$/i.test(file.name) || file.type === ORA_MEDIA
+  const format = ora ? 'ORA' : 'PNG'
+  if (!file.size || file.size > (ora ? ORA_IMPORT_MAX_BYTES : PNG_IMPORT_MAX_BYTES)) {
+    say(`Choose a nonempty ${format} file of at most ${ora ? 32 : 16} MiB`)
+    return
+  }
   importing = true
-  say('Opening PNG…')
+  say(`Opening ${format}…`)
   try {
-    const created = await request('/import-png', {
-      method: 'POST', headers: {'Content-Type': 'image/png', 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file,
+    const created = await request(ora ? '/import-ora' : '/import-png', {
+      method: 'POST', headers: {'Content-Type': ora ? ORA_MEDIA : 'image/png', 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file,
     })
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
     location.assign(created.url + boardHash('photo'))
@@ -4531,6 +4556,42 @@ async function importPng(event) {
     say(error.message)
   } finally {
     importing = false
+  }
+}
+
+async function downloadOra() {
+  if (mode !== 'photo' || oraDownload || busy) return
+  const controller = new AbortController(), revision = doc.revision
+  oraDownload = controller
+  const button = $('#photo-export-ora'), status = $('#photo-ora-status'), alert = $('#photo-ora-error')
+  button.disabled = true
+  status.textContent = 'Preparing ORA…'
+  status.hidden = false
+  alert.hidden = true
+  try {
+    const query = new URLSearchParams({revision})
+    const response = await fetch(`${projectPrefix}/export.ora?${query}`, {signal: controller.signal})
+    if (!response.ok) await jsonReply(response)
+    if (response.headers.get('Content-Type')?.split(';')[0] !== ORA_MEDIA) throw new Error('Studio did not return an OpenRaster file.')
+    const blob = await response.blob()
+    const signature = new DataView(await blob.slice(0, 4).arrayBuffer())
+    if (controller.signal.aborted || mode !== 'photo') return
+    if (signature.byteLength < 4 || signature.getUint32(0) !== 0x504b0304) throw new Error('Studio did not return a valid OpenRaster file.')
+    saveDownload(blob, project.filename.replace(/\.[^.]+$/, '') + '.ora')
+    const menu = $('#photo-export-menu')
+    if (menu.matches(':popover-open')) menu.hidePopover()
+    $('#png-settings').focus({preventScroll: true})
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      const message = error.message || 'Could not export the saved project as OpenRaster.'
+      alert.textContent = message
+      alert.hidden = false
+      if (!$('#photo-export-menu').matches(':popover-open')) say(message)
+    }
+  } finally {
+    if (oraDownload === controller) oraDownload = null
+    status.hidden = true
+    button.disabled = false
   }
 }
 
@@ -5030,10 +5091,12 @@ function cliCommands(cli, filePath, shell) {
     const {x, y} = activeBoard()
     return [
       commandFor('photo', 'import', 'new-photo.json', 'source.png'),
+      commandFor('photo', 'import', 'new-layered-photo.json', 'source.ora'),
       command('place', uniqueLayerId('image'), 'source.png', '--x', String(x), '--y', String(y),
         '--if-revision', String(doc.revision)),
       ...(displayedLayer()?.kind === 'raster' ? [command('adjust', displayedLayer().id, '--exposure', '1',
         '--if-revision', String(doc.revision))] : []),
+      command('export', 'layered-photo.ora'),
       render,
     ].join('\n')
   }
@@ -5113,6 +5176,11 @@ document.addEventListener('click', async event => {
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'open-png' || action === 'place-png') choosePng(action)
+  else if (action === 'photo-export-ora') downloadOra()
+  else if (action === 'photo-export-png') {
+    $('#photo-export-menu').hidePopover()
+    $('#png-export').showPopover()
+  }
   else if (action.startsWith('sculpt-')) sculptAction(action, value)
   else if (action.startsWith('docs-')) docsAction(action, value, control)
   else if (action.startsWith('audio-')) audioAction(action, value)

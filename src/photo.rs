@@ -1,9 +1,10 @@
 use std::{
     fs::File,
     io::{self, Read},
+    path::Path,
 };
 
-use liris::{Document, PNG_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile};
+use liris::{Document, ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile, Snapshot};
 use serde_json::{Value, json};
 
 use crate::{Result, finite_number, props};
@@ -52,17 +53,102 @@ pub(super) const DEFAULT_ID: &str = "image-1";
 pub(super) const BATCH_EXAMPLE: &str =
     r#"[{"op":"move","id":"image-1","x":4,"y":6},{"op":"set","id":"image-1","opacity":0.8}]"#;
 
+pub(super) const ORA_SCOPE: &str = "OpenRaster preserves supported raster layers and groups with integer offsets, names, opacity, visibility, and blend modes. Export requires native-size raster layers and a single origin-zero artboard with whole-pixel dimensions. Masks, group transforms, and affine raster transforms other than integer translation are outside the export scope.";
+
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
-    let (source, id) = match args {
-        [source] => (source, DEFAULT_ID),
-        [source, flag, id] if flag == "--id" => (source, id.as_str()),
-        _ => return Err("Expected liris photo import PROJECT IMAGE.png|- [--id ID]".into()),
+    let [source, flags @ ..] = args else {
+        return Err(
+            "Expected liris photo import PROJECT INPUT|- [--format png|ora] [--id ID]".into(),
+        );
     };
+    let (format, rest) = extract_format(flags)?;
+    let ora = is_ora(source, format.as_deref(), "png")?;
     project
         .check_new_destination()
         .map_err(|error| error.to_string())?;
-    let data = read_png(source)?;
-    Document::from_png(&data, id)
+    if ora {
+        if !rest.is_empty() {
+            return Err("--id and other PNG import options are unavailable for OpenRaster".into());
+        }
+        return Document::from_ora(&read_input(source, ORA_MAX_BYTES, "OpenRaster")?);
+    }
+    let id = match rest.as_slice() {
+        [] => DEFAULT_ID,
+        [flag, id] if flag == "--id" => id,
+        _ => {
+            return Err(
+                "Expected liris photo import PROJECT IMAGE.png|- [--format png] [--id ID]".into(),
+            );
+        }
+    };
+    Document::from_png(&read_png(source)?, id)
+}
+
+pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err("Expected liris photo export PROJECT OUTPUT|- [--format svg|ora]".into());
+    };
+    let (format, rest) = extract_format(flags)?;
+    if !is_ora(target, format.as_deref(), "svg")? {
+        let mut svg_args = vec![target.clone()];
+        svg_args.extend(rest);
+        return crate::canvas::export(snapshot, &svg_args);
+    }
+    if !rest.is_empty() {
+        return Err(
+            "--board, --range and other SVG export options are unavailable for OpenRaster".into(),
+        );
+    }
+    if target == "-" {
+        return crate::write_binary_stdout(&snapshot.document.export_ora()?);
+    }
+    let bytes = snapshot
+        .write_ora(Path::new(target))
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":target,"format":"ora","bytes":bytes}),
+    ))
+}
+
+fn extract_format(flags: &[String]) -> Result<(Option<String>, Vec<String>)> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each Photo option".into());
+    }
+    let mut format = None;
+    let mut rest = Vec::new();
+    for pair in flags.chunks_exact(2) {
+        if pair[0] == "--format" {
+            if format.replace(pair[1].clone()).is_some() {
+                return Err("Repeated --format".into());
+            }
+        } else {
+            rest.extend_from_slice(pair);
+        }
+    }
+    Ok((format, rest))
+}
+
+fn is_ora(path: &str, format: Option<&str>, default: &str) -> Result<bool> {
+    let extension = Path::new(path).extension().and_then(|extension| {
+        ["ora", "png", "svg"]
+            .into_iter()
+            .find(|name| extension.eq_ignore_ascii_case(name))
+    });
+    if let Some(format) = format {
+        if format != "ora" && format != default {
+            return Err(format!("Expected --format {default} or ora"));
+        }
+        if let Some(extension) = extension
+            && extension != format
+        {
+            return Err(format!(
+                "--format {format} conflicts with .{extension} extension"
+            ));
+        }
+        Ok(format == "ora")
+    } else {
+        Ok(extension == Some("ora"))
+    }
 }
 
 pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
@@ -120,25 +206,29 @@ fn adjustment_integer(value: &str, min: u32, max: u32, flag: &str) -> Result<u32
 }
 
 pub(super) fn read_png(source: &str) -> Result<Vec<u8>> {
-    fn read(source: impl Read) -> Result<Vec<u8>> {
+    read_input(source, PNG_IMPORT_MAX_BYTES, "PNG")
+}
+
+fn read_input(source: &str, limit: usize, kind: &str) -> Result<Vec<u8>> {
+    fn read(source: impl Read, limit: usize, kind: &str) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         source
-            .take((PNG_IMPORT_MAX_BYTES + 1) as u64)
+            .take((limit + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
-        if bytes.len() > PNG_IMPORT_MAX_BYTES {
+        if bytes.len() > limit {
             return Err(format!(
-                "PNG input exceeds {} MiB",
-                PNG_IMPORT_MAX_BYTES / (1024 * 1024)
+                "{kind} input exceeds {} MiB",
+                limit / (1024 * 1024)
             ));
         }
         Ok(bytes)
     }
 
     if source == "-" {
-        read(io::stdin().lock())
+        read(io::stdin().lock(), limit, kind)
     } else {
         let file = File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
-        read(file)
+        read(file, limit, kind)
     }
 }

@@ -732,3 +732,10 @@ dialog button{background:#ffffff0d}
 .obj>.thumb+div,.group-inspector h3{min-width:0}
 .obj strong,.group-inspector h3{text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 .board-fit p{overflow-wrap:anywhere}
+
+#photo-export-menu{inset:55px 12px auto auto;margin:0;width:min(220px,calc(100vw - 24px));max-height:calc(100dvh - 70px);
+  overflow:auto;padding:7px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px #0006}
+#photo-export-menu button{display:flex;width:100%;justify-content:flex-start;text-align:left}
+#photo-export-menu p{padding:5px 8px;font-size:11px;line-height:1.4;overflow-wrap:anywhere}
+#photo-ora-error{color:#ffb7b2}
+@container (max-width:640px){#photo-export-menu{top:49px;right:8px}}

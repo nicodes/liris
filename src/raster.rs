@@ -170,6 +170,21 @@ impl Assets {
         Ok(Self(referenced))
     }
 
+    pub(super) fn add_ora_png(&mut self, bytes: &[u8]) -> Result<Raster, String> {
+        let image = normalized_png(bytes)?;
+        let raster = Raster {
+            asset: digest(&image.png),
+            original: None,
+            width: image.width,
+            height: image.height,
+        };
+        self.insert(raster.asset.clone(), image);
+        if !self.within_limits() || self.field_bytes() > super::MAX_FILE_BYTES as usize {
+            return Err("OpenRaster exceeds the embedded PNG asset budget".into());
+        }
+        Ok(raster)
+    }
+
     pub(super) fn insert(&mut self, id: String, image: Image) {
         self.0.entry(id).or_insert(image);
     }
@@ -243,6 +258,32 @@ impl Raster {
             return Err("invalid raster asset digest".into());
         }
         validate_dimensions(self.width, self.height)
+    }
+
+    pub(super) fn into_layer(self, id: String, x: f64, y: f64) -> Layer {
+        Layer {
+            kind: Shape::Raster,
+            id,
+            name: None,
+            blend: super::Blend::Normal,
+            x,
+            y,
+            width: f64::from(self.width),
+            height: f64::from(self.height),
+            fill: "none".into(),
+            fill_rule: FillRule::Nonzero,
+            stroke: "none".into(),
+            stroke_width: 1.0,
+            d: None,
+            view_width: None,
+            view_height: None,
+            raster: Some(self),
+            keyframes: Vec::new(),
+            transform: None,
+            opacity: 1.0,
+            visible: true,
+            locked: false,
+        }
     }
 
     fn references(&self) -> impl Iterator<Item = &str> {
@@ -470,29 +511,7 @@ impl Document {
             image,
         } = placement;
         let key = raster.asset.clone();
-        self.append(Layer {
-            kind: Shape::Raster,
-            id: id.clone(),
-            name: None,
-            blend: super::Blend::Normal,
-            x,
-            y,
-            width: f64::from(image.width),
-            height: f64::from(image.height),
-            fill: "none".into(),
-            fill_rule: FillRule::Nonzero,
-            stroke: "none".into(),
-            stroke_width: 1.0,
-            d: None,
-            view_width: None,
-            view_height: None,
-            raster: Some(raster),
-            keyframes: Vec::new(),
-            transform: None,
-            opacity: 1.0,
-            visible: true,
-            locked: false,
-        })?;
+        self.append(raster.into_layer(id.clone(), x, y))?;
         self.assets.0.entry(key).or_insert(image);
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());

@@ -28,8 +28,8 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
     AnimationOptions, Artboard, DOCX_IMPORT_MAX_BYTES, Document, EditBatch, MAX_FILE_BYTES,
-    OBJ_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError,
-    ProjectFile, SculptRenderOptions, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
+    OBJ_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit,
+    ProjectError, ProjectFile, SculptRenderOptions, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -56,6 +56,7 @@ const TXT: &str = "text/plain";
 const TXT_UTF8: &str = "text/plain; charset=utf-8";
 const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const MARKDOWN: &str = "text/markdown; charset=utf-8";
+const ORA: &str = "image/openraster";
 const OBJ: &str = "model/obj";
 const SVG: &str = "image/svg+xml";
 const PNG: &str = "image/png";
@@ -192,6 +193,11 @@ pub(super) fn help() -> Value {
             "docx_scope":crate::docs_cli::DOCX_SCOPE
         },
         "photo_routes":{
+            "import_ora":"POST /import-ora",
+            "export_ora":"GET [PROJECT_PREFIX]/export.ora?revision=N",
+            "ora_media_type":ORA,
+            "maximum_ora_bytes":ORA_MAX_BYTES,
+            "ora_scope":crate::photo::ORA_SCOPE,
             "import":"POST /import-png",
             "place":"POST [PROJECT_PREFIX]/place-png?id=ID&revision=N&x=X&y=Y",
             "asset":"GET [PROJECT_PREFIX]/assets/SHA256.png",
@@ -501,6 +507,37 @@ impl Studio {
         attachment(media, body, &filename)
     }
 
+    fn export_ora(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        slot: OwnedSemaphorePermit,
+        cancelled: &AtomicBool,
+    ) -> ApiResult<Reply> {
+        let check_cancelled = || {
+            if cancelled.load(Ordering::Relaxed) {
+                Err(ApiError::unavailable("OpenRaster export cancelled"))
+            } else {
+                Ok(())
+            }
+        };
+        check_cancelled()?;
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        check_cancelled()?;
+        let bytes = snapshot.document.export_ora().map_err(render_error)?;
+        check_cancelled()?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(ORA, body, &export_filename(&info.filename, None, ".ora"))
+    }
+
     fn sculpt_png(
         &self,
         project: Option<&str>,
@@ -645,6 +682,13 @@ impl Studio {
                     self.library.create(name, document)?,
                 ))
             }
+            Post::ImportOra => {
+                let document = Document::from_ora(&body).map_err(render_error)?;
+                let info = self
+                    .library
+                    .create(imported_title(filename, ".ora"), document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
             Post::ImportPng => {
                 let document = Document::from_png(&body, crate::photo::DEFAULT_ID)
                     .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
@@ -785,6 +829,7 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResu
 enum Post {
     New,
     ImportSvg,
+    ImportOra,
     ImportPng,
     PlacePng(Option<String>, PlaceOptions),
     ImportWav,
@@ -808,6 +853,10 @@ impl Post {
         match path {
             "/new" => Ok(Self::New),
             "/import" => Ok(Self::ImportSvg),
+            "/import-ora" if query.is_none() => Ok(Self::ImportOra),
+            "/import-ora" => Err(ApiError::invalid(
+                "OpenRaster import does not take query options",
+            )),
             "/import-png" if query.is_none() => Ok(Self::ImportPng),
             "/import-png" => Err(ApiError::invalid("PNG import does not take query options")),
             "/import-txt" if query.is_none() => Ok(Self::ImportTxt),
@@ -1505,6 +1554,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             DOCX_IMPORT_MAX_BYTES,
             "Choose a DOCX file of at most 16 MiB",
         ),
+        Post::ImportOra => (
+            ORA,
+            ORA_MAX_BYTES,
+            "Choose an OpenRaster file of at most 32 MiB",
+        ),
         Post::ImportPng | Post::PlacePng(..) | Post::SetTexture(..) => (
             PNG,
             PNG_IMPORT_MAX_BYTES,
@@ -1580,6 +1634,21 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     })?;
                 return blocking(move || studio.mesh(project.as_deref(), revision, obj, slot))
                     .await;
+            }
+            if endpoint == "export.ora" {
+                let revision = required_revision(parts.uri.query(), "OpenRaster export")?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another image. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    studio.export_ora(project.as_deref(), revision, slot, &cancelled)
+                })
+                .await;
             }
             if endpoint == "sculpt.png" {
                 let (revision, options) = parse_sculpt_png_query(parts.uri.query())?;
