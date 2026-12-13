@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ccbf89014d853d65982eeb05595b626c83e910209c1bf6c6f9235a10177f2cd7 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 72f1f4465cc393a93a03107f92bc0ffec21ec309f75d63786c824bc2c5caba17 -->
 
 # Liris
 
@@ -76,6 +76,21 @@ Use exactly one of `--translate X,Y`, `--rotate DEGREES`, `--scale X,Y` or `--ma
 Use `liris draw bounds PROJECT ID` to measure a layer, group or `@selection`. The response gives the saved revision and the axis-aligned box in document pixels after all transforms. Measurements include hidden and locked geometry and exclude stroke width. A clipped group returns the bounds of its mask. Query a child directly for its full bounds before clipping.
 
 Clipping uses a shape or path directly inside the group. It clears the mask's fill and stroke and moves it behind the other members. You can set a new fill behind the artwork or stroke in front. Releasing the clip keeps its current paint. Undo the clip to restore the earlier paint and order. Unclip before ungrouping. Ungrouping carries transforms over to the children. Keep the native project to preserve editable groups and masks.
+
+## Combine two shapes
+
+```sh
+liris draw new badge.json --width 192 --height 96
+liris draw create badge.json rectangle base --x 10 --y 15 --width 86 --height 48 --fill '#205c68'
+liris draw create badge.json ellipse disk --x 53 --y 3 --width 48 --height 44 --fill '#fe824e'
+liris draw combine badge.json badge base disk --mode subtract
+liris draw points badge.json @selection
+liris draw export badge.json badge.svg
+```
+
+The command replaces two unlocked, visible top-level layers with a selected, editable path. Undo restores both inputs. Paint order determines which layer is in front regardless of argument order. Use `union`, `intersect` or `exclude` to keep front paint. Use `subtract` to cut the front shape from the back and keep back paint. Use `reverse-subtract` to cut the back shape from the front and keep front paint.
+
+Each path input can have up to 128 commands and 64 KiB of path data. A combination can have up to 16,384 edges after splitting at intersections. The resulting path can have up to 4,096 commands and 512 KiB of data. Unfilled paths must close their contours. Empty results, unsupported stroke transforms and geometry too small at the working precision return an error without saving the change.
 
 ## Frame artwork in Canvas
 

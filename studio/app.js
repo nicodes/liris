@@ -87,7 +87,14 @@ window.addEventListener('hashchange', restoreView)
 
 const selected = () => doc.layers.find(layer => layer.id === (drag?.id || doc.selection))
 let groups, layers, parents, roots, worldMatrices, lockedNodes
-let focusedGroup, grouping = false, groupPicks = new Set()
+let focusedGroup, grouping = false, groupPicks = new Set(), booleanError = ''
+const booleanModes = [
+  ['union', 'Union', 'Keep the area covered by either shape'],
+  ['intersect', 'Intersect', 'Keep only the overlap'],
+  ['exclude', 'Exclude', 'Keep the parts outside the overlap'],
+  ['subtract', 'Subtract front', 'Remove the front shape from the back shape'],
+  ['reverse-subtract', 'Subtract back', 'Remove the back shape from the front shape'],
+]
 const collapsed = new Set()
 const displayedLayer = () => focusedGroup ? null : selected()
 const nodeTitle = node => groups.has(node.id) ? node.id.replace(/^group-(\d+)$/, 'Group $1') : title(node)
@@ -285,13 +292,62 @@ function layerControls() {
   </div>`
 }
 
+function closedPath(d) {
+  let start, end, drawing = false
+  const closed = () => !drawing || (start[0] === end[0] && start[1] === end[1])
+  for (const {command, points} of segmentsOf(d)) {
+    if (command === 'M') {
+      if (!closed()) return false
+      start = points[0]
+      drawing = false
+    } else if (command === 'Z') drawing = false
+    else {
+      end = points.at(-1)
+      drawing = true
+    }
+  }
+  return closed()
+}
+
+function booleanOperands() {
+  if (groupPicks.size !== 2) return {problem: 'Select exactly two shapes to combine them.'}
+  const members = doc.layers.filter(layer => groupPicks.has(layer.id))
+  if (members.length !== 2 || members.some(layer => parents.has(layer.id))) {
+    return {problem: 'Choose two layers at the top level for Boolean operations.'}
+  }
+  if (members.some(layer => layer.locked)) return {problem: 'Unlock both layers before combining them.'}
+  if (members.some(layer => !layer.visible || !layer.opacity)) return {problem: 'Both layers must be visible to combine them.'}
+  if (members.some(layer => layer.kind === 'path' && layer.fill === 'none' && !closedPath(layer.d))) {
+    return {problem: 'Close each unfilled path before combining it.'}
+  }
+  return {members}
+}
+
+function booleanTools({members, problem}) {
+  return `<section class="boolean-tools" aria-label="Boolean operations">
+    <h3>Combine shapes</h3>
+    ${problem ? `<p class="muted">${problem}</p>` : `
+      <dl><div><dt>Front</dt><dd title="${escape(title(members[1]))}">${escape(title(members[1]))}</dd></div>
+        <div><dt>Back</dt><dd title="${escape(title(members[0]))}">${escape(title(members[0]))}</dd></div></dl>
+      <div class="boolean-actions">
+        ${booleanModes.map(([key,label,help]) => `<button type="button" data-action="boolean:${key}"
+          title="${help}" aria-description="${help}">${label}</button>`).join('')}
+      </div>
+      <p class="muted">Replaces both layers with one editable path. Undo restores both.</p>
+      ${booleanError ? `<p class="boolean-error" role="alert">${escape(booleanError)}</p>` : ''}
+    `}
+  </section>`
+}
+
 function groupTools() {
   const problem = groupingProblem()
+  const operands = grouping && groupPicks.size === 2 ? booleanOperands() : null
+  const ready = operands?.members ? 'Two shapes selected. Group or combine them.' : 'Ready to group the selected items.'
   return `<div class="group-tools">
     <button type="button" data-action="group-mode" aria-pressed="${grouping}">${icon('layers-3')}${grouping ? 'Cancel' : 'Select multiple'}</button>
     ${grouping ? `<button type="button" data-action="group-create" ${problem ? 'disabled' : ''}>Group ${groupPicks.size || ''}</button>
-      <p class="muted" role="status">${problem || 'Ready to group the selected items.'}</p>` : ''}
-  </div>`
+      <p class="muted" role="status">${problem || ready}</p>` : ''}
+  </div>${operands ? booleanTools(operands) : ''}`
 }
 
 function list() {
@@ -304,7 +360,7 @@ function list() {
     const mask = groups.get(parents.get(id))?.clip === id
     const on = groupPicks.has(id)
     const primary = grouping
-      ? `data-action="group-pick:${id}" aria-pressed="${on}" aria-label="Include ${label} in group"`
+      ? `data-action="group-pick:${id}" aria-pressed="${on}" aria-label="Select ${label}"`
       : `data-action="${group ? 'focus-group' : 'select'}:${id}" aria-pressed="${active}"`
     const expanded = group && !collapsed.has(id)
     return `<div class="row ${active && !grouping || on && grouping ? 'on' : ''} ${layer && !layer.visible && !mask ? 'off' : ''}" style="--depth:${Math.min(depth, 6)};--col:${layer ? (layer.fill === 'none' ? layer.stroke : layer.fill) : 'var(--accent)'}">
@@ -1044,7 +1100,7 @@ function connection(label, offline = false) {
   $('.chip').classList.toggle('offline', offline)
 }
 
-async function edit(action, changes, revision = doc.revision) {
+async function edit(action, changes, revision = doc.revision, reportError = say) {
   if (busy || drag?.handle) return
   busy = true
   connection('Saving…')
@@ -1054,7 +1110,7 @@ async function edit(action, changes, revision = doc.revision) {
       body: JSON.stringify(changes ? {changes, revision} : {revision})})
     saved = true
   } catch (error) {
-    say(error.message)
+    reportError(error.message)
   }
   try {
     update(await request(projectPrefix + '/state'))
@@ -1067,7 +1123,7 @@ async function edit(action, changes, revision = doc.revision) {
   }
   return saved
 }
-const apply = (changes, revision) => edit('apply', changes, revision)
+const apply = (changes, revision, reportError) => edit('apply', changes, revision, reportError)
 const set = (id, key, value) => apply([{op: 'set', id, [key]: value}])
 
 const layerIndex = layer => doc.layers.findIndex(item => item.id === layer?.id)
@@ -1150,6 +1206,26 @@ async function createGroup() {
     groupPicks.clear()
     focusGroup(id)
   }
+}
+
+async function combineShapes(operation, panel) {
+  if (mode !== 'draw' || !grouping || busy || drag || pen || !booleanModes.some(([key]) => key === operation)) return
+  const {members, problem} = booleanOperands()
+  if (problem) { say(problem); return }
+  const id = uniqueLayerId('boolean')
+  const pending = {op: 'boolean', id, mode: operation, members: members.map(layer => layer.id)}
+  booleanError = ''
+  const saved = await apply([pending], doc.revision, message => {
+    booleanError = message
+  })
+  if (!saved) { panels(); return }
+  booleanError = ''
+  grouping = false
+  groupPicks.clear()
+  focusedGroup = null
+  panels()
+  draw()
+  panel?.querySelector(`[data-action="select:${CSS.escape(id)}"]`)?.focus()
 }
 
 document.addEventListener('input', event => {
@@ -1286,15 +1362,20 @@ document.addEventListener('click', async event => {
   else if (['add-board', 'lock-board', 'earlier-board', 'later-board', 'remove-board', 'review-board', 'discard-board'].includes(action)) boardAction(action)
   else if (action === 'layer') layerChange(value)
   else if (action === 'group-mode') {
+    if (busy) return
     grouping = !grouping
     groupPicks.clear()
+    booleanError = ''
     panels()
     draw()
   } else if (action === 'group-pick') {
+    if (busy) return
+    booleanError = ''
     if (groupPicks.has(value)) groupPicks.delete(value)
     else groupPicks.add(value)
     panels()
   } else if (action === 'group-create') createGroup()
+  else if (action === 'boolean') combineShapes(value, control.closest('aside'))
   else if (action === 'collapse-group') {
     if (collapsed.has(value)) collapsed.delete(value)
     else collapsed.add(value)
@@ -1368,6 +1449,7 @@ document.addEventListener('keydown', event => {
     return
   }
   if (event.key === 'Escape' && grouping) {
+    if (busy) return
     grouping = false
     groupPicks.clear()
     panels()

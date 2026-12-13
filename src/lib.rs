@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 mod artboards;
+mod boolean;
 mod bounds;
 mod groups;
 mod path;
@@ -13,6 +14,7 @@ mod project;
 mod svg_import;
 pub use artboards::Artboard;
 use artboards::BoardPatch;
+use boolean::BooleanMode;
 pub use bounds::Bounds;
 use groups::{Group, Matrix};
 use path::PathData;
@@ -212,6 +214,11 @@ enum Change {
     Unclip {
         id: String,
     },
+    Boolean {
+        id: String,
+        mode: BooleanMode,
+        members: [String; 2],
+    },
     AddBoard {
         id: String,
         name: String,
@@ -260,7 +267,8 @@ impl Change {
             | Self::Transform { id, .. }
             | Self::Clip { id, .. }
             | Self::Unclip { id, .. } => Some(id),
-            Self::AddBoard { .. }
+            Self::Boolean { .. }
+            | Self::AddBoard { .. }
             | Self::SetBoard { .. }
             | Self::RemoveBoard { .. }
             | Self::ReorderBoard { .. } => None,
@@ -334,14 +342,8 @@ impl Document {
                     *id = self.resolve_selection(id)?.to_owned();
                 }
                 match &mut change {
-                    Change::Group { members, .. } => {
-                        for member in members
-                            .iter_mut()
-                            .filter(|member| member.as_str() == "@selection")
-                        {
-                            *member = self.resolve_selection(member)?.to_owned();
-                        }
-                    }
+                    Change::Group { members, .. } => self.resolve_member_selections(members)?,
+                    Change::Boolean { members, .. } => self.resolve_member_selections(members)?,
                     Change::Clip { mask, .. } if mask == "@selection" => {
                         *mask = self.resolve_selection(mask)?.to_owned();
                     }
@@ -353,6 +355,16 @@ impl Document {
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
         Ok(candidate)
+    }
+
+    fn resolve_member_selections(&self, members: &mut [String]) -> Result<(), String> {
+        for member in members
+            .iter_mut()
+            .filter(|member| member.as_str() == "@selection")
+        {
+            *member = self.resolve_selection(member)?.to_owned();
+        }
+        Ok(())
     }
 
     pub fn inspect(&self) -> Value {
@@ -558,6 +570,7 @@ impl Document {
             Change::Transform { id, matrix } => self.transform(&id, matrix)?,
             Change::Clip { id, mask } => self.set_clip(&id, Some(mask))?,
             Change::Unclip { id } => self.set_clip(&id, None)?,
+            Change::Boolean { id, mode, members } => self.combine(id, mode, members)?,
             Change::AddBoard {
                 id,
                 name,

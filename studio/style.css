@@ -317,3 +317,14 @@ dialog button{background:#ffffff0d}
 .board-draft .line{gap:5px;flex-wrap:wrap;margin-top:6px}
 .board-draft button{padding:5px 7px;font-size:11px;background:var(--input)}
 .board-draft p{overflow-wrap:anywhere}
+
+.boolean-tools{padding:9px;border-bottom:1px solid var(--line);font-size:11px;line-height:1.4}
+.boolean-tools h3{margin-bottom:5px}
+.boolean-tools dl{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:0 0 7px}
+.boolean-tools dl>div{min-width:0}
+.boolean-tools dt{font-size:10px;color:var(--muted)}
+.boolean-tools dd{margin:1px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:550}
+.boolean-actions{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:7px}
+.boolean-actions button{justify-content:flex-start;padding:5px 6px;background:var(--input);font-size:11px}
+.boolean-tools p{overflow-wrap:anywhere}
+.boolean-error{margin-top:5px;color:#ffb7b2}

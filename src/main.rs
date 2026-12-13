@@ -57,6 +57,7 @@ const DRAW_VERBS: &[&str] = &[
     "transform",
     "clip",
     "unclip",
+    "combine",
     "apply",
     "undo",
     "redo",
@@ -94,6 +95,14 @@ impl Workspace {
         format!("Unknown {title} verb {verb}. Run liris {name} help")
     }
 }
+
+const BOOLEAN_MODES: &[&str] = &[
+    "union",
+    "intersect",
+    "exclude",
+    "subtract",
+    "reverse-subtract",
+];
 
 const BATCH_EXAMPLE: &str = r##"[{"op":"create","kind":"path","id":"mark","x":4,"y":6,"width":12,"height":10,"d":"M 0 0 L 12 0 Q 10 8 0 10 Z","fill":"none","stroke":"#aa2244","stroke_width":2},{"op":"set","id":"mark","stroke":"#003344","stroke_width":3},{"op":"move_point","id":"mark","segment":1,"point":0,"x":5,"y":6}]"##;
 
@@ -265,6 +274,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "GROUP_ID MASK_ID",
             "drawing.json logo mask".into(),
         ),
+        "combine" => (
+            vec![
+                argument("result", "new-layer-id", true),
+                argument("first", "layer-id", true),
+                argument("second", "layer-id", true),
+            ],
+            vec![json!({"name":"--mode","type":"enum","values":BOOLEAN_MODES,"required":true})],
+            "RESULT FIRST SECOND --mode union|intersect|exclude|subtract|reverse-subtract",
+            "drawing.json badge background foreground --mode subtract".into(),
+        ),
         "boards" => (vec![], vec![], "", "drawing.json".into()),
         "add-board" => (
             vec![argument("id", "new-board-id", true)],
@@ -402,6 +421,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
             description["batch_example"] = json!([{"op":"clip","id":"logo","mask":"mask"}]);
         }
+        "combine" => {
+            description["behavior"] = json!(
+                "Replaces two visible, unlocked top-level layers with a selected editable path. Paint order determines front and back independently of argument order. Subtract removes the front from the back and keeps back paint. Reverse subtract removes the back from the front and keeps front paint. Union, intersection, and exclusion keep front paint. Empty results fail."
+            );
+            description["geometry"] = json!(
+                "Use a rectangle, ellipse, or closed path. Areas come from the geometry, including closed outlines with a fill of none."
+            );
+            description["batch_example"] = json!([
+                {"op":"boolean","id":"badge","mode":"subtract","members":["background","foreground"]}
+            ]);
+        }
         "boards" => {
             description["response"] = json!(["revision", "boards"]);
             description["behavior"] = json!(
@@ -443,6 +473,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "transform",
                 "clip",
                 "unclip",
+                "boolean",
                 "add_board",
                 "set_board",
                 "remove_board",
@@ -502,6 +533,9 @@ fn help(workspace: Workspace) -> Value {
         );
         help["group_options"] = json!(
             "Use liris draw inspect for layer or group data and liris draw bounds for document-space geometry. A clip mask is a direct child layer of the group. Selection remains on layers."
+        );
+        help["combine_options"] = json!(
+            "Use liris draw combine to apply a Boolean operation to two top-level layers. Use liris draw describe combine for modes and a batch example."
         );
         help["edit_options"] =
             json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
@@ -678,6 +712,22 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("group", _) => return Err("Expected a group ID and at least two members".into()),
         ("transform", [id, flags @ ..]) => json!({"id":id,"matrix":transform_matrix(flags)?}),
         ("clip", [id, mask]) => json!({"id":id,"mask":mask}),
+        ("combine", [id, first, second, flag, mode]) if flag == "--mode" => {
+            if !BOOLEAN_MODES.contains(&mode.as_str()) {
+                return Err(format!(
+                    "Unknown combine mode {mode:?}. Use {}",
+                    BOOLEAN_MODES.join(", ")
+                ));
+            }
+            return Ok(vec![
+                json!({"op":"boolean","id":id,"mode":mode,"members":[first,second]}),
+            ]);
+        }
+        ("combine", _) => {
+            return Err(
+                "Expected liris draw combine PROJECT RESULT FIRST SECOND --mode MODE".into(),
+            );
+        }
         ("add-board" | "set-board" | "reorder-board", [id, flags @ ..]) if !flags.is_empty() => {
             let mut properties = props(flags)?;
             properties["id"] = json!(id);

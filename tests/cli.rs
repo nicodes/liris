@@ -1612,3 +1612,281 @@ fn exports_named_artboards_and_validated_ranges_without_clobbering() {
     );
     assert!(!workspace.0.join("invalid").exists());
 }
+
+fn create_boolean_pair(workspace: &Workspace, front_x: &str) {
+    workspace.create_project();
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "back",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "10",
+        "--height",
+        "8",
+        "--fill",
+        "#c02010",
+        "--stroke",
+        "#401000",
+        "--stroke-width",
+        "1",
+        "--opacity",
+        "0.5",
+    ]);
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "front",
+        "--x",
+        front_x,
+        "--y",
+        "2",
+        "--width",
+        "10",
+        "--height",
+        "8",
+        "--fill",
+        "#2040c0",
+        "--stroke",
+        "#001040",
+        "--stroke-width",
+        "2",
+        "--opacity",
+        "0.75",
+    ]);
+}
+
+#[test]
+fn discovers_boolean_combining_and_batch_operation() {
+    let workspace = Workspace::new();
+    let description = workspace.ok(&["describe", "combine"]);
+    assert_eq!(description, workspace.ok(&["combine", "--help"]));
+    assert_eq!(
+        workspace.ok(&["help"])["commands"]["combine"],
+        description["syntax"]
+    );
+    assert_eq!(
+        description["arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["file", "result", "first", "second"]
+    );
+    assert_eq!(description["options"][0]["name"], "--mode");
+    assert_eq!(description["options"][0]["required"], true);
+    assert_eq!(
+        description["options"][0]["values"],
+        serde_json::json!([
+            "union",
+            "intersect",
+            "exclude",
+            "subtract",
+            "reverse-subtract"
+        ])
+    );
+    assert_eq!(description["options"][1]["name"], "--if-revision");
+    assert_eq!(description["batch_example"][0]["op"], "boolean");
+    assert!(
+        workspace.ok(&["describe", "apply"])["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("boolean"))
+    );
+}
+
+#[test]
+fn combines_two_shapes_in_paint_order_and_keeps_the_correct_style() {
+    for (mode, expected) in [
+        ("union", [0.0, 0.0, 14.0, 10.0]),
+        ("intersect", [4.0, 2.0, 6.0, 6.0]),
+        ("exclude", [0.0, 0.0, 14.0, 10.0]),
+        ("subtract", [0.0, 0.0, 10.0, 8.0]),
+        ("reverse-subtract", [4.0, 2.0, 10.0, 8.0]),
+    ] {
+        let workspace = Workspace::new();
+        create_boolean_pair(&workspace, "4");
+        let saved = workspace.ok(&[
+            "combine",
+            PROJECT,
+            "result",
+            "front",
+            "back",
+            "--mode",
+            mode,
+            "--if-revision",
+            "2",
+        ]);
+        assert_eq!(
+            saved,
+            serde_json::json!({"revision": 3, "action": "combine"})
+        );
+        let selection = workspace.ok(&["selection", PROJECT]);
+        assert_eq!(selection["id"], "result");
+        assert_eq!(selection["kind"], "path");
+        let (fill, stroke, stroke_width, opacity) = if mode == "subtract" {
+            ("#c02010", "#401000", 1.0, 0.5)
+        } else {
+            ("#2040c0", "#001040", 2.0, 0.75)
+        };
+        assert_eq!(selection["fill"], fill);
+        assert_eq!(selection["stroke"], stroke);
+        assert_eq!(selection["stroke_width"].as_f64(), Some(stroke_width));
+        assert_eq!(selection["opacity"].as_f64(), Some(opacity));
+        assert_eq!(workspace.inspect()["layers"].as_array().unwrap().len(), 1);
+        let points = workspace.ok(&["points", PROJECT, "@selection"]);
+        let components = points["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|point| point["command"] == "M")
+            .count();
+        assert_eq!(components, if mode == "exclude" { 2 } else { 1 });
+
+        let bounds = workspace.ok(&["bounds", PROJECT, "@selection"]);
+        for (key, value) in ["x", "y", "width", "height"].into_iter().zip(expected) {
+            assert!(
+                (bounds[key].as_f64().unwrap() - value).abs() < 1e-6,
+                "unexpected {mode} bounds: {bounds}"
+            );
+        }
+    }
+}
+
+#[test]
+fn combines_hollow_shapes_edits_the_selection_and_round_trips_svg() {
+    let workspace = Workspace::new();
+    create_boolean_pair(&workspace, "4");
+    workspace.ok(&["set", PROJECT, "front", "--fill", "none"]);
+    workspace.ok(&["set", PROJECT, "back", "--fill", "none"]);
+    workspace.ok(&["select", PROJECT, "front"]);
+    let batch =
+        r#"[{"op":"boolean","id":"result","mode":"intersect","members":["@selection","back"]}]"#;
+    let saved = workspace.ok(&["apply", PROJECT, batch, "--if-revision", "5"]);
+    assert_eq!(saved["revision"], 6);
+    assert_eq!(workspace.ok(&["selection", PROJECT])["fill"], "none");
+    assert!(
+        workspace.ok(&["points", PROJECT, "@selection"])["points"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 4
+    );
+
+    workspace.ok(&["undo", PROJECT]);
+    assert_eq!(workspace.ok(&["selection", PROJECT])["id"], "front");
+    assert_eq!(workspace.inspect()["layers"].as_array().unwrap().len(), 2);
+    workspace.ok(&["redo", PROJECT]);
+    assert_eq!(workspace.ok(&["selection", PROJECT])["id"], "result");
+
+    workspace.ok(&[
+        "transform",
+        PROJECT,
+        "@selection",
+        "--translate",
+        "20,10",
+        "--if-revision",
+        "8",
+    ]);
+    let before = workspace.ok(&["bounds", PROJECT, "result"]);
+    for (key, value) in [("x", 24.0), ("y", 12.0)] {
+        assert!((before[key].as_f64().unwrap() - value).abs() < 1e-6);
+    }
+    workspace.ok(&["export", PROJECT, "combined.svg"]);
+    workspace.ok(&["import", "round-trip.json", "combined.svg"]);
+    let svg_bounds = workspace.ok(&["bounds", "round-trip.json", "result"]);
+    for key in ["x", "y", "width", "height"] {
+        assert!((svg_bounds[key].as_f64().unwrap() - before[key].as_f64().unwrap()).abs() < 1e-6);
+    }
+    let reimported = workspace.ok(&["inspect", "round-trip.json", "result"]);
+    assert_eq!(reimported["kind"], "path");
+    assert_eq!(reimported["fill"], "none");
+    assert_eq!(reimported["stroke"], "#001040");
+}
+
+#[test]
+fn rejects_invalid_boolean_edits_and_preserves_project_bytes() {
+    let workspace = Workspace::new();
+    create_boolean_pair(&workspace, "20");
+    let file = workspace.0.join(PROJECT);
+    let unchanged = |args: &[&str]| {
+        let before = fs::read(&file).unwrap();
+        workspace.fails(args);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    };
+    for args in [
+        &[
+            "combine",
+            PROJECT,
+            "result",
+            "back",
+            "front",
+            "--mode",
+            "intersect",
+        ][..],
+        &[
+            "combine", PROJECT, "result", "back", "front", "--mode", "unknown",
+        ][..],
+        &["combine", PROJECT, "result", "back", "front"][..],
+        &[
+            "combine", PROJECT, "result", "back", "back", "--mode", "union",
+        ][..],
+        &[
+            "combine", PROJECT, "back", "back", "front", "--mode", "union",
+        ][..],
+        &[
+            "combine", PROJECT, "result", "missing", "front", "--mode", "union",
+        ][..],
+        &[
+            "combine",
+            PROJECT,
+            "result",
+            "@selection",
+            "front",
+            "--mode",
+            "union",
+        ][..],
+        &[
+            "combine",
+            PROJECT,
+            "result",
+            "back",
+            "front",
+            "--mode",
+            "union",
+            "--if-revision",
+            "1",
+        ][..],
+        &[
+            "apply",
+            PROJECT,
+            r##"[{"op":"set","id":"back","fill":"#332288"},{"op":"boolean","id":"result","mode":"intersect","members":["back","front"]}]"##,
+        ][..],
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"boolean","id":"result","mode":"union","members":["back","front","extra"]}]"#,
+        ][..],
+    ] {
+        unchanged(args);
+    }
+    let combine = [
+        "combine", PROJECT, "result", "back", "front", "--mode", "union",
+    ];
+    workspace.ok(&["set", PROJECT, "front", "--locked", "true"]);
+    unchanged(&combine);
+    workspace.ok(&["set", PROJECT, "front", "--locked", "false"]);
+    workspace.ok(&["set", PROJECT, "front", "--visible", "false"]);
+    unchanged(&combine);
+    workspace.ok(&["set", PROJECT, "front", "--visible", "true"]);
+    workspace.ok(&["transform", PROJECT, "front", "--scale", "2,1"]);
+    unchanged(&combine);
+    workspace.ok(&["group", PROJECT, "group", "back", "front"]);
+    unchanged(&combine);
+}
