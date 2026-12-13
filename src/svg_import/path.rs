@@ -306,5 +306,11 @@ mod tests {
                 .unwrap_err()
                 .contains("byte limit")
         );
+        let expansion = format!(
+            "m1.234567890123456e60 1.234567890123456e60{}",
+            " c1 1 1 1 1 1".repeat(6_000),
+        );
+        assert!(expansion.len() < MAX_DATA_BYTES);
+        assert!(parse(&expansion).unwrap_err().contains("byte limit"));
     }
 }
