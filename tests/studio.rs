@@ -510,3 +510,101 @@ fn opens_a_preexisting_prototype_library_without_rewriting_it() {
     assert_eq!(fs::read(project).unwrap(), before);
     assert!(!folder.join("project.json.liris-lock").exists());
 }
+
+#[test]
+fn exports_selected_artboards_for_primary_and_library_projects() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "Board Example"]);
+    let created = studio.post(
+        "/new",
+        json!({"name":"Second Drawing","width":64,"height":32}),
+    );
+    created.assert_status(201);
+    let project_url = created.json()["url"].as_str().unwrap().to_owned();
+
+    for (url, slug) in [("/", "board-example"), (&project_url, "second-drawing")] {
+        let add = studio.post(
+            &format!("{url}apply"),
+            json!({"revision":0,"changes":[
+                {"op":"add_board","id":"Detail_1","name":"Detail","x":20.25,"y":-14,"width":72,"height":64},
+                {"op":"reorder_board","id":"Detail_1","index":0},
+            ]}),
+        );
+        add.assert_status(200);
+        let route = format!("{url}export.svg");
+
+        let export = studio.get(&format!("{route}?board=Detail%5F1"));
+        export.assert_status(200);
+        assert!(
+            export
+                .text()
+                .contains("width=\"72\" height=\"64\" viewBox=\"20.25 -14 72 64\"")
+        );
+        assert!(
+            export
+                .headers
+                .contains(&format!("attachment; filename=\"{slug}-Detail_1.svg\""))
+        );
+
+        let original = studio.get(&format!("{route}?board=main"));
+        original.assert_status(200);
+        assert!(
+            original
+                .text()
+                .contains("width=\"64\" height=\"32\" viewBox=\"0 0 64 32\"")
+        );
+        assert!(
+            original
+                .headers
+                .contains(&format!("attachment; filename=\"{slug}-main.svg\""))
+        );
+
+        let default = studio.get(&route);
+        default.assert_status(200);
+        assert_eq!(default.body, export.body);
+        assert!(
+            default
+                .headers
+                .contains(&format!("attachment; filename=\"{slug}.svg\""))
+        );
+
+        studio
+            .get(&format!("{route}?board=absent"))
+            .assert_status(404);
+        for query in [
+            "",
+            "board",
+            "board=",
+            "board=main&board=Detail_1",
+            "board=main&x=1",
+            "other=main",
+            "board=%",
+            "board=%FF",
+            "board=main%2f..",
+            "board=main%0d%0aOther%3a",
+            "board=%40selection",
+        ] {
+            let invalid = studio.get(&format!("{route}?{query}"));
+            invalid.assert_status(400);
+            assert!(!invalid.headers.contains("content-disposition"));
+        }
+        let longest = "a".repeat(128);
+        studio.post(
+            &format!("{url}apply"),
+            json!({"revision":1,"changes":[
+                {"op":"add_board","id":longest,"name":"Long ID","x":0,"y":0,"width":8,"height":4},
+            ]}),
+        ).assert_status(200);
+        let long_export = studio.get(&format!("{route}?board={longest}"));
+        long_export.assert_status(200);
+        assert!(
+            long_export
+                .headers
+                .contains(&format!("attachment; filename=\"{slug}-{longest}.svg\""))
+        );
+        studio
+            .get(&format!("{route}?board={longest}a"))
+            .assert_status(400);
+    }
+}

@@ -1,15 +1,16 @@
+mod canvas;
 mod studio;
 
 use liris::{Document, EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectFile};
 use serde_json::{Value, json};
-use std::{env, fs::File, io::Read, path::Path, process::ExitCode};
+use std::{env, fs::File, io::Read, process::ExitCode};
 
 type Result<T> = std::result::Result<T, String>;
 
 const WORKSPACES: &[(&str, &str, &str)] = &[
     (
         "canvas",
-        "planned",
+        "partial",
         "Graphic design, UI design, layout, and typography",
     ),
     ("draw", "partial", "Illustration and 2D animation"),
@@ -36,7 +37,7 @@ const WORKSPACES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-const VERBS: &[&str] = &[
+const DRAW_VERBS: &[&str] = &[
     "new",
     "import",
     "create",
@@ -63,6 +64,37 @@ const VERBS: &[&str] = &[
     "describe",
     "help",
 ];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Workspace {
+    Draw,
+    Canvas,
+}
+
+impl Workspace {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Draw => "draw",
+            Self::Canvas => "canvas",
+        }
+    }
+
+    fn verbs(self) -> &'static [&'static str] {
+        match self {
+            Self::Draw => DRAW_VERBS,
+            Self::Canvas => canvas::VERBS,
+        }
+    }
+
+    fn unknown_verb(self, verb: &str) -> String {
+        let name = self.name();
+        let title = match self {
+            Self::Draw => "Draw",
+            Self::Canvas => "Canvas",
+        };
+        format!("Unknown {title} verb {verb}. Run liris {name} help")
+    }
+}
+
 const BATCH_EXAMPLE: &str = r##"[{"op":"create","kind":"path","id":"mark","x":4,"y":6,"width":12,"height":10,"d":"M 0 0 L 12 0 Q 10 8 0 10 Z","fill":"none","stroke":"#aa2244","stroke_width":2},{"op":"set","id":"mark","stroke":"#003344","stroke_width":3},{"op":"move_point","id":"mark","segment":1,"point":0,"x":5,"y":6}]"##;
 
 fn argument(name: &str, kind: &str, required: bool) -> Value {
@@ -73,8 +105,13 @@ fn option(name: &str, kind: &str, required: bool) -> Value {
     argument(&format!("--{name}"), kind, required)
 }
 
-fn describe(verb: &str) -> Result<Value> {
+fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if !workspace.verbs().contains(&verb) {
+        return Err(workspace.unknown_verb(verb));
+    }
+    let namespace = workspace.name();
     let layer = || argument("id", "layer-id", true);
+    let board = || argument("id", "board-id", true);
     let group = || argument("group_id", "group-id", true);
     let x = || option("x", "number", true);
     let y = || option("y", "number", true);
@@ -87,6 +124,15 @@ fn describe(verb: &str) -> Result<Value> {
             option("opacity", "unit-interval", false),
             option("visible", "boolean", false),
             option("locked", "boolean", false),
+        ]
+    };
+    let board_options = |required| {
+        vec![
+            option("name", "string", required),
+            option("x", "number", required),
+            option("y", "number", required),
+            option("width", "positive-integer", required),
+            option("height", "positive-integer", required),
         ]
     };
     let path_data = || json!({"name":"--d", "type":"svg-path-data", "required":false, "allowed_for":{"kind":"path"}});
@@ -219,27 +265,59 @@ fn describe(verb: &str) -> Result<Value> {
             "GROUP_ID MASK_ID",
             "drawing.json logo mask".into(),
         ),
+        "boards" => (vec![], vec![], "", "drawing.json".into()),
+        "add-board" => (
+            vec![argument("id", "new-board-id", true)],
+            board_options(true),
+            "ID --name NAME --x X --y Y --width W --height H",
+            "drawing.json cover --name 'Front cover' --x 192 --y 0 --width 320 --height 200".into(),
+        ),
+        "set-board" => {
+            let mut options = board_options(false);
+            options.push(option("locked", "boolean", false));
+            (
+                vec![board()],
+                options,
+                "ID [--name NAME] [--x X] [--y Y] [--width W] [--height H] [--locked BOOL]",
+                "drawing.json cover --name 'First page' --locked true".into(),
+            )
+        }
+        "remove-board" => (vec![board()], vec![], "ID", "drawing.json cover".into()),
+        "reorder-board" => (
+            vec![board()],
+            vec![option("index", "nonnegative-integer", true)],
+            "ID --index N",
+            "drawing.json cover --index 0".into(),
+        ),
         "apply" => (
             vec![argument("source", "json-array-or-stdin", true)],
             vec![],
             "JSON_ARRAY or - for stdin",
-            format!("drawing.json '{BATCH_EXAMPLE}'"),
+            format!("drawing.json '{}'", batch_example(workspace)),
         ),
         "undo" | "redo" => (vec![], vec![], "", "drawing.json".into()),
         "export" => (
-            vec![argument("output", "file-or-stdout", true)],
-            vec![],
-            "OUTPUT.svg or - for stdout",
+            vec![argument("output", "file-directory-or-stdout", true)],
+            vec![
+                option("board", "board-id", false),
+                option("range", "one-based-board-range", false),
+            ],
+            "OUTPUT.svg|- [--board ID] or DIRECTORY --range 1-3,5",
             "drawing.json drawing.svg".into(),
         ),
         "describe" => (
-            vec![argument("verb", "draw-verb", true)],
+            vec![argument("verb", &format!("{namespace}-verb"), true)],
             vec![],
             "VERB",
-            "create".into(),
+            if workspace == Workspace::Canvas {
+                "boards"
+            } else {
+                "create"
+            }
+            .into(),
         ),
         "help" => (vec![], vec![], "", String::new()),
-        _ => return Err(format!("Unknown Draw verb {verb}. Run liris draw help")),
+        _ => return Err(workspace.unknown_verb(verb)),
     };
     let mut positionals = Vec::new();
     if !matches!(verb, "describe" | "help") {
@@ -255,12 +333,13 @@ fn describe(verb: &str) -> Result<Value> {
             | "bounds"
             | "points"
             | "export"
+            | "boards"
             | "describe"
             | "help"
     ) {
         options.push(option("if-revision", "nonnegative-integer", false));
     }
-    let example = format!("liris draw {verb} {example}");
+    let example = format!("liris {namespace} {verb} {example}");
     let mut description = json!({
         "verb": verb,
         "syntax": syntax,
@@ -268,7 +347,7 @@ fn describe(verb: &str) -> Result<Value> {
         "options": options,
         "examples": [example.trim_end()],
     });
-    if verb == "set" {
+    if matches!(verb, "set" | "set-board") {
         description["minimum_edit_options"] = json!(1);
     }
     match verb {
@@ -323,6 +402,32 @@ fn describe(verb: &str) -> Result<Value> {
             );
             description["batch_example"] = json!([{"op":"clip","id":"logo","mask":"mask"}]);
         }
+        "boards" => {
+            description["response"] = json!(["revision", "boards"]);
+            description["behavior"] = json!(
+                "Lists artboards in document order. A new or legacy project starts with the implicit main board at the origin."
+            );
+        }
+        "add-board" | "set-board" => {
+            description["coordinates"] = json!(
+                "Artboard origins use document coordinates. Width and height are positive integers in pixels."
+            );
+        }
+        "reorder-board" => {
+            description["behavior"] = json!("Index 0 places the board first.");
+        }
+        "export" => {
+            description["mutually_exclusive"] = json!(["--board", "--range"]);
+            description["behavior"] = json!(
+                "Default export uses the first artboard. Select one by ID with --board, or export one-based ordinals such as 1-3,5 into a new directory with --range. Range files follow document order and use ordinal-ID.svg filenames."
+            );
+            description["range_response"] = json!({"revision":"integer","output":"directory","boards":[{"id":"board-id","output":"svg-file","bytes":"integer"}]});
+            description["examples"] = json!([
+                example.trim_end(),
+                format!("liris {namespace} export drawing.json cover.svg --board cover"),
+                format!("liris {namespace} export drawing.json boards --range 1-3,5"),
+            ]);
+        }
         "apply" => {
             description["operations"] = json!([
                 "create",
@@ -337,37 +442,75 @@ fn describe(verb: &str) -> Result<Value> {
                 "ungroup",
                 "transform",
                 "clip",
-                "unclip"
+                "unclip",
+                "add_board",
+                "set_board",
+                "remove_board",
+                "reorder_board"
             ]);
-            description["batch_example"] = serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap();
+            description["batch_example"] =
+                serde_json::from_str::<Value>(batch_example(workspace)).unwrap();
         }
         _ => {}
     }
     Ok(description)
 }
 
-fn help() -> Value {
-    let commands: serde_json::Map<String, Value> = VERBS
+fn batch_example(workspace: Workspace) -> &'static str {
+    match workspace {
+        Workspace::Draw => BATCH_EXAMPLE,
+        Workspace::Canvas => canvas::BATCH_EXAMPLE,
+    }
+}
+
+fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
+    workspace
+        .verbs()
         .iter()
-        .map(|verb| ((*verb).into(), describe(verb).unwrap()["syntax"].clone()))
-        .collect();
+        .map(|verb| {
+            (
+                (*verb).into(),
+                describe(workspace, verb).unwrap()["syntax"].clone(),
+            )
+        })
+        .collect()
+}
+
+fn help(workspace: Workspace) -> Value {
+    let namespace = workspace.name();
     let workspaces: Vec<Value> = WORKSPACES
         .iter()
         .map(|(name, status, scope)| json!({"name": name, "status": status, "scope": scope}))
         .collect();
-    json!({
+    let mut help = json!({
         "workspaces": workspaces,
         "studio": studio::help(),
-        "usage":"liris draw VERB FILE [arguments] or liris draw describe VERB",
+        "usage":format!("liris {namespace} VERB FILE [arguments] or liris {namespace} describe VERB"),
         "draw_aliases": ["vector"],
-        "commands": commands,
-        "coordinates":"Pixels from the top left. Reorder index 0 is the back layer.",
-        "paint_options":"--fill PAINT --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none.",
-        "path_options":"Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use liris draw points to inspect path points, liris draw move-point to edit a local coordinate pair, and liris draw set --d to replace path geometry.",
-        "group_options":"Use liris draw inspect for layer or group data and liris draw bounds for document-space geometry. A clip mask is a direct child layer of the group. Selection remains on layers.",
-        "edit_options":"--if-revision N rejects stale writes. Use @selection for the active layer ID.",
-        "example_batch":serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap()
-    })
+        "commands": command_help(workspace),
+        "board_options":"Use liris canvas boards to list stable artboard IDs and document order. Draw and Canvas export one artboard by ID or a range by ordinal.",
+        "example_batch":serde_json::from_str::<Value>(batch_example(workspace)).unwrap()
+    });
+    if workspace == Workspace::Draw {
+        help["canvas_commands"] = json!(command_help(Workspace::Canvas));
+        help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
+        help["paint_options"] = json!(
+            "--fill PAINT --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none."
+        );
+        help["path_options"] = json!(
+            "Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use liris draw points to inspect path points, liris draw move-point to edit a local coordinate pair, and liris draw set --d to replace path geometry."
+        );
+        help["group_options"] = json!(
+            "Use liris draw inspect for layer or group data and liris draw bounds for document-space geometry. A clip mask is a direct child layer of the group. Selection remains on layers."
+        );
+        help["edit_options"] =
+            json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
+    } else {
+        help["coordinates"] =
+            json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
+        help["edit_options"] = json!("--if-revision N rejects stale writes.");
+    }
+    help
 }
 
 fn data<R: Read>(r: R) -> Result<Vec<u8>> {
@@ -399,7 +542,7 @@ fn props(args: &[String]) -> Result<Value> {
             return Err(format!("Repeated --{k}"));
         }
         p[key] = match k {
-            "fill" | "fill-rule" | "stroke" | "d" => json!(v),
+            "fill" | "fill-rule" | "stroke" | "d" | "name" => json!(v),
             "visible" | "locked" => json!(
                 v.parse::<bool>()
                     .map_err(|_| format!("Expected true or false for {k}"))?
@@ -506,7 +649,7 @@ fn transform_matrix(args: &[String]) -> Result<[f64; 6]> {
     Ok(matrix)
 }
 
-fn steps(op: &str, a: &[String]) -> Result<Vec<Value>> {
+fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
     let mut v = match (op, a) {
         ("apply", [source]) => {
             let input = if source == "-" {
@@ -535,13 +678,20 @@ fn steps(op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("group", _) => return Err("Expected a group ID and at least two members".into()),
         ("transform", [id, flags @ ..]) => json!({"id":id,"matrix":transform_matrix(flags)?}),
         ("clip", [id, mask]) => json!({"id":id,"mask":mask}),
+        ("add-board" | "set-board" | "reorder-board", [id, flags @ ..]) if !flags.is_empty() => {
+            let mut properties = props(flags)?;
+            properties["id"] = json!(id);
+            properties
+        }
+        ("remove-board", [id]) => json!({"id":id}),
         _ => {
             return Err(format!(
-                "Unknown command or arguments for {op}. Run liris draw help"
+                "Unknown command or arguments for {op}. Run liris {} help",
+                workspace.name()
             ));
         }
     };
-    v["op"] = json!(if op == "move-point" { "move_point" } else { op });
+    v["op"] = json!(op.replace('-', "_"));
     Ok(vec![v])
 }
 fn run() -> Result<Option<Value>> {
@@ -549,22 +699,29 @@ fn run() -> Result<Option<Value>> {
     if input.first().is_some_and(|arg| arg == "studio") {
         return studio::run(&input[1..]);
     }
-    if let Some(namespace) = input.first().map(String::as_str) {
-        if matches!(namespace, "draw" | "vector") {
+    let workspace = match input.first().map(String::as_str) {
+        Some("canvas") => {
             input.remove(0);
-        } else if WORKSPACES
-            .iter()
-            .any(|(name, status, _)| *name == namespace && *status == "planned")
+            Workspace::Canvas
+        }
+        Some("draw" | "vector") => {
+            input.remove(0);
+            Workspace::Draw
+        }
+        None | Some("help" | "--help" | "-h" | "--version") => Workspace::Draw,
+        Some(namespace)
+            if WORKSPACES
+                .iter()
+                .any(|(name, status, _)| *name == namespace && *status == "planned") =>
         {
             return Err(format!(
                 "The {namespace} workspace is planned. Run liris help"
             ));
-        } else if !matches!(namespace, "help" | "--help" | "-h" | "--version") {
-            return Err("Expected liris draw VERB. Run liris help".into());
         }
-    }
+        Some(_) => return Err("Expected liris draw VERB. Run liris help".into()),
+    };
     if input.is_empty() || matches!(input[0].as_str(), "help" | "--help" | "-h") {
-        return Ok(Some(help()));
+        return Ok(Some(help(workspace)));
     }
     if input == ["--version"] {
         println!(
@@ -575,14 +732,14 @@ fn run() -> Result<Option<Value>> {
     }
     match input.as_slice() {
         [verb, flag] if matches!(flag.as_str(), "--help" | "-h") => {
-            return Ok(Some(describe(verb)?));
+            return Ok(Some(describe(workspace, verb)?));
         }
-        [command, verb] if command == "describe" => return Ok(Some(describe(verb)?)),
+        [command, verb] if command == "describe" => return Ok(Some(describe(workspace, verb)?)),
         [command, ..] if command == "describe" => {
-            return Err("Expected liris draw describe VERB".into());
+            return Err(format!("Expected liris {} describe VERB", workspace.name()));
         }
-        [verb, ..] if !VERBS.contains(&verb.as_str()) => {
-            return Err(format!("Unknown Draw verb {verb}. Run liris draw help"));
+        [verb, ..] if !workspace.verbs().contains(&verb.as_str()) => {
+            return Err(workspace.unknown_verb(verb));
         }
         _ => {}
     }
@@ -592,7 +749,15 @@ fn run() -> Result<Option<Value>> {
     let op = input.remove(0);
     let project = ProjectFile::new(input.remove(0));
     let mut expected = None;
-    if let Some(i) = input.iter().position(|s| s == "--if-revision") {
+    let revision_index = if matches!(op.as_str(), "add-board" | "set-board" | "reorder-board") {
+        // A board title can contain the literal text of an option.
+        (1..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else {
+        input.iter().position(|arg| arg == "--if-revision")
+    };
+    if let Some(i) = revision_index {
         expected = Some(
             input
                 .get(i + 1)
@@ -605,7 +770,7 @@ fn run() -> Result<Option<Value>> {
     let args = &input[..];
     let read_only = matches!(
         op.as_str(),
-        "selection" | "inspect" | "bounds" | "points" | "export"
+        "selection" | "inspect" | "bounds" | "points" | "export" | "boards"
     );
     let creates_project = matches!(op.as_str(), "new" | "import");
     if expected.is_some() && (read_only || creates_project) {
@@ -625,7 +790,10 @@ fn run() -> Result<Option<Value>> {
             Document::new(size("width")?, size("height")?)?
         } else {
             let [source] = args else {
-                return Err("Expected liris draw import PROJECT SOURCE.svg or - for stdin".into());
+                return Err(format!(
+                    "Expected liris {} import PROJECT SOURCE.svg or - for stdin",
+                    workspace.name()
+                ));
             };
             project.check_new_destination().map_err(|e| e.to_string())?;
             let bytes = if source == "-" {
@@ -643,6 +811,17 @@ fn run() -> Result<Option<Value>> {
     if read_only {
         let snapshot = project.read().map_err(|e| e.to_string())?;
         let revision = snapshot.revision;
+        if op == "export" {
+            return canvas::export(&snapshot, args);
+        }
+        if op == "boards" {
+            if !args.is_empty() {
+                return Err("Expected liris canvas boards PROJECT".into());
+            }
+            return Ok(Some(
+                json!({"revision":revision,"boards":snapshot.document.artboards()}),
+            ));
+        }
         if op == "bounds" {
             let [id] = args else {
                 return Err("Expected liris draw bounds PROJECT ID".into());
@@ -675,25 +854,15 @@ fn run() -> Result<Option<Value>> {
                     .ok_or_else(|| format!("Unknown layer {id}"))?,
                 None => Value::Null,
             })),
-            ("export", [target]) if target == "-" => {
-                println!("{}", snapshot.document.svg()?);
-                Ok(None)
-            }
-            ("export", [target]) => {
-                let bytes = snapshot
-                    .write_svg(Path::new(target))
-                    .map_err(|e| e.to_string())?;
-                Ok(Some(
-                    json!({"revision":revision,"output":target,"bytes":bytes}),
-                ))
-            }
             _ => Err(format!("Invalid arguments for {op}")),
         };
     }
     let edit = match (op.as_str(), args) {
         ("undo", []) => ProjectEdit::Undo,
         ("redo", []) => ProjectEdit::Redo,
-        _ => ProjectEdit::Batch(EditBatch::try_from(steps(&op, args)?).map_err(|e| e.to_string())?),
+        _ => ProjectEdit::Batch(
+            EditBatch::try_from(steps(workspace, &op, args)?).map_err(|e| e.to_string())?,
+        ),
     };
     let saved = project.update(expected, edit).map_err(|e| e.to_string())?;
     Ok(Some(json!({"revision":saved.revision,"action":op})))

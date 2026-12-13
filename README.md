@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a9c26a4ae85f3d902d174cbd815da309ecf5033ef19cfebcb9c147a2d4f4d845 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f672ef2c31f421629a14bd10c4a0233b91e8895fd0ba7eec89933ad389f2b76a -->
 
 # Liris
 
 Create a local vector document, edit its layers and export an SVG from the shell. The current development build supports rectangles, ellipses and paths.
 
-Use `liris help` for the list of workspaces and their implementation status. The illustration commands live under `liris draw`. Existing `liris vector` commands remain compatible.
+Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration and `liris canvas` for artboards. Both workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
 
 ## Getting started
 
@@ -74,6 +74,26 @@ Use exactly one of `--translate X,Y`, `--rotate DEGREES`, `--scale X,Y` or `--ma
 Use `liris draw bounds PROJECT ID` to measure a layer, group or `@selection`. The response gives the saved revision and the axis-aligned box in document pixels after all transforms. Measurements include hidden and locked geometry and exclude stroke width. A clipped group returns the bounds of its mask. Query a child directly for its full bounds before clipping.
 
 Clipping uses a shape or path directly inside the group. It clears the mask's fill and stroke and moves it behind the other members. You can set a new fill behind the artwork or stroke in front. Releasing the clip keeps its current paint. Undo the clip to restore the earlier paint and order. Unclip before ungrouping. Ungrouping carries transforms over to the children. Keep the native project to preserve editable groups and masks.
+
+## Frame artwork in Canvas
+
+A drawing starts with one artboard named Artboard 1 and ID `main`. An artboard frames a region in document coordinates. Adding, moving or removing a frame leaves the artwork in place.
+
+```sh
+liris canvas boards lake.json
+liris canvas add-board lake.json detail --name Detail --x 360 --y 60 --width 440 --height 360
+liris draw export lake.json detail.svg --board detail
+liris canvas set-board lake.json detail --name 'Lake detail' --x 300
+liris canvas reorder-board lake.json detail --index 0
+liris canvas export lake.json frames --range 1-2
+liris canvas set-board lake.json detail --locked true
+liris canvas set-board lake.json detail --locked false
+liris canvas remove-board lake.json detail
+```
+
+Use an ID of up to 128 ASCII characters, starting with a letter or underscore and containing letters, digits, underscores, periods or hyphens. Artboard names may contain spaces. Width and height are positive whole pixels. Unlock a locked board before changing it. Keep at least one board.
+
+Reordering uses zero-based indices. SVG export defaults to the first board. Use `--board ID` to export one viewport, or `--range 1-3,5` for one-based board numbers in document order. Ranges require a new directory and write one SVG per board. Each output filename starts with its board number. If a later file fails, the directory retains completed exports. Keep the project file to preserve the full set of artboards.
 
 ## Batch edits
 

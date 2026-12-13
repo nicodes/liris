@@ -25,8 +25,12 @@ impl Workspace {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        self.workspace_command("draw", args)
+    }
+
+    fn workspace_command(&self, workspace: &str, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_liris"));
-        command.current_dir(&self.0).arg("draw").args(args);
+        command.current_dir(&self.0).arg(workspace).args(args);
         command
     }
 
@@ -35,34 +39,48 @@ impl Workspace {
     }
 
     fn ok(&self, args: &[&str]) -> Value {
-        let output = self.run(args);
+        self.workspace_ok("draw", args)
+    }
+
+    fn workspace_ok(&self, workspace: &str, args: &[&str]) -> Value {
+        let output = self
+            .workspace_command(workspace, args)
+            .output()
+            .expect("launch liris");
         assert!(
             output.status.success(),
-            "draw {args:?} failed: {}",
+            "{workspace} {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
             panic!(
-                "draw {args:?} returned invalid JSON: {error}: {}",
+                "{workspace} {args:?} returned invalid JSON: {error}: {}",
                 String::from_utf8_lossy(&output.stdout)
             )
         })
     }
 
     fn fails(&self, args: &[&str]) {
-        let output = self.run(args);
+        self.workspace_fails("draw", args);
+    }
+
+    fn workspace_fails(&self, workspace: &str, args: &[&str]) {
+        let output = self
+            .workspace_command(workspace, args)
+            .output()
+            .expect("launch liris");
         assert!(
             !output.status.success(),
-            "draw {args:?} succeeded: {}",
+            "{workspace} {args:?} succeeded: {}",
             String::from_utf8_lossy(&output.stdout)
         );
         let error: Value = serde_json::from_slice(&output.stderr).unwrap_or_else(|error| {
             panic!(
-                "draw {args:?} returned invalid error JSON: {error}: {}",
+                "{workspace} {args:?} returned invalid error JSON: {error}: {}",
                 String::from_utf8_lossy(&output.stderr)
             )
         });
-        assert!(error.is_object(), "draw {args:?} returned {error}");
+        assert!(error.is_object(), "{workspace} {args:?} returned {error}");
     }
 
     fn create_project(&self) -> Value {
@@ -408,7 +426,7 @@ fn discovers_workspaces_and_rejects_planned_edits() {
     let before = fs::read(&project_path).unwrap();
     for (entry, name) in workspaces.iter().zip(names) {
         assert_eq!(entry["name"], name);
-        if name == "draw" {
+        if matches!(name, "canvas" | "draw") {
             assert_eq!(entry["status"], "partial");
             continue;
         }
@@ -1334,4 +1352,263 @@ fn bounds_handle_extreme_coordinates_without_nonfinite_json() {
     );
     workspace.fails(&["bounds", PROJECT, "outside_range"]);
     assert_eq!(workspace.inspect()["revision"], 1);
+}
+
+#[test]
+fn canvas_discovers_artboard_commands_and_reuses_draw_io() {
+    let workspace = Workspace::new();
+    let draw = workspace.ok(&["help"]);
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let help = canvas(&["--help"]);
+    assert_eq!(help["commands"], draw["canvas_commands"]);
+    assert!(help["commands"].get("create").is_none());
+    for verb in help["commands"].as_object().unwrap().keys() {
+        let description = canvas(&["describe", verb]);
+        if verb == "help" {
+            assert_eq!(canvas(&[verb, "--help"]), help);
+        } else {
+            assert_eq!(description, canvas(&[verb, "--help"]));
+        }
+        assert_eq!(description["verb"], *verb);
+        assert!(
+            description["examples"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("liris canvas ")
+        );
+    }
+    let apply = canvas(&["describe", "apply"]);
+    for op in ["add_board", "set_board", "remove_board", "reorder_board"] {
+        assert!(
+            apply["operations"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(op))
+        );
+    }
+    let export = canvas(&["describe", "export"]);
+    assert_eq!(
+        export["mutually_exclusive"],
+        serde_json::json!(["--board", "--range"])
+    );
+
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="20"><rect width="8" height="12"/></svg>"#;
+    fs::write(workspace.0.join("drawing.svg"), svg).unwrap();
+    assert_eq!(canvas(&["import", PROJECT, "drawing.svg"])["revision"], 0);
+    let list = canvas(&["boards", PROJECT]);
+    assert_eq!(list["boards"][0]["id"], "main");
+    assert_eq!(list["boards"][0]["width"], 16);
+    assert_eq!(list["boards"][0]["height"], 20);
+    assert_eq!(canvas(&["inspect", PROJECT]), workspace.inspect());
+    assert_eq!(workspace.inspect()["layers"].as_array().unwrap().len(), 1);
+    workspace.workspace_fails("canvas", &["delete", PROJECT, "rect"]);
+    workspace.workspace_fails("draw", &["boards", PROJECT]);
+}
+
+#[test]
+fn persists_canvas_artboard_edits_with_revisions_and_history() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    assert_eq!(
+        canvas(&["new", PROJECT, "--width", "64", "--height", "32"])["revision"],
+        0
+    );
+    let implicit = canvas(&["boards", PROJECT]);
+    assert_eq!(implicit["boards"][0]["id"], "main");
+    assert_eq!(implicit["boards"][0]["x"].as_f64(), Some(0.0));
+    assert_eq!(implicit["boards"][0]["y"].as_f64(), Some(0.0));
+    assert_eq!(implicit["boards"][0]["width"], 64);
+    assert_eq!(implicit["boards"][0]["height"], 32);
+    assert!(workspace.inspect().get("artboards").is_none());
+
+    assert_eq!(
+        canvas(&[
+            "add-board",
+            PROJECT,
+            "cover",
+            "--name",
+            "Front cover",
+            "--x",
+            "-12.5",
+            "--y",
+            "4.25",
+            "--width",
+            "120",
+            "--height",
+            "90",
+            "--if-revision",
+            "0",
+        ])["revision"],
+        1
+    );
+    let changed = canvas(&["boards", PROJECT]);
+    let cover = &changed["boards"][1];
+    assert_eq!(cover["name"], "Front cover");
+    assert_eq!(cover["x"].as_f64(), Some(-12.5));
+    assert_eq!(cover["y"].as_f64(), Some(4.25));
+    assert_eq!(cover["width"], 120);
+    assert_eq!(cover["height"], 90);
+    assert_eq!(workspace.inspect()["artboards"], changed["boards"]);
+    canvas(&[
+        "set-board",
+        PROJECT,
+        "cover",
+        "--name",
+        "--if-revision",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(
+        canvas(&["boards", PROJECT])["boards"][1]["name"],
+        "--if-revision"
+    );
+    canvas(&["set-board", PROJECT, "cover", "--locked", "true"]);
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for args in [
+        &["remove-board", PROJECT, "cover"][..],
+        &["reorder-board", PROJECT, "cover", "--index", "0"][..],
+        &["set-board", PROJECT, "cover", "--x", "3"][..],
+        &[
+            "set-board",
+            PROJECT,
+            "cover",
+            "--locked",
+            "false",
+            "--if-revision",
+            "2",
+        ][..],
+        &["set-board", PROJECT, "main", "--width", "0"][..],
+        &["set-board", PROJECT, "main", "--width", "2.5"][..],
+        &["set-board", PROJECT, "main", "--x", "NaN"][..],
+        &["set-board", PROJECT, "main"][..],
+    ] {
+        fails(args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    canvas(&["set-board", PROJECT, "cover", "--locked", "false"]);
+    canvas(&["reorder-board", PROJECT, "cover", "--index", "0"]);
+    assert_eq!(canvas(&["boards", PROJECT])["boards"][0]["id"], "cover");
+    canvas(&["undo", PROJECT]);
+    assert_eq!(canvas(&["boards", PROJECT])["boards"][0]["id"], "main");
+    canvas(&["redo", PROJECT]);
+    assert_eq!(canvas(&["boards", PROJECT])["boards"][0]["id"], "cover");
+    canvas(&["remove-board", PROJECT, "main"]);
+    fails(&["remove-board", PROJECT, "cover"]);
+    assert_eq!(
+        canvas(&["boards", PROJECT])["boards"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn exports_named_artboards_and_validated_ranges_without_clobbering() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.create_dot();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let batch = r#"[{"op":"add_board","id":"cover","name":"Front cover","x":10,"y":-4,"width":120,"height":90},{"op":"add_board","id":"last","name":"Last page","x":200,"y":0,"width":60,"height":50}]"#;
+    assert_eq!(canvas(&["apply", PROJECT, batch])["revision"], 2);
+
+    let default = workspace.ok(&["export", PROJECT, "drawing.svg"]);
+    assert!(default.get("board").is_none());
+    assert!(
+        fs::read_to_string(workspace.0.join("drawing.svg"))
+            .unwrap()
+            .contains("viewBox=\"0 0 192 96\"")
+    );
+    let out = workspace.workspace_ok(
+        "vector",
+        &["export", PROJECT, "cover.svg", "--board", "cover"],
+    );
+    assert_eq!(out["board"], "cover");
+    assert_eq!(out["revision"], 2);
+    let file = workspace.0.join("cover.svg");
+    let content = fs::read_to_string(&file).unwrap();
+    assert!(content.contains("viewBox=\"10 -4 120 90\""));
+    assert_eq!(out["bytes"], content.len());
+    let stdout = workspace
+        .workspace_command("canvas", &["export", PROJECT, "-", "--board", "cover"])
+        .output()
+        .unwrap();
+    assert!(stdout.status.success());
+    assert_eq!(
+        String::from_utf8(stdout.stdout).unwrap().trim_end(),
+        content.trim_end()
+    );
+    workspace.fails(&["export", PROJECT, "cover.svg", "--board", "main"]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), content);
+    workspace.fails(&["export", PROJECT, "missing.svg", "--board", "missing"]);
+    assert!(!workspace.0.join("missing.svg").exists());
+
+    let range = canvas(&["export", PROJECT, "sheets", "--range", "3,1"]);
+    assert_eq!(range["revision"], 2);
+    assert_eq!(range["boards"].as_array().unwrap().len(), 2);
+    assert_eq!(range["boards"][0]["id"], "main");
+    assert_eq!(range["boards"][1]["id"], "last");
+    let sheets = workspace.0.join("sheets");
+    let main = sheets.join("01-main.svg");
+    let last = sheets.join("03-last.svg");
+    assert!(main.is_file());
+    assert!(
+        fs::read_to_string(last)
+            .unwrap()
+            .contains("viewBox=\"200 0 60 50\"")
+    );
+    let main_before = fs::read(&main).unwrap();
+    workspace.fails(&["export", PROJECT, "sheets", "--range", "1-3"]);
+    assert_eq!(fs::read(&main).unwrap(), main_before);
+    assert_eq!(fs::read_dir(sheets).unwrap().count(), 2);
+
+    for selector in ["", "0", "4", "1,", "2-1", "1-2,2", "1,1", "+1", "1-"] {
+        workspace.fails(&["export", PROJECT, "invalid", "--range", selector]);
+        assert!(
+            !workspace.0.join("invalid").exists(),
+            "invalid selector {selector:?}"
+        );
+    }
+    workspace.fails(&["export", PROJECT, "-", "--range", "1"]);
+    workspace.fails(&[
+        "export", PROJECT, "invalid", "--board", "main", "--range", "1",
+    ]);
+    workspace.fails(&[
+        "export",
+        PROJECT,
+        "invalid",
+        "--board",
+        "main",
+        "--if-revision",
+        "2",
+    ]);
+    let id = "z".repeat(128);
+    canvas(&[
+        "add-board",
+        PROJECT,
+        &id,
+        "--name",
+        "Long board ID",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "12",
+        "--height",
+        "18",
+    ]);
+    let bounded = canvas(&["export", PROJECT, "long", "--range", "4"]);
+    assert_eq!(bounded["boards"][0]["id"], id);
+    assert!(
+        workspace
+            .0
+            .join("long")
+            .join(format!("04-{}.svg", id))
+            .is_file()
+    );
+    assert!(!workspace.0.join("invalid").exists());
 }

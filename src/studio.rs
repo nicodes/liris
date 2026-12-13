@@ -1,6 +1,7 @@
 mod library;
 
 use std::{
+    borrow::Cow,
     convert::Infallible,
     io::{self, Write},
     net::Ipv4Addr,
@@ -22,7 +23,10 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use liris::{Document, EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile};
+use liris::{
+    Artboard, Document, EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile,
+};
+use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::Semaphore, task::spawn_blocking, time::timeout};
@@ -36,6 +40,7 @@ const MAX_CONNECTIONS: usize = 64;
 const IMPORT_LIMIT: usize = 4 * 1024 * 1024;
 const EDIT_LIMIT: usize = MAX_FILE_BYTES as usize;
 const NEW_LIMIT: usize = 4096;
+const MAX_FILENAME_BYTES: usize = 255;
 const JSON: &str = "application/json";
 const SVG: &str = "image/svg+xml";
 const HTML: &str = "text/html; charset=utf-8";
@@ -234,7 +239,7 @@ impl Studio {
         }
     }
 
-    fn get(&self, path: &str) -> ApiResult<Reply> {
+    fn get(&self, path: &str, query: Option<&str>) -> ApiResult<Reply> {
         if path == "/projects" {
             return Ok(json_reply(StatusCode::OK, self.library.list(&self.info)?));
         }
@@ -266,14 +271,30 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, document))
             }
             "export.svg" => {
+                let board = requested_board(query)?;
                 let snapshot = ProjectFile::new(path)
                     .read()
                     .map_err(ApiError::unavailable)?;
-                let svg = snapshot.document.svg().map_err(ApiError::unavailable)?;
+                let document = &snapshot.document;
+                let (svg, filename) = if let Some(board) = board {
+                    if !document
+                        .artboards()
+                        .iter()
+                        .any(|candidate| candidate.id == board)
+                    {
+                        return Err(ApiError::not_found(format!("unknown artboard {board:?}")));
+                    }
+                    (
+                        document.svg_for_board(&board),
+                        board_filename(&info.filename, &board),
+                    )
+                } else {
+                    (document.svg(), info.filename)
+                };
+                let svg = svg.map_err(ApiError::unavailable)?;
                 let mut reply = response(StatusCode::OK, SVG, svg);
-                // ProjectInfo derives this filename from ASCII alphanumerics and hyphens.
                 let attachment =
-                    HeaderValue::from_str(&format!("attachment; filename=\"{}\"", info.filename))
+                    HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
                         .map_err(ApiError::unavailable)?;
                 reply.headers_mut().insert(CONTENT_DISPOSITION, attachment);
                 Ok(reply)
@@ -389,6 +410,31 @@ impl Post {
             }
         }
     }
+}
+
+fn requested_board(query: Option<&str>) -> ApiResult<Option<Cow<'_, str>>> {
+    let Some(query) = query else { return Ok(None) };
+    let value = query
+        .strip_prefix("board=")
+        .ok_or_else(|| ApiError::invalid("Expected one board=ID query parameter"))?;
+    let id = percent_decode_str(value)
+        .decode_utf8()
+        .map_err(|_| ApiError::invalid("Invalid artboard ID"))?;
+    if !Artboard::is_valid_id(&id) {
+        return Err(ApiError::invalid("Invalid artboard ID"));
+    }
+    Ok(Some(id))
+}
+
+fn board_filename(project_filename: &str, board: &str) -> String {
+    // ProjectInfo supplies an ASCII slug and Artboard validates IDs before
+    // this function runs, so slicing the slug cannot split a code point.
+    let stem = project_filename
+        .strip_suffix(".svg")
+        .expect("project SVG filename");
+    let available = MAX_FILENAME_BYTES - ".svg".len() - 1 - board.len();
+    let stem = stem[..stem.len().min(available)].trim_end_matches('-');
+    format!("{stem}-{board}.svg")
 }
 
 fn project_route(path: &str) -> (Option<&str>, &str) {
@@ -535,7 +581,8 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return Ok(response(StatusCode::OK, media, bytes));
             }
             let path = path.to_owned();
-            blocking(move || studio.get(&path)).await
+            let query = parts.uri.query().map(str::to_owned);
+            blocking(move || studio.get(&path, query.as_deref())).await
         }
         Method::POST => {
             let action = Post::from_path(path)?;

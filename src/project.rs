@@ -38,6 +38,16 @@ impl Snapshot {
         store(path, svg.as_bytes(), false)?;
         Ok(svg.len())
     }
+
+    /// Writes a single artboard as SVG without replacing an existing file.
+    pub fn write_svg_for_board(&self, path: &Path, id: &str) -> Result<usize, ProjectError> {
+        let svg = self
+            .document
+            .svg_for_board(id)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, svg.as_bytes(), false)?;
+        Ok(svg.len())
+    }
 }
 
 /// A validated sequence of edit commands. Targets are resolved against the
@@ -558,6 +568,21 @@ mod tests {
         assert_eq!(bytes.len(), limit - one_entry - 1);
         assert_eq!(project.future.len(), 1);
         assert_eq!(project.future.front().unwrap().inspect()["width"], 30);
+    }
+
+    #[test]
+    fn named_artboard_export_does_not_replace_a_competing_file() {
+        let directory = TestDirectory::new();
+        let snapshot = Snapshot {
+            revision: 0,
+            document: Document::new(64, 32).unwrap(),
+        };
+        let output = directory.0.join("01-main.svg");
+        fs::write(&output, b"existing file").unwrap();
+
+        assert!(snapshot.write_svg_for_board(&output, "main").is_err());
+        assert_eq!(fs::read(&output).unwrap(), b"existing file");
+        assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
     }
 
     #[test]

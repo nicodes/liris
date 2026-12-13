@@ -5,11 +5,14 @@ use std::{collections::HashSet, fmt::Write};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+mod artboards;
 mod bounds;
 mod groups;
 mod path;
 mod project;
 mod svg_import;
+pub use artboards::Artboard;
+use artboards::BoardPatch;
 pub use bounds::Bounds;
 use groups::{Group, Matrix};
 use path::PathData;
@@ -23,6 +26,8 @@ pub struct Document {
     layers: Vec<Layer>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     groups: Vec<Group>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artboards: Option<Vec<Artboard>>,
     selection: Option<String>,
 }
 
@@ -34,6 +39,8 @@ struct DocumentData {
     layers: Vec<Layer>,
     #[serde(default)]
     groups: Vec<Group>,
+    #[serde(default, deserialize_with = "present")]
+    artboards: Option<Vec<Artboard>>,
     selection: Option<String>,
 }
 
@@ -46,6 +53,7 @@ impl TryFrom<DocumentData> for Document {
             height: data.height,
             layers: data.layers,
             groups: data.groups,
+            artboards: data.artboards,
             selection: data.selection,
         };
         document.validate()?;
@@ -204,10 +212,40 @@ enum Change {
     Unclip {
         id: String,
     },
+    AddBoard {
+        id: String,
+        name: String,
+        x: f64,
+        y: f64,
+        width: u32,
+        height: u32,
+    },
+    SetBoard {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        x: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        y: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        width: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        height: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        locked: Option<bool>,
+    },
+    RemoveBoard {
+        id: String,
+    },
+    ReorderBoard {
+        id: String,
+        index: usize,
+    },
 }
 
 impl Change {
-    fn id_mut(&mut self) -> &mut String {
+    fn layer_or_group_id_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Create { id, .. }
             | Self::Move { id, .. }
@@ -221,7 +259,11 @@ impl Change {
             | Self::Ungroup { id, .. }
             | Self::Transform { id, .. }
             | Self::Clip { id, .. }
-            | Self::Unclip { id, .. } => id,
+            | Self::Unclip { id, .. } => Some(id),
+            Self::AddBoard { .. }
+            | Self::SetBoard { .. }
+            | Self::RemoveBoard { .. }
+            | Self::ReorderBoard { .. } => None,
         }
     }
 }
@@ -263,6 +305,7 @@ impl Document {
             height,
             layers: Vec::new(),
             groups: Vec::new(),
+            artboards: None,
             selection: None,
         })
     }
@@ -285,8 +328,9 @@ impl Document {
         let mut candidate = self.clone();
         for (index, change) in changes.into_iter().enumerate() {
             let result = change.and_then(|mut change| {
-                let id = change.id_mut();
-                if id == "@selection" {
+                if let Some(id) = change.layer_or_group_id_mut()
+                    && id == "@selection"
+                {
                     *id = self.resolve_selection(id)?.to_owned();
                 }
                 match &mut change {
@@ -326,11 +370,35 @@ impl Document {
         Ok(path.points())
     }
 
+    /// Exports the first artboard in document order.
     pub fn svg(&self) -> Result<String, String> {
+        self.svg_viewport(None)
+    }
+
+    /// Exports the viewport with the supplied artboard ID.
+    pub fn svg_for_board(&self, id: &str) -> Result<String, String> {
+        self.svg_viewport(Some(id))
+    }
+
+    fn svg_viewport(&self, id: Option<&str>) -> Result<String, String> {
         self.validate()?;
+        let boards = self.artboards();
+        let board = match id {
+            None => &boards[0],
+            Some(id) => boards
+                .iter()
+                .find(|board| board.id == id)
+                .ok_or_else(|| format!("unknown artboard {id:?}"))?,
+        };
+        let Artboard {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } = board;
         let mut output = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">\n",
-            self.width, self.height, self.width, self.height
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"{x} {y} {width} {height}\">\n",
         );
         self.write_svg_layers(&mut output)?;
         output.push_str("</svg>\n");
@@ -490,6 +558,47 @@ impl Document {
             Change::Transform { id, matrix } => self.transform(&id, matrix)?,
             Change::Clip { id, mask } => self.set_clip(&id, Some(mask))?,
             Change::Unclip { id } => self.set_clip(&id, None)?,
+            Change::AddBoard {
+                id,
+                name,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                self.add_board(Artboard {
+                    id,
+                    name,
+                    x,
+                    y,
+                    width,
+                    height,
+                    locked: false,
+                })?;
+            }
+            Change::SetBoard {
+                id,
+                name,
+                x,
+                y,
+                width,
+                height,
+                locked,
+            } => {
+                self.set_board(
+                    &id,
+                    BoardPatch {
+                        name,
+                        x,
+                        y,
+                        width,
+                        height,
+                        locked,
+                    },
+                )?;
+            }
+            Change::RemoveBoard { id } => self.remove_board(&id)?,
+            Change::ReorderBoard { id, index } => self.reorder_board(&id, index)?,
         }
         Ok(())
     }
@@ -544,6 +653,7 @@ impl Document {
         {
             return Err(format!("selection refers to unknown layer {selection:?}"));
         }
+        self.validate_artboards()?;
         self.validate_hierarchy()
     }
 }
