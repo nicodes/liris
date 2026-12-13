@@ -48,6 +48,11 @@ const VERBS: &[&str] = &[
     "duplicate",
     "delete",
     "reorder",
+    "group",
+    "ungroup",
+    "transform",
+    "clip",
+    "unclip",
     "apply",
     "undo",
     "redo",
@@ -67,6 +72,7 @@ fn option(name: &str, kind: &str, required: bool) -> Value {
 
 fn describe(verb: &str) -> Result<Value> {
     let layer = || argument("id", "layer-id", true);
+    let group = || argument("group_id", "group-id", true);
     let x = || option("x", "number", true);
     let y = || option("y", "number", true);
     let appearance = || {
@@ -121,7 +127,7 @@ fn describe(verb: &str) -> Result<Value> {
         "select" => (vec![layer()], vec![], "ID", "drawing.json mark".into()),
         "selection" => (vec![], vec![], "", "drawing.json".into()),
         "inspect" => (
-            vec![argument("id", "layer-id", false)],
+            vec![argument("id", "layer-or-group-id", false)],
             vec![],
             "[ID]",
             "drawing.json".into(),
@@ -170,6 +176,39 @@ fn describe(verb: &str) -> Result<Value> {
             vec![option("index", "nonnegative-integer", true)],
             "ID --index N",
             "drawing.json mark --index 0".into(),
+        ),
+        "group" => (
+            vec![
+                argument("group_id", "new-group-id", true),
+                json!({"name":"members","type":"layer-or-group-id","required":true,"variadic":true,"minimum":2}),
+            ],
+            vec![],
+            "GROUP_ID MEMBER MEMBER [MEMBER ...]",
+            "drawing.json logo mark label".into(),
+        ),
+        "ungroup" | "unclip" => (
+            vec![group()],
+            vec![],
+            "GROUP_ID",
+            "drawing.json logo".into(),
+        ),
+        "transform" => (
+            vec![argument("id", "layer-or-group-id", true)],
+            vec![
+                option("matrix", "comma-separated-affine-matrix", false),
+                option("translate", "comma-separated-coordinate-pair", false),
+                option("rotate", "degrees", false),
+                option("scale", "comma-separated-coordinate-pair", false),
+                option("origin", "comma-separated-coordinate-pair", false),
+            ],
+            "ID (--matrix A,B,C,D,E,F | --translate X,Y | --rotate DEGREES [--origin X,Y] | --scale X,Y [--origin X,Y])",
+            "drawing.json logo --rotate 30 --origin 40,20".into(),
+        ),
+        "clip" => (
+            vec![group(), argument("mask_id", "direct-child-layer-id", true)],
+            vec![],
+            "GROUP_ID MASK_ID",
+            "drawing.json logo mask".into(),
         ),
         "apply" => (
             vec![argument("source", "json-array-or-stdin", true)],
@@ -227,6 +266,40 @@ fn describe(verb: &str) -> Result<Value> {
             );
             description["batch_example"] = serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap();
         }
+        "group" => {
+            description["members"] = json!(
+                "Use at least two sibling layers or groups. The group retains their paint order and occupies the frontmost member's position."
+            );
+            description["batch_example"] =
+                json!([{"op":"group","id":"logo","members":["mark","label"]}]);
+        }
+        "ungroup" => {
+            description["behavior"] = json!(
+                "Unclip the group first if needed. Ungrouping composes the group transform into its direct members."
+            );
+            description["batch_example"] = json!([{"op":"ungroup","id":"logo"}]);
+        }
+        "unclip" => {
+            description["behavior"] =
+                json!("Releases the mask and preserves the group and member order.");
+            description["batch_example"] = json!([{"op":"unclip","id":"logo"}]);
+        }
+        "transform" => {
+            description["exactly_one_of"] =
+                json!(["--matrix", "--translate", "--rotate", "--scale"]);
+            description["origin_requires_one_of"] = json!(["--rotate", "--scale"]);
+            description["coordinates"] = json!(
+                "Transforms pre-multiply the current matrix in parent space. Matrix order is SVG a,b,c,d,e,f. Positive rotation is clockwise, and the default origin is 0,0."
+            );
+            description["batch_example"] =
+                json!([{"op":"transform","id":"logo","matrix":[1,0,0,1,20,12]}]);
+        }
+        "clip" => {
+            description["behavior"] = json!(
+                "Uses the geometry of a direct child layer as the mask. Clears its fill and stroke and moves it to the back. Fill added afterward paints below the clipped content. Stroke paints above it."
+            );
+            description["batch_example"] = json!([{"op":"clip","id":"logo","mask":"mask"}]);
+        }
         "apply" => {
             description["operations"] = json!([
                 "create",
@@ -236,7 +309,12 @@ fn describe(verb: &str) -> Result<Value> {
                 "set",
                 "duplicate",
                 "delete",
-                "reorder"
+                "reorder",
+                "group",
+                "ungroup",
+                "transform",
+                "clip",
+                "unclip"
             ]);
             description["batch_example"] = serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap();
         }
@@ -262,6 +340,7 @@ fn help() -> Value {
         "coordinates":"Pixels from the top left. Reorder index 0 is the back layer.",
         "paint_options":"--fill PAINT --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none.",
         "path_options":"Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use liris draw points to inspect path points, liris draw move-point to edit a local coordinate pair, and liris draw set --d to replace path geometry.",
+        "group_options":"Use liris draw inspect to inspect a layer or group. A clip mask is a direct child layer of the group. Selection remains on layers.",
         "edit_options":"--if-revision N rejects stale writes. Use @selection for the active layer ID.",
         "example_batch":serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap()
     })
@@ -313,12 +392,8 @@ fn props(args: &[String]) -> Result<Value> {
     }
     Ok(p)
 }
-fn get_layer(doc: &Value, id: &str) -> Result<Value> {
-    doc["layers"]
-        .as_array()
-        .and_then(|layers| layers.iter().find(|l| l["id"] == id))
-        .cloned()
-        .ok_or_else(|| format!("Unknown layer {id}"))
+fn find_entry<'a>(entries: &'a Value, id: &str) -> Option<&'a Value> {
+    entries.as_array()?.iter().find(|entry| entry["id"] == id)
 }
 fn resolve<'a>(doc: &'a Value, id: &'a str) -> Result<&'a str> {
     if id == "@selection" {
@@ -329,6 +404,84 @@ fn resolve<'a>(doc: &'a Value, id: &'a str) -> Result<&'a str> {
         Ok(id)
     }
 }
+fn finite_number(value: &str, flag: &str) -> Result<f64> {
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| format!("Expected a finite number for {flag}"))
+}
+
+fn numbers<const N: usize>(value: &str, flag: &str) -> Result<[f64; N]> {
+    let mut parts = value.split(',');
+    let mut values = [0.0; N];
+    let wrong_count = || format!("Expected {N} comma-separated numbers for {flag}");
+    for value in &mut values {
+        *value = finite_number(parts.next().ok_or_else(wrong_count)?, flag)?;
+    }
+    if parts.next().is_some() {
+        return Err(wrong_count());
+    }
+    Ok(values)
+}
+
+fn transform_matrix(args: &[String]) -> Result<[f64; 6]> {
+    if !args.len().is_multiple_of(2) {
+        return Err("Expected a value for each transform option".into());
+    }
+    let mut matrix = None;
+    let mut origin = None;
+    let mut allows_origin = false;
+    for pair in args.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let value = &pair[1];
+        if flag == "--origin" {
+            if origin.is_some() {
+                return Err("Repeated --origin".into());
+            }
+            origin = Some(numbers::<2>(value, flag)?);
+            continue;
+        }
+        if matrix.is_some() {
+            return Err(
+                "Provide exactly one of --matrix, --translate, --rotate, or --scale".into(),
+            );
+        }
+        allows_origin = matches!(flag, "--scale" | "--rotate");
+        matrix = Some(match flag {
+            "--matrix" => numbers(value, flag)?,
+            "--translate" => {
+                let [x, y] = numbers(value, flag)?;
+                [1.0, 0.0, 0.0, 1.0, x, y]
+            }
+            "--rotate" => {
+                let degrees = finite_number(value, flag)?;
+                let (sin, cos) = (degrees % 360.0).to_radians().sin_cos();
+                [cos, sin, -sin, cos, 0.0, 0.0]
+            }
+            "--scale" => {
+                let [x, y] = numbers(value, flag)?;
+                [x, 0.0, 0.0, y, 0.0, 0.0]
+            }
+            _ => return Err(format!("Unknown transform option {flag}")),
+        });
+    }
+    let mut matrix =
+        matrix.ok_or("Provide exactly one of --matrix, --translate, --rotate, or --scale")?;
+    if let Some([x, y]) = origin {
+        if !allows_origin {
+            return Err("--origin requires --rotate or --scale".into());
+        }
+        matrix[4] = x - (matrix[0] * x + matrix[2] * y);
+        matrix[5] = y - (matrix[1] * x + matrix[3] * y);
+    }
+    if !matrix.iter().all(|entry| entry.is_finite()) {
+        return Err("Transform matrix must contain finite numbers".into());
+    }
+    Ok(matrix)
+}
+
 fn steps(op: &str, a: &[String]) -> Result<Vec<Value>> {
     let mut v = match (op, a) {
         ("apply", [source]) => {
@@ -350,8 +503,14 @@ fn steps(op: &str, a: &[String]) -> Result<Vec<Value>> {
             p["id"] = json!(id);
             p
         }
-        ("delete" | "select", [id]) => json!({"id":id}),
+        ("delete" | "select" | "ungroup" | "unclip", [id]) => json!({"id":id}),
         ("duplicate", [id, new_id]) => json!({"id":id,"new_id":new_id}),
+        ("group", [id, members @ ..]) if members.len() >= 2 => {
+            json!({"id":id,"members":members})
+        }
+        ("group", _) => return Err("Expected a group ID and at least two members".into()),
+        ("transform", [id, flags @ ..]) => json!({"id":id,"matrix":transform_matrix(flags)?}),
+        ("clip", [id, mask]) => json!({"id":id,"mask":mask}),
         _ => {
             return Err(format!(
                 "Unknown command or arguments for {op}. Run liris draw help"
@@ -461,13 +620,21 @@ fn run() -> Result<Option<Value>> {
                 info["revision"] = json!(revision);
                 Ok(Some(info))
             }
-            ("inspect", [id]) => Ok(Some(get_layer(&document, resolve(&document, id)?)?)),
+            ("inspect", [id]) => {
+                let id = resolve(&document, id)?;
+                let entry = find_entry(&document["layers"], id)
+                    .or_else(|| find_entry(&document["groups"], id))
+                    .ok_or_else(|| format!("Unknown layer or group {id}"))?;
+                Ok(Some(entry.clone()))
+            }
             ("points", [id]) => {
                 let points = snapshot.document.points(resolve(&document, id)?)?;
                 Ok(Some(json!({"revision": revision, "points": points})))
             }
             ("selection", []) => Ok(Some(match document["selection"].as_str() {
-                Some(id) => get_layer(&document, id)?,
+                Some(id) => find_entry(&document["layers"], id)
+                    .cloned()
+                    .ok_or_else(|| format!("Unknown layer {id}"))?,
                 None => Value::Null,
             })),
             ("export", [target]) if target == "-" => {

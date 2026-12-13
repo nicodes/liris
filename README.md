@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b6706de8a708e6df71fe9224e28755a1bd739a08fa8ed151d1a85f74b858a267 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ebe07cdeb1aca66cef1a9029b29ddd6edc221d3189d980e6ee4f0f28ac890bb7 -->
 
 # Liris
 
@@ -40,6 +40,27 @@ liris draw export imported.json revised.svg
 ```
 
 The importer accepts UTF-8 SVG up to 4 MiB with a whole-pixel viewport. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. Each imported path has a 512 KiB and 32,768 segment limit. It flattens simple groups and supports translation, positive axis scaling, solid paint, and nonzero or even-odd fill rules. Imported path coordinates remain local to the original SVG frame. Unsupported features such as elliptical arcs, text, external images, gradients and rotations produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
+
+## Group, transform and clip
+
+Group siblings by ID. Membership follows the original paint order, with the group occupying the position of its frontmost member. Groups can contain groups. Use a leaf layer for the active selection.
+
+```sh
+liris draw group lake.json landscape sun ridge
+liris draw transform lake.json landscape --scale 0.8,0.8 --origin 480,360
+liris draw transform lake.json landscape --rotate 8 --origin 480,360
+liris draw create lake.json rectangle window --x 100 --y 60 --width 760 --height 600
+liris draw group lake.json framed landscape window
+liris draw clip lake.json framed window
+liris draw inspect lake.json framed
+liris draw export lake.json framed.svg
+liris draw unclip lake.json framed
+liris draw ungroup lake.json framed
+```
+
+Use exactly one of `--translate X,Y`, `--rotate DEGREES`, `--scale X,Y` or `--matrix a,b,c,d,e,f` with `transform`. Transforms apply in the parent's coordinate space. Positive angles turn clockwise. Rotations and scaling use the origin (0, 0) by default. The six matrix numbers follow SVG order. Use `inspect` to read the accumulated matrix on an individual object.
+
+Clipping uses a shape or path directly inside the group. It clears the mask's fill and stroke and moves it behind the other members. You can set a new fill behind the artwork or stroke in front. Releasing the clip keeps its current paint. Undo the clip to restore the earlier paint and order. Unclip before ungrouping. Ungrouping carries transforms over to the children. Keep the native project to preserve editable groups and masks.
 
 ## Batch edits
 

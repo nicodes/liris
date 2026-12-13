@@ -616,6 +616,7 @@ fn to_layer(
         d,
         view_width: matches!(kind, Shape::Path).then_some(width),
         view_height: matches!(kind, Shape::Path).then_some(height),
+        transform: None,
         opacity: paint.opacity,
         visible: paint.visible && paint.displayed,
         locked: false,

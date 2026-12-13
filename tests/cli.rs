@@ -912,3 +912,282 @@ fn stdin_batch_uses_the_selection_at_commit_without_holding_a_lock() {
         "#224466"
     );
 }
+
+#[test]
+fn discovers_grouping_commands_and_batch_operations() {
+    let workspace = Workspace::new();
+    let help = workspace.ok(&["--help"]);
+    let apply = workspace.ok(&["describe", "apply"]);
+    for verb in ["group", "ungroup", "transform", "clip", "unclip"] {
+        let description = workspace.ok(&[verb, "--help"]);
+        assert_eq!(help["commands"][verb], description["syntax"]);
+        assert_eq!(description["batch_example"][0]["op"], verb);
+        assert!(
+            apply["operations"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(verb))
+        );
+        assert!(
+            description["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|option| option["name"] == "--if-revision")
+        );
+    }
+    let group = workspace.ok(&["describe", "group"]);
+    assert_eq!(group["arguments"][2]["minimum"], 2);
+    assert_eq!(group["arguments"][2]["variadic"], true);
+    let transform = workspace.ok(&["describe", "transform"]);
+    assert_eq!(
+        transform["exactly_one_of"],
+        serde_json::json!(["--matrix", "--translate", "--rotate", "--scale"])
+    );
+    assert_eq!(
+        transform["origin_requires_one_of"],
+        serde_json::json!(["--rotate", "--scale"])
+    );
+}
+
+#[test]
+fn groups_and_clips_nested_transforms_through_saved_projects() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.create_dot();
+    workspace.ok(&["duplicate", PROJECT, "dot", "copy"]);
+    workspace.ok(&["duplicate", PROJECT, "dot", "mask"]);
+    workspace.ok(&["select", PROJECT, "dot"]);
+
+    let alias = Command::new(env!("CARGO_BIN_EXE_liris"))
+        .current_dir(&workspace.0)
+        .args([
+            "vector",
+            "group",
+            PROJECT,
+            "inner",
+            "copy",
+            "@selection",
+            "--if-revision",
+            "4",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        alias.status.success(),
+        "{}",
+        String::from_utf8_lossy(&alias.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&alias.stdout).unwrap()["revision"],
+        5
+    );
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "inner"])["members"],
+        serde_json::json!(["dot", "copy"])
+    );
+    workspace.ok(&["group", PROJECT, "outer", "inner", "mask"]);
+    assert_eq!(workspace.ok(&["selection", PROJECT])["id"], "dot");
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "@selection"])["id"],
+        "dot"
+    );
+
+    workspace.ok(&["transform", PROJECT, "inner", "--translate", "10,20"]);
+    workspace.ok(&["transform", PROJECT, "inner", "--matrix", "2,0,0,2,0,0"]);
+    let inner = workspace.ok(&["inspect", PROJECT, "inner"]);
+    assert_matrix(&inner["transform"], [2.0, 0.0, 0.0, 2.0, 20.0, 40.0]);
+    workspace.ok(&[
+        "transform",
+        PROJECT,
+        "outer",
+        "--origin",
+        "4,5",
+        "--scale",
+        "2,3",
+    ]);
+    let outer = workspace.ok(&["inspect", PROJECT, "outer"]);
+    assert_matrix(&outer["transform"], [2.0, 0.0, 0.0, 3.0, -4.0, -10.0]);
+    workspace.ok(&[
+        "transform",
+        PROJECT,
+        "@selection",
+        "--rotate",
+        "90",
+        "--origin",
+        "1,2",
+    ]);
+    assert_matrix(
+        &workspace.ok(&["inspect", PROJECT, "dot"])["transform"],
+        [0.0, 1.0, -1.0, 0.0, 3.0, 1.0],
+    );
+
+    workspace.ok(&["select", PROJECT, "mask"]);
+    let clipped = workspace.ok(&[
+        "clip",
+        PROJECT,
+        "outer",
+        "@selection",
+        "--if-revision",
+        "11",
+    ]);
+    assert_eq!(clipped["revision"], 12);
+    assert_eq!(workspace.ok(&["inspect", PROJECT, "outer"])["clip"], "mask");
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "outer"])["members"],
+        serde_json::json!(["mask", "inner"])
+    );
+    let mask = workspace.ok(&["inspect", PROJECT, "mask"]);
+    assert_eq!(mask["fill"], "none");
+    assert_eq!(mask["stroke"], "none");
+    workspace.ok(&["export", PROJECT, "grouped.svg"]);
+    let svg = fs::read_to_string(workspace.0.join("grouped.svg")).unwrap();
+    let outer_svg = svg
+        .find(r#"<g id="outer" transform="matrix(2 0 0 3 -4 -10)""#)
+        .unwrap();
+    let inner_svg = svg
+        .find(r#"<g id="inner" transform="matrix(2 0 0 2 20 40)""#)
+        .unwrap();
+    assert!(outer_svg < inner_svg);
+    assert!(svg.contains("<clipPath"));
+    assert!(svg.contains(r#"clip-path="url("#));
+    let leaf = svg[inner_svg..]
+        .split_once(r#"<ellipse id="dot""#)
+        .unwrap()
+        .1;
+    assert!(
+        leaf.split_once("/>")
+            .unwrap()
+            .0
+            .contains(r#"transform="matrix("#)
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for args in [
+        &["select", PROJECT, "outer"][..],
+        &["clip", PROJECT, "outer", "dot"][..],
+        &["ungroup", PROJECT, "outer"][..],
+        &["unclip", PROJECT, "outer", "--if-revision", "11"][..],
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"unclip","id":"outer"},{"op":"clip","id":"outer","mask":"inner"}]"#,
+        ][..],
+    ] {
+        workspace.fails(args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    workspace.ok(&["undo", PROJECT]);
+    assert!(workspace.ok(&["inspect", PROJECT, "outer"])["clip"].is_null());
+    workspace.ok(&["redo", PROJECT]);
+    assert_eq!(workspace.ok(&["inspect", PROJECT, "outer"])["clip"], "mask");
+    workspace.ok(&[
+        "set", PROJECT, "mask", "--fill", "#aabbcc", "--stroke", "#112233",
+    ]);
+    workspace.ok(&["export", PROJECT, "painted-mask.svg"]);
+    let svg = fs::read_to_string(workspace.0.join("painted-mask.svg")).unwrap();
+    let foreground = svg.find(r#"<g id="inner""#).unwrap();
+    assert!(svg.rfind(r##"fill="#aabbcc""##).unwrap() < foreground);
+    assert!(svg.rfind(r##"stroke="#112233""##).unwrap() > foreground);
+    workspace.ok(&["unclip", PROJECT, "outer"]);
+    let released = workspace.ok(&["inspect", PROJECT, "outer"]);
+    assert!(released["clip"].is_null());
+    assert_eq!(released["members"], serde_json::json!(["mask", "inner"]));
+    let mask = workspace.ok(&["inspect", PROJECT, "mask"]);
+    assert_eq!(mask["fill"], "#aabbcc");
+    assert_eq!(mask["stroke"], "#112233");
+    workspace.ok(&["ungroup", PROJECT, "outer"]);
+    assert_matrix(
+        &workspace.ok(&["inspect", PROJECT, "inner"])["transform"],
+        [4.0, 0.0, 0.0, 6.0, 36.0, 110.0],
+    );
+    workspace.ok(&["set", PROJECT, "dot", "--fill", "#224466"]);
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "dot"])["fill"],
+        "#224466"
+    );
+    workspace.fails(&["inspect", PROJECT, "outer"]);
+}
+
+fn assert_matrix(actual: &Value, expected: [f64; 6]) {
+    let entries = actual.as_array().expect("inspect returns matrix entries");
+    assert_eq!(entries.len(), expected.len());
+    for (entry, value) in entries.iter().zip(expected) {
+        assert!(
+            (entry.as_f64().unwrap() - value).abs() < 1e-10,
+            "{actual} differs from {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_group_and_transform_edits_without_writing() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.create_dot();
+    workspace.ok(&["duplicate", PROJECT, "dot", "copy"]);
+    workspace.ok(&["set", PROJECT, "dot", "--locked", "true"]);
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+
+    for args in [
+        &["group", PROJECT, "team", "copy"][..],
+        &["group", PROJECT, "team", "copy", "copy"][..],
+        &["group", PROJECT, "team", "dot", "copy"][..],
+        &["group", PROJECT, "team", "copy", "missing"][..],
+        &["transform", PROJECT, "dot", "--translate", "10,20"][..],
+        &["transform", PROJECT, "copy", "--matrix", "1,0,0,1,0"][..],
+        &["transform", PROJECT, "copy", "--matrix", "1,0,0,1,0,0,0"][..],
+        &["transform", PROJECT, "copy", "--matrix", "1,0,0,0,0,0"][..],
+        &["transform", PROJECT, "copy", "--rotate", "NaN"][..],
+        &["transform", PROJECT, "copy", "--translate", "0,inf"][..],
+        &[
+            "transform",
+            PROJECT,
+            "copy",
+            "--scale",
+            "2,3",
+            "--translate",
+            "1,1",
+        ][..],
+        &[
+            "transform",
+            PROJECT,
+            "copy",
+            "--translate",
+            "1,1",
+            "--origin",
+            "2,2",
+        ][..],
+        &[
+            "transform",
+            PROJECT,
+            "copy",
+            "--rotate",
+            "30",
+            "--origin",
+            "2,2",
+            "--origin",
+            "1,1",
+        ][..],
+        &["transform", PROJECT, "copy", "--rotate"][..],
+        &["transform", PROJECT, "copy"][..],
+    ] {
+        workspace.fails(args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    workspace.ok(&["set", PROJECT, "dot", "--locked", "false"]);
+    workspace.ok(&["group", PROJECT, "team", "dot", "copy"]);
+    workspace.ok(&["set", PROJECT, "dot", "--locked", "true"]);
+    let before = fs::read(&path).unwrap();
+    for args in [
+        &["transform", PROJECT, "team", "--translate", "10,20"][..],
+        &["ungroup", PROJECT, "team"][..],
+        &["clip", PROJECT, "team", "copy"][..],
+    ] {
+        workspace.fails(args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}

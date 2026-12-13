@@ -5,9 +5,11 @@ use std::{collections::HashSet, fmt::Write};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+mod groups;
 mod path;
 mod project;
 mod svg_import;
+use groups::{Group, Matrix};
 use path::PathData;
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 
@@ -17,6 +19,8 @@ pub struct Document {
     width: u32,
     height: u32,
     layers: Vec<Layer>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<Group>,
     selection: Option<String>,
 }
 
@@ -26,6 +30,8 @@ struct DocumentData {
     width: u32,
     height: u32,
     layers: Vec<Layer>,
+    #[serde(default)]
+    groups: Vec<Group>,
     selection: Option<String>,
 }
 
@@ -37,6 +43,7 @@ impl TryFrom<DocumentData> for Document {
             width: data.width,
             height: data.height,
             layers: data.layers,
+            groups: data.groups,
             selection: data.selection,
         };
         document.validate()?;
@@ -78,6 +85,8 @@ struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     view_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transform: Option<Matrix>,
     opacity: f64,
     visible: bool,
     locked: bool,
@@ -175,6 +184,24 @@ enum Change {
         id: String,
         index: usize,
     },
+    Group {
+        id: String,
+        members: Vec<String>,
+    },
+    Ungroup {
+        id: String,
+    },
+    Transform {
+        id: String,
+        matrix: Matrix,
+    },
+    Clip {
+        id: String,
+        mask: String,
+    },
+    Unclip {
+        id: String,
+    },
 }
 
 impl Change {
@@ -187,7 +214,12 @@ impl Change {
             | Self::Delete { id }
             | Self::Select { id }
             | Self::Duplicate { id, .. }
-            | Self::Reorder { id, .. } => id,
+            | Self::Reorder { id, .. }
+            | Self::Group { id, .. }
+            | Self::Ungroup { id, .. }
+            | Self::Transform { id, .. }
+            | Self::Clip { id, .. }
+            | Self::Unclip { id, .. } => id,
         }
     }
 }
@@ -228,6 +260,7 @@ impl Document {
             width,
             height,
             layers: Vec::new(),
+            groups: Vec::new(),
             selection: None,
         })
     }
@@ -254,7 +287,22 @@ impl Document {
                 if id == "@selection" {
                     *id = self.resolve_selection(id)?.to_owned();
                 }
-                candidate.apply(change)
+                match &mut change {
+                    Change::Group { members, .. } => {
+                        for member in members
+                            .iter_mut()
+                            .filter(|member| member.as_str() == "@selection")
+                        {
+                            *member = self.resolve_selection(member)?.to_owned();
+                        }
+                    }
+                    Change::Clip { mask, .. } if mask == "@selection" => {
+                        *mask = self.resolve_selection(mask)?.to_owned();
+                    }
+                    _ => {}
+                }
+                candidate.apply(change)?;
+                candidate.validate_hierarchy()
             });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
@@ -282,9 +330,7 @@ impl Document {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">\n",
             self.width, self.height, self.width, self.height
         );
-        for layer in self.layers.iter().filter(|layer| layer.visible) {
-            layer.write_svg(&mut output);
-        }
+        self.write_svg_layers(&mut output)?;
         output.push_str("</svg>\n");
         Ok(output)
     }
@@ -321,6 +367,7 @@ impl Document {
                     d,
                     view_width: matches!(kind, Shape::Path).then_some(width),
                     view_height: matches!(kind, Shape::Path).then_some(height),
+                    transform: None,
                     opacity,
                     visible,
                     locked,
@@ -408,6 +455,7 @@ impl Document {
                 layer.validate()?;
             }
             Change::Delete { id } => {
+                self.require_root_layer(&id, "delete")?;
                 let index = self.unlocked_index(&id)?;
                 self.layers.remove(index);
                 if self.selection.as_deref() == Some(&id) {
@@ -419,19 +467,27 @@ impl Document {
                 self.selection = Some(id);
             }
             Change::Duplicate { id, new_id } => {
+                self.require_root_layer(&id, "duplicate")?;
                 let index = self.unlocked_index(&id)?;
                 let mut layer = self.layers[index].clone();
                 layer.id = new_id;
                 self.append(layer)?;
             }
             Change::Reorder { id, index } => {
+                self.require_root_layer(&id, "reorder")?;
                 let current = self.unlocked_index(&id)?;
                 if index >= self.layers.len() {
                     return Err(format!("layer index {index} is out of bounds"));
                 }
+                self.require_root_layer(&self.layers[index].id, "reorder into a group")?;
                 let layer = self.layers.remove(current);
                 self.layers.insert(index, layer);
             }
+            Change::Group { id, members } => self.group(id, members)?,
+            Change::Ungroup { id } => self.ungroup(&id)?,
+            Change::Transform { id, matrix } => self.transform(&id, matrix)?,
+            Change::Clip { id, mask } => self.set_clip(&id, Some(mask))?,
+            Change::Unclip { id } => self.set_clip(&id, None)?,
         }
         Ok(())
     }
@@ -461,7 +517,9 @@ impl Document {
 
     fn append(&mut self, layer: Layer) -> Result<(), String> {
         layer.validate()?;
-        if self.layers.iter().any(|existing| existing.id == layer.id) {
+        if self.layers.iter().any(|existing| existing.id == layer.id)
+            || self.groups.iter().any(|group| group.id == layer.id)
+        {
             return Err(format!("duplicate layer ID {:?}", layer.id));
         }
         self.layers.push(layer);
@@ -484,7 +542,7 @@ impl Document {
         {
             return Err(format!("selection refers to unknown layer {selection:?}"));
         }
-        Ok(())
+        self.validate_hierarchy()
     }
 }
 
@@ -582,7 +640,7 @@ impl Layer {
         Ok(())
     }
 
-    fn write_svg(&self, output: &mut String) {
+    fn write_svg(&self, output: &mut String, clip: bool) {
         let geometry = match self.kind {
             Shape::Rectangle => format!(
                 "rect id=\"{}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
@@ -600,17 +658,41 @@ impl Layer {
             }
             Shape::Path => {
                 let d = self.d.as_ref().expect("validated path data").as_str();
-                let scale_x = self.width / self.view_width.expect("validated view width");
-                let scale_y = self.height / self.view_height.expect("validated view height");
-                format!(
-                    "path id=\"{}\" d=\"{d}\" transform=\"translate({} {}) scale({scale_x} {scale_y})\"",
-                    self.id, self.x, self.y
-                )
+                format!("path id=\"{}\" d=\"{d}\"", self.id)
             }
         };
+        write!(output, "  <{geometry}").expect("writing to a String is infallible");
+        let path = matches!(self.kind, Shape::Path);
+        if self.transform.is_some() || path {
+            output.push_str(" transform=\"");
+            if let Some(matrix) = self.transform {
+                matrix.write_svg(output);
+                if path {
+                    output.push(' ');
+                }
+            }
+            if path {
+                let scale_x = self.width / self.view_width.expect("validated view width");
+                let scale_y = self.height / self.view_height.expect("validated view height");
+                write!(
+                    output,
+                    "translate({} {}) scale({scale_x} {scale_y})",
+                    self.x, self.y
+                )
+                .expect("writing to a String is infallible");
+            }
+            output.push('"');
+        }
+        if clip {
+            if matches!(self.fill_rule, FillRule::Evenodd) {
+                output.push_str(" clip-rule=\"evenodd\"");
+            }
+            output.push_str("/>\n");
+            return;
+        }
         write!(
             output,
-            "  <{geometry} fill=\"{}\" opacity=\"{}\"",
+            " fill=\"{}\" opacity=\"{}\"",
             self.fill, self.opacity
         )
         .expect("writing to a String is infallible");
