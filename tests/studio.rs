@@ -165,6 +165,16 @@ impl Studio {
         )
     }
 
+    fn post_wav(&self, path: &str, filename: &str, body: &[u8]) -> Reply {
+        self.raw(
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: audio/wav\r\nX-Liris-Filename: {filename}\r\nContent-Length: {1}\r\n\r\n",
+                self.authority, body.len(),
+            ),
+            body,
+        )
+    }
+
     fn post(&self, path: &str, body: Value) -> Reply {
         let data = serde_json::to_vec(&body).unwrap();
         self.raw(
@@ -1487,4 +1497,227 @@ fn disconnecting_an_apng_client_releases_the_shared_render_slot() {
     apng_client.shutdown(Shutdown::Both).unwrap();
     wait_for_free();
     studio.get("/export.png").assert_status(200);
+}
+
+#[test]
+fn studio_wav_assets_and_bounces_remain_project_scoped_and_share_cli_edits() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/bounce.wav?revision=0").assert_status(422);
+
+    let stereo = support::pulse_wav(2, 48_000);
+    let mono = support::pulse_wav(1, 48_000);
+    let imported = studio.post_wav("/import-wav", "Stereo%20pulse.WAV", &stereo);
+    imported.assert_status(201);
+    let info = imported.json();
+    assert_eq!(info["name"], "Stereo pulse");
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let library_state = studio.get(&format!("{prefix}/state")).json();
+    assert_eq!(library_state["revision"], 0);
+    assert!(library_state.get("audio_assets").is_none());
+    let clip = &library_state["audio"]["clips"][0];
+    assert_eq!(clip["id"], "clip-1");
+    let digest = clip["asset"].as_str().unwrap();
+    let asset_path = format!("{prefix}/assets/{digest}.wav");
+    let asset = studio.get(&asset_path);
+    asset.assert_status(200);
+    assert!(asset.headers.contains("content-type: audio/wav"));
+    assert!(
+        asset
+            .headers
+            .contains("cross-origin-resource-policy: same-origin")
+    );
+    assert_eq!(
+        support::decode_pcm16(&asset.body),
+        support::decode_pcm16(&stereo)
+    );
+    studio
+        .get(&format!("/assets/{digest}.wav"))
+        .assert_status(404);
+    studio
+        .get(&format!("{prefix}/assets/{digest}.png"))
+        .assert_status(404);
+
+    let placed = studio.post_wav(
+        "/place-wav?id=voice&start=2400&revision=0",
+        "voice.wav",
+        &mono,
+    );
+    placed.assert_status(200);
+    assert_eq!(placed.json(), json!({"revision":1,"action":"place"}));
+    let state = studio.get("/state").json();
+    let voice = state["audio"]["clips"][0]["asset"].as_str().unwrap();
+    assert_eq!(state["audio"]["clips"][0]["start"], 2400);
+    studio
+        .get(&format!("{prefix}/assets/{voice}.wav"))
+        .assert_status(404);
+    studio
+        .get(&format!("/assets/{voice}.wav"))
+        .assert_status(200);
+
+    let nested = studio.post_wav(
+        &format!("{prefix}/place-wav?id=overdub&start=4800&revision=0"),
+        "mono.wav",
+        &mono,
+    );
+    nested.assert_status(200);
+    studio
+        .get(&format!("{prefix}/assets/{voice}.wav"))
+        .assert_status(200);
+    let nested_bounce = studio.get(&format!(
+        "{prefix}/bounce.wav?revision=1&start=4800&end=4801"
+    ));
+    nested_bounce.assert_status(200);
+    assert_eq!(support::decode_pcm16(&nested_bounce.body).2, [13991, 1703]);
+
+    let change = workspace
+        .liris()
+        .args([
+            "audio",
+            "set-clip",
+            "main.json",
+            "voice",
+            "--gain-db",
+            "-6",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        change.status.success(),
+        "{}",
+        String::from_utf8_lossy(&change.stderr)
+    );
+    studio.get("/bounce.wav?revision=1").assert_status(409);
+    let bounce = studio.get("/bounce.wav?revision=2&start=2400&end=2404");
+    bounce.assert_status(200);
+    assert!(bounce.headers.contains("content-type: audio/wav"));
+    assert!(bounce.headers.contains("attachment; filename=\"main.wav\""));
+    let (channels, rate, samples) = support::decode_pcm16(&bounce.body);
+    assert_eq!((channels, rate, samples.len()), (2, 48_000, 8));
+    let sample = (8192.0 * 10_f64.powf(-9.0 / 20.0)).round() as i16;
+    assert_eq!(&samples[..2], &[sample, sample]);
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"move_clip","id":"voice","start":4800}
+            ]}),
+        )
+        .assert_status(200);
+    let cli = workspace
+        .liris()
+        .args([
+            "audio",
+            "bounce",
+            "main.json",
+            "-",
+            "--start",
+            "4800",
+            "--end",
+            "4804",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(cli.stdout, bounce.body);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["audio"]["clips"][0]["start"],
+        2400
+    );
+}
+
+#[test]
+fn studio_rejects_malformed_wav_requests_and_preserves_revision_and_locked_audio() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let wav = support::pulse_wav(1, 48_000);
+    let before = fs::read(&studio.project).unwrap();
+
+    for url in [
+        "/place-wav",
+        "/place-wav?id=voice&revision=0",
+        "/place-wav?id=voice&revision=0&start=1.5",
+        "/place-wav?id=voice&revision=0&start=-1",
+        "/place-wav?id=voice&revision=0&start=1&%73tart=2",
+        "/place-wav?id=voice&revision=0&start=1&end=2",
+    ] {
+        studio.post_wav(url, "", &wav).assert_status(400);
+    }
+    studio
+        .post_wav("/import-wav", "bad.wav", b"broken WAV")
+        .assert_status(422);
+    studio
+        .post_wav("/import-wav?path=file.wav", "", &wav)
+        .assert_status(400);
+    studio
+        .post_wav("/place-wav?id=voice&revision=1&start=0", "", &wav)
+        .assert_status(409);
+    studio.get("/assets/%2fetc%2fpasswd.wav").assert_status(404);
+
+    let host = &studio.authority;
+    studio.raw(&format!(
+        "POST /import-wav HTTP/1.1\r\nHost: {host}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\n\r\n",
+        wav.len()
+    ), &wav).assert_status(403);
+    studio.raw(&format!(
+        "POST /import-wav HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\n\r\n",
+        16 * 1024 * 1024 + 1
+    ), b"").assert_status(400);
+    studio.raw(&format!(
+        "POST /import-wav HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
+        wav.len()
+    ), &wav).assert_status(400);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+
+    studio
+        .post_wav("/place-wav?id=voice&revision=0&start=0", "", &wav)
+        .assert_status(200);
+    let placed = fs::read(&studio.project).unwrap();
+    studio
+        .post_wav("/place-wav?id=voice&revision=1&start=0", "", &wav)
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), placed);
+    for query in [
+        "",
+        "start=0",
+        "revision=%2B1",
+        "revision=1&start=1.5",
+        "revision=1&end=10&end=9",
+    ] {
+        studio
+            .get(&format!("/bounce.wav?{query}"))
+            .assert_status(400);
+    }
+    studio
+        .get("/bounce.wav?revision=1&start=20&end=10")
+        .assert_status(422);
+    studio
+        .get("/bounce.wav?revision=1&end=8388598")
+        .assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_clip","id":"voice","locked":true}
+            ]}),
+        )
+        .assert_status(200);
+    let locked = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"move_clip","id":"voice","start":2400}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), locked);
 }

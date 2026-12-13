@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2d00b3ea2cbe9cd59e8db162c49b1fe8858d9568b4b22d8928e0287436d8c92e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 172afd2afdff241a0742d080961368668cff795c399b3797ecf6573320b43354 -->
 
 # Liris
 
-Create a local project, edit vector shapes and image layers, and export SVG or PNG from the shell.
+Edit artwork, animate layers and mix audio in a local project from the shell or Studio.
 
-Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for PNG layers and `liris video` for animation. All four workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for PNG layers, `liris video` for animation and `liris audio` for WAV clips. All five workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
 
 ## Getting started
 
@@ -38,7 +38,7 @@ Open the workspace menu in the top left and choose **Canvas** to add or reframe 
 
 Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.
 
-The project menu can create drawings, import SVG or PNG and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
+The project menu can create drawings, import SVG, PNG or WAV and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
 
 ## Import an SVG
 
@@ -209,6 +209,26 @@ liris draw render scene.json sequence --format sequence --from 6 --to 9
 Both endpoints are inclusive and zero-based. Omit them for the full timeline. Use `-` as the APNG output to write binary data to standard output. For individual PNGs, give the CLI a new directory. Sequence filenames count from one, so frames 6 through 9 produce `frame_00007.png` through `frame_00010.png`. Existing files and directories are protected. An interruption may leave an incomplete sequence.
 
 A single animated export accepts up to 600 frames, 240 million output pixels and 240 million input image pixels across the range. The usual per-frame PNG limits apply. Animated PNGs are limited to 32 MiB. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo imports static PNG images only.
+
+## Edit and mix WAV clips
+
+Choose **Audio** in Studio. **Open WAV** starts a new project. **Place WAV** adds a clip at the playhead in the current project. Select a waveform, adjust its gain or open **Position and trim** to edit its timing. Play the mix, then choose **Bounce WAV** to download it.
+
+For this example use a 48 kHz signed 16-bit PCM file called `source.wav` at least a quarter second long. The first edit moves the clip to 50 ms. The second keeps the interval from 75 ms up to 250 ms. The last command adds the same recording to the animation project above.
+
+```sh
+liris audio import sound.json source.wav --id voice
+liris audio move-clip sound.json voice --start 2400 --if-revision 0
+liris audio trim-clip sound.json voice --start 3600 --end 12000
+liris audio set-clip sound.json voice --gain-db -6 --muted false
+liris audio inspect sound.json voice
+liris audio bounce sound.json mix.wav --start 3600 --end 12000
+liris audio place scene.json voice source.wav --start 0
+```
+
+Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the last clip, including silence. Use `-` for WAV input on standard input or bounce output on standard output. Video playback and animated PNG export are silent.
+
+Use mono or stereo PCM16 WAV files up to 16 MiB, all at the same rate of 44.1 or 48 kHz. Projects embed audio and accept up to 128 clips within the 32 MiB project limit. The last clip or bounce must end by sample frame 8,388,597.
 
 ## Batch edits
 

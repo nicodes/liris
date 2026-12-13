@@ -428,7 +428,7 @@ fn discovers_workspaces_and_rejects_planned_edits() {
     let before = fs::read(&project_path).unwrap();
     for (entry, name) in workspaces.iter().zip(names) {
         assert_eq!(entry["name"], name);
-        if matches!(name, "canvas" | "draw" | "photo" | "video") {
+        if matches!(name, "canvas" | "draw" | "photo" | "video" | "audio") {
             assert_eq!(entry["status"], "partial");
             continue;
         }
@@ -3152,4 +3152,357 @@ fn rejects_invalid_animation_options_and_limits_before_publishing_output() {
         "render", PROJECT, "-", "--format", "sequence", "--from", "0", "--to", "0",
     ]);
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+}
+
+fn audio_stdin(workspace: &Workspace, args: &[&str], wav: &[u8]) -> Value {
+    let mut child = workspace
+        .workspace_command("audio", args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(wav).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+#[test]
+fn audio_import_gain_move_trim_and_bounce_match_pcm16_samples() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let wave = support::pulse_wav(2, 48_000);
+    let (_, _, original) = support::decode_pcm16(&wave);
+    let path = workspace.0.join("stereo.wav");
+    fs::write(&path, wave).unwrap();
+
+    let help = audio(&["help"]);
+    assert_eq!(help["commands"], workspace.ok(&["help"])["audio_commands"]);
+    let gain = audio(&["describe", "set-clip"]);
+    assert_eq!(gain["options"][0]["minimum"].as_f64(), Some(-144.0));
+    assert_eq!(gain["options"][0]["maximum"].as_f64(), Some(36.0));
+    assert_eq!(
+        audio(&["describe", "place"])["options"][0]["required"],
+        true
+    );
+    assert_eq!(
+        audio(&["describe", "bounce"])["limits"]["maximum_endpoint"],
+        8_388_597
+    );
+
+    audio(&["import", PROJECT, "stereo.wav", "--id", "left"]);
+    fs::remove_file(&path).unwrap();
+    let inspect = audio(&["inspect", PROJECT]);
+    assert_eq!(inspect["revision"], 0);
+    assert_eq!(inspect["width"], 1920);
+    assert_eq!(inspect["height"], 1080);
+    assert!(inspect["layers"].as_array().unwrap().is_empty());
+    assert!(inspect.get("audio_assets").is_none());
+    assert_eq!(inspect["audio"]["sample_rate"], 48_000);
+    let clip = audio(&["inspect", PROJECT, "left"]);
+    assert_eq!(clip["asset"].as_str().unwrap().len(), 64);
+    assert_eq!(clip["source_frames"], support::PULSE_FRAMES);
+    assert_eq!(clip["start"], 0);
+    assert_eq!(clip["offset"], 0);
+
+    let bounce = |range: &[&str]| {
+        let mut args = vec!["bounce", PROJECT, "-"];
+        args.extend_from_slice(range);
+        let output = workspace
+            .workspace_command("audio", &args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let (channels, rate, samples) = support::decode_pcm16(&output.stdout);
+        assert_eq!((channels, rate), (2, 48_000));
+        samples
+    };
+
+    audio(&[
+        "move-clip",
+        PROJECT,
+        "left",
+        "--start",
+        "2400",
+        "--if-revision",
+        "0",
+    ]);
+    let mixed = bounce(&[]);
+    assert_eq!(mixed.len(), 14_400 * 2);
+    assert!(mixed[..4800].iter().all(|sample| *sample == 0));
+    assert_eq!(&mixed[4800..], original.as_slice());
+
+    audio(&[
+        "set-clip",
+        PROJECT,
+        "left",
+        "--gain-db",
+        "-6",
+        "--muted",
+        "false",
+    ]);
+    let gained = bounce(&["--start", "2400", "--end", "14400"]);
+    let multiplier = 10_f64.powf(-6.0 / 20.0);
+    let expected: Vec<i16> = original
+        .iter()
+        .map(|&sample| (f64::from(sample) * multiplier).round() as i16)
+        .collect();
+    assert_eq!(&gained[..2], &[4106, -2053]);
+    assert_eq!(gained, expected);
+    audio(&["undo", PROJECT]);
+
+    audio(&["move-clip", PROJECT, "left", "--start", "4800"]);
+    let moved = bounce(&[]);
+    assert_eq!(moved.len(), 16_800 * 2);
+    assert!(moved[..9600].iter().all(|sample| *sample == 0));
+    assert_eq!(&moved[9600..], original.as_slice());
+    audio(&["undo", PROJECT]);
+
+    audio(&[
+        "trim-clip",
+        PROJECT,
+        "left",
+        "--start",
+        "3600",
+        "--end",
+        "12000",
+    ]);
+    let trimmed = audio(&["inspect", PROJECT, "left"]);
+    assert_eq!(trimmed["offset"], 1200);
+    assert_eq!(trimmed["length"], 8400);
+    audio(&["move-clip", PROJECT, "left", "--start", "7200"]);
+    assert_eq!(audio(&["inspect", PROJECT, "left"])["offset"], 1200);
+    assert_eq!(
+        bounce(&["--start", "7200", "--end", "10000"]),
+        &original[2400..8000]
+    );
+
+    let saved = audio(&[
+        "bounce", PROJECT, "tail.wav", "--start", "15598", "--end", "15602",
+    ]);
+    let output = fs::read(workspace.0.join("tail.wav")).unwrap();
+    assert_eq!(saved["bytes"], output.len());
+    let tail = support::decode_pcm16(&output).2;
+    assert_eq!(&tail[..4], &original[19196..19200]);
+    assert_eq!(&tail[4..], &[0; 4]);
+    workspace.workspace_fails("audio", &["bounce", PROJECT, "tail.wav"]);
+    assert_eq!(fs::read(workspace.0.join("tail.wav")).unwrap(), output);
+}
+
+#[test]
+fn mixes_stdin_mono_placement_and_preserves_artwork_and_video_keys() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    workspace.create_project();
+    workspace.ok(&["apply", PROJECT, support::ANIMATED_BADGE]);
+    let before = workspace.inspect();
+
+    let stereo = support::pulse_wav(2, 48_000);
+    fs::write(workspace.0.join("stereo.wav"), &stereo).unwrap();
+    audio(&[
+        "place",
+        PROJECT,
+        "badge",
+        "stereo.wav",
+        "--start",
+        "2400",
+        "--if-revision",
+        "1",
+    ]);
+    let mono = support::pulse_wav(1, 48_000);
+    assert_eq!(
+        audio_stdin(
+            &workspace,
+            &[
+                "place",
+                PROJECT,
+                "voice",
+                "-",
+                "--start",
+                "4800",
+                "--if-revision",
+                "2",
+            ],
+            &mono
+        ),
+        serde_json::json!({"revision":3,"action":"place"})
+    );
+    assert_eq!(audio(&["inspect", PROJECT, "badge"])["channels"], 2);
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "badge"])["kind"],
+        "rectangle"
+    );
+
+    let inspect = workspace.inspect();
+    assert_eq!(inspect["layers"], before["layers"]);
+    assert_eq!(inspect["timeline"], before["timeline"]);
+    let mixed = workspace
+        .workspace_command("audio", &["bounce", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(mixed.status.success());
+    let (channels, sample_rate, pcm) = support::decode_pcm16(&mixed.stdout);
+    assert_eq!((channels, sample_rate, pcm.len()), (2, 48_000, 16_800 * 2));
+    assert_eq!(&pcm[4800 * 2..4800 * 2 + 2], &[13991, 1703]);
+    assert_eq!(&pcm[14400 * 2..14400 * 2 + 2], &[5799, 5799]);
+
+    let (_, _, original_stereo) = support::decode_pcm16(&stereo);
+    let (_, _, original_mono) = support::decode_pcm16(&mono);
+    let mono_pan = 10_f64.powf(-3.0 / 20.0);
+    for (frame, output) in pcm.chunks_exact(2).enumerate() {
+        let from_stereo = frame
+            .checked_sub(2400)
+            .and_then(|offset| original_stereo.get(2 * offset..2 * offset + 2))
+            .unwrap_or(&[0, 0]);
+        let from_mono = frame
+            .checked_sub(4800)
+            .and_then(|offset| original_mono.get(offset))
+            .copied()
+            .unwrap_or(0);
+        let expected = [
+            (f64::from(from_stereo[0]) + f64::from(from_mono) * mono_pan).round() as i16,
+            (f64::from(from_stereo[1]) + f64::from(from_mono) * mono_pan).round() as i16,
+        ];
+        assert_eq!(output, expected, "frame {frame}");
+    }
+
+    audio(&["set-clip", PROJECT, "voice", "--muted", "true"]);
+    let muted = workspace
+        .workspace_command("audio", &["bounce", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(muted.status.success());
+    let muted = support::decode_pcm16(&muted.stdout).2;
+    assert_eq!(muted.len(), pcm.len());
+    assert!(muted[14400 * 2..].iter().all(|sample| *sample == 0));
+    audio(&["remove-clip", PROJECT, "voice"]);
+    assert_eq!(
+        audio(&["inspect", PROJECT])["audio"]["clips"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    audio(&["undo", PROJECT]);
+    assert_eq!(audio(&["inspect", PROJECT, "voice"])["muted"], true);
+    audio(&["redo", PROJECT]);
+    assert_eq!(workspace.inspect()["layers"], before["layers"]);
+}
+
+#[test]
+fn invalid_audio_edits_reject_limits_conflicts_and_locked_clips_atomically() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("audio", args);
+    fs::write(
+        workspace.0.join("source.wav"),
+        support::pulse_wav(1, 48_000),
+    )
+    .unwrap();
+    fs::write(
+        workspace.0.join("different.wav"),
+        support::pulse_wav(1, 44_100),
+    )
+    .unwrap();
+    fs::write(workspace.0.join("bad.wav"), b"not a WAV").unwrap();
+    let large = fs::File::create(workspace.0.join("large.wav")).unwrap();
+    large.set_len(16 * 1024 * 1024 + 1).unwrap();
+    for input in ["bad.wav", "large.wav"] {
+        fails(&["import", "invalid.json", input]);
+        assert!(!workspace.0.join("invalid.json").exists());
+    }
+    audio_stdin(
+        &workspace,
+        &["import", "other.json", "-"],
+        &support::pulse_wav(1, 44_100),
+    );
+    assert_eq!(
+        audio(&["inspect", "other.json"])["audio"]["sample_rate"],
+        44_100
+    );
+    audio(&["import", PROJECT, "source.wav"]);
+    let project = workspace.0.join(PROJECT);
+    let unchanged = |args: &[&str]| {
+        let before = fs::read(&project).unwrap();
+        fails(args);
+        assert_eq!(fs::read(&project).unwrap(), before);
+    };
+    for args in [
+        &["import", PROJECT, "source.wav"][..],
+        &["place", PROJECT, "clip-1", "source.wav", "--start", "2400"][..],
+        &["place", PROJECT, "new", "source.wav"][..],
+        &["place", PROJECT, "new", "different.wav", "--start", "2400"][..],
+        &["place", PROJECT, "new", "source.wav", "--start", "8388597"][..],
+        &["move-clip", PROJECT, "clip-1", "--start", "1.5"][..],
+        &[
+            "move-clip",
+            PROJECT,
+            "clip-1",
+            "--start",
+            "2400",
+            "--if-revision",
+            "1",
+        ][..],
+        &["trim-clip", PROJECT, "clip-1", "--start", "20"][..],
+        &[
+            "trim-clip",
+            PROJECT,
+            "clip-1",
+            "--start",
+            "20",
+            "--end",
+            "10",
+        ][..],
+        &["set-clip", PROJECT, "clip-1", "--gain-db", "-145"][..],
+        &["set-clip", PROJECT, "clip-1", "--gain-db", "37"][..],
+        &["set-clip", PROJECT, "clip-1", "--gain-db", "NaN"][..],
+        &["bounce", PROJECT, "invalid.wav", "--end", "8388598"][..],
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"move_clip","id":"clip-1","start":2400},{"op":"trim_clip","id":"clip-1","start":2399,"end":12000}]"#,
+        ][..],
+    ] {
+        unchanged(args);
+    }
+    assert!(!workspace.0.join("invalid.wav").exists());
+    audio(&["set-clip", PROJECT, "clip-1", "--gain-db", "-144"]);
+    audio(&["set-clip", PROJECT, "clip-1", "--gain-db", "36"]);
+    audio(&["set-clip", PROJECT, "clip-1", "--locked", "true"]);
+    unchanged(&["move-clip", PROJECT, "clip-1", "--start", "2400"]);
+    unchanged(&[
+        "trim-clip",
+        PROJECT,
+        "clip-1",
+        "--start",
+        "20",
+        "--end",
+        "25",
+    ]);
+    unchanged(&["remove-clip", PROJECT, "clip-1"]);
+    unchanged(&[
+        "set-clip",
+        PROJECT,
+        "clip-1",
+        "--locked",
+        "false",
+        "--gain-db",
+        "0",
+    ]);
+    audio(&["set-clip", PROJECT, "clip-1", "--locked", "false"]);
+    audio(&["remove-clip", PROJECT, "clip-1"]);
+    audio(&["bounce", PROJECT, "silence.wav", "--end", "2"]);
+    assert_eq!(
+        support::decode_pcm16(&fs::read(workspace.0.join("silence.wav")).unwrap()).2,
+        [0; 4]
+    );
 }

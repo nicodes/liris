@@ -7,6 +7,7 @@ use serde_json::Value;
 
 mod animation_export;
 mod artboards;
+mod audio;
 mod boolean;
 mod bounds;
 mod groups;
@@ -21,6 +22,10 @@ pub use animation_export::{
 };
 pub use artboards::Artboard;
 use artboards::BoardPatch;
+pub use audio::{
+    AUDIO_MAX_CLIPS, AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, WAV_IMPORT_MAX_BYTES,
+};
+use audio::{Audio, WavePool, WaveRecord};
 use boolean::BooleanMode;
 pub use bounds::Bounds;
 use groups::{Group, Matrix};
@@ -42,6 +47,8 @@ pub struct Document {
     timeline: Option<Timeline>,
     selection: Option<String>,
     assets: Assets,
+    audio: Option<Audio>,
+    audio_assets: WavePool,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +66,10 @@ struct DocumentData {
     selection: Option<String>,
     #[serde(default)]
     assets: Vec<AssetRecord>,
+    #[serde(default, deserialize_with = "present")]
+    audio: Option<Audio>,
+    #[serde(default)]
+    audio_assets: Vec<WaveRecord>,
 }
 
 impl TryFrom<DocumentData> for Document {
@@ -66,17 +77,19 @@ impl TryFrom<DocumentData> for Document {
 
     fn try_from(mut data: DocumentData) -> Result<Self, Self::Error> {
         let assets = Assets::from_records(std::mem::take(&mut data.assets))?;
-        data.with_assets(&assets)
+        let audio_assets = WavePool::from_records(std::mem::take(&mut data.audio_assets))?;
+        data.with_assets(&assets, &audio_assets)
     }
 }
 
 impl DocumentData {
-    fn with_assets(self, assets: &Assets) -> Result<Document, String> {
-        if !self.assets.is_empty() {
-            return Err("project snapshots must use the shared PNG asset store".into());
+    fn with_assets(self, assets: &Assets, audio_assets: &WavePool) -> Result<Document, String> {
+        if !self.assets.is_empty() || !self.audio_assets.is_empty() {
+            return Err("project snapshots must use the shared asset stores".into());
         }
         let data = self;
         let assets = assets.referenced_by(&data.layers)?;
+        let audio_assets = audio_assets.referenced_by(data.audio.as_ref())?;
         let document = Document {
             width: data.width,
             height: data.height,
@@ -86,6 +99,8 @@ impl DocumentData {
             timeline: data.timeline,
             selection: data.selection,
             assets,
+            audio: data.audio,
+            audio_assets,
         };
         document.validate()?;
         Ok(document)
@@ -106,6 +121,10 @@ struct DocumentView<'a> {
     selection: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<&'a Assets>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio: Option<&'a Audio>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_assets: Option<&'a WavePool>,
 }
 
 impl Serialize for Document {
@@ -274,6 +293,27 @@ enum Change {
     Unclip {
         id: String,
     },
+    MoveClip {
+        id: String,
+        start: u32,
+    },
+    TrimClip {
+        id: String,
+        start: u32,
+        end: u32,
+    },
+    SetClip {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        gain_db: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        muted: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        locked: Option<bool>,
+    },
+    RemoveClip {
+        id: String,
+    },
     SetTimeline {
         fps: f64,
         frames: u32,
@@ -359,7 +399,11 @@ impl Change {
             | Self::Adjust { id, .. }
             | Self::SetKey { id, .. }
             | Self::RemoveKey { id, .. } => Some(id),
-            Self::SetTimeline { .. }
+            Self::MoveClip { .. }
+            | Self::TrimClip { .. }
+            | Self::SetClip { .. }
+            | Self::RemoveClip { .. }
+            | Self::SetTimeline { .. }
             | Self::Boolean { .. }
             | Self::AddBoard { .. }
             | Self::SetBoard { .. }
@@ -411,6 +455,8 @@ impl Document {
             timeline: None,
             selection: None,
             assets: Vec::new(),
+            audio: None,
+            audio_assets: Vec::new(),
         })
     }
 
@@ -459,6 +505,9 @@ impl Document {
         }
         candidate.validate_timeline()?;
         candidate.assets = candidate.assets.referenced_by(&candidate.layers)?;
+        candidate.audio_assets = candidate
+            .audio_assets
+            .referenced_by(candidate.audio.as_ref())?;
         if !candidate.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }
@@ -485,6 +534,9 @@ impl Document {
             timeline: self.timeline,
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
+            audio: self.audio.as_ref(),
+            audio_assets: (include_assets && !self.audio_assets.is_empty())
+                .then_some(&self.audio_assets),
         }
     }
 
@@ -706,6 +758,15 @@ impl Document {
             Change::Transform { id, matrix } => self.transform(&id, matrix)?,
             Change::Clip { id, mask } => self.set_clip(&id, Some(mask))?,
             Change::Unclip { id } => self.set_clip(&id, None)?,
+            Change::MoveClip { id, start } => self.move_clip(&id, start)?,
+            Change::TrimClip { id, start, end } => self.trim_clip(&id, start, end)?,
+            Change::SetClip {
+                id,
+                gain_db,
+                muted,
+                locked,
+            } => self.set_audio_clip(&id, gain_db, muted, locked)?,
+            Change::RemoveClip { id } => self.remove_clip(&id)?,
             Change::SetTimeline { fps, frames } => self.set_timeline(Timeline { fps, frames })?,
             Change::SetKey {
                 id,
@@ -831,6 +892,10 @@ impl Document {
         }
         self.validate_artboards()?;
         self.validate_timeline()?;
+        if let Some(audio) = &self.audio {
+            audio.validate()?;
+        }
+        self.audio_assets.referenced_by(self.audio.as_ref())?;
         self.assets.referenced_by(&self.layers)?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());

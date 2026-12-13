@@ -28,7 +28,7 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
     AnimationOptions, Artboard, Document, EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES,
-    PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile,
+    PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile, WAV_IMPORT_MAX_BYTES,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -54,6 +54,7 @@ const JSON: &str = "application/json";
 const SVG: &str = "image/svg+xml";
 const PNG: &str = "image/png";
 const APNG: &str = "image/apng";
+const WAV: &str = "audio/wav";
 const HTML: &str = "text/html; charset=utf-8";
 const INDEX: &[u8] = include_bytes!("../studio/index.html");
 type Reply = Response<Full<Bytes>>;
@@ -78,7 +79,8 @@ struct Studio {
     localhost: String,
     uploads: Arc<Semaphore>,
     png_exports: Arc<Semaphore>,
-    png_assets: Arc<Semaphore>,
+    asset_reads: Arc<Semaphore>,
+    wav_bounces: Arc<Semaphore>,
 }
 
 struct ApiError {
@@ -134,6 +136,14 @@ pub(super) fn help() -> Value {
         "licenses":"/licenses",
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N",
         "animation_export":"GET [PROJECT_PREFIX]/export.apng?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
+        "audio_routes":{
+            "import":"POST /import-wav",
+            "place":"POST [PROJECT_PREFIX]/place-wav?id=ID&start=N&revision=N",
+            "asset":"GET [PROJECT_PREFIX]/assets/SHA256.wav",
+            "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N[&start=N&end=N]",
+            "media_type":"audio/wav",
+            "maximum_upload_bytes":WAV_IMPORT_MAX_BYTES
+        },
         "photo_routes":{
             "import":"POST /import-png",
             "place":"POST [PROJECT_PREFIX]/place-png?id=ID&revision=N&x=X&y=Y",
@@ -247,7 +257,8 @@ impl Studio {
                 localhost: String::new(),
                 uploads: Arc::new(Semaphore::new(2)),
                 png_exports: Arc::new(Semaphore::new(1)),
-                png_assets: Arc::new(Semaphore::new(4)),
+                asset_reads: Arc::new(Semaphore::new(4)),
+                wav_bounces: Arc::new(Semaphore::new(1)),
             },
             options.port,
         ))
@@ -397,29 +408,56 @@ impl Studio {
         let filename = export_filename(&info.filename, board, ".png");
         // Keep the slot through response transmission so slow clients cannot
         // accumulate completed PNG buffers while another export renders.
-        let body = Bytes::from_owner(PngBody { bytes, _slot: slot });
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(media, body, &filename)
     }
 
-    fn png_asset(
+    fn asset(
         &self,
         project: Option<&str>,
         id: &str,
+        media: &'static str,
         slot: OwnedSemaphorePermit,
     ) -> ApiResult<Reply> {
         let (_, path) = self.map_project(project)?;
         let snapshot = ProjectFile::new(path)
             .read()
             .map_err(ApiError::unavailable)?;
-        let bytes = snapshot
-            .document
-            .asset_png(id)
-            .ok_or_else(|| ApiError::not_found("PNG asset not found"))?;
-        let body = Bytes::from_owner(PngBody {
+        let bytes = match media {
+            PNG => snapshot.document.asset_png(id),
+            WAV => snapshot.document.asset_wav(id),
+            _ => None,
+        }
+        .ok_or_else(|| ApiError::not_found("Project asset not found"))?;
+        let body = Bytes::from_owner(SlottedBody {
             bytes: bytes.to_vec(),
             _slot: slot,
         });
-        Ok(response(StatusCode::OK, PNG, body))
+        Ok(response(StatusCode::OK, media, body))
+    }
+
+    fn bounce_wav(
+        &self,
+        project: Option<&str>,
+        options: WavBounce,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if options.revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = snapshot
+            .document
+            .bounce_wav(options.start, options.end)
+            .map_err(render_error)?;
+        let filename = export_filename(&info.filename, None, ".wav");
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(WAV, body, &filename)
     }
 
     fn post(&self, action: Post, body: Bytes, filename: &str) -> ApiResult<Reply> {
@@ -457,6 +495,26 @@ impl Studio {
             Post::PlacePng(project, options) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let edit = ProjectEdit::place_png(&body, &options.id, options.x, options.y)
+                    .map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(options.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"place"}),
+                ))
+            }
+            Post::ImportWav => {
+                let document =
+                    Document::from_wav(&body, crate::audio::DEFAULT_ID).map_err(render_error)?;
+                let info = self
+                    .library
+                    .create(imported_title(filename, ".wav"), document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::PlaceWav(project, options) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = ProjectEdit::place_wav(&body, &options.id, options.start)
                     .map_err(ApiError::edit)?;
                 let saved = ProjectFile::new(path)
                     .update(Some(options.revision), edit)
@@ -526,6 +584,8 @@ enum Post {
     ImportSvg,
     ImportPng,
     PlacePng(Option<String>, PlaceOptions),
+    ImportWav,
+    PlaceWav(Option<String>, WavPlacement),
     Edit(Option<String>, Edit),
 }
 
@@ -542,12 +602,28 @@ impl Post {
             "/import" => Ok(Self::ImportSvg),
             "/import-png" if query.is_none() => Ok(Self::ImportPng),
             "/import-png" => Err(ApiError::invalid("PNG import does not take query options")),
+            "/import-wav" if query.is_none() => Ok(Self::ImportWav),
+            "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
                 if operation == "place-png" {
                     return Ok(Self::PlacePng(
                         id.map(str::to_owned),
                         parse_place_query(query)?,
+                    ));
+                }
+                if operation == "place-wav" {
+                    let options = parse_wav_query(query, true)?;
+                    let (Some(clip_id), Some(start)) = (options.id, options.start) else {
+                        return Err(ApiError::invalid("WAV placement requires id and start"));
+                    };
+                    return Ok(Self::PlaceWav(
+                        id.map(str::to_owned),
+                        WavPlacement {
+                            id: clip_id,
+                            start,
+                            revision: options.revision,
+                        },
                     ));
                 }
                 let edit = match operation {
@@ -560,6 +636,80 @@ impl Post {
             }
         }
     }
+}
+
+struct WavPlacement {
+    id: String,
+    start: u32,
+    revision: u64,
+}
+
+struct WavBounce {
+    start: Option<u32>,
+    end: Option<u32>,
+    revision: u64,
+}
+
+struct WavQuery {
+    id: Option<String>,
+    start: Option<u32>,
+    end: Option<u32>,
+    revision: u64,
+}
+
+fn parse_wav_query(query: Option<&str>, placing: bool) -> ApiResult<WavQuery> {
+    let mut id = None;
+    let mut start = None;
+    let mut end = None;
+    let mut revision = None;
+    for pair in query.into_iter().flat_map(|query| query.split('&')) {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| ApiError::invalid("Expected WAV query keys and values"))?;
+        let key = percent_decode_str(key)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid WAV query key"))?;
+        let value = percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid WAV query value"))?;
+        match key.as_ref() {
+            "id" if placing && id.is_none() => {
+                if value.is_empty() {
+                    return Err(ApiError::invalid("Expected a clip ID"));
+                }
+                id = Some(value.into_owned());
+            }
+            "start" if start.is_none() => {
+                start = Some(crate::audio::sample_frame(&value).map_err(ApiError::invalid)?);
+            }
+            "end" if !placing && end.is_none() => {
+                end = Some(crate::audio::sample_frame(&value).map_err(ApiError::invalid)?);
+            }
+            "revision" if revision.is_none() => {
+                revision = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+                        .ok_or_else(|| {
+                            ApiError::invalid("Expected a nonnegative integer revision")
+                        })?,
+                );
+            }
+            "start" | "revision" => {
+                return Err(ApiError::invalid(format!("Repeated WAV query key {key:?}")));
+            }
+            "id" if placing => return Err(ApiError::invalid("Repeated WAV clip ID")),
+            "end" if !placing => return Err(ApiError::invalid("Repeated WAV end")),
+            _ => return Err(ApiError::invalid(format!("Unknown WAV query key {key:?}"))),
+        }
+    }
+    Ok(WavQuery {
+        id,
+        start,
+        end,
+        revision: revision.ok_or_else(|| ApiError::invalid("WAV requests require revision"))?,
+    })
 }
 
 struct PlaceOptions {
@@ -653,15 +803,19 @@ fn project_etag(_: &Path) -> Option<HeaderValue> {
     None
 }
 
-fn asset_hash(name: &str) -> ApiResult<&str> {
-    name.strip_suffix(".png")
-        .filter(|id| {
-            id.len() == 64
-                && id
+fn asset_request(name: &str) -> ApiResult<(&str, &'static str)> {
+    let asset = name
+        .strip_suffix(".png")
+        .map(|hash| (hash, PNG))
+        .or_else(|| name.strip_suffix(".wav").map(|hash| (hash, WAV)));
+    asset
+        .filter(|(hash, _)| {
+            hash.len() == 64
+                && hash
                     .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
-        .ok_or_else(|| ApiError::not_found("PNG asset not found"))
+        .ok_or_else(|| ApiError::not_found("Project asset not found"))
 }
 
 fn requested_board(query: Option<&str>) -> ApiResult<Option<Cow<'_, str>>> {
@@ -686,12 +840,12 @@ impl Drop for CancelOnDrop {
     }
 }
 
-struct PngBody {
+struct SlottedBody {
     bytes: Vec<u8>,
     _slot: OwnedSemaphorePermit,
 }
 
-impl AsRef<[u8]> for PngBody {
+impl AsRef<[u8]> for SlottedBody {
     fn as_ref(&self) -> &[u8] {
         &self.bytes
     }
@@ -950,6 +1104,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             PNG_IMPORT_MAX_BYTES,
             "Choose a valid PNG upload within the input byte limit",
         ),
+        Post::ImportWav | Post::PlaceWav(..) => (
+            WAV,
+            WAV_IMPORT_MAX_BYTES,
+            "Choose a valid WAV upload within the input byte limit",
+        ),
         Post::Edit(..) => (JSON, EDIT_LIMIT, "Expected a JSON body of at most 32 MiB"),
     };
     let content_type = single_header(headers, CONTENT_TYPE)
@@ -1024,16 +1183,33 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 })
                 .await;
             }
-            if let Some(name) = endpoint.strip_prefix("assets/") {
-                let hash = asset_hash(name)?.to_owned();
+            if endpoint == "bounce.wav" {
+                let options = parse_wav_query(parts.uri.query(), false)?;
                 let project = project.map(str::to_owned);
-                let slot = timeout(IO_TIMEOUT, Arc::clone(&studio.png_assets).acquire_owned())
+                let slot = Arc::clone(&studio.wav_bounces)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is bouncing another mix. Try again.")
+                    })?;
+                let bounce = WavBounce {
+                    start: options.start,
+                    end: options.end,
+                    revision: options.revision,
+                };
+                return blocking(move || studio.bounce_wav(project.as_deref(), bounce, slot)).await;
+            }
+            if let Some(name) = endpoint.strip_prefix("assets/") {
+                let (hash, media) = asset_request(name)?;
+                let hash = hash.to_owned();
+                let project = project.map(str::to_owned);
+                let slot = timeout(IO_TIMEOUT, Arc::clone(&studio.asset_reads).acquire_owned())
                     .await
                     .map_err(|_| {
-                        ApiError::unavailable("Studio is serving other images. Try again.")
+                        ApiError::unavailable("Studio is serving other assets. Try again.")
                     })?
                     .map_err(ApiError::unavailable)?;
-                return blocking(move || studio.png_asset(project.as_deref(), &hash, slot)).await;
+                return blocking(move || studio.asset(project.as_deref(), &hash, media, slot))
+                    .await;
             }
             let path = path.to_owned();
             let query = parts.uri.query().map(str::to_owned);

@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::{
     AnimationExport, AnimationOptions, Change, Document, DocumentData, DocumentView,
     animation_export::AnimationPlan,
+    audio::{WavPlacement, WavePool, WaveRecord},
     raster::{AssetRecord, Assets, Placement},
 };
 
@@ -111,6 +112,21 @@ impl Snapshot {
         directory.completed = true;
         Ok(summary)
     }
+
+    /// Writes a stereo PCM16 bounce without replacing an existing file.
+    pub fn write_wav_bounce(
+        &self,
+        path: &Path,
+        start: Option<u32>,
+        end: Option<u32>,
+    ) -> Result<usize, ProjectError> {
+        let wav = self
+            .document
+            .bounce_wav(start, end)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &wav, false)?;
+        Ok(wav.len())
+    }
 }
 
 /// A validated sequence of edit commands. Targets are resolved against the
@@ -141,6 +157,7 @@ impl TryFrom<Vec<Value>> for EditBatch {
 pub enum ProjectEdit {
     Batch(EditBatch),
     PlacePng(Placement),
+    PlaceWav(WavPlacement),
     Undo,
     Redo,
 }
@@ -150,6 +167,13 @@ impl ProjectEdit {
     pub fn place_png(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, ProjectError> {
         Placement::new(bytes, id, x, y)
             .map(Self::PlacePng)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares a PCM16 clip placement at a zero-based sample frame.
+    pub fn place_wav(bytes: &[u8], id: &str, start: u32) -> Result<Self, ProjectError> {
+        WavPlacement::new(bytes, id, start)
+            .map(Self::PlaceWav)
             .map_err(ProjectError::InvalidEdit)
     }
 }
@@ -235,6 +259,8 @@ struct StoredProjectData {
     future: VecDeque<DocumentData>,
     #[serde(default)]
     assets: Vec<AssetRecord>,
+    #[serde(default)]
+    audio_assets: Vec<WaveRecord>,
 }
 
 #[derive(Serialize)]
@@ -246,6 +272,8 @@ struct StoredProjectView<'a> {
     future: Vec<DocumentView<'a>>,
     #[serde(skip_serializing_if = "Assets::is_empty")]
     assets: &'a Assets,
+    #[serde(skip_serializing_if = "WavePool::is_empty")]
+    audio_assets: &'a WavePool,
 }
 
 impl StoredProjectData {
@@ -254,9 +282,11 @@ impl StoredProjectData {
             return Err(ProjectError::UnsupportedFormat);
         }
         let assets = Assets::from_records(self.assets).map_err(ProjectError::InvalidDocument)?;
+        let audio_assets =
+            WavePool::from_records(self.audio_assets).map_err(ProjectError::InvalidDocument)?;
         let load_document = |document: DocumentData| {
             document
-                .with_assets(&assets)
+                .with_assets(&assets, &audio_assets)
                 .map_err(ProjectError::InvalidDocument)
         };
         Ok(StoredProject {
@@ -370,6 +400,16 @@ impl ProjectFile {
                     .push_back(std::mem::replace(&mut project.document, edited));
                 project.future.clear();
             }
+            ProjectEdit::PlaceWav(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_wav(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
             ProjectEdit::Undo => {
                 let previous = project.past.pop_back().ok_or(ProjectError::NothingToUndo)?;
                 project
@@ -450,7 +490,15 @@ impl StoredProject {
         assets
     }
 
-    fn view<'a>(&'a self, assets: &'a Assets) -> StoredProjectView<'a> {
+    fn collect_audio_assets(&self) -> WavePool {
+        let mut assets = self.document.audio_assets.clone();
+        for snapshot in self.past.iter().chain(&self.future) {
+            assets.merge(&snapshot.audio_assets);
+        }
+        assets
+    }
+
+    fn view<'a>(&'a self, assets: &'a Assets, audio_assets: &'a WavePool) -> StoredProjectView<'a> {
         StoredProjectView {
             format: self.format,
             revision: self.revision,
@@ -466,6 +514,7 @@ impl StoredProject {
                 .map(|document| document.view(false))
                 .collect(),
             assets,
+            audio_assets,
         }
     }
 
@@ -475,12 +524,18 @@ impl StoredProject {
         }
 
         let mut size = CountBytes::default();
-        serde_json::to_writer(&mut size, &self.view(&Assets::default()))
-            .map_err(ProjectError::InvalidProject)?;
+        serde_json::to_writer(
+            &mut size,
+            &self.view(&Assets::default(), &WavePool::default()),
+        )
+        .map_err(ProjectError::InvalidProject)?;
         loop {
             let assets = self.collect_assets();
-            if assets.within_limits() && size.0 + assets.field_bytes() <= limit {
-                return serde_json::to_vec(&self.view(&assets))
+            let audio_assets = self.collect_audio_assets();
+            if assets.within_limits()
+                && size.0 + assets.field_bytes() + audio_assets.field_bytes() <= limit
+            {
+                return serde_json::to_vec(&self.view(&assets, &audio_assets))
                     .map_err(ProjectError::InvalidProject);
             }
 
@@ -501,7 +556,8 @@ impl StoredProject {
 
 impl Serialize for StoredProject {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.view(&self.collect_assets()).serialize(serializer)
+        self.view(&self.collect_assets(), &self.collect_audio_assets())
+            .serialize(serializer)
     }
 }
 
@@ -1072,6 +1128,157 @@ mod tests {
     }
 
     #[test]
+    fn audio_pool_and_history_preserve_shared_artwork_and_animation() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("shared.json");
+        let file = ProjectFile::new(&path);
+        let pixels =
+            crate::png_render::encode_png(2, 1, vec![20, 90, 220, 255, 98, 12, 180, 144]).unwrap();
+        let mut document = Document::from_png(&pixels, "tile").unwrap();
+        document
+            .edit(&[
+                json!({"op":"set_timeline","fps":29.97,"frames":12}),
+                json!({"op":"set_key","id":"tile","frame":2,"x":1}),
+                json!({"op":"set_key","id":"tile","frame":7,"x":3}),
+            ])
+            .unwrap();
+        let before = file.create(document).unwrap();
+        let original_state = before.document.inspect();
+        let frame = before
+            .document
+            .at_frame(4)
+            .unwrap()
+            .render_png(None, 1, None)
+            .unwrap();
+
+        let wave = crate::audio::tests::tone(2, 48_000, 96);
+        file.update(Some(0), ProjectEdit::place_wav(&wave, "tile", 4).unwrap())
+            .unwrap();
+        assert!(matches!(
+            file.update(Some(0), ProjectEdit::place_wav(&wave, "stale", 7).unwrap()),
+            Err(ProjectError::Conflict {
+                current_revision: 1
+            })
+        ));
+        assert_eq!(file.read().unwrap().revision, 1);
+        let mixed = file
+            .update(Some(1), ProjectEdit::place_wav(&wave, "other", 60).unwrap())
+            .unwrap();
+        let mixed_state = mixed.document.inspect();
+        let store = fs::read(&path).unwrap();
+        let saved: Value = serde_json::from_slice(&store).unwrap();
+        assert_eq!(saved["assets"].as_array().unwrap().len(), 1);
+        assert_eq!(saved["audio_assets"].as_array().unwrap().len(), 1);
+        assert!(saved["document"].get("audio_assets").is_none());
+        assert!(
+            saved["past"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|snapshot| snapshot.get("audio_assets").is_none())
+        );
+        let mut artwork = mixed_state.clone();
+        artwork.as_object_mut().unwrap().remove("audio");
+        assert_eq!(artwork, original_state);
+
+        let mixed_wav = mixed.document.bounce_wav(None, None).unwrap();
+        let bounce = workspace.0.join("mix.wav");
+        assert_eq!(
+            mixed.write_wav_bounce(&bounce, None, None).unwrap(),
+            mixed_wav.len()
+        );
+        assert_eq!(fs::read(&bounce).unwrap(), mixed_wav);
+        assert!(mixed.write_wav_bounce(&bounce, None, None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), store);
+
+        let edited = file
+            .update(
+                Some(2),
+                batch(vec![
+                    json!({"op":"trim_clip","id":"other","start":66,"end":120}),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(edited.document.inspect()["audio"]["clips"][1]["offset"], 6);
+        let edited_state = edited.document.inspect();
+        assert_eq!(
+            file.update(Some(3), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .inspect(),
+            mixed_state
+        );
+        let redone = file.update(Some(4), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), edited_state);
+        assert_eq!(
+            redone
+                .document
+                .at_frame(4)
+                .unwrap()
+                .render_png(None, 1, None)
+                .unwrap(),
+            frame
+        );
+
+        let moved_art = file
+            .update(
+                Some(5),
+                batch(vec![json!({"op":"move","id":"tile","x":2,"y":7})]),
+            )
+            .unwrap();
+        assert_eq!(moved_art.document.inspect()["audio"], edited_state["audio"]);
+    }
+
+    #[test]
+    fn project_budget_prunes_wavs_referenced_only_by_evicted_audio_revisions() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("audio-budget.json");
+        let file = ProjectFile::new(&path);
+        let wave = crate::audio::tests::tone(1, 48_000, 96);
+        let initial = file
+            .create(Document::from_wav(&wave, "voice").unwrap())
+            .unwrap();
+        let initial_state = initial.document.inspect();
+        let asset = initial_state["audio"]["clips"][0]["asset"]
+            .as_str()
+            .unwrap();
+        let project = file.load().unwrap();
+        let full = serde_json::to_vec(&project).unwrap();
+        let metadata =
+            serde_json::to_vec(&project.view(&Assets::default(), &WavePool::default())).unwrap();
+        assert_eq!(
+            full.len(),
+            metadata.len() + project.collect_audio_assets().field_bytes()
+        );
+
+        let mut empty = initial.document;
+        empty
+            .edit(&[json!({"op":"remove_clip","id":"voice"})])
+            .unwrap();
+        let expected = StoredProject {
+            format: FORMAT,
+            revision: 1,
+            document: empty,
+            past: VecDeque::new(),
+            future: VecDeque::new(),
+        };
+        let expected = serde_json::to_vec(&expected).unwrap();
+        let applied = file
+            .update_with_limit(
+                Some(0),
+                batch(vec![json!({"op":"remove_clip","id":"voice"})]),
+                expected.len(),
+            )
+            .unwrap();
+        assert!(applied.document.asset_wav(asset).is_none());
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert!(matches!(
+            file.update(Some(1), ProjectEdit::Undo),
+            Err(ProjectError::NothingToUndo)
+        ));
+    }
+
+    #[test]
     fn byte_budget_eviction_removes_assets_only_used_by_old_snapshots() {
         let workspace = TestDirectory::new();
         let path = workspace.0.join("raster-budget.json");
@@ -1080,7 +1287,8 @@ mod tests {
             .unwrap();
         let current = file.load().unwrap();
         let encoded = serde_json::to_vec(&current).unwrap();
-        let reference = serde_json::to_vec(&current.view(&Assets::default())).unwrap();
+        let reference =
+            serde_json::to_vec(&current.view(&Assets::default(), &WavePool::default())).unwrap();
         assert_eq!(
             encoded.len(),
             reference.len() + current.collect_assets().field_bytes()

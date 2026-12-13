@@ -28,7 +28,7 @@ const artboards = () => doc.artboards || [{
   id: 'main', name: 'Artboard 1', x: 0, y: 0, width: doc.width, height: doc.height, locked: false,
 }]
 const activeBoard = () => artboards().find(board => board.id === boardId) || artboards()[0]
-const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo', video: 'Video'}
+const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo', video: 'Video', audio: 'Audio'}
 const workspaceTitle = () => workspaceNames[mode]
 let videoFrame = 0, playback = null, videoSettingsDraft = null, videoKeyDraft = null
 let videoChannels = new Map()
@@ -62,6 +62,11 @@ function updateRoute(method = 'replaceState') {
 
 function changeView(nextMode, nextId, method) {
   stopVideo(false)
+  if (mode === 'audio') {
+    stopAudio(false)
+    audioMix = null
+    audioDownload?.abort()
+  }
   const nextBoard = artboards().find(board => board.id === nextId) || artboards()[0]
   if (drag) {
     const stage = $('#stage'), pointer = drag.pointer
@@ -233,7 +238,7 @@ function mount() {
         <li data-workspace="draw"><button type="button" data-action="workspace:draw"><strong>Draw</strong><span class="workspace-status"></span></button><p>Illustration and 2D animation</p></li>
         <li data-workspace="photo"><button type="button" data-action="workspace:photo"><strong>Photo</strong><span class="workspace-status"></span></button><p>PNG images and layered compositions</p></li>
         <li data-workspace="video"><button type="button" data-action="workspace:video"><strong>Video</strong><span class="workspace-status"></span></button><p>Animate layer position and opacity</p></li>
-        <li><strong>Audio</strong><span class="workspace-status">Planned</span><p>Audio editing, music production, and mixing</p></li>
+        <li data-workspace="audio"><button type="button" data-action="workspace:audio"><strong>Audio</strong><span class="workspace-status"></span></button><p>Arrange, trim, and mix WAV clips</p></li>
         <li><strong>Sculpt</strong><span class="workspace-status">Planned</span><p>3D modeling, CAD, and fabrication</p></li>
         <li><strong>Docs</strong><span class="workspace-status">Planned</span><p>Documents, spreadsheets, presentations, and PDF</p></li>
       </ul>
@@ -250,12 +255,16 @@ function mount() {
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
         <button type="button" data-action="open-png">${icon('image')}Open PNG as project…</button>
         <button type="button" data-action="place-png">${icon('plus')}Place PNG…</button>
+        <button type="button" data-action="audio-open">${icon('waves')}Open WAV as project…</button>
+        <button type="button" data-action="audio-place">${icon('plus')}Place WAV…</button>
         <a data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
       </div>
     </section>
     <input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden>
     <input id="open-png-file" type="file" accept=".png,image/png" hidden>
     <input id="place-png-file" type="file" accept=".png,image/png" hidden>
+    <input id="open-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
+    <input id="place-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
     <div class="spacer"></div>
     <div class="chip"><i></i><span id="connection">Saved locally</span></div>${separator}
     <div class="ctrl">${button('undo', 'undo-2', 'Undo (Ctrl Z)')}${button('redo', 'redo-2', 'Redo (Ctrl Shift Z)')}</div>
@@ -263,6 +272,7 @@ function mount() {
     ${button('guide', 'terminal', 'CLI setup')}
     ${progressLink()}
     <div class="export-actions">
+      <button type="button" class="cta" id="audio-bounce" data-action="audio-bounce" aria-label="Download WAV mix" hidden>${icon('download')}Bounce WAV</button>
       <a class="cta" aria-label="Export SVG" title="Download SVG" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Export SVG</a>
       <button class="cta png-settings" id="png-settings" popovertarget="png-export" type="button"
         aria-haspopup="dialog" aria-label="PNG export settings" title="Export PNG">${icon('chevron-down')}</button>
@@ -327,6 +337,7 @@ function mount() {
       <svg id="point-overlay" aria-hidden="true"></svg>
       <div id="box" hidden>${transformHandles}<small></small></div>
     </div></div><div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
+    ${audioStage()}
     <aside id="inspector" aria-label="Inspector"></aside>
   </div>
   ${videoTransport()}
@@ -335,7 +346,7 @@ function mount() {
     <label id="board-switcher" class="cluster" hidden>${icon('frame')}<select aria-label="Active artboard" id="active-board"></select></label>
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
-    <div class="ctrl">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
+    <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
   </footer></section>`
   const menu = $('#project-menu')
   menu.addEventListener('beforetoggle', event => {
@@ -346,6 +357,19 @@ function mount() {
   $('#svg-file').addEventListener('change', importSvg)
   $('#open-png-file').addEventListener('change', importPng)
   $('#place-png-file').addEventListener('change', placePng)
+  $('#open-wav-file').addEventListener('change', event => loadWav(event, false))
+  $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
+  $('#audio-scrub').addEventListener('input', event => seekAudio(event.target.valueAsNumber))
+  $('#audio-frame').addEventListener('change', event => {
+    seekAudio(event.target.valueAsNumber)
+    event.target.value = audioHead
+  })
+  $('#audio-zoom').addEventListener('change', event => {
+    audioZoom = Number(event.target.value)
+    $('#audio-grid').style.setProperty('--audio-zoom', audioZoom)
+    const view = $('#audio-arrangement')
+    view.scrollLeft = audioLength() ? $('#audio-grid').clientWidth * audioPosition() / audioLength() - view.clientWidth / 2 : 0
+  })
   setupPngExport()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
   $('#video-frame').addEventListener('change', event => seekVideo(event.target.valueAsNumber))
@@ -603,13 +627,17 @@ function syncWorkspace() {
     else control.removeAttribute('aria-current')
     item.querySelector('.workspace-status').textContent = current ? 'Current' : 'Open'
   }
-  $('#layers').setAttribute('aria-label', mode === 'canvas' ? 'Artboards' : 'Layers')
-  const video = mode === 'video'
+  const audio = mode === 'audio', video = mode === 'video'
+  $('#layers').setAttribute('aria-label', mode === 'canvas' ? 'Artboards' : audio ? 'Audio clips' : 'Layers')
+  $('#audio-stage').hidden = !audio
+  $('#audio-bounce').hidden = !audio
+  $('#stage').hidden = audio
+  $('#artwork-zoom').hidden = audio
   $('#video-transport').hidden = !video
   $('#video-export').hidden = !video
-  $('#png-settings').hidden = video
-  $('.export-actions [data-board-export]').hidden = video
-  $('#project-menu [data-action="place-png"]').hidden = video
+  $('#png-settings').hidden = video || audio
+  $('.export-actions [data-board-export]').hidden = video || audio
+  $('#project-menu [data-action="place-png"]').hidden = video || audio
   document.title = `Liris ${name} · ${project.name}`
   $('#sheet').dataset.tool = tool
   $('.tools').innerHTML = toolbar()
@@ -701,7 +729,7 @@ function syncBoard() {
     return option.value !== item.id || option.text !== item.name
   })) select.replaceChildren(...boards.map(item => new Option(item.name, item.id)))
   select.value = board.id
-  $('#board-switcher').hidden = mode === 'draw' && !doc.artboards
+  $('#board-switcher').hidden = mode === 'audio' || mode === 'draw' && !doc.artboards
   $('#editor').classList.toggle('board-scoped', Boolean(doc.artboards))
   const suffix = doc.artboards ? '?board=' + encodeURIComponent(board.id) : ''
   const filename = doc.artboards ? project.filename.replace(/\.svg$/i, '') + '-' + board.id + '.svg' : project.filename
@@ -879,7 +907,7 @@ function toggleVideo() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) stopVideo()
+  if (document.hidden) { stopVideo(); stopAudio() }
 })
 
 function videoAction(action, value) {
@@ -1030,6 +1058,462 @@ function removeVideoKey() {
   apply([{op: 'remove_key', id: layer.id, frame: videoFrame, ...(property ? {property} : {})}], revision)
 }
 
+const AUDIO_MAX_FRAME = 8_388_597
+const WAV_MAX_BYTES = 16 * 1024 * 1024
+let audioClipId, audioHead = 0, audioZoom = 1, audioPlacement
+let audioContext, audioPlayer, audioStarting, audioMix, audioDownload
+const audioDrafts = new Map(), waveformCache = new Map()
+let waveformQueue = Promise.resolve()
+const audioClips = () => doc.audio?.clips || []
+const audioRate = () => doc.audio?.sample_rate || 48_000
+const audioLength = () => audioClips().reduce((end, clip) => Math.max(end, clip.start + clip.length), 0)
+const currentAudioClip = () => audioClips().find(clip => clip.id === audioClipId) || audioClips()[0]
+const audioName = clip => clip.id
+const audioTime = frame => {
+  const ms = Math.round(frame * 1000 / audioRate())
+  return `${Math.floor(ms / 60_000)}:${(ms % 60_000 / 1000).toFixed(3).padStart(6, '0')}`
+}
+
+function audioFiles() {
+  return `<div class="audio-files" role="group" aria-label="WAV files">
+    <button type="button" data-action="audio-open">${icon('folder-open')}Open WAV…</button>
+    <button type="button" class="cta" data-action="audio-place">${icon('plus')}Place WAV…</button>
+  </div>`
+}
+
+function audioStage() {
+  return `<section id="audio-stage" aria-label="Audio arrangement" hidden>
+    <div class="audio-transport">
+      ${button('audio-start', 'arrow-left', 'Go to start')}
+      ${button('audio-play', 'play', 'Play mix')}
+      <output id="audio-time" aria-label="Playhead time">0:00.000</output>
+      <label class="audio-frame-label">Sample <input id="audio-frame" type="number" min="0" max="0" step="1" value="0"></label>
+      <span class="spacer"></span>
+      <label class="audio-zoom-label">Zoom <select id="audio-zoom">
+        <option value="1">Fit mix</option><option value="2">2×</option><option value="4">4×</option>
+        <option value="8">8×</option><option value="16">16×</option><option value="64">64×</option>
+      </select></label>
+    </div>
+    <div id="audio-empty" class="audio-empty" hidden>
+      ${icon('waves')}<h2>No audio clips</h2>
+      <p class="muted">Open a PCM16 WAV as its own project or place it at the playhead in this project.</p>
+      ${audioFiles()}
+    </div>
+    <div id="audio-arrangement" class="audio-scroll" hidden>
+      <div id="audio-grid">
+        <div class="audio-ruler">
+          <input type="range" id="audio-scrub" min="0" max="0" step="1" value="0" aria-label="Scrub audio">
+          <div id="audio-ticks" aria-hidden="true"></div>
+        </div>
+        <div id="audio-lanes"></div>
+        <div id="audio-playhead" aria-hidden="true"></div>
+      </div>
+    </div>
+  </section>`
+}
+
+function audioList() {
+  return `<div class="panelhead"><h3>Clips</h3><span>${audioClips().length}</span></div>
+    ${audioFiles()}<div class="audio-clip-list">${audioClips().map(clip => `<button type="button"
+      data-action="audio-select:${escape(clip.id)}" aria-current="${clip.id === currentAudioClip()?.id}"
+      title="${escape(audioName(clip))}">
+      ${icon('waves')}<span><strong>${escape(audioName(clip))}</strong>
+      <small>${audioTime(clip.start)} · ${clip.channels === 1 ? 'Mono' : 'Stereo'}</small></span>
+      ${clip.locked ? icon('lock') : ''}</button>`).join('')}</div>`
+}
+
+const audioFields = {
+  move: {label: 'Move', op: 'move_clip', keys: ['start']},
+  trim: {label: 'Apply trim', op: 'trim_clip', keys: ['start', 'end']},
+  gain: {label: 'Apply gain', op: 'set_clip', keys: ['gain_db']},
+}
+
+function audioInspector() {
+  const clip = currentAudioClip()
+  if (!clip) return '<div class="block muted">Open or place a WAV to edit its clip.</div>'
+  const id = escape(clip.id)
+  const section = (action, title, fields) => {
+    const draft = audioDrafts.get(clip.id + ':' + action)
+    const stale = draft && draft.revision !== doc.revision
+    return `<div class="block audio-edit"><h3>${title}</h3>
+      <form data-audio-edit="${action}" data-id="${id}" data-revision="${draft?.revision ?? doc.revision}">
+        <fieldset ${clip.locked ? 'disabled' : ''}>
+          <div class="pair">${fields.map(([key, label, initial]) => {
+            const gain = key === 'gain_db'
+            return `<label class="field">${label}<input name="${key}" type="number" ${gain
+              ? 'min="-144" max="36" step="any"' : `min="0" max="${AUDIO_MAX_FRAME}" step="1"`}
+              value="${escape(draft?.values[key] ?? initial)}" required></label>`
+          }).join('')}</div>
+          <button class="cta" type="submit">${audioFields[action].label}</button>
+        </fieldset>
+      </form>
+      ${stale ? `<p class="muted" role="status">The clip changed while editing.</p>
+        <p class="muted">Saved ${fields.map(([, label, value]) => `${label.toLowerCase()} ${value}`).join(' · ')}</p>
+        <button type="button" data-action="audio-review:${action}">Use latest clip</button>` : ''}</div>`
+  }
+  return `<section class="block audio-clip-heading">
+    <div class="line"><span class="audio-track-icon">${icon('waves')}</span><strong>${escape(audioName(clip))}</strong>
+      <span class="spacer"></span>${button('audio-lock', clip.locked ? 'lock' : 'lock-open', clip.locked ? 'Unlock clip' : 'Lock clip')}</div>
+    <p class="muted">${audioRate().toLocaleString()} Hz · ${clip.channels === 1 ? 'Mono' : 'Stereo'}</p>
+    <div class="audio-clip-actions">
+      <button type="button" data-action="audio-mute" ${clip.locked ? 'disabled' : ''}>${clip.muted ? 'Unmute' : 'Mute'}</button>
+      <button type="button" data-action="audio-delete" ${clip.locked ? 'disabled' : ''}>${icon('trash-2')}Delete clip</button>
+    </div>
+    ${clip.locked ? '<p class="muted">Unlock the clip to edit it.</p>' : ''}
+  </section>
+  ${section('gain', 'Gain', [['gain_db', 'Gain (dB)', clip.gain_db]])}
+  <details class="audio-precision"><summary>Position and trim</summary>
+    ${section('move', 'Position', [['start', 'Start sample', clip.start]])}
+    ${section('trim', 'Trim', [['start', 'Start sample', clip.start], ['end', 'End sample (exclusive)', clip.start + clip.length]])}
+  </details>`
+}
+
+function decodeWaveform(buffer) {
+  const bytes = new DataView(buffer)
+  if (bytes.byteLength < 44 || bytes.getUint32(0) !== 0x52494646 || bytes.getUint32(8) !== 0x57415645) throw new Error('Invalid WAV')
+  let channels, data
+  for (let offset = 12; offset + 8 <= bytes.byteLength;) {
+    const id = bytes.getUint32(offset), size = bytes.getUint32(offset + 4, true)
+    const body = offset + 8
+    if (body + size > bytes.byteLength) throw new Error('Invalid WAV chunk')
+    if (id === 0x666d7420 && size >= 16 && bytes.getUint16(body, true) === 1 && bytes.getUint16(body + 14, true) === 16) {
+      channels = bytes.getUint16(body + 2, true)
+    } else if (id === 0x64617461) data = {offset: body, size}
+    offset = body + size + (size & 1)
+  }
+  if (!data || ![1, 2].includes(channels) || data.size % (2 * channels)) throw new Error('Unsupported waveform format')
+  const frames = data.size / (2 * channels)
+  const stride = Math.max(1, Math.ceil(frames / 32768))
+  const bins = Math.ceil(frames / stride), low = new Int16Array(bins), high = new Int16Array(bins)
+  for (let frame = 0; frame < frames; frame++) {
+    const bin = Math.floor(frame / stride)
+    for (let channel = 0; channel < channels; channel++) {
+      const value = bytes.getInt16(data.offset + 2 * (frame * channels + channel), true)
+      if (value < low[bin]) low[bin] = value
+      if (value > high[bin]) high[bin] = value
+    }
+  }
+  return {low, high, stride}
+}
+
+function waveform(asset) {
+  if (typeof asset !== 'string' || !/^[a-f0-9]{64}$/.test(asset)) return Promise.reject(new Error('Invalid audio asset'))
+  if (!waveformCache.has(asset)) {
+    const load = waveformQueue.then(async () => {
+      const response = await fetch(`${projectPrefix}/assets/${asset}.wav`)
+      if (!response.ok) throw new Error('Audio waveform unavailable')
+      return decodeWaveform(await response.arrayBuffer())
+    })
+    waveformQueue = load.catch(() => {})
+    waveformCache.set(asset, load)
+    load.catch(() => waveformCache.delete(asset))
+  }
+  return waveformCache.get(asset)
+}
+
+async function paintWaveform(canvas, clip) {
+  try {
+    const {low, high, stride} = await waveform(clip.asset)
+    if (!canvas.isConnected || mode !== 'audio') return
+    const ctx = canvas.getContext('2d')
+    const {width, height} = canvas
+    ctx.clearRect(0, 0, width, height)
+    const center = height / 2
+    ctx.strokeStyle = '#d6ffff'
+    ctx.beginPath()
+    for (let x = 0; x < width; x++) {
+      const first = Math.floor((clip.offset + x * clip.length / width) / stride)
+      const last = Math.min(low.length, Math.ceil((clip.offset + (x + 1) * clip.length / width) / stride))
+      let bottom = 0, top = 0
+      for (let bin = first; bin < last; bin++) {
+        bottom = Math.min(bottom, low[bin])
+        top = Math.max(top, high[bin])
+      }
+      ctx.moveTo(x + .5, center - top * center / 32768)
+      ctx.lineTo(x + .5, center - bottom * center / 32768 + 1)
+    }
+    ctx.stroke()
+  } catch {
+    if (canvas.isConnected) canvas.parentElement.classList.add('wave-unavailable')
+  }
+}
+
+function renderAudioLanes() {
+  const clips = audioClips(), end = audioLength(), selected = currentAudioClip()
+  const lanes = $('#audio-lanes')
+  const stage = $('#audio-stage')
+  $('#audio-empty').hidden = Boolean(clips.length)
+  $('#audio-arrangement').hidden = !clips.length
+  for (const id of waveformCache.keys()) if (!clips.some(clip => clip.asset === id)) waveformCache.delete(id)
+  lanes.innerHTML = clips.map(clip => `<div class="audio-lane">
+    <button type="button" class="audio-wave ${clip.muted ? 'muted-clip' : ''}" data-action="audio-select:${escape(clip.id)}"
+      aria-label="Select clip ${escape(audioName(clip))}" aria-current="${clip.id === selected?.id}"
+      style="--clip-start:${100 * clip.start / end}%;--clip-width:${100 * clip.length / end}%">
+      <canvas width="512" height="42" aria-hidden="true"></canvas><span>${escape(audioName(clip))}</span></button>
+    </div>`).join('')
+  lanes.querySelectorAll('canvas').forEach((canvas, index) => paintWaveform(canvas, clips[index]))
+  stage.dataset.zoom = audioZoom
+  $('#audio-grid').style.setProperty('--audio-zoom', audioZoom)
+  $('#audio-ticks').replaceChildren(...Array.from({length: 5}, (_, index) => {
+    const label = document.createElement('span')
+    label.textContent = audioTime(Math.round(end * index / 4))
+    return label
+  }))
+  syncAudioTransport()
+}
+
+function audioPosition() {
+  if (!audioPlayer) return audioHead
+  return Math.min(audioLength(), audioPlayer.offset + Math.floor(Math.max(0, audioContext.currentTime - audioPlayer.time) * audioRate()))
+}
+
+function syncAudioTransport() {
+  const end = audioLength()
+  const position = audioPosition()
+  $('#audio-time').textContent = audioTime(position)
+  for (const id of ['audio-frame', 'audio-scrub']) {
+    const input = $('#' + id)
+    input.max = end
+    input.disabled = end === 0
+    if (document.activeElement !== input || audioPlayer) input.value = position
+  }
+  const progress = end ? position / end : 0
+  $('#audio-playhead').style.left = 100 * progress + '%'
+  if (audioPlayer && audioZoom > 1) {
+    const view = $('#audio-arrangement'), x = $('#audio-grid').clientWidth * progress
+    if (x < view.scrollLeft || x >= view.scrollLeft + view.clientWidth - 2) view.scrollLeft = x - view.clientWidth / 4
+  }
+  const play = $('#audio-stage [data-action="audio-play"]')
+  const state = audioStarting ? 'Cancel playback' : audioPlayer ? 'Pause mix' : 'Play mix'
+  play.disabled = !end
+  if (play.getAttribute('aria-label') !== state) {
+    play.setAttribute('aria-label', state)
+    play.title = state
+    play.innerHTML = audioPlayer ? '<span class="pause-bars" aria-hidden="true"></span>' : icon(audioStarting ? 'x' : 'play')
+  }
+  $('#audio-bounce').disabled = !end || Boolean(audioDownload)
+  $('#audio-stage [data-action="audio-start"]').disabled = !end
+  $('#audio-zoom').disabled = !end
+}
+
+function stopAudio(updateControls = true) {
+  audioStarting?.abort()
+  audioStarting = null
+  if (audioPlayer) {
+    audioHead = audioPosition()
+    const player = audioPlayer
+    audioPlayer = null
+    cancelAnimationFrame(player.request)
+    player.source.onended = null
+    player.source.stop()
+    player.source.disconnect()
+  }
+  if (updateControls && doc && mode === 'audio') syncAudioTransport()
+}
+
+function seekAudio(position) {
+  if (mode !== 'audio' || !Number.isFinite(position)) return
+  stopAudio(false)
+  audioHead = Math.min(audioLength(), Math.max(0, Math.trunc(position)))
+  syncAudioTransport()
+}
+
+async function readBounce(revision, signal) {
+  const response = await fetch(`${projectPrefix}/bounce.wav?revision=${revision}`, {signal})
+  if (!response.ok) {
+    const error = await response.json().catch(() => null)
+    throw new Error(error?.error || `WAV bounce failed (HTTP ${response.status})`)
+  }
+  const blob = await response.blob()
+  const signature = new DataView(await blob.slice(0, 12).arrayBuffer())
+  if (blob.type.split(';')[0] !== 'audio/wav' || signature.byteLength < 12 ||
+      signature.getUint32(0) !== 0x52494646 || signature.getUint32(8) !== 0x57415645) {
+    throw new Error('Studio did not receive a valid WAV mix')
+  }
+  return blob
+}
+
+async function toggleAudio() {
+  if (audioPlayer || audioStarting) { stopAudio(); return }
+  if (mode !== 'audio' || !audioLength()) return
+  const revision = doc.revision
+  const controller = new AbortController()
+  audioStarting = controller
+  syncAudioTransport()
+  try {
+    audioContext ||= new AudioContext()
+    await audioContext.resume()
+    if (!audioMix || audioMix.revision !== revision) {
+      const blob = await readBounce(revision, controller.signal)
+      const buffer = await audioContext.decodeAudioData(await blob.arrayBuffer())
+      if (controller.signal.aborted || mode !== 'audio' || doc.revision !== revision) return
+      audioMix = {revision, buffer}
+    }
+    if (controller.signal.aborted || mode !== 'audio' || doc.revision !== revision) return
+    if (audioHead >= audioLength()) audioHead = 0
+    const source = audioContext.createBufferSource()
+    source.buffer = audioMix.buffer
+    source.connect(audioContext.destination)
+    const player = {source, offset: audioHead, time: audioContext.currentTime, request: 0}
+    audioPlayer = player
+    source.onended = () => {
+      if (audioPlayer !== player) return
+      audioPlayer = null
+      source.disconnect()
+      audioHead = audioLength()
+      syncAudioTransport()
+    }
+    source.start(0, audioHead / audioRate())
+    const tick = () => {
+      if (audioPlayer !== player) return
+      syncAudioTransport()
+      player.request = requestAnimationFrame(tick)
+    }
+    player.request = requestAnimationFrame(tick)
+  } catch (error) {
+    if (!controller.signal.aborted) say(error.message || 'The WAV mix could not be played')
+  } finally {
+    if (audioStarting === controller) audioStarting = null
+    if (mode === 'audio') syncAudioTransport()
+  }
+}
+
+async function downloadBounce() {
+  if (!audioLength() || audioDownload || mode !== 'audio') return
+  const controller = new AbortController()
+  audioDownload = controller
+  syncAudioTransport()
+  try {
+    const blob = await readBounce(doc.revision, controller.signal)
+    if (controller.signal.aborted || mode !== 'audio') return
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = project.filename.replace(/\.(svg|wav)$/i, '') + '.wav'
+    document.body.append(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  } catch (error) {
+    if (!controller.signal.aborted) say(error.message || 'WAV bounce failed')
+  } finally {
+    if (audioDownload === controller) audioDownload = null
+    if (mode === 'audio') syncAudioTransport()
+  }
+}
+
+function nextAudioId() {
+  let suffix = 1
+  while (audioClips().some(clip => clip.id === 'clip-' + suffix)) suffix++
+  return 'clip-' + suffix
+}
+
+function chooseWav(action) {
+  if (busy || importing || drag) return
+  const menu = $('#project-menu')
+  if (menu.matches(':popover-open')) menu.hidePopover()
+  if (action === 'audio-open') $('#open-wav-file').click()
+  else {
+    audioPlacement = {id: nextAudioId(), start: Math.floor(audioPosition()), revision: doc.revision}
+    $('#place-wav-file').click()
+  }
+}
+
+async function loadWav(event, place) {
+  const input = event.currentTarget
+  const file = input.files[0]
+  input.value = ''
+  const placement = audioPlacement
+  if (place) audioPlacement = null
+  if (!file || importing || busy || place && !placement) return
+  if (!file.size || file.size > WAV_MAX_BYTES) { say('Choose a nonempty WAV file of at most 16 MiB'); return }
+  importing = true
+  const options = {method: 'POST', headers: {'Content-Type': 'audio/wav'}, body: file}
+  if (!place) options.headers['X-Liris-Filename'] = encodeURIComponent(file.name)
+  try {
+    if (!place) {
+      const created = await request('/import-wav', options)
+      if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
+      location.assign(created.url + boardHash('audio'))
+    } else {
+      busy = true
+      connection('Placing audio…')
+      let placed = false
+      try {
+        await request(projectPrefix + '/place-wav?' + new URLSearchParams(placement), options)
+        audioClipId = placement.id
+        placed = true
+      } catch (error) {
+        say(error.message)
+      }
+      await reloadState()
+      if (placed && mode !== 'audio' && audioClips().some(clip => clip.id === placement.id)) {
+        changeView('audio', activeBoard().id, 'pushState')
+      }
+      connection('Saved locally')
+    }
+  } catch (error) {
+    say(error.message)
+    if (place) connection('Disconnected', true)
+  } finally {
+    importing = false
+    if (place) busy = false
+  }
+}
+
+async function audioAction(action, value) {
+  if (action === 'audio-open' || action === 'audio-place') { chooseWav(action); return }
+  if (mode !== 'audio') return
+  const clip = currentAudioClip()
+  if (action === 'audio-start') seekAudio(0)
+  else if (action === 'audio-play') toggleAudio()
+  else if (action === 'audio-bounce') downloadBounce()
+  else if (action === 'audio-select' && audioClips().some(item => item.id === value)) {
+    audioClipId = value
+    panels()
+  } else if (action === 'audio-review' && clip) {
+    const draft = audioDrafts.get(clip.id + ':' + value)
+    if (draft) draft.revision = doc.revision
+    panels()
+  } else if (clip && !busy) {
+    const id = clip.id
+    if (action === 'audio-lock') apply([{op: 'set_clip', id, locked: !clip.locked}])
+    else if (!clip.locked && action === 'audio-mute') apply([{op: 'set_clip', id, muted: !clip.muted}])
+    else if (!clip.locked && action === 'audio-delete') apply([{op: 'remove_clip', id}])
+  }
+}
+
+function rememberAudioEdit(input) {
+  const form = input.closest('[data-audio-edit]')
+  if (!form || !audioFields[form.dataset.audioEdit]?.keys.includes(input.name)) return false
+  const key = form.dataset.id + ':' + form.dataset.audioEdit
+  const prior = audioDrafts.get(key)
+  audioDrafts.set(key, {revision: prior?.revision ?? Number(form.dataset.revision),
+    values: {...prior?.values, [input.name]: input.value}})
+  return true
+}
+
+async function editAudioClip(form) {
+  const clip = currentAudioClip(), id = form.dataset.id, action = form.dataset.audioEdit
+  if (mode !== 'audio' || busy || !clip || id !== clip.id || clip.locked) return
+  const revision = Number(form.dataset.revision)
+  if (revision !== doc.revision) { say('Review the latest clip before applying edits'); return }
+  const fields = audioFields[action], change = {op: fields.op, id}
+  for (const key of fields.keys) {
+    const input = form.elements[key]
+    if (!input.checkValidity() || !Number.isFinite(input.valueAsNumber)) { input.reportValidity(); return }
+    change[key] = input.valueAsNumber
+  }
+  if (action === 'trim' && change.end <= change.start) { say('The trim end must be after its start'); return }
+  const key = id + ':' + action
+  const prior = audioDrafts.get(key)
+  audioDrafts.delete(key)
+  if (!await apply([change], revision) && prior) {
+    if (!audioDrafts.has(key)) audioDrafts.set(key, prior)
+    panels()
+  }
+}
+
 function photoTools() {
   return `<div class="photo-tools" role="group" aria-label="PNG images">
     <button type="button" data-action="open-png">${icon('folder-open')}Open PNG…</button>
@@ -1040,6 +1524,10 @@ function photoTools() {
 function panels() {
   const left = $('#layers'), right = $('#inspector')
   const focused = document.activeElement
+  const audioForm = focused?.closest('[data-audio-edit]')
+  const audioField = audioForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
+  const waveformFocus = focused?.closest('#audio-lanes') && focused.dataset.action
+  const precisionOpen = right.querySelector('.audio-precision')?.open
   const layerAction = focused?.dataset.action
   const clipFocus = focused?.dataset.clip
   const layerPanel = layerAction ? focused.closest('aside') : null
@@ -1050,7 +1538,22 @@ function panels() {
   const videoForm = focused?.closest('[data-video-settings], [data-video-key]')
   const videoField = videoForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
   const scroll = [left.scrollTop, right.scrollTop]
-  if (mode === 'canvas') {
+  if (mode === 'audio') {
+    left.innerHTML = audioList()
+    right.innerHTML = `<div class="tabs"><button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Clip</button>
+      <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Clips</button></div>
+      ${tab === 'layers' ? audioList() : audioInspector()}`
+    renderAudioLanes()
+    const precision = right.querySelector('.audio-precision')
+    if (precision && precisionOpen) precision.open = true
+    if (audioField) {
+      const form = right.querySelector(`[data-audio-edit="${CSS.escape(audioForm.dataset.audioEdit)}"]`)
+      if (form?.dataset.id === audioForm.dataset.id) {
+        form.querySelector(audioField === 'submit' ? '[type=submit]' : `[name="${CSS.escape(audioField)}"]`)?.focus({preventScroll: true})
+      }
+    }
+    if (waveformFocus) $('#audio-lanes').querySelector(`[data-action="${CSS.escape(waveformFocus)}"]`)?.focus({preventScroll: true})
+  } else if (mode === 'canvas') {
     const board = activeBoard()
     left.innerHTML = boardList(board)
     right.innerHTML = boardInspector(board)
@@ -1103,8 +1606,8 @@ function panels() {
       || (focused.closest('.layer-controls') ? controls?.querySelector('button:enabled') || controls : null)
     replacement?.focus({preventScroll: true})
   }
-  const count = mode === 'canvas' ? artboards().length : doc.layers.length
-  const item = mode === 'canvas' ? 'artboard' : 'layer'
+  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? audioClips().length : doc.layers.length
+  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? 'clip' : 'layer'
   $('#count').textContent = `${count} ${item}${count === 1 ? '' : 's'}`
   syncBoard()
   $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
@@ -1446,6 +1949,7 @@ function view() {
 }
 
 function draw() {
+  if (mode === 'audio') return
   const board = activeBoard()
   const {width, height} = board
   const art = $('#art'), sheet = $('#sheet'), box = $('#box')
@@ -1939,8 +2443,17 @@ function update(next) {
     syncWorkspace()
   }
   const prior = doc && activeBoard().id
-  if (doc && next.revision !== doc.revision) stopVideo(false)
+  if (doc && next.revision !== doc.revision) {
+    stopVideo(false)
+    stopAudio(false)
+    audioMix = null
+  }
   doc = next
+  audioHead = Math.min(audioHead, audioLength())
+  audioClipId = currentAudioClip()?.id
+  for (const key of audioDrafts.keys()) {
+    if (!audioClips().some(clip => key.startsWith(clip.id + ':'))) audioDrafts.delete(key)
+  }
   videoFrame = Math.min(videoFrame, (doc.timeline?.frames || 1) - 1)
   for (const id of boardDrafts.keys()) {
     if (!artboards().some(board => board.id === id)) {
@@ -2151,6 +2664,7 @@ async function applyRasterAdjustment(form, reset) {
 
 document.addEventListener('input', event => {
   const input = event.target
+  if (rememberAudioEdit(input)) return
   if (rememberVideoEdit(input)) return
   const adjust = input.closest('[data-raster-adjust]')
   if (adjust && Object.hasOwn(adjustmentFields, input.name)) {
@@ -2174,6 +2688,11 @@ document.addEventListener('input', event => {
 
 document.addEventListener('submit', async event => {
   const form = event.target
+  if (form.dataset.audioEdit) {
+    event.preventDefault()
+    editAudioClip(form)
+    return
+  }
   if (form.hasAttribute('data-video-settings') || form.hasAttribute('data-video-key')) {
     event.preventDefault()
     if (form.hasAttribute('data-video-settings')) applyVideoSettings(form)
@@ -2235,6 +2754,18 @@ function cliCommands(cli, filePath, shell) {
   const command = (verb, ...args) => commandFor(mode, verb, filePath, ...args)
   const render = command('render', pngFilename(), ...(doc.artboards ? ['--board', activeBoard().id] : []),
     '--scale', '1', ...(mode === 'video' && doc.timeline ? ['--frame', String(videoFrame)] : []))
+  if (mode === 'audio') {
+    const clip = currentAudioClip(), revision = String(doc.revision)
+    return [
+      commandFor('audio', 'import', 'new-audio.json', 'source.wav'),
+      command('place', nextAudioId(), 'source.wav', '--start', String(audioHead), '--if-revision', revision),
+      ...(clip && !clip.locked ? [
+        command('move-clip', clip.id, '--start', String(audioHead), '--if-revision', revision),
+        command('set-clip', clip.id, '--gain-db', '-6', '--if-revision', revision),
+      ] : []),
+      command('bounce', 'mix.wav'),
+    ].join('\n')
+  }
   if (mode === 'video') {
     const layer = videoLayer(), revision = String(doc.revision)
     if (!doc.timeline) return [
@@ -2290,6 +2821,7 @@ async function setup() {
     const defaultShell = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(cli) ? 'powershell' : 'posix'
     guide.innerHTML = `<div class="between"><h2 id="guide-heading">CLI setup</h2>${button('close', 'x', 'Close')}</div>
       ${mode === 'video' && doc.timeline ? '<p>Animated PNG and numbered sequence examples use an inclusive zero-based range. The sequence writes to a new directory.</p>' : ''}
+      ${mode === 'audio' ? '<p>Replace <code>source.wav</code> with your PCM16 WAV. Positions use zero-based sample frames. Bounce writes the stereo mix to a new WAV.</p>' : ''}
       ${mode === 'photo' ? '<p>Replace <code>source.png</code> with your PNG. Import creates a new project. Place adds an image to this project at the active artboard origin.</p>' : ''}
       <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown. Render saves a PNG to a new file.</p>
       <label class="guide-shell">Shell <select id="guide-shell">
@@ -2345,6 +2877,7 @@ document.addEventListener('click', async event => {
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'open-png' || action === 'place-png') choosePng(action)
+  else if (action.startsWith('audio-')) audioAction(action, value)
   else if (action.startsWith('video-')) videoAction(action, value)
   else if (action === 'fit-board') fitBoard(value)
   else if (action === 'review-adjust' && adjustmentDraft?.id === value) {
@@ -2476,6 +3009,12 @@ document.addEventListener('keydown', event => {
   )
   if (layerAction) {
     if (['draw', 'photo'].includes(mode) && layerChange(layerAction)) event.preventDefault()
+    return
+  }
+  if (mode === 'audio' && !event.ctrlKey && !event.metaKey && !event.altKey && key === ' '
+    && !event.target.closest('button, a')) {
+    event.preventDefault()
+    toggleAudio()
     return
   }
   if (mode === 'video' && !event.ctrlKey && !event.metaKey && !event.altKey && [' ', 'arrowleft', 'arrowright'].includes(key)) {
@@ -2716,7 +3255,7 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
-const editingField = () => document.activeElement?.matches('#inspector :is(input, select), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key]) button')
+const editingField = () => document.activeElement?.matches('#inspector :is(input, select), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-audio-edit]) button')
 
 async function refresh() {
   if (busy || drag || polling || document.hidden || editingField()) return

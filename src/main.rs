@@ -1,12 +1,16 @@
+mod audio_cli;
 mod canvas;
 mod photo;
 mod studio;
 mod video;
 
+use audio_cli as audio;
+
 use liris::{
-    ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationOptions, Document,
-    EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS,
-    PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile, Snapshot,
+    ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
+    AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, AnimationOptions, Document, EditBatch, MAX_FILE_BYTES,
+    PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES,
+    ProjectEdit, ProjectFile, Snapshot, WAV_IMPORT_MAX_BYTES,
 };
 use serde_json::{Value, json};
 use std::{
@@ -34,7 +38,7 @@ const WORKSPACES: &[(&str, &str, &str)] = &[
     ("video", "partial", "Video editing, compositing, and VFX"),
     (
         "audio",
-        "planned",
+        "partial",
         "Audio editing, music production, and mixing",
     ),
     (
@@ -88,6 +92,7 @@ enum Workspace {
     Canvas,
     Photo,
     Video,
+    Audio,
 }
 
 impl Workspace {
@@ -97,6 +102,7 @@ impl Workspace {
             Self::Canvas => "canvas",
             Self::Photo => "photo",
             Self::Video => "video",
+            Self::Audio => "audio",
         }
     }
 
@@ -106,6 +112,7 @@ impl Workspace {
             Self::Canvas => canvas::VERBS,
             Self::Photo => photo::VERBS,
             Self::Video => video::VERBS,
+            Self::Audio => audio::VERBS,
         }
     }
 
@@ -120,6 +127,7 @@ impl Workspace {
             Self::Canvas => "Canvas",
             Self::Photo => "Photo",
             Self::Video => "Video",
+            Self::Audio => "Audio",
         };
         format!("Unknown {title} verb {verb}. Run liris {name} help")
     }
@@ -151,6 +159,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     let layer = || argument("id", "layer-id", true);
     let board = || argument("id", "board-id", true);
     let group = || argument("group_id", "group-id", true);
+    let clip = || argument("id", "clip-id", true);
+    let sample = |name, required| option(name, "sample-frame", required);
     let frame = |required| option("frame", "zero-based-frame", required);
     let x = || option("x", "number", true);
     let y = || option("y", "number", true);
@@ -184,6 +194,52 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             ],
             "--width N --height N",
             "drawing.json --width 192 --height 96".into(),
+        ),
+        "import" if workspace == Workspace::Audio => (
+            vec![argument("source", "wav-file-or-stdin", true)],
+            vec![
+                json!({"name":"--id","type":"new-clip-id","required":false,"default":audio::DEFAULT_ID}),
+            ],
+            "SOURCE.wav|- [--id ID]",
+            "sound.json voice.wav --id voice".into(),
+        ),
+        "place" if workspace == Workspace::Audio => (
+            vec![
+                argument("id", "new-clip-id", true),
+                argument("source", "wav-file-or-stdin", true),
+            ],
+            vec![sample("start", true)],
+            "ID SOURCE.wav|- --start N",
+            "sound.json voice voice.wav --start 4800".into(),
+        ),
+        "move-clip" => (
+            vec![clip()],
+            vec![sample("start", true)],
+            "ID --start N",
+            "sound.json voice --start 2400".into(),
+        ),
+        "trim-clip" => (
+            vec![clip()],
+            vec![sample("start", true), sample("end", true)],
+            "ID --start N --end N",
+            "sound.json voice --start 3600 --end 12000".into(),
+        ),
+        "set-clip" => (
+            vec![clip()],
+            vec![
+                json!({"name":"--gain-db","type":"number","minimum":AUDIO_MIN_GAIN_DB,"maximum":AUDIO_MAX_GAIN_DB,"required":false}),
+                option("muted", "boolean", false),
+                option("locked", "boolean", false),
+            ],
+            "ID [--gain-db DB] [--muted BOOL] [--locked BOOL]",
+            "sound.json voice --gain-db -6 --muted false".into(),
+        ),
+        "remove-clip" => (vec![clip()], vec![], "ID", "sound.json voice".into()),
+        "bounce" => (
+            vec![argument("output", "wav-file-or-stdout", true)],
+            vec![sample("start", false), sample("end", false)],
+            "OUTPUT.wav|- [--start N] [--end N]",
+            "sound.json mix.wav --start 3600 --end 12000".into(),
         ),
         "import" if workspace == Workspace::Photo => (
             vec![argument("source", "png-file-or-stdin", true)],
@@ -244,6 +300,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "select" => (vec![layer()], vec![], "ID", "drawing.json mark".into()),
         "selection" => (vec![], vec![], "", "drawing.json".into()),
+        "inspect" if workspace == Workspace::Audio => (
+            vec![argument("id", "clip-id", false)],
+            vec![],
+            "[ID]",
+            "sound.json".into(),
+        ),
         "inspect" => (
             vec![argument("id", "layer-or-group-id", false)],
             vec![],
@@ -467,6 +529,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 Workspace::Draw => "create",
                 Workspace::Photo => "import",
                 Workspace::Video => "set-timeline",
+                Workspace::Audio => "bounce",
             }
             .into(),
         ),
@@ -489,6 +552,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "export"
             | "render"
             | "sample"
+            | "bounce"
             | "boards"
             | "describe"
             | "help"
@@ -503,7 +567,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "options": options,
         "examples": [example.trim_end()],
     });
-    if matches!(verb, "set" | "set-board") {
+    if matches!(verb, "set" | "set-board" | "set-clip") {
         description["minimum_edit_options"] = json!(1);
     }
     match verb {
@@ -620,6 +684,51 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 {"op":"adjust","id":"@selection","adjustment":{"kind":"exposure","stops":1}}
             ]);
         }
+        "import" | "place" if workspace == Workspace::Audio => {
+            description["format"] = json!("Mono or stereo signed PCM16 WAV at 44.1 or 48 kHz");
+            description["limits"] = json!({
+                "maximum_input_bytes": WAV_IMPORT_MAX_BYTES,
+                "maximum_endpoint": AUDIO_MAX_END,
+                "maximum_clips": AUDIO_MAX_CLIPS
+            });
+            description["behavior"] = if verb == "import" {
+                json!(
+                    "Creates a new project with the clip at sample frame zero and an empty 1920 × 1080 artboard."
+                )
+            } else {
+                json!(
+                    "Places a clip at the given sample frame. The input must match the project's sample rate if one is set."
+                )
+            };
+        }
+        "move-clip" => {
+            description["behavior"] =
+                json!("Changes the clip start while retaining its source offset and length.");
+            description["batch_example"] = json!([{"op":"move_clip","id":"voice","start":2400}]);
+        }
+        "trim-clip" => {
+            description["behavior"] = json!(
+                "Updates both absolute timeline boundaries while preserving the source alignment. Start is inclusive and end is exclusive."
+            );
+            description["batch_example"] =
+                json!([{"op":"trim_clip","id":"voice","start":3600,"end":12000}]);
+        }
+        "set-clip" => {
+            description["behavior"] =
+                json!("Changes gain, mute, or lock. A locked clip accepts an unlock by itself.");
+            description["batch_example"] =
+                json!([{"op":"set_clip","id":"voice","gain_db":-6,"muted":false}]);
+        }
+        "remove-clip" => {
+            description["batch_example"] = json!([{"op":"remove_clip","id":"voice"}]);
+        }
+        "bounce" => {
+            description["behavior"] = json!(
+                "Mixes clips into stereo PCM16 WAV. Range boundaries are integer sample frames with an inclusive start and exclusive end. Defaults are zero and the last clip end. Explicit ranges may include tail silence. Use - for WAV bytes on stdout."
+            );
+            description["limits"] =
+                json!({"maximum_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES});
+        }
         "import" | "place" if workspace == Workspace::Photo => {
             description["format"] = json!("8-bit RGB or RGBA PNG");
             description["limits"] = json!({
@@ -724,7 +833,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "fit_board",
                 "set_timeline",
                 "set_key",
-                "remove_key"
+                "remove_key",
+                "move_clip",
+                "trim_clip",
+                "set_clip",
+                "remove_clip"
             ]);
             description["batch_example"] =
                 serde_json::from_str::<Value>(batch_example(workspace)).unwrap();
@@ -740,6 +853,7 @@ fn batch_example(workspace: Workspace) -> &'static str {
         Workspace::Canvas => canvas::BATCH_EXAMPLE,
         Workspace::Photo => photo::BATCH_EXAMPLE,
         Workspace::Video => video::BATCH_EXAMPLE,
+        Workspace::Audio => audio::BATCH_EXAMPLE,
     }
 }
 
@@ -779,6 +893,7 @@ fn help(workspace: Workspace) -> Value {
     }
     if workspace == Workspace::Draw {
         help["video_commands"] = json!(command_help(Workspace::Video));
+        help["audio_commands"] = json!(command_help(Workspace::Audio));
         help["canvas_commands"] = json!(command_help(Workspace::Canvas));
         help["photo_commands"] = json!(command_help(Workspace::Photo));
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
@@ -799,6 +914,11 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Canvas {
         help["coordinates"] =
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
+        help["edit_options"] = json!("--if-revision N rejects stale writes.");
+    } else if workspace == Workspace::Audio {
+        help["audio_options"] = json!(
+            "Use integer sample frames, with inclusive start and exclusive end. Imported WAV assets stay embedded. Bounce mixes to stereo PCM16."
+        );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else {
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
@@ -836,6 +956,7 @@ fn props(args: &[String]) -> Result<Value> {
         let key = match k {
             "fill-rule" => "fill_rule",
             "stroke-width" => "stroke_width",
+            "gain-db" => "gain_db",
             _ => k,
         };
         if p.get(key).is_some() {
@@ -843,12 +964,12 @@ fn props(args: &[String]) -> Result<Value> {
         }
         p[key] = match k {
             "fill" | "fill-rule" | "stroke" | "d" | "name" | "property" => json!(v),
-            "visible" | "locked" => json!(
+            "visible" | "locked" | "muted" => json!(
                 v.parse::<bool>()
                     .map_err(|_| format!("Expected true or false for {k}"))?
             ),
             "index" | "segment" | "point" | "x" | "y" | "width" | "height" | "opacity"
-            | "stroke-width" | "fps" | "frames" | "frame" => {
+            | "stroke-width" | "fps" | "frames" | "frame" | "gain-db" | "start" | "end" => {
                 let n = v
                     .parse::<serde_json::Number>()
                     .map_err(|_| format!("Expected a number for {k}"))?;
@@ -1002,6 +1123,12 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             properties["id"] = json!(id);
             properties
         }
+        ("move-clip" | "trim-clip" | "set-clip", [id, flags @ ..]) => {
+            let mut properties = props(flags)?;
+            properties["id"] = json!(id);
+            properties
+        }
+        ("remove-clip", [id]) => json!({"id":id}),
         ("set-timeline", flags) => props(flags)?,
         ("set-key" | "remove-key", [id, flags @ ..]) => {
             let mut properties = props(flags)?;
@@ -1195,6 +1322,10 @@ fn run() -> Result<Option<Value>> {
             input.remove(0);
             Workspace::Video
         }
+        Some("audio") => {
+            input.remove(0);
+            Workspace::Audio
+        }
         Some("draw" | "vector") => {
             input.remove(0);
             Workspace::Draw
@@ -1268,7 +1399,15 @@ fn run() -> Result<Option<Value>> {
     let args = &input[..];
     let read_only = matches!(
         op.as_str(),
-        "selection" | "inspect" | "bounds" | "points" | "export" | "render" | "sample" | "boards"
+        "selection"
+            | "inspect"
+            | "bounds"
+            | "points"
+            | "export"
+            | "render"
+            | "sample"
+            | "bounce"
+            | "boards"
     );
     let creates_project = matches!(op.as_str(), "new" | "import");
     if expected.is_some() && (read_only || creates_project) {
@@ -1288,6 +1427,8 @@ fn run() -> Result<Option<Value>> {
             Document::new(size("width")?, size("height")?)?
         } else if workspace == Workspace::Photo {
             photo::import(&project, args)?
+        } else if workspace == Workspace::Audio {
+            audio::import(&project, args)?
         } else {
             let [source] = args else {
                 return Err(format!(
@@ -1311,6 +1452,9 @@ fn run() -> Result<Option<Value>> {
     if read_only {
         let snapshot = project.read().map_err(|e| e.to_string())?;
         let revision = snapshot.revision;
+        if op == "bounce" {
+            return audio::bounce(&snapshot, args);
+        }
         if op == "export" {
             return canvas::export(&snapshot, args);
         }
@@ -1359,6 +1503,11 @@ fn run() -> Result<Option<Value>> {
                 info["revision"] = json!(revision);
                 Ok(Some(info))
             }
+            ("inspect", [id]) if workspace == Workspace::Audio => {
+                let clip = find_entry(&document["audio"]["clips"], id)
+                    .ok_or_else(|| format!("Unknown clip {id}"))?;
+                Ok(Some(clip.clone()))
+            }
             ("inspect", [id]) => {
                 let id = resolve(&document, id)?;
                 let entry = find_entry(&document["layers"], id)
@@ -1382,6 +1531,7 @@ fn run() -> Result<Option<Value>> {
     let edit = match (op.as_str(), args) {
         ("undo", []) => ProjectEdit::Undo,
         ("redo", []) => ProjectEdit::Redo,
+        ("place", _) if workspace == Workspace::Audio => audio::place(args)?,
         ("place", _) => photo::place(args)?,
         _ => ProjectEdit::Batch(
             EditBatch::try_from(steps(workspace, &op, args)?).map_err(|e| e.to_string())?,

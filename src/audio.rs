@@ -1,0 +1,656 @@
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+use super::{Document, valid_layer_id};
+
+mod pool;
+mod wav;
+
+pub(crate) use pool::{WavePool, WaveRecord};
+use pool::{digest, valid_digest};
+use wav::{Format, Wave, header};
+
+/// Maximum input or normalized size of an imported WAV.
+pub const WAV_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Last exclusive sample index supported by a 32 MiB stereo PCM16 bounce.
+pub const AUDIO_MAX_END: u32 = ((super::MAX_FILE_BYTES - 44) / 4) as u32;
+/// Maximum number of clips in one document.
+pub const AUDIO_MAX_CLIPS: usize = 128;
+/// Minimum supported clip gain in decibels.
+pub const AUDIO_MIN_GAIN_DB: f64 = -144.0;
+/// Maximum supported clip gain in decibels.
+pub const AUDIO_MAX_GAIN_DB: f64 = 36.0;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Audio {
+    pub(super) sample_rate: u32,
+    clips: Vec<Clip>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Clip {
+    id: String,
+    asset: String,
+    channels: u16,
+    source_frames: u32,
+    start: u32,
+    offset: u32,
+    length: u32,
+    gain_db: f64,
+    muted: bool,
+    locked: bool,
+}
+
+impl Clip {
+    fn validate(&self) -> Result<(), String> {
+        validate_id(&self.id)?;
+        if !valid_digest(&self.asset) || !matches!(self.channels, 1 | 2) {
+            return Err(format!("invalid WAV asset metadata on clip {:?}", self.id));
+        }
+        if self.length == 0
+            || self
+                .start
+                .checked_add(self.length)
+                .is_none_or(|end| end > AUDIO_MAX_END)
+            || self
+                .offset
+                .checked_add(self.length)
+                .is_none_or(|end| end > self.source_frames)
+        {
+            return Err(format!("clip {:?} exceeds valid sample bounds", self.id));
+        }
+        if !(AUDIO_MIN_GAIN_DB..=AUDIO_MAX_GAIN_DB).contains(&self.gain_db) {
+            return Err(format!(
+                "clip gain must be finite and between {AUDIO_MIN_GAIN_DB} and {AUDIO_MAX_GAIN_DB} dB"
+            ));
+        }
+        Ok(())
+    }
+
+    fn end(&self) -> u32 {
+        self.start + self.length
+    }
+
+    fn require_unlocked(&self) -> Result<(), String> {
+        if self.locked {
+            Err(format!("audio clip {:?} is locked", self.id))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn validate_id(id: &str) -> Result<(), String> {
+    if valid_layer_id(id) {
+        Ok(())
+    } else {
+        Err(format!("invalid audio clip ID {id:?}"))
+    }
+}
+
+impl Audio {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if !matches!(self.sample_rate, 44_100 | 48_000) {
+            return Err("audio sample rate must be 44.1 or 48 kHz".into());
+        }
+        if self.clips.len() > AUDIO_MAX_CLIPS {
+            return Err(format!("document exceeds the {AUDIO_MAX_CLIPS} clip limit"));
+        }
+        let mut ids = HashSet::new();
+        for clip in &self.clips {
+            clip.validate()?;
+            if !ids.insert(&clip.id) {
+                return Err(format!("duplicate audio clip ID {:?}", clip.id));
+            }
+        }
+        Ok(())
+    }
+
+    fn clip_index(&self, id: &str) -> Result<usize, String> {
+        validate_id(id)?;
+        self.clips
+            .iter()
+            .position(|clip| clip.id == id)
+            .ok_or_else(|| format!("unknown audio clip {id:?}"))
+    }
+}
+
+/// Prepared PCM16 clip placement. Created by `ProjectEdit::place_wav`.
+pub struct WavPlacement {
+    clip: Clip,
+    wave: Wave,
+}
+
+impl WavPlacement {
+    pub(super) fn new(bytes: &[u8], id: &str, start: u32) -> Result<Self, String> {
+        validate_id(id)?;
+        if start >= AUDIO_MAX_END {
+            return Err(format!("clip start must be below {AUDIO_MAX_END}"));
+        }
+        let wave = Wave::normalize(bytes)?;
+        let clip = Clip {
+            id: id.into(),
+            asset: digest(&wave.bytes),
+            channels: wave.format.channels,
+            source_frames: wave.format.frames,
+            start,
+            offset: 0,
+            length: wave.format.frames,
+            gain_db: 0.0,
+            muted: false,
+            locked: false,
+        };
+        clip.validate()?;
+        Ok(Self { clip, wave })
+    }
+}
+
+impl Document {
+    /// Creates an audio-only project with one clip at sample zero.
+    pub fn from_wav(bytes: &[u8], id: &str) -> Result<Self, String> {
+        let placement = WavPlacement::new(bytes, id, 0)?;
+        let mut document = Self::new(1920, 1080)?;
+        document.apply_wav(placement)?;
+        Ok(document)
+    }
+
+    /// Returns normalized PCM16 bytes for a WAV asset referenced by a current clip.
+    pub fn asset_wav(&self, asset: &str) -> Option<&[u8]> {
+        self.audio_assets
+            .0
+            .get(asset)
+            .map(|wave| wave.bytes.as_slice())
+    }
+
+    pub(super) fn apply_wav(&mut self, placement: WavPlacement) -> Result<(), String> {
+        let WavPlacement { clip, wave } = placement;
+        let audio = self.audio.get_or_insert_with(|| Audio {
+            sample_rate: wave.format.sample_rate,
+            clips: Vec::new(),
+        });
+        if audio.sample_rate != wave.format.sample_rate {
+            return Err(format!(
+                "WAV sample rate {} does not match project rate {}",
+                wave.format.sample_rate, audio.sample_rate
+            ));
+        }
+        if audio.clips.len() >= AUDIO_MAX_CLIPS {
+            return Err(format!("document exceeds the {AUDIO_MAX_CLIPS} clip limit"));
+        }
+        if audio.clips.iter().any(|previous| previous.id == clip.id) {
+            return Err(format!("duplicate audio clip ID {:?}", clip.id));
+        }
+        self.audio_assets
+            .0
+            .entry(clip.asset.clone())
+            .or_insert(wave);
+        audio.clips.push(clip);
+        Ok(())
+    }
+
+    fn audio_mut(&mut self) -> Result<&mut Audio, String> {
+        self.audio
+            .as_mut()
+            .ok_or_else(|| "document has no audio session".into())
+    }
+
+    fn clip_mut(&mut self, id: &str) -> Result<&mut Clip, String> {
+        let audio = self.audio_mut()?;
+        let index = audio.clip_index(id)?;
+        Ok(&mut audio.clips[index])
+    }
+
+    pub(super) fn move_clip(&mut self, id: &str, start: u32) -> Result<(), String> {
+        let clip = self.clip_mut(id)?;
+        clip.require_unlocked()?;
+        clip.start = start;
+        clip.validate()
+    }
+
+    pub(super) fn trim_clip(&mut self, id: &str, start: u32, end: u32) -> Result<(), String> {
+        let clip = self.clip_mut(id)?;
+        clip.require_unlocked()?;
+        let length = end
+            .checked_sub(start)
+            .filter(|length| *length != 0)
+            .ok_or("trim requires start before end")?;
+        let offset =
+            u32::try_from(i64::from(clip.offset) + i64::from(start) - i64::from(clip.start))
+                .map_err(|_| "trim starts before the original WAV source")?;
+        clip.start = start;
+        clip.offset = offset;
+        clip.length = length;
+        clip.validate()
+    }
+
+    pub(super) fn set_audio_clip(
+        &mut self,
+        id: &str,
+        gain_db: Option<f64>,
+        muted: Option<bool>,
+        locked: Option<bool>,
+    ) -> Result<(), String> {
+        let clip = self.clip_mut(id)?;
+        if gain_db.is_some() || muted.is_some() || locked != Some(false) {
+            clip.require_unlocked()?;
+        }
+        if gain_db.is_none() && muted.is_none() && locked.is_none() {
+            return Err("set_clip requires gain_db, muted, or locked".into());
+        }
+        if let Some(gain_db) = gain_db {
+            clip.gain_db = gain_db;
+        }
+        if let Some(muted) = muted {
+            clip.muted = muted;
+        }
+        if let Some(locked) = locked {
+            clip.locked = locked;
+        }
+        clip.validate()
+    }
+
+    pub(super) fn remove_clip(&mut self, id: &str) -> Result<(), String> {
+        let audio = self.audio_mut()?;
+        let index = audio.clip_index(id)?;
+        audio.clips[index].require_unlocked()?;
+        audio.clips.remove(index);
+        Ok(())
+    }
+
+    /// Mixes signed PCM16 into a stereo WAV at the project sample rate.
+    /// The start is inclusive and the end exclusive, in sample frames.
+    pub fn bounce_wav(&self, start: Option<u32>, end: Option<u32>) -> Result<Vec<u8>, String> {
+        let audio = self.audio.as_ref().ok_or("document has no audio session")?;
+        let start = start.unwrap_or(0);
+        let end = end.unwrap_or_else(|| audio.clips.iter().map(Clip::end).max().unwrap_or(0));
+        if start >= end || end > AUDIO_MAX_END {
+            return Err(format!(
+                "bounce requires start before end, within {AUDIO_MAX_END} sample frames"
+            ));
+        }
+
+        let mut clips = Vec::new();
+        for clip in audio
+            .clips
+            .iter()
+            .filter(|clip| !clip.muted && clip.start < end && clip.end() > start)
+        {
+            let wave = self
+                .audio_assets
+                .0
+                .get(&clip.asset)
+                .ok_or("missing WAV source")?;
+            let db = if clip.channels == 1 {
+                clip.gain_db - 3.0
+            } else {
+                clip.gain_db
+            };
+            clips.push((clip, wave, 10_f64.powf(db / 20.0)));
+        }
+
+        let frames = end - start;
+        let mut output = header(Format {
+            sample_rate: audio.sample_rate,
+            channels: 2,
+            frames,
+        });
+        output
+            .try_reserve_exact(frames as usize * 4)
+            .map_err(|error| format!("cannot allocate WAV bounce: {error}"))?;
+        const BLOCK: u32 = 4096;
+        let mut mix = vec![[0.0_f64; 2]; BLOCK as usize];
+        for block in (start..end).step_by(BLOCK as usize) {
+            let until = (block + BLOCK).min(end);
+            let mix = &mut mix[..(until - block) as usize];
+            mix.fill([0.0; 2]);
+            for &(clip, wave, gain) in &clips {
+                let first = block.max(clip.start);
+                let last = until.min(clip.end());
+                if first < last {
+                    let samples = wave.samples(clip.offset + (first - clip.start), last - first);
+                    let destination = &mut mix[(first - block) as usize..(last - block) as usize];
+                    add_samples(destination, samples, clip.channels, gain);
+                }
+            }
+            for sample in mix.iter().flatten() {
+                let pcm = sample
+                    .round()
+                    .clamp(f64::from(i16::MIN), f64::from(i16::MAX))
+                    as i16;
+                output.extend_from_slice(&pcm.to_le_bytes());
+            }
+        }
+        Ok(output)
+    }
+}
+
+fn add_samples(destination: &mut [[f64; 2]], source: &[u8], channels: u16, gain: f64) {
+    let sample = |raw: &[u8]| f64::from(i16::from_le_bytes([raw[0], raw[1]]));
+    if channels == 1 {
+        for (out, raw) in destination.iter_mut().zip(source.chunks_exact(2)) {
+            let mono = sample(raw) * gain;
+            out[0] += mono;
+            out[1] += mono;
+        }
+    } else {
+        for (out, raw) in destination.iter_mut().zip(source.chunks_exact(4)) {
+            out[0] += sample(raw) * gain;
+            out[1] += sample(&raw[2..]) * gain;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    pub(crate) fn tone(channels: u16, sample_rate: u32, frames: u32) -> Vec<u8> {
+        let mut bytes = header(Format {
+            sample_rate,
+            channels,
+            frames,
+        });
+        for frame in 0..frames {
+            let cos = (std::f64::consts::TAU * f64::from(frame) / 96.0).cos();
+            bytes.extend_from_slice(&((8192.0 * cos).round() as i16).to_le_bytes());
+            if channels == 2 {
+                bytes.extend_from_slice(&((-4096.0 * cos).round() as i16).to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    fn pair(bytes: &[u8], frame: usize) -> [i16; 2] {
+        let index = 44 + frame * 4;
+        [
+            i16::from_le_bytes(bytes[index..index + 2].try_into().unwrap()),
+            i16::from_le_bytes(bytes[index + 2..index + 4].try_into().unwrap()),
+        ]
+    }
+
+    fn state(doc: &Document) -> Value {
+        doc.inspect()["audio"].clone()
+    }
+
+    #[test]
+    fn stereo_and_mono_samples_match_the_reference_bounce() {
+        let stereo = tone(2, 48_000, 12_000);
+        let mono = tone(1, 48_000, 12_000);
+        let mut doc = Document::new(1920, 1080).unwrap();
+        doc.apply_wav(WavPlacement::new(&stereo, "stereo", 2400).unwrap())
+            .unwrap();
+        let bounce = doc.bounce_wav(None, None).unwrap();
+        assert_eq!((bounce.len() - 44) / 4, 14_400);
+        assert_eq!(pair(&bounce, 2399), [0, 0]);
+        assert_eq!(pair(&bounce, 2400), [8192, -4096]);
+        assert_eq!(&bounce[44 + 2400 * 4..], &stereo[44..]);
+
+        doc.edit(&[json!({"op":"set_clip","id":"stereo","gain_db":-6})])
+            .unwrap();
+        let gain = doc.bounce_wav(None, None).unwrap();
+        assert_eq!(pair(&gain, 2400), [4106, -2053]);
+        for index in 0..12_000 {
+            let source = pair(&stereo, index);
+            let expected =
+                source.map(|sample| (f64::from(sample) * 10_f64.powf(-6.0 / 20.0)).round() as i16);
+            assert_eq!(pair(&gain, index + 2400), expected, "source frame {index}");
+        }
+
+        doc.edit(&[json!({"op":"set_clip","id":"stereo","gain_db":0})])
+            .unwrap();
+        doc.apply_wav(WavPlacement::new(&mono, "center", 4800).unwrap())
+            .unwrap();
+        let mix = doc.bounce_wav(None, None).unwrap();
+        assert_eq!(pair(&mix, 4800), [13991, 1703]);
+        assert_eq!(pair(&mix, 14400), [5799, 5799]);
+        assert_eq!((mix.len() - 44) / 4, 16_800);
+        let embedded = state(&doc)["clips"][0]["asset"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(doc.asset_wav(&embedded), Some(stereo.as_slice()));
+        assert!(doc.inspect().get("audio_assets").is_none());
+    }
+
+    #[test]
+    fn trims_shared_assets_independently_and_preserves_source_alignment_on_move() {
+        let stereo = tone(2, 48_000, 12_000);
+        let mut doc = Document::new(16, 12).unwrap();
+        doc.apply_wav(WavPlacement::new(&stereo, "first", 2400).unwrap())
+            .unwrap();
+        doc.apply_wav(WavPlacement::new(&stereo, "second", 20000).unwrap())
+            .unwrap();
+        doc.edit(&[
+            json!({"op":"trim_clip","id":"first","start":3600,"end":12000}),
+            json!({"op":"move_clip","id":"first","start":7200}),
+        ])
+        .unwrap();
+        let audio = state(&doc);
+        let first = &audio["clips"][0];
+        let second = &audio["clips"][1];
+        assert_eq!(first["asset"], second["asset"]);
+        assert_eq!(
+            (
+                first["start"].as_u64(),
+                first["offset"].as_u64(),
+                first["length"].as_u64()
+            ),
+            (Some(7200), Some(1200), Some(8400))
+        );
+        assert_eq!(
+            (second["offset"].as_u64(), second["length"].as_u64()),
+            (Some(0), Some(12000))
+        );
+        let bounce = doc.bounce_wav(Some(7200), Some(10000)).unwrap();
+        assert_eq!((bounce.len() - 44) / 4, 2800);
+        assert_eq!(&bounce[44..], &stereo[44 + 1200 * 4..44 + 4000 * 4]);
+
+        doc.edit(&[json!({"op":"trim_clip","id":"first","start":6900,"end":16000})])
+            .unwrap();
+        assert_eq!(state(&doc)["clips"][0]["offset"], 900);
+        assert_eq!(state(&doc)["clips"][0]["length"], 9100);
+        assert_eq!(doc.audio_assets.0.len(), 1);
+    }
+
+    #[test]
+    fn mix_saturates_after_summing_and_keeps_muted_or_explicit_tails_silent() {
+        let source = tone(2, 44_100, 96);
+        let mut doc = Document::from_wav(&source, "loud").unwrap();
+        doc.apply_wav(WavPlacement::new(&source, "inverse", 48).unwrap())
+            .unwrap();
+        doc.apply_wav(WavPlacement::new(&source, "tail", 220).unwrap())
+            .unwrap();
+        doc.edit(&[
+            json!({"op":"set_clip","id":"loud","gain_db":36}),
+            json!({"op":"set_clip","id":"inverse","gain_db":36}),
+            json!({"op":"set_clip","id":"tail","muted":true}),
+        ])
+        .unwrap();
+        let bounce = doc.bounce_wav(None, None).unwrap();
+        assert_eq!((bounce.len() - 44) / 4, 316);
+        assert_eq!(pair(&bounce, 0), [32767, -32768]);
+        assert_eq!(pair(&bounce, 48), [0, 0]);
+        assert_eq!(pair(&bounce, 220), [0, 0]);
+        let tail = doc.bounce_wav(Some(400), Some(420)).unwrap();
+        assert!(tail[44..].iter().all(|&byte| byte == 0));
+        doc.edit(&[
+            json!({"op":"remove_clip","id":"loud"}),
+            json!({"op":"remove_clip","id":"inverse"}),
+            json!({"op":"remove_clip","id":"tail"}),
+        ])
+        .unwrap();
+        assert_eq!(state(&doc), json!({"sample_rate":44100,"clips":[]}));
+        assert!(doc.bounce_wav(None, None).is_err());
+        assert!(
+            doc.bounce_wav(None, Some(12)).unwrap()[44..]
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+    }
+
+    #[test]
+    fn locked_invalid_or_mismatched_edits_do_not_change_audio() {
+        let tone_48 = tone(1, 48_000, 96);
+        let tone_44 = tone(1, 44_100, 96);
+        let mut doc = Document::from_wav(&tone_48, "voice").unwrap();
+        assert!(
+            doc.apply_wav(WavPlacement::new(&tone_44, "other", 0).unwrap())
+                .is_err()
+        );
+        assert!(
+            doc.apply_wav(WavPlacement::new(&tone_48, "voice", 0).unwrap())
+                .is_err()
+        );
+        doc.edit(&[
+            json!({"op":"move_clip","id":"voice","start":10}),
+            json!({"op":"set_clip","id":"voice","locked":true}),
+        ])
+        .unwrap();
+        let locked = doc.inspect();
+        for edit in [
+            json!({"op":"move_clip","id":"voice","start":0}),
+            json!({"op":"trim_clip","id":"voice","start":12,"end":30}),
+            json!({"op":"set_clip","id":"voice","locked":false,"muted":true}),
+            json!({"op":"remove_clip","id":"voice"}),
+        ] {
+            assert!(doc.edit(&[edit]).unwrap_err().contains("locked"));
+            assert_eq!(doc.inspect(), locked);
+        }
+        doc.edit(&[json!({"op":"set_clip","id":"voice","locked":false})])
+            .unwrap();
+        let before = doc.inspect();
+        for invalid in [
+            json!({"op":"trim_clip","id":"voice","start":9,"end":10}),
+            json!({"op":"trim_clip","id":"voice","start":11,"end":11}),
+            json!({"op":"trim_clip","id":"voice","start":11,"end":107}),
+            json!({"op":"move_clip","id":"voice","start":AUDIO_MAX_END - 1}),
+            json!({"op":"move_clip","id":"@selection","start":12}),
+            json!({"op":"set_clip","id":"voice","gain_db":36.1}),
+            json!({"op":"set_clip","id":"voice","gain_db":-144.1}),
+            json!({"op":"set_clip","id":"voice","muted":null}),
+            json!({"op":"set_clip","id":"voice","offset":2}),
+        ] {
+            assert!(
+                doc.edit(&[
+                    json!({"op":"move_clip","id":"voice","start":10}),
+                    invalid.clone()
+                ])
+                .is_err(),
+                "{invalid}"
+            );
+            assert_eq!(doc.inspect(), before);
+        }
+        assert!(doc.bounce_wav(Some(20), Some(20)).is_err());
+        assert!(doc.bounce_wav(None, Some(AUDIO_MAX_END + 1)).is_err());
+        assert!(WavPlacement::new(&tone_48, "over", AUDIO_MAX_END - 90).is_err());
+        assert_eq!(AUDIO_MAX_END, 8_388_597);
+    }
+
+    #[test]
+    fn bounds_clip_count_and_keeps_asset_identity_across_mix_positions() {
+        let source = tone(1, 48_000, 1);
+        let mut doc = Document::new(8, 8).unwrap();
+        for index in 0..AUDIO_MAX_CLIPS {
+            doc.apply_wav(
+                WavPlacement::new(&source, &format!("clip{index}"), index as u32).unwrap(),
+            )
+            .unwrap();
+        }
+        let before = doc.inspect();
+        let extra = WavPlacement::new(&source, "extra", 0).unwrap();
+        assert!(doc.apply_wav(extra).unwrap_err().contains("clip limit"));
+        assert_eq!(doc.inspect(), before);
+        assert_eq!(doc.audio_assets.0.len(), 1);
+
+        let final_frame = WavPlacement::new(&source, "last", AUDIO_MAX_END - 1).unwrap();
+        let mut last = Document::new(8, 8).unwrap();
+        last.apply_wav(final_frame).unwrap();
+        let tail = last.bounce_wav(Some(AUDIO_MAX_END - 1), None).unwrap();
+        assert_eq!(pair(&tail, 0), [5799, 5799]);
+    }
+
+    #[test]
+    fn wave_normalization_strips_extra_chunks_and_validates_the_riff_envelope() {
+        let canonical = tone(2, 48_000, 96);
+        let mut extended = canonical.clone();
+        extended.splice(12..12, *b"JUNK\x03\x00\x00\x00abc\0");
+        let riff_size = (extended.len() - 8) as u32;
+        extended[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        let doc = Document::from_wav(&extended, "tone").unwrap();
+        let id = state(&doc)["clips"][0]["asset"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(doc.asset_wav(&id), Some(canonical.as_slice()));
+
+        for (offset, invalid) in [
+            (0, b'X'),
+            (4, 0),
+            (20, 3),
+            (22, 3),
+            (24, 0),
+            (29, 0),
+            (32, 0),
+            (34, 24),
+            (40, 3),
+        ] {
+            let mut corrupt = canonical.clone();
+            corrupt[offset] = invalid;
+            assert!(
+                Document::from_wav(&corrupt, "bad").is_err(),
+                "byte {offset}"
+            );
+        }
+        assert!(Document::from_wav(&canonical[..canonical.len() - 1], "cut").is_err());
+        let mut trailing = canonical;
+        trailing.push(0);
+        assert!(Document::from_wav(&trailing, "trailing").is_err());
+    }
+
+    #[test]
+    fn rejects_bad_saved_audio_metadata_and_payloads() {
+        let doc = Document::from_wav(&tone(1, 48_000, 96), "voice").unwrap();
+        let saved = serde_json::to_value(doc).unwrap();
+        for (field, corrupt) in [
+            ("id", json!("@selection")),
+            ("asset", json!("0".repeat(64))),
+            ("channels", json!(2)),
+            ("source_frames", json!(95)),
+            ("length", json!(97)),
+            ("offset", json!(1)),
+            ("gain_db", json!(37)),
+        ] {
+            let mut state = saved.clone();
+            state["audio"]["clips"][0][field] = corrupt;
+            assert!(
+                serde_json::from_value::<Document>(state).is_err(),
+                "{field}"
+            );
+        }
+        let mut invalid = saved.clone();
+        invalid["audio_assets"][0]["wav"] = json!("YWJj");
+        assert!(
+            serde_json::from_value::<Document>(invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("digest")
+        );
+        let mut invalid = saved.clone();
+        invalid["audio"]["sample_rate"] = json!(44100);
+        assert!(serde_json::from_value::<Document>(invalid).is_err());
+        let mut invalid = saved;
+        let records = invalid["audio_assets"].as_array_mut().unwrap();
+        records.push(records[0].clone());
+        assert!(
+            serde_json::from_value::<Document>(invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate")
+        );
+    }
+}

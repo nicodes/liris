@@ -41,3 +41,50 @@ pub fn read_apng(bytes: &[u8]) -> (u32, Vec<ApngFrame>) {
         .collect();
     (animation.num_plays, frames)
 }
+
+pub const PULSE_FRAMES: usize = 12_000;
+
+pub fn pulse_wav(channels: u16, sample_rate: u32) -> Vec<u8> {
+    let frames = PULSE_FRAMES as u32;
+    let align = channels * 2;
+    let data_size = frames * u32::from(align);
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(data_size + 36).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * u32::from(align)).to_le_bytes());
+    wav.extend_from_slice(&align.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_size.to_le_bytes());
+    for frame in 0..frames {
+        let phase = (std::f64::consts::TAU * f64::from(frame) / 96.0).cos();
+        wav.extend_from_slice(&((8192.0 * phase).round() as i16).to_le_bytes());
+        if channels == 2 {
+            wav.extend_from_slice(&((-4096.0 * phase).round() as i16).to_le_bytes());
+        }
+    }
+    wav
+}
+
+pub fn decode_pcm16(wav: &[u8]) -> (u16, u32, Vec<i16>) {
+    let u16_at = |index| u16::from_le_bytes(wav[index..index + 2].try_into().unwrap());
+    let u32_at = |index| u32::from_le_bytes(wav[index..index + 4].try_into().unwrap());
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(u32_at(4) as usize + 8, wav.len());
+    assert_eq!(&wav[8..16], b"WAVEfmt ");
+    assert_eq!(u32_at(16), 16);
+    assert_eq!(u16_at(20), 1);
+    assert_eq!(u16_at(34), 16);
+    assert_eq!(&wav[36..40], b"data");
+    assert_eq!(u32_at(40) as usize + 44, wav.len());
+    let samples = wav[44..]
+        .chunks_exact(2)
+        .map(|bytes| i16::from_le_bytes(bytes.try_into().unwrap()))
+        .collect();
+    (u16_at(22), u32_at(24), samples)
+}
