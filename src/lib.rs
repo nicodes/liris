@@ -116,6 +116,13 @@ enum Change {
         x: f64,
         y: f64,
     },
+    MovePoint {
+        id: String,
+        segment: usize,
+        point: usize,
+        x: f64,
+        y: f64,
+    },
     Set {
         id: String,
         #[serde(default, deserialize_with = "present")]
@@ -151,6 +158,21 @@ enum Change {
         id: String,
         index: usize,
     },
+}
+
+impl Change {
+    fn id_mut(&mut self) -> &mut String {
+        match self {
+            Self::Create { id, .. }
+            | Self::Move { id, .. }
+            | Self::MovePoint { id, .. }
+            | Self::Set { id, .. }
+            | Self::Delete { id }
+            | Self::Select { id }
+            | Self::Duplicate { id, .. }
+            | Self::Reorder { id, .. } => id,
+        }
+    }
 }
 
 fn default_fill() -> String {
@@ -194,12 +216,19 @@ impl Document {
     }
 
     /// Applies changes in order and commits only if every change succeeds.
+    /// Edit IDs equal to `@selection` refer to the selection at the start of the batch.
     pub fn edit(&mut self, changes: &[Value]) -> Result<(), String> {
         let mut candidate = self.clone();
         for (index, change) in changes.iter().enumerate() {
             let result = Change::deserialize(change)
                 .map_err(|error| error.to_string())
-                .and_then(|change| candidate.apply(change));
+                .and_then(|mut change| {
+                    let id = change.id_mut();
+                    if id == "@selection" {
+                        *id = self.resolve_selection(id)?.to_owned();
+                    }
+                    candidate.apply(change)
+                });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
         *self = candidate;
@@ -208,6 +237,17 @@ impl Document {
 
     pub fn inspect(&self) -> Value {
         serde_json::to_value(self).expect("valid documents are JSON serializable")
+    }
+
+    /// Returns anchors and handles in the layer's local path coordinates.
+    pub fn points(&self, id: &str) -> Result<Value, String> {
+        let index = self.layer_index(self.resolve_selection(id)?)?;
+        let layer = &self.layers[index];
+        let path = layer
+            .d
+            .as_ref()
+            .ok_or_else(|| format!("layer {:?} is not a path", layer.id))?;
+        Ok(path.points())
     }
 
     pub fn svg(&self) -> Result<String, String> {
@@ -264,6 +304,21 @@ impl Document {
                 layer.x = x;
                 layer.y = y;
                 layer.validate()?;
+            }
+            Change::MovePoint {
+                id,
+                segment,
+                point,
+                x,
+                y,
+            } => {
+                let index = self.unlocked_index(&id)?;
+                let layer = &mut self.layers[index];
+                let path = layer
+                    .d
+                    .as_mut()
+                    .ok_or_else(|| format!("layer {:?} is not a path", layer.id))?;
+                path.move_point(segment, point, x, y)?;
             }
             Change::Set {
                 id,
@@ -346,6 +401,16 @@ impl Document {
             }
         }
         Ok(())
+    }
+
+    fn resolve_selection<'a>(&'a self, id: &'a str) -> Result<&'a str, String> {
+        if id == "@selection" {
+            return self
+                .selection
+                .as_deref()
+                .ok_or_else(|| "no layer selected".into());
+        }
+        Ok(id)
     }
 
     fn layer_index(&self, id: &str) -> Result<usize, String> {
@@ -659,6 +724,124 @@ mod tests {
         );
         assert!(svg.contains(&format!("d=\"{replacement}\"")));
         assert!(svg.contains("fill=\"none\" opacity=\"1\" stroke=\"#356\" stroke-width=\"2.5\""));
+    }
+
+    #[test]
+    fn path_points_are_local_and_keep_command_indices() {
+        let mut document = Document::new(100, 100).unwrap();
+        document
+            .edit(&[
+                path("M0 0 Q1-2-3-4 Z M2,3 C4 5,6 7,8 9"),
+                json!({"op":"select", "id":"curve"}),
+            ])
+            .unwrap();
+        document
+            .edit(&[
+                json!({"op":"move_point","id":"@selection","segment":1,"point":0,"x":11,"y":12}),
+                json!({"op":"move_point","id":"curve","segment":4,"point":2,"x":-4,"y":1.5}),
+                json!({"op":"set","id":"curve","width":80}),
+            ])
+            .unwrap();
+
+        let points = document.points("@selection").unwrap();
+        assert_eq!(
+            points,
+            json!([
+                {"segment":0,"point":0,"command":"M","role":"anchor","x":0.0,"y":0.0},
+                {"segment":1,"point":0,"command":"Q","role":"control","x":11.0,"y":12.0},
+                {"segment":1,"point":1,"command":"Q","role":"anchor","x":-3.0,"y":-4.0},
+                {"segment":3,"point":0,"command":"M","role":"anchor","x":2.0,"y":3.0},
+                {"segment":4,"point":0,"command":"C","role":"control","x":4.0,"y":5.0},
+                {"segment":4,"point":1,"command":"C","role":"control","x":6.0,"y":7.0},
+                {"segment":4,"point":2,"command":"C","role":"anchor","x":-4.0,"y":1.5},
+            ])
+        );
+        assert!(
+            document
+                .svg()
+                .unwrap()
+                .contains("d=\"M0 0 Q11 12 -3-4 Z M2,3 C4 5,6 7,-4 1.5\"")
+        );
+        let reopened: Document = serde_json::from_value(document.inspect()).unwrap();
+        assert_eq!(reopened.points("curve").unwrap(), points);
+    }
+
+    #[test]
+    fn batch_aliases_target_the_initial_selection() {
+        let mut document = Document::new(100, 100).unwrap();
+        document
+            .edit(&[
+                path("M0 0 L1 1"),
+                json!({"op":"duplicate","id":"curve","new_id":"other"}),
+            ])
+            .unwrap();
+
+        let before = document.inspect();
+        assert!(
+            document
+                .edit(&[
+                    json!({"op":"select","id":"curve"}),
+                    json!({"op":"move_point","id":"@selection","segment":1,"point":0,"x":5,"y":7}),
+                ])
+                .is_err()
+        );
+        assert_eq!(document.inspect(), before);
+
+        document
+            .edit(&[json!({"op":"select","id":"curve"})])
+            .unwrap();
+        document
+            .edit(&[
+                json!({"op":"select","id":"other"}),
+                json!({"op":"move_point","id":"@selection","segment":1,"point":0,"x":5,"y":7}),
+                json!({"op":"set","id":"@selection","fill":"#eee"}),
+            ])
+            .unwrap();
+
+        let state = document.inspect();
+        assert_eq!(state["selection"], "other");
+        assert_eq!(document.points("curve").unwrap()[1]["x"], 5.0);
+        assert_eq!(document.points("@selection").unwrap()[1]["x"], 1.0);
+        assert_eq!(state["layers"][0]["fill"], "#eee");
+        assert_eq!(state["layers"][1]["fill"], "none");
+    }
+
+    #[test]
+    fn rejects_invalid_point_changes_without_affecting_the_batch() {
+        let mut document = Document::new(100, 100).unwrap();
+        document
+            .edit(&[
+                ellipse("dot"),
+                path("M0 0 L1 1 Z"),
+                json!({"op":"duplicate","id":"curve","new_id":"locked"}),
+                json!({"op":"set","id":"locked","locked":true}),
+            ])
+            .unwrap();
+        let before = document.inspect();
+        assert!(document.points("@selection").is_err());
+        assert!(document.points("dot").is_err());
+        assert!(document.points("missing").is_err());
+        assert!(document.points("locked").is_ok());
+        for rejected in [
+            json!({"op":"move_point","id":"@selection","segment":0,"point":0,"x":5,"y":7}),
+            json!({"op":"move_point","id":"dot","segment":0,"point":0,"x":5,"y":7}),
+            json!({"op":"move_point","id":"locked","segment":0,"point":0,"x":5,"y":7}),
+            json!({"op":"move_point","id":"curve","segment":5,"point":0,"x":5,"y":7}),
+            json!({"op":"move_point","id":"curve","segment":2,"point":0,"x":5,"y":7}),
+            json!({"op":"move_point","id":"curve","segment":1,"point":1,"x":5,"y":7}),
+            json!({"op":"move_point","id":"curve","segment":0,"point":-1,"x":5,"y":7}),
+            json!({"op":"move_point","id":"curve","segment":0,"point":0,"x":null,"y":7}),
+        ] {
+            assert!(
+                document
+                    .edit(&[
+                        json!({"op":"move_point","id":"curve","segment":1,"point":0,"x":2,"y":3}),
+                        rejected,
+                    ])
+                    .is_err()
+            );
+            assert_eq!(document.inspect(), before);
+        }
     }
 
     #[test]

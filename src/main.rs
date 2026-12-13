@@ -30,6 +30,8 @@ const VERBS: &[&str] = &[
     "selection",
     "inspect",
     "move",
+    "points",
+    "move-point",
     "set",
     "duplicate",
     "delete",
@@ -41,7 +43,7 @@ const VERBS: &[&str] = &[
     "describe",
     "help",
 ];
-const BATCH_EXAMPLE: &str = r##"[{"op":"create","kind":"path","id":"mark","x":4,"y":6,"width":12,"height":10,"d":"M 0 0 L 12 0 Q 10 8 0 10 Z","fill":"none","stroke":"#aa2244","stroke_width":2},{"op":"set","id":"mark","stroke":"#003344","stroke_width":3}]"##;
+const BATCH_EXAMPLE: &str = r##"[{"op":"create","kind":"path","id":"mark","x":4,"y":6,"width":12,"height":10,"d":"M 0 0 L 12 0 Q 10 8 0 10 Z","fill":"none","stroke":"#aa2244","stroke_width":2},{"op":"set","id":"mark","stroke":"#003344","stroke_width":3},{"op":"move_point","id":"mark","segment":1,"point":0,"x":5,"y":6}]"##;
 
 fn argument(name: &str, kind: &str, required: bool) -> Value {
     json!({"name": name, "type": kind, "required": required})
@@ -111,6 +113,18 @@ fn describe(verb: &str) -> Result<Value> {
             "ID --x X --y Y",
             "drawing.json mark --x 20 --y 12".into(),
         ),
+        "points" => (vec![layer()], vec![], "ID", "drawing.json mark".into()),
+        "move-point" => (
+            vec![layer()],
+            vec![
+                option("segment", "nonnegative-integer", true),
+                option("point", "nonnegative-integer", true),
+                x(),
+                y(),
+            ],
+            "ID --segment N --point N --x X --y Y",
+            "drawing.json mark --segment 1 --point 0 --x 5 --y 6".into(),
+        ),
         "set" => {
             let mut options = vec![
                 option("width", "positive-number", false),
@@ -167,7 +181,7 @@ fn describe(verb: &str) -> Result<Value> {
     positionals.extend(arguments);
     if !matches!(
         verb,
-        "new" | "selection" | "inspect" | "export" | "describe" | "help"
+        "new" | "selection" | "inspect" | "points" | "export" | "describe" | "help"
     ) {
         options.push(option("if-revision", "nonnegative-integer", false));
     }
@@ -183,6 +197,11 @@ fn describe(verb: &str) -> Result<Value> {
         description["minimum_edit_options"] = json!(1);
     }
     match verb {
+        "points" | "move-point" => {
+            description["coordinates"] = json!(
+                "Coordinates are local to the path. Segment indices count all commands including M and Z. Point indices count coordinate pairs in each command, with the anchor last. Both indices start at zero."
+            );
+        }
         "create" | "set" => {
             description["paint"] = json!(
                 "Use #RGB, #RRGGBB, or none. SVG path data uses absolute M, L, Q, C, and Z commands."
@@ -194,6 +213,7 @@ fn describe(verb: &str) -> Result<Value> {
                 "create",
                 "select",
                 "move",
+                "move_point",
                 "set",
                 "duplicate",
                 "delete",
@@ -216,7 +236,7 @@ fn help() -> Value {
         "commands": commands,
         "coordinates":"Pixels from the top left. Reorder index 0 is the back layer.",
         "paint_options":"--fill PAINT --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none.",
-        "path_options":"Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use set --d to replace path geometry.",
+        "path_options":"Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use points ID to inspect path points and move-point to edit a local coordinate pair. Use set --d to replace path geometry.",
         "edit_options":"--if-revision N rejects stale writes. Use @selection for the active layer ID.",
         "example_batch":serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap()
     })
@@ -285,7 +305,8 @@ fn props(args: &[String]) -> Result<Value> {
                 v.parse::<bool>()
                     .map_err(|_| format!("Expected true or false for {k}"))?
             ),
-            "index" | "x" | "y" | "width" | "height" | "opacity" | "stroke-width" => {
+            "index" | "segment" | "point" | "x" | "y" | "width" | "height" | "opacity"
+            | "stroke-width" => {
                 let n = v
                     .parse::<serde_json::Number>()
                     .map_err(|_| format!("Expected a number for {k}"))?;
@@ -338,7 +359,7 @@ fn steps(doc: &Value, op: &str, a: &[String]) -> Result<Vec<Value>> {
             p["id"] = json!(id);
             p
         }
-        ("move" | "set" | "reorder", [id, flags @ ..]) if !flags.is_empty() => {
+        ("move" | "move-point" | "set" | "reorder", [id, flags @ ..]) if !flags.is_empty() => {
             let mut p = props(flags)?;
             p["id"] = json!(resolve(doc, id)?);
             p
@@ -351,7 +372,7 @@ fn steps(doc: &Value, op: &str, a: &[String]) -> Result<Vec<Value>> {
             ));
         }
     };
-    v["op"] = json!(op);
+    v["op"] = json!(if op == "move-point" { "move_point" } else { op });
     Ok(vec![v])
 }
 fn run() -> Result<Option<Value>> {
@@ -403,7 +424,7 @@ fn run() -> Result<Option<Value>> {
         input.drain(i..i + 2);
     }
     let args = &input[..];
-    let read_only = matches!(op.as_str(), "selection" | "inspect" | "export");
+    let read_only = matches!(op.as_str(), "selection" | "inspect" | "points" | "export");
     if expected.is_some() && (read_only || op == "new") {
         return Err("Revision checks apply to edits only".into());
     }
@@ -460,6 +481,12 @@ fn run() -> Result<Option<Value>> {
         ("new", _) => {}
         ("inspect", []) => return Ok(Some(info)),
         ("inspect", [id]) => return Ok(Some(get_layer(&info, resolve(&info, id)?)?)),
+        ("points", [id]) => {
+            let points = project.document.points(resolve(&info, id)?)?;
+            return Ok(Some(
+                json!({"revision": project.revision, "points": points}),
+            ));
+        }
         ("selection", []) => {
             return Ok(Some(match info["selection"].as_str() {
                 Some(id) => get_layer(&info, id)?,

@@ -1,4 +1,7 @@
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 /// Path text checked against the supported subset of SVG path syntax.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -9,45 +12,132 @@ impl PathData {
     pub(super) fn as_str(&self) -> &str {
         &self.0
     }
+    pub(super) fn points(&self) -> Value {
+        let mut points = Vec::new();
+        for (segment, command) in self.segments().into_iter().enumerate() {
+            let pairs = command.coordinates.chunks_exact(2);
+            let count = pairs.len();
+            for (point, pair) in pairs.enumerate() {
+                points.push(json!({
+                    "segment": segment,
+                    "point": point,
+                    "command": char::from(command.command),
+                    "role": if point + 1 == count { "anchor" } else { "control" },
+                    "x": pair[0].value,
+                    "y": pair[1].value,
+                }));
+            }
+        }
+        Value::Array(points)
+    }
+
+    pub(super) fn move_point(
+        &mut self,
+        segment: usize,
+        point: usize,
+        x: f64,
+        y: f64,
+    ) -> Result<(), String> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err("path point coordinates must be finite".into());
+        }
+        let commands = self.segments();
+        let command = commands
+            .get(segment)
+            .ok_or_else(|| format!("path segment {segment} is out of bounds"))?;
+        let pair = command
+            .coordinates
+            .chunks_exact(2)
+            .nth(point)
+            .ok_or_else(|| format!("path point {point} is out of bounds for segment {segment}"))?;
+        if pair[0].value == x && pair[1].value == y {
+            return Ok(());
+        }
+
+        let start = pair[0].span.start;
+        let end = pair[1].span.end;
+        let mut replacement = String::new();
+        // Compact SVG coordinates can omit the delimiter before a sign or decimal point.
+        if point > 0 && command.coordinates[point * 2 - 1].span.end == start {
+            replacement.push(' ');
+        }
+        let delimiter = &self.0[pair[0].span.end..pair[1].span.start];
+        let delimiter = if delimiter.is_empty() { " " } else { delimiter };
+        replacement.push_str(&format!("{x}{delimiter}{y}"));
+        if command
+            .coordinates
+            .get(point * 2 + 2)
+            .is_some_and(|next| next.span.start == end)
+        {
+            replacement.push(' ');
+        }
+        self.0.replace_range(start..end, &replacement);
+        Ok(())
+    }
+
+    fn segments(&self) -> Vec<Segment> {
+        parse(&self.0).expect("path data is validated at construction and on edits")
+    }
 }
 
 impl TryFrom<String> for PathData {
     type Error = String;
 
     fn try_from(data: String) -> Result<Self, Self::Error> {
-        let mut path = Parser {
-            input: data.as_bytes(),
-            position: 0,
-        };
-        path.skip_whitespace();
-        if path.peek() != Some(b'M') {
-            return Err("path must start with M".into());
-        }
-        let mut has_segment = false;
-        while let Some(command) = path.take() {
-            let count = match command {
-                b'M' | b'L' => 2,
-                b'Q' => 4,
-                b'C' => 6,
-                b'Z' => 0,
-                _ => return Err(path.error("expected an explicit M, L, Q, C or Z command")),
-            };
-            for index in 0..count {
-                path.skip_whitespace();
-                if index > 0 && path.peek() == Some(b',') {
-                    path.take();
-                    path.skip_whitespace();
-                }
-                path.number()?;
-            }
-            has_segment |= matches!(command, b'L' | b'Q' | b'C');
-            path.skip_whitespace();
-        }
-        if !has_segment {
-            return Err("path must contain an L, Q or C drawing segment".into());
-        }
+        parse(&data)?;
         Ok(Self(data))
     }
+}
+
+struct Segment {
+    command: u8,
+    coordinates: Vec<Coordinate>,
+}
+
+struct Coordinate {
+    value: f64,
+    span: Range<usize>,
+}
+
+fn parse(data: &str) -> Result<Vec<Segment>, String> {
+    let mut path = Parser {
+        input: data.as_bytes(),
+        position: 0,
+    };
+    path.skip_whitespace();
+    if path.peek() != Some(b'M') {
+        return Err("path must start with M".into());
+    }
+    let mut has_segment = false;
+    let mut segments = Vec::new();
+    while let Some(command) = path.take() {
+        let count = match command {
+            b'M' | b'L' => 2,
+            b'Q' => 4,
+            b'C' => 6,
+            b'Z' => 0,
+            _ => return Err(path.error("expected an explicit M, L, Q, C or Z command")),
+        };
+        let mut coordinates = Vec::with_capacity(count);
+        for index in 0..count {
+            path.skip_whitespace();
+            if index > 0 && path.peek() == Some(b',') {
+                path.take();
+                path.skip_whitespace();
+            }
+            coordinates.push(path.number()?);
+        }
+        segments.push(Segment {
+            command,
+            coordinates,
+        });
+        has_segment |= matches!(command, b'L' | b'Q' | b'C');
+        path.skip_whitespace();
+    }
+    if !has_segment {
+        return Err("path must contain an L, Q or C drawing segment".into());
+    }
+    Ok(segments)
 }
 
 struct Parser<'a> {
@@ -86,7 +176,7 @@ impl Parser<'_> {
         self.position - start
     }
 
-    fn number(&mut self) -> Result<(), String> {
+    fn number(&mut self) -> Result<Coordinate, String> {
         let start = self.position;
         self.skip_sign();
         let whole_digits = self.digits();
@@ -108,10 +198,16 @@ impl Parser<'_> {
         }
         let token = std::str::from_utf8(&self.input[start..self.position])
             .expect("the number scanner consumes ASCII bytes");
-        if !token.parse::<f64>().is_ok_and(f64::is_finite) {
+        let Ok(value) = token.parse::<f64>() else {
+            return Err(self.error("expected a finite coordinate"));
+        };
+        if !value.is_finite() {
             return Err(self.error("expected a finite coordinate"));
         }
-        Ok(())
+        Ok(Coordinate {
+            value,
+            span: start..self.position,
+        })
     }
 
     fn error(&self, message: &str) -> String {

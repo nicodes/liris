@@ -456,3 +456,150 @@ fn commits_only_one_concurrent_edit_at_a_given_revision() {
     );
     assert_dot(&workspace.inspect(), 2, x, 15.0, "#ff6535");
 }
+
+#[test]
+fn edits_selected_path_points_in_local_coordinates() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.ok(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"create","kind":"path","id":"mark","x":4,"y":6,"width":12,"height":10,"d":"M 0 0 Q 8 0 12 10 Z"},{"op":"select","id":"mark"}]"#,
+    ]);
+    let before = workspace.ok(&["points", PROJECT, "@selection"]);
+    assert_eq!(before["revision"], 1);
+    let points = before["points"].as_array().unwrap();
+    assert_eq!(points.len(), 3);
+    assert_eq!(points[0]["segment"], 0);
+    assert_eq!(points[0]["role"], "anchor");
+    assert_eq!(points[1]["segment"], 1);
+    assert_eq!(points[1]["point"], 0);
+    assert_eq!(points[1]["command"], "Q");
+    assert_eq!(points[1]["role"], "control");
+    assert_eq!(points[1]["x"].as_f64(), Some(8.0));
+    assert_eq!(points[1]["y"].as_f64(), Some(0.0));
+    assert_eq!(points[2]["point"], 1);
+    assert_eq!(points[2]["role"], "anchor");
+
+    assert_eq!(
+        workspace.ok(&[
+            "move-point",
+            PROJECT,
+            "@selection",
+            "--segment",
+            "1",
+            "--point",
+            "0",
+            "--x",
+            "5",
+            "--y",
+            "6",
+            "--if-revision",
+            "1",
+        ])["revision"],
+        2
+    );
+    let moved = workspace.ok(&["points", PROJECT, "mark"]);
+    assert_eq!(moved["revision"], 2);
+    assert_eq!(moved["points"][1]["x"].as_f64(), Some(5.0));
+    assert_eq!(moved["points"][1]["y"].as_f64(), Some(6.0));
+    assert_eq!(moved["points"][2], points[2]);
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "mark"])["d"],
+        "M 0 0 Q 5 6 12 10 Z"
+    );
+
+    workspace.fails(&[
+        "move-point",
+        PROJECT,
+        "mark",
+        "--segment",
+        "1",
+        "--point",
+        "0",
+        "--x",
+        "7",
+        "--y",
+        "7",
+        "--if-revision",
+        "1",
+    ]);
+    workspace.fails(&[
+        "move-point",
+        PROJECT,
+        "mark",
+        "--segment",
+        "2",
+        "--point",
+        "0",
+        "--x",
+        "7",
+        "--y",
+        "7",
+    ]);
+    workspace.fails(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"move_point","id":"@selection","segment":1,"point":1,"x":9,"y":9},{"op":"move_point","id":"mark","segment":1,"point":2,"x":0,"y":0}]"#,
+    ]);
+    assert_eq!(workspace.ok(&["points", PROJECT, "mark"]), moved);
+
+    workspace.ok(&["undo", PROJECT]);
+    assert_eq!(
+        workspace.ok(&["points", PROJECT, "mark"])["points"],
+        before["points"]
+    );
+    workspace.ok(&["redo", PROJECT]);
+    assert_eq!(
+        workspace.ok(&["points", PROJECT, "mark"])["points"],
+        moved["points"]
+    );
+
+    workspace.ok(&["set", PROJECT, "mark", "--locked", "true"]);
+    let locked = workspace.inspect();
+    assert_eq!(
+        workspace.ok(&["points", PROJECT, "mark"])["points"],
+        moved["points"]
+    );
+    workspace.fails(&[
+        "move-point",
+        PROJECT,
+        "mark",
+        "--segment",
+        "1",
+        "--point",
+        "0",
+        "--x",
+        "7",
+        "--y",
+        "7",
+    ]);
+    assert_eq!(workspace.inspect(), locked);
+    workspace.create_dot();
+    workspace.fails(&["points", PROJECT, "dot"]);
+}
+
+#[test]
+fn describes_path_point_commands_and_batch_fields() {
+    let workspace = Workspace::new();
+    let points = workspace.ok(&["describe", "points"]);
+    assert_eq!(points["arguments"][1]["name"], "id");
+    assert!(points["options"].as_array().unwrap().is_empty());
+    let edit = workspace.ok(&["move-point", "--help"]);
+    let options = edit["options"].as_array().unwrap();
+    for name in ["--segment", "--point"] {
+        let option = options
+            .iter()
+            .find(|option| option["name"] == name)
+            .unwrap();
+        assert_eq!(option["type"], "nonnegative-integer");
+        assert_eq!(option["required"], true);
+    }
+    let apply = workspace.ok(&["describe", "apply"]);
+    assert!(
+        apply["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("move_point"))
+    );
+}

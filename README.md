@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 149e1cf88ed8dd91cdeb06a3fa4b7623ef1a6a92d3621b4773797e03ba2541f4 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: aadec161fd173c746a3ca052c33224a94c2bf1174c18abf601d684565ad988b9 -->
 
 # Liris
 
@@ -13,6 +13,8 @@ liris vector describe create
 liris vector new lake.json --width 960 --height 720
 liris vector create lake.json ellipse sun --x 484 --y 70 --width 292 --height 292 --fill '#fa5737'
 liris vector create lake.json path ridge --x 0 --y 200 --width 960 --height 300 --d 'M 0 300 L 510 0 L 960 300 Z' --fill '#567c66' --stroke '#284333' --stroke-width 2
+liris vector points lake.json ridge
+liris vector move-point lake.json ridge --segment 1 --point 0 --x 480 --y 20
 liris vector select lake.json sun
 liris vector selection lake.json
 liris vector set lake.json @selection --fill '#f6b942'
@@ -22,7 +24,7 @@ liris vector export lake.json lake.svg
 
 Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use `liris vector help` for commands and options.
 
-Paths accept absolute M, L, Q, C and Z commands with local coordinates. Set the fill and stroke separately using hex colors or `none`. Use `liris vector describe VERB` for structured command details.
+Paths accept absolute M, L, Q, C and Z commands with local coordinates. Segment indices count every command from zero, including M and Z. Point indices count coordinate pairs within a segment from zero. The last pair is the anchor. Earlier pairs are control points. Set the fill and stroke separately using hex colors or `none`. Use `liris vector describe VERB` for structured command details.
 
 ## Batch edits
 
