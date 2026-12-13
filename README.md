@@ -1,16 +1,18 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bcbf23bc72f5d98a1714fd29bfd1c3539aa06ad83ac1841bc9a59cdacd9386d2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 149e1cf88ed8dd91cdeb06a3fa4b7623ef1a6a92d3621b4773797e03ba2541f4 -->
 
 # Liris
 
-Create a local vector document, edit its layers and export an SVG from the shell. The current development build supports rectangles and ellipses.
+Create a local vector document, edit its layers and export an SVG from the shell. The current development build supports rectangles, ellipses and paths.
 
 ## Getting started
 
 From a checkout with Mise 2026.9.12 and a native linker installed, use `mise run help` for the task list, `mise run setup` to prepare dependencies, `mise run build` to build and verify the executable and `mise run test` for checks. For a development executable outside Mise, use Rust 1.94.0 with `cargo build --locked --target-dir target` and run `target/debug/liris` in place of `liris` below.
 
 ```sh
+liris vector describe create
 liris vector new lake.json --width 960 --height 720
 liris vector create lake.json ellipse sun --x 484 --y 70 --width 292 --height 292 --fill '#fa5737'
+liris vector create lake.json path ridge --x 0 --y 200 --width 960 --height 300 --d 'M 0 300 L 510 0 L 960 300 Z' --fill '#567c66' --stroke '#284333' --stroke-width 2
 liris vector select lake.json sun
 liris vector selection lake.json
 liris vector set lake.json @selection --fill '#f6b942'
@@ -19,6 +21,8 @@ liris vector export lake.json lake.svg
 ```
 
 Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use `liris vector help` for commands and options.
+
+Paths accept absolute M, L, Q, C and Z commands with local coordinates. Set the fill and stroke separately using hex colors or `none`. Use `liris vector describe VERB` for structured command details.
 
 ## Batch edits
 

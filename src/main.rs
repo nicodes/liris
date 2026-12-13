@@ -23,21 +23,202 @@ struct Project {
     future: Vec<Document>,
 }
 
+const VERBS: &[&str] = &[
+    "new",
+    "create",
+    "select",
+    "selection",
+    "inspect",
+    "move",
+    "set",
+    "duplicate",
+    "delete",
+    "reorder",
+    "apply",
+    "undo",
+    "redo",
+    "export",
+    "describe",
+    "help",
+];
+const BATCH_EXAMPLE: &str = r##"[{"op":"create","kind":"path","id":"mark","x":4,"y":6,"width":12,"height":10,"d":"M 0 0 L 12 0 Q 10 8 0 10 Z","fill":"none","stroke":"#aa2244","stroke_width":2},{"op":"set","id":"mark","stroke":"#003344","stroke_width":3}]"##;
+
+fn argument(name: &str, kind: &str, required: bool) -> Value {
+    json!({"name": name, "type": kind, "required": required})
+}
+
+fn option(name: &str, kind: &str, required: bool) -> Value {
+    argument(&format!("--{name}"), kind, required)
+}
+
+fn describe(verb: &str) -> Result<Value> {
+    let layer = || argument("id", "layer-id", true);
+    let x = || option("x", "number", true);
+    let y = || option("y", "number", true);
+    let appearance = || {
+        vec![
+            option("fill", "paint", false),
+            option("stroke", "paint", false),
+            option("stroke-width", "positive-number", false),
+            option("opacity", "unit-interval", false),
+            option("visible", "boolean", false),
+            option("locked", "boolean", false),
+        ]
+    };
+    let path_data = || json!({"name":"--d", "type":"svg-path-data", "required":false, "allowed_for":{"kind":"path"}});
+    let (arguments, mut options, syntax, example) = match verb {
+        "new" => (
+            vec![],
+            vec![
+                option("width", "positive-integer", true),
+                option("height", "positive-integer", true),
+            ],
+            "--width N --height N",
+            "drawing.json --width 192 --height 96".into(),
+        ),
+        "create" => {
+            let mut options = vec![
+                x(),
+                y(),
+                option("width", "positive-number", true),
+                option("height", "positive-number", true),
+            ];
+            options.extend(appearance());
+            let mut path = path_data();
+            path["required_when"] = json!({"kind":"path"});
+            options.push(path);
+            (
+                vec![
+                    json!({"name":"kind","type":"enum","values":["rectangle","ellipse","path"],"required":true}),
+                    argument("id", "new-layer-id", true),
+                ],
+                options,
+                "rectangle|ellipse|path ID --x X --y Y --width W --height H [--d SVG_PATH] [paint options]",
+                "drawing.json path mark --x 4 --y 6 --width 12 --height 10 --d 'M 0 0 L 12 0 Q 10 8 0 10 Z' --fill none --stroke '#aa2244' --stroke-width 2".into(),
+            )
+        }
+        "select" => (vec![layer()], vec![], "ID", "drawing.json mark".into()),
+        "selection" => (vec![], vec![], "", "drawing.json".into()),
+        "inspect" => (
+            vec![argument("id", "layer-id", false)],
+            vec![],
+            "[ID]",
+            "drawing.json".into(),
+        ),
+        "move" => (
+            vec![layer()],
+            vec![x(), y()],
+            "ID --x X --y Y",
+            "drawing.json mark --x 20 --y 12".into(),
+        ),
+        "set" => {
+            let mut options = vec![
+                option("width", "positive-number", false),
+                option("height", "positive-number", false),
+            ];
+            options.extend(appearance());
+            options.push(path_data());
+            (
+                vec![layer()],
+                options,
+                "ID [--width W] [--height H] [--d SVG_PATH] [paint options]",
+                "drawing.json mark --stroke '#003344' --stroke-width 3".into(),
+            )
+        }
+        "duplicate" => (
+            vec![layer(), argument("new_id", "new-layer-id", true)],
+            vec![],
+            "ID NEW_ID",
+            "drawing.json mark copy".into(),
+        ),
+        "delete" => (vec![layer()], vec![], "ID", "drawing.json mark".into()),
+        "reorder" => (
+            vec![layer()],
+            vec![option("index", "nonnegative-integer", true)],
+            "ID --index N",
+            "drawing.json mark --index 0".into(),
+        ),
+        "apply" => (
+            vec![argument("source", "json-array-or-stdin", true)],
+            vec![],
+            "JSON_ARRAY or - for stdin",
+            format!("drawing.json '{BATCH_EXAMPLE}'"),
+        ),
+        "undo" | "redo" => (vec![], vec![], "", "drawing.json".into()),
+        "export" => (
+            vec![argument("output", "file-or-stdout", true)],
+            vec![],
+            "OUTPUT.svg or - for stdout",
+            "drawing.json drawing.svg".into(),
+        ),
+        "describe" => (
+            vec![argument("verb", "vector-verb", true)],
+            vec![],
+            "VERB",
+            "create".into(),
+        ),
+        "help" => (vec![], vec![], "", String::new()),
+        _ => return Err(format!("Unknown vector verb {verb}. Run liris vector help")),
+    };
+    let mut positionals = Vec::new();
+    if !matches!(verb, "describe" | "help") {
+        positionals.push(argument("file", "project-file", true));
+    }
+    positionals.extend(arguments);
+    if !matches!(
+        verb,
+        "new" | "selection" | "inspect" | "export" | "describe" | "help"
+    ) {
+        options.push(option("if-revision", "nonnegative-integer", false));
+    }
+    let example = format!("liris vector {verb} {example}");
+    let mut description = json!({
+        "verb": verb,
+        "syntax": syntax,
+        "arguments": positionals,
+        "options": options,
+        "examples": [example.trim_end()],
+    });
+    if verb == "set" {
+        description["minimum_edit_options"] = json!(1);
+    }
+    match verb {
+        "create" | "set" => {
+            description["paint"] = json!(
+                "Use #RGB, #RRGGBB, or none. SVG path data uses absolute M, L, Q, C, and Z commands."
+            );
+            description["batch_example"] = serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap();
+        }
+        "apply" => {
+            description["operations"] = json!([
+                "create",
+                "select",
+                "move",
+                "set",
+                "duplicate",
+                "delete",
+                "reorder"
+            ]);
+            description["batch_example"] = serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap();
+        }
+        _ => {}
+    }
+    Ok(description)
+}
+
 fn help() -> Value {
+    let commands: serde_json::Map<String, Value> = VERBS
+        .iter()
+        .map(|verb| ((*verb).into(), describe(verb).unwrap()["syntax"].clone()))
+        .collect();
     json!({
-        "usage":"liris vector VERB FILE [arguments]",
-        "commands":{
-            "new":"--width N --height N",
-            "create":"rectangle|ellipse ID --x X --y Y --width W --height H [--fill COLOR]",
-            "select":"ID", "selection":"", "inspect":"[ID]",
-            "move":"ID --x X --y Y",
-            "set":"ID [--fill COLOR] [--width W] [--height H] [--opacity 0..1] [--visible BOOL] [--locked BOOL]",
-            "duplicate":"ID NEW_ID", "delete":"ID", "reorder":"ID --index N",
-            "apply":"JSON_ARRAY or - for stdin","undo":"","redo":"","export":"OUTPUT.svg or - for stdout"
-        },
+        "usage":"liris vector VERB FILE [arguments] or liris vector describe VERB",
+        "commands": commands,
         "coordinates":"Pixels from the top left. Reorder index 0 is the back layer.",
+        "paint_options":"--fill PAINT --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none.",
+        "path_options":"Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use set --d to replace path geometry.",
         "edit_options":"--if-revision N rejects stale writes. Use @selection for the active layer ID.",
-        "example_batch":[{"op":"move","id":"dot","x":12,"y":50},{"op":"set","id":"dot","fill":"#ffc233"}]
+        "example_batch":serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap()
     })
 }
 
@@ -90,16 +271,21 @@ fn props(args: &[String]) -> Result<Value> {
             .strip_prefix("--")
             .ok_or("Expected a named option")?;
         let v = &pair[1];
-        if p.get(k).is_some() {
+        let key = if k == "stroke-width" {
+            "stroke_width"
+        } else {
+            k
+        };
+        if p.get(key).is_some() {
             return Err(format!("Repeated --{k}"));
         }
-        p[k] = match k {
-            "fill" => json!(v),
+        p[key] = match k {
+            "fill" | "stroke" | "d" => json!(v),
             "visible" | "locked" => json!(
                 v.parse::<bool>()
                     .map_err(|_| format!("Expected true or false for {k}"))?
             ),
-            "index" | "x" | "y" | "width" | "height" | "opacity" => {
+            "index" | "x" | "y" | "width" | "height" | "opacity" | "stroke-width" => {
                 let n = v
                     .parse::<serde_json::Number>()
                     .map_err(|_| format!("Expected a number for {k}"))?;
@@ -186,6 +372,19 @@ fn run() -> Result<Option<Value>> {
             option_env!("VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
         );
         return Ok(None);
+    }
+    match input.as_slice() {
+        [verb, flag] if matches!(flag.as_str(), "--help" | "-h") => {
+            return Ok(Some(describe(verb)?));
+        }
+        [command, verb] if command == "describe" => return Ok(Some(describe(verb)?)),
+        [command, ..] if command == "describe" => {
+            return Err("Expected liris vector describe VERB".into());
+        }
+        [verb, ..] if !VERBS.contains(&verb.as_str()) => {
+            return Err(format!("Unknown vector verb {verb}. Run liris vector help"));
+        }
+        _ => {}
     }
     if input.len() < 2 {
         return Err("Expected a project file. Run liris help".into());

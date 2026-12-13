@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::process::{self, Command, Output};
+use std::process::{self, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const PROJECT: &str = "drawing.json";
@@ -24,13 +24,14 @@ impl Workspace {
         }
     }
 
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_liris"));
+        command.current_dir(&self.0).arg("vector").args(args);
+        command
+    }
+
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_liris"))
-            .current_dir(&self.0)
-            .arg("vector")
-            .args(args)
-            .output()
-            .expect("launch liris")
+        self.command(args).output().expect("launch liris")
     }
 
     fn ok(&self, args: &[&str]) -> Value {
@@ -234,4 +235,224 @@ fn rejects_invalid_arguments_without_changing_the_project() {
     workspace.fails(&["move", PROJECT, "dot", "--x", "10", "--unknown", "15"]);
     workspace.fails(&["apply", PROJECT, "["]);
     assert_eq!(workspace.inspect(), before);
+}
+
+#[test]
+fn persists_and_exports_path_edits_with_strokes() {
+    const ORIGINAL: &str = "M 0 0 L 12 0 Q 10 8 0 10 Z";
+    const EDITED: &str = "M 0 0 L 8 6 C 9 7 10 8 12 10 Z";
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "path",
+        "mark",
+        "--x",
+        "4",
+        "--y",
+        "6",
+        "--width",
+        "12",
+        "--height",
+        "10",
+        "--d",
+        ORIGINAL,
+        "--fill",
+        "none",
+        "--stroke",
+        "#aa2244",
+        "--stroke-width",
+        "2",
+    ]);
+    let original = workspace.ok(&["inspect", PROJECT, "mark"]);
+    assert_eq!(original["d"], ORIGINAL);
+    assert_eq!(original["fill"], "none");
+    assert_eq!(original["stroke"], "#aa2244");
+    assert_eq!(original["stroke_width"].as_f64(), Some(2.0));
+
+    workspace.ok(&[
+        "set",
+        PROJECT,
+        "mark",
+        "--d",
+        EDITED,
+        "--width",
+        "24",
+        "--stroke-width",
+        "3",
+    ]);
+    let edited = workspace.ok(&["inspect", PROJECT, "mark"]);
+    assert_eq!(edited["d"], EDITED);
+    assert_eq!(edited["width"].as_f64(), Some(24.0));
+    assert_eq!(edited["stroke_width"].as_f64(), Some(3.0));
+
+    let prior = workspace.inspect();
+    workspace.fails(&[
+        "apply",
+        PROJECT,
+        r##"[{"op":"set","id":"mark","stroke":"#567"},{"op":"set","id":"mark","d":"M 0 0 L 1"}]"##,
+    ]);
+    assert_eq!(workspace.inspect(), prior);
+    workspace.fails(&["set", PROJECT, "mark", "--stroke-width", "zero"]);
+    workspace.fails(&["set", PROJECT, "mark", "--stroke-width", "0"]);
+    assert_eq!(workspace.inspect(), prior);
+
+    workspace.ok(&["undo", PROJECT]);
+    assert_eq!(workspace.ok(&["inspect", PROJECT, "mark"]), original);
+    workspace.ok(&["redo", PROJECT]);
+    assert_eq!(workspace.ok(&["inspect", PROJECT, "mark"]), edited);
+
+    workspace.ok(&["export", PROJECT, "paths.svg"]);
+    let svg = fs::read_to_string(workspace.0.join("paths.svg")).unwrap();
+    let path = svg
+        .split_once("<path ")
+        .and_then(|(_, tail)| tail.split_once('>'))
+        .map(|(attributes, _)| attributes)
+        .unwrap_or_else(|| panic!("SVG has no path: {svg}"));
+    for attribute in [
+        format!("d=\"{EDITED}\""),
+        "fill=\"none\"".into(),
+        "stroke=\"#aa2244\"".into(),
+        "stroke-width=\"3\"".into(),
+    ] {
+        assert!(path.contains(&attribute), "{path}");
+    }
+    assert!(
+        path.contains("transform=\"translate(4 6) scale(2 1)\""),
+        "{path}"
+    );
+}
+
+#[test]
+fn accepts_stroke_properties_on_rectangles_and_ellipses() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.create_dot();
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "box",
+        "--x",
+        "5",
+        "--y",
+        "10",
+        "--width",
+        "30",
+        "--height",
+        "20",
+        "--stroke",
+        "#123456",
+        "--stroke-width",
+        "2",
+    ]);
+    workspace.ok(&[
+        "apply",
+        PROJECT,
+        r##"[{"op":"set","id":"dot","fill":"none","stroke":"#fedcba","stroke_width":4}]"##,
+    ]);
+    let ellipse = workspace.ok(&["inspect", PROJECT, "dot"]);
+    assert_eq!(ellipse["fill"], "none");
+    assert_eq!(ellipse["stroke"], "#fedcba");
+    assert_eq!(ellipse["stroke_width"].as_f64(), Some(4.0));
+    let rectangle = workspace.ok(&["inspect", PROJECT, "box"]);
+    assert_eq!(rectangle["stroke"], "#123456");
+    assert_eq!(rectangle["stroke_width"].as_f64(), Some(2.0));
+
+    let prior = workspace.inspect();
+    workspace.fails(&["set", PROJECT, "box", "--d", "M 0 0 L 1 1"]);
+    workspace.fails(&[
+        "move", PROJECT, "dot", "--x", "1", "--y", "2", "--stroke", "#fff",
+    ]);
+    workspace.fails(&[
+        "set",
+        PROJECT,
+        "dot",
+        "--stroke-width",
+        "2",
+        "--stroke-width",
+        "3",
+    ]);
+    assert_eq!(workspace.inspect(), prior);
+}
+
+#[test]
+fn describes_vector_verbs_without_opening_a_project() {
+    let workspace = Workspace::new();
+    let help = workspace.ok(&["--help"]);
+    for verb in help["commands"].as_object().unwrap().keys() {
+        let description = workspace.ok(&["describe", verb]);
+        assert_eq!(description["verb"], *verb);
+        assert!(description["arguments"].is_array());
+        assert!(description["options"].is_array());
+        assert!(!description["examples"].as_array().unwrap().is_empty());
+    }
+
+    let create = workspace.ok(&["describe", "create"]);
+    assert_eq!(workspace.ok(&["create", "--help"]), create);
+    let kinds = &create["arguments"][1]["values"];
+    assert!(kinds.as_array().unwrap().contains(&Value::from("path")));
+    let options = create["options"].as_array().unwrap();
+    let option = |name| options.iter().find(|item| item["name"] == name).unwrap();
+    assert_eq!(option("--x")["required"], true);
+    assert_eq!(option("--d")["required_when"]["kind"], "path");
+    assert_eq!(option("--stroke-width")["type"], "positive-number");
+
+    let apply = workspace.ok(&["describe", "apply"]);
+    assert!(apply["batch_example"].is_array());
+    workspace.fails(&["describe", "absent"]);
+    workspace.fails(&["describe", "create", PROJECT]);
+    assert!(!workspace.0.join(PROJECT).exists());
+
+    workspace.create_project();
+    let batch = apply["batch_example"].to_string();
+    assert_eq!(workspace.ok(&["apply", PROJECT, &batch])["revision"], 1);
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "mark"])["stroke"],
+        "#003344"
+    );
+}
+
+#[test]
+fn commits_only_one_concurrent_edit_at_a_given_revision() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.create_dot();
+    let children = ["31", "47"].map(|x| {
+        workspace
+            .command(&[
+                "move",
+                PROJECT,
+                "dot",
+                "--x",
+                x,
+                "--y",
+                "15",
+                "--if-revision",
+                "1",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("launch concurrent edit")
+    });
+    let results = children.map(|child| child.wait_with_output().unwrap());
+    let wins = results.each_ref().map(|result| result.status.success());
+    assert_ne!(wins[0], wins[1], "{results:?}");
+    let (x, winner, loser) = if wins[0] {
+        (31.0, &results[0], &results[1])
+    } else {
+        (47.0, &results[1], &results[0])
+    };
+    let response: Value = serde_json::from_slice(&winner.stdout).unwrap();
+    assert_eq!(response["revision"], 2);
+    let error: Value = serde_json::from_slice(&loser.stderr).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("Revision conflict")
+    );
+    assert_dot(&workspace.inspect(), 2, x, 15.0, "#ff6535");
 }

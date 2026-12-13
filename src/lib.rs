@@ -5,6 +5,9 @@ use std::{collections::HashSet, fmt::Write};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+mod path;
+use path::PathData;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "DocumentData")]
 pub struct Document {
@@ -48,6 +51,28 @@ struct Layer {
     width: f64,
     height: f64,
     fill: String,
+    #[serde(default = "default_stroke")]
+    stroke: String,
+    #[serde(default = "default_stroke_width")]
+    stroke_width: f64,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    d: Option<PathData>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    view_width: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    view_height: Option<f64>,
     opacity: f64,
     visible: bool,
     locked: bool,
@@ -58,6 +83,7 @@ struct Layer {
 enum Shape {
     Rectangle,
     Ellipse,
+    Path,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +98,12 @@ enum Change {
         height: f64,
         #[serde(default = "default_fill")]
         fill: String,
+        #[serde(default = "default_stroke")]
+        stroke: String,
+        #[serde(default = "default_stroke_width")]
+        stroke_width: f64,
+        #[serde(default, deserialize_with = "present")]
+        d: Option<PathData>,
         #[serde(default = "default_opacity")]
         opacity: f64,
         #[serde(default = "default_visibility")]
@@ -88,6 +120,12 @@ enum Change {
         id: String,
         #[serde(default, deserialize_with = "present")]
         fill: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        stroke: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        stroke_width: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        d: Option<PathData>,
         #[serde(default, deserialize_with = "present")]
         opacity: Option<f64>,
         #[serde(default, deserialize_with = "present")]
@@ -117,6 +155,14 @@ enum Change {
 
 fn default_fill() -> String {
     "#000000".to_owned()
+}
+
+fn default_stroke() -> String {
+    "none".to_owned()
+}
+
+fn default_stroke_width() -> f64 {
+    1.0
 }
 
 fn default_opacity() -> f64 {
@@ -187,6 +233,9 @@ impl Document {
                 width,
                 height,
                 fill,
+                stroke,
+                stroke_width,
+                d,
                 opacity,
                 visible,
                 locked,
@@ -199,6 +248,11 @@ impl Document {
                     width,
                     height,
                     fill,
+                    stroke,
+                    stroke_width,
+                    d,
+                    view_width: matches!(kind, Shape::Path).then_some(width),
+                    view_height: matches!(kind, Shape::Path).then_some(height),
                     opacity,
                     visible,
                     locked,
@@ -214,6 +268,9 @@ impl Document {
             Change::Set {
                 id,
                 fill,
+                stroke,
+                stroke_width,
+                d,
                 opacity,
                 visible,
                 locked,
@@ -223,6 +280,9 @@ impl Document {
                 let index = self.layer_index(&id)?;
                 let layer = &mut self.layers[index];
                 let modifies_layer = fill.is_some()
+                    || stroke.is_some()
+                    || stroke_width.is_some()
+                    || d.is_some()
                     || opacity.is_some()
                     || visible.is_some()
                     || width.is_some()
@@ -232,6 +292,15 @@ impl Document {
                 }
                 if let Some(fill) = fill {
                     layer.fill = fill;
+                }
+                if let Some(stroke) = stroke {
+                    layer.stroke = stroke;
+                }
+                if let Some(stroke_width) = stroke_width {
+                    layer.stroke_width = stroke_width;
+                }
+                if let Some(d) = d {
+                    layer.d = Some(d);
                 }
                 if let Some(opacity) = opacity {
                     layer.opacity = opacity;
@@ -339,10 +408,23 @@ impl Layer {
         {
             return Err(format!("invalid layer ID {:?}", self.id));
         }
-        if !self.fill.strip_prefix('#').is_some_and(|hex| {
-            matches!(hex.len(), 3 | 6) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-        }) {
-            return Err(format!("layer {:?} fill must be #RGB or #RRGGBB", self.id));
+        for (property, paint) in [("fill", &self.fill), ("stroke", &self.stroke)] {
+            if paint != "none"
+                && !paint.strip_prefix('#').is_some_and(|hex| {
+                    matches!(hex.len(), 3 | 6) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            {
+                return Err(format!(
+                    "layer {:?} {property} must be #RGB, #RRGGBB or none",
+                    self.id
+                ));
+            }
+        }
+        if !self.stroke_width.is_finite() || self.stroke_width <= 0.0 {
+            return Err(format!(
+                "layer {:?} requires a positive finite stroke width",
+                self.id
+            ));
         }
         if !(0.0..=1.0).contains(&self.opacity) {
             return Err(format!(
@@ -367,6 +449,35 @@ impl Layer {
                 self.id
             ));
         }
+        match self.kind {
+            Shape::Path => {
+                if self.d.is_none() {
+                    return Err(format!("path layer {:?} requires d", self.id));
+                }
+                let valid_view = |view: Option<f64>, size: f64| {
+                    view.is_some_and(|view| {
+                        let scale = size / view;
+                        view.is_finite() && view > 0.0 && scale.is_finite() && scale > 0.0
+                    })
+                };
+                if !valid_view(self.view_width, self.width)
+                    || !valid_view(self.view_height, self.height)
+                {
+                    return Err(format!(
+                        "path layer {:?} requires finite positive view dimensions and scale",
+                        self.id
+                    ));
+                }
+            }
+            Shape::Rectangle | Shape::Ellipse => {
+                if self.d.is_some() || self.view_width.is_some() || self.view_height.is_some() {
+                    return Err(format!(
+                        "layer {:?} has path fields but is not a path",
+                        self.id
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -386,13 +497,31 @@ impl Layer {
                     self.y + ry
                 )
             }
+            Shape::Path => {
+                let d = self.d.as_ref().expect("validated path data").as_str();
+                let scale_x = self.width / self.view_width.expect("validated view width");
+                let scale_y = self.height / self.view_height.expect("validated view height");
+                format!(
+                    "path id=\"{}\" d=\"{d}\" transform=\"translate({} {}) scale({scale_x} {scale_y})\"",
+                    self.id, self.x, self.y
+                )
+            }
         };
-        writeln!(
+        write!(
             output,
-            "  <{geometry} fill=\"{}\" opacity=\"{}\"/>",
+            "  <{geometry} fill=\"{}\" opacity=\"{}\"",
             self.fill, self.opacity
         )
         .expect("writing to a String is infallible");
+        if self.stroke != "none" {
+            write!(
+                output,
+                " stroke=\"{}\" stroke-width=\"{}\"",
+                self.stroke, self.stroke_width
+            )
+            .expect("writing to a String is infallible");
+        }
+        writeln!(output, "/>").expect("writing to a String is infallible");
     }
 }
 
@@ -491,6 +620,137 @@ mod tests {
             .unwrap();
         assert_eq!(document.inspect()["selection"], Value::Null);
         assert_eq!(document.inspect()["layers"], json!([]));
+    }
+
+    fn path(d: &str) -> Value {
+        json!({
+            "op": "create", "kind": "path", "id": "curve",
+            "x": 10, "y": 14, "width": 40, "height": 20, "d": d,
+            "fill": "none", "stroke": "#356", "stroke_width": 2.5
+        })
+    }
+
+    #[test]
+    fn path_data_and_view_dimensions_survive_resize_and_reopen() {
+        let original = "M0,0 L4 8 Q12 2 20 16 C24 18 32 2 40 0 Z";
+        let mut document = Document::new(100, 100).unwrap();
+        document.edit(&[path(original)]).unwrap();
+
+        let replacement = "M.5-2e-1 L+5 10 C20 20,30 10,40 20";
+        document
+            .edit(&[
+                json!({"op":"set", "id":"curve", "width":80, "height":10, "d":replacement}),
+                json!({"op":"move", "id":"curve", "x":6, "y":9}),
+                json!({"op":"duplicate", "id":"curve", "new_id":"copy"}),
+            ])
+            .unwrap();
+        let state = document.inspect();
+        let layer = &state["layers"][0];
+        assert_eq!(layer["d"], replacement);
+        assert_eq!(layer["view_width"], 40.0);
+        assert_eq!(layer["view_height"], 20.0);
+        let restored: Document = serde_json::from_value(state.clone()).unwrap();
+        assert_eq!(restored.inspect(), state);
+        let svg = restored.svg().unwrap();
+        assert_eq!(
+            svg.matches("transform=\"translate(6 9) scale(2 0.5)\"")
+                .count(),
+            2
+        );
+        assert!(svg.contains(&format!("d=\"{replacement}\"")));
+        assert!(svg.contains("fill=\"none\" opacity=\"1\" stroke=\"#356\" stroke-width=\"2.5\""));
+    }
+
+    #[test]
+    fn malformed_paths_and_strokes_are_rejected_atomically() {
+        let mut document = Document::new(100, 100).unwrap();
+        document.edit(&[ellipse("dot"), path("M0 0 L1 1")]).unwrap();
+        let before = document.inspect();
+        for malformed in [
+            "",
+            "M0 0 Z",
+            "Q0 0 1 1",
+            "M0 0 l1 1",
+            "M0 0 A1 1 0 0 0 2 2",
+            "M0 0 L1 1 2 2",
+            "M0 0 L1",
+            "M0 0 L1,,1",
+            "M0 0 L,1 1",
+            "M0 0 L1 1,",
+            "M0 0,L1 1",
+            "M0 0 L1e309 2",
+            "M0 0 L1e- 2",
+            "M0 0 L1 NaN",
+            "M0 0 L1 1\" onload=\"x",
+            "M0 0 L1\u{b}1",
+        ] {
+            let rejected = json!({"op":"set", "id":"curve", "d":malformed});
+            assert!(
+                document.edit(&[ellipse("extra"), rejected]).is_err(),
+                "{malformed:?}"
+            );
+            assert_eq!(document.inspect(), before);
+        }
+
+        let mut missing_data = path("M0 0 L1 1");
+        missing_data.as_object_mut().unwrap().remove("d");
+        missing_data["id"] = json!("other");
+        let mut data_on_ellipse = ellipse("extra");
+        data_on_ellipse["d"] = json!("M0 0 L1 1");
+        for rejected in [
+            missing_data,
+            data_on_ellipse,
+            json!({"op":"set", "id":"curve", "d":null}),
+            json!({"op":"set", "id":"dot", "d":"M0 0 L1 1"}),
+            json!({"op":"set", "id":"curve", "view_width":1}),
+            json!({"op":"set", "id":"dot", "stroke_width":0}),
+            json!({"op":"set", "id":"dot", "stroke":"url(#paint)"}),
+        ] {
+            assert!(document.edit(&[rejected]).is_err());
+            assert_eq!(document.inspect(), before);
+        }
+
+        for (field, value) in [
+            ("d", json!("M0 0 Oops")),
+            ("view_width", json!(0.0)),
+            ("view_height", Value::Null),
+        ] {
+            let mut invalid = before.clone();
+            invalid["layers"][1][field] = value;
+            assert!(serde_json::from_value::<Document>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_layers_reopen_and_support_stroke_edits() {
+        let legacy = json!({
+            "width":100, "height":100, "selection":null,
+            "layers":[{
+                "kind":"rectangle", "id":"frame", "x":0, "y":0, "width":20, "height":20,
+                "fill":"#123", "opacity":1, "visible":true, "locked":false
+            }]
+        });
+        let mut document: Document = serde_json::from_value(legacy).unwrap();
+        assert_eq!(document.inspect()["layers"][0]["stroke"], "none");
+        assert_eq!(document.inspect()["layers"][0]["stroke_width"], 1.0);
+        assert!(!document.svg().unwrap().contains("stroke="));
+
+        document
+            .edit(&[
+                ellipse("dot"),
+                json!({"op":"set", "id":"frame", "fill":"none", "stroke":"#abc"}),
+                json!({"op":"set", "id":"dot", "stroke":"#102030", "stroke_width":0.25}),
+            ])
+            .unwrap();
+        let svg = document.svg().unwrap();
+        assert!(svg.contains("fill=\"none\" opacity=\"1\" stroke=\"#abc\" stroke-width=\"1\""));
+        assert!(svg.contains("stroke=\"#102030\" stroke-width=\"0.25\""));
+
+        document
+            .edit(&[json!({"op":"set", "id":"dot", "stroke":"none"})])
+            .unwrap();
+        assert!(!document.svg().unwrap().contains("#102030"));
+        assert_eq!(document.inspect()["layers"][1]["stroke_width"], 0.25);
     }
 
     #[test]
