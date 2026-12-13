@@ -128,6 +128,7 @@ pub(super) fn help() -> Value {
         ],
         "startup_output":{"url":"http://127.0.0.1:PORT/","project":"ABSOLUTE_PATH","library":"ABSOLUTE_PATH"},
         "licenses":"/licenses",
+        "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N",
         "photo_routes":{
             "import":"POST /import-png",
             "place":"POST [PROJECT_PREFIX]/place-png?id=ID&revision=N&x=X&y=Y",
@@ -343,11 +344,18 @@ impl Studio {
         let snapshot = ProjectFile::new(path)
             .read()
             .map_err(ApiError::unavailable)?;
-        let document = &snapshot.document;
         let board = options.board.as_deref();
         if let Some(board) = board {
-            require_export_board(document, board)?;
+            require_export_board(&snapshot.document, board)?;
         }
+        let document = if let Some(frame) = options.frame {
+            snapshot
+                .document
+                .at_frame(frame)
+                .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?
+        } else {
+            snapshot.document
+        };
         let bytes = document
             .render_png(board, options.scale, options.background.as_deref())
             .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
@@ -648,12 +656,14 @@ impl AsRef<[u8]> for PngBody {
 
 struct PngOptions {
     board: Option<String>,
+    frame: Option<u32>,
     scale: u32,
     background: Option<String>,
 }
 
 fn parse_png_query(query: Option<&str>) -> ApiResult<PngOptions> {
     let mut board = None;
+    let mut frame = None;
     let mut scale = None;
     let mut background = None;
     if let Some(query) = query {
@@ -693,7 +703,10 @@ fn parse_png_query(query: Option<&str>) -> ApiResult<PngOptions> {
                     }
                     background = Some(value.into_owned());
                 }
-                "board" | "scale" | "background" => {
+                "frame" if frame.is_none() => {
+                    frame = Some(crate::video::frame_number(&value).map_err(ApiError::invalid)?);
+                }
+                "board" | "scale" | "background" | "frame" => {
                     return Err(ApiError::invalid(format!("Repeated PNG query key {key:?}")));
                 }
                 _ => return Err(ApiError::invalid(format!("Unknown PNG query key {key:?}"))),
@@ -702,6 +715,7 @@ fn parse_png_query(query: Option<&str>) -> ApiResult<PngOptions> {
     }
     Ok(PngOptions {
         board,
+        frame,
         scale: scale.unwrap_or(1),
         background,
     })

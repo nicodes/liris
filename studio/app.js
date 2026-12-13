@@ -28,8 +28,12 @@ const artboards = () => doc.artboards || [{
   id: 'main', name: 'Artboard 1', x: 0, y: 0, width: doc.width, height: doc.height, locked: false,
 }]
 const activeBoard = () => artboards().find(board => board.id === boardId) || artboards()[0]
-const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo'}
+const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo', video: 'Video'}
 const workspaceTitle = () => workspaceNames[mode]
+let videoFrame = 0, playback = null, videoSettingsDraft = null, videoKeyDraft = null
+let videoChannels = new Map()
+const videoProperties = ['x', 'y', 'opacity']
+const videoLayer = () => focusedGroup ? null : layers.get(doc.selection)
 const rasterNodes = new Map()
 const pngAssetPath = id => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id)
   ? `${projectPrefix}/assets/${id}.png` : ''
@@ -57,6 +61,7 @@ function updateRoute(method = 'replaceState') {
 }
 
 function changeView(nextMode, nextId, method) {
+  stopVideo(false)
   const nextBoard = artboards().find(board => board.id === nextId) || artboards()[0]
   if (drag) {
     const stage = $('#stage'), pointer = drag.pointer
@@ -66,9 +71,10 @@ function changeView(nextMode, nextId, method) {
     if (stage.hasPointerCapture(pointer)) stage.releasePointerCapture(pointer)
   }
   if (nextMode !== mode) {
+    if (nextMode === 'video') focusedGroup = null
     if (mode === 'draw') drawTool = tool
     mode = nextMode
-    tool = mode === 'canvas' ? 'hand' : mode === 'photo' ? 'select' : drawTool
+    tool = mode === 'canvas' ? 'hand' : mode === 'photo' || mode === 'video' ? 'select' : drawTool
     grouping = false
     groupPicks.clear()
   }
@@ -159,6 +165,10 @@ function indexScene() {
   for (const id of collapsed) if (!groups.has(id)) collapsed.delete(id)
   for (const id of groupPicks) if (!layers.has(id) && !groups.has(id)) groupPicks.delete(id)
   for (const id of rasterNodes.keys()) if (layers.get(id)?.kind !== 'raster') rasterNodes.delete(id)
+  videoChannels = new Map(doc.layers.filter(layer => layer.keyframes?.length).map(layer => [
+    layer.id, videoProperties.map(key => layer.keyframes.filter(item => item[key] !== undefined)
+      .map(item => [item.frame, item[key]])),
+  ]))
 }
 
 function groupingProblem() {
@@ -179,8 +189,8 @@ function say(message) {
 }
 
 function toolbar() {
-  if (mode === 'photo') {
-    return button('tool:select', 'mouse-pointer-2', 'Select and move (V)', tool === 'select' ? 'active' : '')
+  if (mode === 'photo' || mode === 'video') {
+    return button('tool:select', 'mouse-pointer-2', mode === 'video' ? 'Select layer (V)' : 'Select and move (V)', tool === 'select' ? 'active' : '')
       + button('tool:hand', 'hand', 'Pan (H)', tool === 'hand' ? 'active' : '')
       + button('tool:zoom', 'zoom-in', 'Zoom (Z)', tool === 'zoom' ? 'active' : '')
       + separator + button('bounds', 'scan', 'Toggle selection bounds (B)', bounds ? 'active' : '')
@@ -222,7 +232,7 @@ function mount() {
         <li data-workspace="canvas"><button type="button" data-action="workspace:canvas"><strong>Canvas</strong><span class="workspace-status"></span></button><p>Graphic and UI design, layout, typography</p></li>
         <li data-workspace="draw"><button type="button" data-action="workspace:draw"><strong>Draw</strong><span class="workspace-status"></span></button><p>Illustration and 2D animation</p></li>
         <li data-workspace="photo"><button type="button" data-action="workspace:photo"><strong>Photo</strong><span class="workspace-status"></span></button><p>PNG images and layered compositions</p></li>
-        <li><strong>Video</strong><span class="workspace-status">Planned</span><p>Video editing, compositing, and VFX</p></li>
+        <li data-workspace="video"><button type="button" data-action="workspace:video"><strong>Video</strong><span class="workspace-status"></span></button><p>Animate layer position and opacity</p></li>
         <li><strong>Audio</strong><span class="workspace-status">Planned</span><p>Audio editing, music production, and mixing</p></li>
         <li><strong>Sculpt</strong><span class="workspace-status">Planned</span><p>3D modeling, CAD, and fabrication</p></li>
         <li><strong>Docs</strong><span class="workspace-status">Planned</span><p>Documents, spreadsheets, presentations, and PDF</p></li>
@@ -256,6 +266,8 @@ function mount() {
       <a class="cta" aria-label="Export SVG" title="Download SVG" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Export SVG</a>
       <button class="cta png-settings" id="png-settings" popovertarget="png-export" type="button"
         aria-haspopup="dialog" aria-label="PNG export settings" title="Export PNG">${icon('chevron-down')}</button>
+      <button class="cta" id="video-export" popovertarget="png-export" type="button"
+        aria-haspopup="dialog" aria-label="Export frame PNG" title="Export frame PNG" hidden>${icon('download')}Export frame</button>
     </div>
     <section id="png-export" role="dialog" popover aria-labelledby="png-heading">
       <h2 id="png-heading">Export PNG</h2>
@@ -297,6 +309,7 @@ function mount() {
     </div></div><div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
     <aside id="inspector" aria-label="Inspector"></aside>
   </div>
+  ${videoTransport()}
   <footer class="foot"><div class="cluster">${icon('hard-drive')}<span id="rev"></span></div>${separator}
     <span class="cluster location">${icon('layers')}<span id="count"></span></span>
     <label id="board-switcher" class="cluster" hidden>${icon('frame')}<select aria-label="Active artboard" id="active-board"></select></label>
@@ -314,6 +327,8 @@ function mount() {
   $('#open-png-file').addEventListener('change', importPng)
   $('#place-png-file').addEventListener('change', placePng)
   setupPngExport()
+  $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
+  $('#video-frame').addEventListener('change', event => seekVideo(event.target.valueAsNumber))
   $('#active-board').addEventListener('change', event => {
     changeView(mode, event.target.value, 'pushState')
   })
@@ -421,9 +436,9 @@ function list() {
     return `<div class="row ${active && !grouping || on && grouping ? 'on' : ''} ${layer && !layer.visible && !mask ? 'off' : ''}" style="--depth:${Math.min(depth, 6)};--col:${layer ? (layer.fill === 'none' ? layer.stroke : layer.fill) : 'var(--accent)'}">
       ${group ? button('collapse-group:' + id, expanded ? 'chevron-down' : 'chevron-right', `${expanded ? 'Collapse' : 'Expand'} ${label}`)
         .replace('<button ', `<button aria-expanded="${expanded}" `) : ''}
-      <button type="button" class="pick" ${primary} title="${label}">${icon(grouping ? (on ? 'check' : 'square') : group ? 'folder-open' : mask ? 'scan' : glyph(node))}
+      <button type="button" class="pick" ${primary} ${mode === 'video' && group ? 'disabled' : ''} title="${label}">${icon(grouping ? (on ? 'check' : 'square') : group ? 'folder-open' : mask ? 'scan' : glyph(node))}
         <span>${label}</span>${mask ? '<small class="mask-badge">Mask</small>' : ''}</button>
-      ${layer ? toggle(layer, 'locked') + toggle(layer, 'visible') : ''}
+      ${layer && mode !== 'video' ? toggle(layer, 'locked') + toggle(layer, 'visible') : ''}
     </div>${expanded ? group.members.slice().reverse().map(child => row(child, depth + 1)).join('') : ''}`
   }
   return `<div class="layerlist">${roots.slice().reverse().map(id => row(id)).join('')}</div>`
@@ -569,9 +584,16 @@ function syncWorkspace() {
     item.querySelector('.workspace-status').textContent = current ? 'Current' : 'Open'
   }
   $('#layers').setAttribute('aria-label', mode === 'canvas' ? 'Artboards' : 'Layers')
+  const video = mode === 'video'
+  $('#video-transport').hidden = !video
+  $('#video-export').hidden = !video
+  $('#png-settings').hidden = video
+  $('.export-actions [data-board-export]').hidden = video
+  $('#project-menu [data-action="place-png"]').hidden = video
   document.title = `Liris ${name} · ${project.name}`
   $('#sheet').dataset.tool = tool
   $('.tools').innerHTML = toolbar()
+  $('.tools').setAttribute('aria-label', video ? 'Video preview tools' : 'Canvas tools')
 }
 
 function boardList(board) {
@@ -674,6 +696,320 @@ function syncBoard() {
   updatePngSize()
 }
 
+function videoTransport() {
+  return `<section id="video-transport" aria-label="Timeline transport" hidden>
+    <div class="video-transport-main">
+      <div class="video-playback">
+        ${button('video-start', 'arrow-left', 'First frame')}
+        ${button('video-previous', 'chevron-left', 'Previous keyframe')}
+        ${button('video-play', 'play', 'Play')}
+        ${button('video-next', 'chevron-right', 'Next keyframe')}
+        ${button('video-end', 'arrow-right', 'Last frame')}
+      </div>
+      <label class="video-frame-entry">Frame <input id="video-frame" type="number" min="0" max="0" step="1" value="0"></label>
+      <output id="video-time" aria-label="Frame time"></output>
+      <span class="spacer"></span><span id="video-key-count" class="muted"></span>
+      ${button('video-settings', 'settings-2', 'Timeline settings')}
+    </div>
+    <div class="video-rail">
+      <input id="video-scrub" aria-label="Scrub timeline" type="range" min="0" max="0" step="1" value="0">
+      <div id="video-markers" aria-label="Layer keyframes"></div>
+    </div>
+  </section>`
+}
+
+function sampleVideoLayer(layer) {
+  const channels = videoChannels.get(layer.id)
+  if (!doc.timeline || !channels) return layer
+  const result = {...layer}
+  for (const [index, points] of channels.entries()) {
+    if (!points.length) continue
+    let first = 0, last = points.length - 1
+    const key = videoProperties[index]
+    if (videoFrame <= points[first][0]) { result[key] = points[first][1]; continue }
+    if (videoFrame >= points[last][0]) { result[key] = points[last][1]; continue }
+    while (last - first > 1) {
+      const mid = (first + last) >> 1
+      if (points[mid][0] <= videoFrame) first = mid
+      else last = mid
+    }
+    const [before, a] = points[first], [after, b] = points[last]
+    const mix = (videoFrame - before) / (after - before)
+    result[key] = a * (1 - mix) + b * mix
+  }
+  return result
+}
+
+function selectedVideoKeys() {
+  return videoLayer()?.keyframes || []
+}
+
+function adjacentVideoKeys(keys = selectedVideoKeys()) {
+  let low = 0, high = keys.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (keys[middle].frame < videoFrame) low = middle + 1
+    else high = middle
+  }
+  return [keys[low - 1]?.frame, keys[keys[low]?.frame === videoFrame ? low + 1 : low]?.frame]
+}
+
+function updateVideoTransport() {
+  const timeline = doc.timeline
+  const end = (timeline?.frames || 1) - 1
+  for (const id of ['video-frame', 'video-scrub']) {
+    const input = $('#' + id)
+    input.max = end
+    input.value = videoFrame
+    input.disabled = !timeline
+  }
+  const keys = selectedVideoKeys()
+  const transport = $('#video-transport')
+  const [previous, next] = adjacentVideoKeys(keys)
+  const controls = {
+    start: videoFrame === 0, previous: previous === undefined,
+    play: end === 0, next: next === undefined, end: videoFrame === end,
+  }
+  for (const [name, disabled] of Object.entries(controls)) {
+    transport.querySelector(`[data-action="video-${name}"]`).disabled = !timeline || disabled
+  }
+  const play = transport.querySelector('[data-action="video-play"]')
+  const label = playback ? 'Pause' : 'Play'
+  play.setAttribute('aria-label', label)
+  play.title = label
+  if (play.dataset.playing !== String(Boolean(playback))) {
+    play.dataset.playing = Boolean(playback)
+    play.innerHTML = playback ? '<span class="pause-bars" aria-hidden="true"></span>' : icon('play')
+  }
+  $('#video-time').textContent = timeline ? `${(videoFrame / timeline.fps).toFixed(3)} s` : 'Set a timeline to start'
+  $('#video-key-count').textContent = keys.length ? `${keys.length} ${keys.length === 1 ? 'keyframe' : 'keyframes'}` : ''
+  const markers = $('#video-markers')
+  markers.querySelector('[aria-current]')?.removeAttribute('aria-current')
+  markers.querySelector(`[data-action="video-marker:${videoFrame}"]`)?.setAttribute('aria-current', 'true')
+  markers.style.setProperty('--playhead', `${end ? 100 * videoFrame / end : 0}%`)
+}
+
+function renderVideoMarkers() {
+  const end = (doc.timeline?.frames || 1) - 1
+  const markers = $('#video-markers'), positions = new Set()
+  markers.replaceChildren()
+  for (const {frame} of selectedVideoKeys()) {
+    const percent = end ? 100 * frame / end : 0
+    // Coalesce crowded marks. Previous/next still visits every key.
+    const position = Math.round(percent * 4)
+    if (positions.has(position)) continue
+    positions.add(position)
+    const marker = document.createElement('button')
+    marker.type = 'button'
+    marker.className = 'video-marker'
+    marker.dataset.action = 'video-marker:' + frame
+    marker.style.left = percent + '%'
+    marker.setAttribute('aria-label', 'Go to keyframe ' + frame)
+    marker.title = 'Frame ' + frame
+    markers.append(marker)
+  }
+}
+
+function renderVideoKeys() {
+  const panel = $('#video-key-panel')
+  if (panel) panel.innerHTML = videoKeyInspector()
+}
+
+function seekVideo(frame) {
+  if (mode !== 'video' || !doc.timeline || !Number.isFinite(frame)) return
+  stopVideo(false)
+  videoFrame = Math.min(doc.timeline.frames - 1, Math.max(0, Math.trunc(frame)))
+  updateVideoTransport()
+  renderVideoKeys()
+  draw()
+}
+
+function stopVideo(updateControls = true) {
+  if (!playback) return
+  cancelAnimationFrame(playback.request)
+  playback = null
+  $('#editor')?.removeAttribute('data-playing')
+  if (updateControls && mode === 'video') { updateVideoTransport(); renderVideoKeys() }
+}
+
+function toggleVideo() {
+  if (mode !== 'video' || !doc.timeline || doc.timeline.frames < 2 || busy || drag) return
+  if (playback) { stopVideo(); return }
+  const {fps, frames} = doc.timeline
+  const end = frames - 1
+  if (videoFrame === end) videoFrame = 0
+  const startFrame = videoFrame, start = performance.now()
+  playback = {request: 0}
+  $('#editor').setAttribute('data-playing', '')
+  updateVideoTransport()
+  renderVideoKeys()
+  draw()
+  const tick = now => {
+    if (!playback || mode !== 'video') return
+    const frame = Math.min(end, startFrame + Math.floor(Math.max(0, now - start) * fps / 1000))
+    if (frame !== videoFrame) {
+      videoFrame = frame
+      updateVideoTransport()
+      draw()
+    }
+    if (frame === end) stopVideo()
+    else playback.request = requestAnimationFrame(tick)
+  }
+  playback.request = requestAnimationFrame(tick)
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopVideo()
+})
+
+function videoAction(action, value) {
+  if (mode !== 'video') return
+  if (action === 'video-settings') {
+    stopVideo()
+    tab = 'design'
+    $('#inspector').classList.add('show')
+    panels()
+    $('[data-video-settings] input[name="fps"]')?.focus()
+  } else if (action === 'video-play') toggleVideo()
+  else if (action === 'video-start') seekVideo(0)
+  else if (action === 'video-end') seekVideo((doc.timeline?.frames || 1) - 1)
+  else if (action === 'video-marker') seekVideo(Number(value))
+  else if (action === 'video-next') seekVideo(adjacentVideoKeys()[1])
+  else if (action === 'video-previous') seekVideo(adjacentVideoKeys()[0])
+  else if (action === 'video-remove') removeVideoKey()
+  else if (action === 'video-review-settings' && videoSettingsDraft) {
+    videoSettingsDraft.revision = doc.revision
+    panels()
+  } else if (action === 'video-review-key' && currentVideoKeyDraft()) {
+    videoKeyDraft.revision = doc.revision
+    renderVideoKeys()
+  }
+}
+
+function videoInspector() {
+  const saved = doc.timeline || {fps: 24, frames: 120}
+  const draft = videoSettingsDraft
+  const revision = draft?.revision ?? doc.revision
+  return `<section class="block video-settings">
+    <h3>Timeline</h3>
+    <form data-video-settings data-revision="${revision}">
+      <div class="pair">
+        <label class="field">FPS<input aria-label="Frames per second" type="number" name="fps" min="1" max="240" step="any" value="${escape(draft?.fps ?? saved.fps)}" required></label>
+        <label class="field">Frames<input aria-label="Total frames" type="number" name="frames" min="1" max="1000000" step="1" value="${escape(draft?.frames ?? saved.frames)}" required></label>
+      </div>
+      <button type="submit" class="cta">${doc.timeline ? 'Apply timeline' : 'Create timeline'}</button>
+    </form>
+    ${revision !== doc.revision ? '<p class="muted" role="status">Timeline changed while editing.</p><button type="button" data-action="video-review-settings">Use latest revision</button>' : ''}
+    <p class="muted">Animation is shown here. Draw, Canvas, and Photo show the original artwork.</p>
+  </section><div id="video-key-panel">${videoKeyInspector()}</div>`
+}
+
+function currentVideoKeyDraft() {
+  return videoKeyDraft && videoKeyDraft.id === videoLayer()?.id && videoKeyDraft.frame === videoFrame ? videoKeyDraft : null
+}
+
+function videoKeyInspector() {
+  const layer = videoLayer()
+  if (!doc.timeline || !layer) {
+    return `<section class="block video-keys"><h3>Keyframes</h3><p class="muted">${doc.timeline
+      ? 'Select a layer to animate its position or opacity.' : 'Create a timeline to add keyframes.'}</p></section>`
+  }
+  const sample = sampleVideoLayer(layer)
+  const keyframe = layer.keyframes?.find(item => item.frame === videoFrame)
+  const draft = currentVideoKeyDraft()
+  const revision = draft?.revision ?? doc.revision
+  const name = property => ({x: 'X position', y: 'Y position', opacity: 'Opacity %'})[property]
+  const keyed = property => draft?.checked[property] ?? (keyframe?.[property] !== undefined)
+  return `<section class="block video-keys" aria-label="Layer keyframes">
+    <h3>${escape(title(layer))}</h3>
+    <p class="muted">Frame ${videoFrame} · ${keyframe ? 'Keyframe' : 'No key on this frame'}</p>
+    ${layer.locked ? '<p class="muted">Unlock this layer in Draw or Photo to edit keys.</p>' : ''}
+    <form data-video-key="${layer.id}" data-frame="${videoFrame}" data-revision="${revision}" novalidate>
+      <fieldset ${playback || layer.locked ? 'disabled' : ''}>
+        ${videoProperties.map(property => `
+          <div class="video-channel">
+            <label class="field">${name(property)}<input type="number" name="${property}" step="any"
+              ${property === 'opacity' ? 'min="0" max="100"' : ''} value="${escape(draft?.values[property]
+                ?? (property === 'opacity' ? sample[property] * 100 : sample[property]))}" required></label>
+            <input type="checkbox" name="key-${property}" aria-label="Key ${name(property)} at this frame" ${keyed(property) ? 'checked' : ''}>
+          </div>`).join('')}
+        <button type="submit" class="cta" ${videoProperties.some(keyed) ? '' : 'disabled'}>Set keyframe</button>
+        ${keyframe ? `<div class="video-remove">
+          <label>Remove <select name="remove"><option value="">All channels</option>
+            ${videoProperties.filter(property => keyframe[property] !== undefined)
+              .map(property => `<option value="${property}">${name(property)}</option>`).join('')}</select></label>
+          <button type="button" data-action="video-remove">Remove key</button>
+        </div>` : ''}
+      </fieldset>
+    </form>
+    ${revision !== doc.revision ? '<p class="muted" role="status">The project changed. Review this frame before applying.</p><button type="button" data-action="video-review-key">Use latest revision</button>' : ''}
+  </section>`
+}
+
+function rememberVideoEdit(input) {
+  const settings = input.closest('[data-video-settings]')
+  if (settings) {
+    videoSettingsDraft = {revision: Number(settings.dataset.revision), fps: settings.elements.fps.value,
+      frames: settings.elements.frames.value}
+    return true
+  }
+  const form = input.closest('[data-video-key]')
+  if (!form || input.name === 'remove') return false
+  if (videoProperties.includes(input.name)) form.elements['key-' + input.name].checked = true
+  const checked = Object.fromEntries(videoProperties.map(key => [key, form.elements['key-' + key].checked]))
+  const values = Object.fromEntries(videoProperties.map(key => [key, form.elements[key].value]))
+  videoKeyDraft = {id: form.dataset.videoKey, frame: Number(form.dataset.frame),
+    revision: Number(form.dataset.revision), checked, values}
+  form.querySelector('[type=submit]').disabled = !Object.values(checked).some(Boolean)
+  return true
+}
+
+async function applyVideoSettings(form) {
+  if (mode !== 'video' || busy || drag) return
+  const revision = Number(form.dataset.revision)
+  if (revision !== doc.revision) { say('Review the latest timeline before applying'); return }
+  stopVideo()
+  const pending = videoSettingsDraft
+  videoSettingsDraft = null
+  const fps = form.elements.fps.valueAsNumber, frames = form.elements.frames.valueAsNumber
+  if (!await apply([{op: 'set_timeline', fps, frames}], revision)) {
+    videoSettingsDraft ||= pending || {revision, fps, frames}
+    panels()
+  }
+}
+
+async function applyVideoKey(form) {
+  const layer = videoLayer()
+  const revision = Number(form.dataset.revision)
+  if (mode !== 'video' || playback || busy || drag || !layer || layer.locked
+    || layer.id !== form.dataset.videoKey || Number(form.dataset.frame) !== videoFrame) return
+  if (revision !== doc.revision) { say('Review the latest frame before applying'); return }
+  const change = {op: 'set_key', id: layer.id, frame: videoFrame}
+  for (const key of videoProperties) {
+    if (!form.elements['key-' + key].checked) continue
+    const input = form.elements[key]
+    const value = input.valueAsNumber
+    if (!input.checkValidity() || !Number.isFinite(value)) { input.reportValidity(); return }
+    change[key] = key === 'opacity' ? value / 100 : value
+  }
+  if (Object.keys(change).length === 3) return
+  const pending = currentVideoKeyDraft()
+  videoKeyDraft = null
+  if (!await apply([change], revision)) {
+    if (pending) videoKeyDraft ||= pending
+    if (mode === 'video') renderVideoKeys()
+  }
+}
+
+function removeVideoKey() {
+  const form = $('[data-video-key]'), layer = videoLayer()
+  if (!form || !layer || layer.locked || playback || busy || drag) return
+  const revision = Number(form.dataset.revision)
+  if (revision !== doc.revision) { say('Review the latest frame before removing a key'); return }
+  const property = form.elements.remove.value
+  apply([{op: 'remove_key', id: layer.id, frame: videoFrame, ...(property ? {property} : {})}], revision)
+}
+
 function photoTools() {
   return `<div class="photo-tools" role="group" aria-label="PNG images">
     <button type="button" data-action="open-png">${icon('folder-open')}Open PNG…</button>
@@ -691,11 +1027,21 @@ function panels() {
   const transformFocus = focused?.closest('form[data-transform]') && (focused.name || 'submit')
   const adjustmentForm = focused?.closest('[data-raster-adjust]')
   const adjustmentFocus = adjustmentForm ? focused.id || focused.value : null
+  const videoForm = focused?.closest('[data-video-settings], [data-video-key]')
+  const videoField = videoForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
   const scroll = [left.scrollTop, right.scrollTop]
   if (mode === 'canvas') {
     const board = activeBoard()
     left.innerHTML = boardList(board)
     right.innerHTML = boardInspector(board)
+  } else if (mode === 'video') {
+    left.innerHTML = `<div class="panelhead"><h3>Layers</h3></div>${list()}`
+    right.innerHTML = `<div class="tabs">
+      <button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Animation</button>
+      <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Layers</button>
+    </div>${tab === 'layers' ? list() : videoInspector()}`
+    renderVideoMarkers()
+    updateVideoTransport()
   } else {
     left.innerHTML = `<div class="panelhead"><h3>Layers</h3>${layerControls()}</div>
     <div class="boardname">${icon('chevron-down')}${icon('frame')}<span>${escape(project.name)}</span></div>${mode === 'photo' ? photoTools() : groupTools()}${list()}`
@@ -721,6 +1067,13 @@ function panels() {
     const exact = nextAdjustment.querySelector(`[id="${CSS.escape(adjustmentFocus)}"]:enabled, [value="${CSS.escape(adjustmentFocus)}"]:enabled`)
     const replacement = exact || nextAdjustment.querySelector('button[value="apply"]:enabled')
     replacement?.focus({preventScroll: true})
+  }
+  if (videoField) {
+    const latest = right.querySelector(videoForm.hasAttribute('data-video-settings') ? '[data-video-settings]' : '[data-video-key]')
+    if (latest && latest.dataset.videoKey === videoForm.dataset.videoKey && latest.dataset.frame === videoForm.dataset.frame) {
+      const selector = videoField === 'submit' ? 'button[type=submit]' : `[name="${CSS.escape(videoField)}"]`
+      latest.querySelector(selector)?.focus({preventScroll: true})
+    }
   }
   left.scrollTop = scroll[0]
   right.scrollTop = scroll[1]
@@ -792,10 +1145,14 @@ function scene(art, draft) {
     wrapper.append(node)
     return wrapper
   }
+  const layerAtFrame = id => {
+    const layer = draft?.id === id ? draft : layers.get(id)
+    return mode === 'video' ? sampleVideoLayer(layer) : layer
+  }
   const render = id => {
     const group = groups.get(id)
     if (!group) {
-      const layer = draft?.id === id ? draft : layers.get(id)
+      const layer = layerAtFrame(id)
       if (!layer.visible) return null
       const shape = artwork(layer)
       targets.set(id, shape)
@@ -811,7 +1168,7 @@ function scene(art, draft) {
       if (item) body.append(item)
     }
     if (group.clip) {
-      const mask = draft?.id === group.clip ? draft : layers.get(group.clip)
+      const mask = layerAtFrame(group.clip)
       const clipId = `studio-clip-${defs.childElementCount}`
       const clip = svgEl('clipPath', {id: clipId, clipPathUnits: 'userSpaceOnUse'})
       const shape = artwork(mask, {fill: '#000', opacity: 1, stroke: 'none', 'clip-rule': mask.fill_rule || 'nonzero'})
@@ -1076,7 +1433,7 @@ function draw() {
   sheet.style.width = `min(100cqw, ${100 * width / height}cqh)`
   art.setAttribute('viewBox', `${board.x} ${board.y} ${width} ${height}`)
   $('#dimensions').textContent = `${width} × ${height}`
-  const item = mode !== 'canvas' ? displayedLayer() : null
+  const item = mode === 'draw' || mode === 'photo' ? displayedLayer() : null
   const pointPath = drag?.pointEdit?.preview
   const layer = drag?.creating ? preview : item && {...item, ...preview,
     ...(pointPath ? {d: pathString(pointPath)} : {})}
@@ -1092,7 +1449,7 @@ function draw() {
     reveal.append(outline)
     art.append(reveal)
   }
-  box.hidden = mode === 'canvas' || !bounds || (!focusedGroup && !layer?.visible && !mask) || tool === 'pen'
+  box.hidden = mode === 'canvas' || mode === 'video' || !bounds || (!focusedGroup && !layer?.visible && !mask) || tool === 'pen'
     || (tool === 'direct' && layer?.kind === 'path') || (!target && !layer)
   selectionFrame = null
   if (!box.hidden) {
@@ -1134,7 +1491,7 @@ function updatePngSize() {
   const board = activeBoard(), scale = Number($('#png-scale').value)
   const width = board.width * scale, height = board.height * scale
   const exceedsLimit = width > PNG_MAX_SIDE || height > PNG_MAX_SIDE || width * height > PNG_MAX_PIXELS
-  $('#png-artboard').textContent = board.name
+  $('#png-artboard').textContent = mode === 'video' && doc.timeline ? `${board.name} · Frame ${videoFrame}` : board.name
   $('#png-size').textContent = `${width} × ${height} px`
   const limit = $('#png-limit')
   limit.textContent = 'PNG supports up to 16,384 px per side and 9,000,000 pixels total. Use a smaller scale or artboard.'
@@ -1149,7 +1506,10 @@ function setupPngExport() {
   const error = $('#png-error')
   const clearError = () => { error.hidden = true }
   popover.addEventListener('beforetoggle', event => {
-    if (event.newState === 'open' && doc) updatePngSize()
+    if (event.newState === 'open' && doc) {
+      if (mode === 'video') stopVideo()
+      updatePngSize()
+    }
   })
   $('#png-scale').addEventListener('change', () => { clearError(); updatePngSize() })
   background.addEventListener('change', () => {
@@ -1178,6 +1538,7 @@ async function downloadPng(event) {
   if (solid && !pngHex.test(hex)) return
   const params = new URLSearchParams({scale: $('#png-scale').value})
   if (doc.artboards) params.set('board', activeBoard().id)
+  if (mode === 'video' && doc.timeline) params.set('frame', String(videoFrame))
   if (solid) params.set('background', hex)
   const filename = pngFilename()
   error.hidden = true
@@ -1206,7 +1567,7 @@ async function downloadPng(event) {
     setTimeout(() => URL.revokeObjectURL(url), 60_000)
     if (popover.matches(':popover-open')) {
       popover.hidePopover()
-      $('#png-settings').focus()
+      $(mode === 'video' ? '#video-export' : '#png-settings').focus()
     }
   } catch (failure) {
     error.textContent = failure.message || 'PNG export failed'
@@ -1447,7 +1808,9 @@ function update(next) {
     syncWorkspace()
   }
   const prior = doc && activeBoard().id
+  if (doc && next.revision !== doc.revision) stopVideo(false)
   doc = next
+  videoFrame = Math.min(videoFrame, (doc.timeline?.frames || 1) - 1)
   for (const id of boardDrafts.keys()) {
     if (!artboards().some(board => board.id === id)) {
       boardDrafts.delete(id)
@@ -1657,6 +2020,7 @@ async function applyRasterAdjustment(form, reset) {
 
 document.addEventListener('input', event => {
   const input = event.target
+  if (rememberVideoEdit(input)) return
   const adjust = input.closest('[data-raster-adjust]')
   if (adjust && Object.hasOwn(adjustmentFields, input.name)) {
     adjustmentValues[input.name] = input.value
@@ -1679,6 +2043,12 @@ document.addEventListener('input', event => {
 
 document.addEventListener('submit', async event => {
   const form = event.target
+  if (form.hasAttribute('data-video-settings') || form.hasAttribute('data-video-key')) {
+    event.preventDefault()
+    if (form.hasAttribute('data-video-settings')) applyVideoSettings(form)
+    else applyVideoKey(form)
+    return
+  }
   if (form.dataset.rasterAdjust) {
     event.preventDefault()
     applyRasterAdjustment(form, event.submitter?.value === 'reset')
@@ -1732,7 +2102,20 @@ function cliCommands(cli, filePath, shell) {
   const commandFor = (workspace, verb, path, ...args) => [powershell ? '&' : '', quote(cli), workspace, verb, quote(path),
     ...args.map(quote)].filter(Boolean).join(' ')
   const command = (verb, ...args) => commandFor(mode, verb, filePath, ...args)
-  const render = command('render', pngFilename(), ...(doc.artboards ? ['--board', activeBoard().id] : []), '--scale', '1')
+  const render = command('render', pngFilename(), ...(doc.artboards ? ['--board', activeBoard().id] : []),
+    '--scale', '1', ...(mode === 'video' && doc.timeline ? ['--frame', String(videoFrame)] : []))
+  if (mode === 'video') {
+    const layer = videoLayer(), revision = String(doc.revision)
+    if (!doc.timeline) return [
+      command('set-timeline', '--fps', '24', '--frames', '120', '--if-revision', revision),
+    ].join('\n')
+    return [
+      ...(layer ? [command('set-key', layer.id, '--frame', String(videoFrame), '--x', String(sampleVideoLayer(layer).x),
+        '--if-revision', revision)] : []),
+      command('sample', '--frame', String(videoFrame)),
+      render,
+    ].join('\n')
+  }
   if (mode === 'canvas') {
     const id = activeBoard().id
     return [
@@ -1795,7 +2178,7 @@ async function setup() {
 
 function setTool(value) {
   if (drag || mode === 'canvas' && !['hand', 'zoom'].includes(value)
-    || mode === 'photo' && !['select', 'hand', 'zoom'].includes(value)) return
+    || (mode === 'photo' || mode === 'video') && !['select', 'hand', 'zoom'].includes(value)) return
   if (value !== 'pen') pen = null
   tool = value
   $('#sheet').dataset.tool = tool
@@ -1826,6 +2209,7 @@ document.addEventListener('click', async event => {
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'open-png' || action === 'place-png') choosePng(action)
+  else if (action.startsWith('video-')) videoAction(action, value)
   else if (action === 'fit-board') fitBoard(value)
   else if (action === 'review-adjust' && adjustmentDraft?.id === value) {
     adjustmentDraft = {id: value, revision: doc.revision}
@@ -1955,7 +2339,15 @@ document.addEventListener('keydown', event => {
           : !primary && !event.altKey && (key === 'delete' || key === 'backspace') ? 'delete' : ''
   )
   if (layerAction) {
-    if (mode !== 'canvas' && layerChange(layerAction)) event.preventDefault()
+    if (['draw', 'photo'].includes(mode) && layerChange(layerAction)) event.preventDefault()
+    return
+  }
+  if (mode === 'video' && !event.ctrlKey && !event.metaKey && !event.altKey && [' ', 'arrowleft', 'arrowright'].includes(key)) {
+    if (key !== ' ' || !event.target.closest('button, a')) {
+      event.preventDefault()
+      if (key === ' ') toggleVideo()
+      else seekVideo(videoFrame + (key === 'arrowright' ? 1 : -1))
+    }
     return
   }
   let action = {v: 'tool:select', a: 'tool:direct', p: 'tool:pen', h: 'tool:hand', r: 'tool:rectangle', e: 'tool:ellipse', z: 'tool:zoom',
@@ -2063,6 +2455,10 @@ document.addEventListener('pointerdown', event => {
   const shape = event.target.closest('[data-layer], [data-mask-stroke]')
   const id = hit ? doc.selection : shape?.dataset.layer || shape?.dataset.maskStroke
   const layer = doc.layers.find(layer => layer.id === id)
+  if (mode === 'video' && tool === 'select') {
+    if (layer) { stopVideo(false); focusLeaf(layer.id) }
+    return
+  }
   if (tool === 'direct' && !hit) {
     if (layer) focusLeaf(layer.id)
     return
@@ -2184,7 +2580,7 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
-const editingField = () => document.activeElement?.matches('#inspector :is(input, select), #inspector :is([data-board-form], [data-raster-adjust]) button')
+const editingField = () => document.activeElement?.matches('#inspector :is(input, select), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key]) button')
 
 async function refresh() {
   if (busy || drag || polling || document.hidden || editingField()) return

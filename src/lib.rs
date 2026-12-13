@@ -14,6 +14,7 @@ mod png_render;
 mod project;
 mod raster;
 mod svg_import;
+mod timeline;
 pub use artboards::Artboard;
 use artboards::BoardPatch;
 use boolean::BooleanMode;
@@ -24,6 +25,7 @@ pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_S
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 pub use raster::PNG_IMPORT_MAX_BYTES;
 use raster::{Adjustment, AssetRecord, Assets, Raster};
+use timeline::{KeyProperty, Keyframe, Timeline};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "DocumentData")]
@@ -33,6 +35,7 @@ pub struct Document {
     layers: Vec<Layer>,
     groups: Vec<Group>,
     artboards: Option<Vec<Artboard>>,
+    timeline: Option<Timeline>,
     selection: Option<String>,
     assets: Assets,
 }
@@ -47,6 +50,8 @@ struct DocumentData {
     groups: Vec<Group>,
     #[serde(default, deserialize_with = "present")]
     artboards: Option<Vec<Artboard>>,
+    #[serde(default, deserialize_with = "present")]
+    timeline: Option<Timeline>,
     selection: Option<String>,
     #[serde(default)]
     assets: Vec<AssetRecord>,
@@ -74,6 +79,7 @@ impl DocumentData {
             layers: data.layers,
             groups: data.groups,
             artboards: data.artboards,
+            timeline: data.timeline,
             selection: data.selection,
             assets,
         };
@@ -91,6 +97,8 @@ struct DocumentView<'a> {
     groups: &'a [Group],
     #[serde(skip_serializing_if = "Option::is_none")]
     artboards: Option<&'a [Artboard]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<Timeline>,
     selection: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<&'a Assets>,
@@ -147,6 +155,8 @@ struct Layer {
     opacity: f64,
     visible: bool,
     locked: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keyframes: Vec<Keyframe>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -260,6 +270,26 @@ enum Change {
     Unclip {
         id: String,
     },
+    SetTimeline {
+        fps: f64,
+        frames: u32,
+    },
+    SetKey {
+        id: String,
+        frame: u32,
+        #[serde(default, deserialize_with = "present")]
+        x: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        y: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        opacity: Option<f64>,
+    },
+    RemoveKey {
+        id: String,
+        frame: u32,
+        #[serde(default, deserialize_with = "present")]
+        property: Option<KeyProperty>,
+    },
     Adjust {
         id: String,
         adjustment: Adjustment,
@@ -322,8 +352,11 @@ impl Change {
             | Self::Transform { id, .. }
             | Self::Clip { id, .. }
             | Self::Unclip { id, .. }
-            | Self::Adjust { id, .. } => Some(id),
-            Self::Boolean { .. }
+            | Self::Adjust { id, .. }
+            | Self::SetKey { id, .. }
+            | Self::RemoveKey { id, .. } => Some(id),
+            Self::SetTimeline { .. }
+            | Self::Boolean { .. }
             | Self::AddBoard { .. }
             | Self::SetBoard { .. }
             | Self::FitBoard { .. }
@@ -371,6 +404,7 @@ impl Document {
             layers: Vec::new(),
             groups: Vec::new(),
             artboards: None,
+            timeline: None,
             selection: None,
             assets: Vec::new(),
         })
@@ -419,6 +453,7 @@ impl Document {
             });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
+        candidate.validate_timeline()?;
         candidate.assets = candidate.assets.referenced_by(&candidate.layers)?;
         if !candidate.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
@@ -443,6 +478,7 @@ impl Document {
             layers: &self.layers,
             groups: &self.groups,
             artboards: self.artboards.as_deref(),
+            timeline: self.timeline,
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
         }
@@ -536,6 +572,7 @@ impl Document {
                     view_height: matches!(kind, Shape::Path).then_some(height),
                     transform: None,
                     raster: None,
+                    keyframes: Vec::new(),
                     opacity,
                     visible,
                     locked,
@@ -665,6 +702,29 @@ impl Document {
             Change::Transform { id, matrix } => self.transform(&id, matrix)?,
             Change::Clip { id, mask } => self.set_clip(&id, Some(mask))?,
             Change::Unclip { id } => self.set_clip(&id, None)?,
+            Change::SetTimeline { fps, frames } => self.set_timeline(Timeline { fps, frames })?,
+            Change::SetKey {
+                id,
+                frame,
+                x,
+                y,
+                opacity,
+            } => {
+                self.set_key(
+                    &id,
+                    Keyframe {
+                        frame,
+                        x,
+                        y,
+                        opacity,
+                    },
+                )?;
+            }
+            Change::RemoveKey {
+                id,
+                frame,
+                property,
+            } => self.remove_key(&id, frame, property)?,
             Change::Boolean { id, mode, members } => self.combine(id, mode, members)?,
             Change::Adjust { id, adjustment } => {
                 self.adjust_raster(&id, adjustment, processed_pixels)?
@@ -766,6 +826,7 @@ impl Document {
             return Err(format!("selection refers to unknown layer {selection:?}"));
         }
         self.validate_artboards()?;
+        self.validate_timeline()?;
         self.assets.referenced_by(&self.layers)?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());

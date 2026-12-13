@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 25e0a51d8edb3d9015188f5713b3083c1e6a53499a2bd82dfcd1c05f5a5495f4 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b1b9a250205dfcccdf47cfeee32ea52e1d014fa467b115a9775cb3216a32e5fd -->
 
 # Liris
 
 Create a local project, edit vector shapes and image layers, and export SVG or PNG from the shell.
 
-Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards and `liris photo` for PNG layers. All three workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for PNG layers and `liris video` for animation. All four workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
 
 ## Getting started
 
@@ -127,7 +127,7 @@ Omit `--target` for overlapping artwork. Give a layer ID, group ID or `@selectio
 
 ## Render a PNG
 
-Draw, Canvas and Photo use the same renderer. Choose a scale from 1 to 8 in whole numbers. A scale of 2 doubles both dimensions. The background is transparent unless you specify a solid hex color.
+Draw, Canvas, Photo and Video use the same renderer. Choose a scale from 1 to 8 in whole numbers. A scale of 2 doubles both dimensions. The background is transparent unless you specify a solid hex color.
 
 ```sh
 liris draw render lake.json lake.png --scale 2
@@ -171,6 +171,30 @@ liris photo apply montage.json '[{"op":"adjust","id":"badge","adjustment":{"kind
 ```
 
 Pass one option per adjustment. Exposure accepts −20 to 20 stops. Posterize accepts 2 to 255 whole levels. Threshold accepts a whole number from 1 to 255. Use `--desaturate`, `--invert` and `--reset` without values. Use `@selection` in place of a layer ID to target the current selection. Adjustments in one batch can process up to 36 million source pixels in total, counting repeated operations on the same layer.
+
+## Animate a layer in Video
+
+In Studio open **Video** and create a timeline. Select a layer, choose a frame and key its position or opacity. Play the animation or drag the playhead to preview it. Export the current frame as a PNG. Switching back to Draw or Photo returns to the base artwork.
+
+The following example takes two seconds at 12 frames per second. Frames start at zero. The orange badge moves and fades from frame 3 through frame 15.
+
+```sh
+liris draw new scene.json --width 144 --height 96
+liris draw create scene.json rectangle badge --x 8 --y 12 --width 16 --height 12 --fill '#ff6535'
+liris video set-timeline scene.json --fps 12 --frames 24
+liris video set-key scene.json badge --frame 3 --x 8 --y 12 --opacity 1
+liris video set-key scene.json badge --frame 15 --x 104 --y 60 --opacity 0.25
+liris video sample scene.json --frame 9
+liris video render scene.json frame.png --frame 9
+liris video remove-key scene.json badge --frame 15 --property opacity
+liris video undo scene.json
+```
+
+At frame 9 the badge is at (56,36) with opacity 0.625. Each channel interpolates linearly between its own keys and holds the closest value beyond them. A channel without keys uses its base value. X and Y use the layer's local coordinates before its transform. The CLI accepts opacity from 0 to 1. Studio displays it as a percentage.
+
+Use `set-key` to change one or more channels on a frame. Omit `--property` from `remove-key` to remove all keys for the layer at that frame. Set a rate from 1 to 240 fps, including fractional rates such as 29.97, and a length from 1 to 1,000,000 frames. Shortening a timeline past a key fails. Frame count and key indices stay fixed when changing only the rate.
+
+These timeline commands also work in Draw. Use `sample` and `render --frame` for an evaluated frame. Ordinary inspection, SVG export and PNG rendering without a frame use base artwork. Save the project file to keep the animation.
 
 ## Batch edits
 

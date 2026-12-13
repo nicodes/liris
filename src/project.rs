@@ -752,6 +752,43 @@ mod tests {
     }
 
     #[test]
+    fn timeline_metadata_and_sampling_survive_project_history() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("animation.json"));
+        let mut source = Document::new(30, 20).unwrap();
+        source.edit(&[json!({"op":"create","id":"layer","kind":"rectangle","x":1,"y":2,"width":4,"height":6})]).unwrap();
+        let before = source.inspect();
+        file.create(source).unwrap();
+        let applied = file
+            .update(
+                Some(0),
+                batch(vec![
+                    json!({"op":"set_timeline","fps":24,"frames":20}),
+                    json!({"op":"set_key","id":"layer","frame":1,"opacity":0.25}),
+                    json!({"op":"set_key","id":"layer","frame":9,"opacity":0.75}),
+                ]),
+            )
+            .unwrap();
+        let edited = applied.document.inspect();
+        let sampled = file.read().unwrap().document.at_frame(5).unwrap();
+        assert_eq!(sampled.inspect()["layers"][0]["opacity"], 0.5);
+        assert_eq!(file.read().unwrap().revision, 1);
+        assert_eq!(
+            file.update(Some(1), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .inspect(),
+            before
+        );
+        let restored = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(restored.document.inspect(), edited);
+        assert_eq!(
+            restored.document.at_frame(5).unwrap().inspect(),
+            sampled.inspect()
+        );
+    }
+
+    #[test]
     fn byte_budget_eviction_removes_assets_only_used_by_old_snapshots() {
         let workspace = TestDirectory::new();
         let path = workspace.0.join("raster-budget.json");

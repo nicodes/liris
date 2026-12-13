@@ -1213,3 +1213,122 @@ fn shared_canvas_fit_updates_studio_view_and_exports_without_moving_layers() {
     assert_eq!(undone["artboards"], fitted["artboards"]);
     assert_eq!(undone["layers"], before["layers"]);
 }
+
+#[test]
+fn studio_exports_sampled_timeline_frames_and_shares_edits_with_the_cli() {
+    use resvg::tiny_skia::Pixmap;
+
+    let workspace = Workspace::new();
+    let created = workspace
+        .liris()
+        .args([
+            "video",
+            "new",
+            "main.json",
+            "--width",
+            "144",
+            "--height",
+            "96",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/export.png?frame=0").assert_status(422);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","kind":"rectangle","id":"badge","x":2,"y":1,"width":16,"height":12,"fill":"#ff6535"},
+        {"op":"set_timeline","fps":12,"frames":24},
+        {"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1},
+        {"op":"set_key","id":"badge","frame":15,"x":104,"y":60,"opacity":0.25}
+    ]})).assert_status(200);
+    let before = fs::read(&studio.project).unwrap();
+    let state = studio.get("/state").json();
+    assert_eq!(state["revision"], 1);
+    assert_eq!(state["layers"][0]["x"].as_f64(), Some(2.0));
+    assert_eq!(state["timeline"]["frames"], 24);
+
+    let base = studio.get("/export.png");
+    base.assert_status(200);
+    let base = Pixmap::decode_png(&base.body).unwrap();
+    assert_eq!(base.pixel(2, 1).unwrap().alpha(), 255);
+    assert_eq!(base.pixel(56, 36).unwrap().alpha(), 0);
+
+    let frame = studio.get("/export.png?frame=9&board=main&scale=2");
+    frame.assert_status(200);
+    assert!(
+        frame
+            .headers
+            .contains("attachment; filename=\"main-main.png\"")
+    );
+    let frame = Pixmap::decode_png(&frame.body).unwrap();
+    assert_eq!((frame.width(), frame.height()), (288, 192));
+    assert_eq!(frame.pixel(112, 72).unwrap().alpha(), 159);
+    assert_eq!(frame.pixel(111, 72).unwrap().alpha(), 0);
+    assert_eq!(frame.pixel(4, 2).unwrap().alpha(), 0);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+
+    for invalid in [
+        "frame",
+        "frame=",
+        "frame=-1",
+        "frame=%2B1",
+        "frame=1.5",
+        "frame=4294967296",
+        "frame=1&%66rame=2",
+    ] {
+        let error = studio.get(&format!("/export.png?{invalid}"));
+        error.assert_status(400);
+        assert!(error.json()["error"].is_string());
+        assert!(!error.headers.contains("content-disposition"));
+    }
+    studio.get("/export.png?frame=24").assert_status(422);
+
+    let output = workspace
+        .liris()
+        .args([
+            "video",
+            "remove-key",
+            "main.json",
+            "badge",
+            "--frame",
+            "15",
+            "--property",
+            "opacity",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let updated = studio.get("/export.png?frame=9");
+    updated.assert_status(200);
+    assert_eq!(
+        Pixmap::decode_png(&updated.body)
+            .unwrap()
+            .pixel(56, 36)
+            .unwrap()
+            .alpha(),
+        255
+    );
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    let undone = studio.get("/export.png?frame=9");
+    undone.assert_status(200);
+    assert_eq!(
+        Pixmap::decode_png(&undone.body)
+            .unwrap()
+            .pixel(56, 36)
+            .unwrap()
+            .alpha(),
+        159
+    );
+}

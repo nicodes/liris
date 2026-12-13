@@ -428,6 +428,7 @@ impl Document {
             view_width: None,
             view_height: None,
             raster: Some(raster),
+            keyframes: Vec::new(),
             transform: None,
             opacity: 1.0,
             visible: true,

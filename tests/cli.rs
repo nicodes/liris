@@ -428,7 +428,7 @@ fn discovers_workspaces_and_rejects_planned_edits() {
     let before = fs::read(&project_path).unwrap();
     for (entry, name) in workspaces.iter().zip(names) {
         assert_eq!(entry["name"], name);
-        if matches!(name, "canvas" | "draw" | "photo") {
+        if matches!(name, "canvas" | "draw" | "photo" | "video") {
             assert_eq!(entry["status"], "partial");
             continue;
         }
@@ -2602,4 +2602,340 @@ fn fits_canvas_to_explicit_groups_and_selection_outside_the_board() {
         &canvas(&["boards", PROJECT])["boards"][0],
         [73.75, 85.25, 9.0, 6.0],
     );
+}
+
+#[test]
+fn discovers_timeline_verbs_in_video_and_draw() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    for verb in [
+        "new",
+        "create",
+        "inspect",
+        "selection",
+        "set-timeline",
+        "set-key",
+        "remove-key",
+        "sample",
+        "render",
+    ] {
+        let description = video(&["describe", verb]);
+        assert_eq!(description, video(&[verb, "--help"]));
+        assert_eq!(description["syntax"], video(&["help"])["commands"][verb]);
+    }
+    for verb in ["set-timeline", "set-key", "remove-key", "sample"] {
+        assert_eq!(
+            workspace.ok(&["help"])["commands"][verb],
+            video(&["help"])["commands"][verb]
+        );
+    }
+    let timeline = video(&["describe", "set-timeline"]);
+    assert_eq!(timeline["options"][0]["type"], "number");
+    assert_eq!(timeline["options"][0]["maximum"], 240);
+    assert_eq!(timeline["options"][1]["maximum"], 1_000_000);
+    assert_eq!(timeline["options"][2]["name"], "--if-revision");
+    assert_eq!(
+        video(&["describe", "sample"])["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        video(&["describe", "render"])["options"][3]["name"],
+        "--frame"
+    );
+    assert_eq!(
+        workspace.ok(&["describe", "render"])["options"][3]["name"],
+        "--frame"
+    );
+    for op in ["set_timeline", "set_key", "remove_key"] {
+        assert!(
+            video(&["describe", "apply"])["operations"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(op))
+        );
+    }
+}
+
+#[test]
+fn samples_and_renders_the_layer_animation_baseline_without_changing_the_project() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "144", "--height", "96"]);
+    video(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "badge",
+        "--x",
+        "2",
+        "--y",
+        "1",
+        "--width",
+        "16",
+        "--height",
+        "12",
+        "--fill",
+        "#ff6535",
+    ]);
+    video(&["select", PROJECT, "badge"]);
+    video(&[
+        "set-timeline",
+        PROJECT,
+        "--fps",
+        "12",
+        "--frames",
+        "24",
+        "--if-revision",
+        "2",
+    ]);
+    workspace.ok(&[
+        "set-key",
+        PROJECT,
+        "@selection",
+        "--frame",
+        "3",
+        "--x",
+        "8",
+        "--y",
+        "12",
+        "--opacity",
+        "1",
+        "--if-revision",
+        "3",
+    ]);
+    let keyed = video(&[
+        "set-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "15",
+        "--x",
+        "104",
+        "--y",
+        "60",
+        "--opacity",
+        "0.25",
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(keyed, serde_json::json!({"revision":5,"action":"set-key"}));
+
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let base = workspace.inspect();
+    assert_eq!(base["layers"][0]["x"].as_f64(), Some(2.0));
+    assert_eq!(base["layers"][0]["y"].as_f64(), Some(1.0));
+    assert_eq!(base["timeline"]["fps"].as_f64(), Some(12.0));
+    assert_eq!(base["timeline"]["frames"], 24);
+    let keys = &base["layers"][0]["keyframes"];
+    assert_eq!(keys[0]["frame"], 3);
+    assert_eq!(keys[1]["frame"], 15);
+
+    for (frame, x, y, opacity) in [
+        (0, 8, 12, 1.0),
+        (3, 8, 12, 1.0),
+        (6, 32, 24, 0.8125),
+        (9, 56, 36, 0.625),
+        (12, 80, 48, 0.4375),
+        (15, 104, 60, 0.25),
+        (18, 104, 60, 0.25),
+        (23, 104, 60, 0.25),
+    ] {
+        let index = frame.to_string();
+        let sample = video(&["sample", PROJECT, "--frame", &index]);
+        assert_eq!(sample["frame"], frame);
+        assert_eq!(sample["revision"], 5);
+        assert_eq!(sample["timeline"], base["timeline"]);
+        assert_eq!(sample["layers"][0]["keyframes"], *keys);
+        assert_eq!(sample["layers"][0]["x"].as_f64(), Some(f64::from(x)));
+        assert_eq!(sample["layers"][0]["y"].as_f64(), Some(f64::from(y)));
+        assert_eq!(sample["layers"][0]["opacity"].as_f64(), Some(opacity));
+
+        let output = workspace
+            .workspace_command("video", &["render", PROJECT, "-", "--frame", &index])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_badge_frame(&output.stdout, x, y, (opacity * 255.0).round() as u8);
+    }
+
+    let frame = workspace.ok(&["render", PROJECT, "frame.png", "--frame", "9"]);
+    assert_eq!(frame["frame"], 9);
+    assert_eq!(frame["revision"], 5);
+    assert_badge_frame(
+        &fs::read(workspace.0.join("frame.png")).unwrap(),
+        56,
+        36,
+        159,
+    );
+    video(&["render", PROJECT, "base.png"]);
+    assert_badge_frame(&fs::read(workspace.0.join("base.png")).unwrap(), 2, 1, 255);
+    video(&["export", PROJECT, "base.svg"]);
+    assert!(
+        fs::read_to_string(workspace.0.join("base.svg"))
+            .unwrap()
+            .contains(r#"<rect id="badge" x="2" y="1""#)
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+}
+
+fn assert_badge_frame(png: &[u8], x: u32, y: u32, alpha: u8) {
+    let (width, height, rgba) = decode_rgba_png(png);
+    assert_eq!((width, height), (144, 96));
+    for (index, pixel) in rgba.chunks_exact(4).enumerate() {
+        let col = index as u32 % width;
+        let row = index as u32 / width;
+        if (x..x + 16).contains(&col) && (y..y + 12).contains(&row) {
+            assert!(
+                pixel[3].abs_diff(alpha) <= 1,
+                "{col},{row} has {pixel:?}, expected alpha {alpha}"
+            );
+            for (actual, source) in pixel[..3].iter().zip([255u32, 101, 53]) {
+                let premultiplied = u32::from(*actual) * u32::from(pixel[3]) / 255;
+                let expected = source * u32::from(alpha) / 255;
+                assert!(
+                    premultiplied.abs_diff(expected) <= 1,
+                    "{col},{row} has {pixel:?}"
+                );
+            }
+        } else {
+            assert_eq!(pixel[3], 0, "unexpected alpha at {col},{row}");
+        }
+    }
+}
+
+#[test]
+fn merges_and_removes_sparse_timeline_keys_and_rejects_invalid_edits() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    workspace.create_project();
+    workspace.create_dot();
+    let file = workspace.0.join(PROJECT);
+    let unchanged = |args: &[&str]| {
+        let before = fs::read(&file).unwrap();
+        workspace.workspace_fails("video", args);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    };
+    unchanged(&["sample", PROJECT, "--frame", "0"]);
+    unchanged(&["render", PROJECT, "invalid.png", "--frame", "0"]);
+    for (fps, frames) in [
+        ("0", "24"),
+        ("241", "24"),
+        ("NaN", "24"),
+        ("12", "0"),
+        ("12", "1000001"),
+        ("12", "24.5"),
+    ] {
+        unchanged(&["set-timeline", PROJECT, "--fps", fps, "--frames", frames]);
+    }
+    video(&["set-timeline", PROJECT, "--fps", "29.97", "--frames", "24"]);
+    assert_eq!(workspace.inspect()["timeline"]["fps"].as_f64(), Some(29.97));
+    unchanged(&["set-key", PROJECT, "@selection", "--frame", "3", "--x", "8"]);
+    for frame in ["-1", "+1", "1.5", "4294967296", "24"] {
+        unchanged(&["sample", PROJECT, "--frame", frame]);
+        unchanged(&["render", PROJECT, "invalid.png", "--frame", frame]);
+    }
+    assert!(!workspace.0.join("invalid.png").exists());
+    unchanged(&["sample", PROJECT, "--frame", "0", "--if-revision", "2"]);
+
+    video(&["set-key", PROJECT, "dot", "--frame", "15", "--x", "30"]);
+    video(&[
+        "set-key",
+        PROJECT,
+        "dot",
+        "--frame",
+        "3",
+        "--opacity",
+        "0.25",
+    ]);
+    video(&[
+        "set-key",
+        PROJECT,
+        "dot",
+        "--frame",
+        "15",
+        "--opacity",
+        "0.75",
+    ]);
+    let sampled = || video(&["sample", PROJECT, "--frame", "9"])["layers"][0].clone();
+    let mid = sampled();
+    assert_eq!(mid["x"].as_f64(), Some(30.0));
+    assert_eq!(mid["y"].as_f64(), Some(28.0));
+    assert_eq!(mid["opacity"].as_f64(), Some(0.5));
+    assert_eq!(mid["keyframes"][1]["x"].as_f64(), Some(30.0));
+    assert_eq!(mid["keyframes"][1]["opacity"].as_f64(), Some(0.75));
+    assert_eq!(mid["keyframes"][0]["frame"], 3);
+    assert_eq!(mid["keyframes"][1]["frame"], 15);
+
+    for args in [
+        &["set-key", PROJECT, "dot", "--frame", "15"][..],
+        &["set-key", PROJECT, "dot", "--frame", "24", "--x", "4"][..],
+        &[
+            "set-key",
+            PROJECT,
+            "dot",
+            "--frame",
+            "15",
+            "--opacity",
+            "1.1",
+        ][..],
+        &[
+            "set-key",
+            PROJECT,
+            "dot",
+            "--frame",
+            "15",
+            "--x",
+            "22",
+            "--if-revision",
+            "4",
+        ][..],
+        &[
+            "remove-key",
+            PROJECT,
+            "dot",
+            "--frame",
+            "15",
+            "--property",
+            "fill",
+        ][..],
+        &["set-timeline", PROJECT, "--fps", "12", "--frames", "15"][..],
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"set_key","id":"dot","frame":2,"y":12},{"op":"set_key","id":"dot","frame":24,"x":1}]"#,
+        ][..],
+    ] {
+        unchanged(args);
+    }
+    video(&["set", PROJECT, "dot", "--locked", "true"]);
+    unchanged(&["set-key", PROJECT, "dot", "--frame", "15", "--x", "22"]);
+    unchanged(&["remove-key", PROJECT, "dot", "--frame", "15"]);
+    video(&["undo", PROJECT]);
+
+    video(&[
+        "remove-key",
+        PROJECT,
+        "dot",
+        "--frame",
+        "15",
+        "--property",
+        "opacity",
+    ]);
+    let sparse = sampled();
+    assert_eq!(sparse["opacity"].as_f64(), Some(0.25));
+    assert_eq!(sparse["x"].as_f64(), Some(30.0));
+    assert!(sparse["keyframes"][1].get("opacity").is_none());
+    video(&["undo", PROJECT]);
+    assert_eq!(sampled(), mid);
+    video(&["redo", PROJECT]);
+    assert_eq!(sampled(), sparse);
+    video(&["remove-key", PROJECT, "dot", "--frame", "15"]);
+    assert_eq!(sampled()["x"].as_f64(), Some(20.0));
 }

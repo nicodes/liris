@@ -1,6 +1,7 @@
 mod canvas;
 mod photo;
 mod studio;
+mod video;
 
 use liris::{
     Document, EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS,
@@ -29,7 +30,7 @@ const WORKSPACES: &[(&str, &str, &str)] = &[
         "partial",
         "Photo editing, RAW development, and retouching",
     ),
-    ("video", "planned", "Video editing, compositing, and VFX"),
+    ("video", "partial", "Video editing, compositing, and VFX"),
     (
         "audio",
         "planned",
@@ -68,6 +69,10 @@ const DRAW_VERBS: &[&str] = &[
     "clip",
     "unclip",
     "combine",
+    "set-timeline",
+    "set-key",
+    "remove-key",
+    "sample",
     "apply",
     "undo",
     "redo",
@@ -81,6 +86,7 @@ enum Workspace {
     Draw,
     Canvas,
     Photo,
+    Video,
 }
 
 impl Workspace {
@@ -89,6 +95,7 @@ impl Workspace {
             Self::Draw => "draw",
             Self::Canvas => "canvas",
             Self::Photo => "photo",
+            Self::Video => "video",
         }
     }
 
@@ -97,7 +104,12 @@ impl Workspace {
             Self::Draw => DRAW_VERBS,
             Self::Canvas => canvas::VERBS,
             Self::Photo => photo::VERBS,
+            Self::Video => video::VERBS,
         }
+    }
+
+    fn supports_timeline(self) -> bool {
+        matches!(self, Self::Draw | Self::Video)
     }
 
     fn unknown_verb(self, verb: &str) -> String {
@@ -106,6 +118,7 @@ impl Workspace {
             Self::Draw => "Draw",
             Self::Canvas => "Canvas",
             Self::Photo => "Photo",
+            Self::Video => "Video",
         };
         format!("Unknown {title} verb {verb}. Run liris {name} help")
     }
@@ -137,6 +150,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     let layer = || argument("id", "layer-id", true);
     let board = || argument("id", "board-id", true);
     let group = || argument("group_id", "group-id", true);
+    let frame = |required| option("frame", "zero-based-frame", required);
     let x = || option("x", "number", true);
     let y = || option("y", "number", true);
     let appearance = || {
@@ -359,6 +373,41 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "BOARD_ID [--target ID|@selection]",
             "drawing.json main --target @selection".into(),
         ),
+        "set-timeline" => (
+            vec![],
+            vec![
+                json!({"name":"--fps","type":"number","required":true,"minimum":1,"maximum":video::MAX_FPS}),
+                json!({"name":"--frames","type":"integer","required":true,"minimum":1,"maximum":video::MAX_FRAMES}),
+            ],
+            "--fps FPS --frames N",
+            "scene.json --fps 12 --frames 24".into(),
+        ),
+        "set-key" => (
+            vec![layer()],
+            vec![
+                frame(true),
+                option("x", "number", false),
+                option("y", "number", false),
+                option("opacity", "unit-interval", false),
+            ],
+            "ID --frame N [--x X] [--y Y] [--opacity 0..1]",
+            "scene.json badge --frame 3 --x 8 --y 12 --opacity 1".into(),
+        ),
+        "remove-key" => (
+            vec![layer()],
+            vec![
+                frame(true),
+                json!({"name":"--property","type":"enum","required":false,"values":["x","y","opacity"]}),
+            ],
+            "ID --frame N [--property x|y|opacity]",
+            "scene.json badge --frame 15 --property opacity".into(),
+        ),
+        "sample" => (
+            vec![],
+            vec![frame(true)],
+            "--frame N",
+            "scene.json --frame 9".into(),
+        ),
         "apply" => (
             vec![argument("source", "json-array-or-stdin", true)],
             vec![],
@@ -375,16 +424,25 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "OUTPUT.svg|- [--board ID] or DIRECTORY --range 1-3,5",
             "drawing.json drawing.svg".into(),
         ),
-        "render" => (
-            vec![argument("output", "png-file-or-stdout", true)],
-            vec![
+        "render" => {
+            let mut options = vec![
                 option("board", "board-id", false),
                 json!({"name":"--scale","type":"integer","required":false,"minimum":1,"maximum":PNG_MAX_SCALE,"default":1}),
                 option("background", "hex-rgb", false),
-            ],
-            "OUTPUT.png|- [--board ID] [--scale N] [--background #RRGGBB]",
-            "drawing.json drawing.png --scale 2 --background '#ffffff'".into(),
-        ),
+            ];
+            let syntax = if workspace.supports_timeline() {
+                options.push(frame(false));
+                "OUTPUT.png|- [--board ID] [--scale N] [--background #RRGGBB] [--frame N]"
+            } else {
+                "OUTPUT.png|- [--board ID] [--scale N] [--background #RRGGBB]"
+            };
+            (
+                vec![argument("output", "png-file-or-stdout", true)],
+                options,
+                syntax,
+                "drawing.json drawing.png --scale 2 --background '#ffffff'".into(),
+            )
+        }
         "describe" => (
             vec![argument("verb", &format!("{namespace}-verb"), true)],
             vec![],
@@ -393,6 +451,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 Workspace::Canvas => "boards",
                 Workspace::Draw => "create",
                 Workspace::Photo => "import",
+                Workspace::Video => "set-timeline",
             }
             .into(),
         ),
@@ -414,6 +473,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "points"
             | "export"
             | "render"
+            | "sample"
             | "boards"
             | "describe"
             | "help"
@@ -563,6 +623,37 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 )
             };
         }
+        "set-timeline" => {
+            description["behavior"] = json!("Sets the project frame rate and total frame count.");
+            description["batch_example"] = json!([{"op":"set_timeline","fps":12,"frames":24}]);
+        }
+        "set-key" => {
+            description["minimum_edit_options"] = json!(1);
+            description["key_properties"] = json!(["--x", "--y", "--opacity"]);
+            description["behavior"] = json!(
+                "Sets or merges properties on a zero-based frame. Positions use layer coordinates before the existing transform. Each keyed channel interpolates linearly and holds its first and last values. Other channels use the base layer values."
+            );
+            description["batch_example"] = json!([
+                {"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1}
+            ]);
+        }
+        "remove-key" => {
+            description["behavior"] =
+                json!("Removes the whole key at the frame unless --property names one channel.");
+            description["batch_example"] = json!([
+                {"op":"remove_key","id":"badge","frame":15,"property":"opacity"}
+            ]);
+        }
+        "sample" => {
+            description["behavior"] = json!(
+                "Returns the evaluated layer properties along with timeline metadata, frame, and revision. Requires an existing timeline and a frame below its frame count."
+            );
+        }
+        "inspect" if workspace.supports_timeline() => {
+            description["behavior"] = json!(
+                "Shows the base layer properties and any stored timeline keys. Use sample to evaluate a frame."
+            );
+        }
         "render" => {
             description["behavior"] = json!(
                 "Renders the first artboard or --board ID as straight RGBA8 PNG. The default background is transparent. An opaque background uses #RRGGBB. Use - for PNG bytes on stdout. A file export refuses existing destinations."
@@ -575,6 +666,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "maximum_png_bytes": MAX_FILE_BYTES,
             });
             description["file_response"] = json!(["revision", "output", "bytes", "scale"]);
+            if workspace.supports_timeline() {
+                description["frame_behavior"] = json!(
+                    "The default renders the base artwork. Supply --frame N to evaluate an existing timeline at a zero-based frame below the frame count."
+                );
+                description["examples"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(format!(
+                        "liris {namespace} render scene.json frame.png --frame 9"
+                    )));
+            }
         }
         "apply" => {
             description["operations"] = json!([
@@ -597,7 +699,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "set_board",
                 "remove_board",
                 "reorder_board",
-                "fit_board"
+                "fit_board",
+                "set_timeline",
+                "set_key",
+                "remove_key"
             ]);
             description["batch_example"] =
                 serde_json::from_str::<Value>(batch_example(workspace)).unwrap();
@@ -612,6 +717,7 @@ fn batch_example(workspace: Workspace) -> &'static str {
         Workspace::Draw => BATCH_EXAMPLE,
         Workspace::Canvas => canvas::BATCH_EXAMPLE,
         Workspace::Photo => photo::BATCH_EXAMPLE,
+        Workspace::Video => video::BATCH_EXAMPLE,
     }
 }
 
@@ -641,10 +747,16 @@ fn help(workspace: Workspace) -> Value {
         "draw_aliases": ["vector"],
         "commands": command_help(workspace),
         "raster_options":"Use render for PNG snapshots of individual artboards. See render --help for scales, backgrounds, and size limits.",
-        "board_options":"Use liris canvas boards to list stable artboard IDs and document order, and fit-board to fit a viewport to artwork. Draw, Canvas, and Photo export one artboard by ID or a range by ordinal.",
+        "board_options":"Use liris canvas boards to list stable artboard IDs and document order, and fit-board to fit a viewport to artwork. Draw, Canvas, Photo, and Video export one artboard by ID or a range by ordinal.",
         "example_batch":serde_json::from_str::<Value>(batch_example(workspace)).unwrap()
     });
+    if workspace.supports_timeline() {
+        help["timeline_options"] = json!(
+            "Set the frame rate and count with set-timeline. Set or remove layer keys, then sample or render --frame N. Default inspect and exports use the base artwork."
+        );
+    }
     if workspace == Workspace::Draw {
+        help["video_commands"] = json!(command_help(Workspace::Video));
         help["canvas_commands"] = json!(command_help(Workspace::Canvas));
         help["photo_commands"] = json!(command_help(Workspace::Photo));
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
@@ -668,9 +780,11 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else {
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
-        help["image_options"] = json!(
-            "Import opens a new project from PNG. Place adds an image to the current project. Both keep the image embedded."
-        );
+        if workspace == Workspace::Photo {
+            help["image_options"] = json!(
+                "Import opens a new project from PNG. Place adds an image to the current project. Both keep the image embedded."
+            );
+        }
         help["edit_options"] =
             json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
     }
@@ -706,13 +820,13 @@ fn props(args: &[String]) -> Result<Value> {
             return Err(format!("Repeated --{k}"));
         }
         p[key] = match k {
-            "fill" | "fill-rule" | "stroke" | "d" | "name" => json!(v),
+            "fill" | "fill-rule" | "stroke" | "d" | "name" | "property" => json!(v),
             "visible" | "locked" => json!(
                 v.parse::<bool>()
                     .map_err(|_| format!("Expected true or false for {k}"))?
             ),
             "index" | "segment" | "point" | "x" | "y" | "width" | "height" | "opacity"
-            | "stroke-width" => {
+            | "stroke-width" | "fps" | "frames" | "frame" => {
                 let n = v
                     .parse::<serde_json::Number>()
                     .map_err(|_| format!("Expected a number for {k}"))?;
@@ -866,6 +980,12 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             properties["id"] = json!(id);
             properties
         }
+        ("set-timeline", flags) => props(flags)?,
+        ("set-key" | "remove-key", [id, flags @ ..]) => {
+            let mut properties = props(flags)?;
+            properties["id"] = json!(id);
+            properties
+        }
         ("fit-board", [id]) => json!({"id":id}),
         ("fit-board", [id, flag, target]) if flag == "--target" => json!({"id":id,"target":target}),
         ("fit-board", _) => {
@@ -884,17 +1004,23 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
     v["op"] = json!(op.replace('-', "_"));
     Ok(vec![v])
 }
-fn render_png(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+fn render_png(
+    workspace: Workspace,
+    mut snapshot: Snapshot,
+    args: &[String],
+) -> Result<Option<Value>> {
     let [target, options @ ..] = args else {
-        return Err(
-            "Expected OUTPUT.png or - with optional --board, --scale, and --background".into(),
-        );
+        return Err(format!(
+            "Expected a PNG output file or -. Run liris {} render --help",
+            workspace.name()
+        ));
     };
     if !options.len().is_multiple_of(2) {
         return Err("Expected a value for each render option".into());
     }
     let mut board = None;
     let mut scale = None;
+    let mut frame = None;
     let mut background = None;
     for pair in options.chunks_exact(2) {
         let value = pair[1].as_str();
@@ -906,11 +1032,20 @@ fn render_png(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
                     format!("PNG scale must be an integer from 1 to {PNG_MAX_SCALE}")
                 })?);
             }
+            "--frame" if workspace.supports_timeline() => {
+                if frame.is_some() {
+                    return Err("Repeated render option --frame".into());
+                }
+                frame = Some(video::frame_number(value)?);
+            }
             flag @ ("--board" | "--scale" | "--background") => {
                 return Err(format!("Repeated render option {flag}"));
             }
             flag => return Err(format!("Unknown render option {flag}")),
         }
+    }
+    if let Some(frame) = frame {
+        snapshot.document = snapshot.document.at_frame(frame)?;
     }
     let scale = scale.unwrap_or(1);
     if target == "-" {
@@ -931,6 +1066,9 @@ fn render_png(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     if let Some(board) = board {
         result["board"] = json!(board);
     }
+    if let Some(frame) = frame {
+        result["frame"] = json!(frame);
+    }
     Ok(Some(result))
 }
 
@@ -947,6 +1085,10 @@ fn run() -> Result<Option<Value>> {
         Some("photo") => {
             input.remove(0);
             Workspace::Photo
+        }
+        Some("video") => {
+            input.remove(0);
+            Workspace::Video
         }
         Some("draw" | "vector") => {
             input.remove(0);
@@ -1021,7 +1163,7 @@ fn run() -> Result<Option<Value>> {
     let args = &input[..];
     let read_only = matches!(
         op.as_str(),
-        "selection" | "inspect" | "bounds" | "points" | "export" | "render" | "boards"
+        "selection" | "inspect" | "bounds" | "points" | "export" | "render" | "sample" | "boards"
     );
     let creates_project = matches!(op.as_str(), "new" | "import");
     if expected.is_some() && (read_only || creates_project) {
@@ -1068,7 +1210,23 @@ fn run() -> Result<Option<Value>> {
             return canvas::export(&snapshot, args);
         }
         if op == "render" {
-            return render_png(&snapshot, args);
+            return render_png(workspace, snapshot, args);
+        }
+        if op == "sample" {
+            let [flag, value] = args else {
+                return Err(format!(
+                    "Expected liris {} sample PROJECT --frame N",
+                    workspace.name()
+                ));
+            };
+            if flag != "--frame" {
+                return Err(format!("Unknown sample option {flag}"));
+            }
+            let frame = video::frame_number(value)?;
+            let mut sample = snapshot.document.at_frame(frame)?.inspect();
+            sample["frame"] = json!(frame);
+            sample["revision"] = json!(revision);
+            return Ok(Some(sample));
         }
         if op == "boards" {
             if !args.is_empty() {

@@ -49,6 +49,9 @@ impl Document {
             self.require_root_layer(member, "combine")?;
             *index = self.unlocked_index(member)?;
             let layer = &self.layers[*index];
+            if !layer.keyframes.is_empty() {
+                return Err("animated layers cannot be destructive boolean operands".into());
+            }
             if matches!(layer.kind, Shape::Raster) {
                 return Err("raster layers cannot be vector boolean operands".into());
             }
@@ -81,6 +84,7 @@ impl Document {
             view_height: Some(path.height),
             transform: None,
             raster: None,
+            keyframes: Vec::new(),
             opacity: paint.opacity,
             visible: true,
             locked: false,
