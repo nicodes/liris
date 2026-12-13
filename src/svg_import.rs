@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use roxmltree::{Node, ParsingOptions};
 
-use super::{Document, FillRule, Layer, PathData, Shape};
+use super::{Document, FillRule, Layer, PathData, Shape, valid_layer_id};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -46,7 +46,7 @@ impl Document {
             reserved_ids: xml
                 .descendants()
                 .filter(|node| node.is_element())
-                .filter_map(|node| node.attribute("id").filter(|id| valid_id(id)))
+                .filter_map(|node| node.attribute("id").filter(|id| valid_layer_id(id)))
                 .collect(),
             next_id: 1,
         };
@@ -124,7 +124,9 @@ impl<'input> Importer<'_, 'input> {
                 return Err("opacity on SVG groups or the viewport is unsupported".into());
             }
             let id = if tag == "g" && graphic_children(node).count() == 1 {
-                node.attribute("id").filter(|id| valid_id(id)).or(group_id)
+                node.attribute("id")
+                    .filter(|id| valid_layer_id(id))
+                    .or(group_id)
             } else {
                 None
             };
@@ -155,7 +157,7 @@ impl<'input> Importer<'_, 'input> {
     }
 
     fn layer_id(&mut self, explicit: Option<&str>, group_id: Option<&str>) -> String {
-        if let Some(id) = explicit.or(group_id).filter(|id| valid_id(id))
+        if let Some(id) = explicit.or(group_id).filter(|id| valid_layer_id(id))
             && self.ids.insert(id.to_owned())
         {
             return id.to_owned();
@@ -174,14 +176,6 @@ impl<'input> Importer<'_, 'input> {
 fn graphic_children<'a, 'input>(node: Node<'a, 'input>) -> impl Iterator<Item = Node<'a, 'input>> {
     node.children()
         .filter(|child| child.is_element() && !matches!(child.tag_name().name(), "title" | "desc"))
-}
-
-fn valid_id(id: &str) -> bool {
-    let mut chars = id.bytes();
-    chars
-        .next()
-        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-        && chars.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
 fn validate_attributes(node: Node<'_, '_>, tag: &str) -> Result<(), String> {

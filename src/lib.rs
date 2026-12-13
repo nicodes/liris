@@ -477,6 +477,14 @@ impl Document {
     }
 }
 
+fn valid_layer_id(id: &str) -> bool {
+    let mut chars = id.bytes();
+    chars
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && chars.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
 impl Layer {
     fn require_unlocked(&self) -> Result<(), String> {
         if self.locked {
@@ -487,12 +495,7 @@ impl Layer {
 
     fn validate(&self) -> Result<(), String> {
         // These character sets make IDs and paint safe to embed in SVG attributes.
-        let mut chars = self.id.bytes();
-        if !chars
-            .next()
-            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-            || !chars.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-        {
+        if !valid_layer_id(&self.id) {
             return Err(format!("invalid layer ID {:?}", self.id));
         }
         for (property, paint) in [("fill", &self.fill), ("stroke", &self.stroke)] {
