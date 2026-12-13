@@ -3,7 +3,7 @@ use resvg::{
     usvg,
 };
 
-use crate::{Document, MAX_FILE_BYTES};
+use crate::{Document, MAX_FILE_BYTES, raster::RENDER_ASSET_PREFIX};
 
 /// Highest integer supersampling scale supported by PNG export.
 pub const PNG_MAX_SCALE: u32 = 8;
@@ -45,16 +45,30 @@ impl Document {
             return Err(format!("PNG area exceeds {PNG_MAX_PIXELS} pixels"));
         }
 
-        let svg = match board {
-            Some(id) => self.svg_for_board(id)?,
-            None => self.svg()?,
-        };
-        // Only native SVG output is fed to the renderer. Explicitly disable
-        // resource resolution too, including data images and local file paths.
+        let mut source_pixels = 0;
+        let mut source_peak = 0;
+        for raster in self
+            .layers
+            .iter()
+            .filter(|layer| layer.visible)
+            .filter_map(|layer| layer.raster.as_ref())
+        {
+            source_pixels += raster.pixels();
+            source_peak = source_peak.max(raster.pixels());
+            if source_pixels > 36_000_000 {
+                return Err("PNG render exceeds the source image pixel budget".into());
+            }
+        }
+        let svg = self.svg_viewport(board, false)?;
+        // Only the private, digest-addressed references emitted by this
+        // document resolve. General data, filesystem and network URLs do not.
         let resolvers = usvg::Resolvers {
             image_href: usvg::ImageHrefResolver {
                 resolve_data: Box::new(|_, _, _, _| None),
-                resolve_string: Box::new(|_, _, _| None),
+                resolve_string: Box::new(|href, _, _| {
+                    self.raster_png(href.strip_prefix(RENDER_ASSET_PREFIX)?)
+                        .map(usvg::ImageKind::PNG)
+                }),
             },
         };
         let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers)
@@ -63,7 +77,7 @@ impl Document {
 
         // resvg clips unfiltered composition surfaces to their target. Estimate
         // peak scratch as though all isolated groups on a branch fill the board.
-        let estimate = pixels * (4 + scratch_bytes_per_pixel(tree.root()));
+        let estimate = pixels * (4 + scratch_bytes_per_pixel(tree.root())) + source_peak * 8;
         if estimate > PNG_MAX_SURFACE_BYTES {
             return Err(format!(
                 "PNG composition exceeds {} MiB of raster surfaces",
@@ -126,7 +140,7 @@ fn scratch_bytes_per_pixel(group: &usvg::Group) -> u64 {
     surface + child_scratch.max(clip_scratch)
 }
 
-fn encode_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(super) fn encode_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     let mut encoder = png::Encoder::new(&mut data, width, height);
     encoder.set_color(png::ColorType::Rgba);

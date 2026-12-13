@@ -49,6 +49,9 @@ impl Document {
             self.require_root_layer(member, "combine")?;
             *index = self.unlocked_index(member)?;
             let layer = &self.layers[*index];
+            if matches!(layer.kind, Shape::Raster) {
+                return Err("raster layers cannot be vector boolean operands".into());
+            }
             if !layer.visible || layer.opacity == 0.0 {
                 return Err(format!("boolean operand {member:?} must be visible"));
             }
@@ -77,6 +80,7 @@ impl Document {
             view_width: Some(path.width),
             view_height: Some(path.height),
             transform: None,
+            raster: None,
             opacity: paint.opacity,
             visible: true,
             locked: false,

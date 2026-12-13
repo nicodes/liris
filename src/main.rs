@@ -1,9 +1,10 @@
 mod canvas;
+mod photo;
 mod studio;
 
 use liris::{
-    Document, EditBatch, MAX_FILE_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE,
-    PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile, Snapshot,
+    Document, EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS,
+    PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile, Snapshot,
 };
 use serde_json::{Value, json};
 use std::{
@@ -25,7 +26,7 @@ const WORKSPACES: &[(&str, &str, &str)] = &[
     ("draw", "partial", "Illustration and 2D animation"),
     (
         "photo",
-        "planned",
+        "partial",
         "Photo editing, RAW development, and retouching",
     ),
     ("video", "planned", "Video editing, compositing, and VFX"),
@@ -79,6 +80,7 @@ const DRAW_VERBS: &[&str] = &[
 enum Workspace {
     Draw,
     Canvas,
+    Photo,
 }
 
 impl Workspace {
@@ -86,6 +88,7 @@ impl Workspace {
         match self {
             Self::Draw => "draw",
             Self::Canvas => "canvas",
+            Self::Photo => "photo",
         }
     }
 
@@ -93,6 +96,7 @@ impl Workspace {
         match self {
             Self::Draw => DRAW_VERBS,
             Self::Canvas => canvas::VERBS,
+            Self::Photo => photo::VERBS,
         }
     }
 
@@ -101,6 +105,7 @@ impl Workspace {
         let title = match self {
             Self::Draw => "Draw",
             Self::Canvas => "Canvas",
+            Self::Photo => "Photo",
         };
         format!("Unknown {title} verb {verb}. Run liris {name} help")
     }
@@ -164,6 +169,23 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             ],
             "--width N --height N",
             "drawing.json --width 192 --height 96".into(),
+        ),
+        "import" if workspace == Workspace::Photo => (
+            vec![argument("source", "png-file-or-stdin", true)],
+            vec![
+                json!({"name":"--id","type":"new-layer-id","required":false,"default":photo::DEFAULT_ID}),
+            ],
+            "IMAGE.png|- [--id ID]",
+            "drawing.json scan.png --id scan".into(),
+        ),
+        "place" => (
+            vec![
+                argument("id", "new-layer-id", true),
+                argument("source", "png-file-or-stdin", true),
+            ],
+            vec![x(), y()],
+            "ID IMAGE.png|- --x X --y Y",
+            "drawing.json decal decal.png --x 12 --y 6".into(),
         ),
         "import" => (
             vec![argument("source", "svg-file-or-stdin", true)],
@@ -348,10 +370,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![argument("verb", &format!("{namespace}-verb"), true)],
             vec![],
             "VERB",
-            if workspace == Workspace::Canvas {
-                "boards"
-            } else {
-                "create"
+            match workspace {
+                Workspace::Canvas => "boards",
+                Workspace::Draw => "create",
+                Workspace::Photo => "import",
             }
             .into(),
         ),
@@ -479,6 +501,24 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 format!("liris {namespace} export drawing.json boards --range 1-3,5"),
             ]);
         }
+        "import" | "place" if workspace == Workspace::Photo => {
+            description["format"] = json!("8-bit RGB or RGBA PNG");
+            description["limits"] = json!({
+                "maximum_input_bytes": PNG_IMPORT_MAX_BYTES,
+                "maximum_width": PNG_MAX_DIMENSION,
+                "maximum_height": PNG_MAX_DIMENSION,
+                "maximum_pixels": PNG_MAX_PIXELS
+            });
+            description["behavior"] = if verb == "import" {
+                json!(
+                    "Creates a revision-zero project sized to the PNG with its image layer selected. The image is embedded in the project. The destination must be new."
+                )
+            } else {
+                json!(
+                    "Embeds an image at document coordinates and selects the new layer. Placement is one undoable edit."
+                )
+            };
+        }
         "render" => {
             description["behavior"] = json!(
                 "Renders the first artboard or --board ID as straight RGBA8 PNG. The default background is transparent. An opaque background uses #RRGGBB. Use - for PNG bytes on stdout. A file export refuses existing destinations."
@@ -525,6 +565,7 @@ fn batch_example(workspace: Workspace) -> &'static str {
     match workspace {
         Workspace::Draw => BATCH_EXAMPLE,
         Workspace::Canvas => canvas::BATCH_EXAMPLE,
+        Workspace::Photo => photo::BATCH_EXAMPLE,
     }
 }
 
@@ -554,11 +595,12 @@ fn help(workspace: Workspace) -> Value {
         "draw_aliases": ["vector"],
         "commands": command_help(workspace),
         "raster_options":"Use render for PNG snapshots of individual artboards. See render --help for scales, backgrounds, and size limits.",
-        "board_options":"Use liris canvas boards to list stable artboard IDs and document order. Draw and Canvas export one artboard by ID or a range by ordinal.",
+        "board_options":"Use liris canvas boards to list stable artboard IDs and document order. Draw, Canvas, and Photo export one artboard by ID or a range by ordinal.",
         "example_batch":serde_json::from_str::<Value>(batch_example(workspace)).unwrap()
     });
     if workspace == Workspace::Draw {
         help["canvas_commands"] = json!(command_help(Workspace::Canvas));
+        help["photo_commands"] = json!(command_help(Workspace::Photo));
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
         help["paint_options"] = json!(
             "--fill PAINT --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none."
@@ -574,10 +616,17 @@ fn help(workspace: Workspace) -> Value {
         );
         help["edit_options"] =
             json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
-    } else {
+    } else if workspace == Workspace::Canvas {
         help["coordinates"] =
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
+    } else {
+        help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
+        help["image_options"] = json!(
+            "Import opens a new project from PNG. Place adds an image to the current project. Both keep the image embedded."
+        );
+        help["edit_options"] =
+            json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
     }
     help
 }
@@ -839,6 +888,10 @@ fn run() -> Result<Option<Value>> {
             input.remove(0);
             Workspace::Canvas
         }
+        Some("photo") => {
+            input.remove(0);
+            Workspace::Photo
+        }
         Some("draw" | "vector") => {
             input.remove(0);
             Workspace::Draw
@@ -889,6 +942,10 @@ fn run() -> Result<Option<Value>> {
         (1..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
+    } else if op == "place" {
+        (2..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
     } else {
         input.iter().position(|arg| arg == "--if-revision")
     };
@@ -923,6 +980,8 @@ fn run() -> Result<Option<Value>> {
                     .ok_or_else(|| format!("Expected integer --{k}"))
             };
             Document::new(size("width")?, size("height")?)?
+        } else if workspace == Workspace::Photo {
+            photo::import(&project, args)?
         } else {
             let [source] = args else {
                 return Err(format!(
@@ -962,7 +1021,10 @@ fn run() -> Result<Option<Value>> {
         }
         if op == "bounds" {
             let [id] = args else {
-                return Err("Expected liris draw bounds PROJECT ID".into());
+                return Err(format!(
+                    "Expected liris {} bounds PROJECT ID",
+                    workspace.name()
+                ));
             };
             let mut info = json!(snapshot.document.bounds(id)?);
             info["revision"] = json!(revision);
@@ -998,6 +1060,7 @@ fn run() -> Result<Option<Value>> {
     let edit = match (op.as_str(), args) {
         ("undo", []) => ProjectEdit::Undo,
         ("redo", []) => ProjectEdit::Redo,
+        ("place", _) => photo::place(args)?,
         _ => ProjectEdit::Batch(
             EditBatch::try_from(steps(workspace, &op, args)?).map_err(|e| e.to_string())?,
         ),

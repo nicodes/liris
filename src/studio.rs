@@ -6,7 +6,7 @@ use std::{
     io::{self, Write},
     net::Ipv4Addr,
     num::NonZeroU16,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -16,16 +16,16 @@ use hyper::{
     Method, Request, Response, StatusCode,
     body::{Bytes, Incoming},
     header::{
-        CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap,
-        HeaderName, HeaderValue, ORIGIN, TRANSFER_ENCODING, X_CONTENT_TYPE_OPTIONS,
+        CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HOST, HeaderMap,
+        HeaderName, HeaderValue, IF_NONE_MATCH, ORIGIN, TRANSFER_ENCODING, X_CONTENT_TYPE_OPTIONS,
     },
     server::conn::http1,
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
-    Artboard, Document, EditBatch, MAX_FILE_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError,
-    ProjectFile,
+    Artboard, Document, EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE,
+    ProjectEdit, ProjectError, ProjectFile,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -74,6 +74,7 @@ struct Studio {
     localhost: String,
     uploads: Arc<Semaphore>,
     png_exports: Arc<Semaphore>,
+    png_assets: Arc<Semaphore>,
 }
 
 struct ApiError {
@@ -127,6 +128,13 @@ pub(super) fn help() -> Value {
         ],
         "startup_output":{"url":"http://127.0.0.1:PORT/","project":"ABSOLUTE_PATH","library":"ABSOLUTE_PATH"},
         "licenses":"/licenses",
+        "photo_routes":{
+            "import":"POST /import-png",
+            "place":"POST [PROJECT_PREFIX]/place-png?id=ID&revision=N&x=X&y=Y",
+            "asset":"GET [PROJECT_PREFIX]/assets/SHA256.png",
+            "media_type":"image/png",
+            "maximum_upload_bytes":PNG_IMPORT_MAX_BYTES
+        },
         "examples":["liris studio drawing.json", "liris studio drawing.json --port 4391 --title Drawing"]
     })
 }
@@ -233,6 +241,7 @@ impl Studio {
                 localhost: String::new(),
                 uploads: Arc::new(Semaphore::new(2)),
                 png_exports: Arc::new(Semaphore::new(1)),
+                png_assets: Arc::new(Semaphore::new(4)),
             },
             options.port,
         ))
@@ -248,7 +257,12 @@ impl Studio {
         }
     }
 
-    fn get(&self, path: &str, query: Option<&str>) -> ApiResult<Reply> {
+    fn get(
+        &self,
+        path: &str,
+        query: Option<&str>,
+        if_none_match: Option<&str>,
+    ) -> ApiResult<Reply> {
         if path == "/projects" {
             return Ok(json_reply(StatusCode::OK, self.library.list(&self.info)?));
         }
@@ -271,14 +285,7 @@ impl Studio {
                 }
                 Ok(json_reply(StatusCode::OK, out))
             }
-            "state" => {
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                let mut document = snapshot.document.inspect();
-                document["revision"] = json!(snapshot.revision);
-                Ok(json_reply(StatusCode::OK, document))
-            }
+            "state" => self.state(&path, if_none_match),
             "export.svg" => {
                 let board = requested_board(query)?;
                 let snapshot = ProjectFile::new(path)
@@ -298,6 +305,32 @@ impl Studio {
             }
             _ => unreachable!(),
         }
+    }
+
+    fn state(&self, path: &Path, if_none_match: Option<&str>) -> ApiResult<Reply> {
+        let before = project_etag(path);
+        if let Some(tag) = &before
+            && if_none_match.is_some_and(|candidate| candidate.as_bytes() == tag.as_bytes())
+        {
+            let mut reply = response(StatusCode::NOT_MODIFIED, JSON, Bytes::new());
+            reply.headers_mut().insert(ETAG, tag.clone());
+            return Ok(reply);
+        }
+
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        let mut document = snapshot.document.inspect();
+        document["revision"] = json!(snapshot.revision);
+        let mut reply = json_reply(StatusCode::OK, document);
+        // Commits replace the project atomically. Publish a validator only
+        // when the observed file remained the same throughout this read.
+        if let Some(tag) = before
+            && project_etag(path).as_ref() == Some(&tag)
+        {
+            reply.headers_mut().insert(ETAG, tag);
+        }
+        Ok(reply)
     }
 
     fn export_png(
@@ -325,6 +358,27 @@ impl Studio {
         attachment(PNG, body, &filename)
     }
 
+    fn png_asset(
+        &self,
+        project: Option<&str>,
+        id: &str,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (_, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        let bytes = snapshot
+            .document
+            .asset_png(id)
+            .ok_or_else(|| ApiError::not_found("PNG asset not found"))?;
+        let body = Bytes::from_owner(PngBody {
+            bytes: bytes.to_vec(),
+            _slot: slot,
+        });
+        Ok(response(StatusCode::OK, PNG, body))
+    }
+
     fn post(&self, action: Post, body: Bytes, filename: &str) -> ApiResult<Reply> {
         match action {
             Post::New => {
@@ -338,14 +392,35 @@ impl Studio {
                     self.library.create(name, document)?,
                 ))
             }
-            Post::Import => {
+            Post::ImportSvg => {
                 let svg = std::str::from_utf8(&body).map_err(ApiError::invalid)?;
                 let document = Document::from_svg(svg)
                     .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
-                let name = imported_title(filename);
+                let name = imported_title(filename, ".svg");
                 Ok(json_reply(
                     StatusCode::CREATED,
                     self.library.create(name, document)?,
+                ))
+            }
+            Post::ImportPng => {
+                let document = Document::from_png(&body, crate::photo::DEFAULT_ID)
+                    .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
+                let name = imported_title(filename, ".png");
+                Ok(json_reply(
+                    StatusCode::CREATED,
+                    self.library.create(name, document)?,
+                ))
+            }
+            Post::PlacePng(project, options) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = ProjectEdit::place_png(&body, &options.id, options.x, options.y)
+                    .map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(options.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
             Post::Edit(id, operation) => {
@@ -405,7 +480,9 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResu
 
 enum Post {
     New,
-    Import,
+    ImportSvg,
+    ImportPng,
+    PlacePng(Option<String>, PlaceOptions),
     Edit(Option<String>, Edit),
 }
 
@@ -416,12 +493,20 @@ enum Edit {
 }
 
 impl Post {
-    fn from_path(path: &str) -> ApiResult<Self> {
+    fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         match path {
             "/new" => Ok(Self::New),
-            "/import" => Ok(Self::Import),
+            "/import" => Ok(Self::ImportSvg),
+            "/import-png" if query.is_none() => Ok(Self::ImportPng),
+            "/import-png" => Err(ApiError::invalid("PNG import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
+                if operation == "place-png" {
+                    return Ok(Self::PlacePng(
+                        id.map(str::to_owned),
+                        parse_place_query(query)?,
+                    ));
+                }
                 let edit = match operation {
                     "apply" => Edit::Apply,
                     "undo" => Edit::Undo,
@@ -432,6 +517,108 @@ impl Post {
             }
         }
     }
+}
+
+struct PlaceOptions {
+    id: String,
+    revision: u64,
+    x: f64,
+    y: f64,
+}
+
+fn parse_place_query(query: Option<&str>) -> ApiResult<PlaceOptions> {
+    let missing = || ApiError::invalid("PNG placement requires id, revision, x, and y");
+    let mut id = None;
+    let mut revision = None;
+    let mut x = None;
+    let mut y = None;
+    for pair in query.ok_or_else(missing)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(missing)?;
+        let key = percent_decode_str(key)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid PNG placement query key"))?;
+        let value = percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid PNG placement query value"))?;
+        match key.as_ref() {
+            "id" if id.is_none() => {
+                if value.is_empty() {
+                    return Err(ApiError::invalid("Expected a layer ID"));
+                }
+                id = Some(value.into_owned());
+            }
+            "revision" if revision.is_none() => {
+                revision = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+                        .ok_or_else(|| ApiError::invalid("Invalid revision"))?,
+                );
+            }
+            "x" if x.is_none() => x = Some(placement_coordinate(&value, "x")?),
+            "y" if y.is_none() => y = Some(placement_coordinate(&value, "y")?),
+            "id" | "revision" | "x" | "y" => {
+                return Err(ApiError::invalid(format!(
+                    "Repeated PNG placement query key {key:?}"
+                )));
+            }
+            _ => {
+                return Err(ApiError::invalid(format!(
+                    "Unknown PNG placement query key {key:?}"
+                )));
+            }
+        }
+    }
+    let (Some(id), Some(revision), Some(x), Some(y)) = (id, revision, x, y) else {
+        return Err(missing());
+    };
+    Ok(PlaceOptions { id, revision, x, y })
+}
+
+fn placement_coordinate(value: &str, coordinate: &str) -> ApiResult<f64> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| ApiError::invalid(format!("Expected a finite {coordinate} coordinate")))
+}
+
+#[cfg(unix)]
+fn project_etag(path: &Path) -> Option<HeaderValue> {
+    use std::os::unix::fs::MetadataExt;
+
+    let file = path.symlink_metadata().ok()?;
+    if !file.is_file() {
+        return None;
+    }
+    HeaderValue::from_str(&format!(
+        r#"W/"{:x}-{:x}-{:x}-{:x}-{:x}-{:x}-{:x}""#,
+        file.dev(),
+        file.ino(),
+        file.len(),
+        file.ctime(),
+        file.ctime_nsec(),
+        file.mtime(),
+        file.mtime_nsec(),
+    ))
+    .ok()
+}
+
+#[cfg(not(unix))]
+fn project_etag(_: &Path) -> Option<HeaderValue> {
+    None
+}
+
+fn asset_hash(name: &str) -> ApiResult<&str> {
+    name.strip_suffix(".png")
+        .filter(|id| {
+            id.len() == 64
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+        .ok_or_else(|| ApiError::not_found("PNG asset not found"))
 }
 
 fn requested_board(query: Option<&str>) -> ApiResult<Option<Cow<'_, str>>> {
@@ -642,7 +829,12 @@ fn permitted(studio: &Studio, headers: &HeaderMap, mutates: bool) -> bool {
 async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> ApiResult<Bytes> {
     let (media, limit, error) = match action {
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
-        Post::Import => (SVG, IMPORT_LIMIT, "Choose an SVG file of at most 4 MiB"),
+        Post::ImportSvg => (SVG, IMPORT_LIMIT, "Choose an SVG file of at most 4 MiB"),
+        Post::ImportPng | Post::PlacePng(..) => (
+            PNG,
+            PNG_IMPORT_MAX_BYTES,
+            "Choose a valid PNG upload within the input byte limit",
+        ),
         Post::Edit(..) => (JSON, EDIT_LIMIT, "Expected a JSON body of at most 32 MiB"),
     };
     let content_type = single_header(headers, CONTENT_TYPE)
@@ -708,12 +900,27 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return blocking(move || studio.export_png(project.as_deref(), options, slot))
                     .await;
             }
+            if let Some(name) = endpoint.strip_prefix("assets/") {
+                let hash = asset_hash(name)?.to_owned();
+                let project = project.map(str::to_owned);
+                let slot = timeout(IO_TIMEOUT, Arc::clone(&studio.png_assets).acquire_owned())
+                    .await
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is serving other images. Try again.")
+                    })?
+                    .map_err(ApiError::unavailable)?;
+                return blocking(move || studio.png_asset(project.as_deref(), &hash, slot)).await;
+            }
             let path = path.to_owned();
             let query = parts.uri.query().map(str::to_owned);
-            blocking(move || studio.get(&path, query.as_deref())).await
+            let if_none_match = single_header(&parts.headers, IF_NONE_MATCH)
+                .ok()
+                .flatten()
+                .map(str::to_owned);
+            blocking(move || studio.get(&path, query.as_deref(), if_none_match.as_deref())).await
         }
         Method::POST => {
-            let action = Post::from_path(path)?;
+            let action = Post::from_path(path, parts.uri.query())?;
             let filename =
                 single_header(&parts.headers, HeaderName::from_static("x-liris-filename"))
                     .map_err(|_| ApiError::invalid("Invalid filename header"))?

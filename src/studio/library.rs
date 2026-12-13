@@ -159,11 +159,11 @@ pub(super) fn checked_title(value: &str) -> ApiResult<String> {
     Ok(title.to_owned())
 }
 
-pub(super) fn imported_title(filename: &str) -> String {
+pub(super) fn imported_title(filename: &str, extension: &str) -> String {
     let decoded = percent_decode_str(filename).decode_utf8_lossy();
     let basename = decoded.rsplit(['/', '\\']).next().unwrap_or_default();
-    let stem = match basename.split_at_checked(basename.len().saturating_sub(4)) {
-        Some((stem, suffix)) if suffix.eq_ignore_ascii_case(".svg") => stem,
+    let stem = match basename.split_at_checked(basename.len().saturating_sub(extension.len())) {
+        Some((stem, suffix)) if suffix.eq_ignore_ascii_case(extension) => stem,
         _ => basename,
     };
     let clean: String = stem.chars().filter(|c| !c.is_control()).collect();

@@ -1,3 +1,5 @@
+mod support;
+
 use serde_json::Value;
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -426,7 +428,7 @@ fn discovers_workspaces_and_rejects_planned_edits() {
     let before = fs::read(&project_path).unwrap();
     for (entry, name) in workspaces.iter().zip(names) {
         assert_eq!(entry["name"], name);
-        if matches!(name, "canvas" | "draw") {
+        if matches!(name, "canvas" | "draw" | "photo") {
             assert_eq!(entry["status"], "partial");
             continue;
         }
@@ -2037,4 +2039,240 @@ fn png_render_refuses_invalid_options_overlarge_artboards_and_existing_outputs()
     workspace.ok(&["new", "large.json", "--width", "4000", "--height", "4000"]);
     workspace.fails(&["render", "large.json", "invalid.png"]);
     assert!(!workspace.0.join("invalid.png").exists());
+}
+
+fn photo_stdin(workspace: &Workspace, args: &[&str], data: &[u8]) -> Value {
+    let mut child = workspace
+        .workspace_command("photo", args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(data).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+#[test]
+fn photo_discovers_its_workspace_and_round_trips_embedded_png() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let help = photo(&["help"]);
+    assert_eq!(help["commands"], workspace.ok(&["help"])["photo_commands"]);
+    for verb in [
+        "new",
+        "import",
+        "place",
+        "inspect",
+        "bounds",
+        "select",
+        "selection",
+        "move",
+        "set",
+        "transform",
+        "duplicate",
+        "delete",
+        "reorder",
+        "apply",
+        "undo",
+        "redo",
+        "render",
+        "export",
+    ] {
+        let info = photo(&["describe", verb]);
+        assert_eq!(info["syntax"], help["commands"][verb]);
+    }
+    assert_eq!(
+        photo(&["describe", "import"])["options"][0]["default"],
+        "image-1"
+    );
+    let place = photo(&["place", "--help"]);
+    assert_eq!(place["arguments"][2]["type"], "png-file-or-stdin");
+    assert_eq!(place["options"][2]["name"], "--if-revision");
+
+    let color = [0x24, 0x68, 0x9c, 255];
+    let original = workspace.0.join("scan.png");
+    fs::write(&original, support::photo_png(color)).unwrap();
+    assert_eq!(
+        photo(&["import", PROJECT, "scan.png", "--id", "scan"])["revision"],
+        0
+    );
+    fs::remove_file(original).unwrap();
+
+    let doc = workspace.inspect();
+    assert_eq!(
+        (doc["width"].as_u64(), doc["height"].as_u64()),
+        (Some(2), Some(2))
+    );
+    assert_eq!(doc["selection"], "scan");
+    assert_eq!(doc["layers"][0]["kind"], "raster");
+    assert!(
+        doc["layers"][0]["raster"]["asset"]
+            .as_str()
+            .is_some_and(|id| id.len() == 64)
+    );
+    assert_eq!(photo(&["inspect", PROJECT]), doc);
+    assert_eq!(
+        photo(&["bounds", PROJECT, "@selection"])["width"].as_f64(),
+        Some(2.0)
+    );
+
+    photo(&["export", PROJECT, "embedded.svg"]);
+    assert!(
+        fs::read_to_string(workspace.0.join("embedded.svg"))
+            .unwrap()
+            .contains("data:image/png;base64,")
+    );
+    photo(&["render", PROJECT, "rendered.png"]);
+    let rendered = fs::read(workspace.0.join("rendered.png")).unwrap();
+    assert_eq!(decode_rgba_png(&rendered), (2, 2, color.repeat(4)));
+    photo_stdin(&workspace, &["import", "reopened.json", "-"], &rendered);
+    assert_eq!(photo(&["selection", "reopened.json"])["id"], "image-1");
+    photo(&["render", "reopened.json", "again.png"]);
+    assert_eq!(
+        decode_rgba_png(&fs::read(workspace.0.join("again.png")).unwrap()),
+        (2, 2, color.repeat(4))
+    );
+}
+
+#[test]
+fn photo_placement_from_stdin_is_one_undoable_revision() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    photo(&["new", PROJECT, "--width", "24", "--height", "20"]);
+    let body = support::photo_png([32, 90, 190, 255]);
+    let result = photo_stdin(
+        &workspace,
+        &[
+            "place",
+            PROJECT,
+            "sticker",
+            "-",
+            "--y",
+            "3",
+            "--x",
+            "4.5",
+            "--if-revision",
+            "0",
+        ],
+        &body,
+    );
+    assert_eq!(result, serde_json::json!({"revision":1,"action":"place"}));
+
+    let image = photo(&["selection", PROJECT]);
+    assert_eq!(image["id"], "sticker");
+    assert_eq!(image["x"].as_f64(), Some(4.5));
+    assert_eq!(image["y"].as_f64(), Some(3.0));
+    assert_eq!(image["width"].as_f64(), Some(2.0));
+    photo(&["undo", PROJECT, "--if-revision", "1"]);
+    assert!(workspace.inspect()["layers"].as_array().unwrap().is_empty());
+    photo(&["redo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(photo(&["selection", PROJECT]), image);
+    workspace.ok(&["move", PROJECT, "sticker", "--x", "6", "--y", "4"]);
+    assert_eq!(
+        photo(&["bounds", PROJECT, "sticker"])["x"].as_f64(),
+        Some(6.0)
+    );
+}
+
+#[test]
+fn rejects_invalid_photo_edits_and_preserves_existing_projects() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("photo", args);
+    fs::write(
+        workspace.0.join("image.png"),
+        support::photo_png([32, 90, 190, 255]),
+    )
+    .unwrap();
+    fs::write(workspace.0.join("invalid.png"), b"broken png").unwrap();
+    let oversized = fs::File::create(workspace.0.join("large.png")).unwrap();
+    oversized.set_len(16 * 1024 * 1024 + 1).unwrap();
+    for source in ["invalid.png", "large.png", "missing.png"] {
+        fails(&["import", "invalid.json", source]);
+        assert!(!workspace.0.join("invalid.json").exists());
+    }
+    fails(&["import", "invalid.json", "image.png", "--id", "../escape"]);
+    assert!(!workspace.0.join("invalid.json").exists());
+
+    photo(&["import", PROJECT, "image.png"]);
+    photo(&[
+        "place",
+        PROJECT,
+        "fresh",
+        "image.png",
+        "--x",
+        "1",
+        "--y",
+        "2",
+        "--if-revision",
+        "0",
+    ]);
+    let file = workspace.0.join(PROJECT);
+    let before = fs::read(&file).unwrap();
+    for args in [
+        &["import", PROJECT, "image.png"][..],
+        &[
+            "place",
+            PROJECT,
+            "image-1",
+            "image.png",
+            "--x",
+            "1",
+            "--y",
+            "2",
+        ][..],
+        &[
+            "place",
+            PROJECT,
+            "stale",
+            "image.png",
+            "--x",
+            "1",
+            "--y",
+            "2",
+            "--if-revision",
+            "0",
+        ][..],
+        &[
+            "place",
+            PROJECT,
+            "corrupt",
+            "invalid.png",
+            "--x",
+            "1",
+            "--y",
+            "2",
+        ][..],
+        &[
+            "place",
+            PROJECT,
+            "oversized",
+            "large.png",
+            "--x",
+            "1",
+            "--y",
+            "2",
+        ][..],
+        &[
+            "place",
+            PROJECT,
+            "invalid",
+            "image.png",
+            "--x",
+            "NaN",
+            "--y",
+            "2",
+        ][..],
+        &["place", PROJECT, "invalid", "image.png", "--x", "1"][..],
+    ] {
+        fails(args);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
 }

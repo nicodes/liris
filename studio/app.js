@@ -7,7 +7,7 @@ const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '
 const separator = '<div class="sep"></div>'
 const mark = '<svg class="mark" aria-hidden="true" viewBox="0 0 32 32" fill="currentColor"><path d="M2 28V15L15 2h13L2 28Z M12 28l16-16v9l-7 7Z"/></svg>'
 const colors = ['#FA5737', '#F6B942', '#FFF5D7', '#52B6AD', '#426C9E', '#1C344A', '#AB86CA']
-const glyphs = {rectangle: 'square', ellipse: 'circle', path: 'spline', sun: 'sun', clouds: 'cloud',
+const glyphs = {rectangle: 'square', ellipse: 'circle', path: 'spline', raster: 'image', sun: 'sun', clouds: 'cloud',
   peaks: 'mountain', alpine: 'mountain-snow', birds: 'bird', lake: 'waves', pines: 'trees',
   boat: 'sailboat', shore: 'tree-pine'}
 const glyph = layer => project?.demo && Object.hasOwn(glyphs, layer.id)
@@ -20,6 +20,7 @@ const title = layer => project?.demo && Object.hasOwn(names, layer.id)
 const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
 let project, importing = false
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false
+let stateTag = null, stateReadEpoch = 0
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
 let mode = 'draw', boardId = '', drawTool = 'select'
 const boardDrafts = new Map()
@@ -27,11 +28,16 @@ const artboards = () => doc.artboards || [{
   id: 'main', name: 'Artboard 1', x: 0, y: 0, width: doc.width, height: doc.height, locked: false,
 }]
 const activeBoard = () => artboards().find(board => board.id === boardId) || artboards()[0]
-const workspaceTitle = () => mode === 'canvas' ? 'Canvas' : 'Draw'
+const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo'}
+const workspaceTitle = () => workspaceNames[mode]
+const rasterNodes = new Map()
+const pngAssetPath = id => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id)
+  ? `${projectPrefix}/assets/${id}.png` : ''
 
 function fragment() {
   const params = new URLSearchParams(location.hash.slice(1))
-  return {mode: params.get('workspace') === 'canvas' ? 'canvas' : 'draw', id: params.get('board') || ''}
+  const workspace = params.get('workspace')
+  return {mode: Object.hasOwn(workspaceNames, workspace) ? workspace : 'draw', id: params.get('board') || ''}
 }
 
 function boardHash(targetMode = mode, id) {
@@ -41,7 +47,7 @@ function boardHash(targetMode = mode, id) {
 }
 
 function openProject(url) {
-  return mode === 'canvas' ? url + boardHash() : url
+  return mode !== 'draw' ? url + boardHash() : url
 }
 
 function updateRoute(method = 'replaceState') {
@@ -62,7 +68,7 @@ function changeView(nextMode, nextId, method) {
   if (nextMode !== mode) {
     if (mode === 'draw') drawTool = tool
     mode = nextMode
-    tool = mode === 'canvas' ? 'hand' : drawTool
+    tool = mode === 'canvas' ? 'hand' : mode === 'photo' ? 'select' : drawTool
     grouping = false
     groupPicks.clear()
   }
@@ -152,6 +158,7 @@ function indexScene() {
   if (!groups.has(focusedGroup)) focusedGroup = null
   for (const id of collapsed) if (!groups.has(id)) collapsed.delete(id)
   for (const id of groupPicks) if (!layers.has(id) && !groups.has(id)) groupPicks.delete(id)
+  for (const id of rasterNodes.keys()) if (layers.get(id)?.kind !== 'raster') rasterNodes.delete(id)
 }
 
 function groupingProblem() {
@@ -172,6 +179,13 @@ function say(message) {
 }
 
 function toolbar() {
+  if (mode === 'photo') {
+    return button('tool:select', 'mouse-pointer-2', 'Select and move (V)', tool === 'select' ? 'active' : '')
+      + button('tool:hand', 'hand', 'Pan (H)', tool === 'hand' ? 'active' : '')
+      + button('tool:zoom', 'zoom-in', 'Zoom (Z)', tool === 'zoom' ? 'active' : '')
+      + separator + button('bounds', 'scan', 'Toggle selection bounds (B)', bounds ? 'active' : '')
+      + button('fit', 'maximize', 'Fit artboard (0)')
+  }
   if (mode === 'canvas') {
     return button('tool:hand', 'hand', 'Pan (H)', tool === 'hand' ? 'active' : '')
       + button('tool:zoom', 'zoom-in', 'Zoom (Z)', tool === 'zoom' ? 'active' : '')
@@ -207,7 +221,7 @@ function mount() {
       <ul>
         <li data-workspace="canvas"><button type="button" data-action="workspace:canvas"><strong>Canvas</strong><span class="workspace-status"></span></button><p>Graphic and UI design, layout, typography</p></li>
         <li data-workspace="draw"><button type="button" data-action="workspace:draw"><strong>Draw</strong><span class="workspace-status"></span></button><p>Illustration and 2D animation</p></li>
-        <li><strong>Photo</strong><span class="workspace-status">Planned</span><p>Raster editing and RAW development</p></li>
+        <li data-workspace="photo"><button type="button" data-action="workspace:photo"><strong>Photo</strong><span class="workspace-status"></span></button><p>PNG images and layered compositions</p></li>
         <li><strong>Video</strong><span class="workspace-status">Planned</span><p>Video editing, compositing, and VFX</p></li>
         <li><strong>Audio</strong><span class="workspace-status">Planned</span><p>Audio editing, music production, and mixing</p></li>
         <li><strong>Sculpt</strong><span class="workspace-status">Planned</span><p>3D modeling, CAD, and fabrication</p></li>
@@ -224,10 +238,14 @@ function mount() {
       <div class="project-actions">
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
+        <button type="button" data-action="open-png">${icon('image')}Open PNG as project…</button>
+        <button type="button" data-action="place-png">${icon('plus')}Place PNG…</button>
         <a data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
       </div>
     </section>
     <input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden>
+    <input id="open-png-file" type="file" accept=".png,image/png" hidden>
+    <input id="place-png-file" type="file" accept=".png,image/png" hidden>
     <div class="spacer"></div>
     <div class="chip"><i></i><span id="connection">Saved locally</span></div>${separator}
     <div class="ctrl">${button('undo', 'undo-2', 'Undo (Ctrl Z)')}${button('redo', 'redo-2', 'Redo (Ctrl Shift Z)')}</div>
@@ -243,15 +261,17 @@ function mount() {
       <h2 id="png-heading">Export PNG</h2>
       <p id="png-artboard" class="muted"></p>
       <form id="png-form">
-        <label class="png-field" for="png-scale">Scale
+        <div class="png-field">
+          <label for="png-scale">Scale</label>
           <select id="png-scale" autofocus>${Array.from({length: 8}, (_, index) => {
             const scale = index + 1
             return `<option value="${scale}">${scale}×</option>`
           }).join('')}</select>
-        </label>
-        <label class="png-field" for="png-background">Background
+        </div>
+        <div class="png-field">
+          <label for="png-background">Background</label>
           <select id="png-background"><option value="transparent">Transparent</option><option value="solid">Solid color</option></select>
-        </label>
+        </div>
         <div class="png-field" id="png-color-field" hidden>
           <label for="png-hex">Hex color</label>
           <div class="png-color">
@@ -291,6 +311,8 @@ function mount() {
   $('#open-new-project').addEventListener('click', openNewProject)
   $('#import-svg').addEventListener('click', () => $('#svg-file').click())
   $('#svg-file').addEventListener('change', importSvg)
+  $('#open-png-file').addEventListener('change', importPng)
+  $('#place-png-file').addEventListener('change', placePng)
   setupPngExport()
   $('#active-board').addEventListener('change', event => {
     changeView(mode, event.target.value, 'pushState')
@@ -347,6 +369,7 @@ function booleanOperands() {
   if (members.length !== 2 || members.some(layer => parents.has(layer.id))) {
     return {problem: 'Choose two layers at the top level for Boolean operations.'}
   }
+  if (members.some(layer => layer.kind === 'raster')) return {problem: 'Choose vector shapes or paths to combine them.'}
   if (members.some(layer => layer.locked)) return {problem: 'Unlock both layers before combining them.'}
   if (members.some(layer => !layer.visible || !layer.opacity)) return {problem: 'Both layers must be visible to combine them.'}
   if (members.some(layer => layer.kind === 'path' && layer.fill === 'none' && !closedPath(layer.d))) {
@@ -429,7 +452,7 @@ function affineEditor(node, open = false) {
 
 function groupProperties(group) {
   const locked = lockedNodes.has(group.id)
-  const masks = group.members.filter(id => layers.has(id))
+  const masks = group.members.filter(id => layers.has(id) && layers.get(id).kind !== 'raster')
   return `<div class="block group-inspector"><h3 tabindex="-1">${escape(nodeTitle(group))}</h3>
     <p class="muted">${group.members.length} direct items${locked ? ' · Contains locked layers' : ''}</p>
     <button type="button" data-action="ungroup:${group.id}" ${locked || group.clip ? 'disabled' : ''}>Ungroup</button>
@@ -441,7 +464,7 @@ function groupProperties(group) {
       <select aria-label="Mask layer" data-clip="${group.id}" ${locked ? 'disabled' : ''}>
         <option value="" ${group.clip ? 'disabled' : ''}>Choose a direct layer</option>
         ${masks.map(id => `<option value="${id}" ${group.clip === id ? 'selected' : ''}>${escape(nodeTitle(layers.get(id)))}</option>`).join('')}
-      </select></label>` : '<p class="muted">A direct shape or path can mask a group.</p>'}
+      </select></label>` : '<p class="muted">A direct vector shape or path can mask a group.</p>'}
     ${group.clip ? `<div class="pair">
       <button type="button" data-action="reveal-mask:${group.clip}">Edit mask</button>
       <button type="button" data-action="unclip:${group.id}" ${locked ? 'disabled' : ''}>Clear clip</button>
@@ -462,7 +485,9 @@ function paint(layer, key, label) {
 
 function properties(layer) {
   if (!layer) return '<div class="block muted">Select a layer to edit its properties.</div>'
-  return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${layer.kind}</small></div><span class="spacer"></span>
+  const raster = layer.kind === 'raster'
+  const opacity = field({...layer, opacity: Math.round(layer.opacity * 10000) / 100}, 'opacity', 'Opacity %', 'min="0" max="100"')
+  return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? 'Image · ' + layer.raster.width + ' × ' + layer.raster.height : layer.kind}</small></div><span class="spacer"></span>
     ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
     ${parents.has(layer.id) ? `<div class="block relationship"><button type="button" data-action="focus-group:${parents.get(layer.id)}">Open parent group</button>
       ${groups.get(parents.get(layer.id))?.clip === layer.id ? '<small>Mask outline shown on the artboard.</small>' : ''}</div>` : ''}
@@ -470,6 +495,7 @@ function properties(layer) {
     <div class="pair">${field(layer, 'x', 'X')}${field(layer, 'y', 'Y')}</div>
     <div class="pair">${field(layer, 'width', 'W', 'min="0.001"')}${field(layer, 'height', 'H', 'min="0.001"')}</div></div>
     ${affineEditor(layer)}
+    ${raster || mode === 'photo' ? `<div class="block"><h3>Appearance</h3><div class="pair">${opacity}</div></div>` : `
     <div class="block"><h3>Fill</h3>${paint(layer, 'fill', 'Fill')}
     <div class="swatches">${colors.map(color => `<button data-action="fill:${color}" title="${color}" aria-label="Set fill ${color}" class="${layer.fill.toUpperCase() === color ? 'on' : ''}" style="--col:${color}" ${layer.locked ? 'disabled' : ''}></button>`).join('')}</div>
     ${layer.kind === 'path' ? `<label class="field fill-rule">Fill rule
@@ -477,9 +503,9 @@ function properties(layer) {
         <option value="nonzero" ${layer.fill_rule === 'evenodd' ? '' : 'selected'}>Nonzero</option>
         <option value="evenodd" ${layer.fill_rule === 'evenodd' ? 'selected' : ''}>Even–odd</option>
       </select></label>` : ''}
-    <div class="pair">${field({...layer, opacity: Math.round(layer.opacity * 10000) / 100}, 'opacity', 'Opacity %', 'min="0" max="100"')}</div></div>
+    <div class="pair">${opacity}</div></div>
     ${layer.stroke === undefined ? '' : `<div class="block"><h3>Stroke</h3>${paint(layer, 'stroke', 'Stroke')}
-    <div class="pair">${field(layer, 'stroke_width', 'Width', 'min="0.001"')}</div></div>`}`
+    <div class="pair">${field(layer, 'stroke_width', 'Width', 'min="0.001"')}</div></div>`}`}`
 }
 
 function syncWorkspace() {
@@ -576,6 +602,13 @@ function syncBoard() {
   updatePngSize()
 }
 
+function photoTools() {
+  return `<div class="photo-tools" role="group" aria-label="PNG images">
+    <button type="button" data-action="open-png">${icon('folder-open')}Open PNG…</button>
+    <button type="button" class="cta" data-action="place-png">${icon('plus')}Place PNG…</button>
+  </div>`
+}
+
 function panels() {
   const left = $('#layers'), right = $('#inspector')
   const focused = document.activeElement
@@ -591,12 +624,13 @@ function panels() {
     right.innerHTML = boardInspector(board)
   } else {
     left.innerHTML = `<div class="panelhead"><h3>Layers</h3>${layerControls()}</div>
-    <div class="boardname">${icon('chevron-down')}${icon('frame')}<span>${escape(project.name)}</span></div>${groupTools()}${list()}`
+    <div class="boardname">${icon('chevron-down')}${icon('frame')}<span>${escape(project.name)}</span></div>${mode === 'photo' ? photoTools() : groupTools()}${list()}`
   right.innerHTML = `<div class="tabs">
     <button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Design</button>
     <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Layers</button>
-  </div>` + (tab === 'layers' ? layerControls() + groupTools() + list()
-    : focusedGroup ? groupProperties(groups.get(focusedGroup)) : properties(displayedLayer()))
+  </div>` + (tab === 'layers' ? layerControls() + (mode === 'photo' ? photoTools() : groupTools()) + list()
+    : (mode === 'photo' ? `<div class="mobile photo-mobile">${photoTools()}</div>` : '')
+      + (focusedGroup ? groupProperties(groups.get(focusedGroup)) : properties(displayedLayer())))
   }
   const newEditor = right.querySelector('.affine-editor')
   if (previousEditor && newEditor?.querySelector('form').dataset.transform === previousEditor) {
@@ -631,6 +665,26 @@ function svgEl(name, attrs) {
 
 function artwork(layer, attributes = {}) {
   const {x, y, width, height} = layer
+  if (layer.kind === 'raster') {
+    const asset = layer.raster.asset
+    let cached = rasterNodes.get(layer.id)
+    if (!cached || cached.asset !== asset) {
+      const href = pngAssetPath(asset)
+      const node = svgEl('image', {preserveAspectRatio: 'none'})
+      if (href) node.setAttribute('href', href)
+      node.addEventListener('error', () => {
+        if (node.isConnected) say(`Could not load ${title(layer)}`)
+      })
+      cached = {asset, node}
+      rasterNodes.set(layer.id, cached)
+    }
+    const {node} = cached
+    for (const [key, value] of Object.entries({x, y, width, height, opacity: layer.opacity, 'data-layer': layer.id})) {
+      node.setAttribute(key, value)
+    }
+    node.toggleAttribute('data-locked', layer.locked)
+    return node
+  }
   const common = {fill: layer.fill, opacity: layer.opacity, 'data-layer': layer.id}
   if (layer.locked) common['data-locked'] = ''
   if (layer.stroke && layer.stroke !== 'none') {
@@ -848,7 +902,7 @@ function pathNodes(segments, map, unit, active, editable) {
 
 function drawPathOverlay() {
   const overlay = $('#point-overlay'), hints = $('#tool-hint')
-  if (mode === 'canvas') {
+  if (mode !== 'draw') {
     overlay.replaceChildren()
     hints.hidden = true
     return
@@ -942,7 +996,7 @@ function draw() {
   sheet.style.width = `min(100cqw, ${100 * width / height}cqh)`
   art.setAttribute('viewBox', `${board.x} ${board.y} ${width} ${height}`)
   $('#dimensions').textContent = `${width} × ${height}`
-  const item = mode === 'draw' ? displayedLayer() : null
+  const item = mode !== 'canvas' ? displayedLayer() : null
   const pointPath = drag?.pointEdit?.preview
   const layer = drag?.creating ? preview : item && {...item, ...preview,
     ...(pointPath ? {d: pathString(pointPath)} : {})}
@@ -1085,11 +1139,35 @@ async function downloadPng(event) {
   }
 }
 
-async function request(url, options) {
-  const response = await fetch(url, options)
+async function jsonReply(response) {
   const data = await response.json()
   if (!response.ok) throw new Error(data.error || 'Studio request failed')
   return data
+}
+
+async function request(url, options) {
+  return jsonReply(await fetch(url, options))
+}
+
+async function readState(tag = null) {
+  const response = await fetch(projectPrefix + '/state', {
+    cache: 'no-store',
+    ...(tag ? {headers: {'If-None-Match': tag}} : {}),
+  })
+  if (tag && response.status === 304) return null
+  return {next: await jsonReply(response), tag: response.headers.get('ETag')}
+}
+
+function acceptState(snapshot) {
+  if (doc && snapshot.next.revision < doc.revision) return
+  update(snapshot.next)
+  stateTag = snapshot.tag
+}
+
+async function reloadState() {
+  // A mutation's unconditional read supersedes any earlier poll.
+  stateReadEpoch++
+  acceptState(await readState())
 }
 
 function openNewProject() {
@@ -1173,6 +1251,85 @@ async function loadProjects() {
   }
 }
 
+const PNG_IMPORT_MAX_BYTES = 16 * 1024 * 1024
+let pngPlacement
+
+function choosePng(action) {
+  if (busy || importing || drag) return
+  const projectMenu = $('#project-menu')
+  if (projectMenu.matches(':popover-open')) projectMenu.hidePopover()
+  if (action === 'open-png') {
+    $('#open-png-file').click()
+  } else {
+    const board = activeBoard()
+    pngPlacement = {id: uniqueLayerId('image'), revision: doc.revision, x: board.x, y: board.y}
+    $('#place-png-file').click()
+  }
+}
+
+function takePng(input) {
+  const file = input.files[0]
+  input.value = ''
+  if (!file) return null
+  if (!file.size || file.size > PNG_IMPORT_MAX_BYTES) {
+    say('Choose a nonempty PNG file of at most 16 MiB')
+    return null
+  }
+  return file
+}
+
+async function importPng(event) {
+  const file = takePng(event.currentTarget)
+  if (!file || importing || busy) return
+  importing = true
+  say('Opening PNG…')
+  try {
+    const created = await request('/import-png', {
+      method: 'POST', headers: {'Content-Type': 'image/png', 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file,
+    })
+    if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
+    location.assign(created.url + boardHash('photo'))
+  } catch (error) {
+    say(error.message)
+  } finally {
+    importing = false
+  }
+}
+
+async function placePng(event) {
+  const file = takePng(event.currentTarget)
+  const placement = pngPlacement
+  pngPlacement = null
+  if (!file || !placement || importing || busy || drag) return
+  const params = new URLSearchParams(placement)
+  busy = true
+  connection('Placing image…')
+  try {
+    await request(projectPrefix + '/place-png?' + params, {
+      method: 'POST', headers: {'Content-Type': 'image/png'}, body: file,
+    })
+    focusedGroup = null
+    grouping = false
+    groupPicks.clear()
+    pen = null
+    if (mode !== 'canvas') {
+      tool = 'select'
+      syncWorkspace()
+    }
+  } catch (error) {
+    say(error.message)
+  }
+  try {
+    await reloadState()
+    connection('Saved locally')
+  } catch (error) {
+    connection('Disconnected', true)
+    say(error.message)
+  } finally {
+    busy = false
+  }
+}
+
 async function importSvg(event) {
   const input = event.currentTarget, file = input.files[0]
   input.value = ''
@@ -1243,7 +1400,7 @@ async function edit(action, changes, revision = doc.revision, reportError = say)
     reportError(error.message)
   }
   try {
-    update(await request(projectPrefix + '/state'))
+    await reloadState()
     connection('Saved locally')
   } catch (error) {
     connection('Disconnected', true)
@@ -1417,10 +1574,20 @@ document.addEventListener('submit', async event => {
 function cliCommands(cli, filePath, shell) {
   const powershell = shell === 'powershell'
   const quote = value => powershell ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\"'\"'")}'`
-  const command = (verb, ...args) => [powershell ? '&' : '', quote(cli), mode, verb, quote(filePath),
+  const commandFor = (workspace, verb, path, ...args) => [powershell ? '&' : '', quote(cli), workspace, verb, quote(path),
     ...args.map(quote)].filter(Boolean).join(' ')
+  const command = (verb, ...args) => commandFor(mode, verb, filePath, ...args)
   const render = command('render', pngFilename(), ...(doc.artboards ? ['--board', activeBoard().id] : []), '--scale', '1')
   if (mode === 'canvas') return [command('boards'), command('export', '-', '--board', activeBoard().id), render].join('\n')
+  if (mode === 'photo') {
+    const {x, y} = activeBoard()
+    return [
+      commandFor('photo', 'import', 'new-photo.json', 'source.png'),
+      command('place', uniqueLayerId('image'), 'source.png', '--x', String(x), '--y', String(y),
+        '--if-revision', String(doc.revision)),
+      render,
+    ].join('\n')
+  }
   return [
     command('inspect'),
     command('selection'),
@@ -1439,6 +1606,7 @@ async function setup() {
     const {cli, project: filePath} = await request(projectPrefix + '/setup')
     const defaultShell = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(cli) ? 'powershell' : 'posix'
     guide.innerHTML = `<div class="between"><h2 id="guide-heading">CLI setup</h2>${button('close', 'x', 'Close')}</div>
+      ${mode === 'photo' ? '<p>Replace <code>source.png</code> with your PNG. Import creates a new project. Place adds an image to this project at the active artboard origin.</p>' : ''}
       <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown. Render saves a PNG to a new file.</p>
       <label class="guide-shell">Shell <select id="guide-shell">
         <option value="posix">POSIX shell (bash, zsh, or WSL)</option>
@@ -1461,7 +1629,8 @@ async function setup() {
 }
 
 function setTool(value) {
-  if (drag || mode === 'canvas' && !['hand', 'zoom'].includes(value)) return
+  if (drag || mode === 'canvas' && !['hand', 'zoom'].includes(value)
+    || mode === 'photo' && !['select', 'hand', 'zoom'].includes(value)) return
   if (value !== 'pen') pen = null
   tool = value
   $('#sheet').dataset.tool = tool
@@ -1491,6 +1660,7 @@ document.addEventListener('click', async event => {
     if (value !== mode) changeView(value, activeBoard().id, 'pushState')
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
+  else if (action === 'open-png' || action === 'place-png') choosePng(action)
   else if (['add-board', 'lock-board', 'earlier-board', 'later-board', 'remove-board', 'review-board', 'discard-board'].includes(action)) boardAction(action)
   else if (action === 'layer') layerChange(value)
   else if (action === 'group-mode') {
@@ -1544,7 +1714,8 @@ document.addEventListener('change', event => {
   if (groupId) {
     const group = groups.get(groupId)
     if (group && !busy && !drag && !pen && !lockedNodes.has(groupId)
-      && group.members.includes(input.value) && layers.has(input.value) && input.value !== group.clip) {
+      && group.members.includes(input.value) && layers.has(input.value) && layers.get(input.value).kind !== 'raster'
+      && input.value !== group.clip) {
       apply([{op: 'clip', id: groupId, mask: input.value}])
     }
     return
@@ -1607,7 +1778,7 @@ document.addEventListener('keydown', event => {
           : !primary && !event.altKey && (key === 'delete' || key === 'backspace') ? 'delete' : ''
   )
   if (layerAction) {
-    if (mode === 'draw' && layerChange(layerAction)) event.preventDefault()
+    if (mode !== 'canvas' && layerChange(layerAction)) event.preventDefault()
     return
   }
   let action = {v: 'tool:select', a: 'tool:direct', p: 'tool:pen', h: 'tool:hand', r: 'tool:rectangle', e: 'tool:ellipse', z: 'tool:zoom',
@@ -1841,15 +2012,22 @@ const editingField = () => document.activeElement?.matches('#inspector :is(input
 async function refresh() {
   if (busy || drag || polling || document.hidden || editingField()) return
   polling = true
+  const epoch = stateReadEpoch
+  const stillCurrent = () => epoch === stateReadEpoch && !busy && !drag && !editingField()
   try {
-    const next = await request(projectPrefix + '/state')
-    if (!doc) project = await request(projectPrefix + '/setup')
-    if (!busy && !drag && !editingField()) {
-      if (!doc) mount()
-      if (!doc || next.revision > doc.revision) update(next)
-      connection('Saved locally')
+    const snapshot = await readState(stateTag)
+    if (!stillCurrent()) return
+    if (snapshot) {
+      if (!doc) {
+        project = await request(projectPrefix + '/setup')
+        if (!stillCurrent()) return
+        mount()
+      }
+      if (!doc || snapshot.next.revision > doc.revision || snapshot.tag !== stateTag) acceptState(snapshot)
     }
+    connection('Saved locally')
   } catch (error) {
+    if (!stillCurrent()) return
     if (doc) connection('Disconnected', true)
     else $('.loading').textContent = error.message
   } finally {

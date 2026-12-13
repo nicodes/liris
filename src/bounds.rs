@@ -157,7 +157,7 @@ fn layer_extent(layer: &Layer, parent: Matrix) -> Result<Extent, String> {
     } = *layer;
     let mut extent = Extent::empty();
     match layer.kind {
-        Shape::Rectangle => {
+        Shape::Rectangle | Shape::Raster => {
             for corner in [
                 [x, y],
                 [x + width, y],

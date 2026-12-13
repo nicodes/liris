@@ -12,7 +12,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Change, Document};
+use crate::{
+    Change, Document, DocumentData, DocumentView,
+    raster::{AssetRecord, Assets, Placement},
+};
 
 /// Maximum input or persisted project size, including undo and redo history.
 pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
@@ -92,8 +95,18 @@ impl TryFrom<Vec<Value>> for EditBatch {
 /// A project mutation. A successful mutation advances the revision exactly once.
 pub enum ProjectEdit {
     Batch(EditBatch),
+    PlacePng(Placement),
     Undo,
     Redo,
+}
+
+impl ProjectEdit {
+    /// Prepares a native-size PNG placement for a single revision.
+    pub fn place_png(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, ProjectError> {
+        Placement::new(bytes, id, x, y)
+            .map(Self::PlacePng)
+            .map_err(ProjectError::InvalidEdit)
+    }
 }
 
 #[derive(Debug)]
@@ -159,14 +172,64 @@ impl std::error::Error for ProjectError {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct StoredProject {
     format: u32,
     revision: u64,
     document: Document,
     past: VecDeque<Document>,
     future: VecDeque<Document>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredProjectData {
+    format: u32,
+    revision: u64,
+    document: DocumentData,
+    past: VecDeque<DocumentData>,
+    future: VecDeque<DocumentData>,
+    #[serde(default)]
+    assets: Vec<AssetRecord>,
+}
+
+#[derive(Serialize)]
+struct StoredProjectView<'a> {
+    format: u32,
+    revision: u64,
+    document: DocumentView<'a>,
+    past: Vec<DocumentView<'a>>,
+    future: Vec<DocumentView<'a>>,
+    #[serde(skip_serializing_if = "Assets::is_empty")]
+    assets: &'a Assets,
+}
+
+impl StoredProjectData {
+    fn load(self) -> Result<StoredProject, ProjectError> {
+        if self.format != FORMAT {
+            return Err(ProjectError::UnsupportedFormat);
+        }
+        let assets = Assets::from_records(self.assets).map_err(ProjectError::InvalidDocument)?;
+        let load_document = |document: DocumentData| {
+            document
+                .with_assets(&assets)
+                .map_err(ProjectError::InvalidDocument)
+        };
+        Ok(StoredProject {
+            format: self.format,
+            revision: self.revision,
+            document: load_document(self.document)?,
+            past: self
+                .past
+                .into_iter()
+                .map(load_document)
+                .collect::<Result<_, _>>()?,
+            future: self
+                .future
+                .into_iter()
+                .map(load_document)
+                .collect::<Result<_, _>>()?,
+        })
+    }
 }
 
 impl ProjectFile {
@@ -252,6 +315,16 @@ impl ProjectFile {
                     .push_back(std::mem::replace(&mut project.document, edited));
                 project.future.clear();
             }
+            ProjectEdit::PlacePng(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_raster(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
             ProjectEdit::Undo => {
                 let previous = project.past.pop_back().ok_or(ProjectError::NothingToUndo)?;
                 project
@@ -291,12 +364,9 @@ impl ProjectFile {
         if bytes.len() as u64 > MAX_FILE_BYTES {
             return Err(ProjectError::InputTooLarge);
         }
-        let project: StoredProject =
+        let project: StoredProjectData =
             serde_json::from_slice(&bytes).map_err(ProjectError::InvalidProject)?;
-        if project.format != FORMAT {
-            return Err(ProjectError::UnsupportedFormat);
-        }
-        Ok(project)
+        project.load()
     }
 
     fn lock(&self) -> Result<File, ProjectError> {
@@ -327,30 +397,80 @@ impl StoredProject {
         }
     }
 
+    fn collect_assets(&self) -> Assets {
+        let mut assets = self.document.assets.clone();
+        for snapshot in self.past.iter().chain(&self.future) {
+            assets.merge(&snapshot.assets);
+        }
+        assets
+    }
+
+    fn view<'a>(&'a self, assets: &'a Assets) -> StoredProjectView<'a> {
+        StoredProjectView {
+            format: self.format,
+            revision: self.revision,
+            document: self.document.view(false),
+            past: self
+                .past
+                .iter()
+                .map(|document| document.view(false))
+                .collect(),
+            future: self
+                .future
+                .iter()
+                .map(|document| document.view(false))
+                .collect(),
+            assets,
+        }
+    }
+
     fn encode(&mut self, limit: usize) -> Result<Vec<u8>, ProjectError> {
         while self.past.len() > HISTORY {
             self.past.pop_front();
         }
-        let bytes = serde_json::to_vec(self).map_err(ProjectError::InvalidProject)?;
-        let mut size = bytes.len();
-        if size <= limit {
-            return Ok(bytes);
-        }
-        drop(bytes);
 
-        // Removing a compact JSON array entry removes its bytes and, when
-        // another entry remains, one comma. Preserve the nearest snapshots.
-        while size > limit {
+        let mut size = CountBytes::default();
+        serde_json::to_writer(&mut size, &self.view(&Assets::default()))
+            .map_err(ProjectError::InvalidProject)?;
+        loop {
+            let assets = self.collect_assets();
+            if assets.within_limits() && size.0 + assets.field_bytes() <= limit {
+                return serde_json::to_vec(&self.view(&assets))
+                    .map_err(ProjectError::InvalidProject);
+            }
+
+            // Compact JSON removes the entry and, when another entry remains, a comma.
             let stack = if self.past.is_empty() {
                 &mut self.future
             } else {
                 &mut self.past
             };
             let removed = stack.pop_front().ok_or(ProjectError::OutputTooLarge)?;
-            let entry = serde_json::to_vec(&removed).map_err(ProjectError::InvalidProject)?;
-            size -= entry.len() + usize::from(!stack.is_empty());
+            let mut removed_size = CountBytes::default();
+            serde_json::to_writer(&mut removed_size, &removed.view(false))
+                .map_err(ProjectError::InvalidProject)?;
+            size.0 -= removed_size.0 + usize::from(!stack.is_empty());
         }
-        serde_json::to_vec(self).map_err(ProjectError::InvalidProject)
+    }
+}
+
+impl Serialize for StoredProject {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.view(&self.collect_assets()).serialize(serializer)
+    }
+}
+
+#[derive(Default)]
+struct CountBytes(usize);
+
+impl Write for CountBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -493,6 +613,122 @@ mod tests {
 
     fn batch(edits: Vec<Value>) -> ProjectEdit {
         ProjectEdit::Batch(EditBatch::try_from(edits).unwrap())
+    }
+
+    fn raster_png() -> Vec<u8> {
+        crate::png_render::encode_png(2, 1, vec![20, 90, 220, 255, 98, 12, 180, 144]).unwrap()
+    }
+
+    #[test]
+    fn deduplicates_raster_assets_across_revisions_and_prunes_discarded_history() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("raster.json");
+        let file = ProjectFile::new(&path);
+        file.create(Document::new(32, 24).unwrap()).unwrap();
+        let png = raster_png();
+        let placed = file
+            .update(
+                Some(0),
+                ProjectEdit::place_png(&png, "tile", 1.5, -2.0).unwrap(),
+            )
+            .unwrap();
+        let state = placed.document.inspect();
+        let asset = state["layers"][0]["raster"]["asset"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(state["selection"], "tile");
+        assert_eq!(state["layers"][0]["x"], 1.5);
+        assert_eq!(state["layers"][0]["y"], -2.0);
+        assert_eq!(placed.revision, 1);
+        assert_eq!(placed.document.asset_png(&asset), Some(png.as_slice()));
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(
+            file.update(
+                Some(0),
+                ProjectEdit::place_png(&png, "conflict", 0.0, 0.0).unwrap()
+            ),
+            Err(ProjectError::Conflict {
+                current_revision: 1
+            })
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        let two = file
+            .update(
+                Some(1),
+                ProjectEdit::place_png(&png, "other", 4.0, 7.0).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            two.document.inspect()["layers"][1]["raster"]["asset"],
+            asset
+        );
+        assert_eq!(two.document.inspect()["selection"], "other");
+        let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["assets"].as_array().unwrap().len(), 1);
+        assert!(stored["document"].get("assets").is_none());
+        assert!(
+            stored["past"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|doc| doc.get("assets").is_none())
+        );
+
+        file.update(Some(2), ProjectEdit::Undo).unwrap();
+        let blank = file.update(Some(3), ProjectEdit::Undo).unwrap();
+        assert!(blank.document.asset_png(&asset).is_none());
+        let redone = file.update(Some(4), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.asset_png(&asset), Some(png.as_slice()));
+        file.update(Some(5), ProjectEdit::Undo).unwrap();
+        file.update(
+            Some(6),
+            batch(vec![json!({
+                "op":"create","kind":"rectangle","id":"vector","x":0,"y":0,"width":4,"height":4
+            })]),
+        )
+        .unwrap();
+        let pruned: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(pruned.get("assets").is_none());
+        assert_eq!(pruned["future"], json!([]));
+        assert!(file.read().unwrap().document.asset_png(&asset).is_none());
+    }
+
+    #[test]
+    fn byte_budget_eviction_removes_assets_only_used_by_old_snapshots() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("raster-budget.json");
+        let file = ProjectFile::new(&path);
+        file.create(Document::from_png(&raster_png(), "tile").unwrap())
+            .unwrap();
+        let current = file.load().unwrap();
+        let encoded = serde_json::to_vec(&current).unwrap();
+        let reference = serde_json::to_vec(&current.view(&Assets::default())).unwrap();
+        assert_eq!(
+            encoded.len(),
+            reference.len() + current.collect_assets().field_bytes()
+        );
+
+        let bare = StoredProject {
+            format: FORMAT,
+            revision: 1,
+            document: Document::new(2, 1).unwrap(),
+            past: VecDeque::new(),
+            future: VecDeque::new(),
+        };
+        let limit = serde_json::to_vec(&bare).unwrap().len();
+        file.update_with_limit(
+            Some(0),
+            batch(vec![json!({"op":"delete","id":"tile"})]),
+            limit,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), serde_json::to_vec(&bare).unwrap());
+        assert!(matches!(
+            file.update(Some(1), ProjectEdit::Undo),
+            Err(ProjectError::NothingToUndo)
+        ));
     }
 
     #[test]

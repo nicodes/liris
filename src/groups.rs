@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Document, Layer, Shape, valid_layer_id};
+use super::{Document, Layer, Shape, raster::RasterIds, valid_layer_id};
 
 const MAX_GROUP_DEPTH: usize = 64;
 
@@ -125,7 +125,7 @@ impl<'a> Hierarchy<'a> {
                 }
             }
             if let Some(clip) = &group.clip
-                && (!matches!(nodes.get(clip.as_str()), Some(Node::Layer(_)))
+                && (!matches!(nodes.get(clip.as_str()), Some(Node::Layer(index)) if !matches!(document.layers[*index].kind, Shape::Raster))
                     || !group.members.contains(clip))
             {
                 return Err(format!(
@@ -183,7 +183,11 @@ impl<'a> Hierarchy<'a> {
 impl Document {
     pub(super) fn validate_hierarchy(&self) -> Result<(), String> {
         if self.groups.is_empty() {
-            for layer in self.layers.iter().filter(|layer| layer.transform.is_some()) {
+            for layer in self
+                .layers
+                .iter()
+                .filter(|layer| layer.transform.is_some() || layer.raster.is_some())
+            {
                 layer.validate_world_transform(Matrix::IDENTITY)?;
             }
             return Ok(());
@@ -420,6 +424,9 @@ impl Document {
             let Node::Layer(layer_index) = hierarchy.nodes[mask.as_str()] else {
                 return Err("a clip mask must be a direct leaf member of the group".into());
             };
+            if matches!(self.layers[layer_index].kind, Shape::Raster) {
+                return Err("raster layers cannot be vector clip masks".into());
+            }
             if self.groups[index].clip.as_ref() != Some(&mask) {
                 let mut first = hierarchy.nodes[members[0].as_str()];
                 while let Node::Group(child) = first {
@@ -443,17 +450,21 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn write_svg_layers(&self, output: &mut String) -> Result<(), String> {
+    pub(super) fn write_svg_layers(
+        &self,
+        output: &mut String,
+        rasters: &RasterIds,
+    ) -> Result<(), String> {
         if self.groups.is_empty() {
             for layer in self.layers.iter().filter(|layer| layer.visible) {
-                layer.write_svg(output, false);
+                layer.write_svg(output, false, rasters);
             }
             return Ok(());
         }
         let hierarchy = Hierarchy::new(self)?;
         let mut clip_index = 1;
         for root in hierarchy.roots(self)? {
-            self.write_svg_node(output, &hierarchy, root, &mut clip_index);
+            self.write_svg_node(output, &hierarchy, root, &mut clip_index, rasters);
         }
         Ok(())
     }
@@ -464,12 +475,13 @@ impl Document {
         hierarchy: &Hierarchy<'_>,
         id: &str,
         clip_index: &mut usize,
+        rasters: &RasterIds,
     ) {
         match hierarchy.nodes[id] {
             Node::Layer(index) => {
                 let layer = &self.layers[index];
                 if layer.visible {
-                    layer.write_svg(output, false);
+                    layer.write_svg(output, false, rasters);
                 }
             }
             Node::Group(index) => {
@@ -508,7 +520,7 @@ impl Document {
                         ">\n  <defs><clipPath id=\"{clip_id}\" clipPathUnits=\"userSpaceOnUse\">"
                     )
                     .expect("writing to a String is infallible");
-                    mask.write_svg(output, true);
+                    mask.write_svg(output, true, rasters);
                     output.push_str("  </clipPath></defs>\n");
                     if painted_mask.is_some() {
                         mask.write_mask_paint(output, false);
@@ -520,7 +532,7 @@ impl Document {
                 }
                 for member in &group.members {
                     if Some(member) != group.clip.as_ref() {
-                        self.write_svg_node(output, hierarchy, member, clip_index);
+                        self.write_svg_node(output, hierarchy, member, clip_index, rasters);
                     }
                 }
                 if let Some(mask) = painted_mask {
@@ -542,6 +554,11 @@ impl Layer {
             if world != Matrix::IDENTITY && matches!(self.kind, Shape::Path) {
                 let sx = self.width / self.view_width.expect("validated width");
                 let sy = self.height / self.view_height.expect("validated height");
+                world.compose(Matrix([sx, 0.0, 0.0, sy, self.x, self.y]))?;
+            }
+            if let Some(raster) = &self.raster {
+                let sx = self.width / f64::from(raster.width);
+                let sy = self.height / f64::from(raster.height);
                 world.compose(Matrix([sx, 0.0, 0.0, sy, self.x, self.y]))?;
             }
             Ok::<_, String>(())

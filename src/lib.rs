@@ -12,6 +12,7 @@ mod groups;
 mod path;
 mod png_render;
 mod project;
+mod raster;
 mod svg_import;
 pub use artboards::Artboard;
 use artboards::BoardPatch;
@@ -21,18 +22,19 @@ use groups::{Group, Matrix};
 use path::PathData;
 pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
+pub use raster::PNG_IMPORT_MAX_BYTES;
+use raster::{AssetRecord, Assets, Raster};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "DocumentData")]
 pub struct Document {
     width: u32,
     height: u32,
     layers: Vec<Layer>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     groups: Vec<Group>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     artboards: Option<Vec<Artboard>>,
     selection: Option<String>,
+    assets: Assets,
 }
 
 #[derive(Deserialize)]
@@ -46,22 +48,57 @@ struct DocumentData {
     #[serde(default, deserialize_with = "present")]
     artboards: Option<Vec<Artboard>>,
     selection: Option<String>,
+    #[serde(default)]
+    assets: Vec<AssetRecord>,
 }
 
 impl TryFrom<DocumentData> for Document {
     type Error = String;
 
-    fn try_from(data: DocumentData) -> Result<Self, Self::Error> {
-        let document = Self {
+    fn try_from(mut data: DocumentData) -> Result<Self, Self::Error> {
+        let assets = Assets::from_records(std::mem::take(&mut data.assets))?;
+        data.with_assets(&assets)
+    }
+}
+
+impl DocumentData {
+    fn with_assets(self, assets: &Assets) -> Result<Document, String> {
+        if !self.assets.is_empty() {
+            return Err("project snapshots must use the shared PNG asset store".into());
+        }
+        let data = self;
+        let assets = assets.referenced_by(&data.layers)?;
+        let document = Document {
             width: data.width,
             height: data.height,
             layers: data.layers,
             groups: data.groups,
             artboards: data.artboards,
             selection: data.selection,
+            assets,
         };
         document.validate()?;
         Ok(document)
+    }
+}
+
+#[derive(Serialize)]
+struct DocumentView<'a> {
+    width: u32,
+    height: u32,
+    layers: &'a [Layer],
+    #[serde(skip_serializing_if = "<[Group]>::is_empty")]
+    groups: &'a [Group],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artboards: Option<&'a [Artboard]>,
+    selection: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assets: Option<&'a Assets>,
+}
+
+impl Serialize for Document {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.view(true).serialize(serializer)
     }
 }
 
@@ -99,6 +136,12 @@ struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     view_height: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    raster: Option<Raster>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transform: Option<Matrix>,
     opacity: f64,
@@ -112,6 +155,7 @@ enum Shape {
     Rectangle,
     Ellipse,
     Path,
+    Raster,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -317,6 +361,7 @@ impl Document {
             groups: Vec::new(),
             artboards: None,
             selection: None,
+            assets: Vec::new(),
         })
     }
 
@@ -356,6 +401,7 @@ impl Document {
             });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
+        candidate.assets = candidate.assets.referenced_by(&candidate.layers)?;
         Ok(candidate)
     }
 
@@ -369,8 +415,20 @@ impl Document {
         Ok(())
     }
 
+    fn view(&self, include_assets: bool) -> DocumentView<'_> {
+        DocumentView {
+            width: self.width,
+            height: self.height,
+            layers: &self.layers,
+            groups: &self.groups,
+            artboards: self.artboards.as_deref(),
+            selection: self.selection.as_deref(),
+            assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
+        }
+    }
+
     pub fn inspect(&self) -> Value {
-        serde_json::to_value(self).expect("valid documents are JSON serializable")
+        serde_json::to_value(self.view(false)).expect("valid documents are JSON serializable")
     }
 
     /// Returns anchors and handles in the layer's local path coordinates.
@@ -386,15 +444,15 @@ impl Document {
 
     /// Exports the first artboard in document order.
     pub fn svg(&self) -> Result<String, String> {
-        self.svg_viewport(None)
+        self.svg_viewport(None, true)
     }
 
     /// Exports the viewport with the supplied artboard ID.
     pub fn svg_for_board(&self, id: &str) -> Result<String, String> {
-        self.svg_viewport(Some(id))
+        self.svg_viewport(Some(id), true)
     }
 
-    fn svg_viewport(&self, id: Option<&str>) -> Result<String, String> {
+    fn svg_viewport(&self, id: Option<&str>, embed_assets: bool) -> Result<String, String> {
         self.validate()?;
         let boards = self.artboards();
         let board = match id {
@@ -414,7 +472,8 @@ impl Document {
         let mut output = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"{x} {y} {width} {height}\">\n",
         );
-        self.write_svg_layers(&mut output)?;
+        let rasters = self.write_raster_defs(&mut output, embed_assets);
+        self.write_svg_layers(&mut output, &rasters)?;
         output.push_str("</svg>\n");
         Ok(output)
     }
@@ -437,6 +496,9 @@ impl Document {
                 visible,
                 locked,
             } => {
+                if matches!(kind, Shape::Raster) {
+                    return Err("create raster layers by importing or placing PNG".into());
+                }
                 self.append(Layer {
                     kind,
                     id,
@@ -452,6 +514,7 @@ impl Document {
                     view_width: matches!(kind, Shape::Path).then_some(width),
                     view_height: matches!(kind, Shape::Path).then_some(height),
                     transform: None,
+                    raster: None,
                     opacity,
                     visible,
                     locked,
@@ -494,6 +557,15 @@ impl Document {
             } => {
                 let index = self.layer_index(&id)?;
                 let layer = &mut self.layers[index];
+                if matches!(layer.kind, Shape::Raster)
+                    && (fill.is_some()
+                        || fill_rule.is_some()
+                        || stroke.is_some()
+                        || stroke_width.is_some()
+                        || d.is_some())
+                {
+                    return Err("raster layers do not have vector paint or path data".into());
+                }
                 let modifies_layer = fill.is_some()
                     || fill_rule.is_some()
                     || stroke.is_some()
@@ -669,6 +741,10 @@ impl Document {
             return Err(format!("selection refers to unknown layer {selection:?}"));
         }
         self.validate_artboards()?;
+        self.assets.referenced_by(&self.layers)?;
+        if !self.assets.within_limits() {
+            return Err("document exceeds the embedded PNG asset limit".into());
+        }
         self.validate_hierarchy()
     }
 }
@@ -735,6 +811,21 @@ impl Layer {
                 self.id
             ));
         }
+        if let Some(raster) = &self.raster {
+            if !matches!(self.kind, Shape::Raster) {
+                return Err(format!(
+                    "vector layer {:?} cannot contain raster metadata",
+                    self.id
+                ));
+            }
+            if self.x + self.width <= self.x || self.y + self.height <= self.y {
+                return Err(format!(
+                    "raster layer {:?} exceeds the coordinate precision",
+                    self.id
+                ));
+            }
+            raster.validate()?;
+        }
         match self.kind {
             Shape::Path => {
                 if self.d.is_none() {
@@ -755,10 +846,22 @@ impl Layer {
                     ));
                 }
             }
-            Shape::Rectangle | Shape::Ellipse => {
+            Shape::Rectangle | Shape::Ellipse | Shape::Raster => {
                 if self.d.is_some() || self.view_width.is_some() || self.view_height.is_some() {
                     return Err(format!(
                         "layer {:?} has path fields but is not a path",
+                        self.id
+                    ));
+                }
+                if matches!(self.kind, Shape::Raster)
+                    && (self.raster.is_none()
+                        || self.fill != "none"
+                        || self.stroke != "none"
+                        || !matches!(self.fill_rule, FillRule::Nonzero)
+                        || self.stroke_width != 1.0)
+                {
+                    return Err(format!(
+                        "raster layer {:?} requires image metadata without vector paint",
                         self.id
                     ));
                 }
@@ -767,7 +870,11 @@ impl Layer {
         Ok(())
     }
 
-    fn write_svg(&self, output: &mut String, clip: bool) {
+    fn write_svg(&self, output: &mut String, clip: bool, rasters: &raster::RasterIds) {
+        if matches!(self.kind, Shape::Raster) {
+            self.write_raster_svg(output, rasters);
+            return;
+        }
         let geometry = match self.kind {
             Shape::Rectangle => format!(
                 "rect id=\"{}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
@@ -787,6 +894,7 @@ impl Layer {
                 let d = self.d.as_ref().expect("validated path data").as_str();
                 format!("path id=\"{}\" d=\"{d}\"", self.id)
             }
+            Shape::Raster => unreachable!(),
         };
         write!(output, "  <{geometry}").expect("writing to a String is infallible");
         let path = matches!(self.kind, Shape::Path);

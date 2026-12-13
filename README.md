@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 995c5ac764bdfae9027c44574f1aada26e3b30c3d211ef4a710d90a7ee231fdb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b692abe6e69ffa1154e7d0dd39d76d095c397ab00d39827f7bf1f8bf596175dd -->
 
 # Liris
 
-Create a local vector document, edit its layers and export an SVG from the shell. The current development build supports rectangles, ellipses and paths.
+Create a local project, edit vector shapes and image layers, and export SVG or PNG from the shell.
 
-Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration and `liris canvas` for artboards. Both workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards and `liris photo` for PNG layers. All three workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
 
 ## Getting started
 
@@ -34,11 +34,11 @@ Run `liris studio lake.json` after creating the example project. Open the URL in
 
 Use **CLI setup** in Studio to copy shell commands for the active file. An external agent can use the same file while Studio is open. Studio polls for saved revisions and checks the revision before writing an edit. If another editor saved first, review the updated file and retry the change.
 
-Open the workspace menu in the top left and choose **Canvas** to add or reframe an artboard. Choose **Draw** to edit shapes inside the active frame. Switching workspaces keeps the same project and artboard. The address bar records the active view. The exported SVG uses that artboard.
+Open the workspace menu in the top left and choose **Canvas** to add or reframe an artboard. Choose **Draw** to edit shapes or **Photo** to work with images. Switching workspaces keeps the same project and artboard. The address bar records the active view. The exported SVG uses that artboard.
 
 Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.
 
-The project menu can create drawings, import SVG and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
+The project menu can create drawings, import SVG or PNG and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
 
 ## Import an SVG
 
@@ -114,7 +114,7 @@ Reordering uses zero-based indices. SVG export defaults to the first board. Use 
 
 ## Render a PNG
 
-Draw and Canvas use the same renderer. Choose a scale from 1 to 8 in whole numbers. A scale of 2 doubles both dimensions. The background is transparent unless you specify a solid hex color.
+Draw, Canvas and Photo use the same renderer. Choose a scale from 1 to 8 in whole numbers. A scale of 2 doubles both dimensions. The background is transparent unless you specify a solid hex color.
 
 ```sh
 liris draw render lake.json lake.png --scale 2
@@ -124,6 +124,26 @@ liris canvas render lake.json print.png --board main --background '#ffffff'
 In Studio open the arrow next to **Export SVG** to set PNG scale and background, check the dimensions and download the active artboard. In the CLI use `-` as the destination to write PNG bytes to standard output. A file destination must be new. Omit `--board` to render the first artboard.
 
 The scaled raster can have up to 9,000,000 pixels, with neither dimension exceeding 16,384 pixels. The estimated raster surface budget is 128 MiB including isolated groups and masks. Encoded output is limited to 32 MiB. Use `liris draw describe render` to inspect the limits.
+
+## Work with PNG layers in Photo
+
+In Studio choose **Open PNG** to create a project at the image's original dimensions. Choose **Place PNG** to add a layer at the upper left of the active artboard. You can then move, resize, rotate, hide or reorder the layer and adjust its opacity.
+
+The CLI accepts a file path or `-` for PNG input on standard input. Placement coordinates use document pixels. The example uses the lake image and badge project from above.
+
+```sh
+liris draw render badge.json badge.png
+liris photo import montage.json lake.png --id lake
+liris photo place montage.json badge badge.png --x 48 --y 36 --if-revision 0
+liris photo set montage.json badge --opacity 0.75
+liris photo inspect montage.json
+liris photo render montage.json montage.png
+liris photo export montage.json montage.svg
+```
+
+Use static 8-bit RGB or RGBA PNGs in sRGB. Liris treats untagged images as sRGB and rejects embedded ICC profiles, cICP tags and animation. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. Visible images together can use up to 36 million source pixels per render, counting each placement.
+
+Liris embeds each distinct normalized PNG once across the project and its history. The asset pool holds up to 128 images and 72 million source pixels within the project size limit. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
 
 ## Batch edits
 
@@ -135,4 +155,4 @@ liris draw redo lake.json
 
 Pass `-` instead of a JSON array to read it from standard input. An entire batch commits as one revision. An invalid step rejects the batch. The target `@selection` uses the selection at the start of the batch. Pass `--if-revision N` with an edit to reject changes since the revision returned by inspection.
 
-Project files keep up to 50 undo steps. To stay within 32 MiB, Liris drops the oldest undo steps first, then the farthest redo steps. If the current document alone exceeds the limit, the write fails and the saved file stays intact. A sibling `.liris-lock` file coordinates concurrent edits. New projects and SVG exports refuse to replace files. Use `liris draw export lake.json -` for SVG on standard output. Other Draw commands emit JSON. Errors return a nonzero exit status and JSON on standard error.
+Project files keep up to 50 undo steps. To stay within 32 MiB and the image limits, Liris drops the oldest undo steps first, then the farthest redo steps. If the current document alone exceeds the limit, the write fails and the saved file stays intact. A sibling `.liris-lock` file coordinates concurrent edits. New projects and SVG exports refuse to replace files. Use `liris draw export lake.json -` for SVG on standard output. Other Draw commands emit JSON. Errors return a nonzero exit status and JSON on standard error.

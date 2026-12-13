@@ -352,3 +352,10 @@ dialog button{background:#ffffff0d}
   #png-export{top:49px;right:8px;width:min(272px,calc(100vw - 16px))}
   .export-actions .png-settings{padding-inline:5px}
 }
+
+.photo-tools{display:flex;gap:5px;flex-wrap:wrap;padding:8px 9px;border-bottom:1px solid var(--line)}
+.photo-tools button{padding:6px 7px;font-size:11px;gap:5px}
+.photo-tools button .i{width:14px;height:14px}
+.photo-tools button:not(.cta){background:var(--input)}
+.photo-tools button:not(.cta):hover{background:var(--hover)}
+#inspector .photo-mobile{width:100%}

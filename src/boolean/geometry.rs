@@ -33,7 +33,7 @@ fn matrix(layer: &Layer) -> Result<Matrix, String> {
             layer.x,
             layer.y,
         ])),
-        Shape::Rectangle | Shape::Ellipse => Ok(outer),
+        Shape::Rectangle | Shape::Ellipse | Shape::Raster => Ok(outer),
     }
 }
 
@@ -159,6 +159,7 @@ fn outline(layer: &Layer) -> Result<BezPath, String> {
         )
         .to_path(0.0),
         Shape::Ellipse => ellipse(layer),
+        Shape::Raster => return Err("raster layers have no vector outline".into()),
         Shape::Path => {
             let path = layer.d.as_ref().expect("validated path data");
             editable_outline(path, layer.fill != "none")?

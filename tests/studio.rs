@@ -1,3 +1,5 @@
+mod support;
+
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -150,6 +152,16 @@ impl Studio {
         self.raw(
             &format!("GET {path} HTTP/1.1\r\nHost: {}\r\n\r\n", self.authority),
             b"",
+        )
+    }
+
+    fn post_png(&self, path: &str, filename: &str, body: &[u8]) -> Reply {
+        self.raw(
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: image/png\r\nX-Liris-Filename: {filename}\r\nContent-Length: {1}\r\n\r\n",
+                self.authority, body.len(),
+            ),
+            body,
         )
     }
 
@@ -769,4 +781,239 @@ fn rejects_malformed_png_queries_unknown_boards_and_oversized_renders() {
         )
         .assert_status(403);
     studio.get("/export.png").assert_status(200);
+}
+
+#[test]
+fn imports_png_projects_places_images_and_serves_only_current_project_assets() {
+    use resvg::tiny_skia::Pixmap;
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+
+    let imported = support::photo_png([255, 0, 0, 255]);
+    let result = studio.post_png("/import-png", "Indoor%20light.PNG", &imported);
+    result.assert_status(201);
+    let info = result.json();
+    assert_eq!(info["name"], "Indoor light");
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let state = studio.get(&format!("{prefix}/state")).json();
+    assert_eq!(state["revision"], 0);
+    assert_eq!(state["selection"], "image-1");
+    assert_eq!(state["layers"][0]["kind"], "raster");
+    let asset = state["layers"][0]["raster"]["asset"].as_str().unwrap();
+    let asset_path = format!("{prefix}/assets/{asset}.png");
+    let red = studio.get(&asset_path);
+    red.assert_status(200);
+    assert!(red.headers.contains("content-type: image/png"));
+    assert!(
+        red.headers
+            .contains("cross-origin-resource-policy: same-origin")
+    );
+    assert_eq!(
+        Pixmap::decode_png(&red.body)
+            .unwrap()
+            .pixel(0, 0)
+            .unwrap()
+            .red(),
+        255
+    );
+    studio
+        .get(&format!("/assets/{asset}.png"))
+        .assert_status(404);
+
+    let placed = support::photo_png([0, 0, 255, 255]);
+    let reply = studio.post_png(
+        "/place-png?id=preview&revision=0&x=3&y=4",
+        "blue.png",
+        &placed,
+    );
+    reply.assert_status(200);
+    assert_eq!(reply.json(), json!({"revision":1,"action":"place"}));
+    let state = studio.get("/state").json();
+    assert_eq!(state["selection"], "preview");
+    let asset = state["layers"][0]["raster"]["asset"].as_str().unwrap();
+    studio
+        .get(&format!("{prefix}/assets/{asset}.png"))
+        .assert_status(404);
+    studio
+        .get(&format!("/assets/{asset}.png"))
+        .assert_status(200);
+
+    let library_place = studio.post_png(
+        &format!("{prefix}/place-png?id=purple&revision=0&x=0&y=0"),
+        "blue.png",
+        &placed,
+    );
+    library_place.assert_status(200);
+    assert_eq!(library_place.json()["revision"], 1);
+    studio
+        .get(&format!("{prefix}/assets/{asset}.png"))
+        .assert_status(200);
+
+    let exported = studio.get("/export.png");
+    exported.assert_status(200);
+    let pixmap = Pixmap::decode_png(&exported.body).unwrap();
+    assert_eq!(pixmap.pixel(3, 4).unwrap().blue(), 255);
+    assert_eq!(pixmap.pixel(2, 4).unwrap().alpha(), 0);
+    assert_eq!(workspace.draw(&["inspect", "main.json"]), state);
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    studio
+        .get(&format!("/assets/{asset}.png"))
+        .assert_status(404);
+    studio
+        .post("/redo", json!({"revision":2}))
+        .assert_status(200);
+    studio
+        .get(&format!("/assets/{asset}.png"))
+        .assert_status(200);
+}
+
+#[test]
+fn rejects_malformed_png_uploads_stale_edits_and_asset_traversal() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let bytes = support::photo_png([32, 90, 190, 255]);
+    let before = fs::read(&studio.project).unwrap();
+
+    for query in [
+        "",
+        "id=ok&revision=0&x=0",
+        "id=ok&revision=0&x=NaN&y=0",
+        "id=ok&revision=%2b0&x=0&y=0",
+        "id=ok&revision=0&x=0&y=0&%78=1",
+        "id=ok&revision=0&x=0&y=0&source=file.png",
+        "id=%ff&revision=0&x=0&y=0",
+    ] {
+        studio
+            .post_png(&format!("/place-png?{query}"), "", &bytes)
+            .assert_status(400);
+    }
+    studio
+        .post_png("/place-png?id=ok&revision=1&x=0&y=0", "", &bytes)
+        .assert_status(409);
+    studio
+        .post_png("/place-png?id=ok&revision=0&x=0&y=0", "", b"invalid png")
+        .assert_status(422);
+    studio
+        .post_png("/import-png", "invalid.png", b"invalid png")
+        .assert_status(422);
+    studio
+        .post_png("/import-png?source=file.png", "", &bytes)
+        .assert_status(400);
+    for path in [
+        "/assets/%2fetc%2fpasswd.png",
+        "/assets/../main.json",
+        "/assets/local.png",
+    ] {
+        studio.get(path).assert_status(404);
+    }
+
+    let host = &studio.authority;
+    studio.raw(
+        &format!("POST /import-png HTTP/1.1\r\nHost: {host}\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n", bytes.len()),
+        &bytes,
+    ).assert_status(403);
+    studio.raw(
+        &format!("POST /import-png HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n", 16 * 1024 * 1024 + 1),
+        b"",
+    ).assert_status(400);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    assert_eq!(studio.get("/projects").json().as_array().unwrap().len(), 1);
+    let replies = thread::scope(|scope| {
+        let place = |id| {
+            studio.post_png(
+                &format!("/place-png?id={id}&revision=0&x=0&y=0"),
+                "",
+                &bytes,
+            )
+        };
+        let first = scope.spawn(move || place("first"));
+        let second = scope.spawn(move || place("second"));
+        [first.join().unwrap().status, second.join().unwrap().status]
+    });
+    assert!(
+        replies.contains(&200) && replies.contains(&409),
+        "{replies:?}"
+    );
+    let state = studio.get("/state").json();
+    assert_eq!(state["revision"], 1);
+    assert_eq!(state["layers"].as_array().unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn conditional_state_checks_the_current_project_file_and_origin() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let etag = |reply: &Reply| {
+        reply
+            .headers
+            .lines()
+            .find_map(|line| line.strip_prefix("etag: "))
+            .expect("state response has ETag")
+            .to_owned()
+    };
+    let conditional = |path: &str, tag: &str| {
+        studio.raw(
+            &format!(
+                "GET {path} HTTP/1.1\r\nHost: {}\r\nIf-None-Match: {tag}\r\n\r\n",
+                studio.authority,
+            ),
+            b"",
+        )
+    };
+
+    let initial = studio.get("/state");
+    initial.assert_status(200);
+    let tag = etag(&initial);
+    assert!(tag.starts_with("W/\""));
+    let unchanged = conditional("/state", &tag);
+    unchanged.assert_status(304);
+    assert!(unchanged.body.is_empty());
+    assert_eq!(etag(&unchanged), tag);
+    assert!(unchanged.headers.contains("cache-control: no-store"));
+
+    studio.raw(&format!(
+        "GET /state HTTP/1.1\r\nHost: {}\r\nOrigin: http://example.test\r\nIf-None-Match: {tag}\r\n\r\n",
+        studio.authority,
+    ), b"").assert_status(403);
+
+    workspace.draw(&[
+        "create",
+        "main.json",
+        "rectangle",
+        "edit",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "8",
+        "--height",
+        "8",
+    ]);
+    let edited = conditional("/state", &tag);
+    edited.assert_status(200);
+    let edit_tag = etag(&edited);
+    assert_ne!(edit_tag, tag);
+    assert_eq!(edited.json()["revision"], 1);
+    conditional("/state", &edit_tag).assert_status(304);
+
+    let new_project = studio.post("/new", json!({"name":"Other","width":64,"height":32}));
+    new_project.assert_status(201);
+    let other = format!("{}state", new_project.json()["url"].as_str().unwrap());
+    let fresh = conditional(&other, &edit_tag);
+    fresh.assert_status(200);
+    let fresh_tag = etag(&fresh);
+    assert_ne!(fresh_tag, edit_tag);
+    assert_eq!(fresh.json()["revision"], 0);
+    conditional(&other, &fresh_tag).assert_status(304);
+
+    fs::remove_file(&studio.project).unwrap();
+    conditional("/state", &edit_tag).assert_status(404);
 }
