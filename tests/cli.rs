@@ -1,0 +1,237 @@
+use serde_json::Value;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::process::{self, Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const PROJECT: &str = "drawing.json";
+
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let temp = std::env::temp_dir();
+        loop {
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = temp.join(format!("liris-cli-{}-{sequence}", process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create test workspace {}: {error}", path.display()),
+            }
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_liris"))
+            .current_dir(&self.0)
+            .arg("vector")
+            .args(args)
+            .output()
+            .expect("launch liris")
+    }
+
+    fn ok(&self, args: &[&str]) -> Value {
+        let output = self.run(args);
+        assert!(
+            output.status.success(),
+            "vector {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "vector {args:?} returned invalid JSON: {error}: {}",
+                String::from_utf8_lossy(&output.stdout)
+            )
+        })
+    }
+
+    fn fails(&self, args: &[&str]) {
+        let output = self.run(args);
+        assert!(
+            !output.status.success(),
+            "vector {args:?} succeeded: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap_or_else(|error| {
+            panic!(
+                "vector {args:?} returned invalid error JSON: {error}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+        assert!(error.is_object(), "vector {args:?} returned {error}");
+    }
+
+    fn create_project(&self) -> Value {
+        self.ok(&["new", PROJECT, "--width", "192", "--height", "96"])
+    }
+
+    fn create_dot(&self) -> Value {
+        self.ok(&[
+            "create", PROJECT, "ellipse", "dot", "--x", "20", "--y", "28", "--width", "40",
+            "--height", "40", "--fill", "#ff6535",
+        ])
+    }
+
+    fn inspect(&self) -> Value {
+        self.ok(&["inspect", PROJECT])
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn assert_dot(doc: &Value, revision: u64, x: f64, y: f64, fill: &str) {
+    assert_eq!(doc["revision"], revision);
+    let layers = doc["layers"].as_array().expect("inspect lists layers");
+    assert_eq!(layers.len(), 1);
+    let dot = &layers[0];
+    assert_eq!(dot["id"], "dot");
+    assert_eq!(dot["x"].as_f64(), Some(x));
+    assert_eq!(dot["y"].as_f64(), Some(y));
+    assert_eq!(dot["fill"], fill);
+}
+
+#[test]
+fn persists_edits_selection_and_history_between_invocations() {
+    let workspace = Workspace::new();
+    assert_eq!(workspace.create_project()["revision"], 0);
+    let initial = workspace.inspect();
+    assert_eq!(initial["width"].as_f64(), Some(192.0));
+    assert_eq!(initial["height"].as_f64(), Some(96.0));
+    assert_eq!(initial["layers"].as_array().unwrap().len(), 0);
+    assert!(workspace.ok(&["selection", PROJECT]).is_null());
+
+    assert_eq!(workspace.create_dot()["revision"], 1);
+    assert_eq!(
+        workspace.ok(&["move", PROJECT, "dot", "--x", "10", "--y", "15"])["revision"],
+        2
+    );
+    assert_eq!(
+        workspace.ok(&["set", PROJECT, "dot", "--fill", "#00ff00"])["revision"],
+        3
+    );
+    assert_dot(&workspace.inspect(), 3, 10.0, 15.0, "#00ff00");
+
+    assert_eq!(workspace.ok(&["undo", PROJECT])["revision"], 4);
+    assert_dot(&workspace.inspect(), 4, 10.0, 15.0, "#ff6535");
+    assert_eq!(workspace.ok(&["redo", PROJECT])["revision"], 5);
+    assert_dot(&workspace.inspect(), 5, 10.0, 15.0, "#00ff00");
+
+    workspace.ok(&["select", PROJECT, "dot"]);
+    assert_eq!(workspace.ok(&["selection", PROJECT])["id"], "dot");
+    assert_eq!(workspace.inspect()["selection"], "dot");
+}
+
+#[test]
+fn rejects_stale_revisions_and_applies_batches_atomically() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.create_dot();
+
+    assert_eq!(
+        workspace.ok(&[
+            "move",
+            PROJECT,
+            "dot",
+            "--x",
+            "10",
+            "--y",
+            "15",
+            "--if-revision",
+            "1",
+        ])["revision"],
+        2
+    );
+    let before_failure = workspace.inspect();
+    workspace.fails(&[
+        "move",
+        PROJECT,
+        "dot",
+        "--x",
+        "99",
+        "--y",
+        "99",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(workspace.inspect(), before_failure);
+
+    workspace.fails(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"move","id":"dot","x":15,"y":21},{"op":"move","id":"missing","x":0,"y":0}]"#,
+    ]);
+    assert_eq!(workspace.inspect(), before_failure);
+
+    assert_eq!(
+        workspace.ok(&[
+            "apply",
+            PROJECT,
+            r#"[{"op":"move","id":"dot","x":15,"y":21},{"op":"move","id":"dot","x":24,"y":25}]"#,
+        ])["revision"],
+        3
+    );
+    assert_dot(&workspace.inspect(), 3, 24.0, 25.0, "#ff6535");
+
+    workspace.ok(&["undo", PROJECT]);
+    assert_dot(&workspace.inspect(), 4, 10.0, 15.0, "#ff6535");
+}
+
+#[test]
+fn exports_svg_geometry_and_preserves_existing_files() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.create_dot();
+    let project_path = workspace.0.join(PROJECT);
+    let output_path = workspace.0.join("drawing.svg");
+    let project_before = fs::read(&project_path).unwrap();
+
+    let output = workspace.run(&["export", PROJECT, "drawing.svg"]);
+    assert!(
+        output.status.success(),
+        "SVG export failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let svg = fs::read_to_string(&output_path).unwrap();
+    assert!(svg.contains("<svg") && svg.contains("</svg>"), "{svg}");
+    let ellipse = svg
+        .split_once("<ellipse")
+        .and_then(|(_, tail)| tail.split_once('>'))
+        .map(|(attributes, _)| attributes)
+        .unwrap_or_else(|| panic!("SVG has no ellipse: {svg}"));
+    for (name, expected) in [("cx", 40.0), ("cy", 48.0), ("rx", 20.0), ("ry", 20.0)] {
+        let (_, value) = ellipse
+            .split_once(&format!(" {name}=\""))
+            .unwrap_or_else(|| panic!("SVG ellipse has no {name}: {ellipse}"));
+        let (number, _) = value.split_once('"').unwrap();
+        assert_eq!(number.parse::<f64>().unwrap(), expected, "{name}");
+    }
+    assert!(ellipse.contains("fill=\"#ff6535\""), "{ellipse}");
+
+    fs::write(&output_path, b"existing user data").unwrap();
+    workspace.fails(&["export", PROJECT, "drawing.svg"]);
+    assert_eq!(fs::read(&output_path).unwrap(), b"existing user data");
+    assert_eq!(fs::read(&project_path).unwrap(), project_before);
+}
+
+#[test]
+fn rejects_invalid_arguments_without_changing_the_project() {
+    let workspace = Workspace::new();
+    workspace.fails(&["new", PROJECT, "--width", "0", "--height", "96"]);
+    assert!(!workspace.0.join(PROJECT).exists());
+
+    workspace.create_project();
+    workspace.create_dot();
+    let before = workspace.inspect();
+
+    workspace.fails(&["move", PROJECT, "dot", "--x", "abc", "--y", "15"]);
+    workspace.fails(&["move", PROJECT, "dot", "--x", "10", "--unknown", "15"]);
+    workspace.fails(&["apply", PROJECT, "["]);
+    assert_eq!(workspace.inspect(), before);
+}

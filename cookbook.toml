@@ -1,0 +1,41 @@
+version = 1
+recipe = "rust-cli"
+
+[ci]
+single_job = true
+
+[[components.rust]]
+name = "cli"
+manifest = "Cargo.toml"
+binaries = ["liris"]
+profile = "release"
+
+[package]
+binary = "liris"
+files = ["README.md"]
+version_arguments = ["--version"]
+version_template = "{binary} {version}"
+
+[[package.native_targets]]
+runner = "ubuntu-24.04"
+target = "x86_64-unknown-linux-gnu"
+platform = "Linux"
+arch = "x86_64"
+extension = "tar.gz"
+
+[[package.native_targets]]
+runner = "macos-15"
+target = "aarch64-apple-darwin"
+platform = "Darwin"
+arch = "arm64"
+extension = "tar.gz"
+
+[[package.native_targets]]
+runner = "windows-2025"
+target = "x86_64-pc-windows-msvc"
+platform = "Windows"
+arch = "x86_64"
+extension = "zip"
+
+[clean]
+paths = ["dist", "target", ".artifacts/build", ".artifacts/rust-target", ".artifacts/native-package", ".artifacts/verification", ".artifacts/advisory-db"]

@@ -1,0 +1,17 @@
+[package]
+name = "liris"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "liris"
+path = "src/main.rs"
