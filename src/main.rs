@@ -179,6 +179,18 @@ fn gradient_help() -> Value {
     })
 }
 
+fn stroke_style_help() -> Value {
+    json!({
+        "example":{"cap":"round","join":"bevel","miter_limit":4,"dashes":[5,3],"dash_offset":-2},
+        "cap":{"values":["butt","round","square"],"default":"butt"},
+        "join":{"values":["miter","round","bevel"],"default":"miter"},
+        "miter_limit":{"type":"number","minimum":1,"default":4},
+        "dashes":{"type":"array","items":{"type":"number","minimum":0},"default":[],
+            "maximum_normalized_count":liris::MAX_STROKE_DASHES,"normalization":"Repeat an odd list once. A nonempty list must contain a positive entry."},
+        "dash_offset":{"type":"number","default":0},
+    })
+}
+
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if !workspace.verbs().contains(&verb) {
         return Err(workspace.unknown_verb(verb));
@@ -202,6 +214,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             json!({"name":"--fill-rule","type":"enum","values":["nonzero","evenodd"],"required":false}),
             option("stroke", "paint", false),
             option("stroke-width", "positive-number", false),
+            option("stroke-style", "stroke-style-json-object", false),
             option("opacity", "unit-interval", false),
             option("visible", "boolean", false),
             option("locked", "boolean", false),
@@ -456,7 +469,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     argument("id", "new-layer-id", true),
                 ],
                 options,
-                "rectangle|ellipse|path ID --x X --y Y --width W --height H [--d SVG_PATH] [--fill PAINT | --gradient JSON] [other paint options]",
+                "rectangle|ellipse|path ID --x X --y Y --width W --height H [--d SVG_PATH] [--fill PAINT | --gradient JSON] [--stroke-style JSON] [other paint options]",
                 "drawing.json path mark --x 4 --y 6 --width 12 --height 10 --d 'M 0 0 L 12 0 Q 10 8 0 10 Z' --fill none --stroke '#aa2244' --stroke-width 2".into(),
             )
         }
@@ -510,7 +523,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             (
                 vec![argument("id", "layer-or-group-id", true)],
                 options,
-                "ID [--name TEXT] [--blend MODE] [--width W] [--height H] [--d SVG_PATH] [--fill PAINT | --gradient JSON] [other paint options]",
+                "ID [--name TEXT] [--blend MODE] [--width W] [--height H] [--d SVG_PATH] [--fill PAINT | --gradient JSON] [--stroke-style JSON] [other paint options]",
                 "drawing.json mark --name 'Foreground wash' --blend multiply".into(),
             )
         }
@@ -764,6 +777,22 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if matches!(verb, "create" | "set") {
         description["mutually_exclusive"] = json!(["--fill", "--gradient"]);
         description["gradient"] = gradient_help();
+        description["stroke_style"] = stroke_style_help();
+        description["stroke_style_behavior"] = json!(
+            "Provide a JSON object to replace the entire stroke style. Omitted properties use their defaults. Use {} to reset the style. Stroke color and width are set separately."
+        );
+        let stroke_style = description["stroke_style"]["example"].clone();
+        let example = if verb == "create" {
+            format!(
+                "liris {namespace} create drawing.json rectangle mark --x 4 --y 6 --width 12 --height 10 --fill none --stroke '#123456' --stroke-style '{stroke_style}'"
+            )
+        } else {
+            format!("liris {namespace} set drawing.json mark --stroke-style '{stroke_style}'")
+        };
+        description["examples"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(example));
         description["gradient_behavior"] = json!(
             "Set --gradient to an editable linear or radial fill. Inspection retains the first stop as fill while a gradient is present. Setting --fill replaces the gradient with solid paint or none."
         );
@@ -1291,6 +1320,9 @@ fn help(workspace: Workspace) -> Value {
         "example_batch":serde_json::from_str::<Value>(batch_example(workspace)).unwrap()
     });
     if workspace.verbs().contains(&"set") {
+        help["stroke_options"] = json!(
+            "Use create or set --stroke-style JSON for line caps, joins, miter limit, dashes and dash offset. Style edits replace the entire style. Use {} to reset it."
+        );
         help["gradient_options"] = json!(
             "Use create or set --gradient JSON for editable fills. See describe create or describe set for linear and radial examples. Use set --fill to replace a gradient."
         );
@@ -1317,7 +1349,7 @@ fn help(workspace: Workspace) -> Value {
         help["photo_commands"] = json!(command_help(Workspace::Photo));
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
         help["paint_options"] = json!(
-            "--fill PAINT or --gradient JSON, plus --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none."
+            "--fill PAINT or --gradient JSON, plus --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --stroke-style JSON --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none."
         );
         help["path_options"] = json!(
             "Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use liris draw points to inspect path points, liris draw move-point to edit a local coordinate pair, and liris draw set --d to replace path geometry."
@@ -1390,6 +1422,7 @@ fn props(args: &[String]) -> Result<Value> {
         let key = match k {
             "fill-rule" => "fill_rule",
             "stroke-width" => "stroke_width",
+            "stroke-style" => "stroke_style",
             "gain-db" => "gain_db",
             _ => k,
         };
@@ -1398,13 +1431,13 @@ fn props(args: &[String]) -> Result<Value> {
         }
         p[key] = match k {
             "fill" | "fill-rule" | "stroke" | "d" | "name" | "blend" | "property" => json!(v),
-            "gradient" => {
-                let gradient = serde_json::from_str::<Value>(v)
-                    .map_err(|error| format!("Invalid --gradient JSON: {error}"))?;
-                if !gradient.is_object() {
-                    return Err("--gradient requires a JSON object".into());
+            "gradient" | "stroke-style" => {
+                let object = serde_json::from_str::<Value>(v)
+                    .map_err(|error| format!("Invalid --{k} JSON: {error}"))?;
+                if !object.is_object() {
+                    return Err(format!("--{k} requires a JSON object"));
                 }
-                gradient
+                object
             }
             "visible" | "locked" | "muted" => json!(
                 v.parse::<bool>()

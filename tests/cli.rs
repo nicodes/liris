@@ -5694,3 +5694,154 @@ fn draw_gradient_flags_round_trip_editable_fills_and_preserve_solid_edits() {
     workspace.ok(&["redo", PROJECT, "--if-revision", "4"]);
     assert!(shape().get("gradient").is_none());
 }
+
+#[test]
+fn shared_stroke_style_flags_persist_replace_and_render_at_scale() {
+    let workspace = Workspace::new();
+    workspace.ok(&["new", PROJECT, "--width", "36", "--height", "24"]);
+    for verb in ["create", "set"] {
+        let info = workspace.ok(&["describe", verb]);
+        assert!(
+            info["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|option| option["name"] == "--stroke-style")
+        );
+        assert_eq!(
+            info["stroke_style"]["dashes"]["maximum_normalized_count"],
+            64
+        );
+        assert_eq!(info["stroke_style"]["miter_limit"]["default"], 4);
+    }
+    let dashed = r#"{"join":"bevel","dashes":[4,4],"miter_limit":2}"#;
+    let create = [
+        "create",
+        PROJECT,
+        "path",
+        "line",
+        "--x",
+        "6",
+        "--y",
+        "10",
+        "--width",
+        "24",
+        "--height",
+        "1",
+        "--d",
+        "M 0 0.5 L 24 0.5",
+        "--fill",
+        "none",
+        "--stroke",
+        "#1658ad",
+        "--stroke-width",
+        "4",
+        "--stroke-style",
+        dashed,
+        "--if-revision",
+        "0",
+    ];
+    assert_eq!(workspace.ok(&create)["revision"], 1);
+    let inspect = || workspace.ok(&["inspect", PROJECT, "line"]);
+    let style = inspect()["stroke_style"].clone();
+    assert_eq!(style["join"], "bevel");
+    assert_eq!(style["miter_limit"].as_f64(), Some(2.0));
+    assert_eq!(
+        style["dashes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(Value::as_f64)
+            .collect::<Vec<_>>(),
+        [Some(4.0), Some(4.0)],
+    );
+    assert!(style.get("cap").is_none());
+    let render = |scale: &str| {
+        let output = workspace.run(&["render", PROJECT, "-", "--scale", scale]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        decode_rgba_png(&output.stdout)
+    };
+    let x_alpha =
+        |(width, _, data): &(u32, u32, Vec<u8>), x, y| data[(y * *width as usize + x) * 4 + 3];
+    let native = render("1");
+    let scaled = render("2");
+    assert_eq!((scaled.0, scaled.1), (72, 48));
+    for (x, expected) in [(7, 255), (12, 0), (15, 255)] {
+        assert_eq!(x_alpha(&native, x, 10), expected);
+        assert_eq!(x_alpha(&scaled, x * 2, 20), expected);
+    }
+
+    let file = workspace.0.join(PROJECT);
+    let before = fs::read(&file).unwrap();
+    let overlong = json!({"dashes":vec![1;33]}).to_string();
+    for invalid in [
+        "[",
+        "[]",
+        "null",
+        r#"{"cap":"sharp"}"#,
+        r#"{"join":"point"}"#,
+        r#"{"miter_limit":0.999}"#,
+        r#"{"dash_offset":1e999}"#,
+        r#"{"dashes":[3,-1]}"#,
+        r#"{"dashes":[0,0,0]}"#,
+        &overlong,
+    ] {
+        workspace.fails(&["set", PROJECT, "line", "--stroke-style", invalid]);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+    workspace.fails(&[
+        "set",
+        PROJECT,
+        "line",
+        "--stroke-style",
+        "{}",
+        "--if-revision",
+        "0",
+    ]);
+    let batch = r#"[{"op":"set","id":"line","name":"must rollback"},{"op":"set","id":"line","stroke_style":{"dashes":[0]}}]"#;
+    workspace.fails(&["apply", PROJECT, batch]);
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    workspace.workspace_ok(
+        "photo",
+        &[
+            "set",
+            PROJECT,
+            "line",
+            "--stroke-style",
+            r#"{"cap":"square","dash_offset":-2}"#,
+            "--if-revision",
+            "1",
+        ],
+    );
+    let style = inspect()["stroke_style"].clone();
+    assert_eq!(style["cap"], "square");
+    assert_eq!(style["dash_offset"].as_f64(), Some(-2.0));
+    assert!(style.get("dashes").is_none());
+    assert!(style.get("join").is_none());
+    assert!(style.get("miter_limit").is_none());
+    let replacement = render("1");
+    assert_eq!(x_alpha(&replacement, 4, 10), 255);
+    assert_eq!(x_alpha(&replacement, 12, 10), 255);
+    workspace.ok(&[
+        "set",
+        PROJECT,
+        "line",
+        "--stroke-style",
+        "{}",
+        "--if-revision",
+        "2",
+    ]);
+    assert!(inspect().get("stroke_style").is_none());
+    assert_eq!(x_alpha(&render("1"), 4, 10), 0);
+    workspace.ok(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(render("1"), replacement);
+    workspace.ok(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(render("2"), scaled);
+    workspace.ok(&["redo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(render("1"), replacement);
+}

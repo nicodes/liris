@@ -1137,6 +1137,249 @@ async function applyGradientDraft(form) {
   }
 }
 
+const strokeDrafts = new Map()
+const strokePathLengths = new Map()
+const strokeCaps = ['butt', 'round', 'square']
+const strokeJoins = ['miter', 'round', 'bevel']
+const strokeDashTokens = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+const strokeDashPreviewBudget = 131_072
+const strokeDefaults = {cap: 'butt', join: 'miter', miter_limit: 4, dashes: [], dash_offset: 0}
+
+function strokeStyleFields(layer) {
+  const style = {...strokeDefaults, ...layer.stroke_style}
+  return {...style, dashes: style.dashes.join(', '), miter_limit: String(style.miter_limit), dash_offset: String(style.dash_offset)}
+}
+
+function strokeStyleValue(fields) {
+  const text = fields.dashes.trim()
+  const tokens = text ? text.split(/\s*,\s*|\s+/) : []
+  const pattern = tokens.map(Number)
+  if (tokens.some(token => !strokeDashTokens.test(token)) || pattern.some(value =>
+    !Number.isFinite(value) || value < 0 || value > 0 && (!Number.isFinite(Math.fround(value)) || Math.fround(value) === 0))) {
+    return {error: 'Use comma- or space-separated nonnegative dash lengths.'}
+  }
+  if (pattern.length * (pattern.length % 2 ? 2 : 1) > 64) return {error: 'A pattern can contain up to 64 lengths after an odd list repeats.'}
+  if (pattern.length && pattern.every(value => value === 0)) return {error: 'At least one dash length must be positive.'}
+  const rasterPattern = pattern.length % 2 ? [...pattern, ...pattern] : pattern
+  if (!Number.isFinite(rasterPattern.reduce((sum, value) => Math.fround(sum + Math.fround(value)), 0))) {
+    return {error: 'The combined dash lengths exceed raster precision.'}
+  }
+  const miter = Number(fields.miter_limit), offset = Number(fields.dash_offset)
+  if (!fields.miter_limit || !Number.isFinite(miter) || miter < 1) return {error: 'Miter limit must be 1 or greater.'}
+  if (!fields.dash_offset || !Number.isFinite(offset)) return {error: 'Enter a finite dash offset.'}
+  const style = {}
+  if (fields.cap !== 'butt') style.cap = fields.cap
+  if (fields.join !== 'miter') style.join = fields.join
+  if (miter !== 4) style.miter_limit = miter
+  if (pattern.length) style.dashes = pattern
+  if (offset !== 0) style.dash_offset = offset
+  return {style}
+}
+
+function strokePathMeasure(layer) {
+  if (layer.kind !== 'path') return {length: 2 * (layer.width + layer.height), contours: 1}
+  const cached = strokePathLengths.get(layer.id)
+  if (cached?.d === layer.d) return cached
+  let previous, start, length = 0, contours = 0
+  for (const {command, points} of segmentsOf(layer.d)) {
+    if (command === 'M') {
+      contours++
+      previous = start = points[0]
+      continue
+    }
+    for (const point of command === 'Z' ? [start] : points) {
+      length += Math.hypot(point[0] - previous[0], point[1] - previous[1])
+      previous = point
+    }
+  }
+  const measure = {d: layer.d, length, contours}
+  strokePathLengths.set(layer.id, measure)
+  return measure
+}
+
+function strokeDashCost(style, measure) {
+  const pattern = style?.dashes
+  if (!pattern?.length) return 0
+  const repeat = pattern.length % 2 ? 2 : 1
+  const period = repeat * pattern.reduce((sum, value) => sum + value, 0)
+  if (!Number.isFinite(period) || period <= 0) return Infinity
+  return (Math.ceil(measure.length / period) + measure.contours) * pattern.length * repeat
+}
+
+const strokeSwatchMeasure = {length: 120, contours: 1}
+
+function strokeSvgStyle(style, measure, budget = {remaining: strokeDashPreviewBudget}) {
+  if (!style) return {}
+  const attrs = {
+    'stroke-linecap': style.cap ?? 'butt',
+    'stroke-linejoin': style.join ?? 'miter',
+    'stroke-miterlimit': style.miter_limit ?? 4,
+  }
+  const cost = strokeDashCost(style, measure)
+  if (cost > 0 && cost <= budget.remaining) {
+    budget.remaining -= cost
+    const pattern = style.dashes
+    const period = pattern.reduce((sum, value) => sum + value, 0) * (pattern.length % 2 ? 2 : 1)
+    attrs['stroke-dasharray'] = pattern.join(' ')
+    if (style.dash_offset) attrs['stroke-dashoffset'] = Math.abs(style.dash_offset) / period > 65536
+      ? style.dash_offset % period : style.dash_offset
+  }
+  return attrs
+}
+
+function strokePreviewIsDense(style, layer) {
+  return Boolean(style?.dashes?.length && (strokeDashCost(style, strokePathMeasure(layer)) > strokeDashPreviewBudget ||
+    strokeDashCost(style, strokeSwatchMeasure) > strokeDashPreviewBudget))
+}
+
+function strokeSample(style) {
+  const attributes = strokeSvgStyle(style, strokeSwatchMeasure)
+  // Give the sample an explicit solid pattern when a draft is too dense or is reset.
+  return {...attributes, 'stroke-dasharray': attributes['stroke-dasharray'] ?? 'none',
+    'stroke-dashoffset': attributes['stroke-dashoffset'] ?? 0,
+    'stroke-linecap': attributes['stroke-linecap'] ?? 'butt',
+    'stroke-linejoin': attributes['stroke-linejoin'] ?? 'miter',
+    'stroke-miterlimit': attributes['stroke-miterlimit'] ?? 4}
+}
+
+function strokeStyleForm(layer) {
+  const draft = strokeDrafts.get(layer.id)
+  const fields = {...strokeStyleFields(layer), ...draft?.fields}
+  const stale = draft && draft.revision !== doc.revision
+  const {style, error} = strokeStyleValue(fields)
+  const dense = strokePreviewIsDense(style, layer)
+  const select = (key, label, choices) => `<label class="stroke-field">${label}<select name="${key}">
+    ${choices.map(value => `<option value="${value}" ${fields[key] === value ? 'selected' : ''}>${value[0].toUpperCase() + value.slice(1)}</option>`).join('')}
+  </select></label>`
+  const number = (key, label, bound = '') => `<label>${label}<input name="${key}" required type="number"
+    step="any" ${bound} value="${escape(fields[key])}"></label>`
+  const sample = Object.entries(strokeSample(style)).map(([key,value]) => `${key}="${value}"`).join(' ')
+  return `<details class="stroke-controls" ${draft || layer.stroke_style ? 'open' : ''}>
+    <summary>Stroke style</summary>
+    <form data-stroke-style="${layer.id}" data-revision="${draft?.revision ?? doc.revision}">
+      <fieldset ${layer.locked ? 'disabled' : ''}>
+        <svg class="stroke-sample" aria-hidden="true" viewBox="0 0 120 32" preserveAspectRatio="xMidYMid meet">
+          <path data-stroke-sample fill="none" stroke="currentColor" stroke-width="3" d="M10 24 H51 L67 8 H110" ${sample}/>
+        </svg>
+        ${select('cap', 'Cap', strokeCaps)}
+        ${select('join', 'Join', strokeJoins)}
+        <div class="stroke-numbers">
+          ${number('miter_limit', 'Miter limit', 'min="1"')}
+          ${number('dash_offset', 'Dash offset')}
+        </div>
+        <label class="stroke-pattern">Dash lengths<input name="dashes" type="text" value="${escape(fields.dashes)}"
+          maxlength="2048" placeholder="Solid" spellcheck="false" autocomplete="off" aria-describedby="stroke-pattern-hint"></label>
+        <small id="stroke-pattern-hint" class="muted">Separate lengths with spaces or commas.</small>
+        <div class="stroke-actions" role="group" aria-label="Dash presets">
+          <button type="button" data-action="stroke-preset:solid">Solid</button>
+          <button type="button" data-action="stroke-preset:dashed">Dashed</button>
+          <button type="button" data-action="stroke-preset:dotted">Dotted</button>
+        </div>
+      </fieldset>
+      ${stale ? `<div class="stroke-conflict" role="status">
+        The project changed while you were editing. Review to keep your edits and the latest values for untouched fields.
+        <button type="button" data-action="stroke-review" ${layer.locked ? 'disabled' : ''}>Review latest</button>
+      </div>` : ''}
+      <p class="stroke-validation" data-stroke-error role="alert" ${error ? '' : 'hidden'}>${error ?? ''}</p>
+      <p class="muted stroke-density" data-stroke-density role="status" ${dense ? '' : 'hidden'}>Dense dashes display as solid in the preview.</p>
+      <div class="stroke-actions stroke-commit">
+        <button type="submit" class="cta" ${!draft || stale || error || layer.locked ? 'disabled' : ''}>Apply style</button>
+        <button type="button" data-action="stroke-discard" ${draft ? '' : 'hidden'}>Discard</button>
+        <button type="button" data-action="stroke-reset" ${layer.locked || !layer.stroke_style && !draft ? 'disabled' : ''}>Reset style</button>
+      </div>
+    </form>
+  </details>`
+}
+
+function strokeEditorLayer(form) {
+  if (mode !== 'draw' || busy || drag || pen) return null
+  const layer = displayedLayer()
+  return layer?.id === form?.dataset.strokeStyle && !layer.locked && layer.kind !== 'raster' ? layer : null
+}
+
+function beginStrokeDraft(layer) {
+  let draft = strokeDrafts.get(layer.id)
+  if (!draft) {
+    draft = {revision: doc.revision, fields: {}}
+    strokeDrafts.set(layer.id, draft)
+  }
+  return draft
+}
+
+function syncStrokeEditor(form, layer) {
+  const draft = strokeDrafts.get(layer.id)
+  const {style, error} = strokeStyleValue({...strokeStyleFields(layer), ...draft?.fields})
+  const message = form.querySelector('[data-stroke-error]')
+  message.textContent = error ?? ''
+  message.hidden = !error
+  form.querySelector('[data-stroke-density]').hidden = !strokePreviewIsDense(style, layer)
+  form.querySelector('[data-action="stroke-discard"]').hidden = !draft
+  form.querySelector('[data-action="stroke-reset"]').disabled = !layer.stroke_style && !draft
+  form.querySelector('[type=submit]').disabled = !draft || draft.revision !== doc.revision || Boolean(error)
+  const sample = form.querySelector('[data-stroke-sample]')
+  for (const [key,value] of Object.entries(strokeSample(style))) sample.setAttribute(key, value)
+  draw()
+}
+
+function rememberStrokeInput(input) {
+  const form = input.closest('[data-stroke-style]')
+  if (!form || !input.name) return false
+  const layer = strokeEditorLayer(form)
+  if (!layer) return true
+  const saved = strokeStyleFields(layer)
+  if (!Object.hasOwn(saved, input.name)) return true
+  const draft = beginStrokeDraft(layer)
+  if (draft.revision === doc.revision && input.value === saved[input.name]) delete draft.fields[input.name]
+  else draft.fields[input.name] = input.value
+  if (!Object.keys(draft.fields).length) strokeDrafts.delete(layer.id)
+  syncStrokeEditor(form, layer)
+  return true
+}
+
+function strokeAction(action, value, control) {
+  const form = control.closest('[data-stroke-style]'), layer = strokeEditorLayer(form)
+  if (!layer) {
+    if (form && action === 'stroke-discard' && !busy && strokeDrafts.delete(form.dataset.strokeStyle)) {
+      panels()
+      draw()
+    }
+    return
+  }
+  const id = layer.id
+  if (action === 'stroke-discard') strokeDrafts.delete(id)
+  else if (action === 'stroke-review') {
+    const draft = strokeDrafts.get(id)
+    if (draft) draft.revision = doc.revision
+  } else if (action === 'stroke-reset') {
+    beginStrokeDraft(layer).fields = strokeStyleFields({})
+  } else if (action === 'stroke-preset') {
+    const draft = beginStrokeDraft(layer), width = layer.stroke_width
+    if (value === 'solid') Object.assign(draft.fields, {dashes: '', dash_offset: '0'})
+    if (value === 'dashed') Object.assign(draft.fields, {dashes: [3 * width, 2 * width].join(', '), dash_offset: '0'})
+    if (value === 'dotted') Object.assign(draft.fields, {cap: 'round', dashes: [0, 2 * width].join(', '), dash_offset: '0'})
+  }
+  panels()
+  draw()
+  const next = $('#inspector [data-stroke-style]')
+  if (action === 'stroke-review') next?.querySelector('[type=submit]:enabled')?.focus({preventScroll: true})
+  else if (action === 'stroke-discard') next?.querySelector('[name=cap]')?.focus({preventScroll: true})
+  else next?.querySelector(`[data-action="${CSS.escape(control.dataset.action)}"]`)?.focus({preventScroll: true})
+}
+
+async function applyStrokeStyle(form) {
+  const layer = strokeEditorLayer(form)
+  const draft = layer && strokeDrafts.get(layer.id)
+  if (!draft) return
+  if (draft.revision !== doc.revision) { say('Review the latest stroke style before applying edits.'); return }
+  const {style, error} = strokeStyleValue({...strokeStyleFields(layer), ...draft.fields})
+  if (error) { say(error); return }
+  for (const control of form.elements) control.disabled = true
+  if (await apply([{op: 'set', id: layer.id, stroke_style: style}], draft.revision) && strokeDrafts.get(layer.id) === draft) {
+    strokeDrafts.delete(layer.id)
+  }
+  if (mode === 'draw') { panels(); draw() }
+}
+
 function properties(layer) {
   if (!layer) return '<div class="block muted">Select a layer to edit its properties.</div>'
   const raster = layer.kind === 'raster'
@@ -1152,7 +1395,8 @@ function properties(layer) {
     <div class="pair">${field(layer, 'width', 'W', 'min="0.001"')}${field(layer, 'height', 'H', 'min="0.001"')}</div></div>
     ${affineEditor(layer)}
     ${layer.stroke === undefined ? '' : `<div class="block"><h3>Stroke</h3>${paint(layer, 'stroke', 'Stroke')}
-    <div class="pair">${field(layer, 'stroke_width', 'Width', 'min="0.001"')}</div></div>`}`
+    <div class="pair">${field(layer, 'stroke_width', 'Width', 'min="0.001"')}</div>
+    ${mode === 'draw' ? strokeStyleForm(layer) : ''}</div>`}`
 }
 
 function syncWorkspace() {
@@ -4024,6 +4268,9 @@ function panels() {
   const previousFill = right.querySelector('[data-gradient-form]')
   const openGradientGeometry = previousFill?.querySelector('.gradient-geometry')?.open
   const gradientFocus = focused?.closest('[data-gradient-form]') && focused.name
+  const previousStroke = right.querySelector('[data-stroke-style]')
+  const strokeOpen = previousStroke?.closest('.stroke-controls')?.open
+  const strokeFocus = focused?.closest('[data-stroke-style]') && focused.name
   const appearanceForm = focused?.closest('[data-node-appearance]')
   const appearanceField = appearanceForm && focused.name
   const audioForm = focused?.closest('[data-audio-edit]')
@@ -4088,6 +4335,11 @@ function panels() {
     if (geometry && openGradientGeometry) geometry.open = true
     if (gradientFocus) nextFill.querySelector(`[name="${CSS.escape(gradientFocus)}"]:enabled`)?.focus({preventScroll: true})
   }
+  const nextStroke = right.querySelector('[data-stroke-style]')
+  if (nextStroke && nextStroke.dataset.strokeStyle === previousStroke?.dataset.strokeStyle) {
+    nextStroke.closest('.stroke-controls').open = strokeOpen
+    if (strokeFocus) nextStroke.querySelector(`[name="${CSS.escape(strokeFocus)}"]:enabled`)?.focus({preventScroll: true})
+  }
   if (appearanceField) {
     const next = right.querySelector('[data-node-appearance]')
     if (next?.dataset.nodeAppearance === appearanceForm.dataset.nodeAppearance) {
@@ -4138,7 +4390,7 @@ function svgEl(name, attrs) {
   return node
 }
 
-function artwork(layer, attributes = {}) {
+function artwork(layer, attributes = {}, dashBudget) {
   const {x, y, width, height} = layer
   if (layer.kind === 'raster') {
     const asset = layer.raster.asset
@@ -4167,6 +4419,10 @@ function artwork(layer, attributes = {}) {
     common['stroke-width'] = layer.stroke_width
   }
   Object.assign(common, attributes)
+  if (common.stroke && common.stroke !== 'none' && layer.stroke_style && !Object.hasOwn(attributes, 'stroke-dasharray')) {
+    const measure = layer.stroke_style.dashes?.length ? strokePathMeasure(layer) : null
+    Object.assign(common, strokeSvgStyle(layer.stroke_style, measure, dashBudget))
+  }
   if (layer.kind === 'ellipse') return svgEl('ellipse', {...common, cx: x + width / 2, cy: y + height / 2, rx: width / 2, ry: height / 2})
   if (layer.kind === 'path') return svgEl('path', {...common, d: layer.d, 'fill-rule': layer.fill_rule || 'nonzero',
     transform: `translate(${x} ${y}) scale(${width / layer.view_width} ${height / layer.view_height})`})
@@ -4191,17 +4447,22 @@ function scene(art, draft) {
   const paintId = mode === 'draw' ? displayedLayer()?.id : null
   const paintDraft = gradientDrafts.get(paintId)
   const showPaintDraft = paintDraft && !gradientStatus(paintDraft)
+  const lineDraft = strokeDrafts.get(paintId)
+  const draftStroke = lineDraft && lineDraft.revision === doc.revision &&
+    strokeStyleValue({...strokeStyleFields(layers.get(paintId)), ...lineDraft.fields}).style
+  const dashBudget = {remaining: strokeDashPreviewBudget}
   const layerAtFrame = id => {
-    const layer = draft?.id === id ? draft : layers.get(id)
-    if (id === paintId && showPaintDraft) {
-      return paintDraft.kind === 'solid' ? {...layer, fill: paintDraft.solid, gradient: undefined}
+    let layer = draft?.id === id ? draft : layers.get(id)
+    if (id === paintId) {
+      if (showPaintDraft) layer = paintDraft.kind === 'solid' ? {...layer, fill: paintDraft.solid, gradient: undefined}
         : {...layer, gradient: paintDraft.gradient, fill: paintDraft.gradient.stops[0].color}
+      if (draftStroke) layer = {...layer, stroke_style: draftStroke}
     }
     return mode === 'video' ? sampleVideoLayer(layer) : layer
   }
   const filled = (layer, attrs = {}) => {
     const gradient = layer.gradient
-    if (!gradient) return artwork(layer, attrs)
+    if (!gradient) return artwork(layer, attrs, dashBudget)
     const id = 'studio-fill-' + defs.childElementCount
     const options = {id}
     for (const [key,, fallback] of gradientGeometry[gradient.kind]) options[key] = gradientValue(gradient, key, fallback)
@@ -4213,7 +4474,7 @@ function scene(art, draft) {
       definition.append(svgEl('stop', {offset: stop.offset, 'stop-color': stop.color, 'stop-opacity': stop.opacity ?? 1}))
     }
     defs.append(definition)
-    return artwork(layer, {...attrs, fill: `url(#${id})`})
+    return artwork(layer, {...attrs, fill: `url(#${id})`}, dashBudget)
   }
   const composite = (element, node, group = false) => {
     const blend = node.blend ?? (group ? 'pass-through' : 'normal')
@@ -4264,7 +4525,7 @@ function scene(art, draft) {
       }
       container.append(body)
       if (paintedMask && mask.stroke && mask.stroke !== 'none') {
-        const outline = artwork(mask, {fill: 'none'})
+        const outline = artwork(mask, {fill: 'none'}, dashBudget)
         if (mask.fill !== 'none') {
           outline.removeAttribute('data-layer')
           outline.dataset.maskStroke = mask.id
@@ -5077,6 +5338,13 @@ function update(next) {
   if (prior && prior !== boardId) { zoom = 1; pan = [0, 0]; pen = null }
   updateRoute()
   indexScene()
+  for (const id of strokePathLengths.keys()) if (!layers.has(id)) strokePathLengths.delete(id)
+  for (const id of strokeDrafts.keys()) {
+    if (!layers.has(id)) {
+      strokeDrafts.delete(id)
+      say('A layer with unapplied stroke edits was removed')
+    }
+  }
   for (const id of gradientDrafts.keys()) {
     if (!layers.has(id)) {
       gradientDrafts.delete(id)
@@ -5298,7 +5566,7 @@ document.addEventListener('paste', event => {
 })
 
 document.addEventListener('input', event => {
-  if (rememberGradientInput(event.target) || rememberNodeAppearance(event.target)) return
+  if (rememberStrokeInput(event.target) || rememberGradientInput(event.target) || rememberNodeAppearance(event.target)) return
   if (event.target.id === 'docs-text') { writeDocsDraft('text', event.target.value); return }
   if (rememberSculptEdit(event.target)) return
   const input = event.target
@@ -5326,6 +5594,11 @@ document.addEventListener('input', event => {
 
 document.addEventListener('submit', async event => {
   const form = event.target
+  if (form.hasAttribute('data-stroke-style')) {
+    event.preventDefault()
+    await applyStrokeStyle(form)
+    return
+  }
   if (form.hasAttribute('data-gradient-form')) {
     event.preventDefault()
     await applyGradientDraft(form)
@@ -5582,6 +5855,7 @@ document.addEventListener('click', async event => {
   else if (action.startsWith('sculpt-')) sculptAction(action, value)
   else if (action.startsWith('docs-')) docsAction(action, value, control)
   else if (action.startsWith('gradient-')) gradientAction(action, value, control)
+  else if (action.startsWith('stroke-')) strokeAction(action, value, control)
   else if (action.startsWith('audio-')) audioAction(action, value)
   else if (action.startsWith('video-')) videoAction(action, value)
   else if (action === 'fit-board') fitBoard(value)

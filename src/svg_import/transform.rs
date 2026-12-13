@@ -52,6 +52,7 @@ impl Transform {
             layer.height *= sy;
             if !is_path && layer.stroke != "none" {
                 layer.stroke_width *= sx;
+                layer.stroke_style.scale(sx)?;
             }
         } else {
             layer.transform = Some(self.matrix);

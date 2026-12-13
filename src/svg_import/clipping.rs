@@ -95,6 +95,7 @@ impl Definitions {
             mask.gradient = paint.gradient;
             mask.stroke = paint.stroke;
             mask.stroke_width = paint.stroke_width;
+            mask.stroke_style = paint.stroke_style;
             mask.opacity = paint.opacity;
             mask.visible = paint.visible;
             mask.blend = paint.blend;
@@ -233,6 +234,7 @@ pub(super) struct MaskPaint {
     gradient: Option<crate::gradient::Gradient>,
     stroke: String,
     stroke_width: f64,
+    stroke_style: super::StrokeStyle,
     opacity: f64,
     visible: bool,
     blend: super::Blend,
@@ -287,6 +289,11 @@ pub(super) fn native_pattern<'a, 'input>(
                 "fill-rule",
                 "stroke",
                 "stroke-width",
+                "stroke-linecap",
+                "stroke-linejoin",
+                "stroke-miterlimit",
+                "stroke-dasharray",
+                "stroke-dashoffset",
                 "opacity",
                 "style",
             ],
@@ -342,6 +349,11 @@ pub(super) fn native_pattern<'a, 'input>(
         fill,
         gradient,
         stroke_width: above.as_ref().map_or(1.0, |paint| paint.stroke_width),
+        stroke_style: above
+            .as_ref()
+            .map_or_else(super::StrokeStyle::default, |paint| {
+                paint.stroke_style.clone()
+            }),
         stroke: above.map_or_else(
             || "none".into(),
             |paint| {

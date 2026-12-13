@@ -1,4 +1,5 @@
-use kurbo::{Cap, Join, ParamCurve, PathEl, PathSeg, Stroke, StrokeOpts};
+use crate::stroke_style::Join;
+use kurbo::{ParamCurve, PathEl, PathSeg, Shape as _, StrokeOpts};
 
 use super::{Document, Extent, Hierarchy, Layer, Matrix, Node, Point, Shape, layer_extent, point};
 use crate::Artboard;
@@ -16,6 +17,8 @@ impl Document {
         board: &Artboard,
         target: Option<&str>,
     ) -> Result<FitViewport, String> {
+        // A fit can be part of the same batch that supplies new dash geometry.
+        self.validate_dash_work()?;
         let hierarchy = Hierarchy::new(self)?;
         let extent = match target {
             Some(id) => {
@@ -114,7 +117,7 @@ fn fit_extent(
                 return layer_extent(layer, parent).map(Some);
             }
             let stroked = stroke_extent(layer, parent)?;
-            if painted_only && layer.fill == "none" {
+            if layer.fill == "none" {
                 return Ok(stroked);
             }
             let geometry = layer_extent(layer, parent)?;
@@ -167,6 +170,13 @@ fn stroke_extent(layer: &Layer, parent: Matrix) -> Result<Option<Extent>, String
     let radius = layer.stroke_width / 2.0;
     let mut extent = Extent::empty();
     match layer.kind {
+        Shape::Rectangle
+            if !layer.stroke_style.dashes.is_empty()
+                || layer.stroke_style.join != Join::Miter
+                || layer.stroke_style.miter_limit < std::f64::consts::SQRT_2 =>
+        {
+            return stroke_primitive(layer, world);
+        }
         Shape::Rectangle => {
             let x0 = layer.x - radius;
             let x1 = layer.x + layer.width + radius;
@@ -175,6 +185,9 @@ fn stroke_extent(layer: &Layer, parent: Matrix) -> Result<Option<Extent>, String
             for corner in [[x0, y0], [x0, y1], [x1, y0], [x1, y1]] {
                 extent.include(point(world, corner))?;
             }
+        }
+        Shape::Ellipse if !layer.stroke_style.dashes.is_empty() => {
+            return stroke_primitive(layer, world);
         }
         Shape::Ellipse => {
             let geometry = layer_extent(layer, parent)?;
@@ -200,18 +213,13 @@ fn stroke_path(layer: &Layer, world: Matrix) -> Result<Option<Extent>, String> {
         layer.y,
     ]))?;
     let segments = layer.d.as_ref().expect("validated path").segments();
-    let scale = segments
+    let magnitude = segments
         .iter()
         .flat_map(|segment| &segment.coordinates)
         .map(|coordinate| coordinate.value.abs())
         .fold(layer.stroke_width, f64::max);
-    let width = layer.stroke_width / scale;
-    if width == 0.0 {
-        return Err("path stroke exceeds the fit precision".into());
-    }
-
-    // Run curve offsetting in a bounded coordinate range. Strokes use the
-    // same butt caps and miter joins as the exported SVG.
+    let scale = fit_stroke_scale(magnitude);
+    // Run curve offsetting in a bounded coordinate range.
     let mut elements = Vec::with_capacity(segments.len());
     let mut start = kurbo::Point::ORIGIN;
     let mut closed = false;
@@ -239,9 +247,54 @@ fn stroke_path(layer: &Layer, world: Matrix) -> Result<Option<Extent>, String> {
         };
         elements.push(element);
     }
-    let style = Stroke::new(width)
-        .with_caps(Cap::Butt)
-        .with_join(Join::Miter);
+    stroke_outline(layer, geometry, scale, elements)
+}
+
+fn stroke_primitive(layer: &Layer, world: Matrix) -> Result<Option<Extent>, String> {
+    let scale = fit_stroke_scale(layer.width.max(layer.height).max(layer.stroke_width));
+    let w = layer.width / scale;
+    let h = layer.height / scale;
+    let elements = if matches!(layer.kind, Shape::Rectangle) {
+        kurbo::Rect::new(0.0, 0.0, w, h)
+            .path_elements(1e-7)
+            .collect()
+    } else {
+        kurbo::Ellipse::new((w / 2.0, h / 2.0), (w / 2.0, h / 2.0), 0.0)
+            .path_elements(1e-7)
+            .collect()
+    };
+    let geometry = world.compose(Matrix([1.0, 0.0, 0.0, 1.0, layer.x, layer.y]))?;
+    stroke_outline(layer, geometry, scale, elements)
+}
+
+fn fit_stroke_scale(magnitude: f64) -> f64 {
+    // A power of two preserves the ratio of exact lengths and dash intervals.
+    // Arbitrary normalization can create a tiny trailing dash at a period boundary.
+    let exponent = magnitude.to_bits() & (0x7ff_u64 << 52);
+    if exponent == 0 {
+        magnitude
+    } else {
+        f64::from_bits(exponent)
+    }
+}
+
+fn stroke_outline(
+    layer: &Layer,
+    geometry: Matrix,
+    scale: f64,
+    elements: Vec<PathEl>,
+) -> Result<Option<Extent>, String> {
+    let width = layer.stroke_width / scale;
+    if width == 0.0
+        || layer
+            .stroke_style
+            .dashes
+            .iter()
+            .any(|&dash| dash > 0.0 && dash / scale == 0.0)
+    {
+        return Err("stroke exceeds the fit precision".into());
+    }
+    let style = layer.stroke_style.kurbo(width, scale);
     let stroked =
         std::panic::catch_unwind(|| kurbo::stroke(elements, &style, &StrokeOpts::default(), 1e-7))
             .map_err(|_| "path stroke bounds could not be measured")?;
@@ -419,6 +472,25 @@ mod tests {
         assert_eq!(bounds(&doc), (5.25, 7.9, 1.0, 1.0));
         assert_eq!(doc.inspect()["layers"], original);
         assert!(doc.svg().unwrap().contains(r#"viewBox="5.25 7.9 1 1""#));
+    }
+
+    #[test]
+    fn fit_dashes_do_not_add_phantom_caps_on_an_exact_period_boundary() {
+        for (cap, x, width) in [("butt", 20.0, 90.0), ("square", 15.0, 100.0)] {
+            let mut doc = Document::new(160, 96).unwrap();
+            doc.edit(&[
+                json!({"op":"create","kind":"path","id":"mark","x":20,"y":39,"width":100,"height":2,
+                       "d":"M0 1 L100 1","fill":"none","stroke":"#200","stroke_width":10,
+                       "stroke_style":{"cap":cap,"dashes":[10,10]}}),
+                fit("main", "mark"),
+            ])
+            .unwrap();
+            let actual = bounds(&doc);
+            assert!((x - actual.0).abs() < 1e-7);
+            assert!((35.0 - actual.1).abs() < 1e-7);
+            assert!((width - actual.2).abs() < 1e-7, "{cap} {actual:?}");
+            assert!((10.0 - actual.3).abs() < 1e-7);
+        }
     }
 
     #[test]

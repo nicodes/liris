@@ -275,6 +275,7 @@ impl Raster {
             fill_rule: FillRule::Nonzero,
             stroke: "none".into(),
             stroke_width: 1.0,
+            stroke_style: super::StrokeStyle::default(),
             d: None,
             view_width: None,
             view_height: None,

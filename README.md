@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 47d0f3d4d9017b3575fd6e9a73671094fd89689eacc7442ac9c699e645534228 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f87b48df9e760260eef52dbb21b4cdfe7293a596125deb53082707bfb7ccac2b -->
 
 # Liris
 
@@ -52,6 +52,22 @@ liris draw export imported.json revised.svg
 ```
 
 The importer accepts UTF-8 SVG up to 4 MiB with whole or fractional viewport dimensions. When the viewBox and viewport have the same size, the artboard retains the viewBox origin and artwork keeps its original coordinates. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. It approximates elliptical arcs with editable cubic Bézier segments of at most a quarter turn each. Each imported path has a 512 KiB and 32,768 segment limit. It keeps groups with multiple children and groups that carry clipping or appearance settings. It applies the transforms of plain single-child wrappers directly to their contents. It supports affine transforms, solid paint, linear and radial gradient fills and nonzero or even-odd fill rules. A group may reference a local clip path containing one shape in user space. Each use becomes an independently editable mask. Imported path coordinates remain local to the original SVG frame. Unsupported features such as text, external images and gradient strokes produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
+
+## Style a stroke
+
+Select an outlined shape in Draw and open **Stroke style**. Set the cap at the ends of open lines, choose a join for corners and enter dash lengths separated by spaces or commas. The preview updates while you edit. Choose **Apply style** to save the settings.
+
+```sh
+liris draw set imported.json ridge --stroke '#284333' --stroke-width 4 --stroke-style '{"cap":"round","join":"bevel","dashes":[12,6,2,6],"dash_offset":-3.5}'
+liris draw export imported.json dashed.svg
+liris draw set imported.json ridge --stroke-style '{}'
+```
+
+Use `--stroke-style` with `create` or `set`. Each edit replaces the entire style. The empty object restores the defaults without changing stroke color or width. Set `cap` to `butt` (default), `round` or `square`. Set `join` to `miter` (default), `round` or `bevel`. The default `miter_limit` is 4. Values must be at least 1.
+
+The `dashes` array alternates painted lengths and gaps in local units. An empty array gives a solid stroke. For a dotted line, use a round cap and `[0,12]`. Lengths must be nonnegative and a nonempty pattern must have a positive total. Liris repeats an odd-length list twice and stores up to 64 lengths after expansion. Use `dash_offset` to shift the pattern in either direction. The default is zero.
+
+To limit rendering work, Liris estimates the number of dash intervals across the drawing from path lengths and control polygons. A project can use up to 131,072 estimated intervals.
 
 ## Edit gradient fills
 

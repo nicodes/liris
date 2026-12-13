@@ -746,6 +746,7 @@ impl Layer {
                 "  <use href=\"#{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" opacity=\"{}\"",
                 self.id, self.stroke, self.stroke_width, self.opacity
             ).expect("writing to a String is infallible");
+            self.stroke_style.write_svg(output);
             self.blend.write_layer(output);
             output.push_str("/>\n");
         } else if !stroke && self.fill != "none" {

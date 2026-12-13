@@ -7,6 +7,7 @@ use super::{
     valid_layer_id,
 };
 
+use crate::stroke_style::{Cap, Join, StrokeStyle, normalize_dashes};
 use transform::{Transform, parse_transform};
 
 mod clipping;
@@ -415,16 +416,6 @@ fn validate_attributes(node: Node<'_, '_>, tag: &str, mask: bool) -> Result<(), 
     };
     for attribute in node.attributes() {
         let name = attribute.name();
-        if name == "stroke-miterlimit" && is_shape(tag) && attribute.namespace().is_none() {
-            let limit = finite_number(attribute.value().trim())?;
-            if limit == 4.0
-                || (tag == "rect" && limit >= std::f64::consts::SQRT_2)
-                || (matches!(tag, "circle" | "ellipse" | "line") && limit >= 1.0)
-            {
-                continue;
-            }
-            return Err("unsupported SVG stroke-miterlimit for this shape".into());
-        }
         if attribute.namespace().is_some()
             || !(geometry.contains(&name)
                 || PRESENTATION.contains(&name)
@@ -522,11 +513,16 @@ fn viewport_transform(
     .map(|transform| (transform, None))
 }
 
-const PRESENTATION: [&str; 9] = [
+const PRESENTATION: [&str; 14] = [
     "fill",
     "fill-rule",
     "stroke",
     "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
     "opacity",
     "visibility",
     "display",
@@ -540,6 +536,7 @@ struct Paint {
     fill_rule: FillRule,
     stroke: String,
     stroke_width: f64,
+    stroke_style: StrokeStyle,
     opacity: f64,
     visible: bool,
     displayed: bool,
@@ -554,6 +551,7 @@ impl Default for Paint {
             fill_rule: FillRule::default(),
             stroke: super::default_stroke(),
             stroke_width: super::default_stroke_width(),
+            stroke_style: StrokeStyle::default(),
             opacity: 1.0,
             visible: true,
             displayed: true,
@@ -587,6 +585,11 @@ impl Paint {
             fill_rule,
             stroke,
             stroke_width,
+            cap,
+            join,
+            miter_limit,
+            dashes,
+            dash_offset,
             opacity,
             visibility,
             display,
@@ -611,6 +614,37 @@ impl Paint {
             stroke_width: match stroke_width {
                 None | Some("inherit") => parent.stroke_width,
                 Some(value) => length(value)?,
+            },
+            stroke_style: StrokeStyle {
+                cap: match cap {
+                    None | Some("inherit") => parent.stroke_style.cap,
+                    Some("butt") => Cap::Butt,
+                    Some("round") => Cap::Round,
+                    Some("square") => Cap::Square,
+                    Some(value) => return Err(format!("unsupported SVG stroke-linecap {value:?}")),
+                },
+                join: match join {
+                    None | Some("inherit") => parent.stroke_style.join,
+                    Some("miter") => Join::Miter,
+                    Some("round") => Join::Round,
+                    Some("bevel") => Join::Bevel,
+                    Some(value) => {
+                        return Err(format!("unsupported SVG stroke-linejoin {value:?}"));
+                    }
+                },
+                miter_limit: match miter_limit {
+                    None | Some("inherit") => parent.stroke_style.miter_limit,
+                    Some(value) => finite_number(value)?,
+                },
+                dashes: match dashes {
+                    None | Some("inherit") => parent.stroke_style.dashes.clone(),
+                    Some("none") => Vec::new(),
+                    Some(value) => svg_dasharray(value)?,
+                },
+                dash_offset: match dash_offset {
+                    None | Some("inherit") => parent.stroke_style.dash_offset,
+                    Some(value) => length(value)?,
+                },
             },
             opacity: match opacity {
                 None => 1.0,
@@ -641,8 +675,26 @@ impl Paint {
         if paint.stroke_width < 0.0 {
             return Err("SVG stroke-width cannot be negative".into());
         }
+        paint.stroke_style.validate()?;
         Ok(paint)
     }
+}
+
+fn svg_dasharray(value: &str) -> Result<Vec<f64>, String> {
+    let mut dashes = Vec::new();
+    for group in value.split(',') {
+        let mut words = group.split_ascii_whitespace().peekable();
+        if words.peek().is_none() {
+            return Err("expected a dash length in SVG stroke-dasharray".into());
+        }
+        for word in words {
+            if dashes.len() == crate::MAX_STROKE_DASHES {
+                return Err("SVG stroke-dasharray has too many lengths".into());
+            }
+            dashes.push(length(word)?);
+        }
+    }
+    normalize_dashes(dashes)
 }
 
 fn opacity_value(value: &str) -> Result<f64, String> {
@@ -766,6 +818,7 @@ fn to_layer(
         fill_rule: paint.fill_rule,
         stroke: stroke.to_owned(),
         stroke_width,
+        stroke_style: paint.stroke_style.clone(),
         d,
         view_width: matches!(kind, Shape::Path).then_some(width),
         view_height: matches!(kind, Shape::Path).then_some(height),

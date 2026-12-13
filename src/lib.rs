@@ -24,7 +24,10 @@ mod presentation;
 mod project;
 mod raster;
 mod sculpt;
+mod stroke_style;
 mod svg_import;
+pub use stroke_style::MAX_STROKE_DASHES;
+use stroke_style::StrokeStyle;
 mod timeline;
 pub use animation_export::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
@@ -218,6 +221,8 @@ struct Layer {
     stroke: String,
     #[serde(default = "default_stroke_width")]
     stroke_width: f64,
+    #[serde(default, skip_serializing_if = "StrokeStyle::is_default")]
+    stroke_style: StrokeStyle,
     #[serde(
         default,
         deserialize_with = "present",
@@ -289,6 +294,8 @@ enum Change {
         #[serde(default = "default_stroke_width")]
         stroke_width: f64,
         #[serde(default, deserialize_with = "present")]
+        stroke_style: Option<StrokeStyle>,
+        #[serde(default, deserialize_with = "present")]
         d: Option<PathData>,
         #[serde(default = "default_opacity")]
         opacity: f64,
@@ -325,6 +332,8 @@ enum Change {
         stroke: Option<String>,
         #[serde(default, deserialize_with = "present")]
         stroke_width: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        stroke_style: Option<StrokeStyle>,
         #[serde(default, deserialize_with = "present")]
         d: Option<PathData>,
         #[serde(default, deserialize_with = "present")]
@@ -639,6 +648,7 @@ impl Document {
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
         candidate.validate_timeline()?;
+        candidate.validate_dash_work()?;
         if let Some(docs) = &candidate.docs {
             docs.validate()?;
         }
@@ -763,6 +773,7 @@ impl Document {
                 fill_rule,
                 stroke,
                 stroke_width,
+                stroke_style,
                 d,
                 opacity,
                 visible,
@@ -795,6 +806,7 @@ impl Document {
                     fill_rule,
                     stroke,
                     stroke_width,
+                    stroke_style: stroke_style.unwrap_or_default(),
                     d,
                     view_width: matches!(kind, Shape::Path).then_some(width),
                     view_height: matches!(kind, Shape::Path).then_some(height),
@@ -837,6 +849,7 @@ impl Document {
                 fill_rule,
                 stroke,
                 stroke_width,
+                stroke_style,
                 d,
                 opacity,
                 visible,
@@ -853,6 +866,7 @@ impl Document {
                         || fill_rule.is_some()
                         || stroke.is_some()
                         || stroke_width.is_some()
+                        || stroke_style.is_some()
                         || d.is_some()
                         || locked.is_some()
                         || width.is_some()
@@ -873,6 +887,7 @@ impl Document {
                         || fill_rule.is_some()
                         || stroke.is_some()
                         || stroke_width.is_some()
+                        || stroke_style.is_some()
                         || d.is_some())
                 {
                     return Err("raster layers do not have vector paint or path data".into());
@@ -884,6 +899,7 @@ impl Document {
                     || fill_rule.is_some()
                     || stroke.is_some()
                     || stroke_width.is_some()
+                    || stroke_style.is_some()
                     || d.is_some()
                     || opacity.is_some()
                     || visible.is_some()
@@ -915,6 +931,9 @@ impl Document {
                 }
                 if let Some(stroke_width) = stroke_width {
                     layer.stroke_width = stroke_width;
+                }
+                if let Some(stroke_style) = stroke_style {
+                    layer.stroke_style = stroke_style;
                 }
                 if let Some(d) = d {
                     layer.d = Some(d);
@@ -1126,6 +1145,7 @@ impl Document {
         {
             return Err(format!("selection refers to unknown layer {selection:?}"));
         }
+        self.validate_dash_work()?;
         self.validate_artboards()?;
         if let Some(info) = &self.openraster {
             info.validate()?;
@@ -1216,6 +1236,7 @@ impl Layer {
                 ));
             }
         }
+        self.stroke_style.validate()?;
         if !self.stroke_width.is_finite() || self.stroke_width <= 0.0 {
             return Err(format!(
                 "layer {:?} requires a positive finite stroke width",
@@ -1292,7 +1313,8 @@ impl Layer {
                         || self.fill != "none"
                         || self.stroke != "none"
                         || !matches!(self.fill_rule, FillRule::Nonzero)
-                        || self.stroke_width != 1.0)
+                        || self.stroke_width != 1.0
+                        || !self.stroke_style.is_default())
                 {
                     return Err(format!(
                         "raster layer {:?} requires image metadata without vector paint",
@@ -1374,6 +1396,7 @@ impl Layer {
                 self.stroke, self.stroke_width
             )
             .expect("writing to a String is infallible");
+            self.stroke_style.write_svg(output);
         }
         writeln!(output, "/>").expect("writing to a String is infallible");
     }

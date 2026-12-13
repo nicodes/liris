@@ -150,7 +150,8 @@ pub(super) fn help() -> Value {
             "maximum_name_utf8_bytes":liris::MAX_DISPLAY_NAME_BYTES,
             "layer_blend_modes":liris::BLEND_MODES,
             "group_only_blend_modes":["pass-through"],
-            "gradient_fill":crate::gradient_help()
+            "gradient_fill":crate::gradient_help(),
+            "stroke_style":crate::stroke_style_help()
         },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N",
         "video_audio_export":"GET [PROJECT_PREFIX]/video.wav?revision=N[&from=N&to=N]",

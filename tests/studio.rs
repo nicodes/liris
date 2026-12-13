@@ -2917,3 +2917,98 @@ fn studio_applies_and_exports_gradient_fills_with_shared_history() {
         .assert_status(200);
     assert_eq!(studio.get("/export.png").body, png.body);
 }
+
+#[test]
+fn studio_stroke_style_batches_match_cli_scaled_previews_and_preserve_history() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let style = json!({"cap":"round","join":"bevel","dashes":[4,3,2],"dash_offset":-1});
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","id":"line","kind":"path","x":8,"y":8,"width":24,"height":12,
+        "d":"M 0 10 L 11 0 L 24 10","fill":"none","stroke":"#2f65a9","stroke_width":4,"stroke_style":style}
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    let saved = &state["layers"][0]["stroke_style"];
+    assert_eq!(saved["cap"], "round");
+    assert_eq!(saved["join"], "bevel");
+    assert_eq!(saved["dash_offset"].as_f64(), Some(-1.0));
+    let values: Vec<f64> = saved["dashes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_f64().unwrap())
+        .collect();
+    assert_eq!(values, [4.0, 3.0, 2.0, 4.0, 3.0, 2.0]);
+
+    let svg = studio.get("/export.svg");
+    svg.assert_status(200);
+    let xml = roxmltree::Document::parse(svg.text()).unwrap();
+    let path = xml
+        .descendants()
+        .find(|node| node.attribute("id") == Some("line"))
+        .unwrap();
+    assert_eq!(path.attribute("stroke-linecap"), Some("round"));
+    assert_eq!(path.attribute("stroke-linejoin"), Some("bevel"));
+    assert_eq!(path.attribute("stroke-dashoffset"), Some("-1"));
+    assert!(path.attribute("stroke-dasharray").is_some());
+
+    let png = studio.get("/export.png?scale=2");
+    png.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args(["draw", "render", "main.json", "-", "--scale", "2"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(cli.stdout, png.body);
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set","id":"line","name":"would be renamed"},
+                {"op":"set","id":"line","stroke_style":{"dashes":[0,0],"join":"round"}}
+            ]}),
+        )
+        .assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"set","id":"line","stroke_style":{}}
+            ]}),
+        )
+        .assert_status(409);
+    assert_eq!(studio.get("/state").json(), state);
+
+    let output = workspace
+        .liris()
+        .args([
+            "draw",
+            "set",
+            "main.json",
+            "line",
+            "--stroke-style",
+            "{}",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        studio.get("/state").json()["layers"][0]
+            .get("stroke_style")
+            .is_none()
+    );
+    assert_ne!(studio.get("/export.png?scale=2").body, png.body);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(studio.get("/export.png?scale=2").body, png.body);
+}

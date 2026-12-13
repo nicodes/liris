@@ -70,6 +70,10 @@ impl Document {
             &self.layers[front]
         };
         let stroke_width = geometry::baked_stroke_width(paint)?;
+        let mut stroke_style = paint.stroke_style.clone();
+        if paint.stroke != "none" {
+            stroke_style.scale(stroke_width / paint.stroke_width)?;
+        }
         let path = geometry::boolean_path(&self.layers[back], &self.layers[front], mode)?;
         let layer = Layer {
             kind: Shape::Path,
@@ -85,6 +89,7 @@ impl Document {
             fill_rule: paint.fill_rule,
             stroke: paint.stroke.clone(),
             stroke_width,
+            stroke_style,
             d: Some(PathData::try_from(path.data)?),
             view_width: Some(path.width),
             view_height: Some(path.height),
