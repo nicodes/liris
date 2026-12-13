@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use roxmltree::{Node, ParsingOptions};
 
-use super::{Document, FillRule, Layer, PathData, Shape, valid_layer_id};
+use super::{Document, FillRule, Layer, Shape, valid_layer_id};
+
+mod path;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -110,7 +112,7 @@ impl<'input> Importer<'_, 'input> {
                 }
                 return Ok(());
             }
-            "g" | "rect" | "circle" | "ellipse" | "path" => {}
+            "g" | "rect" | "circle" | "ellipse" | "path" | "line" | "polyline" | "polygon" => {}
             _ => return Err(format!("unsupported SVG element <{tag}>")),
         }
         validate_attributes(node, tag)?;
@@ -192,6 +194,8 @@ fn validate_attributes(node: Node<'_, '_>, tag: &str) -> Result<(), String> {
         "circle" => &["cx", "cy", "r"],
         "ellipse" => &["cx", "cy", "rx", "ry"],
         "path" => &["d"],
+        "line" => &["x1", "y1", "x2", "y2"],
+        "polyline" | "polygon" => &["points"],
         _ => unreachable!(),
     };
     for attribute in node.attributes() {
@@ -563,9 +567,15 @@ fn to_layer(
                 2.0 * ry,
             )
         }
-        "path" => {
-            let data = node.attribute("d").ok_or("missing SVG path data")?;
-            d = Some(PathData::try_from(data.to_owned())?);
+        tag @ ("path" | "line" | "polyline" | "polygon") => {
+            d = Some(match tag {
+                "path" => path::parse(node.attribute("d").ok_or("missing SVG path data")?)?,
+                "line" => path::line([zero("x1")?, zero("y1")?], [zero("x2")?, zero("y2")?])?,
+                _ => path::point_list(
+                    node.attribute("points").ok_or("missing SVG points list")?,
+                    tag == "polygon",
+                )?,
+            });
             (
                 Shape::Path,
                 0.0,
@@ -707,6 +717,36 @@ mod tests {
     }
 
     #[test]
+    fn imports_line_polyline_and_polygon_as_editable_paths() {
+        let mut document = Document::from_svg(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64">
+              <g fill="#123" stroke="#ace" stroke-width="2">
+                <line id="axis" x2="27px" y2="24" transform="translate(2 3) scale(2 1)"/>
+                <polyline id="open" points="1,2 16,22 24,6"/>
+                <polygon id="closed" points="4,8 20,18 33,12" fill-rule="evenodd"/>
+              </g>
+            </svg>"##,
+        )
+        .unwrap();
+        let before = to_value(&document).unwrap();
+        assert_eq!(before["layers"][0]["kind"], "path");
+        assert_eq!(before["layers"][0]["d"], "M 0 0 L 27 24");
+        assert_eq!(before["layers"][0]["stroke_width"], 2.0);
+        assert_eq!(before["layers"][1]["d"], "M 1 2 L 16 22 L 24 6");
+        assert_eq!(before["layers"][2]["d"], "M 4 8 L 20 18 L 33 12 Z");
+        assert_eq!(before["layers"][2]["fill_rule"], "evenodd");
+        document
+            .edit(&[
+                json!({"op":"move_point", "id":"closed", "segment":2, "point":0, "x":34, "y":11}),
+            ])
+            .unwrap();
+        let svg = document.svg().unwrap();
+        assert!(svg.contains("M 4 8 L 20 18 L 34 11 Z"));
+        assert!(svg.contains("transform=\"translate(2 3) scale(2 1)\""));
+        assert_eq!(Document::from_svg(&svg).unwrap().svg().unwrap(), svg);
+    }
+
+    #[test]
     fn rejects_unsupported_visual_features_and_malformed_input() {
         for (source, expected) in [
             ("<svg width='5' height='6'><rect></svg>", "invalid SVG XML"),
@@ -748,7 +788,7 @@ mod tests {
             ),
             (
                 "<svg width='5' height='6'><path d='M1 2 A3 4 5 0 0 6 7'/></svg>",
-                "expected an explicit",
+                "unsupported SVG elliptical arc",
             ),
             (
                 "<svg width='5' height='6'><path d='M1 2 L2 3'><animate/></path></svg>",

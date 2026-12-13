@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f17a67bb6f78fd909e3e2823eae72f996775266396eaeace19bbec5b35347dc6 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 062b8d7408735b559490564933c61b409bd19b061435290579add7017b72f93b -->
 
 # Liris
 
@@ -39,7 +39,7 @@ liris draw points imported.json ridge
 liris draw export imported.json revised.svg
 ```
 
-The importer accepts UTF-8 SVG up to 4 MiB with a whole-pixel viewport. It reads rectangles, circles, ellipses and paths in the command subset above. It flattens simple groups and supports translation, positive axis scaling, solid paint, and nonzero or even-odd fill rules. Imported path coordinates remain local to the original SVG frame. Unsupported features such as text, external images, gradients and rotations produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
+The importer accepts UTF-8 SVG up to 4 MiB with a whole-pixel viewport. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. Each imported path has a 512 KiB and 32,768 segment limit. It flattens simple groups and supports translation, positive axis scaling, solid paint, and nonzero or even-odd fill rules. Imported path coordinates remain local to the original SVG frame. Unsupported features such as elliptical arcs, text, external images, gradients and rotations produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
 
 ## Batch edits
 
