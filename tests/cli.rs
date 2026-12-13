@@ -850,3 +850,65 @@ fn creates_and_updates_path_fill_rules() {
     let svg = fs::read_to_string(workspace.0.join("updated.svg")).unwrap();
     assert!(!svg.contains(r#"fill-rule="evenodd""#));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stdin_batch_uses_the_selection_at_commit_without_holding_a_lock() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.create_dot();
+    workspace.ok(&["duplicate", PROJECT, "dot", "copy"]);
+    workspace.ok(&["select", PROJECT, "dot"]);
+
+    let mut child = workspace
+        .command(&["apply", PROJECT, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+
+    // This exceeds the capacity of a new Linux pipe, so the child must read
+    // from it before the write returns, with stdin still open.
+    input.write_all(&vec![b' '; 2 * 1024 * 1024]).unwrap();
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(workspace.0.join(format!("{PROJECT}.liris-lock")))
+        .unwrap();
+    let available = lock.try_lock().is_ok();
+    drop(lock);
+    if !available {
+        drop(input);
+        let _ = child.wait();
+        panic!("apply held the project lock while reading stdin");
+    }
+
+    workspace.ok(&["select", PROJECT, "copy"]);
+    input
+        .write_all(
+            br##"[
+        {"op":"select","id":"dot"},
+        {"op":"set","id":"@selection","fill":"#224466"}
+    ]"##,
+        )
+        .unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert_eq!(workspace.ok(&["selection", PROJECT])["id"], "dot");
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "dot"])["fill"],
+        "#ff6535"
+    );
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "copy"])["fill"],
+        "#224466"
+    );
+}

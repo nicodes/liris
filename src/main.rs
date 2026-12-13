@@ -1,27 +1,8 @@
-use liris::Document;
-use serde::{Deserialize, Serialize};
+use liris::{Document, EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectFile};
 use serde_json::{Value, json};
-use std::{
-    env,
-    fs::{self, File},
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    process::ExitCode,
-};
+use std::{env, fs::File, io::Read, path::Path, process::ExitCode};
 
 type Result<T> = std::result::Result<T, String>;
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
-const HISTORY: usize = 50;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Project {
-    format: u32,
-    revision: u64,
-    document: Document,
-    past: Vec<Document>,
-    future: Vec<Document>,
-}
 
 const WORKSPACES: &[(&str, &str, &str)] = &[
     (
@@ -288,42 +269,13 @@ fn help() -> Value {
 
 fn data<R: Read>(r: R) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
-    r.take(MAX_BYTES + 1)
+    r.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut buf)
         .map_err(|e| e.to_string())?;
-    if buf.len() as u64 > MAX_BYTES {
+    if buf.len() as u64 > MAX_FILE_BYTES {
         return Err("Input exceeds 32 MiB".into());
     }
     Ok(buf)
-}
-fn sibling(path: &Path, ext: &str) -> Result<PathBuf> {
-    let mut name = path
-        .file_name()
-        .ok_or("Expected a file path")?
-        .to_os_string();
-    name.push(ext);
-    Ok(path.with_file_name(name))
-}
-fn store(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("Output exceeds 32 MiB".into());
-    }
-    let tmp = sibling(path, &format!(".{}.tmp", std::process::id()))?;
-    let mut f = File::create_new(&tmp).map_err(|e| format!("Cannot create temporary file: {e}"))?;
-    let status = (|| -> std::io::Result<()> {
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        if replace {
-            fs::rename(&tmp, path)
-        } else {
-            fs::hard_link(&tmp, path)
-        }
-    })();
-    if !replace || status.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    status.map_err(|e| format!("Cannot write {}: {e}", path.display()))
 }
 fn props(args: &[String]) -> Result<Value> {
     if !args.len().is_multiple_of(2) {
@@ -377,7 +329,7 @@ fn resolve<'a>(doc: &'a Value, id: &'a str) -> Result<&'a str> {
         Ok(id)
     }
 }
-fn steps(doc: &Value, op: &str, a: &[String]) -> Result<Vec<Value>> {
+fn steps(op: &str, a: &[String]) -> Result<Vec<Value>> {
     let mut v = match (op, a) {
         ("apply", [source]) => {
             let input = if source == "-" {
@@ -385,17 +337,7 @@ fn steps(doc: &Value, op: &str, a: &[String]) -> Result<Vec<Value>> {
             } else {
                 source.as_bytes().to_vec()
             };
-            let mut ops: Vec<Value> = serde_json::from_slice(&input).map_err(|e| e.to_string())?;
-            if ops.is_empty() {
-                return Err("Empty batch".into());
-            }
-            // Resolve selection against the revision the caller inspected.
-            for item in &mut ops {
-                if item["id"] == "@selection" {
-                    item["id"] = json!(resolve(doc, "@selection")?);
-                }
-            }
-            return Ok(ops);
+            return serde_json::from_slice(&input).map_err(|e| e.to_string());
         }
         ("create", [kind, id, flags @ ..]) => {
             let mut p = props(flags)?;
@@ -405,11 +347,11 @@ fn steps(doc: &Value, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("move" | "move-point" | "set" | "reorder", [id, flags @ ..]) if !flags.is_empty() => {
             let mut p = props(flags)?;
-            p["id"] = json!(resolve(doc, id)?);
+            p["id"] = json!(id);
             p
         }
-        ("delete" | "select", [id]) => json!({"id":resolve(doc,id)?}),
-        ("duplicate", [id, new_id]) => json!({"id":resolve(doc,id)?,"new_id":new_id}),
+        ("delete" | "select", [id]) => json!({"id":id}),
+        ("duplicate", [id, new_id]) => json!({"id":id,"new_id":new_id}),
         _ => {
             return Err(format!(
                 "Unknown command or arguments for {op}. Run liris draw help"
@@ -462,7 +404,7 @@ fn run() -> Result<Option<Value>> {
         return Err("Expected a project file. Run liris help".into());
     }
     let op = input.remove(0);
-    let path = PathBuf::from(input.remove(0));
+    let project = ProjectFile::new(input.remove(0));
     let mut expected = None;
     if let Some(i) = input.iter().position(|s| s == "--if-revision") {
         expected = Some(
@@ -480,24 +422,7 @@ fn run() -> Result<Option<Value>> {
     if expected.is_some() && (read_only || creates_project) {
         return Err("Revision checks apply to edits only".into());
     }
-    if path.is_symlink() {
-        return Err("Open the project directly instead of through a symbolic link".into());
-    }
-    // Lock a stable sibling inode because saving replaces the document inode.
-    let _lock = if read_only {
-        None
-    } else {
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(sibling(&path, ".liris-lock")?)
-            .map_err(|e| e.to_string())?;
-        lock.lock().map_err(|e| e.to_string())?;
-        Some(lock)
-    };
-    let mut project = if creates_project {
+    if creates_project {
         let document = if op == "new" {
             let p = props(args)?;
             if args.len() != 4 {
@@ -513,9 +438,7 @@ fn run() -> Result<Option<Value>> {
             let [source] = args else {
                 return Err("Expected liris draw import PROJECT SOURCE.svg or - for stdin".into());
             };
-            if path.try_exists().map_err(|e| e.to_string())? {
-                return Err(format!("Project already exists: {}", path.display()));
-            }
+            project.check_new_destination().map_err(|e| e.to_string())?;
             let bytes = if source == "-" {
                 data(std::io::stdin().lock())?
             } else {
@@ -525,82 +448,50 @@ fn run() -> Result<Option<Value>> {
             let svg = std::str::from_utf8(&bytes).map_err(|e| format!("Invalid SVG UTF-8: {e}"))?;
             Document::from_svg(svg)?
         };
-        Project {
-            format: 1,
-            revision: 0,
-            document,
-            past: vec![],
-            future: vec![],
-        }
-    } else {
-        let f = File::open(&path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
-        serde_json::from_slice::<Project>(&data(f)?).map_err(|e| format!("Invalid project: {e}"))?
-    };
-    if project.format != 1 {
-        return Err("Unsupported project version".into());
+        let saved = project.create(document).map_err(|e| e.to_string())?;
+        return Ok(Some(json!({"revision":saved.revision,"action":op})));
     }
-    if expected.is_some_and(|r| r != project.revision) {
-        return Err(format!(
-            "Revision conflict. Current revision is {}",
-            project.revision
-        ));
-    }
-    let mut info = project.document.inspect();
-    info["revision"] = json!(project.revision);
-    match (op.as_str(), args) {
-        ("new" | "import", _) => {}
-        ("inspect", []) => return Ok(Some(info)),
-        ("inspect", [id]) => return Ok(Some(get_layer(&info, resolve(&info, id)?)?)),
-        ("points", [id]) => {
-            let points = project.document.points(resolve(&info, id)?)?;
-            return Ok(Some(
-                json!({"revision": project.revision, "points": points}),
-            ));
-        }
-        ("selection", []) => {
-            return Ok(Some(match info["selection"].as_str() {
-                Some(id) => get_layer(&info, id)?,
+    if read_only {
+        let snapshot = project.read().map_err(|e| e.to_string())?;
+        let document = snapshot.document.inspect();
+        let revision = snapshot.revision;
+        return match (op.as_str(), args) {
+            ("inspect", []) => {
+                let mut info = document;
+                info["revision"] = json!(revision);
+                Ok(Some(info))
+            }
+            ("inspect", [id]) => Ok(Some(get_layer(&document, resolve(&document, id)?)?)),
+            ("points", [id]) => {
+                let points = snapshot.document.points(resolve(&document, id)?)?;
+                Ok(Some(json!({"revision": revision, "points": points})))
+            }
+            ("selection", []) => Ok(Some(match document["selection"].as_str() {
+                Some(id) => get_layer(&document, id)?,
                 None => Value::Null,
-            }));
-        }
-        ("export", [target]) => {
-            let svg = project.document.svg()?;
-            if target == "-" {
-                println!("{svg}");
-                return Ok(None);
+            })),
+            ("export", [target]) if target == "-" => {
+                println!("{}", snapshot.document.svg()?);
+                Ok(None)
             }
-            store(Path::new(target), svg.as_bytes(), false)?;
-            return Ok(Some(
-                json!({"revision":project.revision,"output":target,"bytes":svg.len()}),
-            ));
-        }
-        ("undo" | "redo", []) => {
-            let (src, dst) = if op == "undo" {
-                (&mut project.past, &mut project.future)
-            } else {
-                (&mut project.future, &mut project.past)
-            };
-            let previous = src.pop().ok_or_else(|| format!("Nothing to {op}"))?;
-            dst.push(std::mem::replace(&mut project.document, previous));
-        }
-        _ if read_only => return Err(format!("Invalid arguments for {op}")),
-        _ => {
-            let changes = steps(&info, &op, args)?;
-            project.past.push(project.document.clone());
-            if project.past.len() > HISTORY {
-                project.past.remove(0);
+            ("export", [target]) => {
+                let bytes = snapshot
+                    .write_svg(Path::new(target))
+                    .map_err(|e| e.to_string())?;
+                Ok(Some(
+                    json!({"revision":revision,"output":target,"bytes":bytes}),
+                ))
             }
-            project.document.edit(&changes)?;
-            project.future.clear();
-        }
+            _ => Err(format!("Invalid arguments for {op}")),
+        };
     }
-    if !creates_project {
-        project.revision = project.revision.checked_add(1).ok_or("Revision overflow")?;
-    }
-    project.document.svg()?;
-    let bytes = serde_json::to_vec(&project).map_err(|e| e.to_string())?;
-    store(&path, &bytes, !creates_project)?;
-    Ok(Some(json!({"revision":project.revision,"action":op})))
+    let edit = match (op.as_str(), args) {
+        ("undo", []) => ProjectEdit::Undo,
+        ("redo", []) => ProjectEdit::Redo,
+        _ => ProjectEdit::Batch(EditBatch::try_from(steps(&op, args)?).map_err(|e| e.to_string())?),
+    };
+    let saved = project.update(expected, edit).map_err(|e| e.to_string())?;
+    Ok(Some(json!({"revision":saved.revision,"action":op})))
 }
 fn main() -> ExitCode {
     match run() {

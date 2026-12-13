@@ -6,8 +6,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 mod path;
+mod project;
 mod svg_import;
 use path::PathData;
+pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "DocumentData")]
@@ -233,21 +235,30 @@ impl Document {
     /// Applies changes in order and commits only if every change succeeds.
     /// Edit IDs equal to `@selection` refer to the selection at the start of the batch.
     pub fn edit(&mut self, changes: &[Value]) -> Result<(), String> {
+        *self = self.edited_changes(
+            changes
+                .iter()
+                .map(|change| Change::deserialize(change).map_err(|error| error.to_string())),
+        )?;
+        Ok(())
+    }
+
+    fn edited_changes(
+        &self,
+        changes: impl IntoIterator<Item = Result<Change, String>>,
+    ) -> Result<Self, String> {
         let mut candidate = self.clone();
-        for (index, change) in changes.iter().enumerate() {
-            let result = Change::deserialize(change)
-                .map_err(|error| error.to_string())
-                .and_then(|mut change| {
-                    let id = change.id_mut();
-                    if id == "@selection" {
-                        *id = self.resolve_selection(id)?.to_owned();
-                    }
-                    candidate.apply(change)
-                });
+        for (index, change) in changes.into_iter().enumerate() {
+            let result = change.and_then(|mut change| {
+                let id = change.id_mut();
+                if id == "@selection" {
+                    *id = self.resolve_selection(id)?.to_owned();
+                }
+                candidate.apply(change)
+            });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
-        *self = candidate;
-        Ok(())
+        Ok(candidate)
     }
 
     pub fn inspect(&self) -> Value {

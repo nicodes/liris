@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 062b8d7408735b559490564933c61b409bd19b061435290579add7017b72f93b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b6706de8a708e6df71fe9224e28755a1bd739a08fa8ed151d1a85f74b858a267 -->
 
 # Liris
 
@@ -51,4 +51,4 @@ liris draw redo lake.json
 
 Pass `-` instead of a JSON array to read it from standard input. An entire batch commits as one revision. An invalid step rejects the batch. The target `@selection` uses the selection at the start of the batch. Pass `--if-revision N` with an edit to reject changes since the revision returned by inspection.
 
-Project files keep up to 50 undo steps. A sibling `.liris-lock` file coordinates concurrent edits. New projects and SVG exports refuse to replace files. Use `liris draw export lake.json -` for SVG on standard output. Other Draw commands emit JSON. Errors return a nonzero exit status and JSON on standard error.
+Project files keep up to 50 undo steps. To stay within 32 MiB, Liris drops the oldest undo steps first, then the farthest redo steps. If the current document alone exceeds the limit, the write fails and the saved file stays intact. A sibling `.liris-lock` file coordinates concurrent edits. New projects and SVG exports refuse to replace files. Use `liris draw export lake.json -` for SVG on standard output. Other Draw commands emit JSON. Errors return a nonzero exit status and JSON on standard error.
