@@ -10,6 +10,7 @@ mod boolean;
 mod bounds;
 mod groups;
 mod path;
+mod png_render;
 mod project;
 mod svg_import;
 pub use artboards::Artboard;
@@ -18,6 +19,7 @@ use boolean::BooleanMode;
 pub use bounds::Bounds;
 use groups::{Group, Matrix};
 use path::PathData;
+pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

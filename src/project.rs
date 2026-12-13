@@ -48,6 +48,21 @@ impl Snapshot {
         store(path, svg.as_bytes(), false)?;
         Ok(svg.len())
     }
+    /// Writes a raster export without replacing an existing file.
+    pub fn write_png(
+        &self,
+        path: &Path,
+        board: Option<&str>,
+        scale: u32,
+        background: Option<&str>,
+    ) -> Result<usize, ProjectError> {
+        let png = self
+            .document
+            .render_png(board, scale, background)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &png, false)?;
+        Ok(png.len())
+    }
 }
 
 /// A validated sequence of edit commands. Targets are resolved against the

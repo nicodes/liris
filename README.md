@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 72f1f4465cc393a93a03107f92bc0ffec21ec309f75d63786c824bc2c5caba17 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 995c5ac764bdfae9027c44574f1aada26e3b30c3d211ef4a710d90a7ee231fdb -->
 
 # Liris
 
@@ -111,6 +111,19 @@ liris canvas remove-board lake.json detail
 Use an ID of up to 128 ASCII characters, starting with a letter or underscore and containing letters, digits, underscores, periods or hyphens. Artboard names may contain spaces. Width and height are positive whole pixels. Unlock a locked board before changing it. Keep at least one board.
 
 Reordering uses zero-based indices. SVG export defaults to the first board. Use `--board ID` to export one viewport, or `--range 1-3,5` for one-based board numbers in document order. Ranges require a new directory and write one SVG per board. Each output filename starts with its board number. If a later file fails, the directory retains completed exports. Keep the project file to preserve the full set of artboards.
+
+## Render a PNG
+
+Draw and Canvas use the same renderer. Choose a scale from 1 to 8 in whole numbers. A scale of 2 doubles both dimensions. The background is transparent unless you specify a solid hex color.
+
+```sh
+liris draw render lake.json lake.png --scale 2
+liris canvas render lake.json print.png --board main --background '#ffffff'
+```
+
+In Studio open the arrow next to **Export SVG** to set PNG scale and background, check the dimensions and download the active artboard. In the CLI use `-` as the destination to write PNG bytes to standard output. A file destination must be new. Omit `--board` to render the first artboard.
+
+The scaled raster can have up to 9,000,000 pixels, with neither dimension exceeding 16,384 pixels. The estimated raster surface budget is 128 MiB including isolated groups and masks. Encoded output is limited to 32 MiB. Use `liris draw describe render` to inspect the limits.
 
 ## Batch edits
 

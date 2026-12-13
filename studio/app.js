@@ -234,7 +234,38 @@ function mount() {
     ${button('panel', 'panel-right', 'Toggle inspector', 'mobile')}
     ${button('guide', 'terminal', 'CLI setup')}
     ${progressLink()}
-    <a class="cta" aria-label="Export SVG" title="Download SVG" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Export SVG</a>
+    <div class="export-actions">
+      <a class="cta" aria-label="Export SVG" title="Download SVG" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Export SVG</a>
+      <button class="cta png-settings" id="png-settings" popovertarget="png-export" type="button"
+        aria-haspopup="dialog" aria-label="PNG export settings" title="Export PNG">${icon('chevron-down')}</button>
+    </div>
+    <section id="png-export" role="dialog" popover aria-labelledby="png-heading">
+      <h2 id="png-heading">Export PNG</h2>
+      <p id="png-artboard" class="muted"></p>
+      <form id="png-form">
+        <label class="png-field" for="png-scale">Scale
+          <select id="png-scale" autofocus>${Array.from({length: 8}, (_, index) => {
+            const scale = index + 1
+            return `<option value="${scale}">${scale}×</option>`
+          }).join('')}</select>
+        </label>
+        <label class="png-field" for="png-background">Background
+          <select id="png-background"><option value="transparent">Transparent</option><option value="solid">Solid color</option></select>
+        </label>
+        <div class="png-field" id="png-color-field" hidden>
+          <label for="png-hex">Hex color</label>
+          <div class="png-color">
+            <input type="color" id="png-picker" aria-label="Pick background color" value="#ffffff">
+            <input type="text" id="png-hex" aria-label="Hex color" placeholder="#RRGGBB"
+              pattern="#[0-9A-Fa-f]{6}" maxlength="7" value="#FFFFFF" spellcheck="false" disabled required>
+          </div>
+        </div>
+        <output id="png-size" for="png-scale" aria-label="Output dimensions"></output>
+        <p id="png-limit" class="png-warning" role="status" hidden></p>
+        <p id="png-error" class="png-warning" role="alert" hidden></p>
+        <button class="cta" id="png-download" type="submit">${icon('download')}Download PNG</button>
+      </form>
+    </section>
   </header>
   <div class="workspace">
     <aside id="layers" aria-label="Layers"></aside>
@@ -260,6 +291,7 @@ function mount() {
   $('#open-new-project').addEventListener('click', openNewProject)
   $('#import-svg').addEventListener('click', () => $('#svg-file').click())
   $('#svg-file').addEventListener('change', importSvg)
+  setupPngExport()
   $('#active-board').addEventListener('change', event => {
     changeView(mode, event.target.value, 'pushState')
   })
@@ -541,6 +573,7 @@ function syncBoard() {
   const label = doc.artboards || mode === 'canvas' ? board.name : project.name
   $('.boardlabel span:first-child').textContent = label
   $('#art').setAttribute('aria-label', `${label} artboard`)
+  updatePngSize()
 }
 
 function panels() {
@@ -955,6 +988,103 @@ function draw() {
   view()
 }
 
+const PNG_MAX_SIDE = 16_384
+const PNG_MAX_PIXELS = 9_000_000
+const pngHex = /^#[0-9a-f]{6}$/i
+
+function pngFilename() {
+  return $('.export-actions [data-board-export]').download.replace(/\.svg$/i, '') + '.png'
+}
+
+function updatePngSize() {
+  const board = activeBoard(), scale = Number($('#png-scale').value)
+  const width = board.width * scale, height = board.height * scale
+  const exceedsLimit = width > PNG_MAX_SIDE || height > PNG_MAX_SIDE || width * height > PNG_MAX_PIXELS
+  $('#png-artboard').textContent = board.name
+  $('#png-size').textContent = `${width} × ${height} px`
+  const limit = $('#png-limit')
+  limit.textContent = 'PNG supports up to 16,384 px per side and 9,000,000 pixels total. Use a smaller scale or artboard.'
+  limit.hidden = !exceedsLimit
+  $('#png-download').disabled = exceedsLimit || $('#png-form').getAttribute('aria-busy') === 'true'
+  return !exceedsLimit
+}
+
+function setupPngExport() {
+  const popover = $('#png-export'), form = $('#png-form')
+  const hex = $('#png-hex'), picker = $('#png-picker'), background = $('#png-background')
+  const error = $('#png-error')
+  const clearError = () => { error.hidden = true }
+  popover.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open' && doc) updatePngSize()
+  })
+  $('#png-scale').addEventListener('change', () => { clearError(); updatePngSize() })
+  background.addEventListener('change', () => {
+    const solid = background.value === 'solid'
+    clearError()
+    $('#png-color-field').hidden = hex.disabled = !solid
+  })
+  picker.addEventListener('input', () => {
+    clearError()
+    hex.value = picker.value.toUpperCase()
+  })
+  hex.addEventListener('input', () => {
+    clearError()
+    if (pngHex.test(hex.value)) picker.value = hex.value
+  })
+  form.addEventListener('submit', downloadPng)
+}
+
+async function downloadPng(event) {
+  event.preventDefault()
+  const form = event.currentTarget, popover = $('#png-export')
+  if (form.getAttribute('aria-busy') === 'true' || !updatePngSize()) return
+  const error = $('#png-error'), control = $('#png-download')
+  const solid = $('#png-background').value === 'solid'
+  const hex = $('#png-hex').value
+  if (solid && !pngHex.test(hex)) return
+  const params = new URLSearchParams({scale: $('#png-scale').value})
+  if (doc.artboards) params.set('board', activeBoard().id)
+  if (solid) params.set('background', hex)
+  const filename = pngFilename()
+  error.hidden = true
+  form.setAttribute('aria-busy', 'true')
+  control.disabled = true
+  control.textContent = 'Rendering…'
+  try {
+    const response = await fetch(projectPrefix + '/export.png?' + params)
+    if (!response.ok) {
+      const problem = await response.json().catch(() => null)
+      throw new Error(problem?.error || `PNG export failed (HTTP ${response.status})`)
+    }
+    const blob = await response.blob()
+    const header = new Uint8Array(await blob.slice(0, 8).arrayBuffer())
+    if (blob.size < 45 || blob.type.split(';')[0] !== 'image/png' ||
+        header.length !== 8 || ![137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => header[index] === value)) {
+      throw new Error('Studio did not receive a valid PNG')
+    }
+    const url = URL.createObjectURL(blob)
+    const download = document.createElement('a')
+    download.href = url
+    download.download = filename
+    document.body.append(download)
+    download.click()
+    download.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    if (popover.matches(':popover-open')) {
+      popover.hidePopover()
+      $('#png-settings').focus()
+    }
+  } catch (failure) {
+    error.textContent = failure.message || 'PNG export failed'
+    error.hidden = false
+    if (!popover.matches(':popover-open')) say(error.textContent)
+  } finally {
+    form.removeAttribute('aria-busy')
+    control.innerHTML = icon('download') + 'Download PNG'
+    updatePngSize()
+  }
+}
+
 async function request(url, options) {
   const response = await fetch(url, options)
   const data = await response.json()
@@ -1289,7 +1419,8 @@ function cliCommands(cli, filePath, shell) {
   const quote = value => powershell ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\"'\"'")}'`
   const command = (verb, ...args) => [powershell ? '&' : '', quote(cli), mode, verb, quote(filePath),
     ...args.map(quote)].filter(Boolean).join(' ')
-  if (mode === 'canvas') return [command('boards'), command('export', '-', '--board', activeBoard().id)].join('\n')
+  const render = command('render', pngFilename(), ...(doc.artboards ? ['--board', activeBoard().id] : []), '--scale', '1')
+  if (mode === 'canvas') return [command('boards'), command('export', '-', '--board', activeBoard().id), render].join('\n')
   return [
     command('inspect'),
     command('selection'),
@@ -1298,6 +1429,7 @@ function cliCommands(cli, filePath, shell) {
       command('set', '@selection', '--fill', '#F6B942'),
       command('undo'),
     ] : [command('export', '-')]),
+    render,
   ].join('\n')
 }
 
@@ -1307,7 +1439,7 @@ async function setup() {
     const {cli, project: filePath} = await request(projectPrefix + '/setup')
     const defaultShell = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(cli) ? 'powershell' : 'posix'
     guide.innerHTML = `<div class="between"><h2 id="guide-heading">CLI setup</h2>${button('close', 'x', 'Close')}</div>
-      <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown.</p>
+      <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown. Render saves a PNG to a new file.</p>
       <label class="guide-shell">Shell <select id="guide-shell">
         <option value="posix">POSIX shell (bash, zsh, or WSL)</option>
         <option value="powershell">PowerShell</option>

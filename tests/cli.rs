@@ -1890,3 +1890,151 @@ fn rejects_invalid_boolean_edits_and_preserves_project_bytes() {
     workspace.ok(&["group", PROJECT, "group", "back", "front"]);
     unchanged(&combine);
 }
+
+fn decode_rgba_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    pixels.truncate(info.buffer_size());
+    (info.width, info.height, pixels)
+}
+
+#[test]
+fn discovers_png_render_for_draw_and_canvas() {
+    let workspace = Workspace::new();
+    for name in ["draw", "canvas"] {
+        let info = workspace.workspace_ok(name, &["describe", "render"]);
+        let help = workspace.workspace_ok(name, &["help"]);
+        assert_eq!(info, workspace.workspace_ok(name, &["render", "--help"]));
+        assert_eq!(help["commands"]["render"], info["syntax"]);
+        assert_eq!(info["arguments"][1]["type"], "png-file-or-stdout");
+        assert_eq!(info["options"][0]["name"], "--board");
+        assert_eq!(info["options"][1]["minimum"], 1);
+        assert_eq!(info["options"][1]["maximum"], 8);
+        assert_eq!(info["options"][1]["default"], 1);
+        assert_eq!(info["options"][2]["type"], "hex-rgb");
+        assert_eq!(info["limits"]["maximum_pixels"], 9_000_000);
+        assert_eq!(
+            info["limits"]["maximum_raster_surface_bytes"],
+            128 * 1024 * 1024
+        );
+    }
+}
+
+#[test]
+fn renders_scaled_rgba_png_from_a_clipped_transformed_offset_board() {
+    let workspace = Workspace::new();
+    workspace.ok(&["new", PROJECT, "--width", "16", "--height", "12"]);
+    let edits = r##"[
+        {"op":"create","kind":"rectangle","id":"art","x":2,"y":2,"width":8,"height":8,"fill":"#ff0000","opacity":0.5},
+        {"op":"create","kind":"rectangle","id":"mask","x":4,"y":4,"width":6,"height":4},
+        {"op":"group","id":"group","members":["art","mask"]},
+        {"op":"clip","id":"group","mask":"mask"},
+        {"op":"transform","id":"group","matrix":[1,0,0,1,3,2]},
+        {"op":"add_board","id":"detail","name":"Detail","x":6,"y":5,"width":10,"height":8}
+    ]"##;
+    workspace.ok(&["apply", PROJECT, edits]);
+    let project_before = fs::read(workspace.0.join(PROJECT)).unwrap();
+
+    let output = workspace.ok(&["render", PROJECT, "drawing.png"]);
+    let data = fs::read(workspace.0.join("drawing.png")).unwrap();
+    let (width, height, _) = decode_rgba_png(&data);
+    assert_eq!((width, height), (16, 12));
+    assert_eq!(
+        output,
+        serde_json::json!({
+            "revision":1, "output":"drawing.png", "bytes":data.len(), "scale":1,
+        })
+    );
+
+    let output = workspace
+        .workspace_command(
+            "canvas",
+            &["render", PROJECT, "-", "--board", "detail", "--scale", "2"],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (width, height, rgba) = decode_rgba_png(&output.stdout);
+    assert_eq!((width, height), (20, 16));
+    let pixel = |x, y| {
+        let index = ((y * width + x) * 4) as usize;
+        &rgba[index..index + 4]
+    };
+    assert_eq!(pixel(0, 4), [0, 0, 0, 0]);
+    assert_eq!(pixel(5, 5), [255, 0, 0, 128]);
+    assert_eq!(pixel(15, 5), [0, 0, 0, 0]);
+    assert_eq!(pixel(5, 12), [0, 0, 0, 0]);
+
+    let output = workspace.workspace_ok(
+        "canvas",
+        &[
+            "render",
+            PROJECT,
+            "solid.png",
+            "--board",
+            "detail",
+            "--background",
+            "#204060",
+        ],
+    );
+    let data = fs::read(workspace.0.join("solid.png")).unwrap();
+    let (width, height, rgba) = decode_rgba_png(&data);
+    assert_eq!((width, height), (10, 8));
+    assert_eq!(&rgba[..4], [32, 64, 96, 255]);
+    let composite = &rgba[(2 * 10 + 3) * 4..][..4];
+    for (measured, expected) in composite.iter().zip([144, 32, 48, 255]) {
+        assert!(measured.abs_diff(expected) <= 1, "pixel was {composite:?}");
+    }
+    assert_eq!(output["board"], "detail");
+    assert_eq!(output["bytes"], data.len());
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), project_before);
+}
+
+#[test]
+fn png_render_refuses_invalid_options_overlarge_artboards_and_existing_outputs() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let existing = workspace.0.join("existing.png");
+    fs::write(&existing, "keep this file").unwrap();
+    workspace.fails(&["render", PROJECT, "existing.png"]);
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "keep this file");
+
+    for flags in [
+        &["--board", "missing"][..],
+        &["--scale", "0"][..],
+        &["--scale", "9"][..],
+        &["--scale", "1.5"][..],
+        &["--scale", "2", "--scale", "3"][..],
+        &["--board", "main", "--board", "main"][..],
+        &["--background", "#f00"][..],
+        &["--background", "#+00001"][..],
+        &["--background", "#00000000"][..],
+        &["--background", "none"][..],
+        &["--background", "#010203", "--background", "#050607"][..],
+        &["--background"][..],
+        &["--if-revision", "0"][..],
+    ] {
+        let mut args = vec!["render", PROJECT, "invalid.png"];
+        args.extend_from_slice(flags);
+        workspace.fails(&args);
+        assert!(
+            !workspace.0.join("invalid.png").exists(),
+            "invalid flags {flags:?}"
+        );
+    }
+
+    workspace.ok(&["new", "wide.json", "--width", "4096", "--height", "1"]);
+    workspace.fails(&["render", "wide.json", "invalid.png", "--scale", "8"]);
+    workspace.ok(&["new", "large.json", "--width", "4000", "--height", "4000"]);
+    workspace.fails(&["render", "large.json", "invalid.png"]);
+    assert!(!workspace.0.join("invalid.png").exists());
+}

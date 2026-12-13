@@ -18,6 +18,7 @@ pub(super) const VERBS: &[&str] = &[
     "undo",
     "redo",
     "export",
+    "render",
     "describe",
     "help",
 ];

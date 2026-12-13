@@ -608,3 +608,165 @@ fn exports_selected_artboards_for_primary_and_library_projects() {
             .assert_status(400);
     }
 }
+
+#[test]
+fn exports_real_pngs_on_both_project_routes_and_reads_current_revision() {
+    use resvg::tiny_skia::Pixmap;
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "Raster Example"]);
+    let created = studio.post(
+        "/new",
+        json!({"name":"Library Example","width":64,"height":32}),
+    );
+    created.assert_status(201);
+    let library_url = created.json()["url"].as_str().unwrap().to_owned();
+
+    for (root, slug) in [("/", "raster-example"), (&library_url, "library-example")] {
+        let changes = json!({"revision":0,"changes":[
+            {"op":"create","kind":"rectangle","id":"tile","x":10,"y":11,"width":5,"height":5,"fill":"#24589a"},
+            {"op":"add_board","id":"detail","name":"Detail","x":8,"y":10,"width":8,"height":6},
+        ]});
+        let apply = format!("{root}apply");
+        studio.post(&apply, changes).assert_status(200);
+        let route = format!("{root}export.png");
+        let plain = studio.get(&route);
+        plain.assert_status(200);
+        assert!(plain.headers.contains("content-type: image/png"));
+        assert!(plain.headers.contains("cache-control: no-store"));
+        assert!(
+            plain
+                .headers
+                .contains(&format!("attachment; filename=\"{slug}.png\""))
+        );
+        assert_eq!(&plain.body[..8], b"\x89PNG\r\n\x1a\n");
+        let pixmap = Pixmap::decode_png(&plain.body).unwrap();
+        assert_eq!((pixmap.width(), pixmap.height()), (64, 32));
+        assert_eq!(pixmap.pixel(0, 0).unwrap().alpha(), 0);
+        let artwork = pixmap.pixel(12, 13).unwrap();
+        assert_eq!(
+            (
+                artwork.red(),
+                artwork.green(),
+                artwork.blue(),
+                artwork.alpha()
+            ),
+            (0x24, 0x58, 0x9a, 255)
+        );
+
+        let named = format!("{route}?scale=2&board=%64etail&background=%23FAEAC1");
+        let selected = studio.get(&named);
+        selected.assert_status(200);
+        assert!(
+            selected
+                .headers
+                .contains(&format!("attachment; filename=\"{slug}-detail.png\""))
+        );
+        let pixmap = Pixmap::decode_png(&selected.body).unwrap();
+        assert_eq!((pixmap.width(), pixmap.height()), (16, 12));
+        let background = pixmap.pixel(0, 0).unwrap();
+        assert_eq!(
+            (
+                background.red(),
+                background.green(),
+                background.blue(),
+                background.alpha()
+            ),
+            (0xfa, 0xea, 0xc1, 255)
+        );
+        assert_eq!(pixmap.pixel(6, 6).unwrap(), artwork);
+
+        studio
+            .post(
+                &apply,
+                json!({"revision":1,"changes":[{"op":"set","id":"tile","fill":"#d21831"}]}),
+            )
+            .assert_status(200);
+        let current = studio.get(&named);
+        current.assert_status(200);
+        let current = Pixmap::decode_png(&current.body)
+            .unwrap()
+            .pixel(6, 6)
+            .unwrap();
+        assert_eq!(
+            (
+                current.red(),
+                current.green(),
+                current.blue(),
+                current.alpha()
+            ),
+            (0xd2, 0x18, 0x31, 255)
+        );
+    }
+}
+
+#[test]
+fn rejects_malformed_png_queries_unknown_boards_and_oversized_renders() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post(
+        "/apply",
+        json!({"revision":0,"changes":[
+            {"op":"add_board","id":"wide","name":"Wide","x":0,"y":0,"width":9000,"height":1},
+            {"op":"add_board","id":"large","name":"Large","x":0,"y":0,"width":4000,"height":2300},
+        ]}),
+    ).assert_status(200);
+
+    for query in [
+        "",
+        "board",
+        "board=",
+        "board=@selection",
+        "board=%ff",
+        "board=main&board=main",
+        "scale=0",
+        "scale=9",
+        "scale=1.5",
+        "scale=%2B1",
+        "scale=",
+        "scale=1&%73cale=2",
+        "background=red",
+        "background=%23abc",
+        "background=%23FFFFFF00",
+        "background=%",
+        "background=%23000000&background=%23FFFFFF",
+        "board=main&",
+        "unused=1",
+    ] {
+        let invalid = studio.get(&format!("/export.png?{query}"));
+        invalid.assert_status(400);
+        assert!(invalid.json()["error"].is_string());
+        assert!(!invalid.headers.contains("content-disposition"));
+    }
+    studio.get("/export.png?board=missing").assert_status(404);
+    let wide = studio.get("/export.png?board=wide&scale=2");
+    wide.assert_status(422);
+    assert!(
+        wide.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("dimensions")
+    );
+    let large = studio.get("/export.png?board=large");
+    large.assert_status(422);
+    assert!(large.json()["error"].as_str().unwrap().contains("pixels"));
+
+    studio
+        .raw(
+            &format!(
+                "GET /export.png HTTP/1.1\r\nHost: {}\r\nOrigin: http://example.test\r\n\r\n",
+                studio.authority
+            ),
+            b"",
+        )
+        .assert_status(403);
+    studio
+        .raw(
+            "GET /export.png HTTP/1.1\r\nHost: example.test\r\n\r\n",
+            b"",
+        )
+        .assert_status(403);
+    studio.get("/export.png").assert_status(200);
+}

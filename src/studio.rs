@@ -24,12 +24,18 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
-    Artboard, Document, EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile,
+    Artboard, Document, EditBatch, MAX_FILE_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError,
+    ProjectFile,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, sync::Semaphore, task::spawn_blocking, time::timeout};
+use tokio::{
+    net::TcpListener,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::spawn_blocking,
+    time::timeout,
+};
 
 use library::{
     Library, ProjectInfo, absolute_target, checked_title, imported_title, require_project,
@@ -43,6 +49,7 @@ const NEW_LIMIT: usize = 4096;
 const MAX_FILENAME_BYTES: usize = 255;
 const JSON: &str = "application/json";
 const SVG: &str = "image/svg+xml";
+const PNG: &str = "image/png";
 const HTML: &str = "text/html; charset=utf-8";
 const INDEX: &[u8] = include_bytes!("../studio/index.html");
 type Reply = Response<Full<Bytes>>;
@@ -66,6 +73,7 @@ struct Studio {
     authority: String,
     localhost: String,
     uploads: Arc<Semaphore>,
+    png_exports: Arc<Semaphore>,
 }
 
 struct ApiError {
@@ -224,6 +232,7 @@ impl Studio {
                 authority: String::new(),
                 localhost: String::new(),
                 uploads: Arc::new(Semaphore::new(2)),
+                png_exports: Arc::new(Semaphore::new(1)),
             },
             options.port,
         ))
@@ -277,30 +286,43 @@ impl Studio {
                     .map_err(ApiError::unavailable)?;
                 let document = &snapshot.document;
                 let (svg, filename) = if let Some(board) = board {
-                    if !document
-                        .artboards()
-                        .iter()
-                        .any(|candidate| candidate.id == board)
-                    {
-                        return Err(ApiError::not_found(format!("unknown artboard {board:?}")));
-                    }
+                    require_export_board(document, &board)?;
                     (
                         document.svg_for_board(&board),
-                        board_filename(&info.filename, &board),
+                        export_filename(&info.filename, Some(&board), ".svg"),
                     )
                 } else {
                     (document.svg(), info.filename)
                 };
-                let svg = svg.map_err(ApiError::unavailable)?;
-                let mut reply = response(StatusCode::OK, SVG, svg);
-                let attachment =
-                    HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
-                        .map_err(ApiError::unavailable)?;
-                reply.headers_mut().insert(CONTENT_DISPOSITION, attachment);
-                Ok(reply)
+                attachment(SVG, svg.map_err(ApiError::unavailable)?, &filename)
             }
             _ => unreachable!(),
         }
+    }
+
+    fn export_png(
+        &self,
+        project: Option<&str>,
+        options: PngOptions,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        let document = &snapshot.document;
+        let board = options.board.as_deref();
+        if let Some(board) = board {
+            require_export_board(document, board)?;
+        }
+        let bytes = document
+            .render_png(board, options.scale, options.background.as_deref())
+            .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
+        let filename = export_filename(&info.filename, board, ".png");
+        // Keep the slot through response transmission so slow clients cannot
+        // accumulate completed PNG buffers while another export renders.
+        let body = Bytes::from_owner(PngBody { bytes, _slot: slot });
+        attachment(PNG, body, &filename)
     }
 
     fn post(&self, action: Post, body: Bytes, filename: &str) -> ApiResult<Reply> {
@@ -426,15 +448,109 @@ fn requested_board(query: Option<&str>) -> ApiResult<Option<Cow<'_, str>>> {
     Ok(Some(id))
 }
 
-fn board_filename(project_filename: &str, board: &str) -> String {
-    // ProjectInfo supplies an ASCII slug and Artboard validates IDs before
-    // this function runs, so slicing the slug cannot split a code point.
+struct PngBody {
+    bytes: Vec<u8>,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for PngBody {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+struct PngOptions {
+    board: Option<String>,
+    scale: u32,
+    background: Option<String>,
+}
+
+fn parse_png_query(query: Option<&str>) -> ApiResult<PngOptions> {
+    let mut board = None;
+    let mut scale = None;
+    let mut background = None;
+    if let Some(query) = query {
+        for pair in query.split('&') {
+            let (key, value) = pair
+                .split_once('=')
+                .ok_or_else(|| ApiError::invalid("Expected PNG query keys and values"))?;
+            let key = percent_decode_str(key)
+                .decode_utf8()
+                .map_err(|_| ApiError::invalid("Invalid PNG query key"))?;
+            let value = percent_decode_str(value)
+                .decode_utf8()
+                .map_err(|_| ApiError::invalid("Invalid PNG query value"))?;
+            match key.as_ref() {
+                "board" if board.is_none() => {
+                    if !Artboard::is_valid_id(&value) {
+                        return Err(ApiError::invalid("Invalid artboard ID"));
+                    }
+                    board = Some(value.into_owned());
+                }
+                "scale" if scale.is_none() => {
+                    scale = value.parse::<u32>().ok().filter(|parsed| {
+                        value.bytes().all(|byte| byte.is_ascii_digit())
+                            && (1..=PNG_MAX_SCALE).contains(parsed)
+                    });
+                    if scale.is_none() {
+                        return Err(ApiError::invalid(format!(
+                            "PNG scale must be an integer from 1 to {PNG_MAX_SCALE}"
+                        )));
+                    }
+                }
+                "background" if background.is_none() => {
+                    if !value.strip_prefix('#').is_some_and(|hex| {
+                        hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    }) {
+                        return Err(ApiError::invalid("PNG background must use #RRGGBB"));
+                    }
+                    background = Some(value.into_owned());
+                }
+                "board" | "scale" | "background" => {
+                    return Err(ApiError::invalid(format!("Repeated PNG query key {key:?}")));
+                }
+                _ => return Err(ApiError::invalid(format!("Unknown PNG query key {key:?}"))),
+            }
+        }
+    }
+    Ok(PngOptions {
+        board,
+        scale: scale.unwrap_or(1),
+        background,
+    })
+}
+
+fn require_export_board(document: &Document, board: &str) -> ApiResult<()> {
+    if document
+        .artboards()
+        .iter()
+        .any(|candidate| candidate.id == board)
+    {
+        Ok(())
+    } else {
+        Err(ApiError::not_found(format!("unknown artboard {board:?}")))
+    }
+}
+
+fn export_filename(project_filename: &str, board: Option<&str>, extension: &str) -> String {
+    // ProjectInfo supplies an ASCII slug and Artboard validates optional IDs.
     let stem = project_filename
         .strip_suffix(".svg")
         .expect("project SVG filename");
-    let available = MAX_FILENAME_BYTES - ".svg".len() - 1 - board.len();
+    let available = MAX_FILENAME_BYTES - extension.len() - board.map_or(0, |id| 1 + id.len());
     let stem = stem[..stem.len().min(available)].trim_end_matches('-');
-    format!("{stem}-{board}.svg")
+    match board {
+        Some(board) => format!("{stem}-{board}{extension}"),
+        None => format!("{stem}{extension}"),
+    }
+}
+
+fn attachment(media: &'static str, bytes: impl Into<Bytes>, filename: &str) -> ApiResult<Reply> {
+    let mut reply = response(StatusCode::OK, media, bytes);
+    let header = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
+        .map_err(ApiError::unavailable)?;
+    reply.headers_mut().insert(CONTENT_DISPOSITION, header);
+    Ok(reply)
 }
 
 fn project_route(path: &str) -> (Option<&str>, &str) {
@@ -579,6 +695,18 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
         Method::GET => {
             if let Some((bytes, media)) = asset(path) {
                 return Ok(response(StatusCode::OK, media, bytes));
+            }
+            let (project, endpoint) = project_route(path);
+            if endpoint == "export.png" {
+                let options = parse_png_query(parts.uri.query())?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another PNG. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || studio.export_png(project.as_deref(), options, slot))
+                    .await;
             }
             let path = path.to_owned();
             let query = parts.uri.query().map(str::to_owned);

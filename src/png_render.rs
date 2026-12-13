@@ -1,0 +1,178 @@
+use resvg::{
+    tiny_skia::{Color, IntSize, Pixmap, Transform},
+    usvg,
+};
+
+use crate::{Document, MAX_FILE_BYTES};
+
+/// Highest integer supersampling scale supported by PNG export.
+pub const PNG_MAX_SCALE: u32 = 8;
+/// Maximum width or height of the scaled output.
+pub const PNG_MAX_DIMENSION: u32 = 16_384;
+/// Maximum scaled output area, including 4096 by 2160 at scale 1.
+pub const PNG_MAX_PIXELS: u64 = 9_000_000;
+/// Maximum estimated simultaneous bytes for raster and composition surfaces.
+pub const PNG_MAX_SURFACE_BYTES: u64 = 128 * 1024 * 1024;
+
+impl Document {
+    /// Renders the named artboard, or the first artboard, as an RGBA8 PNG.
+    /// Scale must be from 1 through 8. An opaque `#RRGGBB` background is optional.
+    pub fn render_png(
+        &self,
+        board: Option<&str>,
+        scale: u32,
+        background: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        if !(1..=PNG_MAX_SCALE).contains(&scale) {
+            return Err(format!(
+                "PNG scale must be an integer from 1 to {PNG_MAX_SCALE}"
+            ));
+        }
+        let background = background.map(parse_background).transpose()?;
+
+        let boards = self.artboards();
+        let viewport = match board {
+            None => &boards[0],
+            Some(id) => boards
+                .iter()
+                .find(|board| board.id == id)
+                .ok_or_else(|| format!("unknown artboard {id:?}"))?,
+        };
+        let width = scaled_dimension(viewport.width, scale)?;
+        let height = scaled_dimension(viewport.height, scale)?;
+        let pixels = u64::from(width) * u64::from(height);
+        if pixels > PNG_MAX_PIXELS {
+            return Err(format!("PNG area exceeds {PNG_MAX_PIXELS} pixels"));
+        }
+
+        let svg = match board {
+            Some(id) => self.svg_for_board(id)?,
+            None => self.svg()?,
+        };
+        // Only native SVG output is fed to the renderer. Explicitly disable
+        // resource resolution too, including data images and local file paths.
+        let resolvers = usvg::Resolvers {
+            image_href: usvg::ImageHrefResolver {
+                resolve_data: Box::new(|_, _, _, _| None),
+                resolve_string: Box::new(|_, _, _| None),
+            },
+        };
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers)
+            .map_err(|error| format!("Cannot render document as PNG: {error}"))?;
+        drop(svg);
+
+        // resvg clips unfiltered composition surfaces to their target. Estimate
+        // peak scratch as though all isolated groups on a branch fill the board.
+        let estimate = pixels * (4 + scratch_bytes_per_pixel(tree.root()));
+        if estimate > PNG_MAX_SURFACE_BYTES {
+            return Err(format!(
+                "PNG composition exceeds {} MiB of raster surfaces",
+                PNG_MAX_SURFACE_BYTES / (1024 * 1024)
+            ));
+        }
+        let mut rgba = Vec::new();
+        let rgba_len = (pixels * 4) as usize;
+        rgba.try_reserve_exact(rgba_len)
+            .map_err(|error| format!("Cannot allocate PNG raster: {error}"))?;
+        rgba.resize(rgba_len, 0);
+        let size = IntSize::from_wh(width, height).ok_or("Invalid PNG dimensions")?;
+        let mut pixmap = Pixmap::from_vec(rgba, size).ok_or("Cannot initialize PNG raster")?;
+        if let Some(color) = background {
+            pixmap.fill(color);
+        }
+        resvg::render(
+            &tree,
+            Transform::from_scale(scale as f32, scale as f32),
+            &mut pixmap.as_mut(),
+        );
+        drop(tree);
+        encode_png(width, height, pixmap.take_demultiplied())
+    }
+}
+
+fn scaled_dimension(value: u32, scale: u32) -> Result<u32, String> {
+    value
+        .checked_mul(scale)
+        .filter(|&dimension| (1..=PNG_MAX_DIMENSION).contains(&dimension))
+        .ok_or_else(|| format!("PNG dimensions must be from 1 to {PNG_MAX_DIMENSION} pixels"))
+}
+
+fn parse_background(value: &str) -> Result<Color, String> {
+    let hex = value
+        .strip_prefix('#')
+        .filter(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("PNG background must be #RRGGBB")?;
+    let rgb = u32::from_str_radix(hex, 16).map_err(|_| "PNG background must be #RRGGBB")?;
+    Ok(Color::from_rgba8(
+        (rgb >> 16) as u8,
+        (rgb >> 8) as u8,
+        rgb as u8,
+        255,
+    ))
+}
+
+fn scratch_bytes_per_pixel(group: &usvg::Group) -> u64 {
+    let surface = if group.should_isolate() { 4 } else { 0 };
+    let clip_scratch = if group.clip_path().is_some() { 5 } else { 0 };
+    let child_scratch = group
+        .children()
+        .iter()
+        .filter_map(|node| match node {
+            usvg::Node::Group(child) => Some(scratch_bytes_per_pixel(child)),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    surface + child_scratch.max(clip_scratch)
+}
+
+fn encode_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    let mut encoder = png::Encoder::new(&mut data, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    let encode = || -> Result<(), png::EncodingError> {
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&rgba)?;
+        writer.finish()
+    };
+    encode().map_err(|error| format!("Cannot encode PNG: {error}"))?;
+    if data.len() as u64 > MAX_FILE_BYTES {
+        return Err("Encoded PNG exceeds 32 MiB".into());
+    }
+    Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn limits_large_nested_clipping_surfaces_before_rasterization() {
+        let mut document = Document::new(4096, 2160).unwrap();
+        let rectangle = |id| {
+            json!({
+                "op":"create", "id":id, "kind":"rectangle",
+                "x":0, "y":0, "width":4096, "height":2160
+            })
+        };
+        document
+            .edit(&[
+                rectangle("art"),
+                rectangle("inner-mask"),
+                rectangle("outer-mask"),
+                json!({"op":"group","id":"inner","members":["art","inner-mask"]}),
+                json!({"op":"clip","id":"inner","mask":"inner-mask"}),
+                json!({"op":"group","id":"outer","members":["inner","outer-mask"]}),
+                json!({"op":"clip","id":"outer","mask":"outer-mask"}),
+            ])
+            .unwrap();
+        assert_eq!(
+            document.render_png(None, 1, None).unwrap_err(),
+            "PNG composition exceeds 128 MiB of raster surfaces"
+        );
+    }
+}

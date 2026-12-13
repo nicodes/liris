@@ -328,3 +328,27 @@ dialog button{background:#ffffff0d}
 .boolean-actions button{justify-content:flex-start;padding:5px 6px;background:var(--input);font-size:11px}
 .boolean-tools p{overflow-wrap:anywhere}
 .boolean-error{margin-top:5px;color:#ffb7b2}
+
+.export-actions{display:flex;align-items:stretch;flex:none}
+.export-actions>[data-board-export]{border-radius:var(--r) 0 0 var(--r)}
+.export-actions .png-settings{border-radius:0 var(--r) var(--r) 0;border-left:1px solid #ffffff40;padding-inline:7px}
+.png-settings .i{width:14px;height:14px}
+#png-export{inset:55px 12px auto auto;margin:0;width:min(272px,calc(100vw - 24px));max-height:calc(100dvh - 70px);overflow:auto;
+  background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:12px;box-shadow:0 10px 30px #0007}
+#png-export h2{font-size:14px;font-weight:650;margin:0 0 4px}
+#png-artboard{overflow-wrap:anywhere;font-size:11px;margin-bottom:10px}
+#png-form{display:grid;gap:8px}
+.png-field{display:grid;grid-template-columns:1fr 116px;align-items:center;gap:8px;font-size:12px}
+.png-field select,.png-color input[type="text"]{width:100%;min-width:0;padding:5px 6px;border:1px solid var(--line);
+  border-radius:5px;background:var(--input);color:var(--ink);font:inherit}
+.png-field select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.png-color{display:flex;align-items:center;gap:5px;min-width:0}
+.png-color input[type="color"]{width:23px;height:23px;flex:none;padding:0;background:none;cursor:pointer}
+.png-color input[type="text"]{font:11px var(--mono)}
+#png-size{color:var(--muted);font:12px var(--mono)}
+.png-warning{font-size:11px;line-height:1.4;color:#ffb7b2;overflow-wrap:anywhere}
+#png-download{justify-self:start;padding:7px 10px}
+@container (max-width:640px){
+  #png-export{top:49px;right:8px;width:min(272px,calc(100vw - 16px))}
+  .export-actions .png-settings{padding-inline:5px}
+}

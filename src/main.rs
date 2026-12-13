@@ -1,9 +1,18 @@
 mod canvas;
 mod studio;
 
-use liris::{Document, EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectFile};
+use liris::{
+    Document, EditBatch, MAX_FILE_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE,
+    PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile, Snapshot,
+};
 use serde_json::{Value, json};
-use std::{env, fs::File, io::Read, process::ExitCode};
+use std::{
+    env,
+    fs::File,
+    io::{self, Read, Write},
+    path::Path,
+    process::ExitCode,
+};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -62,6 +71,7 @@ const DRAW_VERBS: &[&str] = &[
     "undo",
     "redo",
     "export",
+    "render",
     "describe",
     "help",
 ];
@@ -324,6 +334,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "OUTPUT.svg|- [--board ID] or DIRECTORY --range 1-3,5",
             "drawing.json drawing.svg".into(),
         ),
+        "render" => (
+            vec![argument("output", "png-file-or-stdout", true)],
+            vec![
+                option("board", "board-id", false),
+                json!({"name":"--scale","type":"integer","required":false,"minimum":1,"maximum":PNG_MAX_SCALE,"default":1}),
+                option("background", "hex-rgb", false),
+            ],
+            "OUTPUT.png|- [--board ID] [--scale N] [--background #RRGGBB]",
+            "drawing.json drawing.png --scale 2 --background '#ffffff'".into(),
+        ),
         "describe" => (
             vec![argument("verb", &format!("{namespace}-verb"), true)],
             vec![],
@@ -352,6 +372,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "bounds"
             | "points"
             | "export"
+            | "render"
             | "boards"
             | "describe"
             | "help"
@@ -458,6 +479,19 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 format!("liris {namespace} export drawing.json boards --range 1-3,5"),
             ]);
         }
+        "render" => {
+            description["behavior"] = json!(
+                "Renders the first artboard or --board ID as straight RGBA8 PNG. The default background is transparent. An opaque background uses #RRGGBB. Use - for PNG bytes on stdout. A file export refuses existing destinations."
+            );
+            description["limits"] = json!({
+                "maximum_width": PNG_MAX_DIMENSION,
+                "maximum_height": PNG_MAX_DIMENSION,
+                "maximum_pixels": PNG_MAX_PIXELS,
+                "maximum_raster_surface_bytes": PNG_MAX_SURFACE_BYTES,
+                "maximum_png_bytes": MAX_FILE_BYTES,
+            });
+            description["file_response"] = json!(["revision", "output", "bytes", "scale"]);
+        }
         "apply" => {
             description["operations"] = json!([
                 "create",
@@ -519,6 +553,7 @@ fn help(workspace: Workspace) -> Value {
         "usage":format!("liris {namespace} VERB FILE [arguments] or liris {namespace} describe VERB"),
         "draw_aliases": ["vector"],
         "commands": command_help(workspace),
+        "raster_options":"Use render for PNG snapshots of individual artboards. See render --help for scales, backgrounds, and size limits.",
         "board_options":"Use liris canvas boards to list stable artboard IDs and document order. Draw and Canvas export one artboard by ID or a range by ordinal.",
         "example_batch":serde_json::from_str::<Value>(batch_example(workspace)).unwrap()
     });
@@ -744,6 +779,56 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
     v["op"] = json!(op.replace('-', "_"));
     Ok(vec![v])
 }
+fn render_png(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, options @ ..] = args else {
+        return Err(
+            "Expected OUTPUT.png or - with optional --board, --scale, and --background".into(),
+        );
+    };
+    if !options.len().is_multiple_of(2) {
+        return Err("Expected a value for each render option".into());
+    }
+    let mut board = None;
+    let mut scale = None;
+    let mut background = None;
+    for pair in options.chunks_exact(2) {
+        let value = pair[1].as_str();
+        match pair[0].as_str() {
+            "--board" if board.is_none() => board = Some(value),
+            "--background" if background.is_none() => background = Some(value),
+            "--scale" if scale.is_none() => {
+                scale = Some(value.parse::<u32>().map_err(|_| {
+                    format!("PNG scale must be an integer from 1 to {PNG_MAX_SCALE}")
+                })?);
+            }
+            flag @ ("--board" | "--scale" | "--background") => {
+                return Err(format!("Repeated render option {flag}"));
+            }
+            flag => return Err(format!("Unknown render option {flag}")),
+        }
+    }
+    let scale = scale.unwrap_or(1);
+    if target == "-" {
+        let data = snapshot.document.render_png(board, scale, background)?;
+        let mut stdout = io::stdout().lock();
+        stdout
+            .write_all(&data)
+            .and_then(|()| stdout.flush())
+            .map_err(|error| error.to_string())?;
+        return Ok(None);
+    }
+
+    let bytes = snapshot
+        .write_png(Path::new(target), board, scale, background)
+        .map_err(|error| error.to_string())?;
+    let mut result =
+        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"scale":scale});
+    if let Some(board) = board {
+        result["board"] = json!(board);
+    }
+    Ok(Some(result))
+}
+
 fn run() -> Result<Option<Value>> {
     let mut input = env::args().skip(1).collect::<Vec<_>>();
     if input.first().is_some_and(|arg| arg == "studio") {
@@ -820,7 +905,7 @@ fn run() -> Result<Option<Value>> {
     let args = &input[..];
     let read_only = matches!(
         op.as_str(),
-        "selection" | "inspect" | "bounds" | "points" | "export" | "boards"
+        "selection" | "inspect" | "bounds" | "points" | "export" | "render" | "boards"
     );
     let creates_project = matches!(op.as_str(), "new" | "import");
     if expected.is_some() && (read_only || creates_project) {
@@ -863,6 +948,9 @@ fn run() -> Result<Option<Value>> {
         let revision = snapshot.revision;
         if op == "export" {
             return canvas::export(&snapshot, args);
+        }
+        if op == "render" {
+            return render_png(&snapshot, args);
         }
         if op == "boards" {
             if !args.is_empty() {
