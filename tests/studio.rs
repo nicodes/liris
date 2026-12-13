@@ -3,7 +3,7 @@ mod support;
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    net::TcpStream,
+    net::{Shutdown, TcpStream},
     path::PathBuf,
     process::{self, Child, Command, Stdio},
     sync::{
@@ -11,7 +11,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -1331,4 +1331,160 @@ fn studio_exports_sampled_timeline_frames_and_shares_edits_with_the_cli() {
             .alpha(),
         159
     );
+}
+
+#[test]
+fn studio_exports_revision_checked_apng_with_inclusive_range_and_loop_count() {
+    let workspace = Workspace::new();
+    workspace.draw(&["new", "main.json", "--width", "144", "--height", "96"]);
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/export.apng?revision=0").assert_status(422);
+    let changes: Value = serde_json::from_str(support::ANIMATED_BADGE).unwrap();
+    studio
+        .post("/apply", json!({"revision":0,"changes":changes}))
+        .assert_status(200);
+    let source = fs::read(&studio.project).unwrap();
+
+    let reply = studio
+        .get("/export.apng?revision=1&board=main&scale=2&from=6&to=9&loop=3&background=%23FFFFFF");
+    reply.assert_status(200);
+    assert!(reply.headers.contains("content-type: image/apng"));
+    assert!(
+        reply
+            .headers
+            .contains("attachment; filename=\"main-main.png\"")
+    );
+    let (plays, frames) = support::read_apng(&reply.body);
+    assert_eq!(plays, 3);
+    assert_eq!(frames.len(), 4);
+    for (index, frame) in frames.iter().enumerate() {
+        assert_eq!(frame.size, (288, 192));
+        assert_eq!(frame.delay, (1, 12));
+        assert_eq!(&frame.pixels[..4], &[255; 4]);
+        let still = studio.get(&format!(
+            "/export.png?board=main&scale=2&frame={}&background=%23FFFFFF",
+            index + 6
+        ));
+        still.assert_status(200);
+        let mut reader = png::Decoder::new(std::io::Cursor::new(still.body))
+            .read_info()
+            .unwrap();
+        let mut expected = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut expected).unwrap();
+        assert_eq!(frame.pixels, expected);
+    }
+    assert_eq!(fs::read(&studio.project).unwrap(), source);
+
+    for invalid in [
+        "",
+        "from=0",
+        "revision=-1",
+        "revision=1&revision=1",
+        "revision=1&frame=9",
+        "revision=1&loop=4294967296",
+        "revision=1&from=0&%66rom=1",
+    ] {
+        let response = studio.get(&format!("/export.apng?{invalid}"));
+        response.assert_status(400);
+        assert!(!response.headers.contains("content-disposition"));
+    }
+    studio
+        .get("/export.apng?revision=1&from=9&to=6")
+        .assert_status(422);
+    studio
+        .get("/export.apng?revision=1&to=24")
+        .assert_status(422);
+    studio
+        .get("/export.apng?revision=1&board=missing")
+        .assert_status(404);
+    studio
+        .get("/export.png?revision=1&from=0")
+        .assert_status(400);
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_timeline","fps":29.97,"frames":24}
+            ]}),
+        )
+        .assert_status(200);
+    let stale = studio.get("/export.apng?revision=1&from=6&to=9");
+    stale.assert_status(409);
+    assert!(
+        stale.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("Current revision is 2")
+    );
+    let current = studio.get("/export.apng?revision=2&from=9&to=9");
+    current.assert_status(200);
+    let (plays, one) = support::read_apng(&current.body);
+    assert_eq!(plays, 0);
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].delay, (100, 2997));
+}
+
+#[test]
+fn disconnecting_an_apng_client_releases_the_shared_render_slot() {
+    let workspace = Workspace::new();
+    workspace.draw(&["new", "main.json", "--width", "600", "--height", "600"]);
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"create","kind":"rectangle","id":"badge","x":0,"y":0,"width":16,"height":12},
+                {"op":"set_timeline","fps":12,"frames":600},
+                {"op":"set_key","id":"badge","frame":0,"x":0},
+                {"op":"set_key","id":"badge","frame":599,"x":584}
+            ]}),
+        )
+        .assert_status(200);
+
+    // An unknown board probes the shared slot without rasterizing a second
+    // image. It returns 404 when free or 503 while another render holds it.
+    let probe = || studio.get("/export.png?board=missing");
+    let wait_for_free = || {
+        let until = Instant::now() + IO_TIMEOUT;
+        loop {
+            let response = probe();
+            if response.status == 404 {
+                return;
+            }
+            response.assert_status(503);
+            assert!(
+                Instant::now() < until,
+                "disconnected APNG export still holds the render slot"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let until = Instant::now() + IO_TIMEOUT;
+    let apng_client = loop {
+        wait_for_free();
+        let mut client = TcpStream::connect(&studio.authority).unwrap();
+        write!(
+            client,
+            "GET /export.apng?revision=1 HTTP/1.1\r\nHost: {}\r\n\r\n",
+            studio.authority,
+        )
+        .unwrap();
+        thread::sleep(Duration::from_millis(5));
+        let response = probe();
+        if response.status == 503 {
+            break client;
+        }
+        // If the probe won the slot, this export may itself have received
+        // 503. Close it and retry from a known free state.
+        response.assert_status(404);
+        drop(client);
+        assert!(
+            Instant::now() < until,
+            "APNG export never acquired the render slot"
+        );
+    };
+    apng_client.shutdown(Shutdown::Both).unwrap();
+    wait_for_free();
+    studio.get("/export.png").assert_status(200);
 }

@@ -14,15 +14,24 @@ pub const PNG_MAX_PIXELS: u64 = 9_000_000;
 /// Maximum estimated simultaneous bytes for raster and composition surfaces.
 pub const PNG_MAX_SURFACE_BYTES: u64 = 128 * 1024 * 1024;
 
-impl Document {
-    /// Renders the named artboard, or the first artboard, as an RGBA8 PNG.
-    /// Scale must be from 1 through 8. An opaque `#RRGGBB` background is optional.
-    pub fn render_png(
-        &self,
-        board: Option<&str>,
+pub(super) struct PngPlan<'a> {
+    board: Option<&'a str>,
+    scale: u32,
+    background: Option<Color>,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) pixels: u64,
+    pub(super) source_pixels: u64,
+    source_peak: u64,
+}
+
+impl<'a> PngPlan<'a> {
+    pub(super) fn new(
+        document: &Document,
+        board: Option<&'a str>,
         scale: u32,
         background: Option<&str>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Self, String> {
         if !(1..=PNG_MAX_SCALE).contains(&scale) {
             return Err(format!(
                 "PNG scale must be an integer from 1 to {PNG_MAX_SCALE}"
@@ -30,7 +39,7 @@ impl Document {
         }
         let background = background.map(parse_background).transpose()?;
 
-        let boards = self.artboards();
+        let boards = document.artboards();
         let viewport = match board {
             None => &boards[0],
             Some(id) => boards
@@ -47,7 +56,7 @@ impl Document {
 
         let mut source_pixels = 0;
         let mut source_peak = 0;
-        for raster in self
+        for raster in document
             .layers
             .iter()
             .filter(|layer| layer.visible)
@@ -59,14 +68,37 @@ impl Document {
                 return Err("PNG render exceeds the source image pixel budget".into());
             }
         }
-        let svg = self.svg_viewport(board, false)?;
+        Ok(Self {
+            board,
+            scale,
+            background,
+            width,
+            height,
+            pixels,
+            source_pixels,
+            source_peak,
+        })
+    }
+
+    pub(super) fn render_pixels(
+        &self,
+        document: &Document,
+        svg_budget: Option<&mut usize>,
+    ) -> Result<Vec<u8>, String> {
+        let svg = document.svg_viewport(self.board, false)?;
+        if let Some(budget) = svg_budget {
+            *budget = budget
+                .checked_sub(svg.len())
+                .ok_or("animated export exceeds the rendered SVG work limit")?;
+        }
         // Only the private, digest-addressed references emitted by this
         // document resolve. General data, filesystem and network URLs do not.
         let resolvers = usvg::Resolvers {
             image_href: usvg::ImageHrefResolver {
                 resolve_data: Box::new(|_, _, _, _| None),
                 resolve_string: Box::new(|href, _, _| {
-                    self.raster_png(href.strip_prefix(RENDER_ASSET_PREFIX)?)
+                    document
+                        .raster_png(href.strip_prefix(RENDER_ASSET_PREFIX)?)
                         .map(usvg::ImageKind::PNG)
                 }),
             },
@@ -77,7 +109,8 @@ impl Document {
 
         // resvg clips unfiltered composition surfaces to their target. Estimate
         // peak scratch as though all isolated groups on a branch fill the board.
-        let estimate = pixels * (4 + scratch_bytes_per_pixel(tree.root())) + source_peak * 8;
+        let estimate =
+            self.pixels * (4 + scratch_bytes_per_pixel(tree.root())) + self.source_peak * 8;
         if estimate > PNG_MAX_SURFACE_BYTES {
             return Err(format!(
                 "PNG composition exceeds {} MiB of raster surfaces",
@@ -85,22 +118,36 @@ impl Document {
             ));
         }
         let mut rgba = Vec::new();
-        let rgba_len = (pixels * 4) as usize;
+        let rgba_len = (self.pixels * 4) as usize;
         rgba.try_reserve_exact(rgba_len)
             .map_err(|error| format!("Cannot allocate PNG raster: {error}"))?;
         rgba.resize(rgba_len, 0);
-        let size = IntSize::from_wh(width, height).ok_or("Invalid PNG dimensions")?;
+        let size = IntSize::from_wh(self.width, self.height).ok_or("Invalid PNG dimensions")?;
         let mut pixmap = Pixmap::from_vec(rgba, size).ok_or("Cannot initialize PNG raster")?;
-        if let Some(color) = background {
+        if let Some(color) = self.background {
             pixmap.fill(color);
         }
         resvg::render(
             &tree,
-            Transform::from_scale(scale as f32, scale as f32),
+            Transform::from_scale(self.scale as f32, self.scale as f32),
             &mut pixmap.as_mut(),
         );
         drop(tree);
-        encode_png(width, height, pixmap.take_demultiplied())
+        Ok(pixmap.take_demultiplied())
+    }
+}
+
+impl Document {
+    /// Renders the named artboard, or the first artboard, as an RGBA8 PNG.
+    /// Scale must be from 1 through 8. An opaque `#RRGGBB` background is optional.
+    pub fn render_png(
+        &self,
+        board: Option<&str>,
+        scale: u32,
+        background: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        let plan = PngPlan::new(self, board, scale, background)?;
+        encode_png(plan.width, plan.height, plan.render_pixels(self, None)?)
     }
 }
 

@@ -1913,7 +1913,12 @@ fn discovers_png_render_for_draw_and_canvas() {
         let help = workspace.workspace_ok(name, &["help"]);
         assert_eq!(info, workspace.workspace_ok(name, &["render", "--help"]));
         assert_eq!(help["commands"]["render"], info["syntax"]);
-        assert_eq!(info["arguments"][1]["type"], "png-file-or-stdout");
+        let output = if name == "draw" {
+            "png-file-directory-or-stdout"
+        } else {
+            "png-file-or-stdout"
+        };
+        assert_eq!(info["arguments"][1]["type"], output);
         assert_eq!(info["options"][0]["name"], "--board");
         assert_eq!(info["options"][1]["minimum"], 1);
         assert_eq!(info["options"][1]["maximum"], 8);
@@ -2938,4 +2943,213 @@ fn merges_and_removes_sparse_timeline_keys_and_rejects_invalid_edits() {
     assert_eq!(sampled(), sparse);
     video(&["remove-key", PROJECT, "dot", "--frame", "15"]);
     assert_eq!(sampled()["x"].as_f64(), Some(20.0));
+}
+
+#[test]
+fn renders_an_animated_range_and_one_based_png_sequence_from_the_same_snapshot() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "144", "--height", "96"]);
+    video(&["apply", PROJECT, support::ANIMATED_BADGE]);
+    let project = workspace.0.join(PROJECT);
+    let before = fs::read(&project).unwrap();
+
+    let help = video(&["describe", "render"]);
+    assert_eq!(
+        help["options"][4]["values"],
+        serde_json::json!(["apng", "sequence"])
+    );
+    assert_eq!(help["animation_limits"]["maximum_frames"], 600);
+    assert_eq!(
+        help["animation_limits"]["maximum_total_pixels"],
+        240_000_000
+    );
+    assert_eq!(
+        help["animation_limits"]["maximum_apng_bytes"],
+        32 * 1024 * 1024
+    );
+    assert_eq!(
+        workspace.ok(&["describe", "render"])["animation_limits"],
+        help["animation_limits"]
+    );
+
+    let animated = video(&[
+        "render",
+        PROJECT,
+        "animated.png",
+        "--format",
+        "apng",
+        "--from",
+        "6",
+        "--to",
+        "9",
+        "--loop",
+        "3",
+        "--scale",
+        "2",
+        "--board",
+        "main",
+        "--background",
+        "#ffffff",
+    ]);
+    let data = fs::read(workspace.0.join("animated.png")).unwrap();
+    assert_eq!(
+        animated,
+        serde_json::json!({
+            "revision":1, "output":"animated.png", "format":"apng", "from":6, "to":9,
+            "frames":4,"loop":3,"board":"main","scale":2,"fps":12.0,"width":288,"height":192,"bytes":data.len()
+        })
+    );
+
+    let sequence = workspace.ok(&[
+        "render",
+        PROJECT,
+        "frames",
+        "--format",
+        "sequence",
+        "--from",
+        "6",
+        "--to",
+        "9",
+        "--scale",
+        "2",
+        "--board",
+        "main",
+        "--background",
+        "#ffffff",
+    ]);
+    assert_eq!(sequence["format"], "sequence");
+    assert_eq!(sequence["revision"], 1);
+    assert_eq!(sequence["frames"], 4);
+    assert!(sequence.get("loop").is_none());
+    let directory = workspace.0.join("frames");
+    let names = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        names,
+        [
+            "frame_00007.png",
+            "frame_00008.png",
+            "frame_00009.png",
+            "frame_00010.png"
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from)
+        .collect()
+    );
+
+    let (plays, frames) = support::read_apng(&data);
+    assert_eq!(plays, 3);
+    assert_eq!(frames.len(), 4);
+    let mut bytes = 0;
+    for (index, animated) in frames.iter().enumerate() {
+        let file = fs::read(directory.join(format!("frame_{:05}.png", index + 7))).unwrap();
+        bytes += file.len();
+        let (width, height, pixels) = decode_rgba_png(&file);
+        assert_eq!((width, height), (288, 192));
+        assert_eq!(animated.size, (width, height));
+        assert_eq!(animated.delay, (1, 12));
+        assert_eq!(&animated.pixels[..4], &[255; 4]);
+        assert_eq!(animated.pixels, pixels);
+        let frame_index = (index + 6).to_string();
+        let still = workspace.run(&[
+            "render",
+            PROJECT,
+            "-",
+            "--frame",
+            &frame_index,
+            "--scale",
+            "2",
+            "--board",
+            "main",
+            "--background",
+            "#ffffff",
+        ]);
+        assert!(still.status.success());
+        assert_eq!(decode_rgba_png(&still.stdout).2, pixels);
+    }
+    assert_eq!(sequence["bytes"], bytes);
+    assert_eq!(fs::read(project).unwrap(), before);
+
+    workspace.fails(&["render", PROJECT, "animated.png", "--format", "apng"]);
+    assert_eq!(fs::read(workspace.0.join("animated.png")).unwrap(), data);
+    workspace.fails(&["render", PROJECT, "frames", "--format", "sequence"]);
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 4);
+}
+
+#[test]
+fn animated_render_defaults_to_full_range_and_supports_single_fractional_rate_frame() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "144", "--height", "96"]);
+    video(&["apply", PROJECT, support::ANIMATED_BADGE]);
+
+    let full = video(&["render", PROJECT, "full.png", "--format", "apng"]);
+    assert_eq!(
+        (full["from"].as_u64(), full["to"].as_u64()),
+        (Some(0), Some(23))
+    );
+    let data = fs::read(workspace.0.join("full.png")).unwrap();
+    let (plays, frames) = support::read_apng(&data);
+    assert_eq!(plays, 0);
+    let total_delay: f64 = frames
+        .iter()
+        .map(|frame| f64::from(frame.delay.0) / f64::from(frame.delay.1))
+        .sum();
+    assert!((total_delay - 2.0).abs() < 1e-10);
+    assert_eq!(frames[0].size, (144, 96));
+    assert_eq!(&frames[0].pixels[..4], &[0; 4]);
+
+    video(&["set-timeline", PROJECT, "--fps", "29.97", "--frames", "24"]);
+    let output = workspace.run(&[
+        "render", PROJECT, "-", "--format", "apng", "--from", "9", "--to", "9",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (plays, one) = support::read_apng(&output.stdout);
+    assert_eq!(plays, 0);
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].delay, (100, 2997));
+}
+
+#[test]
+fn rejects_invalid_animation_options_and_limits_before_publishing_output() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("video", args);
+    video(&["new", PROJECT, "--width", "1000", "--height", "1000"]);
+    fails(&["render", PROJECT, "invalid", "--format", "apng"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "601"]);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    for flags in [
+        &["--format", "gif"][..],
+        &["--format", "apng", "--format", "apng"][..],
+        &["--format", "apng", "--frame", "1"][..],
+        &["--format", "sequence", "--frame", "1"][..],
+        &["--format", "sequence", "--loop", "0"][..],
+        &["--format", "apng", "--loop", "-1"][..],
+        &["--format", "apng", "--loop", "4294967296"][..],
+        &["--format", "apng", "--from", "4", "--to", "3"][..],
+        &["--format", "apng", "--to", "601"][..],
+        &["--format", "apng"][..],
+        &["--format", "sequence"][..],
+        &["--format", "sequence", "--to", "240"][..],
+        &["--format", "apng", "--to", "240"][..],
+        &["--from", "0"][..],
+        &["--loop", "0"][..],
+    ] {
+        let mut args = vec!["render", PROJECT, "invalid"];
+        args.extend_from_slice(flags);
+        fails(&args);
+        assert!(!workspace.0.join("invalid").exists(), "options {flags:?}");
+    }
+    fails(&[
+        "render", PROJECT, "-", "--format", "sequence", "--from", "0", "--to", "0",
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
 }

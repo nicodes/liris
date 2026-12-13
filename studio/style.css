@@ -424,3 +424,12 @@ dialog button{background:#ffffff0d}
 }
 .video-settings input[type="number"]{appearance:textfield}
 .video-settings input[type="number"]::-webkit-inner-spin-button{display:none}
+
+#apng-options{display:grid;gap:6px;min-width:0;margin:0;padding:0 0 5px;border:0;border-bottom:1px solid var(--line)}
+.apng-range{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 7px}
+.apng-range label,#apng-loop-hint,#png-status{font-size:11px}
+#apng-options input{min-width:0;width:100%;padding:5px 6px;border:1px solid var(--line);
+  border-radius:5px;background:var(--input);color:var(--ink);font:11px var(--mono);appearance:textfield}
+#apng-options input::-webkit-inner-spin-button{display:none}
+.png-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#apng-cancel{font-size:11px;padding:6px 8px;background:var(--input)}

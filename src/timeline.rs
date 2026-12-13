@@ -114,7 +114,7 @@ impl Keyframe {
 }
 
 impl Document {
-    fn require_timeline(&self) -> Result<Timeline, String> {
+    pub(super) fn require_timeline(&self) -> Result<Timeline, String> {
         self.timeline
             .ok_or_else(|| "document has no timeline".into())
     }

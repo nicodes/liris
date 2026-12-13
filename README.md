@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b1b9a250205dfcccdf47cfeee32ea52e1d014fa467b115a9775cb3216a32e5fd -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2d00b3ea2cbe9cd59e8db162c49b1fe8858d9568b4b22d8928e0287436d8c92e -->
 
 # Liris
 
@@ -195,6 +195,20 @@ At frame 9 the badge is at (56,36) with opacity 0.625. Each channel interpolates
 Use `set-key` to change one or more channels on a frame. Omit `--property` from `remove-key` to remove all keys for the layer at that frame. Set a rate from 1 to 240 fps, including fractional rates such as 29.97, and a length from 1 to 1,000,000 frames. Shortening a timeline past a key fails. Frame count and key indices stay fixed when changing only the rate.
 
 These timeline commands also work in Draw. Use `sample` and `render --frame` for an evaluated frame. Ordinary inspection, SVG export and PNG rendering without a frame use base artwork. Save the project file to keep the animation.
+
+### Export an animation
+
+In Video choose **Export PNG** to download a still frame or animated PNG (APNG). For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
+
+```sh
+liris video render scene.json motion.png --format apng
+liris video render scene.json excerpt.png --format apng --from 6 --to 9 --scale 2 --background '#ffffff' --loop 3
+liris draw render scene.json sequence --format sequence --from 6 --to 9
+```
+
+Both endpoints are inclusive and zero-based. Omit them for the full timeline. Use `-` as the APNG output to write binary data to standard output. For individual PNGs, give the CLI a new directory. Sequence filenames count from one, so frames 6 through 9 produce `frame_00007.png` through `frame_00010.png`. Existing files and directories are protected. An interruption may leave an incomplete sequence.
+
+A single animated export accepts up to 600 frames, 240 million output pixels and 240 million input image pixels across the range. The usual per-frame PNG limits apply. Animated PNGs are limited to 32 MiB. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo imports static PNG images only.
 
 ## Batch edits
 

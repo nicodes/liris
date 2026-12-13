@@ -7,7 +7,10 @@ use std::{
     net::Ipv4Addr,
     num::NonZeroU16,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -24,8 +27,8 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
-    Artboard, Document, EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE,
-    ProjectEdit, ProjectError, ProjectFile,
+    AnimationOptions, Artboard, Document, EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES,
+    PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -50,6 +53,7 @@ const MAX_FILENAME_BYTES: usize = 255;
 const JSON: &str = "application/json";
 const SVG: &str = "image/svg+xml";
 const PNG: &str = "image/png";
+const APNG: &str = "image/apng";
 const HTML: &str = "text/html; charset=utf-8";
 const INDEX: &[u8] = include_bytes!("../studio/index.html");
 type Reply = Response<Full<Bytes>>;
@@ -129,6 +133,7 @@ pub(super) fn help() -> Value {
         "startup_output":{"url":"http://127.0.0.1:PORT/","project":"ABSOLUTE_PATH","library":"ABSOLUTE_PATH"},
         "licenses":"/licenses",
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N",
+        "animation_export":"GET [PROJECT_PREFIX]/export.apng?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
         "photo_routes":{
             "import":"POST /import-png",
             "place":"POST [PROJECT_PREFIX]/place-png?id=ID&revision=N&x=X&y=Y",
@@ -339,31 +344,61 @@ impl Studio {
         project: Option<&str>,
         options: PngOptions,
         slot: OwnedSemaphorePermit,
+        cancelled: Option<&AtomicBool>,
     ) -> ApiResult<Reply> {
         let (info, path) = self.map_project(project)?;
         let snapshot = ProjectFile::new(path)
             .read()
             .map_err(ApiError::unavailable)?;
+        if let PngSource::Animation { revision, .. } = options.source
+            && revision != snapshot.revision
+        {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
         let board = options.board.as_deref();
         if let Some(board) = board {
             require_export_board(&snapshot.document, board)?;
         }
-        let document = if let Some(frame) = options.frame {
-            snapshot
-                .document
-                .at_frame(frame)
-                .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?
-        } else {
-            snapshot.document
+        let background = options.background.as_deref();
+        let (media, bytes) = match options.source {
+            PngSource::Frame(frame) => {
+                let document = match frame {
+                    Some(frame) => snapshot.document.at_frame(frame).map_err(render_error)?,
+                    None => snapshot.document,
+                };
+                (
+                    PNG,
+                    document
+                        .render_png(board, options.scale, background)
+                        .map_err(render_error)?,
+                )
+            }
+            PngSource::Animation {
+                from, to, loops, ..
+            } => {
+                let animation = AnimationOptions {
+                    board,
+                    scale: options.scale,
+                    background,
+                    from,
+                    to,
+                };
+                let bytes = snapshot
+                    .document
+                    .render_apng_cancellable(animation, loops, || {
+                        cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed))
+                    })
+                    .map_err(render_error)?;
+                (APNG, bytes)
+            }
         };
-        let bytes = document
-            .render_png(board, options.scale, options.background.as_deref())
-            .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
         let filename = export_filename(&info.filename, board, ".png");
         // Keep the slot through response transmission so slow clients cannot
         // accumulate completed PNG buffers while another export renders.
         let body = Bytes::from_owner(PngBody { bytes, _slot: slot });
-        attachment(PNG, body, &filename)
+        attachment(media, body, &filename)
     }
 
     fn png_asset(
@@ -643,6 +678,14 @@ fn requested_board(query: Option<&str>) -> ApiResult<Option<Cow<'_, str>>> {
     Ok(Some(id))
 }
 
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 struct PngBody {
     bytes: Vec<u8>,
     _slot: OwnedSemaphorePermit,
@@ -654,18 +697,32 @@ impl AsRef<[u8]> for PngBody {
     }
 }
 
+enum PngSource {
+    Frame(Option<u32>),
+    Animation {
+        revision: u64,
+        from: Option<u32>,
+        to: Option<u32>,
+        loops: u32,
+    },
+}
+
 struct PngOptions {
     board: Option<String>,
-    frame: Option<u32>,
+    source: PngSource,
     scale: u32,
     background: Option<String>,
 }
 
-fn parse_png_query(query: Option<&str>) -> ApiResult<PngOptions> {
+fn parse_png_query(query: Option<&str>, animated: bool) -> ApiResult<PngOptions> {
     let mut board = None;
     let mut frame = None;
     let mut scale = None;
     let mut background = None;
+    let mut revision = None;
+    let mut from = None;
+    let mut to = None;
+    let mut loops = None;
     if let Some(query) = query {
         for pair in query.split('&') {
             let (key, value) = pair
@@ -703,22 +760,66 @@ fn parse_png_query(query: Option<&str>) -> ApiResult<PngOptions> {
                     }
                     background = Some(value.into_owned());
                 }
-                "frame" if frame.is_none() => {
+                "frame" if !animated && frame.is_none() => {
                     frame = Some(crate::video::frame_number(&value).map_err(ApiError::invalid)?);
+                }
+                "revision" if animated && revision.is_none() => {
+                    revision = Some(
+                        value
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+                            .ok_or_else(|| {
+                                ApiError::invalid("Expected a nonnegative integer revision")
+                            })?,
+                    );
+                }
+                "from" if animated && from.is_none() => {
+                    from = Some(crate::video::frame_number(&value).map_err(ApiError::invalid)?);
+                }
+                "to" if animated && to.is_none() => {
+                    to = Some(crate::video::frame_number(&value).map_err(ApiError::invalid)?);
+                }
+                "loop" if animated && loops.is_none() => {
+                    loops = Some(crate::video::loop_count(&value).map_err(ApiError::invalid)?);
+                }
+                "frame" if animated => {
+                    return Err(ApiError::invalid(
+                        "APNG exports use from and to instead of frame",
+                    ));
                 }
                 "board" | "scale" | "background" | "frame" => {
                     return Err(ApiError::invalid(format!("Repeated PNG query key {key:?}")));
+                }
+                "revision" | "from" | "to" | "loop" if animated => {
+                    return Err(ApiError::invalid(format!(
+                        "Repeated APNG query key {key:?}"
+                    )));
                 }
                 _ => return Err(ApiError::invalid(format!("Unknown PNG query key {key:?}"))),
             }
         }
     }
+    let source = if animated {
+        PngSource::Animation {
+            revision: revision.ok_or_else(|| ApiError::invalid("APNG export requires revision"))?,
+            from,
+            to,
+            loops: loops.unwrap_or(0),
+        }
+    } else {
+        PngSource::Frame(frame)
+    };
     Ok(PngOptions {
         board,
-        frame,
+        source,
         scale: scale.unwrap_or(1),
         background,
     })
+}
+
+fn render_error(error: String) -> ApiError {
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error)
 }
 
 fn require_export_board(document: &Document, board: &str) -> ApiResult<()> {
@@ -903,16 +1004,25 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return Ok(response(StatusCode::OK, media, bytes));
             }
             let (project, endpoint) = project_route(path);
-            if endpoint == "export.png" {
-                let options = parse_png_query(parts.uri.query())?;
+            if matches!(endpoint, "export.png" | "export.apng") {
+                let options = parse_png_query(parts.uri.query(), endpoint == "export.apng")?;
                 let slot = Arc::clone(&studio.png_exports)
                     .try_acquire_owned()
                     .map_err(|_| {
                         ApiError::unavailable("Studio is rendering another PNG. Try again.")
                     })?;
                 let project = project.map(str::to_owned);
-                return blocking(move || studio.export_png(project.as_deref(), options, slot))
-                    .await;
+                let cancelled =
+                    (endpoint == "export.apng").then(|| Arc::new(AtomicBool::new(false)));
+                // Dropping the HTTP handler does not stop a running blocking
+                // task. Signal the renderer to stop at its next frame boundary.
+                let _cancel_on_drop = cancelled
+                    .as_ref()
+                    .map(|flag| CancelOnDrop(Arc::clone(flag)));
+                return blocking(move || {
+                    studio.export_png(project.as_deref(), options, slot, cancelled.as_deref())
+                })
+                .await;
             }
             if let Some(name) = endpoint.strip_prefix("assets/") {
                 let hash = asset_hash(name)?.to_owned();

@@ -267,12 +267,28 @@ function mount() {
       <button class="cta png-settings" id="png-settings" popovertarget="png-export" type="button"
         aria-haspopup="dialog" aria-label="PNG export settings" title="Export PNG">${icon('chevron-down')}</button>
       <button class="cta" id="video-export" popovertarget="png-export" type="button"
-        aria-haspopup="dialog" aria-label="Export frame PNG" title="Export frame PNG" hidden>${icon('download')}Export frame</button>
+        aria-haspopup="dialog" aria-label="Export Video PNG" title="Export still frame or animated PNG" hidden>${icon('download')}Export PNG</button>
     </div>
     <section id="png-export" role="dialog" popover aria-labelledby="png-heading">
       <h2 id="png-heading">Export PNG</h2>
       <p id="png-artboard" class="muted"></p>
       <form id="png-form">
+        <div class="png-field" id="png-format-field" hidden>
+          <label for="png-format">Output</label>
+          <select id="png-format"><option value="still">Still frame</option><option value="apng">Animated PNG</option></select>
+        </div>
+        <fieldset id="apng-options" hidden disabled>
+          <div class="apng-range">
+            <label for="apng-from">First frame</label><label for="apng-to">Last frame</label>
+            <input id="apng-from" type="number" min="0" step="1" value="0" required>
+            <input id="apng-to" type="number" min="0" step="1" value="0" required>
+          </div>
+          <div class="png-field">
+            <label for="apng-loop">Play count</label>
+            <input id="apng-loop" aria-describedby="apng-loop-hint" type="number" min="0" max="4294967295" step="1" value="0" required>
+          </div>
+          <small id="apng-loop-hint" class="muted">0 repeats forever. Up to 32 MiB.</small>
+        </fieldset>
         <div class="png-field">
           <label for="png-scale">Scale</label>
           <select id="png-scale" autofocus>${Array.from({length: 8}, (_, index) => {
@@ -295,7 +311,11 @@ function mount() {
         <output id="png-size" for="png-scale" aria-label="Output dimensions"></output>
         <p id="png-limit" class="png-warning" role="status" hidden></p>
         <p id="png-error" class="png-warning" role="alert" hidden></p>
-        <button class="cta" id="png-download" type="submit">${icon('download')}Download PNG</button>
+        <p id="png-status" class="muted" role="status" hidden></p>
+        <div class="png-actions">
+          <button class="cta" id="png-download" type="submit">${icon('download')}Download PNG</button>
+          <button id="apng-cancel" type="button" hidden>Cancel export</button>
+        </div>
       </form>
     </section>
   </header>
@@ -1487,30 +1507,106 @@ function pngFilename() {
   return $('.export-actions [data-board-export]').download.replace(/\.svg$/i, '') + '.png'
 }
 
+const APNG_MAX_FRAMES = 600
+const APNG_MAX_PIXELS = 240_000_000
+const APNG_MAX_BYTES = 32 * 1024 * 1024
+const apngRangeTouched = {from: false, to: false}
+let apngController = null
+
+function apngOptions() {
+  const from = $('#apng-from').valueAsNumber
+  const to = $('#apng-to').valueAsNumber
+  const loop = $('#apng-loop').valueAsNumber
+  const valid = Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to >= from
+    && to < doc.timeline.frames && Number.isInteger(loop) && loop >= 0 && loop < 2**32
+  return {from, to, loop, frames: valid ? to - from + 1 : 0}
+}
+
 function updatePngSize() {
   const board = activeBoard(), scale = Number($('#png-scale').value)
   const width = board.width * scale, height = board.height * scale
-  const exceedsLimit = width > PNG_MAX_SIDE || height > PNG_MAX_SIDE || width * height > PNG_MAX_PIXELS
-  $('#png-artboard').textContent = mode === 'video' && doc.timeline ? `${board.name} · Frame ${videoFrame}` : board.name
-  $('#png-size').textContent = `${width} × ${height} px`
+  const pixels = width * height
+  const form = $('#png-form'), busy = form.getAttribute('aria-busy') === 'true'
+  const video = mode === 'video' && Boolean(doc.timeline)
+  const format = $('#png-format')
+  const canvasSizeExceeded = width > PNG_MAX_SIDE || height > PNG_MAX_SIDE || pixels > PNG_MAX_PIXELS
+  $('#png-format-field').hidden = !video
+  format.disabled = !video || busy
+  if (!video) format.value = 'still'
+  const animation = video && format.value === 'apng'
+  $('#apng-options').hidden = !animation
+  $('#apng-options').disabled = !animation || busy
+  let options = null
+  if (animation) {
+    for (const name of ['from', 'to']) {
+      const input = $('#apng-' + name)
+      input.max = doc.timeline.frames - 1
+      if (!apngRangeTouched[name]) input.value = name === 'from' ? 0 : doc.timeline.frames - 1
+    }
+    options = apngOptions()
+  }
+  $('#png-artboard').textContent = video && !animation ? `${board.name} · Frame ${videoFrame}` : board.name
+  const count = options?.frames
+  $('#png-size').textContent = `${width} × ${height} px${count ? ` · ${count} ${count === 1 ? 'frame' : 'frames'}` : ''}`
   const limit = $('#png-limit')
-  limit.textContent = 'PNG supports up to 16,384 px per side and 9,000,000 pixels total. Use a smaller scale or artboard.'
-  limit.hidden = !exceedsLimit
-  $('#png-download').disabled = exceedsLimit || $('#png-form').getAttribute('aria-busy') === 'true'
-  return !exceedsLimit
+  const rangesInvalid = animation && !count
+  const framesExceeded = animation && count > APNG_MAX_FRAMES
+  const pixelsExceeded = animation && count * pixels > APNG_MAX_PIXELS
+  const problem = canvasSizeExceeded
+    ? 'PNG supports up to 16,384 px per side and 9,000,000 pixels per frame. Use a smaller scale or artboard.'
+    : rangesInvalid ? `Enter an inclusive range from 0 to ${doc.timeline.frames - 1} and a whole play count.`
+      : framesExceeded ? 'Animated PNG supports up to 600 frames. Shorten the range.'
+        : pixelsExceeded ? 'Animated PNG supports up to 240 million pixels across frames. Shorten the range or lower the scale.' : ''
+  limit.textContent = problem
+  limit.hidden = !problem
+  const control = $('#png-download')
+  control.disabled = Boolean(problem) || busy
+  if (!busy && control.dataset.format !== format.value) {
+    control.dataset.format = format.value
+    control.innerHTML = icon('download') + (animation ? 'Download animation' : 'Download PNG')
+  }
+  return problem ? null : {animation, options}
+}
+
+async function validPng(blob, animation) {
+  const mime = animation ? 'image/apng' : 'image/png'
+  if (blob.size < 45 || blob.type.split(';')[0] !== mime) return false
+  const data = await blob.slice(0, animation ? 65_536 : 8).arrayBuffer()
+  const bytes = new Uint8Array(data)
+  if (![137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value)) return false
+  if (!animation) return true
+  // An APNG declares animation control before the first image data chunk.
+  const chunks = new DataView(data)
+  for (let offset = 8; offset + 12 <= bytes.length;) {
+    const length = chunks.getUint32(offset)
+    const kind = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8))
+    if (kind === 'IDAT') return false
+    if (kind === 'acTL') return length === 8 && offset + 20 <= bytes.length && chunks.getUint32(offset + 8) > 0
+    offset += length + 12
+  }
+  return false
 }
 
 function setupPngExport() {
   const popover = $('#png-export'), form = $('#png-form')
   const hex = $('#png-hex'), picker = $('#png-picker'), background = $('#png-background')
-  const error = $('#png-error')
-  const clearError = () => { error.hidden = true }
+  const error = $('#png-error'), status = $('#png-status')
+  const clearError = () => { error.hidden = status.hidden = true }
   popover.addEventListener('beforetoggle', event => {
     if (event.newState === 'open' && doc) {
       if (mode === 'video') stopVideo()
       updatePngSize()
-    }
+    } else if (event.newState === 'closed') apngController?.abort()
   })
+  $('#png-format').addEventListener('change', () => { clearError(); updatePngSize() })
+  for (const name of ['from', 'to', 'loop']) {
+    $('#apng-' + name).addEventListener('input', () => {
+      if (name !== 'loop') apngRangeTouched[name] = true
+      clearError()
+      updatePngSize()
+    })
+  }
+  $('#apng-cancel').addEventListener('click', () => apngController?.abort())
   $('#png-scale').addEventListener('change', () => { clearError(); updatePngSize() })
   background.addEventListener('change', () => {
     const solid = background.value === 'solid'
@@ -1531,32 +1627,56 @@ function setupPngExport() {
 async function downloadPng(event) {
   event.preventDefault()
   const form = event.currentTarget, popover = $('#png-export')
-  if (form.getAttribute('aria-busy') === 'true' || !updatePngSize()) return
+  if (form.getAttribute('aria-busy') === 'true') return
+  const settings = updatePngSize()
+  if (!settings) return
+  const {animation, options} = settings
+  const controller = animation ? new AbortController() : null
+  const cancel = $('#apng-cancel'), status = $('#png-status')
   const error = $('#png-error'), control = $('#png-download')
   const solid = $('#png-background').value === 'solid'
   const hex = $('#png-hex').value
   if (solid && !pngHex.test(hex)) return
   const params = new URLSearchParams({scale: $('#png-scale').value})
   if (doc.artboards) params.set('board', activeBoard().id)
-  if (mode === 'video' && doc.timeline) params.set('frame', String(videoFrame))
+  if (animation) {
+    params.set('revision', String(doc.revision))
+    for (const key of ['from', 'to', 'loop']) params.set(key, String(options[key]))
+  } else if (mode === 'video' && doc.timeline) params.set('frame', String(videoFrame))
   if (solid) params.set('background', hex)
   const filename = pngFilename()
-  error.hidden = true
+  const disabled = new Map()
+  error.hidden = status.hidden = true
   form.setAttribute('aria-busy', 'true')
   control.disabled = true
-  control.textContent = 'Rendering…'
+  control.textContent = animation ? 'Rendering animation…' : 'Rendering…'
+  apngController = controller
+  cancel.hidden = !animation
+  if (animation) {
+    for (const id of ['png-scale', 'png-background', 'png-picker', 'png-hex']) {
+      const input = $('#' + id)
+      disabled.set(input, input.disabled)
+      input.disabled = true
+    }
+    updatePngSize()
+    cancel.focus()
+  }
   try {
-    const response = await fetch(projectPrefix + '/export.png?' + params)
+    const endpoint = animation ? '/export.apng?' : '/export.png?'
+    const response = await fetch(projectPrefix + endpoint + params, controller ? {signal: controller.signal} : undefined)
     if (!response.ok) {
       const problem = await response.json().catch(() => null)
-      throw new Error(problem?.error || `PNG export failed (HTTP ${response.status})`)
+      throw new Error(problem?.error || `${animation ? 'Animated PNG' : 'PNG'} export failed (HTTP ${response.status})`)
     }
+    const encodedTooLarge = 'Animated PNG exceeds 32 MiB. Shorten the range or lower the scale.'
+    if (animation && Number(response.headers.get('Content-Length')) > APNG_MAX_BYTES) throw new Error(encodedTooLarge)
     const blob = await response.blob()
-    const header = new Uint8Array(await blob.slice(0, 8).arrayBuffer())
-    if (blob.size < 45 || blob.type.split(';')[0] !== 'image/png' ||
-        header.length !== 8 || ![137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => header[index] === value)) {
-      throw new Error('Studio did not receive a valid PNG')
+    if (animation && blob.size > APNG_MAX_BYTES) throw new Error(encodedTooLarge)
+    if (!await validPng(blob, animation)) {
+      throw new Error(`Studio did not receive a valid ${animation ? 'animated PNG' : 'PNG'}`)
     }
+    controller?.signal.throwIfAborted()
+    apngController = null
     const url = URL.createObjectURL(blob)
     const download = document.createElement('a')
     download.href = url
@@ -1570,13 +1690,24 @@ async function downloadPng(event) {
       $(mode === 'video' ? '#video-export' : '#png-settings').focus()
     }
   } catch (failure) {
-    error.textContent = failure.message || 'PNG export failed'
-    error.hidden = false
-    if (!popover.matches(':popover-open')) say(error.textContent)
+    if (controller?.signal.aborted) {
+      if (popover.matches(':popover-open')) {
+        status.textContent = 'Animation export canceled.'
+        status.hidden = false
+      }
+    } else {
+      error.textContent = failure.message || 'PNG export failed'
+      error.hidden = false
+      if (!popover.matches(':popover-open')) say(error.textContent)
+    }
   } finally {
+    apngController = null
+    cancel.hidden = true
     form.removeAttribute('aria-busy')
-    control.innerHTML = icon('download') + 'Download PNG'
+    for (const [input, wasDisabled] of disabled) input.disabled = wasDisabled
+    delete control.dataset.format
     updatePngSize()
+    if (animation && popover.matches(':popover-open') && !control.disabled) control.focus()
   }
 }
 
@@ -2109,11 +2240,15 @@ function cliCommands(cli, filePath, shell) {
     if (!doc.timeline) return [
       command('set-timeline', '--fps', '24', '--frames', '120', '--if-revision', revision),
     ].join('\n')
+    const batchRange = ['--from', '0', '--to', String(Math.min(doc.timeline.frames - 1, 23))]
+    const board = doc.artboards ? ['--board', activeBoard().id] : []
     return [
       ...(layer ? [command('set-key', layer.id, '--frame', String(videoFrame), '--x', String(sampleVideoLayer(layer).x),
         '--if-revision', revision)] : []),
       command('sample', '--frame', String(videoFrame)),
       render,
+      command('render', pngFilename().replace(/\.png$/i, '-animation.png'), '--format', 'apng', ...batchRange, ...board, '--loop', '0'),
+      command('render', 'frames', '--format', 'sequence', ...batchRange, ...board),
     ].join('\n')
   }
   if (mode === 'canvas') {
@@ -2154,6 +2289,7 @@ async function setup() {
     const {cli, project: filePath} = await request(projectPrefix + '/setup')
     const defaultShell = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(cli) ? 'powershell' : 'posix'
     guide.innerHTML = `<div class="between"><h2 id="guide-heading">CLI setup</h2>${button('close', 'x', 'Close')}</div>
+      ${mode === 'video' && doc.timeline ? '<p>Animated PNG and numbered sequence examples use an inclusive zero-based range. The sequence writes to a new directory.</p>' : ''}
       ${mode === 'photo' ? '<p>Replace <code>source.png</code> with your PNG. Import creates a new project. Place adds an image to this project at the active artboard origin.</p>' : ''}
       <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown. Render saves a PNG to a new file.</p>
       <label class="guide-shell">Shell <select id="guide-shell">

@@ -5,6 +5,7 @@ use std::{collections::HashSet, fmt::Write};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+mod animation_export;
 mod artboards;
 mod boolean;
 mod bounds;
@@ -15,6 +16,9 @@ mod project;
 mod raster;
 mod svg_import;
 mod timeline;
+pub use animation_export::{
+    ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
+};
 pub use artboards::Artboard;
 use artboards::BoardPatch;
 use boolean::BooleanMode;

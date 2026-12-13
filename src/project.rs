@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Change, Document, DocumentData, DocumentView,
+    AnimationExport, AnimationOptions, Change, Document, DocumentData, DocumentView,
+    animation_export::AnimationPlan,
     raster::{AssetRecord, Assets, Placement},
 };
 
@@ -65,6 +66,50 @@ impl Snapshot {
             .map_err(ProjectError::InvalidDocument)?;
         store(path, &png, false)?;
         Ok(png.len())
+    }
+
+    /// Writes an APNG without replacing an existing file. Zero plays loops indefinitely.
+    pub fn write_apng(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+        loops: u32,
+    ) -> Result<AnimationExport, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (png, summary) = self
+            .document
+            .apng_export(options, loops)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &png, false)?;
+        Ok(summary)
+    }
+
+    /// Writes numbered PNG frames to a new directory using this immutable snapshot.
+    pub fn write_png_sequence(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+    ) -> Result<AnimationExport, ProjectError> {
+        let mut plan =
+            AnimationPlan::new(&self.document, options).map_err(ProjectError::InvalidDocument)?;
+        let mut summary = plan.summary;
+        let mut directory = SequenceDirectory::create(path)?;
+        for frame in summary.from..=summary.to {
+            let bytes = plan
+                .frame_png(&self.document, frame)
+                .map_err(ProjectError::InvalidDocument)?;
+            directory.write_frame(frame, &bytes)?;
+            summary.bytes += bytes.len() as u64;
+        }
+        if !directory.is_current() {
+            return Err(ProjectError::InvalidPath(
+                "Sequence directory changed during export",
+            ));
+        }
+        directory.completed = true;
+        Ok(summary)
     }
 }
 
@@ -552,6 +597,10 @@ fn sibling(path: &Path, suffix: &str) -> Result<PathBuf, ProjectError> {
 }
 
 fn store(path: &Path, bytes: &[u8], replace: bool) -> Result<(), ProjectError> {
+    store_tracked(path, bytes, replace).map(|_| ())
+}
+
+fn store_tracked(path: &Path, bytes: &[u8], replace: bool) -> Result<Metadata, ProjectError> {
     static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
     if bytes.len() as u64 > MAX_FILE_BYTES {
@@ -566,20 +615,112 @@ fn store(path: &Path, bytes: &[u8], replace: bool) -> Result<(), ProjectError> {
         ),
     )?;
     let mut file = File::create_new(&temp).map_err(storage("create temporary file", &temp))?;
-    let status = (|| -> io::Result<()> {
+    let status = (|| -> io::Result<Metadata> {
         file.write_all(bytes)?;
         file.sync_all()?;
+        let metadata = file.metadata()?;
         drop(file);
         if replace {
-            fs::rename(&temp, path)
+            fs::rename(&temp, path)?;
         } else {
-            fs::hard_link(&temp, path)
+            fs::hard_link(&temp, path)?;
         }
+        Ok(metadata)
     })();
     if !replace || status.is_err() {
         let _ = fs::remove_file(temp);
     }
     status.map_err(storage("write", path))
+}
+
+struct SequenceDirectory<'a> {
+    path: &'a Path,
+    identity: Metadata,
+    files: Vec<(PathBuf, Metadata)>,
+    completed: bool,
+}
+
+impl<'a> SequenceDirectory<'a> {
+    fn create(path: &'a Path) -> Result<Self, ProjectError> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(path).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                ProjectError::AlreadyExists(path.to_owned())
+            } else {
+                storage("create sequence directory", path)(error)
+            }
+        })?;
+        let identity = path
+            .symlink_metadata()
+            .map_err(storage("inspect sequence directory", path))?;
+        if !identity.is_dir() {
+            return Err(ProjectError::InvalidPath(
+                "Sequence directory changed during creation",
+            ));
+        }
+        Ok(Self {
+            path,
+            identity,
+            files: Vec::new(),
+            completed: false,
+        })
+    }
+
+    fn is_current(&self) -> bool {
+        self.path.symlink_metadata().is_ok_and(|metadata| {
+            metadata.is_dir() && same_sequence_entry(&self.identity, &metadata)
+        })
+    }
+
+    fn write_frame(&mut self, frame: u32, bytes: &[u8]) -> Result<(), ProjectError> {
+        if !self.is_current() {
+            return Err(ProjectError::InvalidPath(
+                "Sequence directory changed during export",
+            ));
+        }
+        let path = self.path.join(format!("frame_{:05}.png", frame + 1));
+        let identity = store_tracked(&path, bytes, false)?;
+        self.files.push((path, identity));
+        Ok(())
+    }
+}
+
+impl Drop for SequenceDirectory<'_> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        for (path, identity) in &self.files {
+            if !self.is_current() {
+                return;
+            }
+            if path.symlink_metadata().is_ok_and(|metadata| {
+                metadata.is_file()
+                    && same_sequence_entry(identity, &metadata)
+                    && metadata.len() == identity.len()
+                    && metadata.modified().ok() == identity.modified().ok()
+            }) {
+                let _ = fs::remove_file(path);
+            }
+        }
+        if self.is_current() {
+            let _ = fs::remove_dir(self.path);
+        }
+    }
+}
+
+fn same_sequence_entry(first: &Metadata, second: &Metadata) -> bool {
+    let created = first.created().ok().zip(second.created().ok());
+    #[cfg(not(unix))]
+    if created.is_none() {
+        return false;
+    }
+    same_file(first, second) && created.is_none_or(|(first, second)| first == second)
 }
 
 #[cfg(test)]
@@ -749,6 +890,148 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("missing raster asset"));
+    }
+
+    #[test]
+    fn writes_apng_and_numbered_pngs_from_a_single_snapshot_without_clobbering() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("movie.json"));
+        let mut doc = Document::new(16, 12).unwrap();
+        doc.edit(&[
+            json!({"op":"create","kind":"rectangle","id":"tile","x":0,"y":1,"width":4,"height":3}),
+            json!({"op":"set_timeline","fps":12,"frames":24}),
+            json!({"op":"set_key","id":"tile","frame":0,"x":1}),
+            json!({"op":"set_key","id":"tile","frame":23,"x":12}),
+        ])
+        .unwrap();
+        let snapshot = file.create(doc).unwrap();
+        file.update(
+            Some(0),
+            batch(vec![json!({"op":"set","id":"tile","fill":"#fff"})]),
+        )
+        .unwrap();
+        let options = AnimationOptions {
+            from: Some(6),
+            to: Some(9),
+            ..Default::default()
+        };
+        let dir = workspace.0.join("sequence");
+        let sequence = snapshot.write_png_sequence(&dir, options).unwrap();
+        assert_eq!((sequence.from, sequence.to, sequence.frames), (6, 9, 4));
+        let mut size = 0;
+        for frame in 6..=9 {
+            let path = dir.join(format!("frame_{:05}.png", frame + 1));
+            let bytes = fs::read(path).unwrap();
+            assert_eq!(
+                bytes,
+                snapshot
+                    .document
+                    .at_frame(frame)
+                    .unwrap()
+                    .render_png(None, 1, None)
+                    .unwrap()
+            );
+            size += bytes.len() as u64;
+        }
+        assert_eq!(sequence.bytes, size);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+        assert!(matches!(
+            snapshot.write_png_sequence(&dir, options),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+
+        let apng = workspace.0.join("animated.png");
+        let result = snapshot.write_apng(&apng, options, 3).unwrap();
+        let bytes = fs::read(&apng).unwrap();
+        assert_eq!(result.bytes, bytes.len() as u64);
+        assert_eq!(bytes, snapshot.document.render_apng(options, 3).unwrap());
+        assert!(matches!(
+            snapshot.write_apng(&apng, options, 1),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&apng).unwrap(), bytes);
+        assert_eq!(file.read().unwrap().revision, 1);
+    }
+
+    #[test]
+    fn sequence_cleanup_preserves_unrelated_or_replaced_files() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("incomplete-sequence");
+        let mut dir = SequenceDirectory::create(&path).unwrap();
+        dir.write_frame(0, b"first").unwrap();
+        dir.write_frame(1, b"second").unwrap();
+
+        fs::remove_file(path.join("frame_00002.png")).unwrap();
+        fs::write(path.join("frame_00002.png"), b"replacement").unwrap();
+        fs::write(path.join("outside.txt"), b"another process").unwrap();
+        drop(dir);
+        assert!(!path.join("frame_00001.png").exists());
+        assert_eq!(
+            fs::read(path.join("frame_00002.png")).unwrap(),
+            b"replacement"
+        );
+        assert_eq!(
+            fs::read(path.join("outside.txt")).unwrap(),
+            b"another process"
+        );
+    }
+
+    #[test]
+    fn sequence_failure_does_not_leave_a_partially_written_directory() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("failed");
+        let file = ProjectFile::new(workspace.0.join("movie.json"));
+        let mut doc = Document::new(4, 4).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":2})])
+            .unwrap();
+        let snapshot = file.create(doc).unwrap();
+        assert!(
+            snapshot
+                .write_png_sequence(
+                    &path,
+                    AnimationOptions {
+                        to: Some(2),
+                        ..Default::default()
+                    }
+                )
+                .is_err()
+        );
+        assert!(!path.exists());
+
+        let mut dir = SequenceDirectory::create(&path).unwrap();
+        dir.write_frame(0, b"first").unwrap();
+        drop(dir);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn sequence_removes_a_written_frame_if_a_later_frame_fails() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("failed-after-first");
+        let file = ProjectFile::new(workspace.0.join("movie.json"));
+        let mut doc = Document::new(4, 4).unwrap();
+        doc.edit(&[
+            json!({"op":"create","kind":"path","id":"mark","x":0,"y":0,"width":4,"height":4,"d":"M0 0 L1 0 L1 1 Z"}),
+            json!({"op":"transform","id":"mark","matrix":[1e308,0,0,1e308,0,0]}),
+            json!({"op":"set_timeline","fps":12,"frames":2}),
+            json!({"op":"set_key","id":"mark","frame":0,"x":0}),
+            json!({"op":"set_key","id":"mark","frame":1,"x":10}),
+        ]).unwrap();
+        let snapshot = file.create(doc).unwrap();
+        assert!(
+            snapshot
+                .document
+                .at_frame(0)
+                .unwrap()
+                .render_png(None, 1, None)
+                .is_ok()
+        );
+        let error = snapshot
+            .write_png_sequence(&path, AnimationOptions::default())
+            .unwrap_err();
+        assert!(error.to_string().contains("cannot render frame 1"));
+        assert!(!path.exists());
     }
 
     #[test]

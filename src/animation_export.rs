@@ -1,0 +1,640 @@
+use std::io::{self, Write};
+
+use serde::Serialize;
+
+use super::{Document, MAX_FILE_BYTES, png_render::PngPlan, timeline::Keyframe};
+
+/// Maximum number of frames in one APNG or PNG sequence export.
+pub const ANIMATION_MAX_FRAMES: u32 = 600;
+/// Maximum total output pixel count in one animated export.
+pub const ANIMATION_MAX_PIXELS: u64 = 240_000_000;
+/// Maximum compressed APNG byte size.
+pub const APNG_MAX_BYTES: u64 = MAX_FILE_BYTES;
+const MAX_SVG_WORK_BYTES: usize = 256 * 1024 * 1024;
+
+/// Artboard and inclusive zero-based frame range for a raster animation export.
+#[derive(Clone, Copy, Debug)]
+pub struct AnimationOptions<'a> {
+    pub board: Option<&'a str>,
+    pub scale: u32,
+    pub background: Option<&'a str>,
+    pub from: Option<u32>,
+    pub to: Option<u32>,
+}
+
+impl Default for AnimationOptions<'_> {
+    fn default() -> Self {
+        Self {
+            board: None,
+            scale: 1,
+            background: None,
+            from: None,
+            to: None,
+        }
+    }
+}
+
+/// Dimensions, range and encoded size of a completed export.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct AnimationExport {
+    pub width: u32,
+    pub height: u32,
+    pub from: u32,
+    pub to: u32,
+    pub frames: u32,
+    pub fps: f64,
+    pub bytes: u64,
+}
+
+pub(super) struct AnimationPlan<'a> {
+    png: PngPlan<'a>,
+    pub(super) summary: AnimationExport,
+    svg_budget: usize,
+}
+
+impl<'a> AnimationPlan<'a> {
+    pub(super) fn new(document: &Document, options: AnimationOptions<'a>) -> Result<Self, String> {
+        let timeline = document.require_timeline()?;
+        let from = options.from.unwrap_or(0);
+        let to = options.to.unwrap_or(timeline.frames - 1);
+        if from >= timeline.frames || to >= timeline.frames || from > to {
+            return Err(format!(
+                "expected an inclusive frame range within 0–{}",
+                timeline.frames - 1
+            ));
+        }
+        let frames = to - from + 1;
+        if frames > ANIMATION_MAX_FRAMES {
+            return Err(format!(
+                "animated export exceeds {ANIMATION_MAX_FRAMES} frames"
+            ));
+        }
+        let png = PngPlan::new(document, options.board, options.scale, options.background)?;
+        if u64::from(frames) * png.pixels > ANIMATION_MAX_PIXELS {
+            return Err(format!(
+                "animated export exceeds {ANIMATION_MAX_PIXELS} total output pixels"
+            ));
+        }
+        if u64::from(frames) * png.source_pixels > ANIMATION_MAX_PIXELS {
+            return Err(format!(
+                "animated export exceeds {ANIMATION_MAX_PIXELS} total source image pixels"
+            ));
+        }
+        Ok(Self {
+            summary: AnimationExport {
+                width: png.width,
+                height: png.height,
+                from,
+                to,
+                frames,
+                fps: timeline.fps,
+                bytes: 0,
+            },
+            png,
+            svg_budget: MAX_SVG_WORK_BYTES,
+        })
+    }
+
+    fn frame_pixels(&mut self, document: &Document, frame: u32) -> Result<Vec<u8>, String> {
+        document
+            .at_frame(frame)
+            .and_then(|evaluated| {
+                self.png
+                    .render_pixels(&evaluated, Some(&mut self.svg_budget))
+            })
+            .map_err(|error| format!("cannot render frame {frame}: {error}"))
+    }
+
+    pub(super) fn frame_png(&mut self, document: &Document, frame: u32) -> Result<Vec<u8>, String> {
+        let pixels = self.frame_pixels(document, frame)?;
+        super::png_render::encode_png(self.summary.width, self.summary.height, pixels)
+    }
+}
+
+impl Document {
+    /// Renders the requested timeline range to an APNG. Zero plays loops indefinitely.
+    pub fn render_apng(
+        &self,
+        options: AnimationOptions<'_>,
+        loops: u32,
+    ) -> Result<Vec<u8>, String> {
+        self.apng_export(options, loops).map(|(bytes, _)| bytes)
+    }
+
+    /// Renders an APNG while polling for cancellation before each render and encode.
+    pub fn render_apng_cancellable(
+        &self,
+        options: AnimationOptions<'_>,
+        loops: u32,
+        is_cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<u8>, String> {
+        self.encode_apng(options, loops, is_cancelled)
+            .map(|(bytes, _)| bytes)
+    }
+
+    pub(super) fn apng_export(
+        &self,
+        options: AnimationOptions<'_>,
+        loops: u32,
+    ) -> Result<(Vec<u8>, AnimationExport), String> {
+        self.encode_apng(options, loops, || false)
+    }
+
+    fn encode_apng(
+        &self,
+        options: AnimationOptions<'_>,
+        loops: u32,
+        mut is_cancelled: impl FnMut() -> bool,
+    ) -> Result<(Vec<u8>, AnimationExport), String> {
+        let mut plan = AnimationPlan::new(self, options)?;
+        let mut summary = plan.summary;
+        let frame_delay = delay_fraction(summary.fps);
+        let holds = apng_holds(self, summary.from, summary.to, frame_delay);
+        let stored_frames = holds.iter().map(|hold| hold.delays.len() as u32).sum();
+
+        let mut data = LimitedPng::default();
+        let mut encoder = png::Encoder::new(&mut data, summary.width, summary.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        encoder
+            .set_animated(stored_frames, loops)
+            .map_err(encode_error)?;
+        encoder
+            .set_blend_op(png::BlendOp::Source)
+            .map_err(encode_error)?;
+        encoder
+            .set_dispose_op(png::DisposeOp::None)
+            .map_err(encode_error)?;
+        let mut writer = encoder.write_header().map_err(encode_error)?;
+        for hold in holds {
+            if is_cancelled() {
+                return Err("APNG export cancelled".into());
+            }
+            let rgba = plan.frame_pixels(self, hold.frame)?;
+            for (numerator, denominator) in hold.delays {
+                if is_cancelled() {
+                    return Err("APNG export cancelled".into());
+                }
+                writer
+                    .set_frame_delay(numerator, denominator)
+                    .map_err(encode_error)?;
+                writer.write_image_data(&rgba).map_err(encode_error)?;
+            }
+        }
+        writer.finish().map_err(encode_error)?;
+        summary.bytes = data.bytes.len() as u64;
+        Ok((data.bytes, summary))
+    }
+}
+
+struct ApngHold {
+    frame: u32,
+    delays: Vec<(u16, u16)>,
+}
+
+fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) -> Vec<ApngHold> {
+    let frames = (to - from + 1) as usize;
+    let mut changes = vec![false; frames];
+    // A channel may be sparse. Only pairs of keys on the same channel
+    // determine its slope. Mark each frame reached along a changing pair.
+    let channels: [fn(&Keyframe) -> Option<f64>; 3] = [|key| key.x, |key| key.y, |key| key.opacity];
+    for layer in &document.layers {
+        for channel in channels {
+            let mut previous: Option<(u32, f64)> = None;
+            for key in &layer.keyframes {
+                let Some(value) = channel(key) else { continue };
+                if let Some((start, prior)) = previous
+                    && prior != value
+                {
+                    let begin = (start + 1).max(from + 1);
+                    let end = key.frame.min(to);
+                    if begin <= end {
+                        changes[(begin - from) as usize..=(end - from) as usize].fill(true);
+                    }
+                }
+                if key.frame >= to {
+                    break;
+                }
+                previous = Some((key.frame, value));
+            }
+        }
+    }
+
+    let mut holds = Vec::new();
+    let mut start = from;
+    for (index, changed) in changes.into_iter().chain([true]).enumerate() {
+        if changed {
+            let end = from + index as u32;
+            holds.push(ApngHold {
+                frame: start,
+                delays: hold_delays(end - start, frame_delay),
+            });
+            start = end;
+        }
+    }
+    holds
+}
+
+fn hold_delays(mut frames: u32, (numerator, denominator): (u16, u16)) -> Vec<(u16, u16)> {
+    let mut delays = Vec::new();
+    while frames != 0 {
+        // Long holds can overflow the numerator field, even after reduction.
+        // Split into the longest exact chunks and reuse the rendered pixels.
+        let (chunk, delay) = (1..=frames)
+            .rev()
+            .find_map(|count| {
+                reduced_delay(
+                    u64::from(numerator) * u64::from(count),
+                    u64::from(denominator),
+                )
+                .map(|delay| (count, delay))
+            })
+            .expect("one frame always fits APNG delay fields");
+        delays.push(delay);
+        frames -= chunk;
+    }
+    delays
+}
+
+fn reduced_delay(numerator: u64, denominator: u64) -> Option<(u16, u16)> {
+    let (mut a, mut b) = (numerator, denominator);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    Some((
+        u16::try_from(numerator / a).ok()?,
+        u16::try_from(denominator / a).ok()?,
+    ))
+}
+
+fn encode_error(error: png::EncodingError) -> String {
+    format!("cannot encode APNG: {error}")
+}
+
+fn delay_fraction(fps: f64) -> (u16, u16) {
+    // Prefer the actual decimal rate when its reciprocal fits APNG's fields.
+    let text = fps.to_string();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    if let Some(numerator) = 10_u64.checked_pow(fraction.len() as u32)
+        && let Ok(whole) = whole.parse::<u64>()
+        && let Some(base) = whole.checked_mul(numerator)
+        && let Some(denominator) = base.checked_add(fraction.parse::<u64>().unwrap_or(0))
+        && let Some(delay) = reduced_delay(numerator, denominator)
+    {
+        return delay;
+    }
+
+    // Other rates need a nearby fraction. Delays are at most one second,
+    // so searching denominators also bounds the numerator.
+    let target = fps.recip();
+    let mut best = (1, 1);
+    let mut smallest_error = f64::INFINITY;
+    for denominator in 1..=u16::MAX {
+        let numerator = (target * f64::from(denominator)).round().max(1.0) as u16;
+        let error = (f64::from(numerator) / f64::from(denominator) - target).abs();
+        if error < smallest_error {
+            best = (numerator, denominator);
+            smallest_error = error;
+        }
+    }
+    best
+}
+
+#[derive(Default)]
+struct LimitedPng {
+    bytes: Vec<u8>,
+}
+
+impl Write for LimitedPng {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let limit = APNG_MAX_BYTES as usize;
+        let needed = self
+            .bytes
+            .len()
+            .checked_add(bytes.len())
+            .filter(|size| *size <= limit)
+            .ok_or_else(|| io::Error::other("encoded APNG exceeds 32 MiB"))?;
+        if needed > self.bytes.capacity() {
+            let capacity = self
+                .bytes
+                .capacity()
+                .saturating_mul(2)
+                .max(needed)
+                .min(limit);
+            self.bytes
+                .try_reserve_exact(capacity - self.bytes.len())
+                .map_err(io::Error::other)?;
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn scene(fps: f64) -> Document {
+        let mut doc = Document::new(12, 4).unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"tile","kind":"rectangle","x":0,"y":1,"width":2,"height":2,"fill":"#ff6535"}),
+            json!({"op":"set_timeline","fps":fps,"frames":7}),
+            json!({"op":"set_key","id":"tile","frame":0,"x":0,"opacity":1}),
+            json!({"op":"set_key","id":"tile","frame":6,"x":6,"opacity":0.5}),
+            json!({"op":"add_board","id":"strip","name":"Strip","x":1,"y":0,"width":9,"height":4}),
+        ]).unwrap();
+        doc
+    }
+
+    #[test]
+    fn animated_png_encodes_fractional_delay_loop_count_and_full_source_frames() {
+        let doc = scene(29.97);
+        let options = AnimationOptions {
+            board: Some("strip"),
+            scale: 2,
+            from: Some(1),
+            to: Some(4),
+            ..Default::default()
+        };
+        let source = doc.inspect();
+        let (bytes, summary) = doc.apng_export(options, 3).unwrap();
+        assert_eq!((summary.width, summary.height), (18, 8));
+        assert_eq!((summary.from, summary.to, summary.frames), (1, 4, 4));
+        assert_eq!(summary.fps, 29.97);
+        assert_eq!(summary.bytes, bytes.len() as u64);
+        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+        let animation = reader.info().animation_control.unwrap();
+        assert_eq!((animation.num_frames, animation.num_plays), (4, 3));
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        for index in 1..=4 {
+            let frame = reader.next_frame(&mut rgba).unwrap();
+            let control = reader.info().frame_control.unwrap();
+            assert_eq!((frame.width, frame.height), (18, 8));
+            assert_eq!((control.x_offset, control.y_offset), (0, 0));
+            assert_eq!((control.delay_num, control.delay_den), (100, 2997));
+            assert_eq!(control.blend_op, png::BlendOp::Source);
+            assert_eq!(control.dispose_op, png::DisposeOp::None);
+            let static_png = doc
+                .at_frame(index)
+                .unwrap()
+                .render_png(Some("strip"), 2, None)
+                .unwrap();
+            let mut comparison = png::Decoder::new(Cursor::new(static_png))
+                .read_info()
+                .unwrap();
+            let mut expected = vec![0; comparison.output_buffer_size().unwrap()];
+            comparison.next_frame(&mut expected).unwrap();
+            assert_eq!(rgba, expected, "frame {index}");
+        }
+        assert!(reader.next_frame(&mut rgba).is_err());
+        assert_eq!(doc.inspect(), source);
+    }
+
+    #[test]
+    fn single_frame_range_still_encodes_animation_and_background() {
+        let doc = scene(12.0);
+        let bytes = doc
+            .render_apng(
+                AnimationOptions {
+                    from: Some(6),
+                    to: Some(6),
+                    background: Some("#ffffff"),
+                    ..Default::default()
+                },
+                0,
+            )
+            .unwrap();
+        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut rgba).unwrap();
+        assert_eq!(&rgba[..4], &[255; 4]);
+        let animation = reader.info().animation_control.unwrap();
+        let frame = reader.info().frame_control.unwrap();
+        assert_eq!((animation.num_frames, animation.num_plays), (1, 0));
+        assert_eq!((frame.delay_num, frame.delay_den), (1, 12));
+    }
+
+    #[test]
+    fn merges_baseline_holds_to_thirteen_images_without_changing_logical_duration() {
+        let mut doc = Document::new(144, 96).unwrap();
+        doc.edit(&[
+            json!({"op":"create","kind":"rectangle","id":"badge","x":2,"y":4,
+                "width":16,"height":12,"fill":"#ff6535"}),
+            json!({"op":"set_timeline","fps":12,"frames":24}),
+            json!({"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1}),
+            json!({"op":"set_key","id":"badge","frame":15,"x":104,"y":60,"opacity":0.25}),
+        ])
+        .unwrap();
+        let (bytes, summary) = doc.apng_export(AnimationOptions::default(), 0).unwrap();
+        assert_eq!(summary.frames, 24);
+        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+        assert_eq!(reader.info().animation_control.unwrap().num_frames, 13);
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        let mut twelfths = 0;
+        for index in 0..13 {
+            reader.next_frame(&mut rgba).unwrap();
+            let control = reader.info().frame_control.unwrap();
+            let expected = match index {
+                0 => (1, 3),
+                12 => (3, 4),
+                _ => (1, 12),
+            };
+            assert_eq!((control.delay_num, control.delay_den), expected);
+            twelfths += 12 * u32::from(control.delay_num) / u32::from(control.delay_den);
+        }
+        assert_eq!(twelfths, 24);
+    }
+
+    #[test]
+    fn static_and_sparse_channels_compile_only_true_holds() {
+        let mut doc = Document::new(16, 12).unwrap();
+        doc.edit(&[
+            json!({"op":"create","kind":"rectangle","id":"tile","x":0,"y":1,"width":2,"height":2}),
+            json!({"op":"set_timeline","fps":12,"frames":16}),
+        ])
+        .unwrap();
+        let bytes = doc.render_apng(AnimationOptions::default(), 0).unwrap();
+        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+        assert_eq!(reader.info().animation_control.unwrap().num_frames, 1);
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut rgba).unwrap();
+        let control = reader.info().frame_control.unwrap();
+        assert_eq!((control.delay_num, control.delay_den), (4, 3));
+
+        doc.edit(&[
+            json!({"op":"set_key","id":"tile","frame":0,"x":1}),
+            json!({"op":"set_key","id":"tile","frame":3,"x":1,"opacity":0.25}),
+            json!({"op":"set_key","id":"tile","frame":5,"x":4}),
+            json!({"op":"set_key","id":"tile","frame":7,"opacity":0.25}),
+            json!({"op":"set_key","id":"tile","frame":9,"opacity":1}),
+        ])
+        .unwrap();
+        let holds = apng_holds(&doc, 1, 11, (1, 12));
+        let delay_pairs: Vec<_> = holds
+            .into_iter()
+            .map(|hold| (hold.frame, hold.delays))
+            .collect();
+        assert_eq!(
+            delay_pairs,
+            [
+                (1, vec![(1, 4)]),
+                (4, vec![(1, 12)]),
+                (5, vec![(1, 4)]),
+                (8, vec![(1, 12)]),
+                (9, vec![(1, 4)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn splits_overlong_holds_without_rounding_their_timing() {
+        let delays = hold_delays(600, (1000, 1001));
+        assert!(delays.len() > 1);
+        let mut logical_frames = 0;
+        for (n, d) in delays {
+            let scaled = u64::from(n) * 1001;
+            let denominator = u64::from(d) * 1000;
+            assert_eq!(scaled % denominator, 0);
+            logical_frames += scaled / denominator;
+        }
+        assert_eq!(logical_frames, 600);
+        assert_eq!(hold_delays(24, (1, 12)), [(2, 1)]);
+    }
+
+    #[test]
+    fn cancellation_stops_before_rendering_the_next_frame() {
+        let doc = scene(12.0);
+        let mut polls = 0;
+        let error = doc
+            .render_apng_cancellable(AnimationOptions::default(), 0, || {
+                polls += 1;
+                polls == 3
+            })
+            .unwrap_err();
+        assert_eq!(error, "APNG export cancelled");
+        assert_eq!(polls, 3);
+        assert!(doc.render_apng(AnimationOptions::default(), 0).is_ok());
+    }
+
+    #[test]
+    fn reciprocal_delay_preserves_exact_decimals_and_bounds_other_rates() {
+        assert_eq!(delay_fraction(29.97), (100, 2997));
+        assert_eq!(delay_fraction(1.001), (1000, 1001));
+        assert_eq!(delay_fraction(0.5 + 1.0), (2, 3));
+        assert_eq!(delay_fraction(24.0), (1, 24));
+        let broadcast = 30_000.0 / 1001.0;
+        assert_eq!(delay_fraction(broadcast), (1001, 30_000));
+        let arbitrary = 1.2345678901234_f64;
+        let (n, d) = delay_fraction(arbitrary);
+        assert!((f64::from(n) / f64::from(d) - arbitrary.recip()).abs() < 1e-7);
+    }
+
+    #[test]
+    fn rejects_invalid_ranges_and_preflights_work_limits() {
+        let doc = scene(12.0);
+        for options in [
+            AnimationOptions {
+                from: Some(2),
+                to: Some(1),
+                ..Default::default()
+            },
+            AnimationOptions {
+                to: Some(7),
+                ..Default::default()
+            },
+            AnimationOptions {
+                from: Some(7),
+                ..Default::default()
+            },
+            AnimationOptions {
+                scale: 9,
+                ..Default::default()
+            },
+            AnimationOptions {
+                board: Some("absent"),
+                ..Default::default()
+            },
+            AnimationOptions {
+                background: Some("#xyz"),
+                ..Default::default()
+            },
+        ] {
+            assert!(doc.render_apng(options, 0).is_err());
+        }
+
+        let mut doc = Document::new(1000, 1000).unwrap();
+        assert!(
+            doc.render_apng(AnimationOptions::default(), 0)
+                .unwrap_err()
+                .contains("no timeline")
+        );
+        doc.edit(&[json!({"op":"set_timeline","fps":24,"frames":601})])
+            .unwrap();
+        let result = doc.render_apng(AnimationOptions::default(), 0).unwrap_err();
+        assert!(result.contains("600 frames"));
+        let result = doc
+            .render_apng(
+                AnimationOptions {
+                    to: Some(240),
+                    ..Default::default()
+                },
+                0,
+            )
+            .unwrap_err();
+        assert!(result.contains("total output pixels"));
+
+        let rgba = vec![0; 700 * 700 * 4];
+        let image = crate::png_render::encode_png(700, 700, rgba).unwrap();
+        let mut raster = Document::from_png(&image, "tile").unwrap();
+        raster
+            .edit(&[
+                json!({"op":"set_timeline","fps":24,"frames":600}),
+                json!({"op":"set_board","id":"main","width":1,"height":1}),
+            ])
+            .unwrap();
+        let result = raster
+            .render_apng(AnimationOptions::default(), 0)
+            .unwrap_err();
+        assert!(result.contains("total source image pixels"));
+        let mut plan = AnimationPlan::new(
+            &doc,
+            AnimationOptions {
+                to: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        plan.svg_budget = 1;
+        assert!(
+            plan.frame_pixels(&doc, 0)
+                .unwrap_err()
+                .contains("SVG work limit")
+        );
+    }
+
+    #[test]
+    fn bounded_writer_refuses_a_chunk_that_crosses_the_encoded_limit() {
+        let mut data = LimitedPng {
+            bytes: vec![0; APNG_MAX_BYTES as usize - 1],
+        };
+        assert!(
+            data.write_all(&[1, 2])
+                .unwrap_err()
+                .to_string()
+                .contains("32 MiB")
+        );
+        assert_eq!(data.bytes.len(), APNG_MAX_BYTES as usize - 1);
+        data.write_all(&[3]).unwrap();
+        assert_eq!(data.bytes.len(), APNG_MAX_BYTES as usize);
+        assert!(data.write_all(&[4]).is_err());
+    }
+}

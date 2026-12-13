@@ -4,7 +4,8 @@ mod studio;
 mod video;
 
 use liris::{
-    Document, EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS,
+    ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationOptions, Document,
+    EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS,
     PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile, Snapshot,
 };
 use serde_json::{Value, json};
@@ -431,13 +432,27 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 option("background", "hex-rgb", false),
             ];
             let syntax = if workspace.supports_timeline() {
-                options.push(frame(false));
-                "OUTPUT.png|- [--board ID] [--scale N] [--background #RRGGBB] [--frame N]"
+                options.extend([
+                    frame(false),
+                    json!({"name":"--format","type":"enum","required":false,"values":["apng","sequence"]}),
+                    option("from", "zero-based-frame", false),
+                    option("to", "zero-based-frame", false),
+                    json!({"name":"--loop","type":"nonnegative-integer","required":false,"default":0,"maximum":u32::MAX}),
+                ]);
+                "OUTPUT.png|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N | --format apng|sequence [--from N] [--to N] [--loop N]]"
             } else {
                 "OUTPUT.png|- [--board ID] [--scale N] [--background #RRGGBB]"
             };
             (
-                vec![argument("output", "png-file-or-stdout", true)],
+                vec![argument(
+                    "output",
+                    if workspace.supports_timeline() {
+                        "png-file-directory-or-stdout"
+                    } else {
+                        "png-file-or-stdout"
+                    },
+                    true,
+                )],
                 options,
                 syntax,
                 "drawing.json drawing.png --scale 2 --background '#ffffff'".into(),
@@ -670,12 +685,19 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 description["frame_behavior"] = json!(
                     "The default renders the base artwork. Supply --frame N to evaluate an existing timeline at a zero-based frame below the frame count."
                 );
-                description["examples"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!(format!(
-                        "liris {namespace} render scene.json frame.png --frame 9"
-                    )));
+                description["animation_behavior"] = json!(
+                    "With --format apng or sequence, export the whole timeline or an inclusive zero-based range. --loop sets the APNG playback count and 0 repeats forever. Use - for APNG bytes on stdout. Sequences require a new directory and use one-based filenames such as frame_00001.png."
+                );
+                description["animation_limits"] = json!({
+                    "maximum_frames": ANIMATION_MAX_FRAMES,
+                    "maximum_total_pixels": ANIMATION_MAX_PIXELS,
+                    "maximum_apng_bytes": APNG_MAX_BYTES
+                });
+                description["examples"].as_array_mut().unwrap().extend([
+                    json!(format!("liris {namespace} render scene.json frame.png --frame 9")),
+                    json!(format!("liris {namespace} render scene.json animation.png --format apng --loop 0")),
+                    json!(format!("liris {namespace} render scene.json frames --format sequence --from 6 --to 9")),
+                ]);
             }
         }
         "apply" => {
@@ -752,7 +774,7 @@ fn help(workspace: Workspace) -> Value {
     });
     if workspace.supports_timeline() {
         help["timeline_options"] = json!(
-            "Set the frame rate and count with set-timeline. Set or remove layer keys, then sample or render --frame N. Default inspect and exports use the base artwork."
+            "Set the frame rate and count with set-timeline. Set or remove layer keys, then sample or render --frame N. Use render --format apng or sequence for a frame range. Default inspect and exports use the base artwork."
         );
     }
     if workspace == Workspace::Draw {
@@ -1004,66 +1026,107 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
     v["op"] = json!(op.replace('-', "_"));
     Ok(vec![v])
 }
+#[derive(Clone, Copy)]
+enum AnimationFormat {
+    Apng,
+    Sequence,
+}
+
+fn write_binary_stdout(data: &[u8]) -> Result<Option<Value>> {
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(data)
+        .and_then(|()| stdout.flush())
+        .map_err(|error| error.to_string())?;
+    Ok(None)
+}
+
 fn render_png(
     workspace: Workspace,
     mut snapshot: Snapshot,
     args: &[String],
 ) -> Result<Option<Value>> {
-    let [target, options @ ..] = args else {
+    let [target, flags @ ..] = args else {
         return Err(format!(
-            "Expected a PNG output file or -. Run liris {} render --help",
+            "Expected an output path or -. Run liris {} render --help",
             workspace.name()
         ));
     };
-    if !options.len().is_multiple_of(2) {
+    if !flags.len().is_multiple_of(2) {
         return Err("Expected a value for each render option".into());
     }
-    let mut board = None;
     let mut scale = None;
     let mut frame = None;
-    let mut background = None;
-    for pair in options.chunks_exact(2) {
+    let mut format = None;
+    let mut loops = None;
+    let mut options = AnimationOptions::default();
+    let animated = workspace.supports_timeline();
+    for pair in flags.chunks_exact(2) {
         let value = pair[1].as_str();
         match pair[0].as_str() {
-            "--board" if board.is_none() => board = Some(value),
-            "--background" if background.is_none() => background = Some(value),
+            "--board" if options.board.is_none() => options.board = Some(value),
+            "--background" if options.background.is_none() => options.background = Some(value),
             "--scale" if scale.is_none() => {
                 scale = Some(value.parse::<u32>().map_err(|_| {
                     format!("PNG scale must be an integer from 1 to {PNG_MAX_SCALE}")
                 })?);
             }
-            "--frame" if workspace.supports_timeline() => {
-                if frame.is_some() {
-                    return Err("Repeated render option --frame".into());
-                }
-                frame = Some(video::frame_number(value)?);
+            "--frame" if animated && frame.is_none() => frame = Some(video::frame_number(value)?),
+            "--from" if animated && options.from.is_none() => {
+                options.from = Some(video::frame_number(value)?)
+            }
+            "--to" if animated && options.to.is_none() => {
+                options.to = Some(video::frame_number(value)?)
+            }
+            "--loop" if animated && loops.is_none() => loops = Some(video::loop_count(value)?),
+            "--format" if animated && format.is_none() => {
+                format = Some(match value {
+                    "apng" => AnimationFormat::Apng,
+                    "sequence" => AnimationFormat::Sequence,
+                    _ => return Err("Render format must be apng or sequence".into()),
+                });
             }
             flag @ ("--board" | "--scale" | "--background") => {
+                return Err(format!("Repeated render option {flag}"));
+            }
+            flag @ ("--frame" | "--from" | "--to" | "--loop" | "--format") if animated => {
                 return Err(format!("Repeated render option {flag}"));
             }
             flag => return Err(format!("Unknown render option {flag}")),
         }
     }
+    options.scale = scale.unwrap_or(1);
+    if let Some(format) = format {
+        if frame.is_some() {
+            return Err("--frame cannot be combined with --format apng or sequence".into());
+        }
+        return render_animation(&snapshot, target, options, format, loops);
+    }
+    if options.from.is_some() || options.to.is_some() || loops.is_some() {
+        return Err("--from, --to, and --loop require an animated render format".into());
+    }
     if let Some(frame) = frame {
         snapshot.document = snapshot.document.at_frame(frame)?;
     }
-    let scale = scale.unwrap_or(1);
     if target == "-" {
-        let data = snapshot.document.render_png(board, scale, background)?;
-        let mut stdout = io::stdout().lock();
-        stdout
-            .write_all(&data)
-            .and_then(|()| stdout.flush())
-            .map_err(|error| error.to_string())?;
-        return Ok(None);
+        let data =
+            snapshot
+                .document
+                .render_png(options.board, options.scale, options.background)?;
+        return write_binary_stdout(&data);
     }
 
     let bytes = snapshot
-        .write_png(Path::new(target), board, scale, background)
+        .write_png(
+            Path::new(target),
+            options.board,
+            options.scale,
+            options.background,
+        )
         .map_err(|error| error.to_string())?;
     let mut result =
-        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"scale":scale});
-    if let Some(board) = board {
+        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"scale":options.scale});
+    if let Some(board) = options.board {
         result["board"] = json!(board);
     }
     if let Some(frame) = frame {
@@ -1072,6 +1135,48 @@ fn render_png(
     Ok(Some(result))
 }
 
+fn render_animation(
+    snapshot: &Snapshot,
+    target: &str,
+    options: AnimationOptions<'_>,
+    format: AnimationFormat,
+    loops: Option<u32>,
+) -> Result<Option<Value>> {
+    let path = Path::new(target);
+    let (report, name) = match format {
+        AnimationFormat::Apng => {
+            if target == "-" {
+                let data = snapshot.document.render_apng(options, loops.unwrap_or(0))?;
+                return write_binary_stdout(&data);
+            }
+            (
+                snapshot.write_apng(path, options, loops.unwrap_or(0)),
+                "apng",
+            )
+        }
+        AnimationFormat::Sequence => {
+            if loops.is_some() {
+                return Err("--loop applies only to APNG export".into());
+            }
+            if target == "-" {
+                return Err("A PNG sequence requires a new output directory".into());
+            }
+            (snapshot.write_png_sequence(path, options), "sequence")
+        }
+    };
+    let mut result = json!(report.map_err(|error| error.to_string())?);
+    result["revision"] = json!(snapshot.revision);
+    result["output"] = json!(target);
+    result["format"] = json!(name);
+    result["scale"] = json!(options.scale);
+    if let Some(board) = options.board {
+        result["board"] = json!(board);
+    }
+    if matches!(format, AnimationFormat::Apng) {
+        result["loop"] = json!(loops.unwrap_or(0));
+    }
+    Ok(Some(result))
+}
 fn run() -> Result<Option<Value>> {
     let mut input = env::args().skip(1).collect::<Vec<_>>();
     if input.first().is_some_and(|arg| arg == "studio") {
