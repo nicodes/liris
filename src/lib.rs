@@ -39,7 +39,10 @@ pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectF
 pub use raster::PNG_IMPORT_MAX_BYTES;
 use raster::{Adjustment, AssetRecord, Assets, Raster};
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
-pub use sculpt::{OBJ_IMPORT_MAX_BYTES, ObjPlacement};
+pub use sculpt::{
+    OBJ_IMPORT_MAX_BYTES, ObjPlacement, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS,
+    SculptRenderOptions,
+};
 pub use timeline::VideoAudioRange;
 use timeline::{KeyProperty, Keyframe, Timeline};
 

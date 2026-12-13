@@ -29,7 +29,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
     AnimationOptions, Artboard, DOCX_IMPORT_MAX_BYTES, Document, EditBatch, MAX_FILE_BYTES,
     OBJ_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError,
-    ProjectFile, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
+    ProjectFile, SculptRenderOptions, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -158,6 +158,10 @@ pub(super) fn help() -> Value {
             "place":"POST [PROJECT_PREFIX]/place-obj?revision=N",
             "mesh":"GET [PROJECT_PREFIX]/mesh.json?revision=N",
             "export":"GET [PROJECT_PREFIX]/export.obj?revision=N",
+            "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|wire|uv&projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&background=transparent|%23RRGGBB]",
+            "png_media_type":PNG,
+            "maximum_png_pixels":liris::SCULPT_PNG_MAX_PIXELS,
+            "png_options":crate::sculpt_cli::render_option_help(),
             "upload_media_type":TXT,
             "export_media_type":OBJ,
             "maximum_upload_bytes":OBJ_IMPORT_MAX_BYTES,
@@ -482,6 +486,30 @@ impl Studio {
         // accumulate completed PNG buffers while another export renders.
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(media, body, &filename)
+    }
+
+    fn sculpt_png(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        options: &SculptRenderOptions,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = snapshot
+            .document
+            .render_mesh_png(options)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(PNG, body, &export_filename(&info.filename, None, ".png"))
     }
 
     fn mesh(
@@ -1092,6 +1120,45 @@ struct PngOptions {
     background: Option<String>,
 }
 
+fn parse_sculpt_png_query(query: Option<&str>) -> ApiResult<(u64, SculptRenderOptions)> {
+    let mut revision = None;
+    let mut options = Vec::new();
+    let query = query.ok_or_else(|| ApiError::invalid("Sculpt PNG requires revision=N"))?;
+    for pair in query.split('&') {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| ApiError::invalid("Expected Sculpt PNG query keys and values"))?;
+        let key = percent_decode_str(key)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid Sculpt PNG query key"))?;
+        let value = percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid Sculpt PNG query value"))?;
+        if key == "revision" {
+            if revision.is_some() {
+                return Err(ApiError::invalid("Repeated Sculpt PNG revision"));
+            }
+            revision = Some(
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+                    .ok_or_else(|| ApiError::invalid("Expected a nonnegative integer revision"))?,
+            );
+        } else {
+            options.push((key, value));
+        }
+    }
+    let revision = revision.ok_or_else(|| ApiError::invalid("Sculpt PNG requires revision=N"))?;
+    let options = crate::sculpt_cli::render_options(
+        options
+            .iter()
+            .map(|(key, value)| (key.as_ref(), value.as_ref())),
+    )
+    .map_err(ApiError::invalid)?;
+    Ok((revision, options))
+}
+
 fn parse_png_query(query: Option<&str>, animated: bool) -> ApiResult<PngOptions> {
     let mut board = None;
     let mut frame = None;
@@ -1415,6 +1482,19 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     })?;
                 return blocking(move || studio.mesh(project.as_deref(), revision, obj, slot))
                     .await;
+            }
+            if endpoint == "sculpt.png" {
+                let (revision, options) = parse_sculpt_png_query(parts.uri.query())?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another PNG. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.sculpt_png(project.as_deref(), revision, &options, slot)
+                })
+                .await;
             }
             if matches!(endpoint, "export.png" | "export.apng") {
                 let options = parse_png_query(parts.uri.query(), endpoint == "export.apng")?;

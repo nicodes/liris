@@ -12,8 +12,9 @@ use liris::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
     AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, AnimationOptions, DOCX_IMPORT_MAX_BYTES, Document,
     EditBatch, MAX_FILE_BYTES, OBJ_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION,
-    PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile, Snapshot,
-    TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
+    PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile,
+    SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, Snapshot, TXT_IMPORT_MAX_BYTES,
+    WAV_IMPORT_MAX_BYTES,
 };
 use serde_json::{Value, json};
 use std::{
@@ -604,6 +605,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "OUTPUT.svg|- [--board ID] or DIRECTORY --range 1-3,5",
             "drawing.json drawing.svg".into(),
         ),
+        "render" if workspace == Workspace::Sculpt => (
+            vec![argument("output", "png-file-or-stdout", true)],
+            sculpt_cli::render_option_help(),
+            sculpt_cli::RENDER_SYNTAX,
+            "scene.json mesh.png --view shaded --projection perspective".into(),
+        ),
         "render" => {
             let mut options = vec![
                 option("board", "board-id", false),
@@ -1012,6 +1019,25 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "Shows the base layer properties and any stored timeline keys. Use sample to evaluate a frame."
             );
         }
+        "render" if workspace == Workspace::Sculpt => {
+            description["behavior"] = json!(
+                "Renders the saved mesh as a PNG. Shaded and wireframe views use the saved mesh transform and camera angles in degrees. The UV view uses UV coordinates and zoom. Use - to write raw PNG bytes to stdout. File output refuses existing destinations."
+            );
+            description["limits"] = json!({
+                "maximum_width": SCULPT_PNG_MAX_DIMENSION,
+                "maximum_height": SCULPT_PNG_MAX_DIMENSION,
+                "maximum_pixels": SCULPT_PNG_MAX_PIXELS
+            });
+            description["file_response"] = json!([
+                "revision",
+                "output",
+                "bytes",
+                "width",
+                "height",
+                "view",
+                "projection"
+            ]);
+        }
         "render" => {
             description["behavior"] = json!(
                 "Renders the first artboard or --board ID as straight RGBA8 PNG. The default background is transparent. An opaque background uses #RRGGBB. Use - for PNG bytes on stdout. A file export refuses existing destinations."
@@ -1168,6 +1194,9 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Sculpt {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
+        help["raster_options"] = json!(
+            "Use render to export shaded, wireframe or UV views of the saved mesh as PNG. See render --help for camera options and image size limits."
+        );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Docs {
         help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
@@ -1770,6 +1799,9 @@ fn run() -> Result<Option<Value>> {
             };
         }
         if op == "render" {
+            if workspace == Workspace::Sculpt {
+                return sculpt_cli::render(&snapshot, args);
+            }
             return render_png(workspace, snapshot, args);
         }
         if op == "sample" {

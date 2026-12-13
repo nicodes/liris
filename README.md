@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fc55685ec3a6e65228646de0143b2ba67d750c455dbca909b5461c609f173044 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 34940e37d7e5fda0e04b981afc2652d4cc73dd2d6833d215825109ce36267295 -->
 
 # Liris
 
@@ -285,6 +285,18 @@ liris sculpt undo lake.json
 Each project holds one mesh. Remove it before placing another. Use `-` for OBJ input or output on standard streams. Export writes triangles with the saved transform applied. Material names are preserved. Liris does not load external material libraries or texture images. Missing UVs receive a generated projection. The overlap percentage is an estimate and can be unavailable for very complex or degenerate UVs.
 
 OBJ input and output are limited to 8 MiB each. Use triangles or convex polygons with at most 64 corners. The mesh limits are 80,000 vertices after splitting seams, 120,000 triangles and 256 material names. A triangulated export can be larger than its input.
+
+### Render a mesh preview
+
+Choose **Perspective** to switch from the default orthographic view. Use **PNG** beside **Export OBJ** to download the current view with a transparent or solid background. Studio uses the saved mesh and leaves out viewport guides. **CLI setup** shows the equivalent command for the current camera.
+
+```sh
+liris sculpt render model.json shaded.png --projection perspective --yaw 45 --pitch 15
+liris sculpt render model.json edges.png --view wire --background '#20242d'
+liris sculpt render model.json layout.png --view uv --width 1024 --height 1024
+```
+
+Use `-` for PNG on standard output. The CLI defaults to a transparent 960 × 720 shaded image. The 3D views take `--projection ortho` or `--projection perspective`. Yaw and pitch are in degrees. At zero the camera looks toward the mesh from positive Z. UV view uses the texture coordinates. All views accept `--zoom` from 0.25 through 12. Each side can be 1 to 4,096 pixels, with up to 4,194,304 pixels total. If overlapping faces exceed the rendering work limit, try a smaller output size or lower zoom.
 
 ## Write in Docs
 

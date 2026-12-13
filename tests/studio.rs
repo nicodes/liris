@@ -2277,3 +2277,105 @@ fn studio_obj_routes_share_revisioned_meshes_with_cli() {
         b"",
     ).assert_status(403);
 }
+
+#[test]
+fn studio_sculpt_png_is_revisioned_and_matches_cli_bytes() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/sculpt.png?revision=0").assert_status(422);
+    let obj = support::TRIANGLE_OBJ;
+    let imported = studio.raw(
+        &format!(
+            "POST /import-obj HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: text/plain\r\nX-Liris-Filename: Triangle.OBJ\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, obj.len(),
+        ),
+        obj,
+    );
+    imported.assert_status(201);
+    let info = imported.json();
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let get = |path: &str| studio.get(&format!("{prefix}{path}"));
+    let project_name = get("/setup").json()["project"].as_str().unwrap().to_owned();
+    let project = PathBuf::from(&project_name);
+    let before = fs::read(&project).unwrap();
+    let flags = [
+        "--width",
+        "144",
+        "--height",
+        "100",
+        "--view",
+        "wire",
+        "--projection",
+        "perspective",
+        "--yaw",
+        "21.5",
+        "--pitch",
+        "-5.5",
+        "--zoom",
+        "2",
+        "--background",
+        "#124578",
+    ];
+    let query = "width=144&height=100&view=wire&projection=perspective&yaw=21.5&pitch=-5.5&zoom=2&background=%23124578";
+    let png = get(&format!("/sculpt.png?revision=0&{query}"));
+    png.assert_status(200);
+    assert!(png.headers.contains("content-type: image/png"));
+    assert!(
+        png.headers
+            .contains("content-disposition: attachment; filename=\"triangle.png\"")
+    );
+    assert!(png.headers.contains("cache-control: no-store"));
+    let cli = workspace
+        .liris()
+        .args(["sculpt", "render", &project_name, "-"])
+        .args(flags)
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(png.body, cli.stdout);
+    assert_eq!(fs::read(&project).unwrap(), before);
+
+    for invalid in [
+        "",
+        "?width=144",
+        "?revision=-1",
+        "?revision=0&revision=0",
+        "?revision=0&width=200&%77idth=300",
+        "?revision=0&height=1.5",
+        "?revision=0&width=4096&height=4096",
+        "?revision=0&view=solid",
+        "?revision=0&projection=foo",
+        "?revision=0&yaw=NaN",
+        "?revision=0&pitch=91",
+        "?revision=0&zoom=13",
+        "?revision=0&background=%23abc",
+        "?revision=0&background=%ZZ",
+        "?revision=0&frame=0",
+        "?revision=0&",
+    ] {
+        get(&format!("/sculpt.png{invalid}")).assert_status(400);
+    }
+
+    studio
+        .post(
+            &format!("{prefix}/apply"),
+            json!({"revision": 0, "changes": [
+                {"op":"set_mesh","rotate_y":60}
+            ]}),
+        )
+        .assert_status(200);
+    get(&format!("/sculpt.png?revision=0&{query}")).assert_status(409);
+    let revised = get(&format!("/sculpt.png?revision=1&{query}"));
+    revised.assert_status(200);
+    assert_ne!(revised.body, png.body);
+    studio.get("/sculpt.png?revision=0").assert_status(422);
+    studio.raw(
+        &format!("GET {prefix}/sculpt.png?revision=1 HTTP/1.1\r\nHost: {}\r\nOrigin: http://example.org\r\n\r\n", studio.authority),
+        b"",
+    ).assert_status(403);
+}

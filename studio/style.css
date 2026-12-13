@@ -660,3 +660,32 @@ dialog button{background:#ffffff0d}
   #sculpt-hint{bottom:9px;left:8px;font-size:10px;max-width:calc(100% - 80px)}
   #sculpt-axis{bottom:7px;right:6px;width:62px;height:62px}
 }
+
+#sculpt-exports{display:flex;align-items:stretch}
+#sculpt-export{border-radius:var(--r) 0 0 var(--r)}
+#sculpt-png-settings{border-radius:0 var(--r) var(--r) 0;border-left:1px solid #ffffff40;padding-inline:8px}
+#sculpt-png-settings .i{width:13px;height:13px}
+.sculpt-bar .sculpt-projection{gap:5px;margin-right:3px;padding:6px 8px;font-size:11px}
+.sculpt-bar .sculpt-projection[aria-pressed="true"]{background:#354457;color:#e5f3ff}
+#sculpt-png-export{inset:55px 12px auto auto;margin:0;width:min(282px,calc(100vw - 24px));max-height:calc(100dvh - 70px);
+  overflow:auto;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:12px;box-shadow:0 10px 30px #0007}
+#sculpt-png-export h2{font-size:14px;font-weight:650;margin-bottom:4px}
+#sculpt-png-camera{font-size:11px;margin-bottom:11px}
+#sculpt-png-form{display:grid;gap:9px}
+.sculpt-png-dimensions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sculpt-png-dimensions label{min-width:0;display:grid;gap:4px}
+.sculpt-png-dimensions input,.sculpt-png-field select{width:100%;min-width:0;padding:6px 8px;border:1px solid var(--line);
+  border-radius:5px;background:var(--input);color:var(--ink);font:inherit}
+.sculpt-png-field{display:grid;grid-template-columns:1fr 116px;align-items:center;gap:8px}
+.sculpt-png-field select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#sculpt-png-form p{font-size:11px;line-height:1.4;overflow-wrap:anywhere}
+#sculpt-png-error{color:#ffb7b2}
+.sculpt-png-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.sculpt-png-actions .cta{padding:7px 10px}
+@container (max-width:640px){
+  #sculpt-png-export{top:49px;right:8px;width:min(282px,calc(100vw - 16px))}
+  #sculpt-png-settings{padding-inline:5px}
+  #sculpt-png-settings span{font-size:10px;margin-right:2px}
+  .sculpt-bar .sculpt-projection{padding:6px}
+}
+@container (max-width:480px){.sculpt-projection span{display:none}}

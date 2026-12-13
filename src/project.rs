@@ -17,7 +17,7 @@ use crate::{
     animation_export::AnimationPlan,
     audio::{WavPlacement, WavePool, WaveRecord},
     raster::{AssetRecord, Assets, Placement},
-    sculpt::{MeshPool, MeshRecord, ObjPlacement},
+    sculpt::{MeshPool, MeshRecord, ObjPlacement, SculptRenderOptions},
 };
 
 /// Maximum input or persisted project size, including undo and redo history.
@@ -38,6 +38,23 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Writes a Sculpt PNG without replacing an existing file.
+    pub fn write_mesh_png(
+        &self,
+        path: &Path,
+        options: &SculptRenderOptions,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .render_mesh_png(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a Sculpt OBJ export without replacing an existing file.
     pub fn write_obj(&self, path: &Path) -> Result<usize, ProjectError> {
         let obj = self

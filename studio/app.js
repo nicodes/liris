@@ -289,7 +289,12 @@ function mount() {
     ${button('guide', 'terminal', 'CLI setup')}
     ${progressLink()}
     <div class="export-actions">
-      <button type="button" class="cta" id="sculpt-export" data-action="sculpt-export" aria-label="Export OBJ" hidden>${icon('download')}Export OBJ</button>
+      <div id="sculpt-exports" hidden>
+        <button type="button" class="cta" id="sculpt-export" data-action="sculpt-export" aria-label="Export OBJ">${icon('download')}Export OBJ</button>
+        <button type="button" class="cta" id="sculpt-png-settings" popovertarget="sculpt-png-export"
+          aria-haspopup="dialog" aria-label="Export mesh PNG" title="Export mesh PNG"><span>PNG</span>${icon('chevron-down')}</button>
+      </div>
+      ${sculptPngPopover()}
       <button type="button" class="cta" id="docs-export" popovertarget="docs-export-menu" aria-label="Export document" hidden>${icon('download')}Export</button>
       <section id="docs-export-menu" popover aria-label="Export saved document">
         <button type="button" data-action="docs-download:txt">Download TXT</button>
@@ -391,6 +396,7 @@ function mount() {
   $('#open-obj-file').addEventListener('change', event => importObj(event, false))
   $('#place-obj-file').addEventListener('change', event => importObj(event, true))
   setupSculptViewport()
+  setupSculptPng()
   let paperWidth
   new ResizeObserver(([entry]) => {
     if (entry.contentRect.width === paperWidth) return
@@ -674,7 +680,7 @@ function syncWorkspace() {
   $('#audio-stage').hidden = !audio
   $('#audio-bounce').hidden = !audio
   $('#docs-stage').hidden = $('#docs-export').hidden = !docs
-  $('#sculpt-stage').hidden = $('#sculpt-export').hidden = !sculpt
+  $('#sculpt-stage').hidden = $('#sculpt-exports').hidden = !sculpt
   $('#stage').hidden = audio || docs || sculpt
   $('#artwork-zoom').hidden = audio || docs || sculpt
   $('#video-transport').hidden = !video
@@ -2270,9 +2276,14 @@ const meshNumber = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 5
 const meshCount = new Intl.NumberFormat()
 const meshPercent = new Intl.NumberFormat(undefined, {style: 'percent', maximumFractionDigits: 2})
 let sculptGeometry, sculptLoad, sculptDownload, sculptPlace, sculptDraft, sculptError = '', sculptReadError = ''
+let sculptProjection = 'ortho', sculptPngDownload, sculptPngError = '', sculptPngSize
 let sculptView = 'shaded', sculptFrame, sculptFrameAsset, sculptRaf = 0, sculptGpu
 const sculptCamera = {azimuth: .63, elevation: .38, zoom: 1, uvZoom: 1}
 const sculptPointers = new Map()
+const sculptHalfFov = 20 * Math.PI / 180
+const sculptPerspectiveDistance = 1.1 / Math.sin(sculptHalfFov)
+const sculptNear = .05
+const sculptFar = 16
 
 window.addEventListener('beforeunload', event => {
   if (!sculptDraft) return
@@ -2289,6 +2300,8 @@ function sculptStage() {
         <button type="button" data-action="sculpt-view:uv" aria-pressed="false">UV</button>
       </div>
       <div class="ctrl" role="group" aria-label="Viewport controls">
+        <button type="button" class="sculpt-projection" data-action="sculpt-projection" aria-label="Perspective projection"
+          title="Toggle perspective projection" aria-pressed="false">${icon('axis-3d')}<span>Perspective</span></button>
         ${button('sculpt-zoom:out', 'zoom-out', 'Zoom out')}
         ${button('sculpt-zoom:in', 'zoom-in', 'Zoom in')}
         ${button('sculpt-fit', 'maximize-2', 'Fit mesh')}
@@ -2318,6 +2331,163 @@ function sculptStage() {
     </div>
     <p class="sculpt-error" id="sculpt-error" role="alert" hidden></p>
   </section>`
+}
+
+const sculptPngMaxDimension = 4096
+const sculptPngMaxPixels = 4194304
+
+function sculptPngPopover() {
+  return `<section id="sculpt-png-export" role="dialog" popover aria-labelledby="sculpt-png-heading">
+    <h2 id="sculpt-png-heading">Export mesh PNG</h2>
+    <p id="sculpt-png-camera" class="muted"></p>
+    <form id="sculpt-png-form">
+      <div class="sculpt-png-dimensions">
+        <label for="sculpt-png-width">Width (px)<input type="number" id="sculpt-png-width" min="1" max="4096" step="1" required autofocus></label>
+        <label for="sculpt-png-height">Height (px)<input type="number" id="sculpt-png-height" min="1" max="4096" step="1" required></label>
+      </div>
+      <div class="sculpt-png-field">
+        <label for="sculpt-png-background">Background</label>
+        <select id="sculpt-png-background"><option value="transparent">Transparent</option><option value="solid">Solid color</option></select>
+      </div>
+      <div class="sculpt-png-field" id="sculpt-png-color" hidden>
+        <label for="sculpt-png-hex">Color</label>
+        <div class="png-color">
+          <input type="color" id="sculpt-png-picker" value="#20242d" aria-label="Pick background color">
+          <input type="text" id="sculpt-png-hex" value="#20242D" pattern="#[0-9A-Fa-f]{6}" aria-label="Hex background color"
+            maxlength="7" spellcheck="false" required disabled>
+        </div>
+      </div>
+      <p class="muted">Uses the saved mesh and current view. Viewport guides are omitted.</p>
+      <p id="sculpt-png-error" role="alert" hidden></p>
+      <p id="sculpt-png-status" class="muted" role="status" hidden>Rendering PNG…</p>
+      <div class="sculpt-png-actions">
+        <button class="cta" id="sculpt-png-download" type="submit">${icon('download')}Download PNG</button>
+        <button id="sculpt-png-cancel" type="button" hidden>Cancel</button>
+      </div>
+    </form>
+  </section>`
+}
+
+function sculptPngDimensions() {
+  const viewport = $('#sculpt-viewport')
+  const width = viewport.clientWidth || 960, height = viewport.clientHeight || 720
+  const scale = Math.min(1, sculptPngMaxDimension / width, sculptPngMaxDimension / height, Math.sqrt(sculptPngMaxPixels / (width * height)))
+  const aspect = width / height
+  if (sculptPngSize && Math.abs(sculptPngSize.aspect / aspect - 1) <= .02) return sculptPngSize
+  sculptPngSize = null
+  return {width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)), aspect}
+}
+
+function validSculptPngAxis(value) {
+  return Number.isInteger(value) && value >= 1 && value <= sculptPngMaxDimension
+}
+
+function sculptCameraOptions() {
+  const uv = sculptView === 'uv'
+  return {
+    view: sculptView, projection: uv ? 'ortho' : sculptProjection,
+    yaw: sculptCamera.azimuth * 180 / Math.PI, pitch: sculptCamera.elevation * 180 / Math.PI,
+    zoom: uv ? sculptCamera.uvZoom : sculptCamera.zoom,
+  }
+}
+
+function sculptPngOptions(useForm = false) {
+  const dimensions = sculptPngDimensions()
+  const width = useForm ? $('#sculpt-png-width').valueAsNumber : dimensions.width
+  const height = useForm ? $('#sculpt-png-height').valueAsNumber : dimensions.height
+  const background = $('#sculpt-png-background').value === 'solid' ? $('#sculpt-png-hex').value : 'transparent'
+  return {width, height, ...sculptCameraOptions(), background: /^#[0-9a-f]{6}$/i.test(background) ? background : 'transparent'}
+}
+
+function syncSculptPngFields() {
+  const form = $('#sculpt-png-form')
+  const {width, height, view, projection, zoom} = sculptPngOptions(true)
+  const sizeOK = [width, height].every(validSculptPngAxis)
+  const solid = $('#sculpt-png-background').value === 'solid'
+  const warning = !sizeOK ? 'Enter whole dimensions from 1 to 4,096 px.'
+    : width * height > sculptPngMaxPixels ? 'The image can contain up to 4,194,304 pixels.'
+      : solid && !/^#[0-9a-f]{6}$/i.test($('#sculpt-png-hex').value) ? 'Enter a color in #RRGGBB format.' : ''
+  $('#sculpt-png-color').hidden = !solid
+  $('#sculpt-png-hex').disabled = !solid
+  const message = warning || sculptPngError
+  $('#sculpt-png-error').hidden = !message
+  $('#sculpt-png-error').textContent = message
+  $('#sculpt-png-download').disabled = Boolean(warning) || !!sculptDownload || !doc.sculpt || !form.checkValidity()
+  const name = {shaded: 'Shaded', wire: 'Wireframe', uv: 'UV'}[view]
+  const projectionName = projection === 'perspective' ? 'Perspective' : 'Orthographic'
+  $('#sculpt-png-camera').textContent = `${name}${view === 'uv' ? '' : ' · ' + projectionName} · ${meshNumber.format(zoom)}× zoom`
+}
+
+function setupSculptPng() {
+  const popover = $('#sculpt-png-export')
+  const width = $('#sculpt-png-width'), height = $('#sculpt-png-height')
+  const picker = $('#sculpt-png-picker'), hex = $('#sculpt-png-hex')
+  const changed = () => { sculptPngError = ''; syncSculptPngFields() }
+  popover.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') {
+      const dimensions = sculptPngDimensions()
+      width.value = dimensions.width
+      height.value = dimensions.height
+      changed()
+    }
+  })
+  $('#sculpt-png-form').addEventListener('submit', exportSculptPng)
+  $('#sculpt-png-cancel').addEventListener('click', () => sculptPngDownload?.abort())
+  $('#sculpt-png-background').addEventListener('input', changed)
+  for (const field of [width, height]) field.addEventListener('input', () => {
+    const w = width.valueAsNumber, h = height.valueAsNumber
+    if (validSculptPngAxis(w) && validSculptPngAxis(h) && w * h <= sculptPngMaxPixels) {
+      sculptPngSize = {width: w, height: h, aspect: sculptPngDimensions().aspect}
+    } else sculptPngSize = null
+    changed()
+  })
+  picker.addEventListener('input', () => {
+    hex.value = picker.value.toUpperCase()
+    changed()
+  })
+  hex.addEventListener('input', () => {
+    if (/^#[0-9a-f]{6}$/i.test(hex.value)) picker.value = hex.value
+    changed()
+  })
+}
+
+async function exportSculptPng(event) {
+  event.preventDefault()
+  if (mode !== 'sculpt' || !doc.sculpt || sculptDownload || $('#sculpt-png-download').disabled) return
+  const options = sculptPngOptions(true)
+  const controller = new AbortController()
+  sculptDownload = sculptPngDownload = controller
+  sculptPngError = ''
+  $('#sculpt-png-status').hidden = $('#sculpt-png-cancel').hidden = false
+  syncSculptStage()
+  let downloaded = false
+  try {
+    const query = new URLSearchParams({revision: doc.revision, ...options})
+    const response = await fetch(`${projectPrefix}/sculpt.png?${query}`, {signal: controller.signal})
+    if (!response.ok) await jsonReply(response)
+    if (response.headers.get('Content-Type')?.split(';')[0] !== 'image/png') throw new Error('Studio did not return a PNG image.')
+    const blob = await response.blob()
+    if (controller.signal.aborted || mode !== 'sculpt') return
+    saveDownload(blob, project.filename.replace(/\.svg$/i, '') + '.png')
+    downloaded = true
+    const popover = $('#sculpt-png-export')
+    if (popover.matches(':popover-open')) popover.hidePopover()
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      sculptPngError = error.message || 'Could not render the mesh PNG.'
+      if (!$('#sculpt-png-export').matches(':popover-open')) setSculptError(sculptPngError)
+    }
+  } finally {
+    if (sculptDownload === controller) sculptDownload = null
+    if (sculptPngDownload === controller) sculptPngDownload = null
+    const cancelFocused = document.activeElement === $('#sculpt-png-cancel')
+    $('#sculpt-png-status').hidden = $('#sculpt-png-cancel').hidden = true
+    if (mode === 'sculpt') {
+      syncSculptStage()
+      if (downloaded) $('#sculpt-png-settings').focus({preventScroll: true})
+      else if (cancelFocused) $('#sculpt-png-download').focus({preventScroll: true})
+    }
+  }
 }
 
 function sculptSummary() {
@@ -2380,6 +2550,8 @@ function sculptPanels(left, right, focused) {
 function syncSculptStage() {
   const mesh = doc.sculpt
   $('#sculpt-export').disabled = !mesh || Boolean(sculptDownload)
+  $('#sculpt-png-settings').disabled = !mesh || !sculptGeometry || Boolean(sculptDownload)
+  if ($('#sculpt-png-export').matches(':popover-open')) syncSculptPngFields()
   $('#sculpt-export').title = sculptDraft ? 'Export saved mesh. Unapplied transforms are excluded.' : 'Download Wavefront OBJ'
   const place = $('#project-menu [data-action="sculpt-place"]')
   place.disabled = Boolean(mesh) || importing
@@ -2394,6 +2566,9 @@ function syncSculptStage() {
     control.disabled = !ready
     if (control.dataset.action.startsWith('sculpt-view:')) control.setAttribute('aria-pressed', String(control.dataset.action === 'sculpt-view:' + sculptView))
   }
+  const projection = $('[data-action="sculpt-projection"]')
+  projection.disabled = !ready || sculptView === 'uv'
+  projection.setAttribute('aria-pressed', String(sculptProjection === 'perspective' && sculptView !== 'uv'))
   $('#sculpt-error').hidden = !sculptError
   $('#sculpt-error').textContent = sculptError
   if (ready) scheduleSculptRender()
@@ -2419,6 +2594,7 @@ async function loadSculptGeometry(retry = false) {
     if (controller.signal.aborted || mode !== 'sculpt' || key !== meshKey(doc.sculpt)) return
     sculptGeometry = {data, key, asset: mesh.asset}
     if (mesh.asset !== sculptFrameAsset || !sculptFrame) fitSculpt(true)
+    else frameSculptMesh()
     syncSculptStage()
   } catch (error) {
     if (!controller.signal.aborted) {
@@ -2434,6 +2610,8 @@ function leaveSculpt() {
   sculptLoad?.controller.abort()
   sculptLoad = null
   sculptDownload?.abort()
+  const popover = $('#sculpt-png-export')
+  if (popover.matches(':popover-open')) popover.hidePopover()
   sculptPointers.clear()
   $('#sculpt-viewport').classList.remove('orbiting')
 }
@@ -2555,6 +2733,9 @@ async function sculptAction(action, value) {
   if (action === 'sculpt-view' && ['shaded', 'wire', 'uv'].includes(value)) {
     sculptView = value
     syncSculptStage()
+  } else if (action === 'sculpt-projection' && sculptView !== 'uv') {
+    sculptProjection = sculptProjection === 'ortho' ? 'perspective' : 'ortho'
+    syncSculptStage()
   } else if (action === 'sculpt-fit') fitSculpt()
   else if (action === 'sculpt-zoom') zoomSculpt(value === 'in' ? 1.2 : 1 / 1.2)
   else if (action === 'sculpt-retry') loadSculptGeometry(true)
@@ -2581,15 +2762,17 @@ const meshAxes = () => {
 }
 const meshLights = [[.436, .873, .218], [-.845, .507, .169], [.183, .365, -.913]]
 
+function frameSculptMesh() {
+  const {min, max} = sculptGeometry.data.bounds
+  const center = max.map((value, i) => value / 2 + min[i] / 2)
+  const radius = Math.hypot(...max.map((value, i) => value / 2 - min[i] / 2)) || 1
+  sculptFrame = {center, radius, floor: (min[1] - center[1]) / radius}
+  sculptFrameAsset = sculptGeometry.asset
+}
+
 function fitSculpt(resetOrbit = false) {
   if (!sculptGeometry) return
-  if (resetOrbit || sculptView !== 'uv') {
-    const {min, max} = sculptGeometry.data.bounds
-    const center = max.map((value, i) => value / 2 + min[i] / 2)
-    const radius = Math.hypot(...max.map((value, i) => value / 2 - min[i] / 2)) || 1
-    sculptFrame = {center, radius, floor: (min[1] - center[1]) / radius}
-    sculptFrameAsset = sculptGeometry.asset
-  }
+  if (resetOrbit || sculptView !== 'uv') frameSculptMesh()
   if (resetOrbit) {
     sculptCamera.azimuth = .63
     sculptCamera.elevation = .38
@@ -2694,9 +2877,18 @@ function sculptGL(canvas) {
     layout(location=2) in vec3 color;
     uniform vec3 rightAxis, upAxis, depthAxis;
     uniform vec2 fit;
+    uniform float cameraDistance;
+    uniform vec2 depthProjection;
     out vec3 baseColor, lightingNormal, edges;
     void main() {
-      gl_Position = vec4(dot(point,rightAxis)*fit.x, dot(point,upAxis)*fit.y, -dot(point,depthAxis)*.07, 1.);
+      vec2 xy = vec2(dot(point,rightAxis), dot(point,upAxis)) * fit;
+      float depth = dot(point,depthAxis);
+      if (cameraDistance > 0.) {
+        float w = cameraDistance - depth;
+        gl_Position = vec4(xy, depthProjection.x*w + depthProjection.y, w);
+      } else {
+        gl_Position = vec4(xy, -depth*.07, 1.);
+      }
       baseColor = color;
       lightingNormal = normal;
       int i = gl_VertexID % 3;
@@ -2727,7 +2919,7 @@ function sculptGL(canvas) {
   gl.linkProgram(program)
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { gl.deleteProgram(program); return false }
   return {gl, program, mesh: gl.createBuffer(), grid: gl.createBuffer(),
-    loc: Object.fromEntries(['rightAxis', 'upAxis', 'depthAxis', 'fit', 'pass'].map(name => [name, gl.getUniformLocation(program, name)]))}
+    loc: Object.fromEntries(['rightAxis', 'upAxis', 'depthAxis', 'fit', 'pass', 'cameraDistance', 'depthProjection'].map(name => [name, gl.getUniformLocation(program, name)]))}
 }
 
 function sculptGrid(frame) {
@@ -2778,6 +2970,8 @@ function drawSculptGL(gpu, width, height, axes, scale) {
   gl.uniform3fv(loc.upAxis, axes[1])
   gl.uniform3fv(loc.depthAxis, axes[2])
   gl.uniform2f(loc.fit, scale * 2 / width, scale * 2 / height)
+  gl.uniform1f(loc.cameraDistance, sculptProjection === 'perspective' ? sculptPerspectiveDistance : 0)
+  gl.uniform2f(loc.depthProjection, (sculptFar + sculptNear) / (sculptFar - sculptNear), -2 * sculptFar * sculptNear / (sculptFar - sculptNear))
   gl.enable(gl.BLEND)
   gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
   gl.enable(gl.DEPTH_TEST)
@@ -2791,7 +2985,9 @@ function drawSculptGL(gpu, width, height, axes, scale) {
     gl.uniform1i(loc.pass, pass)
     gl.drawArrays(mode, 0, count)
   }
+  gl.depthMask(false)
   draw(gpu.grid, 0, gl.LINES, gpu.gridCount)
+  gl.depthMask(true)
   const count = data.triangles.length * 3
   if (sculptView === 'wire') {
     gl.colorMask(false, false, false, false)
@@ -2803,7 +2999,11 @@ function drawSculptGL(gpu, width, height, axes, scale) {
 
 function drawSculptCPU(ctx, width, height, axes, scale) {
   const {triangles, positions, normals, material_indices: materials} = sculptGeometry.data
-  const project = point => [width / 2 + dotMesh(point, axes[0]) * scale, height / 2 - dotMesh(point, axes[1]) * scale, dotMesh(point, axes[2])]
+  const project = point => {
+    const depth = dotMesh(point, axes[2])
+    const factor = sculptProjection === 'perspective' ? scale / Math.max(sculptNear, sculptPerspectiveDistance - depth) : scale
+    return [width / 2 + dotMesh(point, axes[0]) * factor, height / 2 - dotMesh(point, axes[1]) * factor, depth]
+  }
   const grid = sculptGrid(sculptFrame)
   ctx.lineWidth = 1
   ctx.strokeStyle = '#63778460'
@@ -2919,7 +3119,8 @@ function renderSculpt() {
   if (canvas.width !== width) canvas.width = width
   if (canvas.height !== height) canvas.height = height
   const axes = meshAxes()
-  const scale = Math.min(width, height) * .40 * sculptCamera.zoom
+  const scale = sculptCamera.zoom * (sculptProjection === 'perspective'
+    ? height * .5 / Math.tan(sculptHalfFov) : Math.min(width, height) * .40)
   let sampled = false
   if (gpu) drawSculptGL(gpu, width, height, axes, scale)
   else {
@@ -4201,6 +4402,7 @@ function cliCommands(cli, filePath, shell) {
       command('mesh'),
       command('set-mesh', '--rotate-y', '30', '--if-revision', String(doc.revision)),
       command('export', 'mesh.obj'),
+      command('render', 'mesh.png', ...Object.entries(sculptPngOptions()).flatMap(([key, value]) => ['--' + key, String(value)])),
     ] : [command('place', 'source.obj', '--if-revision', String(doc.revision))]),
   ].join('\n')
   if (mode === 'docs') return [

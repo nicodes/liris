@@ -4570,3 +4570,109 @@ fn sculpt_cli_round_trips_evaluated_obj_and_shares_guarded_history() {
     fail(&["import", "bad.json", "peak.obj"]);
     assert!(!workspace.0.join("bad.json").exists());
 }
+
+#[test]
+fn sculpt_renders_png_to_new_files_and_stdout_without_editing_project() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+
+    let describe = sculpt(&["describe", "render"]);
+    assert_eq!(sculpt(&["help"])["commands"]["render"], describe["syntax"]);
+    assert_eq!(describe["limits"]["maximum_pixels"], 4194304);
+    assert_eq!(
+        describe["options"][0]["values"],
+        json!(["shaded", "wire", "uv"])
+    );
+    assert_eq!(describe["options"][2]["default"], 960);
+    assert_eq!(describe["options"][3]["default"], 720);
+    assert!(
+        describe["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|option| { option["name"] != "--if-revision" && option["name"] != "--board" })
+    );
+
+    workspace.create_project();
+    fail(&["render", PROJECT, "missing.png"]);
+    assert!(!workspace.0.join("missing.png").exists());
+    fs::write(workspace.0.join("triangle.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["place", PROJECT, "triangle.obj", "--if-revision", "0"]);
+    let source = fs::read(workspace.0.join(PROJECT)).unwrap();
+
+    let rendered = sculpt(&[
+        "render", PROJECT, "mesh.png", "--width", "160", "--height", "128",
+    ]);
+    let file = fs::read(workspace.0.join("mesh.png")).unwrap();
+    assert_eq!(
+        rendered,
+        json!({
+            "revision":1,"output":"mesh.png","width":160,"height":128,"view":"shaded",
+            "projection":"ortho","bytes":file.len()
+        })
+    );
+    let output = |flags: &[&str]| {
+        let mut args = vec!["render", PROJECT, "-", "--width", "160", "--height", "128"];
+        args.extend_from_slice(flags);
+        let output = workspace
+            .workspace_command("sculpt", &args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    assert_eq!(file, output(&[]));
+    let (width, height, shaded) = decode_rgba_png(&file);
+    assert_eq!((width, height), (160, 128));
+    assert_eq!(&shaded[..4], &[0, 0, 0, 0]);
+    assert!(shaded.chunks_exact(4).any(|pixel| pixel[3] > 0));
+
+    let (_, _, wire) = decode_rgba_png(&output(&["--view", "wire"]));
+    let (_, _, uv) = decode_rgba_png(&output(&["--view", "uv", "--background", "#12AbEF"]));
+    let (_, _, camera) = decode_rgba_png(&output(&[
+        "--projection",
+        "perspective",
+        "--yaw",
+        "-10",
+        "--pitch",
+        "0",
+        "--zoom",
+        "1.25",
+    ]));
+    assert_ne!(wire, shaded);
+    assert_ne!(camera, shaded);
+    assert_eq!(&uv[..4], &[0x12, 0xab, 0xef, 255]);
+    assert!(uv.chunks_exact(4).any(|pixel| pixel != &uv[..4]));
+
+    fail(&["render", PROJECT, "mesh.png"]);
+    assert_eq!(fs::read(workspace.0.join("mesh.png")).unwrap(), file);
+    for flags in [
+        &["--width", "0"][..],
+        &["--height", "+1"],
+        &["--width", "4097"],
+        &["--width", "4096", "--height", "1025"],
+        &["--height", "12", "--height", "12"],
+        &["--view", "points"],
+        &["--projection", "orthographic"],
+        &["--yaw", "36000.1"],
+        &["--pitch", "-91"],
+        &["--zoom", "0.24"],
+        &["--zoom", "NaN"],
+        &["--background", "#abc"],
+        &["--background", "Transparent"],
+        &["--zoom"],
+        &["--if-revision", "1"],
+        &["--board", "main"],
+    ] {
+        let mut args = vec!["render", PROJECT, "invalid.png"];
+        args.extend_from_slice(flags);
+        fail(&args);
+    }
+    assert!(!workspace.0.join("invalid.png").exists());
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), source);
+}
