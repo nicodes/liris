@@ -1,0 +1,618 @@
+mod library;
+
+use std::{
+    convert::Infallible,
+    io::{self, Write},
+    net::Ipv4Addr,
+    num::NonZeroU16,
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Bytes, Incoming},
+    header::{
+        CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap,
+        HeaderName, HeaderValue, ORIGIN, TRANSFER_ENCODING, X_CONTENT_TYPE_OPTIONS,
+    },
+    server::conn::http1,
+    service::service_fn,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use liris::{Document, EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, sync::Semaphore, task::spawn_blocking, time::timeout};
+
+use library::{
+    Library, ProjectInfo, absolute_target, checked_title, imported_title, require_project,
+};
+
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CONNECTIONS: usize = 64;
+const IMPORT_LIMIT: usize = 4 * 1024 * 1024;
+const EDIT_LIMIT: usize = MAX_FILE_BYTES as usize;
+const NEW_LIMIT: usize = 4096;
+const JSON: &str = "application/json";
+const SVG: &str = "image/svg+xml";
+const HTML: &str = "text/html; charset=utf-8";
+const INDEX: &[u8] = include_bytes!("../studio/index.html");
+type Reply = Response<Full<Bytes>>;
+type ApiResult<T> = Result<T, ApiError>;
+
+struct Options {
+    project: PathBuf,
+    port: u16,
+    library: Option<PathBuf>,
+    title: Option<String>,
+    progress_port: Option<NonZeroU16>,
+}
+
+struct Studio {
+    project: PathBuf,
+    info: ProjectInfo,
+    library: Library,
+    executable: PathBuf,
+    demo: bool,
+    progress_port: Option<NonZeroU16>,
+    authority: String,
+    localhost: String,
+    uploads: Arc<Semaphore>,
+}
+
+struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, message: impl ToString) -> Self {
+        Self {
+            status,
+            message: message.to_string(),
+        }
+    }
+
+    fn invalid(message: impl ToString) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    fn not_found(message: impl ToString) -> Self {
+        Self::new(StatusCode::NOT_FOUND, message)
+    }
+
+    fn unavailable(message: impl ToString) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, message)
+    }
+
+    fn edit(error: ProjectError) -> Self {
+        let status = match error {
+            ProjectError::Conflict { .. } => StatusCode::CONFLICT,
+            ProjectError::Storage { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            _ => StatusCode::UNPROCESSABLE_ENTITY,
+        };
+        Self::new(status, error)
+    }
+
+    fn into_reply(self) -> Reply {
+        json_reply(self.status, json!({"error":self.message}))
+    }
+}
+
+pub(super) fn help() -> Value {
+    json!({
+        "usage":"liris studio PROJECT [--port N] [--library DIR] [--title NAME] [--progress-port N]",
+        "arguments":[{"name":"project","type":"existing-project-file","required":true}],
+        "options":[
+            {"name":"--port","type":"port","default":0,"description":"Port 0 selects a free local port."},
+            {"name":"--library","type":"directory","description":"Local project library. Defaults to PROJECT.studio-projects."},
+            {"name":"--title","type":"string","description":"Display title. Defaults to the project filename stem."},
+            {"name":"--progress-port","type":"nonzero-port","description":"Show a link to the progress board on localhost. Off by default."}
+        ],
+        "startup_output":{"url":"http://127.0.0.1:PORT/","project":"ABSOLUTE_PATH","library":"ABSOLUTE_PATH"},
+        "licenses":"/licenses",
+        "examples":["liris studio drawing.json", "liris studio drawing.json --port 4391 --title Drawing"]
+    })
+}
+
+pub(super) fn run(args: &[String]) -> Result<Option<Value>, String> {
+    if args.is_empty() || matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        return Ok(Some(help()));
+    }
+    let options = parse_options(args)?;
+    let (studio, port) = Studio::open(options).map_err(|error| error.message)?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(4)
+        .build()
+        .map_err(|error| error.to_string())?
+        .block_on(serve(studio, port))
+        .map_err(|error| error.to_string())?;
+    Ok(None)
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let Some((project, flags)) = args.split_first() else {
+        return Err("Expected liris studio PROJECT. Run liris studio --help".into());
+    };
+    if project.starts_with("--") || !flags.len().is_multiple_of(2) {
+        return Err("Expected liris studio PROJECT [options]. Run liris studio --help".into());
+    }
+    let mut options = Options {
+        project: project.into(),
+        port: 0,
+        library: None,
+        title: None,
+        progress_port: None,
+    };
+    let mut port_set = false;
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let value = &pair[1];
+        match flag {
+            "--port" if !port_set => {
+                options.port = value
+                    .parse()
+                    .map_err(|_| "Expected a port from 0 to 65,535")?;
+                port_set = true;
+            }
+            "--library" if options.library.is_none() => options.library = Some(value.into()),
+            "--title" if options.title.is_none() => options.title = Some(value.clone()),
+            "--progress-port" if options.progress_port.is_none() => {
+                options.progress_port = Some(
+                    value
+                        .parse()
+                        .map_err(|_| "Expected a progress port from 1 to 65,535")?,
+                );
+            }
+            "--port" | "--library" | "--title" | "--progress-port" => {
+                return Err(format!("Repeated {flag}"));
+            }
+            _ => {
+                return Err(format!(
+                    "Unknown Studio option {flag}. Run liris studio --help"
+                ));
+            }
+        }
+    }
+    Ok(options)
+}
+
+impl Studio {
+    fn open(options: Options) -> ApiResult<(Self, u16)> {
+        let project = absolute_target(&options.project)?;
+        require_project(&project)?;
+        ProjectFile::new(&project)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        let demo = options.title.as_deref() == Some("Alpine Lake")
+            && project
+                .file_name()
+                .is_some_and(|name| name == "alpine.json");
+        let title = match options.title {
+            Some(name) => checked_title(&name)?,
+            None => project
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| checked_title(stem).ok())
+                .unwrap_or_else(|| "Drawing".into()),
+        };
+        let library = match options.library {
+            Some(path) => absolute_target(&path)?,
+            None => {
+                let mut path = project.clone().into_os_string();
+                path.push(".studio-projects");
+                PathBuf::from(path)
+            }
+        };
+        Ok((
+            Self {
+                info: ProjectInfo::new(String::new(), title),
+                project,
+                library: Library::open(library)?,
+                executable: std::env::current_exe().map_err(ApiError::unavailable)?,
+                demo,
+                progress_port: options.progress_port,
+                authority: String::new(),
+                localhost: String::new(),
+                uploads: Arc::new(Semaphore::new(2)),
+            },
+            options.port,
+        ))
+    }
+
+    fn map_project(&self, id: Option<&str>) -> ApiResult<(ProjectInfo, PathBuf)> {
+        match id {
+            Some(id) => self.library.project(id),
+            None => {
+                require_project(&self.project)?;
+                Ok((self.info.clone(), self.project.clone()))
+            }
+        }
+    }
+
+    fn get(&self, path: &str) -> ApiResult<Reply> {
+        if path == "/projects" {
+            return Ok(json_reply(StatusCode::OK, self.library.list(&self.info)?));
+        }
+        let (id, endpoint) = project_route(path);
+        if !matches!(endpoint, "" | "state" | "setup" | "export.svg") {
+            return Err(ApiError::not_found("Unknown route"));
+        }
+        let (info, path) = self.map_project(id)?;
+        match endpoint {
+            "" => Ok(response(StatusCode::OK, HTML, INDEX)),
+            "setup" => {
+                let is_demo = id.is_none() && self.demo;
+                let mut out = json!({
+                    "cli":self.executable.to_string_lossy(), "project":path.to_string_lossy(),
+                    "id":info.id,"name":info.name,"filename":info.filename,"url":info.url,
+                    "demo":is_demo
+                });
+                if let Some(port) = self.progress_port {
+                    out["progress_url"] = json!(format!("http://localhost:{port}/"));
+                }
+                Ok(json_reply(StatusCode::OK, out))
+            }
+            "state" => {
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                let mut document = snapshot.document.inspect();
+                document["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, document))
+            }
+            "export.svg" => {
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                let svg = snapshot.document.svg().map_err(ApiError::unavailable)?;
+                let mut reply = response(StatusCode::OK, SVG, svg);
+                // ProjectInfo derives this filename from ASCII alphanumerics and hyphens.
+                let attachment =
+                    HeaderValue::from_str(&format!("attachment; filename=\"{}\"", info.filename))
+                        .map_err(ApiError::unavailable)?;
+                reply.headers_mut().insert(CONTENT_DISPOSITION, attachment);
+                Ok(reply)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn post(&self, action: Post, body: Bytes, filename: &str) -> ApiResult<Reply> {
+        match action {
+            Post::New => {
+                let payload: NewProject =
+                    decode(&body, "Provide a project name, width, and height")?;
+                let name = checked_title(&payload.name)?;
+                let document =
+                    Document::new(payload.width, payload.height).map_err(ApiError::invalid)?;
+                Ok(json_reply(
+                    StatusCode::CREATED,
+                    self.library.create(name, document)?,
+                ))
+            }
+            Post::Import => {
+                let svg = std::str::from_utf8(&body).map_err(ApiError::invalid)?;
+                let document = Document::from_svg(svg)
+                    .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
+                let name = imported_title(filename);
+                Ok(json_reply(
+                    StatusCode::CREATED,
+                    self.library.create(name, document)?,
+                ))
+            }
+            Post::Edit(id, operation) => {
+                let (_, path) = self.map_project(id.as_deref())?;
+                let (revision, edit, action) = match operation {
+                    Edit::Apply => {
+                        let payload: Apply = decode(&body, "Invalid edit body")?;
+                        let batch = EditBatch::try_from(payload.changes).map_err(ApiError::edit)?;
+                        (payload.revision, ProjectEdit::Batch(batch), "apply")
+                    }
+                    Edit::Undo | Edit::Redo => {
+                        let payload: Revision = decode(&body, "Invalid edit body")?;
+                        let (edit, name) = match operation {
+                            Edit::Undo => (ProjectEdit::Undo, "undo"),
+                            Edit::Redo => (ProjectEdit::Redo, "redo"),
+                            Edit::Apply => unreachable!(),
+                        };
+                        (payload.revision, edit, name)
+                    }
+                };
+                let saved = ProjectFile::new(path)
+                    .update(Some(revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":action}),
+                ))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewProject {
+    name: String,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Apply {
+    revision: u64,
+    changes: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revision {
+    revision: u64,
+}
+
+fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResult<T> {
+    serde_json::from_slice(body).map_err(|error| ApiError::invalid(format!("{message}: {error}")))
+}
+
+enum Post {
+    New,
+    Import,
+    Edit(Option<String>, Edit),
+}
+
+enum Edit {
+    Apply,
+    Undo,
+    Redo,
+}
+
+impl Post {
+    fn from_path(path: &str) -> ApiResult<Self> {
+        match path {
+            "/new" => Ok(Self::New),
+            "/import" => Ok(Self::Import),
+            _ => {
+                let (id, operation) = project_route(path);
+                let edit = match operation {
+                    "apply" => Edit::Apply,
+                    "undo" => Edit::Undo,
+                    "redo" => Edit::Redo,
+                    _ => return Err(ApiError::not_found("Unknown route")),
+                };
+                Ok(Self::Edit(id.map(str::to_owned), edit))
+            }
+        }
+    }
+}
+
+fn project_route(path: &str) -> (Option<&str>, &str) {
+    if let Some(path) = path.strip_prefix("/projects/") {
+        let (id, endpoint) = path.split_once('/').unwrap_or((path, ""));
+        (Some(id), endpoint)
+    } else {
+        (None, path.trim_start_matches('/'))
+    }
+}
+
+fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
+    Some(match path {
+        "/" => (INDEX, HTML),
+        "/app.js" => (
+            include_bytes!("../studio/app.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/style.css" => (
+            include_bytes!("../studio/style.css"),
+            "text/css; charset=utf-8",
+        ),
+        "/icons.svg" => (include_bytes!("../studio/icons.svg"), SVG),
+        "/inter.woff2" => (include_bytes!("../studio/inter.woff2"), "font/woff2"),
+        "/mono.woff2" => (include_bytes!("../studio/mono.woff2"), "font/woff2"),
+        "/licenses" => (
+            include_bytes!("../studio/NOTICE"),
+            "text/plain; charset=utf-8",
+        ),
+        _ => return None,
+    })
+}
+
+fn response(status: StatusCode, media: &'static str, bytes: impl Into<Bytes>) -> Reply {
+    let mut reply = Response::new(Full::new(bytes.into()));
+    *reply.status_mut() = status;
+    let headers = reply.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(media));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert("content-security-policy", HeaderValue::from_static(
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    ));
+    reply
+}
+
+fn json_reply(status: StatusCode, value: impl serde::Serialize) -> Reply {
+    match serde_json::to_vec(&value) {
+        Ok(bytes) => response(status, JSON, bytes),
+        Err(_) => response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            JSON,
+            r#"{"error":"Could not encode Studio response"}"#,
+        ),
+    }
+}
+
+fn single_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let first = values
+        .next()
+        .map(HeaderValue::to_str)
+        .transpose()
+        .map_err(|_| ())?;
+    if values.next().is_some() {
+        return Err(());
+    }
+    Ok(first)
+}
+
+fn permitted(studio: &Studio, headers: &HeaderMap, mutates: bool) -> bool {
+    let Ok(Some(host)) = single_header(headers, HOST) else {
+        return false;
+    };
+    if host != studio.authority && host != studio.localhost {
+        return false;
+    }
+    match single_header(headers, ORIGIN) {
+        Ok(None) => !mutates,
+        Ok(Some(origin)) => origin.strip_prefix("http://") == Some(host),
+        Err(()) => false,
+    }
+}
+
+async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> ApiResult<Bytes> {
+    let (media, limit, error) = match action {
+        Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
+        Post::Import => (SVG, IMPORT_LIMIT, "Choose an SVG file of at most 4 MiB"),
+        Post::Edit(..) => (JSON, EDIT_LIMIT, "Expected a JSON body of at most 32 MiB"),
+    };
+    let content_type = single_header(headers, CONTENT_TYPE)
+        .ok()
+        .flatten()
+        .map(|value| value.split(';').next().unwrap_or("").trim());
+    let length = single_header(headers, CONTENT_LENGTH)
+        .ok()
+        .flatten()
+        .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|length| (1..=limit).contains(length));
+    let Some(length) = length else {
+        return Err(ApiError::invalid(error));
+    };
+    if headers.contains_key(TRANSFER_ENCODING)
+        || !content_type.is_some_and(|value| value.eq_ignore_ascii_case(media))
+    {
+        return Err(ApiError::invalid(error));
+    }
+    let collected = timeout(IO_TIMEOUT, Limited::new(body, length).collect())
+        .await
+        .map_err(|_| ApiError::new(StatusCode::REQUEST_TIMEOUT, "Request body timed out"))?
+        .map_err(|_| ApiError::invalid("Request body was incomplete"))?;
+    let bytes = collected.to_bytes();
+    if bytes.len() != length {
+        return Err(ApiError::invalid("Request body was incomplete"));
+    }
+    Ok(bytes)
+}
+
+async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<Reply> {
+    let (parts, body) = request.into_parts();
+    let is_post = parts.method == Method::POST;
+    if !permitted(&studio, &parts.headers, is_post) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            format!("Open Studio at http://{}", studio.authority),
+        ));
+    }
+    let path = parts.uri.path();
+    if parts.uri.authority().is_some()
+        || parts.uri.scheme().is_some()
+        || !path.starts_with('/')
+        || path.starts_with("//")
+    {
+        return Err(ApiError::invalid("Invalid request target"));
+    }
+    match parts.method {
+        Method::GET => {
+            if let Some((bytes, media)) = asset(path) {
+                return Ok(response(StatusCode::OK, media, bytes));
+            }
+            let path = path.to_owned();
+            blocking(move || studio.get(&path)).await
+        }
+        Method::POST => {
+            let action = Post::from_path(path)?;
+            let filename =
+                single_header(&parts.headers, HeaderName::from_static("x-liris-filename"))
+                    .map_err(|_| ApiError::invalid("Invalid filename header"))?
+                    .unwrap_or_default()
+                    .to_owned();
+            let upload = Arc::clone(&studio.uploads)
+                .try_acquire_owned()
+                .map_err(|_| ApiError::unavailable("Studio is handling other edits. Try again."))?;
+            let body = bounded_body(&action, &parts.headers, body).await?;
+            blocking(move || {
+                let _upload = upload;
+                studio.post(action, body, &filename)
+            })
+            .await
+        }
+        _ => Err(ApiError::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Use GET or POST",
+        )),
+    }
+}
+
+async fn blocking(
+    operation: impl FnOnce() -> ApiResult<Reply> + Send + 'static,
+) -> ApiResult<Reply> {
+    spawn_blocking(operation)
+        .await
+        .map_err(ApiError::unavailable)?
+}
+
+async fn serve(mut studio: Studio, port: u16) -> io::Result<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let port = listener.local_addr()?.port();
+    studio.authority = format!("127.0.0.1:{port}");
+    studio.localhost = format!("localhost:{port}");
+    {
+        let mut stdout = io::stdout().lock();
+        writeln!(
+            stdout,
+            "{}",
+            json!({
+                "url":format!("http://{}/", studio.authority),
+                "project":studio.project.to_string_lossy(),
+                "library":studio.library.path().to_string_lossy()
+            })
+        )?;
+        stdout.flush()?;
+    }
+    let studio = Arc::new(studio);
+    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    loop {
+        let permit = Arc::clone(&connections)
+            .acquire_owned()
+            .await
+            .map_err(io::Error::other)?;
+        let (stream, _) = listener.accept().await?;
+        let studio = Arc::clone(&studio);
+        tokio::spawn(async move {
+            let service = service_fn(move |request| {
+                let studio = Arc::clone(&studio);
+                async move {
+                    let reply = dispatch(studio, request)
+                        .await
+                        .unwrap_or_else(ApiError::into_reply);
+                    Ok::<_, Infallible>(reply)
+                }
+            });
+            let _ = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(IO_TIMEOUT)
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+            drop(permit);
+        });
+    }
+}

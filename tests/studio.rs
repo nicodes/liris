@@ -1,0 +1,512 @@
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpStream,
+    path::PathBuf,
+    process::{self, Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct Workspace(PathBuf);
+struct Running(Child);
+
+struct Studio {
+    _running: Running,
+    project: PathBuf,
+    library: PathBuf,
+    authority: String,
+}
+
+struct Reply {
+    status: u16,
+    headers: String,
+    body: Vec<u8>,
+}
+
+impl Workspace {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let folder = std::env::temp_dir().join(format!("liris-studio-{}-{id}", process::id()));
+            match fs::create_dir(&folder) {
+                Ok(()) => return Self(folder),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create {}: {error}", folder.display()),
+            }
+        }
+    }
+
+    fn liris(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_liris"));
+        command.current_dir(&self.0);
+        command
+    }
+
+    fn draw(&self, args: &[&str]) -> Value {
+        let output = self.liris().arg("draw").args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn new_project(&self, path: &str) {
+        self.draw(&["new", path, "--width", "64", "--height", "32"]);
+    }
+
+    fn serve(&self, args: &[&str]) -> Studio {
+        let mut running = Running(
+            self.liris()
+                .arg("studio")
+                .args(args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
+        let stdout = running.0.stdout.take().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut line = String::new();
+            BufReader::new(stdout).read_line(&mut line).unwrap();
+            sender.send(line).unwrap();
+        });
+        let line = receiver
+            .recv_timeout(IO_TIMEOUT)
+            .expect("read Studio startup record");
+        reader.join().unwrap();
+        let startup: Value = serde_json::from_str(&line).expect("parse Studio startup record");
+        let url = startup["url"].as_str().unwrap();
+        let authority = url
+            .strip_prefix("http://")
+            .unwrap()
+            .strip_suffix('/')
+            .unwrap()
+            .to_owned();
+        assert!(authority.starts_with("127.0.0.1:"));
+        assert_ne!(authority, "127.0.0.1:0");
+        Studio {
+            _running: running,
+            project: startup["project"].as_str().unwrap().into(),
+            library: startup["library"].as_str().unwrap().into(),
+            authority,
+        }
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Studio {
+    fn raw(&self, head: &str, body: &[u8]) -> Reply {
+        let mut stream = TcpStream::connect(&self.authority).unwrap();
+        stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        stream.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(body).unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        let end = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .unwrap();
+        let headers = std::str::from_utf8(&response[..end]).unwrap().to_owned();
+        let status = headers
+            .split_ascii_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        Reply {
+            status,
+            headers,
+            body: response[end + 4..].to_vec(),
+        }
+    }
+
+    fn get(&self, path: &str) -> Reply {
+        self.raw(
+            &format!("GET {path} HTTP/1.1\r\nHost: {}\r\n\r\n", self.authority),
+            b"",
+        )
+    }
+
+    fn post(&self, path: &str, body: Value) -> Reply {
+        let data = serde_json::to_vec(&body).unwrap();
+        self.raw(
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/json\r\nContent-Length: {1}\r\n\r\n",
+                self.authority, data.len(),
+            ),
+            &data,
+        )
+    }
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|error| {
+            panic!("{error}: {}", String::from_utf8_lossy(&self.body));
+        })
+    }
+
+    fn assert_status(&self, expected: u16) {
+        assert_eq!(
+            self.status,
+            expected,
+            "{}",
+            String::from_utf8_lossy(&self.body)
+        );
+    }
+
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.body).unwrap()
+    }
+}
+
+#[test]
+fn boots_on_loopback_and_serves_assets_and_compatible_project_metadata() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let output = workspace
+        .liris()
+        .args(["studio", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let help: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(help["licenses"], "/licenses");
+
+    let studio = workspace.serve(&["main.json", "--title", "My Drawing", "--port", "0"]);
+    assert_eq!(studio.project.file_name().unwrap(), "main.json");
+    assert_eq!(
+        studio.library.file_name().unwrap(),
+        "main.json.studio-projects"
+    );
+    let page = studio.get("/");
+    page.assert_status(200);
+    assert!(page.text().contains("app.js"));
+    let headers = page.headers.to_ascii_lowercase();
+    for (name, value) in [
+        ("cache-control", "no-store"),
+        ("content-security-policy", "default-src 'self'"),
+        ("x-content-type-options", "nosniff"),
+        ("cross-origin-resource-policy", "same-origin"),
+    ] {
+        assert!(headers.contains(&format!("{name}: {value}")), "{headers}");
+    }
+    for path in [
+        "/app.js",
+        "/style.css",
+        "/icons.svg",
+        "/inter.woff2",
+        "/mono.woff2",
+        "/licenses",
+    ] {
+        studio.get(path).assert_status(200);
+    }
+    assert!(
+        studio
+            .get("/licenses")
+            .headers
+            .to_ascii_lowercase()
+            .contains("text/plain")
+    );
+    assert_eq!(studio.get("/setup").json()["name"], "My Drawing");
+    assert_eq!(studio.get("/setup").json()["demo"], false);
+    assert!(studio.get("/setup").json().get("progress_url").is_none());
+
+    let reply = studio.post(
+        "/new",
+        json!({"name":"Ébauche & Draft","width":80,"height":24}),
+    );
+    reply.assert_status(201);
+    let entry = reply.json();
+    let id = entry["id"].as_str().unwrap();
+    let url = entry["url"].as_str().unwrap();
+    assert_eq!(id.len(), 32);
+    assert_eq!(&id[12..13], "4");
+    assert_eq!(entry["filename"], "ebauche-draft.svg");
+    assert_eq!(
+        fs::read_to_string(studio.library.join(id).join("title")).unwrap(),
+        "Ébauche & Draft"
+    );
+    studio.get(url).assert_status(200);
+    assert_eq!(studio.get(&format!("{url}state")).json()["width"], 80);
+    assert_eq!(studio.get(&format!("{url}setup")).json()["id"], id);
+    assert_eq!(studio.get("/projects").json()[1], entry);
+
+    let export = studio.get(&format!("{url}export.svg"));
+    export.assert_status(200);
+    assert!(
+        export
+            .headers
+            .contains("attachment; filename=\"ebauche-draft.svg\"")
+    );
+    assert!(export.text().contains("width=\"80\""));
+}
+
+#[test]
+fn persists_native_edits_and_rejects_stale_concurrent_requests() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+
+    let mut changes = vec![json!({
+        "op":"create", "kind":"rectangle","id":"tile","x":2,"y":3,"width":5,"height":7
+    })];
+    changes.extend((0..20).map(|_| json!({"op":"select","id":"tile"})));
+    // A valid batch can be larger than the Python adapter's former 16 KiB limit.
+    let mut large = vec![b' '; 17 * 1024];
+    large.extend(serde_json::to_vec(&json!({"revision":0,"changes":changes})).unwrap());
+    let created = studio.raw(
+        &format!(
+            "POST /apply HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/json\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, large.len(),
+        ),
+        &large,
+    );
+    created.assert_status(200);
+    assert_eq!(created.json(), json!({"revision":1,"action":"apply"}));
+    assert_eq!(workspace.draw(&["selection", "main.json"])["id"], "tile");
+
+    let results = thread::scope(|scope| {
+        let edit = |x| {
+            studio.post(
+                "/apply",
+                json!({
+                    "revision":1, "changes":[{"op":"move","id":"tile","x":x,"y":3}]
+                }),
+            )
+        };
+        let first = scope.spawn(move || edit(10));
+        let second = scope.spawn(move || edit(12));
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    let mut statuses = results.map(|reply| reply.status);
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409]);
+    assert_eq!(studio.get("/state").json()["revision"], 2);
+
+    workspace.draw(&["set", "main.json", "tile", "--fill", "#336699"]);
+    assert_eq!(studio.get("/state").json()["layers"][0]["fill"], "#336699");
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    studio
+        .post("/redo", json!({"revision":4}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["layers"][0]["fill"], "#336699");
+
+    let before = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":5,"changes":[{"op":"delete","id":"missing"}]}),
+        )
+        .assert_status(422);
+    studio
+        .post("/apply", json!({"revision":5,"changes":[],"extra":true}))
+        .assert_status(400);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+}
+
+#[test]
+fn checks_request_authority_origin_body_size_and_routes() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let host = &studio.authority;
+    let local = host.replace("127.0.0.1", "localhost");
+
+    for headers in [
+        "Host: example.invalid\r\n".to_owned(),
+        format!("Host: {host}\r\nHost: {host}\r\n"),
+        format!("Host: {host}\r\nOrigin: http://{local}\r\n"),
+        format!("Host: {host}\r\nOrigin: null\r\n"),
+    ] {
+        studio
+            .raw(&format!("GET /state HTTP/1.1\r\n{headers}\r\n"), b"")
+            .assert_status(403);
+    }
+    studio
+        .raw(
+            &format!("GET /state HTTP/1.1\r\nHost: {local}\r\nOrigin: http://{local}\r\n\r\n"),
+            b"",
+        )
+        .assert_status(200);
+    studio
+        .raw(
+            &format!("POST /new HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\n\r\n"),
+            b"{}",
+        )
+        .assert_status(403);
+    studio.raw(&format!("POST /new HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nOrigin: http://{host}\r\nContent-Length: 2\r\n\r\n"), b"{}").assert_status(403);
+    studio.raw(&format!("POST /new HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n"), b"{}").assert_status(400);
+    studio.raw(&format!("POST /new HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: application/json\r\nContent-Length: 4097\r\n\r\n"), b"").assert_status(400);
+    studio.raw(&format!("POST /new HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"), b"2\r\n{}\r\n0\r\n\r\n").assert_status(400);
+    studio
+        .raw(
+            &format!("GET http://{host}/state HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+            b"",
+        )
+        .assert_status(400);
+    for path in [
+        "/projects/../state",
+        "/projects/%2e%2e/state",
+        "/projects/not-a-project/state",
+        "/main.json",
+    ] {
+        studio.get(path).assert_status(404);
+    }
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+    assert_eq!(fs::read_dir(&studio.library).unwrap().count(), 0);
+}
+
+#[test]
+fn imports_svg_and_keeps_progress_metadata_explicit() {
+    let workspace = Workspace::new();
+    workspace.new_project("alpine.json");
+    {
+        let studio = workspace.serve(&["alpine.json", "--title", "Alpine Lake"]);
+        let setup = studio.get("/setup").json();
+        assert_eq!(setup["demo"], true);
+        assert!(setup.get("progress_url").is_none());
+    }
+    let studio = workspace.serve(&[
+        "alpine.json",
+        "--title",
+        "Alpine Lake",
+        "--progress-port",
+        "4395",
+        "--library",
+        "projects",
+    ]);
+    assert_eq!(
+        studio.get("/setup").json()["progress_url"],
+        "http://localhost:4395/"
+    );
+    assert_eq!(studio.library.file_name().unwrap(), "projects");
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect id="tile" width="4" height="4"/></svg>"#;
+    let response = studio.raw(
+        &format!(
+            "POST /import HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: image/svg+xml\r\nContent-Length: {1}\r\nX-Liris-Filename: %2Ftmp%2FExample%20Icon.SVG\r\n\r\n",
+            studio.authority, svg.len(),
+        ),
+        svg,
+    );
+    response.assert_status(201);
+    let created = response.json();
+    assert_eq!(created["name"], "Example Icon");
+    let url = created["url"].as_str().unwrap();
+    assert_eq!(
+        studio.get(&format!("{url}state")).json()["layers"][0]["id"],
+        "tile"
+    );
+    let setup = studio.get(&format!("{url}setup")).json();
+    assert_eq!(setup["demo"], false);
+    assert_eq!(setup["progress_url"], "http://localhost:4395/");
+}
+
+#[test]
+fn refuses_invalid_projects_before_listening() {
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("broken.json"), b"{}").unwrap();
+    for project in ["missing.json", "broken.json", "."] {
+        let output = workspace
+            .liris()
+            .args(["studio", project])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(serde_json::from_slice::<Value>(&output.stderr).unwrap()["error"].is_string());
+    }
+    assert!(!workspace.0.join("broken.json.studio-projects").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_symlinked_libraries_project_folders_and_project_files() {
+    use std::os::unix::fs::symlink;
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let library = workspace.0.join("library");
+    fs::create_dir(&library).unwrap();
+    symlink(&library, workspace.0.join("linked")).unwrap();
+    let output = workspace
+        .liris()
+        .args(["studio", "main.json", "--library", "linked"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+
+    let folder_link = "a0000000000040008000000000000000";
+    let file_link = "b0000000000040008000000000000000";
+    symlink(&workspace.0, library.join(folder_link)).unwrap();
+    fs::create_dir(library.join(file_link)).unwrap();
+    symlink(
+        workspace.0.join("main.json"),
+        library.join(file_link).join("project.json"),
+    )
+    .unwrap();
+    fs::write(library.join(file_link).join("title"), "Linked").unwrap();
+
+    let studio = workspace.serve(&["main.json", "--library", "library"]);
+    for id in [folder_link, file_link] {
+        studio
+            .get(&format!("/projects/{id}/state"))
+            .assert_status(404);
+    }
+    assert_eq!(studio.get("/projects").json().as_array().unwrap().len(), 1);
+    assert_eq!(workspace.draw(&["inspect", "main.json"])["revision"], 0);
+    assert!(library.join(file_link).join("project.json").is_symlink());
+}
+
+#[test]
+fn opens_a_preexisting_prototype_library_without_rewriting_it() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    workspace.new_project("existing.json");
+    let id = "62ac8e252bef4e9d85a1f42ce83c139c";
+    let folder = workspace.0.join("projects").join(id);
+    fs::create_dir_all(&folder).unwrap();
+    let project = folder.join("project.json");
+    fs::copy(workspace.0.join("existing.json"), &project).unwrap();
+    fs::write(folder.join("title"), "Existing Studio Drawing").unwrap();
+    let before = fs::read(&project).unwrap();
+
+    let studio = workspace.serve(&["main.json", "--library", "projects"]);
+    let entry = &studio.get("/projects").json()[1];
+    assert_eq!(entry["id"], id);
+    assert_eq!(entry["name"], "Existing Studio Drawing");
+    assert_eq!(entry["url"], format!("/projects/{id}/"));
+    assert_eq!(
+        studio.get(&format!("/projects/{id}/state")).json()["revision"],
+        0
+    );
+    assert_eq!(fs::read(project).unwrap(), before);
+    assert!(!folder.join("project.json.liris-lock").exists());
+}

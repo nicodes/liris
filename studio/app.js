@@ -1,0 +1,1226 @@
+const $ = selector => document.querySelector(selector)
+const icon = name => `<svg aria-hidden="true" class="i"><use href="/icons.svg#${name}"/></svg>`
+const button = (action, glyph, title, classes = '') =>
+  `<button type="button" class="icon ${classes}" data-action="${action}" aria-label="${title}" title="${title}">${icon(glyph)}</button>`
+const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+const separator = '<div class="sep"></div>'
+const mark = '<svg class="mark" aria-hidden="true" viewBox="0 0 32 32" fill="currentColor"><path d="M2 28V15L15 2h13L2 28Z M12 28l16-16v9l-7 7Z"/></svg>'
+const colors = ['#FA5737', '#F6B942', '#FFF5D7', '#52B6AD', '#426C9E', '#1C344A', '#AB86CA']
+const glyphs = {rectangle: 'square', ellipse: 'circle', path: 'spline', sun: 'sun', clouds: 'cloud',
+  peaks: 'mountain', alpine: 'mountain-snow', birds: 'bird', lake: 'waves', pines: 'trees',
+  boat: 'sailboat', shore: 'tree-pine'}
+const glyph = layer => project?.demo && Object.hasOwn(glyphs, layer.id)
+  ? glyphs[layer.id] : Object.hasOwn(glyphs, layer.kind) ? glyphs[layer.kind] : 'spline'
+const names = {sky: 'Morning sky', clouds: 'Cirrus clouds', peaks: 'Distant peaks', alpine: 'Summit',
+  birds: 'Swifts', hills: 'Foothills', light: 'Reflections', pines: 'Pine forest',
+  boat: 'Sailboat', shore: 'Near shore'}
+const title = layer => project?.demo && Object.hasOwn(names, layer.id)
+  ? names[layer.id] : layer.id.replace(/(^|[_.-]+)(\w)/g, (_, space, char) => (space ? ' ' : '') + char.toUpperCase())
+const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
+let project, importing = false
+let doc, busy = false, drag, preview, pen, toastTimer, polling = false
+let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
+const selected = () => doc.layers.find(layer => layer.id === (drag?.id || doc.selection))
+let groups, layers, parents, roots, worldMatrices, lockedNodes
+let focusedGroup, grouping = false, groupPicks = new Set()
+const collapsed = new Set()
+const displayedLayer = () => focusedGroup ? null : selected()
+const nodeTitle = node => groups.has(node.id) ? node.id.replace(/^group-(\d+)$/, 'Group $1') : title(node)
+const matrixValues = matrix => [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
+const svgMatrix = matrix => `matrix(${matrix.join(' ')})`
+
+function indexScene() {
+  groups = new Map((doc.groups || []).map(group => [group.id, group]))
+  layers = new Map(doc.layers.map(layer => [layer.id, layer]))
+  parents = new Map()
+  for (const group of groups.values()) {
+    for (const id of group.members) parents.set(id, group.id)
+  }
+  const order = new Map(doc.layers.map((layer, index) => [layer.id, index]))
+  const childOrder = id => {
+    if (!order.has(id)) order.set(id, Math.min(...groups.get(id).members.map(childOrder)))
+    return order.get(id)
+  }
+  roots = [...layers.keys(), ...groups.keys()]
+    .filter(id => !parents.has(id)).sort((a, b) => childOrder(a) - childOrder(b))
+
+  worldMatrices = new Map()
+  lockedNodes = new Set()
+  function visit(id, parentMatrix) {
+    const group = groups.get(id), node = group || layers.get(id)
+    const world = parentMatrix.multiply(new DOMMatrix(node.transform || undefined))
+    worldMatrices.set(id, world)
+    let locked = Boolean(node.locked)
+    if (group) {
+      for (const child of group.members) {
+        visit(child, world)
+        if (lockedNodes.has(child)) locked = true
+      }
+    }
+    if (locked) lockedNodes.add(id)
+  }
+  for (const id of roots) visit(id, new DOMMatrix())
+  if (!groups.has(focusedGroup)) focusedGroup = null
+  for (const id of collapsed) if (!groups.has(id)) collapsed.delete(id)
+  for (const id of groupPicks) if (!layers.has(id) && !groups.has(id)) groupPicks.delete(id)
+}
+
+function groupingProblem() {
+  const picks = [...groupPicks]
+  if (picks.length < 2) return 'Select two or more layers or groups.'
+  if (picks.some(id => parents.get(id) !== parents.get(picks[0]))) return 'Select items from the same group or artboard.'
+  if (picks.some(id => lockedNodes.has(id))) return 'Unlock the selected items and their children.'
+  if (picks.some(id => groups.get(parents.get(id))?.clip === id)) return 'Clear clipping before grouping the mask.'
+  return ''
+}
+
+function say(message) {
+  const toast = $('#toast')
+  clearTimeout(toastTimer)
+  toast.textContent = message
+  toast.hidden = false
+  toastTimer = setTimeout(() => { toast.hidden = true }, 4800)
+}
+
+function toolbar() {
+  return ['select', 'direct', 'pen', 'hand', 'rectangle', 'ellipse', 'zoom'].map((name, index) => button(
+    'tool:' + name, ['mouse-pointer-2', 'spline', 'pen-tool', 'hand', 'square', 'circle', 'zoom-in'][index],
+    ['Select and move (V)', 'Direct select (A)', 'Draw path (P)', 'Pan (H)', 'Draw rectangle (R)', 'Draw ellipse (E)', 'Zoom (Z)'][index],
+    tool === name ? 'active' : '',
+  )).join('') + separator + button('bounds', 'scan', 'Toggle selection bounds (B)', bounds ? 'active' : '')
+    + button('grid', 'grid-2x2', 'Toggle grid (G)', grid ? 'active' : '') + button('fit', 'maximize', 'Fit artboard (0)')
+}
+
+function progressLink() {
+  if (!project.progress_url) return ''
+  try {
+    const url = new URL(project.progress_url)
+    if (!['http:', 'https:'].includes(url.protocol)) return ''
+    return `<a class="progress" aria-label="Progress" href="${escape(url.href)}" target="_blank" rel="noopener"><span>Progress</span>${icon('arrow-up-right')}</a>`
+  } catch {
+    return ''
+  }
+}
+
+function mount() {
+  $('#studio').innerHTML = `<section id="editor"><header class="bar">
+    <button type="button" class="brand" popovertarget="workspaces" aria-label="Liris Draw workspaces">
+      ${mark}<span><span class="brand-suite">Liris </span>Draw</span>${icon('chevron-down')}
+    </button>
+    <section id="workspaces" popover aria-labelledby="workspaces-heading" tabindex="-1" autofocus>
+      <h2 id="workspaces-heading">Liris workspaces</h2>
+      <ul>
+        <li><strong>Canvas</strong><span class="workspace-status">Planned</span><p>Graphic and UI design, layout, typography</p></li>
+        <li aria-current="true"><strong>Draw</strong><span class="workspace-status">Current</span><p>Illustration and 2D animation</p></li>
+        <li><strong>Photo</strong><span class="workspace-status">Planned</span><p>Raster editing and RAW development</p></li>
+        <li><strong>Video</strong><span class="workspace-status">Planned</span><p>Video editing, compositing, and VFX</p></li>
+        <li><strong>Audio</strong><span class="workspace-status">Planned</span><p>Audio editing, music production, and mixing</p></li>
+        <li><strong>Sculpt</strong><span class="workspace-status">Planned</span><p>3D modeling, CAD, and fabrication</p></li>
+        <li><strong>Docs</strong><span class="workspace-status">Planned</span><p>Documents, spreadsheets, presentations, and PDF</p></li>
+      </ul>
+    </section>
+    <span class="breadcrumb muted">${icon('chevron-right')}</span>
+    <button type="button" class="project-name" popovertarget="project-menu" aria-label="Projects · ${escape(project.name)}">
+      <span>${escape(project.name)}</span>${icon('chevron-down')}
+    </button>
+    <section id="project-menu" popover aria-labelledby="project-heading">
+      <h2 id="project-heading">Projects</h2>
+      <div id="project-list" role="group" aria-label="Local projects"></div>
+      <div class="project-actions">
+        <button type="button" id="open-new-project">${icon('plus')}New project…</button>
+        <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
+        <a href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
+      </div>
+    </section>
+    <input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden>
+    <div class="spacer"></div>
+    <div class="chip"><i></i><span id="connection">Saved locally</span></div>${separator}
+    <div class="ctrl">${button('undo', 'undo-2', 'Undo (Ctrl Z)')}${button('redo', 'redo-2', 'Redo (Ctrl Shift Z)')}</div>
+    ${button('panel', 'panel-right', 'Toggle inspector', 'mobile')}
+    ${button('guide', 'terminal', 'CLI setup')}
+    ${progressLink()}
+    <a class="cta" aria-label="Export SVG" title="Download SVG" href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Export SVG</a>
+  </header>
+  <div class="workspace">
+    <aside id="layers" aria-label="Layers"></aside>
+    <div id="stage" class="grid"><div id="plot"><div id="sheet" data-tool="select">
+      <div class="boardlabel"><span>${escape(project.name)}</span><span id="dimensions"></span></div>
+      <svg id="art" role="img" aria-label="${escape(project.name)} artboard"></svg>
+      <svg id="point-overlay" aria-hidden="true"></svg>
+      <div id="box" hidden><i></i><i></i><i></i><i></i><small></small></div>
+    </div></div><div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
+    <aside id="inspector" aria-label="Inspector"></aside>
+  </div>
+  <footer class="foot"><div class="cluster">${icon('hard-drive')}<span id="rev"></span></div>${separator}
+    <span class="cluster location">${icon('layers')}<span id="count"></span></span><span class="spacer"></span>
+    <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
+    <div class="ctrl">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
+  </footer></section>`
+  const menu = $('#project-menu')
+  menu.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') loadProjects()
+  })
+  $('#open-new-project').addEventListener('click', openNewProject)
+  $('#import-svg').addEventListener('click', () => $('#svg-file').click())
+  $('#svg-file').addEventListener('change', importSvg)
+  document.title = `Liris Draw · ${project.name}`
+  new ResizeObserver(() => { if (doc) drawPathOverlay() }).observe($('#sheet'))
+}
+
+function toggle(layer, key) {
+  const locked = key === 'locked'
+  const [action, symbol] = locked
+    ? (layer.locked ? ['Unlock', 'lock'] : ['Lock', 'lock-open'])
+    : (layer.visible ? ['Hide', 'eye'] : ['Show', 'eye-off'])
+  return button(`${key}:${layer.id}`, symbol, `${action} ${escape(title(layer))}`,
+    (locked ? layer.locked : !layer.visible) ? 'on' : '').replace('<button ',
+    !locked && layer.locked ? '<button disabled ' : '<button ')
+}
+
+function layerControls() {
+  const layer = displayedLayer(), index = layerIndex(layer)
+  const unavailable = !layer || layer.locked || parents.has(layer.id)
+  const controls = [
+    ['duplicate', 'copy', 'Duplicate layer', 'Control+d Meta+d', unavailable],
+    ['forward', 'chevron-up', 'Bring layer forward', 'Alt+ArrowUp', unavailable || index === doc.layers.length - 1],
+    ['backward', 'chevron-down', 'Send layer backward', 'Alt+ArrowDown', unavailable || index === 0],
+    ['delete', 'trash-2', 'Delete layer', 'Delete Backspace', unavailable],
+  ]
+  return `<div class="layer-controls" role="group" aria-label="Layer actions" tabindex="-1">
+    ${controls.map(([action, glyph, label, key, disabled]) => button(
+      'layer:' + action, glyph, `${label} (${key.split(' ')[0].replace('Arrow', '')})`
+    ).replace('<button ', `<button aria-keyshortcuts="${key}" ${disabled ? 'disabled ' : ''}`)).join('')}
+  </div>`
+}
+
+function groupTools() {
+  const problem = groupingProblem()
+  return `<div class="group-tools">
+    <button type="button" data-action="group-mode" aria-pressed="${grouping}">${icon('layers-3')}${grouping ? 'Cancel' : 'Select multiple'}</button>
+    ${grouping ? `<button type="button" data-action="group-create" ${problem ? 'disabled' : ''}>Group ${groupPicks.size || ''}</button>
+      <p class="muted" role="status">${problem || 'Ready to group the selected items.'}</p>` : ''}
+  </div>`
+}
+
+function list() {
+  if (!doc.layers.length) return '<p class="empty-layers">No layers yet. Draw a shape or a path to get started.</p>'
+  function row(id, depth = 0) {
+    const group = groups.get(id), node = group || layers.get(id)
+    const label = escape(nodeTitle(node))
+    const layer = !group && node
+    const active = id === (focusedGroup || selected()?.id)
+    const mask = groups.get(parents.get(id))?.clip === id
+    const on = groupPicks.has(id)
+    const primary = grouping
+      ? `data-action="group-pick:${id}" aria-pressed="${on}" aria-label="Include ${label} in group"`
+      : `data-action="${group ? 'focus-group' : 'select'}:${id}" aria-pressed="${active}"`
+    const expanded = group && !collapsed.has(id)
+    return `<div class="row ${active && !grouping || on && grouping ? 'on' : ''} ${layer && !layer.visible && !mask ? 'off' : ''}" style="--depth:${Math.min(depth, 6)};--col:${layer ? (layer.fill === 'none' ? layer.stroke : layer.fill) : 'var(--accent)'}">
+      ${group ? button('collapse-group:' + id, expanded ? 'chevron-down' : 'chevron-right', `${expanded ? 'Collapse' : 'Expand'} ${label}`)
+        .replace('<button ', `<button aria-expanded="${expanded}" `) : ''}
+      <button type="button" class="pick" ${primary} title="${label}">${icon(grouping ? (on ? 'check' : 'square') : group ? 'folder-open' : mask ? 'scan' : glyph(node))}
+        <span>${label}</span>${mask ? '<small class="mask-badge">Mask</small>' : ''}</button>
+      ${layer ? toggle(layer, 'locked') + toggle(layer, 'visible') : ''}
+    </div>${expanded ? group.members.slice().reverse().map(child => row(child, depth + 1)).join('') : ''}`
+  }
+  return `<div class="layerlist">${roots.slice().reverse().map(id => row(id)).join('')}</div>`
+}
+
+function affineEditor(node, open = false) {
+  const n = (name, label, value, attrs = '') =>
+    `<label class="field">${label}<input type="number" name="${name}" step="any" value="${value}" ${attrs} required></label>`
+  const matrix = node.transform || [1, 0, 0, 1, 0, 0]
+  const locked = lockedNodes.has(node.id)
+  return `<details class="block affine-editor" ${open ? 'open' : ''}>
+    <summary>Transform in parent</summary>
+    ${locked ? '<p class="muted">Unlock the item and its children to transform it.</p>' : ''}
+    <form data-transform="${node.id}">
+      <fieldset ${locked ? 'disabled' : ''}>
+        <div class="pair">${n('dx', 'Move X', 0)}${n('dy', 'Move Y', 0)}</div>
+        <div class="pair">${n('rotation', 'Angle °', 0)}</div>
+        <div class="pair">${n('sx', 'Scale X %', 100)}${n('sy', 'Scale Y %', 100)}</div>
+        <div class="pair">${n('ox', 'Origin X', 0)}${n('oy', 'Origin Y', 0)}</div>
+        <button type="submit" class="cta">Apply transform</button>
+      </fieldset>
+    </form>
+    <output aria-label="Current transform matrix" title="Current transform matrix">${matrix.map(value => Number(value.toPrecision(6))).join(', ')}</output>
+  </details>`
+}
+
+function groupProperties(group) {
+  const locked = lockedNodes.has(group.id)
+  const masks = group.members.filter(id => layers.has(id))
+  return `<div class="block group-inspector"><h3 tabindex="-1">${escape(nodeTitle(group))}</h3>
+    <p class="muted">${group.members.length} direct items${locked ? ' · Contains locked layers' : ''}</p>
+    <button type="button" data-action="ungroup:${group.id}" ${locked || group.clip ? 'disabled' : ''}>Ungroup</button>
+    ${group.clip ? '<p class="muted">Clear the clip before ungrouping.</p>' : ''}
+  </div>
+  <div class="block group-inspector"><h3>Clipping</h3>
+    ${masks.length ? '<p class="muted">Choosing a mask clears its fill and stroke.</p>' : ''}
+    ${masks.length ? `<label class="field clip-field">Mask layer
+      <select aria-label="Mask layer" data-clip="${group.id}" ${locked ? 'disabled' : ''}>
+        <option value="" ${group.clip ? 'disabled' : ''}>Choose a direct layer</option>
+        ${masks.map(id => `<option value="${id}" ${group.clip === id ? 'selected' : ''}>${escape(nodeTitle(layers.get(id)))}</option>`).join('')}
+      </select></label>` : '<p class="muted">A direct shape or path can mask a group.</p>'}
+    ${group.clip ? `<div class="pair">
+      <button type="button" data-action="reveal-mask:${group.clip}">Edit mask</button>
+      <button type="button" data-action="unclip:${group.id}" ${locked ? 'disabled' : ''}>Clear clip</button>
+    </div>` : ''}
+  </div>${affineEditor(group, true)}`
+}
+
+function field(layer, key, label, attributes = '') {
+  return `<label class="field">${label}<input data-key="${key}" aria-label="${label}" type="number" step="any" ${attributes} value="${layer[key]}" ${layer.locked ? 'disabled' : ''}></label>`
+}
+
+function paint(layer, key, label) {
+  const value = layer[key] || 'none'
+  const color = value === 'none' ? '#000000' : value.length === 4
+    ? '#' + [...value.slice(1)].map(char => char.repeat(2)).join('') : value
+  return `<label class="field"><input type="color" aria-label="Pick ${label.toLowerCase()} color" value="${color}" data-key="${key}" ${layer.locked ? 'disabled' : ''}><input type="text" aria-label="${label} color" maxlength="7" value="${value}" data-key="${key}" ${layer.locked ? 'disabled' : ''}></label>`
+}
+
+function properties(layer) {
+  if (!layer) return '<div class="block muted">Select a layer to edit its properties.</div>'
+  return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${layer.kind}</small></div><span class="spacer"></span>
+    ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
+    ${parents.has(layer.id) ? `<div class="block relationship"><button type="button" data-action="focus-group:${parents.get(layer.id)}">Open parent group</button>
+      ${groups.get(parents.get(layer.id))?.clip === layer.id ? '<small>Mask outline shown on the artboard.</small>' : ''}</div>` : ''}
+    <div class="block"><h3>Geometry</h3>
+    <div class="pair">${field(layer, 'x', 'X')}${field(layer, 'y', 'Y')}</div>
+    <div class="pair">${field(layer, 'width', 'W', 'min="0.001"')}${field(layer, 'height', 'H', 'min="0.001"')}</div></div>
+    ${affineEditor(layer)}
+    <div class="block"><h3>Fill</h3>${paint(layer, 'fill', 'Fill')}
+    <div class="swatches">${colors.map(color => `<button data-action="fill:${color}" title="${color}" aria-label="Set fill ${color}" class="${layer.fill.toUpperCase() === color ? 'on' : ''}" style="--col:${color}" ${layer.locked ? 'disabled' : ''}></button>`).join('')}</div>
+    ${layer.kind === 'path' ? `<label class="field fill-rule">Fill rule
+      <select data-key="fill_rule" ${layer.locked ? 'disabled' : ''}>
+        <option value="nonzero" ${layer.fill_rule === 'evenodd' ? '' : 'selected'}>Nonzero</option>
+        <option value="evenodd" ${layer.fill_rule === 'evenodd' ? 'selected' : ''}>Even–odd</option>
+      </select></label>` : ''}
+    <div class="pair">${field({...layer, opacity: Math.round(layer.opacity * 10000) / 100}, 'opacity', 'Opacity %', 'min="0" max="100"')}</div></div>
+    ${layer.stroke === undefined ? '' : `<div class="block"><h3>Stroke</h3>${paint(layer, 'stroke', 'Stroke')}
+    <div class="pair">${field(layer, 'stroke_width', 'Width', 'min="0.001"')}</div></div>`}`
+}
+
+function panels() {
+  const left = $('#layers'), right = $('#inspector')
+  const focused = document.activeElement
+  const layerAction = focused?.dataset.action
+  const clipFocus = focused?.dataset.clip
+  const layerPanel = layerAction ? focused.closest('aside') : null
+  const previousEditor = right.querySelector('.affine-editor[open] form')?.dataset.transform
+  const transformFocus = focused?.closest('form[data-transform]') && (focused.name || 'submit')
+  const scroll = [left.scrollTop, right.scrollTop]
+  left.innerHTML = `<div class="panelhead"><h3>Layers</h3>${layerControls()}</div>
+    <div class="boardname">${icon('chevron-down')}${icon('frame')}<span>${escape(project.name)}</span></div>${groupTools()}${list()}`
+  right.innerHTML = `<div class="tabs">
+    <button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Design</button>
+    <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Layers</button>
+  </div>` + (tab === 'layers' ? layerControls() + groupTools() + list()
+    : focusedGroup ? groupProperties(groups.get(focusedGroup)) : properties(displayedLayer()))
+  const newEditor = right.querySelector('.affine-editor')
+  if (previousEditor && newEditor?.querySelector('form').dataset.transform === previousEditor) {
+    newEditor.open = true
+    if (transformFocus) {
+      const input = transformFocus === 'submit' ? newEditor.querySelector('[type=submit]')
+        : newEditor.querySelector(`[name="${transformFocus}"]`)
+      input?.focus({preventScroll: true})
+    }
+  }
+  if (clipFocus) right.querySelector(`[data-clip="${CSS.escape(clipFocus)}"]:enabled`)?.focus({preventScroll: true})
+  left.scrollTop = scroll[0]
+  right.scrollTop = scroll[1]
+  if (layerPanel) {
+    const controls = layerPanel.querySelector('.layer-controls')
+    const replacement = layerPanel.querySelector(`[data-action="${CSS.escape(layerAction)}"]:enabled`)
+      || (focused.closest('.layer-controls') ? controls?.querySelector('button:enabled') || controls : null)
+    replacement?.focus({preventScroll: true})
+  }
+  $('#count').textContent = `${doc.layers.length} ${doc.layers.length === 1 ? 'layer' : 'layers'}`
+  $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
+}
+
+function svgEl(name, attrs) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', name)
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value)
+  return node
+}
+
+function artwork(layer, attributes = {}) {
+  const {x, y, width, height} = layer
+  const common = {fill: layer.fill, opacity: layer.opacity, 'data-layer': layer.id}
+  if (layer.locked) common['data-locked'] = ''
+  if (layer.stroke && layer.stroke !== 'none') {
+    common.stroke = layer.stroke
+    common['stroke-width'] = layer.stroke_width
+  }
+  Object.assign(common, attributes)
+  if (layer.kind === 'ellipse') return svgEl('ellipse', {...common, cx: x + width / 2, cy: y + height / 2, rx: width / 2, ry: height / 2})
+  if (layer.kind === 'path') return svgEl('path', {...common, d: layer.d, 'fill-rule': layer.fill_rule || 'nonzero',
+    transform: `translate(${x} ${y}) scale(${width / layer.view_width} ${height / layer.view_height})`})
+  return svgEl('rect', {...common, x, y, width, height})
+}
+
+function scene(art, draft) {
+  const defs = svgEl('defs', {})
+  const targets = new Map()
+  const wraps = (node, transform) => {
+    if (!transform) return node
+    const wrapper = svgEl('g', {transform: svgMatrix(transform)})
+    wrapper.append(node)
+    return wrapper
+  }
+  const render = id => {
+    const group = groups.get(id)
+    if (!group) {
+      const layer = draft?.id === id ? draft : layers.get(id)
+      if (!layer.visible) return null
+      const shape = artwork(layer)
+      targets.set(id, shape)
+      return wraps(shape, layer.transform)
+    }
+    const container = svgEl('g', group.transform ? {transform: svgMatrix(group.transform)} : {})
+    targets.set(id, container)
+    const body = svgEl('g', {})
+    for (const child of group.members) {
+      if (child === group.clip) continue
+      const item = render(child)
+      if (item) body.append(item)
+    }
+    if (group.clip) {
+      const mask = draft?.id === group.clip ? draft : layers.get(group.clip)
+      const clipId = `studio-clip-${defs.childElementCount}`
+      const clip = svgEl('clipPath', {id: clipId, clipPathUnits: 'userSpaceOnUse'})
+      const shape = artwork(mask, {fill: '#000', opacity: 1, stroke: 'none', 'clip-rule': mask.fill_rule || 'nonzero'})
+      shape.removeAttribute('data-layer')
+      if (mask.transform) {
+        const geometry = shape.transform.baseVal.consolidate()?.matrix
+        const transform = new DOMMatrix(mask.transform)
+        shape.setAttribute('transform', svgMatrix(matrixValues(geometry ? transform.multiply(geometry) : transform)))
+      }
+      clip.append(shape)
+      defs.append(clip)
+      body.setAttribute('clip-path', `url(#${clipId})`)
+      targets.set(mask.id, shape)
+      if (mask.visible && mask.fill !== 'none') {
+        container.append(wraps(artwork(mask, {stroke: 'none'}), mask.transform))
+      }
+      container.append(body)
+      if (mask.visible && mask.stroke && mask.stroke !== 'none') {
+        const outline = artwork(mask, {fill: 'none'})
+        if (mask.fill !== 'none') {
+          outline.removeAttribute('data-layer')
+          outline.dataset.maskStroke = mask.id
+        }
+        container.append(wraps(outline, mask.transform))
+      }
+    } else container.append(body)
+    return container
+  }
+  const nodes = roots.map(render).filter(Boolean)
+  if (defs.childElementCount) nodes.unshift(defs)
+  if (drag?.creating && draft) nodes.push(artwork(draft))
+  art.replaceChildren(...nodes)
+  return targets
+}
+
+function transformedBounds(node, art, matrix) {
+  const {x, y, width, height} = node.getBBox()
+  const transform = matrix || DOMMatrix.fromMatrix(art.getCTM()).inverse().multiply(node.getCTM())
+  const points = [[x, y], [x + width, y], [x, y + height], [x + width, y + height]]
+    .map(([x, y]) => transform.transformPoint({x, y}))
+  const xs = points.map(point => point.x), ys = points.map(point => point.y)
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]
+}
+
+function maskBounds(layer, node, art) {
+  const world = worldMatrices.get(layer.id)
+  if (layer.kind === 'ellipse') {
+    const rx = layer.width / 2, ry = layer.height / 2
+    const center = world.transformPoint({x: layer.x + rx, y: layer.y + ry})
+    const xRadius = Math.hypot(world.a * rx, world.c * ry)
+    const yRadius = Math.hypot(world.b * rx, world.d * ry)
+    return [center.x - xRadius, center.y - yRadius, 2 * xRadius, 2 * yRadius]
+  }
+  if (layer.kind === 'path') {
+    const matrix = world.translate(layer.x, layer.y).scale(...pathScale(layer))
+    if (matrix.b !== 0 || matrix.c !== 0) {
+      // Transform the path itself before measuring so rotating its bounds cannot inflate them.
+      const d = segmentsOf(layer.d).map(({command, points}) => command + points.map(([x, y]) => {
+        const point = matrix.transformPoint({x, y})
+        return ` ${point.x} ${point.y}`
+      }).join('')).join(' ')
+      const path = svgEl('path', {d, visibility: 'hidden', 'pointer-events': 'none'})
+      art.append(path)
+      const bounds = transformedBounds(path, art, new DOMMatrix())
+      path.remove()
+      return bounds
+    }
+    return transformedBounds(node, art, matrix)
+  }
+  return transformedBounds(node, art, world)
+}
+
+function selectionBounds(id, targets, art) {
+  const target = targets.get(id)
+  if (!target) return null
+  const group = groups.get(id)
+  if (!group) return transformedBounds(target, art)
+  if (group.clip) return maskBounds(layers.get(group.clip), targets.get(group.clip), art)
+  let union = null
+  for (const member of group.members) {
+    const bounds = selectionBounds(member, targets, art)
+    if (!bounds) continue
+    if (!union) { union = bounds; continue }
+    const [x, y, width, height] = bounds
+    const left = Math.min(union[0], x), top = Math.min(union[1], y)
+    union = [left, top, Math.max(union[0] + union[2], x + width) - left,
+      Math.max(union[1] + union[3], y + height) - top]
+  }
+  return union
+}
+
+const pathTokens = /[MLQCZ]|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g
+const pathArity = {M: 1, L: 1, Q: 2, C: 3, Z: 0}
+let parsedPath, parsedSegments
+
+function segmentsOf(d) {
+  if (d === parsedPath) return parsedSegments
+  const tokens = d.match(pathTokens)
+  const segments = []
+  for (let i = 0; i < tokens.length;) {
+    const command = tokens[i++]
+    const points = []
+    for (let j = 0; j < pathArity[command]; j++) points.push([Number(tokens[i++]), Number(tokens[i++])])
+    segments.push({command, points})
+  }
+  parsedPath = d
+  parsedSegments = segments
+  return segments
+}
+
+const roundCoordinate = value => Number(value.toFixed(3))
+function pathString(segments, offsetX = 0, offsetY = 0) {
+  return segments.map(({command, points}) =>
+    [command, ...points.flatMap(([x, y]) => [roundCoordinate(x - offsetX), roundCoordinate(y - offsetY)])].join(' ')
+  ).join(' ')
+}
+
+function penSegments(anchors) {
+  return anchors.map((anchor, index) => {
+    const point = [anchor.x, anchor.y]
+    if (index === 0) return {command: 'M', points: [point]}
+    const previous = anchors[index - 1]
+    if (!previous.tangent && !anchor.tangent) return {command: 'L', points: [point]}
+    const defaultTangent = [(anchor.x - previous.x) / 3, (anchor.y - previous.y) / 3]
+    const [outX, outY] = previous.tangent || defaultTangent
+    const [inX, inY] = anchor.tangent || defaultTangent
+    return {command: 'C', points: [[previous.x + outX, previous.y + outY], [anchor.x - inX, anchor.y - inY], point]}
+  })
+}
+
+function pathScale(layer) {
+  return [layer.width / layer.view_width, layer.height / layer.view_height]
+}
+
+function pathNodes(segments, map, unit, active, editable) {
+  const lines = [], controls = [], anchors = []
+  let previous, start
+  for (const [segment, {command, points}] of segments.entries()) {
+    const canvas = points.map(map)
+    const anchor = canvas.at(-1)
+    if (command === 'M') start = anchor
+    if (command === 'Z') { previous = start; continue }
+    canvas.forEach(([x, y], point) => {
+      const control = point !== canvas.length - 1
+      if (control) {
+        const [ax, ay] = command === 'C' && point === 0 ? previous || anchor : anchor
+        lines.push(svgEl('line', {x1: ax, y1: ay, x2: x, y2: y, class: 'path-tangent'}))
+        if (command === 'Q' && previous) {
+          lines.push(svgEl('line', {x1: previous[0], y1: previous[1], x2: x, y2: y, class: 'path-tangent'}))
+        }
+      }
+      const picked = editable && active?.segment === segment && active?.point === point
+      const klass = `path-marker ${control ? 'control' : 'anchor'}${picked ? ' picked' : ''}`
+      const radius = unit * (control ? 3 : 3.5)
+      const shape = control ? svgEl('circle', {cx: x, cy: y, r: radius, class: klass})
+        : svgEl('rect', {x: x - radius, y: y - radius, width: radius * 2, height: radius * 2, class: klass})
+      const hit = editable ? svgEl('circle', {cx: x, cy: y, r: unit * 7, class: 'point-hit',
+        'data-segment': segment, 'data-point': point}) : null
+      const group = hit ? svgEl('g', {}) : shape
+      if (hit) group.append(shape, hit)
+      const markers = control ? controls : anchors
+      markers.push(group)
+    })
+    previous = anchor
+  }
+  return [...lines, ...controls, ...anchors]
+}
+
+function drawPathOverlay() {
+  const overlay = $('#point-overlay'), hints = $('#tool-hint')
+  const selectedLayer = displayedLayer()
+  const pointEditing = tool === 'direct' && selectedLayer?.kind === 'path'
+    && (selectedLayer.visible || groups.get(parents.get(selectedLayer.id))?.clip === selectedLayer.id)
+  hints.hidden = tool !== 'pen' && tool !== 'direct'
+  if (!hints.hidden) hints.textContent = tool === 'pen'
+    ? 'Click to add anchors · Drag to curve · Enter to finish · Esc to cancel'
+    : !pointEditing ? 'Select a path to edit anchors and handles'
+      : selectedLayer.locked ? 'Unlock this path to edit its points' : 'Drag an anchor or handle'
+  if (tool !== 'pen' && !pointEditing) { overlay.replaceChildren(); return }
+  const unit = doc.width / $('#sheet').getBoundingClientRect().width
+  overlay.setAttribute('viewBox', `0 0 ${doc.width} ${doc.height}`)
+  if (tool === 'pen') {
+    const anchors = [...(pen?.anchors || []), ...(drag?.penAnchor ? [drag.penAnchor] : [])]
+    const segments = penSegments(anchors)
+    const outline = svgEl('path', {d: pathString(segments), class: 'path-outline'})
+    const nodes = pathNodes(segments, point => point, unit, null, false)
+    if (drag?.penAnchor?.tangent) {
+      const {x, y, tangent: [dx, dy]} = drag.penAnchor
+      nodes.push(svgEl('line', {x1: x - dx, y1: y - dy, x2: x + dx, y2: y + dy, class: 'path-tangent'}),
+        svgEl('circle', {cx: x + dx, cy: y + dy, r: unit * 3, class: 'path-marker control'}))
+    }
+    overlay.replaceChildren(outline, ...nodes)
+  } else {
+    const layer = selectedLayer
+    const [sx, sy] = pathScale(layer)
+    const segments = drag?.pointEdit?.preview ?? segmentsOf(layer.d)
+    const world = worldMatrices.get(layer.id)
+    overlay.replaceChildren(...pathNodes(segments, ([x, y]) => {
+      const point = world.transformPoint({x: layer.x + x * sx, y: layer.y + y * sy})
+      return [point.x, point.y]
+    },
+      unit, drag?.pointEdit, !layer.locked))
+  }
+}
+
+function uniqueLayerId(kind) {
+  let suffix = 1
+  while (layers.has(kind + '-' + suffix) || groups.has(kind + '-' + suffix)) suffix++
+  return kind + '-' + suffix
+}
+
+function finishPen(close = false) {
+  if (busy || drag || !pen) return
+  if (pen.anchors.length < 2) { say('Add at least two anchors'); return }
+  const segments = penSegments(pen.anchors)
+  if (close) segments.push({command: 'Z', points: []})
+  const points = segments.flatMap(segment => segment.points)
+  const xs = points.map(([x]) => x), ys = points.map(([, y]) => y)
+  const x = roundCoordinate(Math.min(...xs)), y = roundCoordinate(Math.min(...ys))
+  const id = uniqueLayerId('path')
+  const shape = {op: 'create', kind: 'path', id, x, y,
+    width: Math.max(1, roundCoordinate(Math.max(...xs) - x)),
+    height: Math.max(1, roundCoordinate(Math.max(...ys) - y)),
+    d: pathString(segments, x, y), fill: close ? '#AB86CA' : 'none',
+    stroke: '#21183d', stroke_width: 2.5}
+  const revision = pen.revision
+  const draft = pen
+  pen = null
+  setTool('direct')
+  apply([shape, {op: 'select', id}], revision).then(saved => {
+    if (!saved && tool === 'direct') {
+      pen = {...draft, revision: doc.revision}
+      setTool('pen')
+    }
+  })
+}
+
+function closeTo(anchor, point, unit, pixels) {
+  return anchor && Math.hypot(anchor.x - point.x, anchor.y - point.y) <= unit * pixels
+}
+
+function view() {
+  const sheet = $('#sheet')
+  sheet.style.setProperty('--px', pan[0] + 'px')
+  sheet.style.setProperty('--py', pan[1] + 'px')
+  sheet.style.setProperty('--zoom', zoom)
+  $('.pct').textContent = Math.round(zoom * 100) + '%'
+  drawPathOverlay()
+}
+
+function draw() {
+  const {width, height} = doc
+  const art = $('#art'), sheet = $('#sheet'), box = $('#box')
+  sheet.style.aspectRatio = `${width} / ${height}`
+  sheet.style.width = `min(100cqw, ${100 * width / height}cqh)`
+  art.setAttribute('viewBox', `0 0 ${width} ${height}`)
+  $('#dimensions').textContent = `${width} × ${height}`
+  const item = displayedLayer()
+  const pointPath = drag?.pointEdit?.preview
+  const layer = drag?.creating ? preview : item && {...item, ...preview,
+    ...(pointPath ? {d: pathString(pointPath)} : {})}
+  const targets = scene(art, layer)
+  const mask = layer && groups.get(parents.get(layer.id))?.clip === layer.id
+  const target = targets.get(focusedGroup || layer?.id)
+  if (mask) {
+    const outline = artwork(layer, {fill: 'none', stroke: '#ab8bff', opacity: 1,
+      'stroke-width': 1.5, 'stroke-dasharray': '4 3', 'vector-effect': 'non-scaling-stroke'})
+    outline.removeAttribute('data-layer')
+    const reveal = svgEl('g', {transform: svgMatrix(matrixValues(worldMatrices.get(layer.id))),
+      'pointer-events': 'none', 'aria-hidden': 'true', 'data-mask-outline': ''})
+    reveal.append(outline)
+    art.append(reveal)
+  }
+  box.hidden = !bounds || (!focusedGroup && !layer?.visible && !mask) || tool === 'pen'
+    || (tool === 'direct' && layer?.kind === 'path') || (!target && !layer)
+  if (!box.hidden) {
+    let geometry = layer ? [layer.x, layer.y, layer.width, layer.height] : [0, 0, 0, 0]
+    const world = layer && worldMatrices.get(layer.id)
+    if (focusedGroup) {
+      const groupBounds = selectionBounds(focusedGroup, targets, art)
+      if (groupBounds) geometry = groupBounds
+      else box.hidden = true
+    } else if (mask && target) {
+      geometry = maskBounds(layer, target, art)
+    } else if (target && (world && !world.isIdentity || !project.demo && layer?.kind === 'path')) {
+      geometry = transformedBounds(target, art)
+    }
+    const [x, y, boxWidth, boxHeight] = geometry
+    Object.assign(box.style, {left: x / width * 100 + '%', top: y / height * 100 + '%',
+      width: boxWidth / width * 100 + '%', height: boxHeight / height * 100 + '%'})
+    box.classList.toggle('locked', lockedNodes.has(focusedGroup || layer?.id))
+    box.querySelector('small').textContent = `${Math.round(boxWidth)} × ${Math.round(boxHeight)}`
+  }
+  view()
+}
+
+async function request(url, options) {
+  const response = await fetch(url, options)
+  const data = await response.json()
+  if (!response.ok) throw new Error(data.error || 'Studio request failed')
+  return data
+}
+
+function openNewProject() {
+  const dialog = $('#new-project')
+  $('#project-menu').hidePopover()
+  dialog.querySelector('form').reset()
+  $('#new-project-error').hidden = true
+  dialog.showModal()
+  $('#project-title').select()
+}
+
+const newProject = $('#new-project')
+const projectForm = newProject.querySelector('form')
+const preset = $('#project-preset')
+preset.addEventListener('change', () => {
+  if (preset.value === 'custom') return
+  const [width, height] = preset.value.split('x')
+  projectForm.elements.width.value = width
+  projectForm.elements.height.value = height
+})
+for (const name of ['width', 'height']) {
+  projectForm.elements[name].addEventListener('input', () => { preset.value = 'custom' })
+}
+$('#cancel-new-project').addEventListener('click', () => newProject.close())
+newProject.addEventListener('close', () => $('.project-name')?.focus())
+newProject.addEventListener('cancel', event => {
+  if (projectForm.getAttribute('aria-busy') === 'true') event.preventDefault()
+})
+projectForm.addEventListener('submit', async event => {
+  event.preventDefault()
+  if (projectForm.getAttribute('aria-busy') === 'true') return
+  const error = $('#new-project-error'), fields = projectForm.elements
+  const name = fields.name.value.trim()
+  if (!name) {
+    error.textContent = 'Enter a project name.'
+    error.hidden = false
+    fields.name.focus()
+    return
+  }
+
+  const submit = projectForm.querySelector('[type=submit]')
+  const cancel = $('#cancel-new-project')
+  error.hidden = true
+  projectForm.setAttribute('aria-busy', 'true')
+  submit.disabled = cancel.disabled = true
+  submit.textContent = 'Creating…'
+  try {
+    const created = await request('/new', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({name, width: fields.width.valueAsNumber, height: fields.height.valueAsNumber}),
+    })
+    location.assign(created.url)
+  } catch (failure) {
+    error.textContent = failure.message
+    error.hidden = false
+  } finally {
+    projectForm.removeAttribute('aria-busy')
+    submit.disabled = cancel.disabled = false
+    submit.textContent = 'Create project'
+  }
+})
+
+async function loadProjects() {
+  const list = $('#project-list')
+  if (!list.childElementCount) list.textContent = 'Loading projects…'
+  try {
+    const projects = await request('/projects')
+    list.replaceChildren(...projects.map(item => {
+      const link = document.createElement('a')
+      link.href = item.url
+      link.textContent = item.name
+      if (item.id === project.id) {
+        link.setAttribute('aria-current', 'page')
+        link.insertAdjacentHTML('beforeend', icon('check'))
+      }
+      return link
+    }))
+  } catch (error) {
+    list.textContent = error.message
+  }
+}
+
+async function importSvg(event) {
+  const input = event.currentTarget, file = input.files[0]
+  input.value = ''
+  if (!file || importing) return
+  $('#project-menu').hidePopover()
+  if (!file.size || file.size > 4 * 1024 * 1024) {
+    say('Choose a nonempty SVG file of at most 4 MiB')
+    return
+  }
+  importing = true
+  const control = $('#import-svg')
+  control.disabled = true
+  say('Importing SVG…')
+  try {
+    const imported = await request('/import', {
+      method: 'POST',
+      headers: {'Content-Type': 'image/svg+xml', 'X-Liris-Filename': encodeURIComponent(file.name)},
+      body: file,
+    })
+    location.assign(imported.url)
+  } catch (error) {
+    say(error.message)
+  } finally {
+    importing = false
+    control.disabled = false
+  }
+}
+
+function update(next) {
+  doc = next
+  indexScene()
+  panels()
+  draw()
+}
+
+function connection(label, offline = false) {
+  $('#connection').textContent = label
+  $('.chip').classList.toggle('offline', offline)
+}
+
+async function edit(action, changes, revision = doc.revision) {
+  if (busy) return
+  busy = true
+  connection('Saving…')
+  let saved = false
+  try {
+    await request(projectPrefix + '/' + action, {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(changes ? {changes, revision} : {revision})})
+    saved = true
+  } catch (error) {
+    say(error.message)
+  }
+  try {
+    update(await request(projectPrefix + '/state'))
+    connection('Saved locally')
+  } catch (error) {
+    connection('Disconnected', true)
+    say(error.message)
+  } finally {
+    busy = false
+  }
+  return saved
+}
+const apply = (changes, revision) => edit('apply', changes, revision)
+const set = (id, key, value) => apply([{op: 'set', id, [key]: value}])
+
+const layerIndex = layer => doc.layers.findIndex(item => item.id === layer?.id)
+
+function layerChange(action) {
+  const layer = displayedLayer()
+  if (!layer || layer.locked || parents.has(layer.id) || busy || drag || pen) return false
+  const id = layer.id
+  if (action === 'duplicate') {
+    const newId = uniqueLayerId(id + '-copy')
+    apply([{op: 'duplicate', id, new_id: newId}, {op: 'select', id: newId}])
+  } else if (action === 'delete') {
+    apply([{op: 'delete', id}])
+  } else {
+    const index = layerIndex(layer) + (action === 'forward' ? 1 : -1)
+    if (index < 0 || index >= doc.layers.length) return false
+    apply([{op: 'reorder', id, index}])
+  }
+  return true
+}
+
+function focusLeaf(id) {
+  if (busy || drag || pen) return
+  focusedGroup = null
+  if (id !== doc.selection) apply([{op: 'select', id}])
+  else { panels(); draw() }
+}
+
+function focusGroup(id) {
+  if (busy || drag || pen || !groups.has(id)) return
+  focusedGroup = id
+  tab = 'design'
+  panels()
+  draw()
+  $('#inspector .group-inspector h3')?.focus({preventScroll: true})
+}
+
+async function createGroup() {
+  if (busy || drag || pen || groupingProblem()) return
+  const id = uniqueLayerId('group')
+  const parent = groups.get(parents.get(groupPicks.values().next().value))
+  const members = (parent?.members || roots).filter(member => groupPicks.has(member))
+  if (await apply([{op: 'group', id, members}])) {
+    grouping = false
+    groupPicks.clear()
+    focusGroup(id)
+  }
+}
+
+document.addEventListener('submit', event => {
+  const id = event.target.dataset.transform
+  if (!id) return
+  event.preventDefault()
+  if (busy || drag || pen || lockedNodes.has(id) || !groups.has(id) && !layers.has(id)) return
+  const {dx, dy, rotation, sx, sy, ox, oy} = Object.fromEntries(new FormData(event.target))
+  const matrix = new DOMMatrix().translate(Number(dx), Number(dy))
+    .translate(Number(ox), Number(oy)).rotate(Number(rotation))
+    .scale(Number(sx) / 100, Number(sy) / 100).translate(-Number(ox), -Number(oy))
+  if (!matrixValues(matrix).every(Number.isFinite) || !Number.isFinite(matrix.inverse().a)) {
+    say('Enter finite values and nonzero scales')
+    return
+  }
+  if (!matrix.isIdentity) apply([{op: 'transform', id, matrix: matrixValues(matrix)}])
+})
+
+function cliCommands(cli, filePath, shell) {
+  const powershell = shell === 'powershell'
+  const quote = value => powershell ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\"'\"'")}'`
+  const command = (verb, ...args) => [powershell ? '&' : '', quote(cli), 'draw', verb, quote(filePath),
+    ...args.map(quote)].filter(Boolean).join(' ')
+  return [
+    command('inspect'),
+    command('selection'),
+    ...(project.demo ? [command('select', 'sun')] : []),
+    ...(project.demo || doc.selection ? [
+      command('set', '@selection', '--fill', '#F6B942'),
+      command('undo'),
+    ] : [command('export', '-')]),
+  ].join('\n')
+}
+
+async function setup() {
+  const guide = $('#guide')
+  try {
+    const {cli, project: filePath} = await request(projectPrefix + '/setup')
+    const defaultShell = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(cli) ? 'powershell' : 'posix'
+    guide.innerHTML = `<div class="between"><h2 id="guide-heading">CLI setup</h2>${button('close', 'x', 'Close')}</div>
+      <p>Studio follows selection and saved edits in the same project. Use a terminal with access to the paths shown.</p>
+      <label class="guide-shell">Shell <select id="guide-shell">
+        <option value="posix">POSIX shell (bash, zsh, or WSL)</option>
+        <option value="powershell">PowerShell</option>
+      </select></label>
+      <pre class="cmd" id="snippet"></pre>
+      <div class="between"><button data-action="copy">${icon('copy')}Copy commands</button>
+        <a id="studio-notices" href="/licenses" target="_blank" rel="noopener" hidden>Third-party notices ${icon('arrow-up-right')}</a></div>`
+    guide.setAttribute('aria-labelledby', 'guide-heading')
+    const shell = $('#guide-shell'), snippet = $('#snippet'), notices = $('#studio-notices')
+    shell.value = defaultShell
+    const setCommands = () => { snippet.textContent = cliCommands(cli, filePath, shell.value) }
+    shell.addEventListener('change', setCommands)
+    setCommands()
+    if (!guide.open) guide.showModal()
+    fetch('/licenses').then(response => { notices.hidden = !response.ok }).catch(() => {})
+  } catch (error) {
+    say(error.message)
+  }
+}
+
+function setTool(value) {
+  if (drag) return
+  if (value !== 'pen') pen = null
+  tool = value
+  $('#sheet').dataset.tool = tool
+  $('.tools').innerHTML = toolbar()
+  draw()
+}
+function changeZoom(factor) {
+  zoom = Math.min(4, Math.max(.25, zoom * factor))
+  view()
+}
+
+document.addEventListener('click', async event => {
+  const control = event.target.closest('[data-action]')
+  if (!control || !doc) return
+  const [action, value] = control.dataset.action.split(':')
+  if (action === 'close') $('#guide').close()
+  else if (action === 'copy') {
+    try {
+      await navigator.clipboard.writeText($('#snippet').textContent)
+      control.textContent = 'Copied'
+    } catch {
+      say('Select the commands above to copy them')
+    }
+  } else if (action === 'guide') setup()
+  else if (action === 'layer') layerChange(value)
+  else if (action === 'group-mode') {
+    grouping = !grouping
+    groupPicks.clear()
+    panels()
+  } else if (action === 'group-pick') {
+    if (groupPicks.has(value)) groupPicks.delete(value)
+    else groupPicks.add(value)
+    panels()
+  } else if (action === 'group-create') createGroup()
+  else if (action === 'collapse-group') {
+    if (collapsed.has(value)) collapsed.delete(value)
+    else collapsed.add(value)
+    panels()
+  } else if (action === 'focus-group') focusGroup(value)
+  else if (action === 'ungroup' || action === 'unclip') {
+    if (!busy && !drag && !pen && !lockedNodes.has(value)) apply([{op: action, id: value}])
+  } else if (action === 'reveal-mask') {
+    tab = 'design'
+    focusLeaf(value)
+  }
+  else if (action === 'panel') $('#inspector').classList.toggle('show')
+  else if (action === 'tab') { tab = value; panels() }
+  else if (action === 'undo' || action === 'redo') edit(action)
+  else if (action === 'select') focusLeaf(value)
+  else if (action === 'locked' || action === 'visible') {
+    const layer = doc.layers.find(layer => layer.id === value)
+    set(value, action, !layer[action])
+  } else if (action === 'fill' && selected()) set(doc.selection, 'fill', value)
+  else if (action === 'tool') setTool(value)
+  else if (action === 'grid' || action === 'bounds') {
+    if (action === 'grid') grid = !grid
+    else bounds = !bounds
+    $('#stage').classList.toggle('grid', grid)
+    $('.tools').innerHTML = toolbar()
+    draw()
+  } else if (action === 'fit') { zoom = 1; pan = [0, 0]; view() }
+  else if (action === 'plus' || action === 'minus') changeZoom(action === 'plus' ? 1.2 : 1 / 1.2)
+})
+
+document.addEventListener('change', event => {
+  const input = event.target, key = input.dataset.key, layer = doc && displayedLayer()
+  const groupId = input.dataset.clip
+  if (groupId) {
+    const group = groups.get(groupId)
+    if (group && !busy && !drag && !pen && !lockedNodes.has(groupId)
+      && group.members.includes(input.value) && layers.has(input.value) && input.value !== group.clip) {
+      apply([{op: 'clip', id: groupId, mask: input.value}])
+    }
+    return
+  }
+  if (!key || !layer || busy) return
+  if (key === 'fill_rule') {
+    if (input.value !== (layer.fill_rule || 'nonzero')) set(layer.id, key, input.value)
+    return
+  }
+  const isPaint = key === 'fill' || key === 'stroke'
+  if (!input.value || !input.checkValidity() || (isPaint && !/^(none|#[0-9a-f]{3}|#[0-9a-f]{6})$/i.test(input.value))) {
+    say(isPaint ? 'Use #RGB, #RRGGBB or none' : 'Enter a number in the accepted range')
+    panels()
+    return
+  }
+  const value = isPaint ? input.value.toLowerCase() : Number(input.value) / (key === 'opacity' ? 100 : 1)
+  if (key === 'x' || key === 'y') {
+    apply([{op: 'move', id: layer.id, x: layer.x, y: layer.y, [key]: value}])
+  } else set(layer.id, key, value)
+})
+
+document.addEventListener('keydown', event => {
+  if (!doc || document.querySelector('dialog[open]') || document.querySelector('[popover]:popover-open') || event.target.isContentEditable) return
+  if (event.target.matches('input, select, textarea')) {
+    if (event.key === 'Enter' && !event.target.closest('form')) event.target.blur()
+    return
+  }
+  const key = event.key.toLowerCase()
+  if (event.key === 'Escape' && grouping) {
+    grouping = false
+    groupPicks.clear()
+    panels()
+    return
+  }
+  if (event.key === 'Escape' && (pen || drag?.pointEdit)) {
+    event.preventDefault()
+    pen = drag = null
+    draw()
+    return
+  }
+  if (event.key === 'Enter' && tool === 'pen' && pen) {
+    event.preventDefault()
+    finishPen()
+    return
+  }
+  const primary = event.ctrlKey || event.metaKey
+  const layerAction = !event.shiftKey && (
+    primary && !event.altKey && key === 'd' ? 'duplicate'
+      : !primary && event.altKey && key === 'arrowup' ? 'forward'
+        : !primary && event.altKey && key === 'arrowdown' ? 'backward'
+          : !primary && !event.altKey && (key === 'delete' || key === 'backspace') ? 'delete' : ''
+  )
+  if (layerAction) {
+    if (layerChange(layerAction)) event.preventDefault()
+    return
+  }
+  let action = {v: 'tool:select', a: 'tool:direct', p: 'tool:pen', h: 'tool:hand', r: 'tool:rectangle', e: 'tool:ellipse', z: 'tool:zoom',
+    g: 'grid', b: 'bounds', '0': 'fit', '+': 'plus', '-': 'minus'}[key]
+  if (event.ctrlKey || event.metaKey) action = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : undefined
+  if (!event.altKey && action) {
+    event.preventDefault()
+    document.querySelector(`[data-action="${action}"]`)?.click()
+  }
+})
+
+function boxBetween(x, y, endX, endY) {
+  return {x: Math.round(Math.min(x, endX)), y: Math.round(Math.min(y, endY)),
+    width: Math.max(1, Math.round(Math.abs(endX - x))), height: Math.max(1, Math.round(Math.abs(endY - y)))}
+}
+
+document.addEventListener('pointerdown', event => {
+  const stage = event.target.closest('#stage'), sheet = event.target.closest('#sheet')
+  if (!doc || !stage || busy || drag || event.button !== 0 || event.target.closest('.tools')) return
+  if (tool === 'zoom') { changeZoom(event.shiftKey ? .8 : 1.25); return }
+  const hit = event.target.closest('.point-hit')
+  const shape = event.target.closest('[data-layer], [data-mask-stroke]')
+  const id = hit ? doc.selection : shape?.dataset.layer || shape?.dataset.maskStroke
+  const layer = doc.layers.find(layer => layer.id === id)
+  if (tool === 'direct' && !hit) {
+    if (layer) focusLeaf(layer.id)
+    return
+  }
+  if ((tool === 'pen' && !sheet) || (hit && layer?.locked)) return
+  const creating = sheet && (tool === 'rectangle' || tool === 'ellipse')
+  if (tool !== 'hand' && tool !== 'pen' && !creating && !layer) return
+  const inverse = layer && worldMatrices.get(layer.id).inverse()
+  if (!creating && layer && (hit || tool === 'select') && !matrixValues(inverse).every(Number.isFinite)) {
+    say('This transform is too small or large for pointer editing')
+    return
+  }
+  if (tool !== 'hand') focusedGroup = null
+  const rect = $('#sheet').getBoundingClientRect()
+  const pixel = doc.width / rect.width
+  drag = {pointer: event.pointerId, sx: event.clientX, sy: event.clientY, pixel, revision: doc.revision,
+    id: layer?.id, layer, inverse, creating, hand: tool === 'hand', pan: [...pan],
+    x: (event.clientX - rect.left) * pixel, y: (event.clientY - rect.top) * pixel}
+  if (tool === 'pen') {
+    pen ||= {anchors: [], revision: doc.revision}
+    drag.penAnchor = {x: drag.x, y: drag.y}
+    drag.closePen = pen.anchors.length >= 3 && closeTo(pen.anchors[0], drag.penAnchor, pixel, 8)
+    drag.duplicateAnchor = closeTo(pen.anchors.at(-1), drag.penAnchor, pixel, 5)
+      && event.timeStamp - (pen.lastClick || 0) < 500
+    drawPathOverlay()
+  } else if (hit) {
+    const segment = Number(hit.dataset.segment), point = Number(hit.dataset.point)
+    const origin = segmentsOf(layer.d)[segment].points[point]
+    drag.pointEdit = {segment, point, origin}
+    drawPathOverlay()
+  } else if (!drag.hand && !creating) { panels(); draw() }
+  if (drag.hand) stage.classList.add('dragging')
+  stage.setPointerCapture(event.pointerId)
+})
+
+document.addEventListener('pointermove', event => {
+  if (drag?.pointer !== event.pointerId) return
+  const dx = event.clientX - drag.sx, dy = event.clientY - drag.sy
+  if (drag.hand) { pan = [drag.pan[0] + dx, drag.pan[1] + dy]; view(); return }
+  if (drag.penAnchor) {
+    if (!drag.closePen && Math.hypot(dx, dy) >= 3) drag.penAnchor.tangent = [dx * drag.pixel, dy * drag.pixel]
+    drawPathOverlay()
+    return
+  }
+  const vector = drag.inverse?.transformPoint({x: dx * drag.pixel, y: dy * drag.pixel, w: 0})
+  if (drag.pointEdit) {
+    const edit = drag.pointEdit
+    if (!edit.preview && Math.hypot(dx, dy) < 2) return
+    const [sx, sy] = pathScale(drag.layer)
+    const [x, y] = edit.origin
+    edit.value = [roundCoordinate(x + vector.x / sx), roundCoordinate(y + vector.y / sy)]
+    const segments = segmentsOf(drag.layer.d)
+    edit.preview = segments.map((segment, index) => index !== edit.segment ? segment : {
+      command: segment.command, points: segment.points.map((point, index) => index === edit.point ? edit.value : point),
+    })
+    draw()
+    return
+  }
+  if (Math.abs(dx) + Math.abs(dy) < 3 && !preview) return
+  if (drag.creating) {
+    preview = {id: '', kind: tool, visible: true, fill: '#AB86CA', opacity: 1,
+      ...boxBetween(drag.x, drag.y, drag.x + drag.pixel * dx, drag.y + drag.pixel * dy)}
+  } else if (!drag.layer.locked) {
+    preview = {x: Math.round((drag.layer.x + vector.x) * 100) / 100,
+      y: Math.round((drag.layer.y + vector.y) * 100) / 100}
+  }
+  draw()
+})
+
+function finish(event) {
+  if (drag?.pointer !== event.pointerId) return
+  const {id, creating, revision, hand, penAnchor, closePen, duplicateAnchor, pointEdit} = drag, final = preview
+  drag = preview = null
+  $('#stage').classList.remove('dragging')
+  panels()
+  draw()
+  if (event.type === 'pointercancel' || hand) return
+  if (penAnchor) {
+    if (closePen && !penAnchor.tangent) { finishPen(true); return }
+    if (duplicateAnchor && !penAnchor.tangent) { finishPen(); return }
+    pen.anchors.push(penAnchor)
+    pen.lastClick = event.timeStamp
+    drawPathOverlay()
+    return
+  }
+  if (pointEdit) {
+    if (pointEdit.value) {
+      const [x, y] = pointEdit.value
+      apply([{op: 'move_point', id, segment: pointEdit.segment, point: pointEdit.point, x, y}], revision)
+    }
+    return
+  }
+  if (creating && final) {
+    const {kind, x, y, width, height, fill} = final
+    const newId = uniqueLayerId(kind)
+    setTool('select')
+    apply([{op: 'create', kind, id: newId, x, y, width, height, fill}, {op: 'select', id: newId}], revision)
+  } else if (id) {
+    const changes = []
+    if (id !== doc.selection) changes.push({op: 'select', id})
+    if (final) changes.push({op: 'move', id, x: final.x, y: final.y})
+    if (changes.length) apply(changes, revision)
+  }
+}
+document.addEventListener('pointerup', finish)
+document.addEventListener('pointercancel', finish)
+
+async function refresh() {
+  if (busy || drag || polling || document.hidden || document.activeElement?.matches('#inspector :is(input, select)')) return
+  polling = true
+  try {
+    const next = await request(projectPrefix + '/state')
+    if (!doc) project = await request(projectPrefix + '/setup')
+    if (!busy && !drag && !document.activeElement?.matches('#inspector :is(input, select)')) {
+      if (!doc) mount()
+      if (!doc || next.revision > doc.revision) update(next)
+      connection('Saved locally')
+    }
+  } catch (error) {
+    if (doc) connection('Disconnected', true)
+    else $('.loading').textContent = error.message
+  } finally {
+    polling = false
+  }
+}
+refresh()
+setInterval(refresh, 650)

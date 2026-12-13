@@ -1,3 +1,5 @@
+mod studio;
+
 use liris::{Document, EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectFile};
 use serde_json::{Value, json};
 use std::{env, fs::File, io::Read, path::Path, process::ExitCode};
@@ -355,6 +357,7 @@ fn help() -> Value {
         .collect();
     json!({
         "workspaces": workspaces,
+        "studio": studio::help(),
         "usage":"liris draw VERB FILE [arguments] or liris draw describe VERB",
         "draw_aliases": ["vector"],
         "commands": commands,
@@ -543,6 +546,9 @@ fn steps(op: &str, a: &[String]) -> Result<Vec<Value>> {
 }
 fn run() -> Result<Option<Value>> {
     let mut input = env::args().skip(1).collect::<Vec<_>>();
+    if input.first().is_some_and(|arg| arg == "studio") {
+        return studio::run(&input[1..]);
+    }
     if let Some(namespace) = input.first().map(String::as_str) {
         if matches!(namespace, "draw" | "vector") {
             input.remove(0);
