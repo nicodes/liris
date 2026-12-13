@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Document, Layer, Shape, raster::RasterIds, valid_layer_id};
+use super::{Blend, Document, Layer, Shape, presentation, raster::RasterIds, valid_layer_id};
 
 const MAX_GROUP_DEPTH: usize = 64;
 
@@ -68,6 +68,49 @@ pub(super) struct Group {
     pub(super) members: Vec<String>,
     pub(super) transform: Matrix,
     pub(super) clip: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "presentation::deserialize_name",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) name: Option<String>,
+    #[serde(
+        default = "Blend::pass_through",
+        skip_serializing_if = "Blend::is_pass_through"
+    )]
+    pub(super) blend: Blend,
+    #[serde(
+        default = "super::default_opacity",
+        skip_serializing_if = "full_opacity"
+    )]
+    pub(super) opacity: f64,
+    #[serde(
+        default = "super::default_visibility",
+        skip_serializing_if = "is_visible"
+    )]
+    pub(super) visible: bool,
+}
+
+fn full_opacity(opacity: &f64) -> bool {
+    *opacity == 1.0
+}
+fn is_visible(visible: &bool) -> bool {
+    *visible
+}
+
+impl Group {
+    fn validate_presentation(&self) -> Result<(), String> {
+        if let Some(name) = &self.name {
+            presentation::validate_name(name)?;
+        }
+        if !(0.0..=1.0).contains(&self.opacity) {
+            return Err(format!(
+                "group {:?} opacity must be between 0 and 1",
+                self.id
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -106,13 +149,11 @@ impl<'a> Hierarchy<'a> {
 
         let mut parents = HashMap::new();
         for (index, group) in document.groups.iter().enumerate() {
-            if group.members.len() < 2 {
-                return Err(format!(
-                    "group {:?} requires at least two members",
-                    group.id
-                ));
+            if group.members.is_empty() {
+                return Err(format!("group {:?} requires at least one member", group.id));
             }
             group.transform.validate()?;
+            group.validate_presentation()?;
             for member in &group.members {
                 if !nodes.contains_key(member.as_str()) {
                     return Err(format!(
@@ -317,6 +358,10 @@ impl Document {
             members,
             transform: Matrix::IDENTITY,
             clip: None,
+            name: None,
+            blend: Blend::PassThrough,
+            opacity: 1.0,
+            visible: true,
         });
         self.reorder_leaves(&roots)
     }
@@ -365,6 +410,9 @@ impl Document {
         let group = &self.groups[index];
         if group.clip.is_some() {
             return Err("unclip the group before ungrouping it".into());
+        }
+        if group.blend != Blend::PassThrough || group.opacity != 1.0 || !group.visible {
+            return Err("reset the group's blend, opacity and visibility before ungrouping".into());
         }
         hierarchy.unlocked(self, id)?;
         let parent = hierarchy.parents.get(id).copied();
@@ -450,10 +498,125 @@ impl Document {
         Ok(())
     }
 
+    pub(super) fn set_group_presentation(
+        &mut self,
+        index: usize,
+        name: Option<String>,
+        blend: Option<Blend>,
+        opacity: Option<f64>,
+        visible: Option<bool>,
+    ) -> Result<(), String> {
+        let hierarchy = Hierarchy::new(self)?;
+        hierarchy.unlocked(self, &self.groups[index].id)?;
+        let group = &mut self.groups[index];
+        if let Some(name) = name {
+            group.name = presentation::parse_name(&name)?;
+        }
+        if let Some(blend) = blend {
+            group.blend = blend;
+        }
+        if let Some(opacity) = opacity {
+            group.opacity = opacity;
+        }
+        if let Some(visible) = visible {
+            group.visible = visible;
+        }
+        group.validate_presentation()
+    }
+
+    pub(super) fn nonrendering_group_members(&self) -> HashSet<&str> {
+        let mut pending: Vec<_> = self
+            .groups
+            .iter()
+            .filter(|group| !group.visible)
+            .flat_map(|group| group.members.iter().map(String::as_str))
+            .collect();
+        if pending.is_empty() {
+            return HashSet::new();
+        }
+        let groups: HashMap<_, _> = self
+            .groups
+            .iter()
+            .map(|group| (group.id.as_str(), group))
+            .collect();
+        let mut hidden = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if hidden.insert(id)
+                && let Some(group) = groups.get(id)
+            {
+                pending.extend(group.members.iter().map(String::as_str));
+            }
+        }
+        hidden
+    }
+
+    pub(super) fn svg_visible_nodes(&self) -> Result<HashSet<&str>, String> {
+        if self.groups.is_empty() {
+            return Ok(self
+                .layers
+                .iter()
+                .filter(|layer| layer.visible)
+                .map(|layer| layer.id.as_str())
+                .collect());
+        }
+        let hierarchy = Hierarchy::new(self)?;
+        let mut visible = HashSet::new();
+        for root in hierarchy.roots(self)? {
+            self.collect_svg_nodes(&hierarchy, root, &mut visible);
+        }
+        Ok(visible)
+    }
+
+    fn collect_svg_nodes<'a>(
+        &'a self,
+        hierarchy: &Hierarchy<'a>,
+        id: &'a str,
+        visible: &mut HashSet<&'a str>,
+    ) -> bool {
+        let exports = match hierarchy.nodes[id] {
+            Node::Layer(index) => self.layers[index].visible,
+            Node::Group(index) => {
+                let group = &self.groups[index];
+                if !group.visible {
+                    return false;
+                }
+                let mut exports = self.painted_svg_mask(hierarchy, group).is_some();
+                for member in group
+                    .members
+                    .iter()
+                    .filter(|member| Some(*member) != group.clip.as_ref())
+                {
+                    exports |= self.collect_svg_nodes(hierarchy, member, visible);
+                }
+                exports
+            }
+        };
+        if exports {
+            visible.insert(id);
+        }
+        exports
+    }
+
+    fn painted_svg_mask<'a>(
+        &'a self,
+        hierarchy: &Hierarchy<'a>,
+        group: &Group,
+    ) -> Option<&'a Layer> {
+        group.clip.as_deref().and_then(|id| {
+            let Node::Layer(index) = hierarchy.nodes[id] else {
+                unreachable!("validated clip mask")
+            };
+            let mask = &self.layers[index];
+            (mask.visible && mask.opacity != 0.0 && (mask.fill != "none" || mask.stroke != "none"))
+                .then_some(mask)
+        })
+    }
+
     pub(super) fn write_svg_layers(
         &self,
         output: &mut String,
         rasters: &RasterIds,
+        visible: &HashSet<&str>,
     ) -> Result<(), String> {
         if self.groups.is_empty() {
             for layer in self.layers.iter().filter(|layer| layer.visible) {
@@ -464,7 +627,7 @@ impl Document {
         let hierarchy = Hierarchy::new(self)?;
         let mut clip_index = 1;
         for root in hierarchy.roots(self)? {
-            self.write_svg_node(output, &hierarchy, root, &mut clip_index, rasters);
+            self.write_svg_node(output, &hierarchy, root, &mut clip_index, rasters, visible);
         }
         Ok(())
     }
@@ -476,7 +639,11 @@ impl Document {
         id: &str,
         clip_index: &mut usize,
         rasters: &RasterIds,
+        visible: &HashSet<&str>,
     ) {
+        if !visible.contains(id) {
+            return;
+        }
         match hierarchy.nodes[id] {
             Node::Layer(index) => {
                 let layer = &self.layers[index];
@@ -487,6 +654,11 @@ impl Document {
             Node::Group(index) => {
                 let group = &self.groups[index];
                 write!(output, "  <g id=\"{id}\"").expect("writing to a String is infallible");
+                presentation::write_name(group.name.as_deref(), output);
+                group.blend.write_group(output);
+                if group.opacity != 1.0 {
+                    let _ = write!(output, " opacity=\"{}\"", group.opacity);
+                }
                 if group.transform != Matrix::IDENTITY {
                     output.push_str(" transform=\"");
                     group.transform.write_svg(output);
@@ -498,11 +670,7 @@ impl Document {
                     };
                     &self.layers[index]
                 });
-                let painted_mask = mask.filter(|mask| {
-                    mask.visible
-                        && mask.opacity != 0.0
-                        && (mask.fill != "none" || mask.stroke != "none")
-                });
+                let painted_mask = self.painted_svg_mask(hierarchy, group);
                 if let Some(mask) = mask {
                     let clip_id = loop {
                         let generated = format!("_liris_clip_{}", *clip_index);
@@ -532,7 +700,9 @@ impl Document {
                 }
                 for member in &group.members {
                     if Some(member) != group.clip.as_ref() {
-                        self.write_svg_node(output, hierarchy, member, clip_index, rasters);
+                        self.write_svg_node(
+                            output, hierarchy, member, clip_index, rasters, visible,
+                        );
                     }
                 }
                 if let Some(mask) = painted_mask {
@@ -568,23 +738,27 @@ impl Layer {
 
     fn write_mask_paint(&self, output: &mut String, stroke: bool) {
         if stroke && self.stroke != "none" {
-            writeln!(
+            write!(
                 output,
-                "  <use href=\"#{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" opacity=\"{}\"/>",
+                "  <use href=\"#{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" opacity=\"{}\"",
                 self.id, self.stroke, self.stroke_width, self.opacity
             ).expect("writing to a String is infallible");
+            self.blend.write_layer(output);
+            output.push_str("/>\n");
         } else if !stroke && self.fill != "none" {
             let rule = if matches!(self.fill_rule, super::FillRule::Evenodd) {
                 " fill-rule=\"evenodd\""
             } else {
                 ""
             };
-            writeln!(
+            write!(
                 output,
-                "  <use href=\"#{}\" fill=\"{}\"{rule} opacity=\"{}\"/>",
+                "  <use href=\"#{}\" fill=\"{}\"{rule} opacity=\"{}\"",
                 self.id, self.fill, self.opacity
             )
             .expect("writing to a String is infallible");
+            self.blend.write_layer(output);
+            output.push_str("/>\n");
         }
     }
 }
@@ -783,7 +957,7 @@ mod tests {
             json!([group("g", vec!["one", "three"], None::<&str>)]),
             json!([group("g", vec!["two", "one"], None)]),
             json!([group("g", vec!["one", "missing"], None)]),
-            json!([group("g", vec!["one"], None)]),
+            json!([group("g", Vec::new(), None)]),
             json!([group("g", vec!["one", "two"], Some("three"))]),
             json!([
                 group("g", vec!["one", "two"], None),

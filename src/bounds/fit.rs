@@ -86,10 +86,14 @@ fn is_painted(layer: &Layer) -> bool {
 fn has_paint(document: &Document, hierarchy: &Hierarchy<'_>, node: Node) -> bool {
     match node {
         Node::Layer(index) => is_painted(&document.layers[index]),
-        Node::Group(index) => document.groups[index]
-            .members
-            .iter()
-            .any(|id| has_paint(document, hierarchy, hierarchy.nodes[id.as_str()])),
+        Node::Group(index) => {
+            let group = &document.groups[index];
+            group.visible
+                && group
+                    .members
+                    .iter()
+                    .any(|id| has_paint(document, hierarchy, hierarchy.nodes[id.as_str()]))
+        }
     }
 }
 
@@ -120,6 +124,9 @@ fn fit_extent(
         }
         Node::Group(index) => {
             let group = &document.groups[index];
+            if painted_only && !group.visible {
+                return Ok(None);
+            }
             let world = parent.compose(group.transform)?;
             if let Some(mask) = &group.clip {
                 if painted_only && !has_paint(document, hierarchy, node) {

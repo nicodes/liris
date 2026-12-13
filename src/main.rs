@@ -10,11 +10,11 @@ use audio_cli as audio;
 
 use liris::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
-    AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, AnimationOptions, DOCX_IMPORT_MAX_BYTES, Document,
-    EditBatch, MAX_FILE_BYTES, OBJ_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION,
-    PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile,
-    SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, Snapshot, TXT_IMPORT_MAX_BYTES,
-    WAV_IMPORT_MAX_BYTES,
+    AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, AnimationOptions, BLEND_MODES, DOCX_IMPORT_MAX_BYTES,
+    Document, EditBatch, MAX_DISPLAY_NAME_BYTES, MAX_FILE_BYTES, OBJ_IMPORT_MAX_BYTES,
+    PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES,
+    ProjectEdit, ProjectFile, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, Snapshot,
+    TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
 };
 use serde_json::{Value, json};
 use std::{
@@ -484,14 +484,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             let mut options = vec![
                 option("width", "positive-number", false),
                 option("height", "positive-number", false),
+                json!({"name":"--name","type":"string","required":false,"maximum_utf8_bytes":MAX_DISPLAY_NAME_BYTES,"empty":"clear"}),
+                json!({"name":"--blend","type":"enum","required":false,"values":BLEND_MODES.iter().copied().chain(["pass-through"]).collect::<Vec<_>>(),"group_only":["pass-through"],"default":{"layer":"normal","group":"pass-through"}}),
             ];
             options.extend(appearance());
             options.push(path_data());
             (
-                vec![layer()],
+                vec![argument("id", "layer-or-group-id", true)],
                 options,
-                "ID [--width W] [--height H] [--d SVG_PATH] [paint options]",
-                "drawing.json mark --stroke '#003344' --stroke-width 3".into(),
+                "ID [--name TEXT] [--blend MODE] [--width W] [--height H] [--d SVG_PATH] [paint options]",
+                "drawing.json mark --name 'Foreground wash' --blend multiply".into(),
             )
         }
         "duplicate" => (
@@ -739,11 +741,23 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
             description["response"] = json!(["revision", "id", "x", "y", "width", "height"]);
         }
-        "create" | "set" => {
+        "create" => {
             description["paint"] = json!(
                 "Use #RGB, #RRGGBB, or none. SVG path data uses absolute M, L, Q, C, and Z commands."
             );
             description["batch_example"] = serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap();
+        }
+        "set" => {
+            description["paint"] = json!(
+                "Use #RGB, #RRGGBB, or none. SVG path data uses absolute M, L, Q, C, and Z commands."
+            );
+            description["behavior"] = json!(
+                "Names are display text and leave IDs unchanged. An empty name restores the ID as the label. Groups accept --name, --blend, --opacity, and --visible. Pass-through lets children blend with the surrounding artwork. Normal isolates group contents."
+            );
+            description["batch_example"] = json!([
+                {"op":"set","id":"mark","name":"Foreground wash","blend":"multiply"},
+                {"op":"set","id":"logo","name":"Logo","blend":"normal","opacity":0.8}
+            ]);
         }
         "group" => {
             description["members"] = json!(
@@ -1204,6 +1218,11 @@ fn help(workspace: Workspace) -> Value {
         "board_options":"Use liris canvas boards to list stable artboard IDs and dimensions, and fit-board to fit a viewport to artwork. Artboard dimensions can be fractional. Draw, Canvas, Photo, and Video export one artboard by ID or a range by ordinal.",
         "example_batch":serde_json::from_str::<Value>(batch_example(workspace)).unwrap()
     });
+    if workspace.verbs().contains(&"set") {
+        help["layer_options"] = json!(
+            "Use set --name to rename a layer or group and set --blend to change its compositing mode. See set --help for modes and group settings."
+        );
+    }
     if workspace.supports_timeline() {
         help["timeline_options"] = json!(
             "Set the frame rate and count with set-timeline. Set or remove layer keys, then sample or render --frame N. Use render --format apng or sequence for a frame range. Default inspect and exports use the base artwork."
@@ -1303,7 +1322,7 @@ fn props(args: &[String]) -> Result<Value> {
             return Err(format!("Repeated --{k}"));
         }
         p[key] = match k {
-            "fill" | "fill-rule" | "stroke" | "d" | "name" | "property" => json!(v),
+            "fill" | "fill-rule" | "stroke" | "d" | "name" | "blend" | "property" => json!(v),
             "visible" | "locked" | "muted" => json!(
                 v.parse::<bool>()
                     .map_err(|_| format!("Expected true or false for {k}"))?
@@ -1738,7 +1757,8 @@ fn run() -> Result<Option<Value>> {
     let mut expected = None;
     let revision_index = if matches!(
         op.as_str(),
-        "add-board"
+        "set"
+            | "add-board"
             | "set-board"
             | "reorder-board"
             | "fit-board"

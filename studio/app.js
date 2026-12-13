@@ -15,8 +15,8 @@ const glyph = layer => project?.demo && Object.hasOwn(glyphs, layer.id)
 const names = {sky: 'Morning sky', clouds: 'Cirrus clouds', peaks: 'Distant peaks', alpine: 'Summit',
   birds: 'Swifts', hills: 'Foothills', light: 'Reflections', pines: 'Pine forest',
   boat: 'Sailboat', shore: 'Near shore'}
-const title = layer => project?.demo && Object.hasOwn(names, layer.id)
-  ? names[layer.id] : layer.id.replace(/(^|[_.-]+)(\w)/g, (_, space, char) => (space ? ' ' : '') + char.toUpperCase())
+const title = layer => layer.name || (project?.demo && Object.hasOwn(names, layer.id)
+  ? names[layer.id] : layer.id.replace(/(^|[_.-]+)(\w)/g, (_, space, char) => (space ? ' ' : '') + char.toUpperCase()))
 const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
 let project, importing = false
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false
@@ -127,7 +127,7 @@ const booleanModes = [
 ]
 const collapsed = new Set()
 const displayedLayer = () => focusedGroup ? null : selected()
-const nodeTitle = node => groups.has(node.id) ? node.id.replace(/^group-(\d+)$/, 'Group $1') : title(node)
+const nodeTitle = node => node.name || (groups.has(node.id) ? node.id.replace(/^group-(\d+)$/, 'Group $1') : title(node))
 const matrixValues = matrix => [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
 const svgMatrix = matrix => `matrix(${matrix.join(' ')})`
 let selectionFrame
@@ -509,7 +509,7 @@ function booleanTools({members, problem}) {
 
 function groupTools() {
   const problem = groupingProblem()
-  const operands = grouping && groupPicks.size === 2 ? booleanOperands() : null
+  const operands = mode === 'draw' && grouping && groupPicks.size === 2 ? booleanOperands() : null
   const ready = operands?.members ? 'Two shapes selected. Group or combine them.' : 'Ready to group the selected items.'
   return `<div class="group-tools">
     <button type="button" data-action="group-mode" aria-pressed="${grouping}">${icon('layers-3')}${grouping ? 'Cancel' : 'Select multiple'}</button>
@@ -522,7 +522,7 @@ function list() {
   if (!doc.layers.length) return '<p class="empty-layers">No layers yet. Draw a shape or a path to get started.</p>'
   function row(id, depth = 0) {
     const group = groups.get(id), node = group || layers.get(id)
-    const label = escape(nodeTitle(node))
+    const label = escape(nodeTitle(node)), tooltip = `${label} · ID ${escape(id)}`
     const layer = !group && node
     const active = id === (focusedGroup || selected()?.id)
     const mask = groups.get(parents.get(id))?.clip === id
@@ -531,10 +531,10 @@ function list() {
       ? `data-action="group-pick:${id}" aria-pressed="${on}" aria-label="Select ${label}"`
       : `data-action="${group ? 'focus-group' : 'select'}:${id}" aria-pressed="${active}"`
     const expanded = group && !collapsed.has(id)
-    return `<div class="row ${active && !grouping || on && grouping ? 'on' : ''} ${layer && !layer.visible && !mask ? 'off' : ''}" style="--depth:${Math.min(depth, 6)};--col:${layer ? (layer.fill === 'none' ? layer.stroke : layer.fill) : 'var(--accent)'}">
+    return `<div class="row ${active && !grouping || on && grouping ? 'on' : ''} ${node.visible === false && !mask ? 'off' : ''}" style="--depth:${Math.min(depth, 6)};--col:${layer ? (layer.fill === 'none' ? layer.stroke : layer.fill) : 'var(--accent)'}">
       ${group ? button('collapse-group:' + id, expanded ? 'chevron-down' : 'chevron-right', `${expanded ? 'Collapse' : 'Expand'} ${label}`)
         .replace('<button ', `<button aria-expanded="${expanded}" `) : ''}
-      <button type="button" class="pick" ${primary} ${mode === 'video' && group ? 'disabled' : ''} title="${label}">${icon(grouping ? (on ? 'check' : 'square') : group ? 'folder-open' : mask ? 'scan' : glyph(node))}
+      <button type="button" class="pick" ${primary} ${mode === 'video' && group ? 'disabled' : ''} title="${tooltip}">${icon(grouping ? (on ? 'check' : 'square') : group ? 'folder-open' : mask ? 'scan' : glyph(node))}
         <span>${label}</span>${mask ? '<small class="mask-badge">Mask</small>' : ''}</button>
       ${layer && mode !== 'video' ? toggle(layer, 'locked') + toggle(layer, 'visible') : ''}
     </div>${expanded ? group.members.slice().reverse().map(child => row(child, depth + 1)).join('') : ''}`
@@ -563,14 +563,135 @@ function affineEditor(node, open = false) {
   </details>`
 }
 
+const blendNames = new Map([
+  ['pass-through', 'Pass through'], ['normal', 'Normal'], ['multiply', 'Multiply'], ['screen', 'Screen'],
+  ['overlay', 'Overlay'], ['darken', 'Darken'], ['lighten', 'Lighten'], ['color-dodge', 'Color dodge'],
+  ['color-burn', 'Color burn'], ['hard-light', 'Hard light'], ['soft-light', 'Soft light'],
+  ['difference', 'Difference'], ['exclusion', 'Exclusion'], ['hue', 'Hue'], ['saturation', 'Saturation'],
+  ['color', 'Color'], ['luminosity', 'Luminosity'],
+])
+const nodeAppearanceDrafts = new Map()
+const nodeNameEncoder = new TextEncoder()
+const nameControlCharacters = /[\u0000-\u001f\u007f-\u009f]/
+
+function nodeAppearanceValues(node) {
+  return {
+    name: node.name ?? '',
+    blend: node.blend ?? (groups.has(node.id) ? 'pass-through' : 'normal'),
+    opacity: String(Number(((node.opacity ?? 1) * 100).toPrecision(14))),
+    visible: node.visible !== false,
+  }
+}
+
+function nodeAppearance(node) {
+  const group = groups.has(node.id), draft = nodeAppearanceDrafts.get(node.id), saved = nodeAppearanceValues(node)
+  const {name, blend, opacity, visible} = {...saved, ...draft?.fields}
+  const stale = draft && draft.revision !== doc.revision, locked = lockedNodes.has(node.id)
+  return `<section class="block node-appearance" aria-label="${group ? 'Group' : 'Layer'} appearance">
+    <h3>Appearance</h3>
+    <form data-node-appearance="${node.id}" data-revision="${draft?.revision ?? doc.revision}">
+      <fieldset ${locked ? 'disabled' : ''}>
+        <label class="node-appearance-name">Name
+          <input name="name" type="text" value="${escape(name)}" placeholder="Use default name" autocomplete="off"
+            aria-describedby="node-appearance-id"></label>
+        <small id="node-appearance-id" class="muted node-appearance-id" title="${escape(node.id)}">ID ${escape(node.id)}</small>
+        <label class="node-appearance-field">Blend mode<select name="blend">
+          ${[...blendNames].filter(([key]) => group || key !== 'pass-through').map(([key, label]) =>
+            `<option value="${key}" ${key === blend ? 'selected' : ''}>${label}</option>`).join('')}
+        </select></label>
+        <div class="node-appearance-field">
+          <label for="node-appearance-opacity">Opacity %</label><input id="node-appearance-opacity" name="opacity"
+            type="number" min="0" max="100" step="any" value="${escape(opacity)}" required>
+        </div>
+        ${group ? `<label class="node-appearance-visible"><input type="checkbox" name="visible" ${visible ? 'checked' : ''}>Visible</label>` : ''}
+      </fieldset>
+      ${stale ? `<div class="node-appearance-conflict" role="status">
+        <strong>The project changed while you were editing.</strong>
+        <p>Saved name ${escape(saved.name || '(default)')}<br>Blend ${blendNames.get(saved.blend)} · Opacity ${escape(saved.opacity)}%
+          ${group ? ' · ' + (saved.visible ? 'Visible' : 'Hidden') : ''}</p>
+        <button type="button" data-action="review-node-appearance" ${locked ? 'disabled' : ''}>Review latest</button>
+      </div>` : ''}
+      <p data-node-appearance-error role="alert" hidden></p>
+      <div class="node-appearance-actions">
+        <button type="submit" class="cta" aria-label="Apply appearance" ${!draft || stale || locked || busy ? 'disabled' : ''}>Apply</button>
+        <button type="button" data-action="discard-node-appearance" ${draft ? '' : 'hidden'}>Discard</button>
+      </div>
+    </form>
+  </section>`
+}
+
+function nodeAppearanceError(form, message) {
+  const error = form.querySelector('[data-node-appearance-error]')
+  error.textContent = message
+  error.hidden = !message
+}
+
+function validateNodeAppearance(fields) {
+  if (fields.name != null && (nameControlCharacters.test(fields.name) || nodeNameEncoder.encode(fields.name).length > 512)) {
+    return 'Use up to 512 UTF-8 bytes without control characters.'
+  }
+  if (fields.opacity != null && (!fields.opacity || !Number.isFinite(Number(fields.opacity)) ||
+      Number(fields.opacity) < 0 || Number(fields.opacity) > 100)) return 'Enter an opacity from 0 to 100%.'
+  return ''
+}
+
+function rememberNodeAppearance(input) {
+  const form = input.closest('[data-node-appearance]')
+  if (!form) return false
+  const id = form.dataset.nodeAppearance, node = groups.get(id) || layers.get(id)
+  if (!node || busy || lockedNodes.has(id)) return true
+  const saved = nodeAppearanceValues(node)
+  if (!Object.hasOwn(saved, input.name)) return true
+  const draft = nodeAppearanceDrafts.get(id) ?? {revision: Number(form.dataset.revision), fields: {}}
+  const value = input.type === 'checkbox' ? input.checked : input.value
+  if (draft.revision === doc.revision && (value === saved[input.name] ||
+    input.name === 'opacity' && value !== '' && Number(value) === Number(saved.opacity))) delete draft.fields[input.name]
+  else draft.fields[input.name] = value
+  if (Object.keys(draft.fields).length) nodeAppearanceDrafts.set(id, draft)
+  else nodeAppearanceDrafts.delete(id)
+  const error = validateNodeAppearance(draft.fields)
+  nodeAppearanceError(form, error)
+  form.querySelector('[type=submit]').disabled = !nodeAppearanceDrafts.has(id) || draft.revision !== doc.revision || Boolean(error)
+  form.querySelector('[data-action="discard-node-appearance"]').hidden = !nodeAppearanceDrafts.has(id)
+  return true
+}
+
+async function applyNodeAppearance(form) {
+  const id = form.dataset.nodeAppearance, draft = nodeAppearanceDrafts.get(id)
+  if (!draft || busy || drag || lockedNodes.has(id)) return
+  if (draft.revision !== doc.revision) { say('Review the latest appearance before applying edits'); return }
+  const error = validateNodeAppearance(draft.fields)
+  if (error) { nodeAppearanceError(form, error); return }
+  const patch = {op: 'set', id, ...draft.fields}
+  if (patch.opacity != null) patch.opacity = Number(patch.opacity) / 100
+  for (const control of form.elements) control.disabled = true
+  if (await apply([patch], draft.revision) && nodeAppearanceDrafts.get(id) === draft) nodeAppearanceDrafts.delete(id)
+  if (mode === 'draw' || mode === 'photo') {
+    panels()
+    if (!nodeAppearanceDrafts.has(id)) $('#inspector [data-node-appearance] [name="name"]:enabled')?.focus({preventScroll: true})
+  }
+}
+
+function reviewNodeAppearance(form, discard) {
+  if (!form || busy) return
+  const id = form.dataset.nodeAppearance, draft = nodeAppearanceDrafts.get(id)
+  if (!draft) return
+  if (discard) nodeAppearanceDrafts.delete(id)
+  else if (!lockedNodes.has(id)) draft.revision = doc.revision
+  panels()
+  const entry = $('#inspector [data-node-appearance]')
+  entry?.querySelector(discard ? '[name="name"]:enabled' : '[type=submit]:enabled')?.focus({preventScroll: true})
+}
+
 function groupProperties(group) {
   const locked = lockedNodes.has(group.id)
   const masks = group.members.filter(id => layers.has(id) && layers.get(id).kind !== 'raster')
-  return `<div class="block group-inspector"><h3 tabindex="-1">${escape(nodeTitle(group))}</h3>
+  return `<div class="block group-inspector"><h3 tabindex="-1" title="${escape(nodeTitle(group))}">${escape(nodeTitle(group))}</h3>
     <p class="muted">${group.members.length} direct items${locked ? ' · Contains locked layers' : ''}</p>
     <button type="button" data-action="ungroup:${group.id}" ${locked || group.clip ? 'disabled' : ''}>Ungroup</button>
     ${group.clip ? '<p class="muted">Clear the clip before ungrouping.</p>' : ''}
   </div>
+  ${nodeAppearance(group)}
   <div class="block group-inspector"><h3>Clipping</h3>
     ${masks.length ? '<p class="muted">Choosing a mask clears its fill and stroke.</p>' : ''}
     ${masks.length ? `<label class="field clip-field">Mask layer
@@ -645,9 +766,9 @@ function rasterAdjustments(layer) {
 function properties(layer) {
   if (!layer) return '<div class="block muted">Select a layer to edit its properties.</div>'
   const raster = layer.kind === 'raster'
-  const opacity = field({...layer, opacity: Math.round(layer.opacity * 10000) / 100}, 'opacity', 'Opacity %', 'min="0" max="100"')
   return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? 'Image · ' + layer.raster.width + ' × ' + layer.raster.height : layer.kind}</small></div><span class="spacer"></span>
     ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
+    ${nodeAppearance(layer)}
     ${mode === 'photo' && raster ? rasterAdjustments(layer) : ''}
     ${parents.has(layer.id) ? `<div class="block relationship"><button type="button" data-action="focus-group:${parents.get(layer.id)}">Open parent group</button>
       ${groups.get(parents.get(layer.id))?.clip === layer.id ? '<small>Mask outline shown on the artboard.</small>' : ''}</div>` : ''}
@@ -655,7 +776,7 @@ function properties(layer) {
     <div class="pair">${field(layer, 'x', 'X')}${field(layer, 'y', 'Y')}</div>
     <div class="pair">${field(layer, 'width', 'W', 'min="0.001"')}${field(layer, 'height', 'H', 'min="0.001"')}</div></div>
     ${affineEditor(layer)}
-    ${raster || mode === 'photo' ? `<div class="block"><h3>Appearance</h3><div class="pair">${opacity}</div></div>` : `
+    ${raster || mode === 'photo' ? '' : `
     <div class="block"><h3>Fill</h3>${paint(layer, 'fill', 'Fill')}
     <div class="swatches">${colors.map(color => `<button data-action="fill:${color}" title="${color}" aria-label="Set fill ${color}" class="${layer.fill.toUpperCase() === color ? 'on' : ''}" style="--col:${color}" ${layer.locked ? 'disabled' : ''}></button>`).join('')}</div>
     ${layer.kind === 'path' ? `<label class="field fill-rule">Fill rule
@@ -663,7 +784,7 @@ function properties(layer) {
         <option value="nonzero" ${layer.fill_rule === 'evenodd' ? '' : 'selected'}>Nonzero</option>
         <option value="evenodd" ${layer.fill_rule === 'evenodd' ? 'selected' : ''}>Even–odd</option>
       </select></label>` : ''}
-    <div class="pair">${opacity}</div></div>
+    </div>
     ${layer.stroke === undefined ? '' : `<div class="block"><h3>Stroke</h3>${paint(layer, 'stroke', 'Stroke')}
     <div class="pair">${field(layer, 'stroke_width', 'Width', 'min="0.001"')}</div></div>`}`}`
 }
@@ -709,7 +830,13 @@ function boardList(board) {
 }
 
 const savedFitSelection = () => layers.get(doc.selection) || groups.get(doc.selection)
-const hasVisibleArtwork = () => doc.layers.some(layer => layer.visible)
+const hasVisibleArtwork = () => doc.layers.some(layer => {
+  if (!layer.visible) return false
+  for (let parent = parents.get(layer.id); parent; parent = parents.get(parent)) {
+    if (groups.get(parent).visible === false) return false
+  }
+  return true
+})
 
 function boardFitTools(board, dirty) {
   const selection = savedFitSelection()
@@ -3524,6 +3651,8 @@ function renderSculpt() {
 function panels() {
   const left = $('#layers'), right = $('#inspector')
   const focused = document.activeElement
+  const appearanceForm = focused?.closest('[data-node-appearance]')
+  const appearanceField = appearanceForm && focused.name
   const audioForm = focused?.closest('[data-audio-edit]')
   const audioField = audioForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
   const waveformFocus = focused?.closest('#audio-lanes') && focused.dataset.action
@@ -3572,13 +3701,19 @@ function panels() {
     updateVideoWav()
   } else {
     left.innerHTML = `<div class="panelhead"><h3>Layers</h3>${layerControls()}</div>
-    <div class="boardname">${icon('chevron-down')}${icon('frame')}<span>${escape(project.name)}</span></div>${mode === 'photo' ? photoTools() : groupTools()}${list()}`
+    <div class="boardname">${icon('chevron-down')}${icon('frame')}<span>${escape(project.name)}</span></div>${mode === 'photo' ? photoTools() : ''}${groupTools()}${list()}`
   right.innerHTML = `<div class="tabs">
     <button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Design</button>
     <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Layers</button>
-  </div>` + (tab === 'layers' ? layerControls() + (mode === 'photo' ? photoTools() : groupTools()) + list()
+  </div>` + (tab === 'layers' ? layerControls() + (mode === 'photo' ? photoTools() : '') + groupTools() + list()
     : (mode === 'photo' ? `<div class="mobile photo-mobile">${photoTools()}</div>` : '')
       + (focusedGroup ? groupProperties(groups.get(focusedGroup)) : properties(displayedLayer())))
+  }
+  if (appearanceField) {
+    const next = right.querySelector('[data-node-appearance]')
+    if (next?.dataset.nodeAppearance === appearanceForm.dataset.nodeAppearance) {
+      next.querySelector(`[name="${CSS.escape(appearanceField)}"]:enabled`)?.focus({preventScroll: true})
+    }
   }
   const newEditor = right.querySelector('.affine-editor')
   if (previousEditor && newEditor?.querySelector('form').dataset.transform === previousEditor) {
@@ -3667,15 +3802,22 @@ function scene(art, draft) {
   }
   const defs = svgEl('defs', {})
   const targets = new Map()
-  const wraps = (node, transform) => {
-    if (!transform) return node
-    const wrapper = svgEl('g', {transform: svgMatrix(transform)})
-    wrapper.append(node)
-    return wrapper
+  const place = (node, transform) => {
+    if (transform) {
+      const local = node.getAttribute('transform')
+      node.setAttribute('transform', local ? svgMatrix(transform) + ' ' + local : svgMatrix(transform))
+    }
+    return node
   }
   const layerAtFrame = id => {
     const layer = draft?.id === id ? draft : layers.get(id)
     return mode === 'video' ? sampleVideoLayer(layer) : layer
+  }
+  const composite = (element, node, group = false) => {
+    const blend = node.blend ?? (group ? 'pass-through' : 'normal')
+    element.style.mixBlendMode = blendNames.has(blend) && blend !== 'pass-through' && blend !== 'normal' ? blend : ''
+    if (group && blend !== 'pass-through') element.style.isolation = 'isolate'
+    return element
   }
   const render = id => {
     const group = groups.get(id)
@@ -3684,10 +3826,17 @@ function scene(art, draft) {
       if (!layer.visible) return null
       const shape = artwork(layer)
       targets.set(id, shape)
-      return wraps(shape, transformFor(layer))
+      return composite(place(shape, transformFor(layer)), layer)
     }
     const groupTransform = transformFor(group)
     const container = svgEl('g', groupTransform ? {transform: svgMatrix(groupTransform)} : {})
+    container.dataset.group = id
+    if (group.visible === false) {
+      container.setAttribute('display', 'none')
+      return container
+    }
+    if (group.opacity != null && group.opacity !== 1) container.setAttribute('opacity', group.opacity)
+    composite(container, group, true)
     targets.set(id, container)
     const body = svgEl('g', {})
     for (const child of group.members) {
@@ -3702,26 +3851,23 @@ function scene(art, draft) {
       const shape = artwork(mask, {fill: '#000', opacity: 1, stroke: 'none', 'clip-rule': mask.fill_rule || 'nonzero'})
       shape.removeAttribute('data-layer')
       const maskTransform = transformFor(mask)
-      if (maskTransform) {
-        const geometry = shape.transform.baseVal.consolidate()?.matrix
-        const transform = new DOMMatrix(maskTransform)
-        shape.setAttribute('transform', svgMatrix(matrixValues(geometry ? transform.multiply(geometry) : transform)))
-      }
-      clip.append(shape)
+      clip.append(place(shape, maskTransform))
       defs.append(clip)
-      body.setAttribute('clip-path', `url(#${clipId})`)
+      const paintedMask = mask.visible && mask.opacity !== 0 && (mask.fill !== 'none' || mask.stroke && mask.stroke !== 'none')
+      const clippedContent = paintedMask ? body : container
+      clippedContent.setAttribute('clip-path', `url(#${clipId})`)
       targets.set(mask.id, shape)
-      if (mask.visible && mask.fill !== 'none') {
-        container.append(wraps(artwork(mask, {stroke: 'none'}), maskTransform))
+      if (paintedMask && mask.fill !== 'none') {
+        container.append(composite(place(artwork(mask, {stroke: 'none'}), maskTransform), mask))
       }
       container.append(body)
-      if (mask.visible && mask.stroke && mask.stroke !== 'none') {
+      if (paintedMask && mask.stroke && mask.stroke !== 'none') {
         const outline = artwork(mask, {fill: 'none'})
         if (mask.fill !== 'none') {
           outline.removeAttribute('data-layer')
           outline.dataset.maskStroke = mask.id
         }
-        container.append(wraps(outline, maskTransform))
+        container.append(composite(place(outline, maskTransform), mask))
       }
     } else container.append(body)
     return container
@@ -3972,7 +4118,7 @@ function draw() {
   const targets = scene(art, layer)
   const mask = layer && groups.get(parents.get(layer.id))?.clip === layer.id
   const target = targets.get(focusedGroup || layer?.id)
-  if (mask) {
+  if (mask && target) {
     const outline = artwork(layer, {fill: 'none', stroke: '#ab8bff', opacity: 1,
       'stroke-width': 1.5, 'stroke-dasharray': '4 3', 'vector-effect': 'non-scaling-stroke'})
     outline.removeAttribute('data-layer')
@@ -3982,7 +4128,7 @@ function draw() {
     art.append(reveal)
   }
   box.hidden = mode === 'canvas' || mode === 'video' || !bounds || (!focusedGroup && !layer?.visible && !mask) || tool === 'pen'
-    || (tool === 'direct' && layer?.kind === 'path') || (!target && !layer)
+    || (tool === 'direct' && layer?.kind === 'path') || (!target && !drag?.creating)
   selectionFrame = null
   if (!box.hidden) {
     let geometry = layer ? [layer.x, layer.y, layer.width, layer.height] : [0, 0, 0, 0]
@@ -4484,6 +4630,12 @@ function update(next) {
   if (prior && prior !== boardId) { zoom = 1; pan = [0, 0]; pen = null }
   updateRoute()
   indexScene()
+  for (const id of nodeAppearanceDrafts.keys()) {
+    if (!layers.has(id) && !groups.has(id)) {
+      nodeAppearanceDrafts.delete(id)
+      say('A layer or group with unapplied appearance edits was removed')
+    }
+  }
   panels()
   draw()
 }
@@ -4683,7 +4835,16 @@ async function applyRasterAdjustment(form, reset) {
   }
 }
 
+document.addEventListener('paste', event => {
+  const form = event.target.closest('[data-node-appearance]')
+  if (form && event.target.name === 'name' && nameControlCharacters.test(event.clipboardData?.getData('text') ?? '')) {
+    event.preventDefault()
+    nodeAppearanceError(form, 'Names cannot contain control characters.')
+  }
+})
+
 document.addEventListener('input', event => {
+  if (rememberNodeAppearance(event.target)) return
   if (event.target.id === 'docs-text') { writeDocsDraft('text', event.target.value); return }
   if (rememberSculptEdit(event.target)) return
   const input = event.target
@@ -4711,6 +4872,11 @@ document.addEventListener('input', event => {
 
 document.addEventListener('submit', async event => {
   const form = event.target
+  if (form.hasAttribute('data-node-appearance')) {
+    event.preventDefault()
+    await applyNodeAppearance(form)
+    return
+  }
   if (form.id === 'sculpt-transform') {
     event.preventDefault()
     await applySculptTransform(form)
@@ -4952,6 +5118,9 @@ document.addEventListener('click', async event => {
   else if (action.startsWith('audio-')) audioAction(action, value)
   else if (action.startsWith('video-')) videoAction(action, value)
   else if (action === 'fit-board') fitBoard(value)
+  else if (action === 'review-node-appearance' || action === 'discard-node-appearance') {
+    reviewNodeAppearance(control.closest('[data-node-appearance]'), action === 'discard-node-appearance')
+  }
   else if (action === 'review-adjust' && adjustmentDraft?.id === value) {
     adjustmentDraft = {id: value, revision: doc.revision}
     panels()

@@ -14,6 +14,7 @@ mod docs;
 mod groups;
 mod path;
 mod png_render;
+mod presentation;
 mod project;
 mod raster;
 mod sculpt;
@@ -35,6 +36,8 @@ use docs::{Docs, ParagraphStyle};
 use groups::{Group, Matrix};
 use path::PathData;
 pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
+use presentation::Blend;
+pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 pub use raster::PNG_IMPORT_MAX_BYTES;
 use raster::{Adjustment, AssetRecord, Assets, Raster};
@@ -178,6 +181,14 @@ impl Serialize for Document {
 struct Layer {
     kind: Shape,
     id: String,
+    #[serde(
+        default,
+        deserialize_with = "presentation::deserialize_name",
+        skip_serializing_if = "Option::is_none"
+    )]
+    name: Option<String>,
+    #[serde(default = "Blend::normal", skip_serializing_if = "Blend::is_normal")]
+    blend: Blend,
     x: f64,
     y: f64,
     width: f64,
@@ -280,6 +291,10 @@ enum Change {
     },
     Set {
         id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        blend: Option<Blend>,
         #[serde(default, deserialize_with = "present")]
         fill: Option<String>,
         #[serde(default, deserialize_with = "present")]
@@ -700,8 +715,9 @@ impl Document {
         let mut output = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"{x} {y} {width} {height}\">\n",
         );
-        let rasters = self.write_raster_defs(&mut output, embed_assets);
-        self.write_svg_layers(&mut output, &rasters)?;
+        let visible = self.svg_visible_nodes()?;
+        let rasters = self.write_raster_defs(&mut output, embed_assets, &visible);
+        self.write_svg_layers(&mut output, &rasters, &visible)?;
         output.push_str("</svg>\n");
         Ok(output)
     }
@@ -730,6 +746,8 @@ impl Document {
                 self.append(Layer {
                     kind,
                     id,
+                    name: None,
+                    blend: Blend::Normal,
                     x,
                     y,
                     width,
@@ -773,6 +791,8 @@ impl Document {
             }
             Change::Set {
                 id,
+                name,
+                blend,
                 fill,
                 fill_rule,
                 stroke,
@@ -784,6 +804,23 @@ impl Document {
                 width,
                 height,
             } => {
+                if let Some(index) = self.groups.iter().position(|group| group.id == id) {
+                    if fill.is_some()
+                        || fill_rule.is_some()
+                        || stroke.is_some()
+                        || stroke_width.is_some()
+                        || d.is_some()
+                        || locked.is_some()
+                        || width.is_some()
+                        || height.is_some()
+                    {
+                        return Err(
+                            "group set only supports name, blend, opacity and visible".into()
+                        );
+                    }
+                    self.set_group_presentation(index, name, blend, opacity, visible)?;
+                    return Ok(());
+                }
                 let index = self.layer_index(&id)?;
                 let layer = &mut self.layers[index];
                 if matches!(layer.kind, Shape::Raster)
@@ -795,7 +832,9 @@ impl Document {
                 {
                     return Err("raster layers do not have vector paint or path data".into());
                 }
-                let modifies_layer = fill.is_some()
+                let modifies_layer = name.is_some()
+                    || blend.is_some()
+                    || fill.is_some()
                     || fill_rule.is_some()
                     || stroke.is_some()
                     || stroke_width.is_some()
@@ -806,6 +845,12 @@ impl Document {
                     || height.is_some();
                 if modifies_layer {
                     layer.require_unlocked()?;
+                }
+                if let Some(name) = name {
+                    layer.name = presentation::parse_name(&name)?;
+                }
+                if let Some(blend) = blend {
+                    layer.blend = blend;
                 }
                 if let Some(fill) = fill {
                     layer.fill = fill;
@@ -1084,6 +1129,15 @@ impl Layer {
         if !valid_layer_id(&self.id) {
             return Err(format!("invalid layer ID {:?}", self.id));
         }
+        if let Some(name) = &self.name {
+            presentation::validate_name(name)?;
+        }
+        if self.blend.is_pass_through() {
+            return Err(format!(
+                "layer {:?} cannot use pass-through blend mode",
+                self.id
+            ));
+        }
         for (property, paint) in [("fill", &self.fill), ("stroke", &self.stroke)] {
             if paint != "none"
                 && !paint.strip_prefix('#').is_some_and(|hex| {
@@ -1232,13 +1286,16 @@ impl Layer {
             }
             output.push('"');
         }
+        presentation::write_name(self.name.as_deref(), output);
         if clip {
+            self.blend.write_mask_metadata(output);
             if matches!(self.fill_rule, FillRule::Evenodd) {
                 output.push_str(" clip-rule=\"evenodd\"");
             }
             output.push_str("/>\n");
             return;
         }
+        self.blend.write_layer(output);
         write!(
             output,
             " fill=\"{}\" opacity=\"{}\"",

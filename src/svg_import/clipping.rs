@@ -92,6 +92,7 @@ impl Definitions {
             mask.stroke_width = paint.stroke_width;
             mask.opacity = paint.opacity;
             mask.visible = paint.visible;
+            mask.blend = paint.blend;
         }
         Ok(mask)
     }
@@ -181,6 +182,9 @@ fn parse_definition(
     composed.preserve_matrix();
     composed.apply_to_layer(&mut layer)?;
     layer.id = shape_id.to_owned();
+    if let Some(blend) = shape.attribute("data-blend") {
+        layer.blend = super::Blend::parse_css(blend)?;
+    }
     Ok((
         id.to_owned(),
         Clip {
@@ -224,6 +228,7 @@ pub(super) struct MaskPaint {
     stroke_width: f64,
     opacity: f64,
     visible: bool,
+    blend: super::Blend,
 }
 
 pub(super) struct Repaint<'a, 'input> {
@@ -275,6 +280,7 @@ pub(super) fn native_pattern<'a, 'input>(
                 "stroke",
                 "stroke-width",
                 "opacity",
+                "style",
             ],
         )?;
         if node
@@ -284,6 +290,14 @@ pub(super) fn native_pattern<'a, 'input>(
             || element_children(node).next().is_some()
         {
             return Err("SVG use must refer to the local clip silhouette".into());
+        }
+        if let Some(style) = node.attribute("style") {
+            let Some((name, value)) = style.trim().trim_end_matches(';').split_once(':') else {
+                return Err("unsupported style on SVG clip use".into());
+            };
+            if name.trim() != "mix-blend-mode" || value.contains(';') {
+                return Err("unsupported style on SVG clip use".into());
+            }
         }
         Paint::for_node(node, paint)
     };
@@ -296,7 +310,7 @@ pub(super) fn native_pattern<'a, 'input>(
                 (FillRule::Nonzero, FillRule::Nonzero) | (FillRule::Evenodd, FillRule::Evenodd),
             )
     }) || above.as_ref().is_some_and(|paint| paint.fill != "none")
-        || matches!((&behind, &above), (Some(behind), Some(above)) if behind.opacity != above.opacity)
+        || matches!((&behind, &above), (Some(behind), Some(above)) if behind.opacity != above.opacity || behind.blend != above.blend)
     {
         return Err("unsupported paint on SVG clip uses".into());
     }
@@ -304,7 +318,11 @@ pub(super) fn native_pattern<'a, 'input>(
         .as_ref()
         .or(above.as_ref())
         .expect("at least one use");
+    if mask.blend != super::Blend::Normal && mask.blend != common.blend {
+        return Err("clip mask metadata and paint blend modes differ".into());
+    }
     let mask_paint = MaskPaint {
+        blend: common.blend,
         opacity: common.opacity,
         visible: common.visible && common.displayed,
         fill: behind.map_or_else(|| "none".into(), |paint| paint.fill),

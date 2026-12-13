@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use roxmltree::{Node, ParsingOptions};
 
 use super::{
-    BoardPatch, Document, FillRule, Group, Layer, Matrix, Shape, valid_dimension, valid_layer_id,
+    Blend, BoardPatch, Document, FillRule, Group, Layer, Matrix, Shape, valid_dimension,
+    valid_layer_id,
 };
 
 use transform::{Transform, parse_transform};
@@ -77,6 +78,9 @@ impl Document {
         let paint = Paint::for_node(root, &Paint::default())?;
         if paint.opacity != 1.0 {
             return Err("opacity on the SVG viewport is unsupported".into());
+        }
+        if paint.blend != Blend::Normal {
+            return Err("blend modes on the SVG viewport are unsupported".into());
         }
         for child in importer.visit_children(root, &paint, None, 0)? {
             importer.finish(child, transform)?;
@@ -186,9 +190,25 @@ impl Importer<'_, '_> {
         fallback_id: Option<&str>,
         depth: usize,
     ) -> Result<Option<Imported>, String> {
-        if paint.opacity != 1.0 {
-            return Err("opacity on SVG groups or the viewport is unsupported".into());
-        }
+        let name = group
+            .attribute("data-name")
+            .map(super::presentation::parse_name)
+            .transpose()?
+            .flatten();
+        let blend = if paint.blend == Blend::Normal && !paint.isolated {
+            Blend::PassThrough
+        } else {
+            paint.blend
+        };
+        let presentation_matters = name.is_some()
+            || blend != Blend::PassThrough
+            || paint.opacity != 1.0
+            || !paint.displayed;
+        // display:none is represented on this group rather than inherited into descendants.
+        let child_paint = Paint {
+            displayed: true,
+            ..paint.clone()
+        };
         let transform = group
             .attribute("transform")
             .map(parse_transform)
@@ -199,7 +219,7 @@ impl Importer<'_, '_> {
         let native_paint = if direct_clip.is_none() {
             clipping::native_pattern(
                 &original_children,
-                paint,
+                &child_paint,
                 &self.definitions,
                 &self.explicit_ids,
             )?
@@ -215,10 +235,11 @@ impl Importer<'_, '_> {
         if clip.is_some() && !paint.visible {
             return Err("clipping with inherited hidden visibility is unsupported".into());
         }
+        let has_mask_paint = mask_paint.is_some();
         let mask_id = if let Some(clip) = clip {
             let mut mask = self.definitions.instantiate(clip, mask_paint)?;
             mask.id = self.id(Some(&mask.id), None);
-            mask.visible &= paint.visible && paint.displayed;
+            mask.visible &= paint.visible;
             let id = mask.id.clone();
             self.document.layers.push(mask);
             Some(id)
@@ -229,19 +250,23 @@ impl Importer<'_, '_> {
             .attribute("id")
             .filter(|id| valid_layer_id(id))
             .or(fallback_id);
-        let child_fallback = if mask_id.is_none() && original_children.len() == 1 {
-            preferred
-        } else {
-            None
-        };
-        let mut children = self.visit_children(content, paint, child_fallback, depth)?;
-        if children.is_empty() {
+        let child_fallback =
+            if mask_id.is_none() && original_children.len() == 1 && !presentation_matters {
+                preferred
+            } else {
+                None
+            };
+        let mut children = self.visit_children(content, &child_paint, child_fallback, depth)?;
+        if children.is_empty() && !has_mask_paint {
             if mask_id.is_some() {
                 return Err("SVG clip requires at least one supported content node".into());
             }
+            if presentation_matters {
+                return Err("SVG group presentation requires a supported content node".into());
+            }
             return Ok(None);
         }
-        if children.len() == 1 && mask_id.is_none() {
+        if children.len() == 1 && mask_id.is_none() && !presentation_matters {
             let child = &mut children[0];
             child.transform = transform.compose(child.transform)?;
             return Ok(children.pop());
@@ -257,6 +282,10 @@ impl Importer<'_, '_> {
             members,
             transform: Matrix::IDENTITY,
             clip: mask_id,
+            name,
+            blend,
+            opacity: paint.opacity,
+            visible: paint.displayed,
         });
         Ok(Some(Imported { target, transform }))
     }
@@ -471,7 +500,7 @@ fn viewport_transform(
     .map(|transform| (transform, None))
 }
 
-const PRESENTATION: [&str; 7] = [
+const PRESENTATION: [&str; 9] = [
     "fill",
     "fill-rule",
     "stroke",
@@ -479,8 +508,11 @@ const PRESENTATION: [&str; 7] = [
     "opacity",
     "visibility",
     "display",
+    "mix-blend-mode",
+    "isolation",
 ];
 
+#[derive(Clone)]
 struct Paint {
     fill: String,
     fill_rule: FillRule,
@@ -489,6 +521,8 @@ struct Paint {
     opacity: f64,
     visible: bool,
     displayed: bool,
+    blend: Blend,
+    isolated: bool,
 }
 
 impl Default for Paint {
@@ -501,6 +535,8 @@ impl Default for Paint {
             opacity: 1.0,
             visible: true,
             displayed: true,
+            blend: Blend::Normal,
+            isolated: false,
         }
     }
 }
@@ -532,6 +568,8 @@ impl Paint {
             opacity,
             visibility,
             display,
+            blend,
+            isolation,
         ] = values.map(|value| value.map(str::trim));
         let paint = Self {
             fill: match fill {
@@ -561,6 +599,15 @@ impl Paint {
                 Some("visible") => true,
                 Some("hidden" | "collapse") => false,
                 Some(value) => return Err(format!("unsupported SVG visibility {value:?}")),
+            },
+            blend: blend
+                .map(Blend::parse_css)
+                .transpose()?
+                .unwrap_or(Blend::Normal),
+            isolated: match isolation {
+                None | Some("auto") => false,
+                Some("isolate") => true,
+                Some(value) => return Err(format!("unsupported SVG isolation value {value:?}")),
             },
             displayed: parent.displayed
                 && match display {
@@ -678,6 +725,12 @@ fn to_layer(
     Ok(Layer {
         kind,
         id,
+        name: node
+            .attribute("data-name")
+            .map(super::presentation::parse_name)
+            .transpose()?
+            .flatten(),
+        blend: paint.blend,
         x,
         y,
         width,
@@ -1105,8 +1158,8 @@ mod tests {
                 "invertible",
             ),
             (
-                "<svg width='5' height='6'><g opacity='.5'><path d='M1 2 L2 3'/></g></svg>",
-                "opacity on SVG groups",
+                "<svg width='5' height='6'><g opacity='oops'><path d='M1 2 L2 3'/></g></svg>",
+                "finite SVG number",
             ),
             (
                 "<svg width='5' height='6'><path d='M1 2 A3 4 5 2 0 6 7'/></svg>",

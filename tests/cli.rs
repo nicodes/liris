@@ -5163,3 +5163,239 @@ fn fractional_artboard_scale_agrees_across_png_video_apng_and_sequences() {
         &["render", PROJECT, "sequence", "--format", "sequence"],
     );
 }
+
+#[test]
+fn draw_and_photo_set_names_and_blends_with_guarded_history() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    for namespace in ["draw", "photo", "vector"] {
+        let set = workspace.workspace_ok(namespace, &["describe", "set"]);
+        assert_eq!(set["arguments"][1]["type"], "layer-or-group-id");
+        let options = set["options"].as_array().unwrap();
+        let name = options
+            .iter()
+            .find(|option| option["name"] == "--name")
+            .unwrap();
+        let blend = options
+            .iter()
+            .find(|option| option["name"] == "--blend")
+            .unwrap();
+        assert_eq!(name["maximum_utf8_bytes"], 512);
+        assert_eq!(blend["values"].as_array().unwrap().len(), 17);
+        assert_eq!(blend["group_only"], json!(["pass-through"]));
+        assert_eq!(
+            blend["default"],
+            json!({"layer":"normal","group":"pass-through"})
+        );
+    }
+    workspace.create_project();
+    workspace.ok(&["apply", PROJECT, r##"[
+        {"op":"create","id":"back","kind":"rectangle","x":0,"y":0,"width":10,"height":10,"fill":"#c86432"},
+        {"op":"create","id":"front","kind":"rectangle","x":0,"y":0,"width":10,"height":10,"fill":"#64c8f0"},
+        {"op":"create","id":"unused","kind":"rectangle","x":20,"y":20,"width":10,"height":10,"visible":false}
+    ]"##]);
+    let group = |args: &[&str]| workspace.workspace_ok("vector", args);
+    let pixel = || {
+        let output = workspace
+            .workspace_command("draw", &["render", PROJECT, "-"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let (width, _, pixels) = decode_rgba_png(&output.stdout);
+        let offset = ((2 * width + 2) * 4) as usize;
+        <[u8; 4]>::try_from(&pixels[offset..offset + 4]).unwrap()
+    };
+    assert_eq!(pixel(), [100, 200, 240, 255]);
+    photo(&[
+        "set",
+        PROJECT,
+        "front",
+        "--name",
+        "00091",
+        "--blend",
+        "multiply",
+        "--if-revision",
+        "1",
+    ]);
+    let layer = photo(&["inspect", PROJECT, "front"]);
+    assert_eq!(layer["name"], "00091");
+    assert_eq!(layer["blend"], "multiply");
+    let multiplied = pixel();
+    for (actual, expected) in multiplied.into_iter().zip([78u8, 78, 47, 255]) {
+        assert!(
+            actual.abs_diff(expected) <= 1,
+            "unexpected multiply output {multiplied:?}"
+        );
+    }
+
+    photo(&["group", PROJECT, "stack", "front", "unused"]);
+    assert_eq!(pixel(), multiplied);
+    group(&[
+        "set",
+        PROJECT,
+        "stack",
+        "--name",
+        "--if-revision",
+        "--blend",
+        "normal",
+        "--if-revision",
+        "3",
+    ]);
+    let stack = group(&["inspect", PROJECT, "stack"]);
+    assert_eq!(stack["name"], "--if-revision");
+    assert_eq!(stack["blend"], "normal");
+    assert_eq!(pixel(), [100, 200, 240, 255]);
+    group(&[
+        "set",
+        PROJECT,
+        "stack",
+        "--visible",
+        "false",
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(pixel(), [200, 100, 50, 255]);
+    workspace.ok(&["undo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(pixel(), [100, 200, 240, 255]);
+    workspace.ok(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(pixel(), multiplied);
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let long = "é".repeat(257);
+    for args in [
+        &["set", PROJECT, "front", "--blend", "pass-through"][..],
+        &["set", PROJECT, "front", "--blend", "Multiply"],
+        &["set", PROJECT, "front", "--name", "bad\nname"],
+        &["set", PROJECT, "front", "--name", &long],
+        &["set", PROJECT, "stack", "--fill", "#112233"],
+        &[
+            "set",
+            PROJECT,
+            "front",
+            "--name",
+            "stale",
+            "--if-revision",
+            "5",
+        ],
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"set","id":"front","name":"would change"},{"op":"set","id":"stack","width":20}]"#,
+        ],
+    ] {
+        workspace.workspace_fails("photo", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    let full = "é".repeat(256);
+    workspace.ok(&["set", PROJECT, "front", "--name", &full]);
+    assert_eq!(workspace.ok(&["inspect", PROJECT, "front"])["name"], full);
+    let markup = "雪 <script x=\"evil\"> & ' é";
+    workspace.ok(&["set", PROJECT, "front", "--name", markup]);
+    assert_eq!(workspace.ok(&["inspect", PROJECT, "front"])["name"], markup);
+    let exported = workspace.run(&["export", PROJECT, "-"]);
+    assert!(exported.status.success());
+    let svg = String::from_utf8(exported.stdout).unwrap();
+    let xml = roxmltree::Document::parse(&svg).unwrap();
+    let front = xml
+        .descendants()
+        .find(|node| node.attribute("id") == Some("front"))
+        .unwrap();
+    assert_eq!(front.attribute("data-name"), Some(markup));
+    assert!(xml.descendants().all(|node| !node.has_tag_name("script")));
+    photo(&["set", PROJECT, "front", "--name", "", "--blend", "normal"]);
+    let cleared = photo(&["inspect", PROJECT, "front"]);
+    assert_eq!(cleared["id"], "front");
+    assert_eq!(cleared["name"].as_str().unwrap_or("front"), "front");
+    assert_eq!(cleared["blend"].as_str().unwrap_or("normal"), "normal");
+    assert!(photo(&["help"])["commands"]["group"].is_string());
+    assert!(photo(&["help"])["commands"]["ungroup"].is_string());
+    photo(&[
+        "set",
+        PROJECT,
+        "stack",
+        "--name",
+        "Photo group",
+        "--blend",
+        "normal",
+    ]);
+    photo(&["set", PROJECT, "stack", "--blend", "pass-through"]);
+    photo(&["ungroup", PROJECT, "stack"]);
+    let ungrouped = photo(&["inspect", PROJECT]);
+    assert!(ungrouped["groups"].as_array().is_none_or(Vec::is_empty));
+    assert!(
+        ungrouped["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|layer| layer["id"] == "front")
+    );
+}
+
+#[test]
+fn photo_blends_embedded_png_pixels_with_the_shared_artwork() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    photo(&["new", PROJECT, "--width", "4", "--height", "4"]);
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "base",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "4",
+        "--height",
+        "4",
+        "--fill",
+        "#c86432",
+    ]);
+    fs::write(
+        workspace.0.join("patch.png"),
+        support::photo_png([100, 200, 240, 255]),
+    )
+    .unwrap();
+    photo(&[
+        "place",
+        PROJECT,
+        "patch",
+        "patch.png",
+        "--x",
+        "1",
+        "--y",
+        "1",
+    ]);
+    photo(&[
+        "set",
+        PROJECT,
+        "@selection",
+        "--name",
+        "Patch",
+        "--blend",
+        "multiply",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(photo(&["inspect", PROJECT, "patch"])["name"], "Patch");
+    let output = workspace
+        .workspace_command("photo", &["render", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (_, _, pixels) = decode_rgba_png(&output.stdout);
+    assert_eq!(&pixels[..4], &[200, 100, 50, 255]);
+    for (&actual, expected) in pixels[20..24].iter().zip([78u8, 78, 47, 255]) {
+        assert!(actual.abs_diff(expected) <= 1);
+    }
+}

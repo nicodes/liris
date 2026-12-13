@@ -199,7 +199,12 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
     // A channel may be sparse. Only pairs of keys on the same channel
     // determine its slope. Mark each frame reached along a changing pair.
     let channels: [fn(&Keyframe) -> Option<f64>; 3] = [|key| key.x, |key| key.y, |key| key.opacity];
-    for layer in &document.layers {
+    let hidden = document.nonrendering_group_members();
+    for layer in document
+        .layers
+        .iter()
+        .filter(|layer| !hidden.contains(layer.id.as_str()))
+    {
         for channel in channels {
             let mut previous: Option<(u32, f64)> = None;
             for key in &layer.keyframes {

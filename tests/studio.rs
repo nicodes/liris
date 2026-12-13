@@ -2616,3 +2616,107 @@ fn studio_accepts_fractional_new_board_dimensions_and_scales_frame_exports() {
         .assert_status(422);
     assert_eq!(get("/state").json()["revision"], 2);
 }
+
+#[test]
+fn studio_layer_names_and_blends_match_cli_and_fail_atomically() {
+    use resvg::tiny_skia::Pixmap;
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let work = studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","id":"back","kind":"rectangle","x":0,"y":0,"width":32,"height":32,"fill":"#c86432"},
+        {"op":"create","id":"front","kind":"rectangle","x":0,"y":0,"width":32,"height":32,"fill":"#64c8f0"},
+        {"op":"create","id":"hidden","kind":"rectangle","x":0,"y":0,"width":32,"height":32,"visible":false},
+        {"op":"group","id":"group","members":["front","hidden"]},
+        {"op":"set","id":"front","blend":"multiply","name":"雪 & <mark>"},
+    ]}));
+    work.assert_status(200);
+    let edited = studio.get("/state").json();
+    assert_eq!(edited["layers"][1]["name"], "雪 & <mark>");
+    assert_eq!(edited["layers"][1]["blend"], "multiply");
+    let render = studio.get("/export.png");
+    render.assert_status(200);
+    let pixel = Pixmap::decode_png(&render.body)
+        .unwrap()
+        .pixel(4, 4)
+        .unwrap();
+    assert_eq!(pixel.alpha(), 255);
+    for (actual, expected) in [pixel.red(), pixel.green(), pixel.blue()]
+        .into_iter()
+        .zip([78u8, 78, 47])
+    {
+        assert!(actual.abs_diff(expected) <= 1);
+    }
+    let cli = workspace
+        .liris()
+        .args([
+            "photo",
+            "set",
+            "main.json",
+            "group",
+            "--name",
+            "007",
+            "--blend",
+            "normal",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let isolated = studio.get("/state").json();
+    assert_eq!(isolated["groups"][0]["name"], "007");
+    assert_eq!(isolated["groups"][0]["blend"], "normal");
+    let exported = studio.get("/export.png");
+    let pixel = Pixmap::decode_png(&exported.body)
+        .unwrap()
+        .pixel(4, 4)
+        .unwrap();
+    assert_eq!(
+        [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()],
+        [100, 200, 240, 255]
+    );
+    let same = workspace
+        .liris()
+        .args(["draw", "render", "main.json", "-"])
+        .output()
+        .unwrap();
+    assert!(same.status.success());
+    assert_eq!(same.stdout, exported.body);
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"set","id":"group","name":"stale"}]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"set","id":"group","name":"changes would rollback","opacity":0.25},
+                {"op":"set","id":"front","blend":"pass-through"}
+            ]}),
+        )
+        .assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[{"op":"set","id":"front","name":"control\u{7f}"}]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), isolated);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(studio.get("/export.png").body, render.body);
+    studio
+        .post("/redo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(studio.get("/export.png").body, exported.body);
+}

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e3f206e407d68407408187c5b8d76ac73f76e719595c8869923cf82fc2be3297 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dc8d8d26250b2ac353a3c7917bb0751b3988b34898cd323b88a15bb95b2d4e33 -->
 
 # Liris
 
@@ -51,7 +51,7 @@ liris draw points imported.json ridge
 liris draw export imported.json revised.svg
 ```
 
-The importer accepts UTF-8 SVG up to 4 MiB with whole or fractional viewport dimensions. When the viewBox and viewport have the same size, the artboard retains the viewBox origin and artwork keeps its original coordinates. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. It approximates elliptical arcs with editable cubic Bézier segments of at most a quarter turn each. Each imported path has a 512 KiB and 32,768 segment limit. It keeps groups with multiple children and applies the transforms of single-child wrappers directly to their contents. It supports affine transforms, solid paint and nonzero or even-odd fill rules. A group may reference a local clip path containing one shape in user space. Each use becomes an independently editable mask. Imported path coordinates remain local to the original SVG frame. Unsupported features such as text, external images, gradients and group opacity produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
+The importer accepts UTF-8 SVG up to 4 MiB with whole or fractional viewport dimensions. When the viewBox and viewport have the same size, the artboard retains the viewBox origin and artwork keeps its original coordinates. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. It approximates elliptical arcs with editable cubic Bézier segments of at most a quarter turn each. Each imported path has a 512 KiB and 32,768 segment limit. It keeps groups with multiple children and groups that carry clipping or appearance settings. It applies the transforms of plain single-child wrappers directly to their contents. It supports affine transforms, solid paint and nonzero or even-odd fill rules. A group may reference a local clip path containing one shape in user space. Each use becomes an independently editable mask. Imported path coordinates remain local to the original SVG frame. Unsupported features such as text, external images and gradients produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
 
 ## Group, transform and clip
 
@@ -138,7 +138,7 @@ liris canvas render lake.json print.png --board main --background '#ffffff'
 
 In Studio open the arrow next to **Export SVG** to set PNG scale and background, check the dimensions and download the active artboard. In the CLI use `-` as the destination to write PNG bytes to standard output. A file destination must be new. Omit `--board` to render the first artboard.
 
-The scaled raster can have up to 9,000,000 pixels, with neither dimension exceeding 16,384 pixels. The estimated raster surface budget is 128 MiB including isolated groups and masks. Encoded output is limited to 32 MiB. Use `liris draw describe render` to inspect the limits.
+The scaled raster can have up to 9,000,000 pixels, with neither dimension exceeding 16,384 pixels. The estimated raster surface budget is 128 MiB including isolated groups and masks. For hue, saturation, color and luminosity blends, extra compositing passes can cover up to 36 million pixels per frame, counting clipping separately. Encoded output is limited to 32 MiB. Use `liris draw describe render` to inspect the limits.
 
 ## Work with PNG layers in Photo
 
@@ -159,6 +159,23 @@ liris photo export montage.json montage.svg
 Use static 8-bit RGB or RGBA PNGs in sRGB. Liris treats untagged images as sRGB and rejects embedded ICC profiles, cICP tags and animation. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. Visible images together can use up to 36 million source pixels per render, counting each placement.
 
 Liris embeds each distinct normalized PNG once across the project and its history. The asset pool holds up to 128 images and 72 million source pixels within the project size limit. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
+
+## Name and blend layers
+
+Select a layer or group in Studio. Use **Appearance** to change its display name, blend mode and opacity, then choose **Apply**. Names may repeat. Use the ID below the name field in commands. Renaming keeps the same ID and animation keys. Clear the name with `--name ''`. Names can use up to 512 UTF-8 bytes and cannot contain control characters.
+
+```sh
+liris photo set montage.json badge --name 'Lake badge' --blend multiply --opacity 0.625
+liris photo group montage.json marks lake badge
+liris photo set montage.json marks --name 'Paint & Ink' --blend normal --opacity 0.8
+liris photo render montage.json marks.png
+liris photo set montage.json marks --blend pass-through --opacity 1
+liris photo ungroup montage.json marks
+```
+
+Use `set` in Draw, Photo or Video. Opacity ranges from 0 to 1 in the CLI and from 0 to 100% in Studio. Choose from `normal`, `multiply`, `screen`, `overlay`, `darken`, `lighten`, `color-dodge`, `color-burn`, `hard-light`, `soft-light`, `difference`, `exclusion`, `hue`, `saturation`, `color` and `luminosity`.
+
+New groups use `pass-through` so their children can blend with layers below the group. Choose `normal` to blend the children against a transparent background first. Other group blend modes combine the finished group with the layers below it. Group opacity applies to the composite. To ungroup, remove any clip, show the group and restore full opacity and `pass-through`.
 
 ## Adjust image colors
 
@@ -210,7 +227,7 @@ liris draw render scene.json sequence --format sequence --from 6 --to 9
 
 Both endpoints are inclusive and zero-based. Omit them for the full timeline. Use `-` as the APNG output to write binary data to standard output. For individual PNGs, give the CLI a new directory. Sequence filenames count from one, so frames 6 through 9 produce `frame_00007.png` through `frame_00010.png`. Existing files and directories are protected. An interruption may leave an incomplete sequence.
 
-A single animated export accepts up to 600 frames, 240 million output pixels and 240 million input image pixels across the range. The usual per-frame PNG limits apply. Animated PNGs are limited to 32 MiB. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo imports static PNG images only.
+A single animated export accepts up to 600 frames, 240 million output pixels and 240 million input image pixels across the range. The usual per-frame PNG limits apply. Animated PNGs are limited to 32 MiB. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data and blend processing. Each additional pixel processed for hue, saturation, color or luminosity counts as one byte toward that budget. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo imports static PNG images only.
 
 ## Edit and mix WAV clips
 

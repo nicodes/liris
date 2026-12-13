@@ -23,6 +23,8 @@ pub(super) const VERBS: &[&str] = &[
     "duplicate",
     "delete",
     "reorder",
+    "group",
+    "ungroup",
     "apply",
     "undo",
     "redo",

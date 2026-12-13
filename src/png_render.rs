@@ -1,3 +1,5 @@
+mod blend;
+
 use resvg::{
     tiny_skia::{Color, IntSize, Pixmap, Transform},
     usvg,
@@ -56,10 +58,11 @@ impl<'a> PngPlan<'a> {
 
         let mut source_pixels = 0;
         let mut source_peak = 0;
+        let hidden = document.nonrendering_group_members();
         for raster in document
             .layers
             .iter()
-            .filter(|layer| layer.visible)
+            .filter(|layer| layer.visible && !hidden.contains(layer.id.as_str()))
             .filter_map(|layer| layer.raster.as_ref())
         {
             source_pixels += raster.pixels();
@@ -83,10 +86,10 @@ impl<'a> PngPlan<'a> {
     pub(super) fn render_pixels(
         &self,
         document: &Document,
-        svg_budget: Option<&mut usize>,
+        mut svg_budget: Option<&mut usize>,
     ) -> Result<Vec<u8>, String> {
         let svg = document.svg_viewport(self.board, false)?;
-        if let Some(budget) = svg_budget {
+        if let Some(budget) = svg_budget.as_deref_mut() {
             *budget = budget
                 .checked_sub(svg.len())
                 .ok_or("animated export exceeds the rendered SVG work limit")?;
@@ -127,11 +130,19 @@ impl<'a> PngPlan<'a> {
         if let Some(color) = self.background {
             pixmap.fill(color);
         }
-        resvg::render(
-            &tree,
-            Transform::from_scale(self.scale as f32, self.scale as f32),
-            &mut pixmap.as_mut(),
-        );
+        let transform = Transform::from_scale(self.scale as f32, self.scale as f32);
+        if let Some(plan) = blend::Plan::new(tree.root()) {
+            let work = plan.render(transform, &mut pixmap)?;
+            if let Some(budget) = svg_budget {
+                // Charge the additional custom composition passes to the
+                // same animation budget as rendered SVG generation.
+                *budget = budget
+                    .checked_sub(work as usize)
+                    .ok_or("animated export exceeds the PNG composition work limit")?;
+            }
+        } else {
+            resvg::render(&tree, transform, &mut pixmap.as_mut());
+        }
         drop(tree);
         Ok(pixmap.take_demultiplied())
     }

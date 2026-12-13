@@ -71,6 +71,8 @@ impl Document {
         let layer = Layer {
             kind: Shape::Path,
             id: id.clone(),
+            name: None,
+            blend: paint.blend,
             x: path.x,
             y: path.y,
             width: path.width,

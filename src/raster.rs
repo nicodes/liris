@@ -473,6 +473,8 @@ impl Document {
         self.append(Layer {
             kind: Shape::Raster,
             id: id.clone(),
+            name: None,
+            blend: super::Blend::Normal,
             x,
             y,
             width: f64::from(image.width),
@@ -499,7 +501,12 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn write_raster_defs(&self, output: &mut String, embedded: bool) -> RasterIds {
+    pub(super) fn write_raster_defs(
+        &self,
+        output: &mut String,
+        embedded: bool,
+        visible: &HashSet<&str>,
+    ) -> RasterIds {
         let ids: HashSet<_> = self
             .layers
             .iter()
@@ -510,7 +517,7 @@ impl Document {
         for (index, raster) in self
             .layers
             .iter()
-            .filter(|layer| layer.visible)
+            .filter(|layer| visible.contains(layer.id.as_str()))
             .filter_map(|layer| layer.raster.as_ref())
             .enumerate()
         {
@@ -571,12 +578,15 @@ impl Layer {
             self.width / f64::from(raster.width),
             self.height / f64::from(raster.height),
         );
-        writeln!(
+        write!(
             output,
-            "translate({} {}) scale({sx} {sy})\"/>",
+            "translate({} {}) scale({sx} {sy})\"",
             self.x, self.y
         )
         .expect("writing to a String is infallible");
+        super::presentation::write_name(self.name.as_deref(), output);
+        self.blend.write_layer(output);
+        output.push_str("/>\n");
     }
 }
 

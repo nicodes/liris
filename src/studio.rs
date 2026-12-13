@@ -143,6 +143,13 @@ pub(super) fn help() -> Value {
         "startup_output":{"url":"http://127.0.0.1:PORT/","project":"ABSOLUTE_PATH","library":"ABSOLUTE_PATH"},
         "licenses":"/licenses",
         "new_project":{"route":"POST /new","dimensions":{"type":"number","minimum":1,"maximum":u32::MAX}},
+        "layer_edits":{
+            "route":"POST [PROJECT_PREFIX]/apply",
+            "example":{"op":"set","id":"mark","name":"Foreground wash","blend":"multiply"},
+            "maximum_name_utf8_bytes":liris::MAX_DISPLAY_NAME_BYTES,
+            "layer_blend_modes":liris::BLEND_MODES,
+            "group_only_blend_modes":["pass-through"]
+        },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N",
         "video_audio_export":"GET [PROJECT_PREFIX]/video.wav?revision=N[&from=N&to=N]",
         "animation_export":"GET [PROJECT_PREFIX]/export.apng?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
