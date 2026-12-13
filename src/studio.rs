@@ -158,8 +158,13 @@ pub(super) fn help() -> Value {
             "place":"POST [PROJECT_PREFIX]/place-obj?revision=N",
             "mesh":"GET [PROJECT_PREFIX]/mesh.json?revision=N",
             "export":"GET [PROJECT_PREFIX]/export.obj?revision=N",
-            "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|wire|uv&projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&background=transparent|%23RRGGBB]",
+            "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv&projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&background=transparent|%23RRGGBB]",
             "png_media_type":PNG,
+            "set_texture":"POST [PROJECT_PREFIX]/set-texture?revision=N&material=NAME&tile=UDIM",
+            "remove_texture":{"op":"remove_texture","material":"NAME","tile":1001},
+            "texture_asset":"GET [PROJECT_PREFIX]/assets/SHA256.png",
+            "texture_upload_media_type":PNG,
+            "texture_limits":crate::sculpt_cli::texture_limits(),
             "maximum_png_pixels":liris::SCULPT_PNG_MAX_PIXELS,
             "png_options":crate::sculpt_cli::render_option_help(),
             "upload_media_type":TXT,
@@ -664,6 +669,18 @@ impl Studio {
                 )?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
+            Post::SetTexture(project, request) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = ProjectEdit::set_texture(&body, &request.material, request.tile)
+                    .map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(request.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"set-texture"}),
+                ))
+            }
             Post::ImportObj => {
                 let document = Document::from_obj(&body).map_err(render_error)?;
                 let info = self
@@ -767,6 +784,7 @@ enum Post {
     ImportDocx,
     ImportObj,
     PlaceObj(Option<String>, u64),
+    SetTexture(Option<String>, TextureUpload),
     PlaceWav(Option<String>, WavPlacement),
     Edit(Option<String>, Edit),
 }
@@ -794,6 +812,12 @@ impl Post {
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
+                if operation == "set-texture" {
+                    return Ok(Self::SetTexture(
+                        id.map(str::to_owned),
+                        parse_texture_query(query)?,
+                    ));
+                }
                 if operation == "place-obj" {
                     return Ok(Self::PlaceObj(
                         id.map(str::to_owned),
@@ -1120,6 +1144,72 @@ struct PngOptions {
     background: Option<String>,
 }
 
+struct TextureUpload {
+    revision: u64,
+    material: String,
+    tile: u32,
+}
+
+fn decode_texture_query_field(field: &str) -> ApiResult<String> {
+    if field.split('%').skip(1).any(|escape| {
+        !escape
+            .as_bytes()
+            .get(..2)
+            .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+    }) {
+        return Err(ApiError::invalid("Invalid percent escape in texture query"));
+    }
+    let encoded = field.replace('+', " ");
+    percent_decode_str(&encoded)
+        .decode_utf8()
+        .map(Cow::into_owned)
+        .map_err(|_| ApiError::invalid("Expected UTF-8 texture query parameters"))
+}
+
+fn parse_texture_query(query: Option<&str>) -> ApiResult<TextureUpload> {
+    let required = || ApiError::invalid("Texture upload requires revision, material and tile");
+    let mut revision = None;
+    let mut material = None;
+    let mut tile = None;
+    for pair in query.ok_or_else(required)?.split('&') {
+        let (name, value) = pair.split_once('=').ok_or_else(required)?;
+        let name = decode_texture_query_field(name)?;
+        let value = decode_texture_query_field(value)?;
+        match name.as_str() {
+            "revision" if revision.is_none() => {
+                revision = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+                        .ok_or_else(|| {
+                            ApiError::invalid("Expected a nonnegative integer revision")
+                        })?,
+                );
+            }
+            "material" if material.is_none() => {
+                if !liris::is_valid_sculpt_material_name(&value) {
+                    return Err(ApiError::invalid("Invalid Sculpt material name"));
+                }
+                material = Some(value);
+            }
+            "tile" if tile.is_none() => {
+                tile = Some(crate::sculpt_cli::texture_tile(&value).map_err(ApiError::invalid)?);
+            }
+            _ => {
+                return Err(ApiError::invalid(format!(
+                    "Unknown or repeated texture query parameter {name}"
+                )));
+            }
+        }
+    }
+    Ok(TextureUpload {
+        revision: revision.ok_or_else(required)?,
+        material: material.ok_or_else(required)?,
+        tile: tile.ok_or_else(required)?,
+    })
+}
+
 fn parse_sculpt_png_query(query: Option<&str>) -> ApiResult<(u64, SculptRenderOptions)> {
     let mut revision = None;
     let mut options = Vec::new();
@@ -1407,7 +1497,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             DOCX_IMPORT_MAX_BYTES,
             "Choose a DOCX file of at most 16 MiB",
         ),
-        Post::ImportPng | Post::PlacePng(..) => (
+        Post::ImportPng | Post::PlacePng(..) | Post::SetTexture(..) => (
             PNG,
             PNG_IMPORT_MAX_BYTES,
             "Choose a valid PNG upload within the input byte limit",

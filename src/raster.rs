@@ -11,7 +11,11 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 use sha2::{Digest, Sha256};
 
 use super::{Document, FillRule, Layer, Shape, valid_layer_id};
-use crate::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, png_render::encode_png};
+use crate::{
+    PNG_MAX_DIMENSION, PNG_MAX_PIXELS,
+    png_render::encode_png,
+    sculpt::{Sculpt, validate_texture_dimensions},
+};
 
 mod adjust;
 pub(crate) use adjust::Adjustment;
@@ -38,10 +42,10 @@ pub(super) struct Raster {
 }
 
 #[derive(Clone, Debug)]
-struct Image {
-    png: Arc<Vec<u8>>,
-    width: u32,
-    height: u32,
+pub(super) struct Image {
+    pub(super) png: Arc<Vec<u8>>,
+    pub(super) width: u32,
+    pub(super) height: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -128,7 +132,11 @@ impl Assets {
         Ok(assets)
     }
 
-    pub(super) fn referenced_by(&self, layers: &[Layer]) -> Result<Self, String> {
+    pub(super) fn referenced_by(
+        &self,
+        layers: &[Layer],
+        sculpt: Option<&Sculpt>,
+    ) -> Result<Self, String> {
         let mut referenced = BTreeMap::new();
         for raster in layers.iter().filter_map(|layer| layer.raster.as_ref()) {
             for asset in raster.references() {
@@ -144,7 +152,26 @@ impl Assets {
                 }
             }
         }
+        for texture in sculpt.into_iter().flat_map(Sculpt::texture_references) {
+            let asset = &texture.asset;
+            let image = self
+                .0
+                .get(asset)
+                .ok_or_else(|| format!("missing Sculpt texture asset {asset:?}"))?;
+            if (texture.width, texture.height) != (image.width, image.height) {
+                return Err(format!(
+                    "Sculpt texture dimensions do not match asset {asset:?}"
+                ));
+            }
+            referenced
+                .entry(asset.clone())
+                .or_insert_with(|| image.clone());
+        }
         Ok(Self(referenced))
+    }
+
+    pub(super) fn insert(&mut self, id: String, image: Image) {
+        self.0.entry(id).or_insert(image);
     }
 
     pub(super) fn merge(&mut self, other: &Self) {
@@ -186,11 +213,11 @@ impl Assets {
     }
 }
 
-fn digest(data: &[u8]) -> String {
+pub(super) fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-fn valid_digest(id: &str) -> bool {
+pub(super) fn valid_digest(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -286,6 +313,20 @@ fn validate_color(info: &Info<'_>) -> Result<(), String> {
 }
 
 fn open_png(bytes: &[u8], stored: bool) -> Result<Reader<BufReader<Cursor<&[u8]>>>, String> {
+    open_png_limited(bytes, stored, |width, height| {
+        if stored && validate_texture_dimensions(width, height).is_ok() {
+            Ok(())
+        } else {
+            validate_dimensions(width, height)
+        }
+    })
+}
+
+fn open_png_limited(
+    bytes: &[u8],
+    stored: bool,
+    dimensions: impl FnOnce(u32, u32) -> Result<(), String>,
+) -> Result<Reader<BufReader<Cursor<&[u8]>>>, String> {
     check_chunks(bytes, stored)?;
     let mut decoder = png::Decoder::new_with_limits(
         BufReader::new(Cursor::new(bytes)),
@@ -296,7 +337,7 @@ fn open_png(bytes: &[u8], stored: bool) -> Result<Reader<BufReader<Cursor<&[u8]>
     decoder.set_ignore_text_chunk(true);
     decoder.set_transformations(Transformations::EXPAND);
     let info = decoder.read_header_info().map_err(decode_error)?;
-    validate_dimensions(info.width, info.height)?;
+    dimensions(info.width, info.height)?;
     if info.bit_depth != BitDepth::Eight
         || !matches!(info.color_type, ColorType::Rgb | ColorType::Rgba)
     {
@@ -312,7 +353,12 @@ fn open_png(bytes: &[u8], stored: bool) -> Result<Reader<BufReader<Cursor<&[u8]>
 }
 
 fn decode_rgba(bytes: &[u8], stored: bool) -> Result<(u32, u32, Vec<u8>), String> {
-    let mut reader = open_png(bytes, stored)?;
+    decode_pixels(open_png(bytes, stored)?)
+}
+
+fn decode_pixels(
+    mut reader: Reader<BufReader<Cursor<&[u8]>>>,
+) -> Result<(u32, u32, Vec<u8>), String> {
     let (width, height) = (reader.info().width, reader.info().height);
     let pixels = pixel_count(width, height) as usize;
     let mut rgba = Vec::new();
@@ -333,6 +379,17 @@ fn decode_rgba(bytes: &[u8], stored: bool) -> Result<(u32, u32, Vec<u8>), String
         }
     }
     Ok((width, height, rgba))
+}
+
+pub(super) fn normalize_texture_png(bytes: &[u8]) -> Result<Image, String> {
+    let reader = open_png_limited(bytes, false, validate_texture_dimensions)?;
+    let (width, height, rgba) = decode_pixels(reader)?;
+    encode_image(width, height, rgba)
+}
+
+pub(super) fn decode_texture_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let reader = open_png_limited(bytes, true, validate_texture_dimensions)?;
+    decode_pixels(reader).map(|(_, _, rgba)| rgba)
 }
 
 fn normalized_png(bytes: &[u8]) -> Result<Image, String> {

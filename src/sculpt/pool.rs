@@ -21,30 +21,33 @@ pub(super) struct MeshAsset {
     bytes: Arc<[u8]>,
     pub(super) mesh: Arc<Mesh>,
     pub(super) summary: Arc<Summary>,
+    pub(super) material_tiles: Arc<Vec<Vec<u32>>>,
 }
 
 impl MeshAsset {
     pub(super) fn new(mesh: Mesh) -> Result<(String, Self), String> {
         let bytes = encode(&mesh);
         let digest = digest(&bytes);
-        let summary = mesh.summarize()?;
+        let (summary, material_tiles) = mesh.summarize()?;
         Ok((
             digest,
             Self {
                 bytes: bytes.into(),
                 mesh: Arc::new(mesh),
                 summary: Arc::new(summary),
+                material_tiles: Arc::new(material_tiles),
             },
         ))
     }
 
     fn load(bytes: Vec<u8>) -> Result<Self, String> {
         let mesh = decode(&bytes)?;
-        let summary = mesh.summarize()?;
+        let (summary, material_tiles) = mesh.summarize()?;
         Ok(Self {
             bytes: bytes.into(),
             mesh: Arc::new(mesh),
             summary: Arc::new(summary),
+            material_tiles: Arc::new(material_tiles),
         })
     }
 }
@@ -164,6 +167,15 @@ impl MeshPool {
         if !bounds_match || !overlap_matches || stored != summary {
             return Err("Sculpt summary does not match its mesh and transform".into());
         }
+        if sculpt
+            .material_tiles
+            .as_deref()
+            .is_some_and(|tiles| tiles != asset.material_tiles.as_ref())
+        {
+            return Err("Sculpt material tiles do not match the mesh UVs".into());
+        }
+        sculpt.material_tiles = Some(Arc::clone(&asset.material_tiles));
+        sculpt.validate_textures()?;
         sculpt.summary = summary;
         Ok(())
     }

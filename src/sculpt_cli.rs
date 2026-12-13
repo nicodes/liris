@@ -6,8 +6,10 @@ use std::{
 };
 
 use liris::{
-    Document, OBJ_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile, SCULPT_PNG_MAX_DIMENSION,
-    SculptRenderOptions, Snapshot,
+    Document, OBJ_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile,
+    SCULPT_PNG_MAX_DIMENSION, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION,
+    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SculptRenderOptions, Snapshot,
+    is_valid_sculpt_material_name,
 };
 use serde_json::{Value, json};
 
@@ -22,6 +24,9 @@ pub(super) const VERBS: &[&str] = &[
     "remove-mesh",
     "export",
     "render",
+    "set-texture",
+    "remove-texture",
+    "export-texture",
     "apply",
     "undo",
     "redo",
@@ -38,7 +43,7 @@ pub(super) const TRANSFORM_OPTIONS: &[(&str, &str)] = &[
     ("rotate-z", "rotate_z"),
 ];
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_mesh","x":3,"scale":2,"rotate_z":90}]"#;
-pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Material files and textures are outside this scope.";
+pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Use embedded PNG textures for base color. OBJ files carry material names and geometry.";
 
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
     let [source] = args else {
@@ -119,12 +124,12 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     ))
 }
 
-pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|wire|uv] [--projection ortho|perspective] [--width N] [--height N] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--background #RRGGBB|transparent]";
+pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv] [--projection ortho|perspective] [--width N] [--height N] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--background #RRGGBB|transparent]";
 
 pub(super) fn render_option_help() -> Vec<Value> {
     let defaults = SculptRenderOptions::default();
     vec![
-        json!({"name":"--view","type":"enum","required":false,"values":["shaded","wire","uv"],"default":defaults.view}),
+        json!({"name":"--view","type":"enum","required":false,"values":["shaded","color","wire","uv"],"default":defaults.view}),
         json!({"name":"--projection","type":"enum","required":false,"values":["ortho","perspective"],"default":defaults.projection}),
         json!({"name":"--width","type":"integer","required":false,"minimum":1,"maximum":SCULPT_PNG_MAX_DIMENSION,"default":defaults.width}),
         json!({"name":"--height","type":"integer","required":false,"minimum":1,"maximum":SCULPT_PNG_MAX_DIMENSION,"default":defaults.height}),
@@ -208,5 +213,80 @@ pub(super) fn render(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         "height":options.height,
         "view":options.view,
         "projection":options.projection,
+    })))
+}
+
+pub(super) const TEXTURE_SLOT: &str = "--material NAME --tile UDIM";
+
+pub(super) fn texture_limits() -> Value {
+    json!({
+        "maximum_input_bytes": PNG_IMPORT_MAX_BYTES,
+        "maximum_textures": SCULPT_TEXTURE_MAX_COUNT,
+        "maximum_side": SCULPT_TEXTURE_MAX_DIMENSION,
+        "maximum_total_decoded_pixels": SCULPT_TEXTURE_MAX_PIXELS,
+        "minimum_tile": 1001,
+        "maximum_tile": SCULPT_TEXTURE_MAX_TILE,
+    })
+}
+
+pub(super) fn texture_tile(value: &str) -> Result<u32> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|tile| {
+            (1001..=SCULPT_TEXTURE_MAX_TILE).contains(tile)
+                && value.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .ok_or_else(|| {
+            format!("Expected an integer UDIM tile number from 1001 to {SCULPT_TEXTURE_MAX_TILE}")
+        })
+}
+
+fn texture_slot(flags: &[String]) -> Result<(&str, u32)> {
+    let [first, first_value, second, second_value] = flags else {
+        return Err(format!("Expected {TEXTURE_SLOT}"));
+    };
+    let (material, tile) = match (first.as_str(), second.as_str()) {
+        ("--material", "--tile") => (first_value, second_value),
+        ("--tile", "--material") => (second_value, first_value),
+        _ => return Err(format!("Expected {TEXTURE_SLOT}")),
+    };
+    if !is_valid_sculpt_material_name(material) {
+        return Err("Invalid Sculpt material name".into());
+    }
+    Ok((material, texture_tile(tile)?))
+}
+
+pub(super) fn set_texture(args: &[String]) -> Result<ProjectEdit> {
+    let [source, flags @ ..] = args else {
+        return Err(format!(
+            "Expected liris sculpt set-texture PROJECT PNG|- {TEXTURE_SLOT}"
+        ));
+    };
+    let (material, tile) = texture_slot(flags)?;
+    let bytes = crate::photo::read_png(source)?;
+    ProjectEdit::set_texture(&bytes, material, tile).map_err(|error| error.to_string())
+}
+
+pub(super) fn remove_texture(args: &[String]) -> Result<Value> {
+    let (material, tile) = texture_slot(args)?;
+    Ok(json!({"material":material,"tile":tile}))
+}
+
+pub(super) fn export_texture(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err(format!(
+            "Expected liris sculpt export-texture PROJECT PNG|- {TEXTURE_SLOT}"
+        ));
+    };
+    let (material, tile) = texture_slot(flags)?;
+    if target == "-" {
+        return crate::write_binary_stdout(snapshot.document.texture_png(material, tile)?);
+    }
+    let bytes = snapshot
+        .write_texture_png(Path::new(target), material, tile)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(json!({
+        "revision":snapshot.revision,"output":target,"bytes":bytes,"material":material,"tile":tile
     })))
 }

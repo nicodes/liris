@@ -2379,3 +2379,146 @@ fn studio_sculpt_png_is_revisioned_and_matches_cli_bytes() {
         b"",
     ).assert_status(403);
 }
+
+#[test]
+fn studio_texture_query_preserves_material_names_and_shares_cli_assets() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let material = "Café + Stone & Sand";
+    let obj = String::from_utf8(support::TRIANGLE_OBJ.to_vec())
+        .unwrap()
+        .replace("usemtl Stone", &format!("usemtl {material}"));
+    let imported = studio.raw(
+        &format!(
+            "POST /import-obj HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: text/plain\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, obj.len(),
+        ),
+        obj.as_bytes(),
+    );
+    imported.assert_status(201);
+    let info = imported.json();
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let get = |path: &str| studio.get(&format!("{prefix}{path}"));
+    let post_png = |query: &str, bytes: &[u8]| {
+        studio.post_png(&format!("{prefix}/set-texture{query}"), "base.png", bytes)
+    };
+    let red = support::photo_png([230, 30, 45, 255]);
+    let blue = support::photo_png([26, 39, 231, 255]);
+    let query = "material=Caf%C3%A9+%2B+Stone+%26+Sand&tile=1001";
+    studio.raw(
+        &format!(
+            "POST {prefix}/set-texture?revision=0&{query} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: image/png\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority,
+            liris::PNG_IMPORT_MAX_BYTES + 1,
+        ),
+        b"",
+    ).assert_status(400);
+    studio.raw(
+        &format!(
+            "POST {prefix}/set-texture?revision=0&{query} HTTP/1.1\r\nHost: {}\r\nContent-Type: image/png\r\nContent-Length: 0\r\n\r\n",
+            studio.authority,
+        ),
+        b"",
+    ).assert_status(403);
+    let placed = post_png(&format!("?revision=0&{query}"), &red);
+    placed.assert_status(200);
+    assert_eq!(placed.json(), json!({"revision":1,"action":"set-texture"}));
+    let state = get("/state").json();
+    let texture = &state["sculpt"]["textures"][0];
+    assert_eq!(texture["material"], material);
+    assert_eq!(texture["tile"], 1001);
+    let asset = texture["asset"].as_str().unwrap();
+    let url = format!("/assets/{asset}.png");
+    let loaded = get(&url);
+    loaded.assert_status(200);
+    studio.get(&url).assert_status(404);
+    assert!(loaded.headers.contains("content-type: image/png"));
+    let path = get("/setup").json()["project"].as_str().unwrap().to_owned();
+    let cli = workspace
+        .liris()
+        .args([
+            "sculpt",
+            "export-texture",
+            &path,
+            "-",
+            "--material",
+            material,
+            "--tile",
+            "1001",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, loaded.body);
+    let rendered = get("/sculpt.png?revision=1&view=color&width=96&height=96");
+    rendered.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args([
+            "sculpt", "render", &path, "-", "--view", "color", "--width", "96", "--height", "96",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(cli.stdout, rendered.body);
+
+    post_png(&format!("?revision=0&{query}"), &blue).assert_status(409);
+    for invalid in [
+        "",
+        "?revision=1&material=Caf%XY&tile=1001",
+        "?revision=1&material=%ff&tile=1001",
+        "?revision=1&material=%20Stone&tile=1001",
+        "?revision=1&material=Stone%0A&tile=1001",
+        "?revision=1&material=Stone&tile=+1001",
+        "?revision=1&material=Stone&tile=999",
+        "?revision=1&material=Stone&tile=1001.0",
+        "?revision=1&material=Stone&tile=4294967296",
+        "?revision=1&material=Stone&%6Daterial=Stone&tile=1001",
+        "?revision=1&revision=1&material=Stone&tile=1001",
+        "?revision=1&material=Stone&tile=1001&unknown=1",
+    ] {
+        post_png(invalid, &blue).assert_status(400);
+    }
+    post_png(&format!("?revision=1&{query}"), b"invalid png").assert_status(422);
+    post_png(
+        "?revision=1&material=Caf%C3%A9+%2B+Stone+%26+Sand&tile=1002",
+        &blue,
+    )
+    .assert_status(422);
+    assert_eq!(get("/state").json(), state);
+    post_png(
+        "?revision=1&material=Caf%C3%A9%20%2b%20Stone%20%26%20Sand&tile=1001",
+        &blue,
+    )
+    .assert_status(200);
+    get("/sculpt.png?revision=1&view=color").assert_status(409);
+    let changed = get("/sculpt.png?revision=2&view=color&width=96&height=96");
+    changed.assert_status(200);
+    assert_ne!(changed.body, rendered.body);
+
+    studio
+        .post(
+            &format!("{prefix}/apply"),
+            json!({"revision":2,"changes":[
+                {"op":"remove_texture","material":material,"tile":1001}
+            ]}),
+        )
+        .assert_status(200);
+    assert!(
+        get("/state").json()["sculpt"]["textures"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    studio
+        .post(&format!("{prefix}/undo"), json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(
+        get("/sculpt.png?revision=4&view=color&width=96&height=96").body,
+        changed.body
+    );
+}

@@ -279,6 +279,7 @@ function mount() {
     <input id="place-png-file" type="file" accept=".png,image/png" hidden>
     <input id="open-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
     <input id="place-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
+    <input id="sculpt-texture-file" type="file" accept=".png,image/png" hidden>
     <input id="open-obj-file" type="file" accept=".obj,model/obj" hidden>
     <input id="place-obj-file" type="file" accept=".obj,model/obj" hidden>
     <input id="open-doc-file" type="file" accept=".txt,.docx,text/plain,${docxMime}" hidden>
@@ -393,6 +394,7 @@ function mount() {
   $('#open-wav-file').addEventListener('change', event => loadWav(event, false))
   $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
   $('#open-doc-file').addEventListener('change', importDocs)
+  $('#sculpt-texture-file').addEventListener('change', uploadSculptTexture)
   $('#open-obj-file').addEventListener('change', event => importObj(event, false))
   $('#place-obj-file').addEventListener('change', event => importObj(event, true))
   setupSculptViewport()
@@ -2296,6 +2298,7 @@ function sculptStage() {
     <header class="sculpt-bar">
       <div class="sculpt-modes" role="group" aria-label="Viewport display">
         <button type="button" data-action="sculpt-view:shaded" aria-pressed="true">Shaded</button>
+        <button type="button" data-action="sculpt-view:color" aria-pressed="false">Color</button>
         <button type="button" data-action="sculpt-view:wire" aria-pressed="false">Wireframe</button>
         <button type="button" data-action="sculpt-view:uv" aria-pressed="false">UV</button>
       </div>
@@ -2413,7 +2416,7 @@ function syncSculptPngFields() {
   $('#sculpt-png-error').hidden = !message
   $('#sculpt-png-error').textContent = message
   $('#sculpt-png-download').disabled = Boolean(warning) || !!sculptDownload || !doc.sculpt || !form.checkValidity()
-  const name = {shaded: 'Shaded', wire: 'Wireframe', uv: 'UV'}[view]
+  const name = {shaded: 'Shaded', color: 'Color', wire: 'Wireframe', uv: 'UV'}[view]
   const projectionName = projection === 'perspective' ? 'Perspective' : 'Orthographic'
   $('#sculpt-png-camera').textContent = `${name}${view === 'uv' ? '' : ' · ' + projectionName} · ${meshNumber.format(zoom)}× zoom`
 }
@@ -2537,13 +2540,147 @@ function sculptInspector() {
   ${mesh ? `<div class="block"><button type="button" class="sculpt-remove" data-action="sculpt-remove" ${draft ? 'disabled' : ''}>${icon('trash-2')}Remove mesh</button></div>` : ''}`
 }
 
+let sculptInspectorTab = 'transform', sculptMaterial = 0, sculptTile, sculptTexturePlacement, sculptTextureBusy = false
+let sculptTextureNote = ''
+const sculptTextures = () => doc.sculpt?.textures || []
+
+function sculptTextureSlot() {
+  const mesh = doc.sculpt
+  const materials = mesh?.summary.materials || []
+  if (sculptMaterial >= materials.length) sculptMaterial = 0
+  const tiles = mesh?.material_tiles?.[sculptMaterial] || []
+  if (!tiles.includes(sculptTile)) sculptTile = tiles[0]
+  const material = materials[sculptMaterial]
+  const texture = sculptTextures().find(item => item.material === material && item.tile === sculptTile)
+  return {materials, material, tiles, tile: sculptTile, texture}
+}
+
+function sculptTextureInspector() {
+  if (!doc.sculpt) return '<div class="block"><p class="muted">Open or place an OBJ to add material textures.</p></div>'
+  const {materials, tiles, tile, texture} = sculptTextureSlot()
+  const url = pngAssetPath(texture?.asset)
+  const blocked = busy || sculptTextureBusy
+  return `<section class="block sculpt-texture-inspector" aria-label="Material texture">
+    <label for="sculpt-texture-material">Material</label>
+    <select id="sculpt-texture-material">${materials.map((name, index) =>
+      `<option value="${index}" ${index === sculptMaterial ? 'selected' : ''}>${escape(name)}</option>`).join('')}</select>
+    <label for="sculpt-texture-tile">UV tile</label>
+    <select id="sculpt-texture-tile" ${tiles.length ? '' : 'disabled'}>${tiles.length ? tiles.map(id =>
+      `<option value="${id}" ${id === tile ? 'selected' : ''}>${id}${sculptTextures().some(t => t.material === materials[sculptMaterial] && t.tile === id) ? ' · PNG' : ''}</option>`).join('') : '<option>No occupied tiles</option>'}</select>
+    ${tiles.length ? `<div class="sculpt-texture-preview">
+      ${url ? `<img src="${url}" alt="Texture thumbnail for tile ${tile}"><strong>${texture.width} × ${texture.height} px</strong>`
+        : `<span class="sculpt-texture-swatch" style="--slot-color:rgb(${meshColors[sculptMaterial % meshColors.length].map(value => Math.round(value * 255)).join(',')})"></span>
+          <strong>Default material color</strong>`}
+    </div>` : '<p class="muted">This material needs UV area in a standard tile to use a PNG.</p>'}
+    <div class="sculpt-texture-actions">
+      <button type="button" class="cta" data-action="sculpt-texture-set" ${blocked || !tile ? 'disabled' : ''}>${icon('image')}${texture ? 'Replace PNG…' : 'Set PNG…'}</button>
+      ${texture ? `<button type="button" class="icon" data-action="sculpt-texture-download" aria-label="Download texture PNG" title="Download texture PNG" ${blocked ? 'disabled' : ''}>${icon('download')}</button>
+      <button type="button" class="icon" data-action="sculpt-texture-remove" aria-label="Remove texture" title="Remove texture" ${blocked ? 'disabled' : ''}>${icon('trash-2')}</button>` : ''}
+    </div>
+    <p class="muted">PNG textures appear in Shaded and Color.</p>
+    <p id="sculpt-texture-note" role="status" class="muted"${sculptTextureNote ? '' : ' hidden'}>${escape(sculptTextureNote)}</p>
+  </section>`
+}
+
+function sculptTextureChange(field) {
+  if (field.id === 'sculpt-texture-material') {
+    sculptMaterial = Number(field.value)
+    sculptTile = undefined
+  } else if (field.id === 'sculpt-texture-tile') sculptTile = Number(field.value)
+  else return false
+  sculptTextureNote = ''
+  panels()
+  return true
+}
+
+function chooseSculptTexture() {
+  if (busy || importing || sculptTextureBusy) return
+  const {material, tile} = sculptTextureSlot()
+  if (!Number.isInteger(tile) || material == null) return
+  sculptTexturePlacement = {material, tile, revision: doc.revision, asset: doc.sculpt.asset}
+  $('#sculpt-texture-file').click()
+}
+
+async function uploadSculptTexture(event) {
+  const input = event.currentTarget, file = input.files[0], placement = sculptTexturePlacement
+  input.value = ''
+  sculptTexturePlacement = null
+  if (!file || !placement || busy || importing || sculptTextureBusy || mode !== 'sculpt') return
+  if (placement.revision !== doc.revision || placement.asset !== doc.sculpt?.asset) {
+    setSculptError('The project changed while choosing the texture. Review the slot and choose the PNG again.')
+    return
+  }
+  if (!file.size || file.size > PNG_IMPORT_MAX_BYTES) { setSculptError('Choose a nonempty PNG of at most 16 MiB.'); return }
+  const {material, tile, revision} = placement
+  sculptTextureBusy = busy = true
+  sculptError = ''
+  sculptTextureNote = 'Saving texture…'
+  panels()
+  connection('Saving…')
+  try {
+    await request(projectPrefix + '/set-texture?' + new URLSearchParams({revision, material, tile}), {
+      method: 'POST', headers: {'Content-Type': 'image/png'}, body: file,
+    })
+    sculptTextureNote = 'Texture saved'
+  } catch (error) {
+    sculptTextureNote = ''
+    setSculptError(error.message)
+  }
+  try {
+    await reloadState()
+    connection('Saved locally')
+  } catch (error) {
+    connection('Disconnected', true)
+    setSculptError(error.message)
+  } finally {
+    busy = sculptTextureBusy = false
+    if (mode === 'sculpt') panels()
+  }
+}
+
+async function removeSculptTexture() {
+  if (busy || sculptTextureBusy) return
+  const {material, tile, texture} = sculptTextureSlot()
+  if (!texture) return
+  sculptTextureNote = ''
+  sculptError = ''
+  if (await apply([{op: 'remove_texture', material, tile}], doc.revision, setSculptError)) {
+    sculptTextureNote = 'Texture removed'
+    if (mode === 'sculpt') {
+      panels()
+      $('[data-action="sculpt-texture-set"]')?.focus()
+    }
+  }
+}
+
+async function downloadSculptTexture() {
+  if (busy || sculptTextureBusy) return
+  const {material, tile, texture} = sculptTextureSlot()
+  const url = pngAssetPath(texture?.asset)
+  if (!url) return
+  try {
+    const response = await fetch(url)
+    if (!response.ok) await jsonReply(response)
+    const image = await response.blob()
+    if (mode !== 'sculpt') return
+    const slug = material.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'material'
+    saveDownload(image, `${project.filename.replace(/\.svg$/i, '')}-${slug}-${tile}.png`)
+  } catch (error) {
+    setSculptError(error.message)
+  }
+}
+
 function sculptPanels(left, right, focused) {
   const input = focused?.closest('#sculpt-transform') && focused.name
+  const selector = focused?.closest('.sculpt-texture-inspector') && focused.id
   left.innerHTML = `<div class="panelhead"><h3>Geometry</h3></div>${sculptSummary()}`
-  right.innerHTML = `<div class="tabs"><button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Transform</button>
-    <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Geometry</button></div>
-    ${tab === 'layers' ? sculptSummary() : sculptInspector()}`
+  right.innerHTML = `<div class="tabs sculpt-inspector-tabs">
+    ${[['transform', 'Transform'], ['textures', 'Textures'], ['geometry', 'Geometry']].map(([key, label]) =>
+      `<button type="button" data-action="sculpt-tab:${key}" class="${key === 'geometry' ? 'mobile ' : ''}${sculptInspectorTab === key ? 'active' : ''}"
+        aria-pressed="${sculptInspectorTab === key}">${label}</button>`).join('')}</div>
+    ${sculptInspectorTab === 'textures' ? sculptTextureInspector() : sculptInspectorTab === 'geometry' ? sculptSummary() : sculptInspector()}`
   if (input) right.querySelector(`[name="${CSS.escape(input)}"]`)?.focus({preventScroll: true})
+  if (selector) right.querySelector(`#${CSS.escape(selector)}`)?.focus({preventScroll: true})
   syncSculptStage()
 }
 
@@ -2613,6 +2750,8 @@ function leaveSculpt() {
   const popover = $('#sculpt-png-export')
   if (popover.matches(':popover-open')) popover.hidePopover()
   sculptPointers.clear()
+  cancelSculptNativeFrame(true)
+  clearSculptAtlas(sculptGpu)
   $('#sculpt-viewport').classList.remove('orbiting')
 }
 
@@ -2704,7 +2843,10 @@ async function importObj(event, place) {
   } finally {
     importing = false
     if (place) busy = false
-    if (mode === 'sculpt') syncSculptStage()
+    if (mode === 'sculpt') {
+      if (place) panels()
+      else syncSculptStage()
+    }
   }
 }
 
@@ -2730,7 +2872,14 @@ async function exportObj() {
 async function sculptAction(action, value) {
   if (action === 'sculpt-open' || action === 'sculpt-place') { chooseObj(action); return }
   if (mode !== 'sculpt') return
-  if (action === 'sculpt-view' && ['shaded', 'wire', 'uv'].includes(value)) {
+  if (action === 'sculpt-tab' && ['transform', 'textures', 'geometry'].includes(value)) {
+    sculptInspectorTab = value
+    panels()
+    $(`[data-action="sculpt-tab:${value}"]`)?.focus({preventScroll: true})
+  } else if (action === 'sculpt-texture-set') chooseSculptTexture()
+  else if (action === 'sculpt-texture-remove') removeSculptTexture()
+  else if (action === 'sculpt-texture-download') downloadSculptTexture()
+  else if (action === 'sculpt-view' && ['shaded', 'color', 'wire', 'uv'].includes(value)) {
     sculptView = value
     syncSculptStage()
   } else if (action === 'sculpt-projection' && sculptView !== 'uv') {
@@ -2841,6 +2990,7 @@ function setupSculptViewport() {
   for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) view.addEventListener(event, release)
   $('#sculpt-gl').addEventListener('webglcontextlost', event => {
     event.preventDefault()
+    clearSculptAtlas(sculptGpu)
     sculptGpu = false
     scheduleSculptRender()
   })
@@ -2856,6 +3006,168 @@ function scheduleSculptRender() {
     sculptRaf = 0
     if (mode === 'sculpt' && sculptGeometry) renderSculpt()
   })
+}
+
+const sculptAtlasSlots = 16
+let sculptNativeFrame, sculptNativeRequest, sculptNativeTimer, sculptNativeFailure
+
+function layoutSculptAtlas(textures, limit) {
+  const ordered = textures.map((item, index) => ({...item, index})).sort((a, b) => b.height - a.height)
+  const minWidth = Math.max(...ordered.map(item => item.width))
+  const widths = new Set([minWidth, limit])
+  for (let width = 1; width <= limit; width *= 2) if (width >= minWidth) widths.add(width)
+  let best
+  for (const width of widths) {
+    const shelves = [], slots = []
+    let height = 0, usedWidth = 0
+    for (const item of ordered) {
+      let shelf = shelves.find(row => row.width + item.width <= width)
+      if (!shelf) {
+        shelf = {width: 0, y: height}
+        shelves.push(shelf)
+        height += item.height
+      }
+      if (height > limit) break
+      slots[item.index] = {...item, x: shelf.width, y: shelf.y}
+      shelf.width += item.width
+      usedWidth = Math.max(usedWidth, shelf.width)
+    }
+    const area = usedWidth * height
+    if (height > limit || area > 25_165_824 || best && best.area <= area) continue
+    best = {width: usedWidth, height, slots, area}
+  }
+  return best
+}
+
+function clearSculptAtlas(gpu) {
+  if (!gpu?.atlas) return
+  gpu.atlas.controller.abort()
+  if (gpu.atlas.texture) gpu.gl.deleteTexture(gpu.atlas.texture)
+  gpu.atlas = null
+}
+
+function sculptAtlas(gpu, textures) {
+  const key = JSON.stringify(textures)
+  if (gpu.atlas?.key === key) return gpu.atlas
+  clearSculptAtlas(gpu)
+  const {gl} = gpu
+  const controller = new AbortController()
+  const atlas = {key, controller, phase: 'loading'}
+  gpu.atlas = atlas
+  const layout = textures.length <= sculptAtlasSlots && layoutSculptAtlas(textures, gl.getParameter(gl.MAX_TEXTURE_SIZE))
+  if (!layout || layout.slots.some(item => !pngAssetPath(item.asset))) {
+    atlas.phase = 'fallback'
+    return atlas
+  }
+  populateSculptAtlas(gpu, atlas, layout)
+  return atlas
+}
+
+async function populateSculptAtlas(gpu, atlas, layout) {
+  const {gl} = gpu, {signal} = atlas.controller
+  const decoded = await Promise.allSettled(layout.slots.map(async item => {
+    const response = await fetch(pngAssetPath(item.asset), {signal})
+    if (!response.ok) throw Error('Texture unavailable')
+    return createImageBitmap(await response.blob(), {colorSpaceConversion: 'none', premultiplyAlpha: 'premultiply'})
+  }))
+  try {
+    if (signal.aborted || gl.isContextLost()) return
+    if (decoded.some((entry, i) => entry.status !== 'fulfilled' ||
+      entry.value.width !== layout.slots[i].width || entry.value.height !== layout.slots[i].height)) {
+      atlas.phase = 'fallback'
+      return
+    }
+    atlas.texture = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D, atlas.texture)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, layout.width, layout.height)
+    layout.slots.forEach((item, i) => gl.texSubImage2D(gl.TEXTURE_2D, 0, item.x, item.y, gl.RGBA, gl.UNSIGNED_BYTE, decoded[i].value))
+    if (gl.getError() !== gl.NO_ERROR) {
+      gl.deleteTexture(atlas.texture)
+      atlas.texture = null
+      atlas.phase = 'fallback'
+      return
+    }
+    atlas.dimensions = [layout.width, layout.height]
+    atlas.rects = new Float32Array(sculptAtlasSlots * 4)
+    atlas.slots = layout.slots
+    layout.slots.forEach((item, i) => atlas.rects.set([item.x, item.y, item.width, item.height], i * 4))
+    atlas.phase = 'ready'
+  } catch {
+    if (atlas.texture) gl.deleteTexture(atlas.texture)
+    atlas.texture = null
+    atlas.phase = 'fallback'
+  } finally {
+    for (const entry of decoded) if (entry.status === 'fulfilled') entry.value.close()
+    if (!signal.aborted) scheduleSculptRender()
+  }
+}
+
+function bindSculptAtlas(gpu, atlas, materials) {
+  const {gl, loc} = gpu
+  gl.uniform1i(loc.textureCount, atlas?.slots.length || 0)
+  if (!atlas) return
+  if (atlas.materials !== materials) {
+    atlas.materials = materials
+    atlas.keys = new Int32Array(sculptAtlasSlots * 2)
+    atlas.slots.forEach((item, i) => atlas.keys.set([materials.indexOf(item.material), item.tile], i * 2))
+  }
+  gl.activeTexture(gl.TEXTURE0)
+  gl.bindTexture(gl.TEXTURE_2D, atlas.texture)
+  gl.uniform1i(loc.surfaceAtlas, 0)
+  gl.uniform2fv(loc.atlasSize, atlas.dimensions)
+  gl.uniform2iv(loc.atlasKeys, atlas.keys)
+  gl.uniform4fv(loc.atlasRects, atlas.rects)
+}
+
+function cancelSculptNativeFrame(forget = false) {
+  clearTimeout(sculptNativeTimer)
+  sculptNativeTimer = null
+  sculptNativeRequest?.controller.abort()
+  sculptNativeRequest = null
+  if (forget) {
+    sculptNativeFrame?.image.close()
+    sculptNativeFrame = null
+    sculptNativeFailure = null
+  }
+}
+
+function requestSculptNativeFrame(width, height) {
+  const scale = Math.min(1, 1280 / Math.max(width, height))
+  const options = {revision: doc.revision, width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)),
+    ...sculptCameraOptions(), background: 'transparent'}
+  const key = new URLSearchParams(options).toString()
+  if (sculptNativeRequest?.key === key) return key
+  cancelSculptNativeFrame()
+  if (sculptNativeFrame?.key === key || sculptNativeFailure === key) return key
+  const controller = new AbortController()
+  sculptNativeRequest = {key, controller}
+  sculptNativeTimer = setTimeout(() => fetchSculptNativeFrame(key, options.revision, controller), 90)
+  return key
+}
+
+async function fetchSculptNativeFrame(key, revision, controller) {
+  const {signal} = controller
+  try {
+    const response = await fetch(`${projectPrefix}/sculpt.png?${key}`, {signal})
+    if (!response.ok) throw Error('Texture preview unavailable')
+    if (response.headers.get('Content-Type')?.split(';')[0] !== 'image/png') throw Error('Invalid texture preview')
+    const image = await createImageBitmap(await response.blob())
+    if (signal.aborted || mode !== 'sculpt' || doc.revision !== revision) {
+      image.close()
+      return
+    }
+    sculptNativeFrame?.image.close()
+    sculptNativeFrame = {image, key, revision}
+  } catch {
+    if (!signal.aborted) sculptNativeFailure = key
+  } finally {
+    if (sculptNativeRequest?.controller === controller) sculptNativeRequest = null
+    if (!signal.aborted) scheduleSculptRender()
+  }
 }
 
 function sculptGL(canvas) {
@@ -2875,11 +3187,15 @@ function sculptGL(canvas) {
     layout(location=0) in vec3 point;
     layout(location=1) in vec3 normal;
     layout(location=2) in vec3 color;
+    layout(location=3) in vec2 uv;
+    layout(location=4) in float material;
     uniform vec3 rightAxis, upAxis, depthAxis;
     uniform vec2 fit;
     uniform float cameraDistance;
     uniform vec2 depthProjection;
     out vec3 baseColor, lightingNormal, edges;
+    out vec2 textureUV;
+    flat out int materialID;
     void main() {
       vec2 xy = vec2(dot(point,rightAxis), dot(point,upAxis)) * fit;
       float depth = dot(point,depthAxis);
@@ -2890,15 +3206,39 @@ function sculptGL(canvas) {
         gl_Position = vec4(xy, -depth*.07, 1.);
       }
       baseColor = color;
+      textureUV = uv;
+      materialID = int(material);
       lightingNormal = normal;
       int i = gl_VertexID % 3;
       edges = vec3(i == 0, i == 1, i == 2);
     }`
   const fragment = `#version 300 es
     precision highp float;
+    precision highp int;
     in vec3 baseColor, lightingNormal, edges;
-    uniform int pass;
+    in vec2 textureUV;
+    flat in int materialID;
+    uniform int pass, textureCount;
+    uniform vec2 atlasSize;
+    uniform ivec2 atlasKeys[${sculptAtlasSlots}];
+    uniform vec4 atlasRects[${sculptAtlasSlots}];
+    uniform sampler2D surfaceAtlas;
     out vec4 pixel;
+    vec3 surfaceColor() {
+      vec2 tileUV = floor(textureUV);
+      if (textureCount == 0 || tileUV.x < 0. || tileUV.x >= 10. || tileUV.y < 0.) return baseColor;
+      int tile = 1001 + int(tileUV.x) + 10 * int(tileUV.y);
+      for (int i = 0; i < textureCount; ++i) {
+        if (atlasKeys[i].x != materialID || atlasKeys[i].y != tile) continue;
+        vec4 rect = atlasRects[i];
+        vec2 uv = fract(textureUV);
+        uv.y = 1. - uv.y;
+        vec2 samplePoint = clamp(uv * rect.zw, vec2(.5), rect.zw - .5);
+        vec4 rgba = texture(surfaceAtlas, (rect.xy + samplePoint) / atlasSize);
+        return rgba.rgb + baseColor * (1. - rgba.a);
+      }
+      return baseColor;
+    }
     void main() {
       if (pass == 0) {
         pixel = vec4(baseColor, .48);
@@ -2907,19 +3247,23 @@ function sculptGL(canvas) {
         float strength = 1. - min(min(aa.x,aa.y),aa.z);
         if (strength < .05) discard;
         pixel = vec4(.62,.85,.94,strength);
+      } else if (pass == 3) {
+        pixel = vec4(surfaceColor(), 1.);
       } else {
         vec3 n = normalize(lightingNormal) * (gl_FrontFacing ? 1. : -1.);
         float key = max(0., dot(n, vec3(.436,.873,.218)));
         float fill = max(0., dot(n, vec3(-.845,.507,.169)));
         float rim = max(0., dot(n, vec3(.183,.365,-.913)));
-        pixel = vec4(baseColor * (.32 + .54*key + .19*fill + .17*rim), 1.);
+        pixel = vec4(surfaceColor() * (.32 + .54*key + .19*fill + .17*rim), 1.);
       }
     }`
   if (!addShader(gl.VERTEX_SHADER, vertex) || !addShader(gl.FRAGMENT_SHADER, fragment)) { gl.deleteProgram(program); return false }
   gl.linkProgram(program)
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { gl.deleteProgram(program); return false }
   return {gl, program, mesh: gl.createBuffer(), grid: gl.createBuffer(),
-    loc: Object.fromEntries(['rightAxis', 'upAxis', 'depthAxis', 'fit', 'pass', 'cameraDistance', 'depthProjection'].map(name => [name, gl.getUniformLocation(program, name)]))}
+    loc: Object.fromEntries(['rightAxis', 'upAxis', 'depthAxis', 'fit', 'pass', 'cameraDistance', 'depthProjection',
+      'textureCount', 'atlasSize', 'atlasKeys', 'atlasRects', 'surfaceAtlas'].map(name => [name, gl.getUniformLocation(program,
+        name === 'atlasKeys' || name === 'atlasRects' ? name + '[0]' : name)]))}
 }
 
 function sculptGrid(frame) {
@@ -2937,20 +3281,23 @@ function sculptPosition(point) {
   return point.map((value, axis) => (value - sculptFrame.center[axis]) / sculptFrame.radius)
 }
 
-function drawSculptGL(gpu, width, height, axes, scale) {
+function drawSculptGL(gpu, width, height, axes, scale, atlas) {
   const {gl, program, loc} = gpu
   const data = sculptGeometry.data
   if (gpu.data !== data || gpu.frame !== sculptFrame) {
-    const vertices = new Float32Array(data.triangles.length * 27)
+    const vertices = new Float32Array(data.triangles.length * 36)
     const positions = data.positions.map(sculptPosition)
     let offset = 0
     for (let i = 0; i < data.triangles.length; i++) {
-      const color = meshColors[(data.material_indices[i] || 0) % meshColors.length]
+      const material = data.material_indices[i] || 0
+      const color = meshColors[material % meshColors.length]
       for (const index of data.triangles[i]) {
         vertices.set(positions[index], offset)
         vertices.set(data.normals[index], offset + 3)
         vertices.set(color, offset + 6)
-        offset += 9
+        vertices.set(data.uvs[index], offset + 9)
+        vertices[offset + 11] = material
+        offset += 12
       }
     }
     const grid = sculptGrid(sculptFrame)
@@ -2966,6 +3313,7 @@ function drawSculptGL(gpu, width, height, axes, scale) {
   gl.clearColor(0, 0, 0, 0)
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
   gl.useProgram(program)
+  bindSculptAtlas(gpu, atlas, data.materials)
   gl.uniform3fv(loc.rightAxis, axes[0])
   gl.uniform3fv(loc.upAxis, axes[1])
   gl.uniform3fv(loc.depthAxis, axes[2])
@@ -2980,7 +3328,16 @@ function drawSculptGL(gpu, width, height, axes, scale) {
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
     for (let i = 0; i < 3; i++) {
       gl.enableVertexAttribArray(i)
-      gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, i * 12)
+      gl.vertexAttribPointer(i, 3, gl.FLOAT, false, pass === 0 ? 36 : 48, i * 12)
+    }
+    if (pass === 0) {
+      gl.disableVertexAttribArray(3)
+      gl.disableVertexAttribArray(4)
+    } else {
+      gl.enableVertexAttribArray(3)
+      gl.enableVertexAttribArray(4)
+      gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 48, 36)
+      gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 48, 44)
     }
     gl.uniform1i(loc.pass, pass)
     gl.drawArrays(mode, 0, count)
@@ -2994,7 +3351,7 @@ function drawSculptGL(gpu, width, height, axes, scale) {
     draw(gpu.mesh, 1, gl.TRIANGLES, count)
     gl.colorMask(true, true, true, true)
     draw(gpu.mesh, 2, gl.TRIANGLES, count)
-  } else draw(gpu.mesh, 1, gl.TRIANGLES, count)
+  } else draw(gpu.mesh, sculptView === 'color' ? 3 : 1, gl.TRIANGLES, count)
 }
 
 function drawSculptCPU(ctx, width, height, axes, scale) {
@@ -3028,7 +3385,7 @@ function drawSculptCPU(ctx, width, height, axes, scale) {
     const length = Math.hypot(...normal) || 1
     const sign = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0 ? -1 : 1
     const n = normal.map(value => value * sign / length)
-    const light = .32 + meshLights.reduce((sum, vector, i) => sum + [.54,.19,.17][i] * Math.max(0, dotMesh(n, vector)), 0)
+    const light = sculptView === 'color' ? 1 : .32 + meshLights.reduce((sum, vector, i) => sum + [.54,.19,.17][i] * Math.max(0, dotMesh(n, vector)), 0)
     const color = meshColors[material % meshColors.length].map(value => Math.round(value * light * 255))
     ctx.fillStyle = 'rgb(' + color.join(',') + ')'
     ctx.strokeStyle = sculptView === 'wire' ? '#9acfe3' : ctx.fillStyle
@@ -3109,26 +3466,36 @@ function renderSculpt() {
   if (view.hidden || !sculptFrame) return
   const uv = sculptView === 'uv', glCanvas = $('#sculpt-gl'), cpuCanvas = $('#sculpt-cpu')
   if (!uv && sculptGpu === undefined) sculptGpu = sculptGL(glCanvas)
-  const gpu = !uv && sculptGpu
+  const textures = !uv && sculptView !== 'wire' ? sculptTextures() : []
+  const atlas = sculptGpu && textures.length ? sculptAtlas(sculptGpu, textures) : null
+  if (!sculptTextures().length) clearSculptAtlas(sculptGpu)
+  const waiting = atlas?.phase === 'loading'
+  const native = textures.length && (!sculptGpu || atlas?.phase === 'fallback')
+  const gpu = !uv && !waiting && !native && sculptGpu
   glCanvas.hidden = !gpu
   cpuCanvas.hidden = Boolean(gpu)
   axis.toggleAttribute('hidden', uv)
   const canvas = gpu ? glCanvas : cpuCanvas
   const dpr = Math.min(2, devicePixelRatio || 1)
   const width = Math.max(1, Math.round(view.clientWidth * dpr)), height = Math.max(1, Math.round(view.clientHeight * dpr))
+  const nativeKey = native ? requestSculptNativeFrame(width, height) : null
+  if (!native && (sculptNativeRequest || sculptNativeFrame)) cancelSculptNativeFrame(true)
   if (canvas.width !== width) canvas.width = width
   if (canvas.height !== height) canvas.height = height
   const axes = meshAxes()
   const scale = sculptCamera.zoom * (sculptProjection === 'perspective'
     ? height * .5 / Math.tan(sculptHalfFov) : Math.min(width, height) * .40)
   let sampled = false
-  if (gpu) drawSculptGL(gpu, width, height, axes, scale)
+  if (gpu) drawSculptGL(gpu, width, height, axes, scale, atlas?.phase === 'ready' ? atlas : null)
   else {
     const ctx = canvas.getContext('2d')
     if (ctx) {
       ctx.clearRect(0, 0, width, height)
       if (uv) drawSculptUV(ctx, width, height, dpr)
-      else sampled = drawSculptCPU(ctx, width, height, axes, scale)
+      else if (native) {
+        const frame = sculptNativeFrame
+        if (frame?.revision === doc.revision) ctx.drawImage(frame.image, 0, 0, width, height)
+      } else if (!waiting) sampled = drawSculptCPU(ctx, width, height, axes, scale)
     }
   }
   for (let i = 0; !uv && i < 3; i++) {
@@ -3141,8 +3508,13 @@ function renderSculpt() {
   }
   const hint = $('#sculpt-hint')
   const message = uv ? 'UV coordinates · Scroll or pinch to zoom' : 'Drag to orbit · Scroll or pinch to zoom'
-  const fallback = !uv && !gpu ? (sampled ? ' · Simplified preview' : ' · Software preview') : ''
-  if (hint.textContent !== message + fallback) hint.textContent = message + fallback
+  let status = ''
+  if (waiting) status = 'Loading textures…'
+  else if (native) status = sculptNativeFrame?.key === nativeKey ? 'Native texture preview'
+    : sculptNativeFailure === nativeKey ? 'Texture preview unavailable' : 'Rendering texture preview…'
+  else if (!uv && !gpu) status = sampled ? 'Simplified preview' : 'Software preview'
+  const hintText = status ? `${message} · ${status}` : message
+  if (hint.textContent !== hintText) hint.textContent = hintText
 }
 
 function panels() {
@@ -4128,6 +4500,7 @@ async function edit(action, changes, revision = doc.revision, reportError = say)
   } finally {
     busy = false
     if (mode === 'audio') syncAudioTransport()
+    if (mode === 'sculpt' && sculptInspectorTab === 'textures') panels()
   }
   return saved
 }
@@ -4402,6 +4775,16 @@ function cliCommands(cli, filePath, shell) {
       command('mesh'),
       command('set-mesh', '--rotate-y', '30', '--if-revision', String(doc.revision)),
       command('export', 'mesh.obj'),
+      ...((() => {
+        const {material, tile, texture} = sculptTextureSlot()
+        if (tile == null) return []
+        const slot = ['--material', material, '--tile', String(tile)]
+        return [
+          command('set-texture', 'source.png', ...slot, '--if-revision', String(doc.revision)),
+          ...(texture ? [command('export-texture', 'texture.png', ...slot),
+            command('remove-texture', ...slot, '--if-revision', String(doc.revision))] : []),
+        ]
+      })()),
       command('render', 'mesh.png', ...Object.entries(sculptPngOptions()).flatMap(([key, value]) => ['--' + key, String(value)])),
     ] : [command('place', 'source.obj', '--if-revision', String(doc.revision))]),
   ].join('\n')
@@ -4603,6 +4986,7 @@ document.addEventListener('click', async event => {
 })
 
 document.addEventListener('change', event => {
+  if (mode === 'sculpt' && sculptTextureChange(event.target)) return
   if (event.target.id === 'docs-style') { writeDocsDraft('style', event.target.value); return }
   const input = event.target
   const form = input.closest('[data-raster-adjust]')

@@ -1,4 +1,7 @@
-use std::fmt::{self, Write};
+use std::{
+    fmt::{self, Write},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -7,7 +10,14 @@ use super::{Document, present};
 
 mod obj;
 mod render;
+pub(crate) mod texture;
 pub use render::{SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, SculptRenderOptions};
+use texture::Texture;
+pub(super) use texture::validate_texture_dimensions;
+pub use texture::{
+    SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_PIXELS,
+    SCULPT_TEXTURE_MAX_TILE, TexturePlacement, is_valid_sculpt_material_name,
+};
 mod pool;
 mod uv;
 
@@ -24,6 +34,7 @@ const MAX_SCALE: f64 = 1.0e6;
 
 type Point = [f64; 3];
 type Uv = [f64; 2];
+type MaterialTiles = Arc<Vec<Vec<u32>>>;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -216,6 +227,26 @@ pub(super) struct Sculpt {
     asset: String,
     transform: MeshTransform,
     summary: Summary,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_material_tiles",
+        skip_serializing
+    )]
+    material_tiles: Option<MaterialTiles>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    textures: Vec<Texture>,
+}
+
+fn deserialize_material_tiles<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<MaterialTiles>, D::Error> {
+    Vec::deserialize(deserializer).map(Arc::new).map(Some)
+}
+
+impl Sculpt {
+    pub(super) fn material_tiles(&self) -> Option<&[Vec<u32>]> {
+        self.material_tiles.as_deref().map(Vec::as_slice)
+    }
 }
 
 #[derive(Debug)]
@@ -230,10 +261,10 @@ struct Mesh {
 }
 
 impl Mesh {
-    fn summarize(&self) -> Result<Summary, String> {
+    fn summarize(&self) -> Result<(Summary, Vec<Vec<u32>>), String> {
         let bounds = Bounds::of(self.positions.iter().copied())?;
         let uv = uv::inspect(self)?;
-        Ok(Summary {
+        let summary = Summary {
             vertices: self.positions.len(),
             triangles: self.triangles.len(),
             materials: self.materials.clone(),
@@ -243,7 +274,8 @@ impl Mesh {
             zero_area_uv_triangles: uv.zero,
             uv_tiles: uv.tiles,
             overlap_ratio: uv.overlap,
-        })
+        };
+        Ok((summary, uv.material_tiles))
     }
 
     fn evaluated_bounds(&self, evaluation: &Evaluation) -> Result<Bounds, String> {
@@ -318,6 +350,8 @@ impl Document {
             asset: digest.clone(),
             transform: MeshTransform::default(),
             summary: (*asset.summary).clone(),
+            material_tiles: Some(Arc::clone(&asset.material_tiles)),
+            textures: Vec::new(),
         });
         self.mesh_assets.0.insert(digest, asset);
         Ok(())

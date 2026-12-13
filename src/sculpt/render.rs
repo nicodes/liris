@@ -3,6 +3,9 @@ use crate::png_render::encode_png;
 use super::{Document, EvaluatedMesh, Point, dot};
 
 mod raster;
+mod texture;
+
+use texture::Sampler;
 
 use raster::{ScreenPoint, ScreenVertex, Segment, Triangle, rasterize};
 
@@ -62,9 +65,10 @@ impl SculptRenderOptions {
         }
         let view = match self.view.as_str() {
             "shaded" => View::Shaded,
+            "color" => View::Color,
             "wire" => View::Wire,
             "uv" => View::Uv,
-            _ => return Err("Sculpt PNG view must be shaded, wire or uv".into()),
+            _ => return Err("Sculpt PNG view must be shaded, color, wire or uv".into()),
         };
         let perspective = match self.projection.as_str() {
             "ortho" => false,
@@ -92,6 +96,7 @@ impl SculptRenderOptions {
             pitch: self.pitch.to_radians(),
             zoom: self.zoom,
             background,
+            textures: Sampler::default(),
         })
     }
 }
@@ -113,6 +118,7 @@ fn parse_background(value: &str) -> Result<[u8; 4], String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Shaded,
+    Color,
     Wire,
     Uv,
 }
@@ -126,6 +132,7 @@ struct Config {
     pitch: f64,
     zoom: f64,
     background: [u8; 4],
+    textures: Sampler,
 }
 
 const COLORS: [Point; 5] = [
@@ -139,8 +146,11 @@ const COLORS: [Point; 5] = [
 impl Document {
     /// Renders the evaluated Sculpt mesh as a PNG without browser or GPU dependencies.
     pub fn render_mesh_png(&self, options: &SculptRenderOptions) -> Result<Vec<u8>, String> {
-        let config = options.config()?;
+        let mut config = options.config()?;
         let mesh = self.evaluated_mesh()?;
+        if matches!(config.view, View::Shaded | View::Color) {
+            config.textures = Sampler::load(self, &mesh)?;
+        }
         let pixels = if config.view == View::Uv {
             rasterize(&uv_segments(&mesh, &config), &config)?
         } else {
@@ -171,7 +181,8 @@ fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle>
         .positions
         .iter()
         .zip(&mesh.normals)
-        .map(|(position, &normal)| {
+        .zip(mesh.uvs)
+        .map(|((position, &normal), uv)| {
             let normalized = std::array::from_fn(|axis| (position[axis] - center[axis]) / radius);
             let toward = dot(normalized, toward_camera);
             let (scale, depth, inverse_distance) = if config.perspective {
@@ -188,6 +199,8 @@ fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle>
                 ],
                 depth,
                 weighted_normal: normal.map(|component| component * inverse_distance),
+                weighted_uv: uv.map(|component| component * inverse_distance),
+                inverse_distance,
             }
         })
         .collect();
@@ -199,6 +212,7 @@ fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle>
             Triangle::new(
                 indices.map(|index| vertices[index as usize]),
                 COLORS[material as usize % COLORS.len()],
+                material as usize,
             )
         })
         .collect()
@@ -377,6 +391,47 @@ mod tests {
         assert_eq!(first, mesh.render_mesh_png(&options).unwrap());
         options.zoom = 0.5;
         assert_ne!(first, mesh.render_mesh_png(&options).unwrap());
+    }
+
+    #[test]
+    fn textured_render_samples_mixed_tiles_and_orients_image_rows() {
+        use super::super::{TexturePlacement, texture::tests::CROSS};
+
+        let mut doc = Document::from_obj(CROSS).unwrap();
+        let tile1 = encode_png(
+            2,
+            2,
+            vec![
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+            ],
+        )
+        .unwrap();
+        let tile2 = encode_png(1, 1, vec![180, 30, 220, 255]).unwrap();
+        doc.apply_texture(TexturePlacement::new(&tile1, "A", 1001).unwrap())
+            .unwrap();
+        doc.apply_texture(TexturePlacement::new(&tile2, "A", 1002).unwrap())
+            .unwrap();
+        let mut opts = SculptRenderOptions {
+            width: 128,
+            height: 128,
+            view: "color".into(),
+            ..options()
+        };
+        for projection in ["ortho", "perspective"] {
+            opts.projection = projection.into();
+            let (_, _, bytes) = decoded(&doc.render_mesh_png(&opts).unwrap());
+            let x = if projection == "ortho" { 33 } else { 28 };
+            assert_eq!(pixel(&bytes, 128, x, x), [255, 0, 0, 255]);
+            assert_eq!(pixel(&bytes, 128, 58, x), [0, 255, 0, 255]);
+            assert_eq!(pixel(&bytes, 128, x, 127 - x), [0, 0, 255, 255]);
+            assert_eq!(pixel(&bytes, 128, 80, 68), [180, 30, 220, 255]);
+        }
+        opts.view = "shaded".into();
+        let (_, _, shaded) = decoded(&doc.render_mesh_png(&opts).unwrap());
+        let point = pixel(&shaded, 128, 80, 68);
+        assert!(point[2] > point[0] && point[0] > point[1]);
+        assert!(point[2] < 220);
+        assert_eq!(point[3], 255);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 34940e37d7e5fda0e04b981afc2652d4cc73dd2d6833d215825109ce36267295 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4ab71ced8a9d85fc07e32c587caee9cf3d7dce2a9f5854798e47d32e0c47d7ea -->
 
 # Liris
 
@@ -257,7 +257,7 @@ Frame ranges include the first and last frame. At 12 fps and 48 kHz, frames 0 th
 
 ## Inspect a mesh in Sculpt
 
-In Studio choose **Sculpt**. **Open OBJ** creates a separate project. **Place OBJ** attaches a mesh to the current project. Drag to orbit, scroll or pinch to zoom, and use **Fit mesh** to bring the mesh back into view. Switch between **Shaded**, **Wireframe** and **UV**. The geometry panel reports counts, bounds, material names and UV coverage.
+In Studio choose **Sculpt**. **Open OBJ** creates a separate project. **Place OBJ** attaches a mesh to the current project. Drag to orbit, scroll or pinch to zoom, and use **Fit mesh** to bring the mesh back into view. Switch between **Shaded**, **Color**, **Wireframe** and **UV**. The geometry panel reports counts, bounds, material names and UV coverage.
 
 Try a square panel in an empty directory. The first command creates a plain text Wavefront OBJ. The following commands open it, transform the mesh, inspect its evaluated geometry and export the result.
 
@@ -282,7 +282,7 @@ liris sculpt remove-mesh lake.json
 liris sculpt undo lake.json
 ```
 
-Each project holds one mesh. Remove it before placing another. Use `-` for OBJ input or output on standard streams. Export writes triangles with the saved transform applied. Material names are preserved. Liris does not load external material libraries or texture images. Missing UVs receive a generated projection. The overlap percentage is an estimate and can be unavailable for very complex or degenerate UVs.
+Each project holds one mesh. Remove it before placing another. Use `-` for OBJ input or output on standard streams. Export writes triangles with the saved transform applied. Material names are preserved. OBJ import ignores external material libraries and linked images. Assign PNG textures explicitly. Missing UVs receive a generated projection. The overlap percentage is an estimate and can be unavailable for very complex or degenerate UVs.
 
 OBJ input and output are limited to 8 MiB each. Use triangles or convex polygons with at most 64 corners. The mesh limits are 80,000 vertices after splitting seams, 120,000 triangles and 256 material names. A triangulated export can be larger than its input.
 
@@ -297,6 +297,25 @@ liris sculpt render model.json layout.png --view uv --width 1024 --height 1024
 ```
 
 Use `-` for PNG on standard output. The CLI defaults to a transparent 960 × 720 shaded image. The 3D views take `--projection ortho` or `--projection perspective`. Yaw and pitch are in degrees. At zero the camera looks toward the mesh from positive Z. UV view uses the texture coordinates. All views accept `--zoom` from 0.25 through 12. Each side can be 1 to 4,096 pixels, with up to 4,194,304 pixels total. If overlapping faces exceed the rendering work limit, try a smaller output size or lower zoom.
+
+### Add color textures
+
+With an OBJ open, choose **Textures**, select the material and UV tile, then use **Set PNG**. **Color** shows the base colors without lighting. **Shaded** adds lighting. Transparent areas show the material's default color.
+
+Use the panel above and the `lake.png` image from Render a PNG to try the same workflow from the CLI.
+
+```sh
+liris sculpt inspect model.json
+liris sculpt set-texture model.json lake.png --material Default --tile 1001 --if-revision 3
+liris sculpt render model.json preview.png --view color
+liris sculpt export-texture model.json saved.png --material Default --tile 1001
+liris sculpt remove-texture model.json --material Default --tile 1001
+liris sculpt undo model.json
+```
+
+Each name in `sculpt.summary.materials` has a list at the same index in `sculpt.material_tiles`. Only tiles occupied by that material can receive a texture. UV tile numbers start at 1001, advance by one across a row and by ten up a row. Assigning another PNG replaces the texture for that material and tile. Liris embeds the normalized pixels and lists assigned images in `sculpt.textures`. Use `-` to supply or receive a PNG over standard streams.
+
+Use static 8-bit RGB or RGBA sRGB PNG files up to 16 MiB and 4,096 pixels per side. Each project supports up to 16 texture assignments with a combined limit of 16,777,216 pixels. The project file size limit also applies. OBJ export preserves the material names. Export the textures separately.
 
 ## Write in Docs
 

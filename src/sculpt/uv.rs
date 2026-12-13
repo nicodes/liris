@@ -13,6 +13,7 @@ pub(super) struct Stats {
     pub zero: usize,
     pub tiles: Vec<u32>,
     pub overlap: Option<f64>,
+    pub material_tiles: Vec<Vec<u32>>,
 }
 
 pub(super) fn inspect(mesh: &Mesh) -> Result<Stats, String> {
@@ -21,11 +22,14 @@ pub(super) fn inspect(mesh: &Mesh) -> Result<Stats, String> {
         zero: 0,
         tiles: Vec::new(),
         overlap: None,
+        material_tiles: Vec::new(),
     };
     let mut tiles = BTreeSet::new();
+    let mut material_tiles = vec![BTreeSet::new(); mesh.materials.len()];
     let mut checked = 0;
     let mut positive = Vec::new();
-    for triangle in &mesh.triangles {
+    for (triangle, &material) in mesh.triangles.iter().zip(&mesh.material_indices) {
+        let occupied = &mut material_tiles[material as usize];
         let corners = triangle.map(|index| mesh.uvs[index as usize]);
         if corners
             .iter()
@@ -66,7 +70,8 @@ pub(super) fn inspect(mesh: &Mesh) -> Result<Stats, String> {
         for v in top..bottom {
             for u in left..right {
                 let tile = 1001 + u + 10 * v;
-                if !tiles.contains(&tile) && intersects_tile(corners, u, v) {
+                if !occupied.contains(&tile) && intersects_tile(corners, u, v) {
+                    occupied.insert(tile);
                     tiles.insert(tile);
                     if tiles.len() > MAX_TILES {
                         return Err(format!("OBJ occupies more than {MAX_TILES} UDIM tiles"));
@@ -76,6 +81,10 @@ pub(super) fn inspect(mesh: &Mesh) -> Result<Stats, String> {
         }
     }
     stats.tiles = tiles.into_iter().collect();
+    stats.material_tiles = material_tiles
+        .into_iter()
+        .map(|tiles| tiles.into_iter().collect())
+        .collect();
     stats.overlap = projected_overlap(&positive);
     Ok(stats)
 }

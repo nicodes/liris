@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{Config, View};
+use super::{Config, Sampler, View};
 use crate::sculpt::{Point, dot, normalize};
 
 const BAND_HEIGHT: u32 = 32;
@@ -23,12 +23,14 @@ pub(super) struct ScreenVertex {
     pub(super) point: ScreenPoint,
     pub(super) depth: f64,
     pub(super) weighted_normal: Point,
+    pub(super) weighted_uv: ScreenPoint,
+    pub(super) inverse_distance: f64,
 }
 
 pub(super) trait RasterPrimitive {
     fn bounds(&self) -> (ScreenPoint, ScreenPoint);
     fn span(&self, y: f64) -> Option<(f64, f64)>;
-    fn paint(&self, point: ScreenPoint, view: View, sample: &mut Sample);
+    fn paint(&self, point: ScreenPoint, view: View, textures: &Sampler, sample: &mut Sample);
 }
 
 fn point_bounds<const N: usize>(points: [ScreenPoint; N]) -> (ScreenPoint, ScreenPoint) {
@@ -80,10 +82,11 @@ pub(super) struct Triangle {
     facing: f64,
     edge_scale: [f64; 3],
     color: Point,
+    material: usize,
 }
 
 impl Triangle {
-    pub(super) fn new(vertices: [ScreenVertex; 3], color: Point) -> Option<Self> {
+    pub(super) fn new(vertices: [ScreenVertex; 3], color: Point, material: usize) -> Option<Self> {
         let [a, b, c] = vertices.map(|vertex| vertex.point);
         let edges = [Edge::new(b, c), Edge::new(c, a), Edge::new(a, b)];
         let area = edges[2].value(c);
@@ -104,6 +107,7 @@ impl Triangle {
             facing,
             edge_scale,
             color,
+            material,
         })
     }
 }
@@ -123,7 +127,7 @@ impl RasterPrimitive for Triangle {
         (low <= high).then_some((low, high))
     }
 
-    fn paint(&self, point: ScreenPoint, view: View, sample: &mut Sample) {
+    fn paint(&self, point: ScreenPoint, view: View, textures: &Sampler, sample: &mut Sample) {
         let weights = self
             .edges
             .each_ref()
@@ -157,21 +161,46 @@ impl RasterPrimitive for Triangle {
             }
             sample.depth = sample.depth.max(depth);
         } else if depth >= sample.depth {
-            let normal = interpolated_normal(self.vertices, weights, self.facing);
-            let light = LIGHTS.iter().fold(0.32, |light, &(direction, strength)| {
-                light + dot(normal, direction).max(0.0) * strength
-            });
+            let base = if textures.has_material(self.material) {
+                textures.color(
+                    self.material,
+                    interpolated_uv(self.vertices, weights),
+                    self.color,
+                )
+            } else {
+                self.color
+            };
+            let light = if view == View::Shaded {
+                let normal = interpolated_normal(self.vertices, weights, self.facing);
+                LIGHTS.iter().fold(0.32, |light, &(direction, strength)| {
+                    light + dot(normal, direction).max(0.0) * strength
+                })
+            } else {
+                1.0
+            };
             *sample = Sample {
                 depth,
                 color: [
-                    byte(self.color[0] * light),
-                    byte(self.color[1] * light),
-                    byte(self.color[2] * light),
+                    byte(base[0] * light),
+                    byte(base[1] * light),
+                    byte(base[2] * light),
                     255,
                 ],
             };
         }
     }
+}
+
+fn interpolated_uv(vertices: [ScreenVertex; 3], weights: Point) -> ScreenPoint {
+    let reciprocal = (0..3)
+        .map(|index| vertices[index].inverse_distance * weights[index])
+        .sum::<f64>();
+    std::array::from_fn(|axis| {
+        (0..3)
+            .map(|index| vertices[index].weighted_uv[axis] * weights[index])
+            .sum::<f64>()
+            / reciprocal
+    })
 }
 
 fn interpolated_normal(vertices: [ScreenVertex; 3], weights: Point, facing: f64) -> Point {
@@ -235,7 +264,7 @@ impl RasterPrimitive for Segment {
         Some((a.min(b) - UV_HALF_WIDTH, a.max(b) + UV_HALF_WIDTH))
     }
 
-    fn paint(&self, point: ScreenPoint, _view: View, sample: &mut Sample) {
+    fn paint(&self, point: ScreenPoint, _view: View, _textures: &Sampler, sample: &mut Sample) {
         let x = point[0] - self.start[0];
         let y = point[1] - self.start[1];
         let [dx, dy] = self.delta;
@@ -373,7 +402,12 @@ pub(super) fn rasterize(
                         for (sx, offset_x) in SUBPIXEL.into_iter().enumerate() {
                             let x = f64::from(x) + offset_x;
                             if x >= left && x <= right {
-                                primitive.paint([x, y], config.view, &mut samples[index + sx]);
+                                primitive.paint(
+                                    [x, y],
+                                    config.view,
+                                    &config.textures,
+                                    &mut samples[index + sx],
+                                );
                             }
                         }
                     }
@@ -424,8 +458,11 @@ mod tests {
                     point,
                     depth,
                     weighted_normal: [0.0, 0.0, 1.0],
+                    weighted_uv: [0.0; 2],
+                    inverse_distance: 1.0,
                 }),
                 [1.0; 3],
+                0,
             )
             .unwrap()
         };
@@ -433,12 +470,32 @@ mod tests {
         let inside = [[-5.0, -5.0], [-5.0, 20.0], [20.0, -5.0]];
         let point = [0.0, 2.0];
         let mut sample = Sample::CLEAR;
-        edge.paint(point, View::Wire, &mut sample);
+        edge.paint(point, View::Wire, &Sampler::default(), &mut sample);
         assert_eq!(sample.color[3], 255);
-        triangle(inside, 0.0).paint(point, View::Wire, &mut sample);
+        triangle(inside, 0.0).paint(point, View::Wire, &Sampler::default(), &mut sample);
         assert_eq!(sample.color[3], 255);
-        triangle(inside, 0.1).paint(point, View::Wire, &mut sample);
+        triangle(inside, 0.1).paint(point, View::Wire, &Sampler::default(), &mut sample);
         assert_eq!(sample.color[3], 0);
+    }
+
+    #[test]
+    fn uv_coordinates_interpolate_in_perspective_space() {
+        let vertex = |uv: ScreenPoint, inverse_distance| ScreenVertex {
+            point: [0.0; 2],
+            depth: inverse_distance,
+            weighted_normal: [0.0; 3],
+            weighted_uv: uv.map(|value| value * inverse_distance),
+            inverse_distance,
+        };
+        let vertices = [
+            vertex([0.0, 0.0], 1.0),
+            vertex([1.0, 0.0], 0.5),
+            vertex([1.0, 1.0], 0.25),
+        ];
+        assert_eq!(
+            interpolated_uv(vertices, [0.5, 0.25, 0.25]),
+            [3.0 / 11.0, 1.0 / 11.0]
+        );
     }
 
     #[test]
@@ -447,6 +504,8 @@ mod tests {
             point,
             depth,
             weighted_normal: normal.map(|value| value * depth),
+            weighted_uv: [0.0; 2],
+            inverse_distance: depth,
         };
         let vertices = [
             vertex([0.0, 0.0], 1.0, [1.0, 0.0, 0.0]),
@@ -463,6 +522,8 @@ mod tests {
             point,
             depth: 0.0,
             weighted_normal: [0.0, 0.0, 1.0],
+            weighted_uv: [0.0; 2],
+            inverse_distance: 1.0,
         };
         let vertices = [
             vertex([0.0, 0.0]),
@@ -470,7 +531,7 @@ mod tests {
             vertex([2048.0, 2048.0]),
         ];
         let primitives: Vec<_> = (0..20)
-            .map(|_| Triangle::new(vertices, [1.0; 3]).unwrap())
+            .map(|_| Triangle::new(vertices, [1.0; 3], 0).unwrap())
             .collect();
         assert!(
             bin(&primitives, 2048, 2048)
@@ -486,6 +547,8 @@ mod tests {
             point,
             depth: 0.0,
             weighted_normal: [0.0, 0.0, 1.0],
+            weighted_uv: [0.0; 2],
+            inverse_distance: 1.0,
         };
         let vertices = [
             vertex([0.0, 0.0]),
@@ -493,7 +556,7 @@ mod tests {
             vertex([1024.0, 4096.0]),
         ];
         let primitives: Vec<_> = (0..1600)
-            .map(|_| Triangle::new(vertices, [1.0; 3]).unwrap())
+            .map(|_| Triangle::new(vertices, [1.0; 3], 0).unwrap())
             .collect();
         assert!(
             bin(&primitives, 1024, 4096)

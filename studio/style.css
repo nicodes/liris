@@ -689,3 +689,24 @@ dialog button{background:#ffffff0d}
   .sculpt-bar .sculpt-projection{padding:6px}
 }
 @container (max-width:480px){.sculpt-projection span{display:none}}
+
+.sculpt-inspector-tabs{gap:11px;padding-inline:13px}
+.sculpt-inspector-tabs button{font-size:11px}
+.sculpt-texture-inspector{display:grid;gap:7px}
+.sculpt-texture-inspector>label{font-size:11px;color:var(--muted)}
+.sculpt-texture-inspector select{width:100%;min-width:0;padding:6px;background:var(--input);color:var(--ink);
+  border:1px solid var(--line);border-radius:5px;font:inherit}
+.sculpt-texture-inspector select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.sculpt-texture-preview{display:flex;align-items:center;gap:9px;padding:7px;margin:4px 0;background:#191b22;border:1px solid var(--line);border-radius:6px}
+.sculpt-texture-preview img,.sculpt-texture-swatch{width:52px;height:52px;flex:none;border-radius:4px;object-fit:contain;
+  background:conic-gradient(#353842 25%,#262934 0 50%,#353842 0 75%,#262934 0) 0 0 / 12px 12px}
+.sculpt-texture-preview .sculpt-texture-swatch{background:var(--slot-color)}
+.sculpt-texture-preview strong{min-width:0;font-size:11px;font-weight:550}
+.sculpt-texture-actions{display:flex;gap:3px;align-items:center;flex-wrap:wrap}
+.sculpt-texture-actions .cta{padding:6px 8px;gap:5px;font-size:11px}
+.sculpt-texture-actions .icon{padding:6px}
+.sculpt-texture-inspector p{font-size:11px;line-height:1.45}
+@container (max-width:360px){
+  .sculpt-bar .ctrl{gap:0}
+  .sculpt-bar .icon,.sculpt-bar .sculpt-projection,.sculpt-modes button{padding-inline:4px}
+}

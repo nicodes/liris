@@ -4582,7 +4582,7 @@ fn sculpt_renders_png_to_new_files_and_stdout_without_editing_project() {
     assert_eq!(describe["limits"]["maximum_pixels"], 4194304);
     assert_eq!(
         describe["options"][0]["values"],
-        json!(["shaded", "wire", "uv"])
+        json!(["shaded", "color", "wire", "uv"])
     );
     assert_eq!(describe["options"][2]["default"], 960);
     assert_eq!(describe["options"][3]["default"], 720);
@@ -4675,4 +4675,277 @@ fn sculpt_renders_png_to_new_files_and_stdout_without_editing_project() {
     }
     assert!(!workspace.0.join("invalid.png").exists());
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), source);
+}
+
+#[test]
+fn sculpt_texture_slots_render_and_round_trip_with_history() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    let texture_name = "--if-revision";
+    assert_eq!(
+        sculpt(&["describe", "set-texture"])["limits"]["maximum_textures"],
+        16
+    );
+    assert_eq!(
+        sculpt(&["describe", "remove-texture"])["batch_example"][0]["op"],
+        "remove_texture"
+    );
+    assert!(
+        sculpt(&["describe", "export-texture"])["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|option| option["name"] != "--if-revision")
+    );
+    let obj = std::str::from_utf8(support::TRIANGLE_OBJ)
+        .unwrap()
+        .replace("usemtl Stone", &format!("usemtl {texture_name}"));
+    fs::write(workspace.0.join("triangle.obj"), obj).unwrap();
+    fs::write(
+        workspace.0.join("red.png"),
+        support::photo_png([250, 20, 10, 255]),
+    )
+    .unwrap();
+    let replacement = support::photo_png([10, 242, 22, 255]);
+    fs::write(workspace.0.join("green.png"), &replacement).unwrap();
+    sculpt(&["import", PROJECT, "triangle.obj"]);
+    let mesh = sculpt(&["inspect", PROJECT]);
+    assert_eq!(mesh["sculpt"]["material_tiles"], json!([[1001]]));
+    let slot = ["--material", texture_name, "--tile", "1001"];
+    let apply = |file: &str, expected: &str| {
+        sculpt(&[
+            "set-texture",
+            PROJECT,
+            file,
+            "--material",
+            texture_name,
+            "--tile",
+            "1001",
+            "--if-revision",
+            expected,
+        ])
+    };
+    let texture = |target: &str| {
+        sculpt(&[
+            "export-texture",
+            PROJECT,
+            target,
+            "--material",
+            texture_name,
+            "--tile",
+            "1001",
+        ])
+    };
+    let raw_texture = || {
+        let output = workspace
+            .workspace_command(
+                "sculpt",
+                &[
+                    "export-texture",
+                    PROJECT,
+                    "-",
+                    "--material",
+                    texture_name,
+                    "--tile",
+                    "1001",
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let render = |view: &str| {
+        let output = workspace
+            .workspace_command(
+                "sculpt",
+                &[
+                    "render", PROJECT, "-", "--width", "96", "--height", "96", "--yaw", "0",
+                    "--pitch", "0", "--view", view,
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        decode_rgba_png(&output.stdout).2
+    };
+    fail(&[
+        "export-texture",
+        PROJECT,
+        "missing.png",
+        slot[0],
+        slot[1],
+        slot[2],
+        slot[3],
+    ]);
+    let baseline = render("shaded");
+    apply("red.png", "0");
+    let state = sculpt(&["inspect", PROJECT]);
+    let red = state["sculpt"]["textures"][0].clone();
+    assert_eq!(red["material"], texture_name);
+    assert_eq!(red["tile"], 1001);
+    assert_eq!(red["width"], 2);
+    assert_eq!(red["height"], 2);
+    assert_eq!(state["sculpt"]["summary"], mesh["sculpt"]["summary"]);
+    assert!(
+        render("color")
+            .chunks_exact(4)
+            .any(|pixel| pixel == [250, 20, 10, 255])
+    );
+    assert_ne!(render("shaded"), baseline);
+    let report = texture("output.png");
+    let original = raw_texture();
+    assert_eq!(
+        report,
+        json!({
+            "revision":1,"output":"output.png","material":texture_name,"tile":1001,"bytes":original.len()
+        })
+    );
+    assert_eq!(original, fs::read(workspace.0.join("output.png")).unwrap());
+    assert_eq!(decode_rgba_png(&original).2, [250, 20, 10, 255].repeat(4));
+
+    let project_path = workspace.0.join(PROJECT);
+    let actual = fs::read(&project_path).unwrap();
+    fail(&[
+        "export-texture",
+        PROJECT,
+        "output.png",
+        "--material",
+        texture_name,
+        "--tile",
+        "1001",
+    ]);
+    fail(&[
+        "export-texture",
+        PROJECT,
+        "-",
+        "--material",
+        texture_name,
+        "--tile",
+        "1001",
+        "--if-revision",
+        "1",
+    ]);
+    fail(&[
+        "set-texture",
+        PROJECT,
+        "green.png",
+        "--material",
+        texture_name,
+        "--tile",
+        "1001",
+        "--if-revision",
+        "0",
+    ]);
+    fail(&[
+        "set-texture",
+        PROJECT,
+        "green.png",
+        "--material",
+        texture_name,
+        "--tile",
+        "1002",
+    ]);
+    fail(&[
+        "set-texture",
+        PROJECT,
+        "green.png",
+        "--material",
+        "stone",
+        "--tile",
+        "1001",
+    ]);
+    fail(&[
+        "set-texture",
+        PROJECT,
+        "triangle.obj",
+        "--material",
+        texture_name,
+        "--tile",
+        "1001",
+    ]);
+    fail(&[
+        "set-texture",
+        PROJECT,
+        "green.png",
+        "--material",
+        texture_name,
+        "--tile",
+        "+1001",
+    ]);
+    fail(&[
+        "remove-texture",
+        PROJECT,
+        "--material",
+        texture_name,
+        "--tile",
+        "1001.0",
+    ]);
+    assert_eq!(fs::read(&project_path).unwrap(), actual);
+    assert!(!workspace.0.join("missing.png").exists());
+
+    let mut child = workspace
+        .workspace_command(
+            "sculpt",
+            &[
+                "set-texture",
+                PROJECT,
+                "-",
+                "--tile",
+                "1001",
+                "--if-revision",
+                "1",
+                "--material",
+                texture_name,
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&replacement).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let green = raw_texture();
+    assert_eq!(decode_rgba_png(&green).2, [10, 242, 22, 255].repeat(4));
+    sculpt(&[
+        "remove-texture",
+        PROJECT,
+        "--if-revision",
+        "2",
+        "--material",
+        texture_name,
+        "--tile",
+        "1001",
+    ]);
+    fail(&[
+        "export-texture",
+        PROJECT,
+        "-",
+        "--material",
+        texture_name,
+        "--tile",
+        "1001",
+    ]);
+    sculpt(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(raw_texture(), green);
+    sculpt(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(raw_texture(), original);
+    sculpt(&["redo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(raw_texture(), green);
+    assert_eq!(fs::read(workspace.0.join("output.png")).unwrap(), original);
 }

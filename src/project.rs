@@ -17,7 +17,7 @@ use crate::{
     animation_export::AnimationPlan,
     audio::{WavPlacement, WavePool, WaveRecord},
     raster::{AssetRecord, Assets, Placement},
-    sculpt::{MeshPool, MeshRecord, ObjPlacement, SculptRenderOptions},
+    sculpt::{MeshPool, MeshRecord, ObjPlacement, SculptRenderOptions, TexturePlacement},
 };
 
 /// Maximum input or persisted project size, including undo and redo history.
@@ -38,6 +38,21 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Writes the normalized Sculpt material texture without replacing an existing file.
+    pub fn write_texture_png(
+        &self,
+        path: &Path,
+        material: &str,
+        tile: u32,
+    ) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .texture_png(material, tile)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a Sculpt PNG without replacing an existing file.
     pub fn write_mesh_png(
         &self,
@@ -217,11 +232,19 @@ pub enum ProjectEdit {
     PlacePng(Placement),
     PlaceWav(WavPlacement),
     PlaceObj(ObjPlacement),
+    SetTexture(TexturePlacement),
     Undo,
     Redo,
 }
 
 impl ProjectEdit {
+    /// Prepares a normalized PNG assignment for one Sculpt material and UDIM tile.
+    pub fn set_texture(bytes: &[u8], material: &str, tile: u32) -> Result<Self, ProjectError> {
+        TexturePlacement::new(bytes, material, tile)
+            .map(Self::SetTexture)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
     /// Prepares a standalone OBJ for placement in a project with no mesh.
     pub fn place_obj(bytes: &[u8]) -> Result<Self, ProjectError> {
         ObjPlacement::new(bytes)
@@ -486,6 +509,16 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_obj(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::SetTexture(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_texture(placement)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past
@@ -923,6 +956,83 @@ mod tests {
 
     fn raster_png() -> Vec<u8> {
         crate::png_render::encode_png(2, 1, vec![20, 90, 220, 255, 98, 12, 180, 144]).unwrap()
+    }
+
+    #[test]
+    fn sculpt_textures_deduplicate_with_photo_and_survive_history() {
+        use crate::sculpt::texture::tests::CROSS;
+
+        let work = TestDirectory::new();
+        let path = work.0.join("shared.json");
+        let file = ProjectFile::new(&path);
+        let png = crate::png_render::encode_png(1, 1, vec![10, 110, 240, 255]).unwrap();
+        let other = crate::png_render::encode_png(1, 1, vec![255, 80, 30, 255]).unwrap();
+        file.create(Document::from_png(&png, "photo").unwrap())
+            .unwrap();
+        file.update(Some(0), ProjectEdit::place_obj(CROSS).unwrap())
+            .unwrap();
+        let first = file
+            .update(Some(1), ProjectEdit::set_texture(&png, "A", 1001).unwrap())
+            .unwrap();
+        let both = file
+            .update(
+                Some(2),
+                ProjectEdit::set_texture(&other, "A", 1002).unwrap(),
+            )
+            .unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["assets"].as_array().unwrap().len(), 2);
+        assert!(saved["document"]["sculpt"].get("material_tiles").is_none());
+        assert!(
+            saved["past"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|snapshot| snapshot["sculpt"].get("material_tiles").is_none())
+        );
+        assert_eq!(
+            file.read().unwrap().document.inspect(),
+            both.document.inspect()
+        );
+        let asset = both.document.inspect()["sculpt"]["textures"][0]["asset"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            both.document.inspect()["layers"][0]["raster"]["asset"],
+            asset
+        );
+
+        let target = work.0.join("texture.png");
+        assert_eq!(
+            both.write_texture_png(&target, "A", 1001).unwrap(),
+            png.len()
+        );
+        assert_eq!(fs::read(&target).unwrap(), png);
+        assert!(both.write_texture_png(&target, "A", 1002).is_err());
+        assert!(
+            file.update(Some(2), ProjectEdit::set_texture(&png, "A", 1002).unwrap())
+                .is_err()
+        );
+        assert!(
+            file.update(Some(3), ProjectEdit::set_texture(&png, "A", 1003).unwrap())
+                .is_err()
+        );
+        assert_eq!(file.read().unwrap().revision, 3);
+        let undone = file.update(Some(3), ProjectEdit::Undo).unwrap();
+        assert_eq!(undone.document.inspect(), first.document.inspect());
+        let redone = file.update(Some(4), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), both.document.inspect());
+        let removed = file
+            .update(
+                Some(5),
+                batch(vec![
+                    json!({"op":"remove_texture","material":"A","tile":1001}),
+                ]),
+            )
+            .unwrap();
+        assert!(removed.document.texture_png("A", 1001).is_err());
+        assert_eq!(removed.document.asset_png(&asset).unwrap(), png);
     }
 
     #[test]

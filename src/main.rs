@@ -207,6 +207,34 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SOURCE.obj|-",
             "scene.json fold.obj".into(),
         ),
+        "set-texture" | "remove-texture" | "export-texture" => {
+            let (arguments, syntax, example) = match verb {
+                "set-texture" => (
+                    vec![argument("source", "png-file-or-stdin", true)],
+                    "PNG|- --material NAME --tile UDIM",
+                    "scene.json color.png --material Stone --tile 1001",
+                ),
+                "export-texture" => (
+                    vec![argument("output", "png-file-or-stdout", true)],
+                    "PNG|- --material NAME --tile UDIM",
+                    "scene.json color-copy.png --material Stone --tile 1001",
+                ),
+                _ => (
+                    vec![],
+                    sculpt_cli::TEXTURE_SLOT,
+                    "scene.json --material Stone --tile 1001",
+                ),
+            };
+            (
+                arguments,
+                vec![
+                    option("material", "exact-material-name", true),
+                    option("tile", "udim-integer", true),
+                ],
+                syntax,
+                example.into(),
+            )
+        }
         "inspect" | "mesh" | "remove-mesh" if workspace == Workspace::Sculpt => {
             (vec![], vec![], "", "scene.json".into())
         }
@@ -676,6 +704,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "bounds"
             | "points"
             | "export"
+            | "export-texture"
             | "mesh"
             | "render"
             | "sample"
@@ -824,6 +853,26 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             };
             description["limits"] = json!({"maximum_input_bytes": OBJ_IMPORT_MAX_BYTES});
             description["scope"] = json!(sculpt_cli::SCOPE);
+        }
+        "set-texture" => {
+            description["behavior"] = json!(
+                "Embeds a PNG as the base color for an exact material name and a UDIM tile covered by that material. Replaces only the selected slot. Use - for PNG stdin."
+            );
+            description["limits"] = sculpt_cli::texture_limits();
+        }
+        "remove-texture" => {
+            description["behavior"] = json!(
+                "Removes the explicit base color texture from the selected material and UDIM tile."
+            );
+            description["batch_example"] =
+                json!([{"op":"remove_texture","material":"Stone","tile":1001}]);
+        }
+        "export-texture" => {
+            description["behavior"] = json!(
+                "Exports the stored PNG for the selected material and tile. Use - for PNG stdout. File output refuses existing destinations."
+            );
+            description["file_response"] =
+                json!(["revision", "output", "bytes", "material", "tile"]);
         }
         "set-mesh" => {
             description["behavior"] = json!(
@@ -1021,7 +1070,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "render" if workspace == Workspace::Sculpt => {
             description["behavior"] = json!(
-                "Renders the saved mesh as a PNG. Shaded and wireframe views use the saved mesh transform and camera angles in degrees. The UV view uses UV coordinates and zoom. Use - to write raw PNG bytes to stdout. File output refuses existing destinations."
+                "Renders the saved mesh as a PNG. Shaded, color, and wireframe views use the saved mesh transform and camera angles in degrees. Color shows unlit base colors. Shaded uses the same textures with lighting. The UV view uses UV coordinates and zoom. Use - to write raw PNG bytes to stdout. File output refuses existing destinations."
             );
             description["limits"] = json!({
                 "maximum_width": SCULPT_PNG_MAX_DIMENSION,
@@ -1105,7 +1154,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "move_paragraph",
                 "remove_paragraph",
                 "set_mesh",
-                "remove_mesh"
+                "remove_mesh",
+                "remove_texture"
             ]);
             description["batch_example"] =
                 serde_json::from_str::<Value>(batch_example(workspace)).unwrap();
@@ -1194,8 +1244,11 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Sculpt {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
+        help["texture_options"] = json!(
+            "Use set-texture, remove-texture, and export-texture for PNG base colors. Inspect the material names and their eligible UDIM tiles."
+        );
         help["raster_options"] = json!(
-            "Use render to export shaded, wireframe or UV views of the saved mesh as PNG. See render --help for camera options and image size limits."
+            "Use render to export shaded, color, wireframe or UV views of the saved mesh as PNG. See render --help for camera options and image size limits."
         );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Docs {
@@ -1425,6 +1478,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("set-mesh", flags) => sculpt_cli::set_mesh(flags)?,
         ("remove-mesh", []) => json!({}),
+        ("remove-texture", flags) => sculpt_cli::remove_texture(flags)?,
         ("remove-paragraph", [id]) => json!({"id":id}),
         ("split-clip", [id, new_id, flag, at]) if flag == "--at" => {
             json!({"id":id,"new_id":new_id,"at":audio::sample_frame(at)?})
@@ -1692,9 +1746,15 @@ fn run() -> Result<Option<Value>> {
             | "fit-board"
             | "add-paragraph"
             | "set-paragraph"
+            | "set-texture"
+            | "export-texture"
     ) {
-        // A board title or paragraph can contain the literal text of an option.
+        // Option values may contain the literal text of a flag.
         (1..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else if op == "remove-texture" {
+        (0..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
     } else if op == "place" {
@@ -1723,6 +1783,7 @@ fn run() -> Result<Option<Value>> {
             | "bounds"
             | "points"
             | "export"
+            | "export-texture"
             | "mesh"
             | "render"
             | "sample"
@@ -1797,6 +1858,9 @@ fn run() -> Result<Option<Value>> {
                 Workspace::Docs => docs_cli::export(&snapshot, args),
                 _ => canvas::export(&snapshot, args),
             };
+        }
+        if op == "export-texture" {
+            return sculpt_cli::export_texture(&snapshot, args);
         }
         if op == "render" {
             if workspace == Workspace::Sculpt {
@@ -1882,6 +1946,7 @@ fn run() -> Result<Option<Value>> {
     let edit = match (op.as_str(), args) {
         ("undo", []) => ProjectEdit::Undo,
         ("redo", []) => ProjectEdit::Redo,
+        ("set-texture", _) => sculpt_cli::set_texture(args)?,
         ("place", _) if workspace == Workspace::Sculpt => sculpt_cli::place(args)?,
         ("place", _) if workspace == Workspace::Audio => audio::place(args)?,
         ("place", _) => photo::place(args)?,

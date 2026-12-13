@@ -41,7 +41,8 @@ use raster::{Adjustment, AssetRecord, Assets, Raster};
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use sculpt::{
     OBJ_IMPORT_MAX_BYTES, ObjPlacement, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS,
-    SculptRenderOptions,
+    SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_PIXELS,
+    SCULPT_TEXTURE_MAX_TILE, SculptRenderOptions, TexturePlacement, is_valid_sculpt_material_name,
 };
 pub use timeline::VideoAudioRange;
 use timeline::{KeyProperty, Keyframe, Timeline};
@@ -114,7 +115,7 @@ impl DocumentData {
             return Err("project snapshots must use the shared asset stores".into());
         }
         let mut data = self;
-        let assets = assets.referenced_by(&data.layers)?;
+        let assets = assets.referenced_by(&data.layers, data.sculpt.as_ref())?;
         let audio_assets = audio_assets.referenced_by(data.audio.as_ref())?;
         let mesh_assets = mesh_assets.referenced_by(data.sculpt.as_ref())?;
         mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
@@ -387,6 +388,10 @@ enum Change {
     },
     SetMesh(MeshPatch),
     RemoveMesh {},
+    RemoveTexture {
+        material: String,
+        tile: u32,
+    },
     SetTimeline {
         fps: f64,
         frames: u32,
@@ -484,6 +489,7 @@ impl Change {
             | Self::MoveParagraph { .. }
             | Self::SetMesh(..)
             | Self::RemoveMesh {}
+            | Self::RemoveTexture { .. }
             | Self::SetTimeline { .. }
             | Self::Boolean { .. }
             | Self::AddBoard { .. }
@@ -591,7 +597,9 @@ impl Document {
         if let Some(docs) = &candidate.docs {
             docs.validate()?;
         }
-        candidate.assets = candidate.assets.referenced_by(&candidate.layers)?;
+        candidate.assets = candidate
+            .assets
+            .referenced_by(&candidate.layers, candidate.sculpt.as_ref())?;
         candidate.audio_assets = candidate
             .audio_assets
             .referenced_by(candidate.audio.as_ref())?;
@@ -635,7 +643,13 @@ impl Document {
     }
 
     pub fn inspect(&self) -> Value {
-        serde_json::to_value(self.view(false)).expect("valid documents are JSON serializable")
+        let mut state =
+            serde_json::to_value(self.view(false)).expect("valid documents are JSON serializable");
+        if let Some(tiles) = self.sculpt.as_ref().and_then(Sculpt::material_tiles) {
+            state["sculpt"]["material_tiles"] =
+                serde_json::to_value(tiles).expect("Sculpt tiles are JSON serializable");
+        }
+        state
     }
 
     /// Returns anchors and handles in the layer's local path coordinates.
@@ -881,6 +895,7 @@ impl Document {
             Change::MoveParagraph { id, index } => self.move_paragraph(&id, index)?,
             Change::SetMesh(patch) => self.set_mesh(patch)?,
             Change::RemoveMesh {} => self.remove_mesh()?,
+            Change::RemoveTexture { material, tile } => self.remove_texture(&material, tile)?,
             Change::SetTimeline { fps, frames } => self.set_timeline(Timeline { fps, frames })?,
             Change::SetKey {
                 id,
@@ -1014,7 +1029,8 @@ impl Document {
         }
         self.audio_assets.referenced_by(self.audio.as_ref())?;
         self.mesh_assets.referenced_by(self.sculpt.as_ref())?;
-        self.assets.referenced_by(&self.layers)?;
+        self.assets
+            .referenced_by(&self.layers, self.sculpt.as_ref())?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }

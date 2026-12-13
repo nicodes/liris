@@ -117,7 +117,7 @@ fn adjustment_integer(value: &str, min: u32, max: u32, flag: &str) -> Result<u32
         .ok_or_else(|| format!("{flag} requires an integer from {min} to {max}"))
 }
 
-fn read_png(source: &str) -> Result<Vec<u8>> {
+pub(super) fn read_png(source: &str) -> Result<Vec<u8>> {
     fn read(source: impl Read) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         source
