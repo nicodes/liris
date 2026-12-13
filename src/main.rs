@@ -193,6 +193,19 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SOURCE.svg or - for stdin",
             "drawing.json drawing.svg".into(),
         ),
+        "adjust" => (
+            vec![layer()],
+            vec![
+                json!({"name":"--exposure","type":"number","required":false,"minimum":-photo::MAX_EXPOSURE_STOPS,"maximum":photo::MAX_EXPOSURE_STOPS}),
+                json!({"name":"--posterize","type":"integer","required":false,"minimum":photo::MIN_POSTERIZE_LEVELS,"maximum":photo::MAX_POSTERIZE_LEVELS}),
+                json!({"name":"--threshold","type":"integer","required":false,"minimum":photo::MIN_THRESHOLD_LEVEL,"maximum":photo::MAX_THRESHOLD_LEVEL}),
+                option("desaturate", "switch", false),
+                option("invert", "switch", false),
+                option("reset", "switch", false),
+            ],
+            "ID (--exposure STOPS | --posterize LEVELS | --threshold LEVEL | --desaturate | --invert | --reset)",
+            "drawing.json @selection --exposure 1".into(),
+        ),
         "create" => {
             let mut options = vec![
                 x(),
@@ -501,6 +514,23 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 format!("liris {namespace} export drawing.json boards --range 1-3,5"),
             ]);
         }
+        "adjust" => {
+            description["exactly_one_of"] = json!(photo::ADJUST_FLAGS);
+            description["behavior"] = json!(
+                "Adjusts the pixels of an unlocked image and preserves alpha. Adjustments accumulate until --reset restores the original pixels. Each command is undoable. Use @selection for the active image."
+            );
+            description["adjustment_examples"] = json!([
+                {"kind":"exposure","stops":1},
+                {"kind":"posterize","levels":8},
+                {"kind":"threshold","level":128},
+                {"kind":"desaturate"},
+                {"kind":"invert"},
+                {"kind":"reset"}
+            ]);
+            description["batch_example"] = json!([
+                {"op":"adjust","id":"@selection","adjustment":{"kind":"exposure","stops":1}}
+            ]);
+        }
         "import" | "place" if workspace == Workspace::Photo => {
             description["format"] = json!("8-bit RGB or RGBA PNG");
             description["limits"] = json!({
@@ -547,6 +577,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "transform",
                 "clip",
                 "unclip",
+                "adjust",
                 "boolean",
                 "add_board",
                 "set_board",
@@ -796,6 +827,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("group", _) => return Err("Expected a group ID and at least two members".into()),
         ("transform", [id, flags @ ..]) => json!({"id":id,"matrix":transform_matrix(flags)?}),
         ("clip", [id, mask]) => json!({"id":id,"mask":mask}),
+        ("adjust", [id, flags @ ..]) => {
+            json!({"id":id,"adjustment":photo::adjustment(flags)?})
+        }
         ("combine", [id, first, second, flag, mode]) if flag == "--mode" => {
             if !BOOLEAN_MODES.contains(&mode.as_str()) {
                 return Err(format!(

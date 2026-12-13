@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b692abe6e69ffa1154e7d0dd39d76d095c397ab00d39827f7bf1f8bf596175dd -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8866be0570944dfab7ba71b3e34194023ab33622aa35ce323cd3026c97aac806 -->
 
 # Liris
 
@@ -144,6 +144,20 @@ liris photo export montage.json montage.svg
 Use static 8-bit RGB or RGBA PNGs in sRGB. Liris treats untagged images as sRGB and rejects embedded ICC profiles, cICP tags and animation. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. Visible images together can use up to 36 million source pixels per render, counting each placement.
 
 Liris embeds each distinct normalized PNG once across the project and its history. The asset pool holds up to 128 images and 72 million source pixels within the project size limit. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
+
+## Adjust image colors
+
+Select an unlocked image in Photo. In **Adjustments**, choose an effect and apply it to the current pixels. Each adjustment keeps the alpha channel, layer position and opacity intact. **Undo** reverses the last edit. **Reset to original** restores the pixels from when the image was imported or placed. The original stays in the project even when earlier undo steps expire.
+
+```sh
+liris photo adjust montage.json lake --exposure 0.5
+liris photo adjust montage.json lake --posterize 7
+liris photo render montage.json poster.png
+liris photo adjust montage.json lake --reset
+liris photo apply montage.json '[{"op":"adjust","id":"badge","adjustment":{"kind":"invert"}}]'
+```
+
+Pass one option per adjustment. Exposure accepts −20 to 20 stops. Posterize accepts 2 to 255 whole levels. Threshold accepts a whole number from 1 to 255. Use `--desaturate`, `--invert` and `--reset` without values. Use `@selection` in place of a layer ID to target the current selection. Adjustments in one batch can process up to 36 million source pixels in total, counting repeated operations on the same layer.
 
 ## Batch edits
 

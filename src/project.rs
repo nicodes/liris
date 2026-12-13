@@ -696,6 +696,62 @@ mod tests {
     }
 
     #[test]
+    fn raster_adjustments_share_retained_sources_across_undo_redo_and_reset() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("adjust.json");
+        let file = ProjectFile::new(&path);
+        let seed = file
+            .create(Document::from_png(&raster_png(), "swatch").unwrap())
+            .unwrap();
+        let original = seed.document.inspect()["layers"][0]["raster"]["asset"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let adjusted = file
+            .update(
+                Some(0),
+                batch(vec![
+                    json!({"op":"adjust","id":"@selection","adjustment":{"kind":"invert"}}),
+                    json!({"op":"adjust","id":"@selection","adjustment":{"kind":"desaturate"}}),
+                ]),
+            )
+            .unwrap();
+        let adjusted_state = adjusted.document.inspect();
+        let changed = adjusted_state["layers"][0]["raster"]["asset"]
+            .as_str()
+            .unwrap();
+        assert_ne!(changed, original);
+        assert_eq!(adjusted_state["layers"][0]["raster"]["original"], original);
+        let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["assets"].as_array().unwrap().len(), 2);
+        let undo = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undo.document.inspect(), seed.document.inspect());
+        assert!(undo.document.asset_png(changed).is_none());
+        let redo = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), adjusted_state);
+        assert!(redo.document.asset_png(&original).is_some());
+        let restored = file
+            .update(
+                Some(3),
+                batch(vec![
+                    json!({"op":"adjust","id":"swatch","adjustment":{"kind":"reset"}}),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(restored.document.inspect(), seed.document.inspect());
+        assert!(restored.document.asset_png(changed).is_none());
+
+        let mut corrupt = stored;
+        corrupt["document"]["layers"][0]["raster"]["original"] = json!("a".repeat(64));
+        let error = serde_json::from_value::<StoredProjectData>(corrupt)
+            .unwrap()
+            .load()
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("missing raster asset"));
+    }
+
+    #[test]
     fn byte_budget_eviction_removes_assets_only_used_by_old_snapshots() {
         let workspace = TestDirectory::new();
         let path = workspace.0.join("raster-budget.json");

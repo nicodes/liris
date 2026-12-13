@@ -1017,3 +1017,115 @@ fn conditional_state_checks_the_current_project_file_and_origin() {
     fs::remove_file(&studio.project).unwrap();
     conditional("/state", &edit_tag).assert_status(404);
 }
+
+#[test]
+fn adjusts_one_raster_across_studio_and_cli_using_shared_history() {
+    use resvg::tiny_skia::Pixmap;
+
+    let workspace = Workspace::new();
+    let source = support::photo_png([32, 90, 190, 255]);
+    fs::write(workspace.0.join("photo.png"), &source).unwrap();
+    let cli = |args: &[&str]| {
+        let output = workspace.liris().arg("photo").args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    cli(&["import", "main.json", "photo.png"]);
+    let studio = workspace.serve(&["main.json"]);
+    let state = || studio.get("/state").json();
+    let original = state()["layers"][0]["raster"]["asset"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let after = studio.post(
+        "/apply",
+        json!({
+            "revision":0,
+            "changes":[{"op":"adjust","id":"@selection","adjustment":{"kind":"invert"}}],
+        }),
+    );
+    after.assert_status(200);
+    assert_eq!(after.json()["revision"], 1);
+    let adjusted = state();
+    let raster = &adjusted["layers"][0]["raster"];
+    let inverted = raster["asset"].as_str().unwrap();
+    assert_eq!(raster["original"], original);
+    assert_ne!(inverted, original);
+    let upload = studio.get(&format!("/assets/{inverted}.png"));
+    upload.assert_status(200);
+    let pixel = Pixmap::decode_png(&upload.body)
+        .unwrap()
+        .pixel(0, 0)
+        .unwrap();
+    assert_eq!(
+        (pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()),
+        (223, 165, 65, 255)
+    );
+
+    let threshold = cli(&[
+        "adjust",
+        "main.json",
+        "@selection",
+        "--threshold",
+        "160",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(threshold["revision"], 2);
+    let exported = studio.get("/export.png");
+    exported.assert_status(200);
+    let pixel = Pixmap::decode_png(&exported.body)
+        .unwrap()
+        .pixel(0, 0)
+        .unwrap();
+    assert_eq!(
+        (pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()),
+        (255, 255, 255, 255)
+    );
+
+    let before = fs::read(&studio.project).unwrap();
+    studio.post("/apply", json!({
+        "revision":1,"changes":[{"op":"adjust","id":"image-1","adjustment":{"kind":"reset"}}]
+    })).assert_status(409);
+    studio.post("/apply", json!({
+        "revision":2,"changes":[{"op":"adjust","id":"image-1","adjustment":{"kind":"posterize","levels":1}}]
+    })).assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+
+    studio
+        .post(
+            "/apply",
+            json!({
+                "revision":2,"changes":[{"op":"set","id":"image-1","locked":true}]
+            }),
+        )
+        .assert_status(200);
+    let locked = fs::read(&studio.project).unwrap();
+    studio.post("/apply", json!({
+        "revision":3,"changes":[{"op":"adjust","id":"image-1","adjustment":{"kind":"invert"}}]
+    })).assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), locked);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    studio
+        .post("/undo", json!({"revision":4}))
+        .assert_status(200);
+    assert_eq!(state()["layers"][0]["raster"]["asset"], inverted);
+    cli(&[
+        "adjust",
+        "main.json",
+        "image-1",
+        "--reset",
+        "--if-revision",
+        "5",
+    ]);
+    let restored = state();
+    assert_eq!(restored["revision"], 6);
+    assert_eq!(restored["layers"][0]["raster"]["asset"], original);
+    assert!(restored["layers"][0]["raster"].get("original").is_none());
+}

@@ -483,12 +483,59 @@ function paint(layer, key, label) {
   return `<label class="field"><input type="color" aria-label="Pick ${label.toLowerCase()} color" value="${color}" data-key="${key}" ${layer.locked ? 'disabled' : ''}><input type="text" aria-label="${label} color" maxlength="7" value="${value}" data-key="${key}" ${layer.locked ? 'disabled' : ''}></label>`
 }
 
+const adjustmentOptions = [
+  ['exposure', 'Exposure'], ['posterize', 'Posterize'], ['threshold', 'Threshold'],
+  ['desaturate', 'Desaturate'], ['invert', 'Invert'],
+]
+const adjustmentFields = {
+  exposure: {key: 'stops', label: 'Stops', min: -20, max: 20, step: 'any'},
+  posterize: {key: 'levels', label: 'Levels', min: 2, max: 255, step: 1},
+  threshold: {key: 'level', label: 'Threshold level', min: 1, max: 255, step: 1},
+}
+const adjustmentValues = {exposure: '1', posterize: '8', threshold: '128'}
+let adjustmentKind = 'exposure', adjustmentDraft = null
+
+function rasterAdjustments(layer) {
+  const pending = adjustmentDraft?.id === layer.id ? adjustmentDraft : null
+  const revision = pending?.revision ?? doc.revision
+  const stale = revision !== doc.revision
+  return `<section class="block raster-adjustments" aria-label="Image adjustments">
+    <h3>Adjustments</h3>
+    <form data-raster-adjust="${layer.id}" data-revision="${revision}">
+      <fieldset ${layer.locked ? 'disabled' : ''}>
+        <div class="adjustment-field">
+          <label for="adjustment-kind">Effect</label>
+          <select id="adjustment-kind" name="kind">${adjustmentOptions.map(([key, label]) =>
+            `<option value="${key}" ${adjustmentKind === key ? 'selected' : ''}>${label}</option>`).join('')}</select>
+        </div>
+        ${Object.entries(adjustmentFields).map(([kind, {label, min, max, step}]) => `
+          <div class="adjustment-field" data-adjustment-field="${kind}" ${kind === adjustmentKind ? '' : 'hidden'}>
+            <label for="adjust-${kind}">${label}<small>${min} to ${max}</small></label>
+            <input id="adjust-${kind}" type="number" name="${kind}" value="${escape(adjustmentValues[kind])}"
+              min="${min}" max="${max}" step="${step}" required ${kind === adjustmentKind ? '' : 'disabled'}>
+          </div>`).join('')}
+        <div class="adjustment-actions">
+          <button type="submit" name="intent" value="apply" class="cta" aria-label="Apply adjustment">Apply</button>
+          <button type="submit" name="intent" value="reset" formnovalidate ${layer.raster.original ? '' : 'disabled'}
+            title="Restore the original image pixels">Reset to original</button>
+        </div>
+      </fieldset>
+    </form>
+    ${stale ? `<div class="adjustment-stale">
+      <p role="status">The project changed while you were editing. Review the image before applying.</p>
+      <button type="button" data-action="review-adjust:${layer.id}">Use latest pixels</button>
+    </div>` : ''}
+    <p class="muted">${layer.locked ? 'Unlock this layer to adjust it.' : 'Applies to current pixels. Undo reverses each adjustment.'}</p>
+  </section>`
+}
+
 function properties(layer) {
   if (!layer) return '<div class="block muted">Select a layer to edit its properties.</div>'
   const raster = layer.kind === 'raster'
   const opacity = field({...layer, opacity: Math.round(layer.opacity * 10000) / 100}, 'opacity', 'Opacity %', 'min="0" max="100"')
   return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? 'Image · ' + layer.raster.width + ' × ' + layer.raster.height : layer.kind}</small></div><span class="spacer"></span>
     ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
+    ${mode === 'photo' && raster ? rasterAdjustments(layer) : ''}
     ${parents.has(layer.id) ? `<div class="block relationship"><button type="button" data-action="focus-group:${parents.get(layer.id)}">Open parent group</button>
       ${groups.get(parents.get(layer.id))?.clip === layer.id ? '<small>Mask outline shown on the artboard.</small>' : ''}</div>` : ''}
     <div class="block"><h3>Geometry</h3>
@@ -617,6 +664,8 @@ function panels() {
   const layerPanel = layerAction ? focused.closest('aside') : null
   const previousEditor = right.querySelector('.affine-editor[open] form')?.dataset.transform
   const transformFocus = focused?.closest('form[data-transform]') && (focused.name || 'submit')
+  const adjustmentForm = focused?.closest('[data-raster-adjust]')
+  const adjustmentFocus = adjustmentForm ? focused.id || focused.value : null
   const scroll = [left.scrollTop, right.scrollTop]
   if (mode === 'canvas') {
     const board = activeBoard()
@@ -642,6 +691,12 @@ function panels() {
     }
   }
   if (clipFocus) right.querySelector(`[data-clip="${CSS.escape(clipFocus)}"]:enabled`)?.focus({preventScroll: true})
+  const nextAdjustment = right.querySelector('[data-raster-adjust]')
+  if (adjustmentFocus && nextAdjustment?.dataset.rasterAdjust === adjustmentForm.dataset.rasterAdjust) {
+    const exact = nextAdjustment.querySelector(`[id="${CSS.escape(adjustmentFocus)}"]:enabled, [value="${CSS.escape(adjustmentFocus)}"]:enabled`)
+    const replacement = exact || nextAdjustment.querySelector('button[value="apply"]:enabled')
+    replacement?.focus({preventScroll: true})
+  }
   left.scrollTop = scroll[0]
   right.scrollTop = scroll[1]
   if (layerPanel) {
@@ -1515,8 +1570,60 @@ async function combineShapes(operation, panel) {
   panel?.querySelector(`[data-action="select:${CSS.escape(id)}"]`)?.focus()
 }
 
+function rememberAdjustment(form) {
+  const id = form.dataset.rasterAdjust
+  if (!adjustmentDraft || adjustmentDraft.id !== id) {
+    adjustmentDraft = {id, revision: Number(form.dataset.revision)}
+  }
+}
+
+function chooseAdjustment(form, kind) {
+  adjustmentKind = kind
+  rememberAdjustment(form)
+  for (const field of form.querySelectorAll('[data-adjustment-field]')) {
+    field.hidden = field.dataset.adjustmentField !== kind
+    field.querySelector('input').disabled = field.hidden
+  }
+}
+
+async function applyRasterAdjustment(form, reset) {
+  const id = form.dataset.rasterAdjust, layer = displayedLayer()
+  if (mode !== 'photo' || busy || drag || layer?.id !== id || layer.kind !== 'raster' || layer.locked) return
+  if (reset && !layer.raster.original) return
+  const revision = Number(form.dataset.revision)
+  if (revision !== doc.revision) {
+    say('Review the latest image before applying an adjustment')
+    return
+  }
+  const kind = reset ? 'reset' : form.elements.kind.value
+  const field = Object.hasOwn(adjustmentFields, kind) ? adjustmentFields[kind] : null
+  const adjustment = {kind}
+  if (field) {
+    const input = form.elements[kind]
+    const value = input.valueAsNumber
+    if (!input.checkValidity() || !Number.isFinite(value)) {
+      input.reportValidity()
+      return
+    }
+    adjustment[field.key] = value
+  }
+  const pending = adjustmentDraft?.id === id ? adjustmentDraft : null
+  if (pending) adjustmentDraft = null
+  if (!await apply([{op: 'adjust', id, adjustment}], revision)) {
+    if (!adjustmentDraft) adjustmentDraft = pending || {id, revision}
+    panels()
+  }
+}
+
 document.addEventListener('input', event => {
-  const input = event.target, form = input.closest('[data-board-form]')
+  const input = event.target
+  const adjust = input.closest('[data-raster-adjust]')
+  if (adjust && Object.hasOwn(adjustmentFields, input.name)) {
+    adjustmentValues[input.name] = input.value
+    rememberAdjustment(adjust)
+    return
+  }
+  const form = input.closest('[data-board-form]')
   if (!form || !['name', 'x', 'y', 'width', 'height'].includes(input.name)) return
   const id = form.dataset.boardForm
   const draft = boardDrafts.get(id)
@@ -1529,6 +1636,11 @@ document.addEventListener('input', event => {
 
 document.addEventListener('submit', async event => {
   const form = event.target
+  if (form.dataset.rasterAdjust) {
+    event.preventDefault()
+    applyRasterAdjustment(form, event.submitter?.value === 'reset')
+    return
+  }
   if (form.dataset.boardForm) {
     event.preventDefault()
     if (busy || mode !== 'canvas') return
@@ -1585,6 +1697,8 @@ function cliCommands(cli, filePath, shell) {
       commandFor('photo', 'import', 'new-photo.json', 'source.png'),
       command('place', uniqueLayerId('image'), 'source.png', '--x', String(x), '--y', String(y),
         '--if-revision', String(doc.revision)),
+      ...(displayedLayer()?.kind === 'raster' ? [command('adjust', displayedLayer().id, '--exposure', '1',
+        '--if-revision', String(doc.revision))] : []),
       render,
     ].join('\n')
   }
@@ -1661,6 +1775,11 @@ document.addEventListener('click', async event => {
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'open-png' || action === 'place-png') choosePng(action)
+  else if (action === 'review-adjust' && adjustmentDraft?.id === value) {
+    adjustmentDraft = {id: value, revision: doc.revision}
+    panels()
+    $('#adjustment-kind')?.focus()
+  }
   else if (['add-board', 'lock-board', 'earlier-board', 'later-board', 'remove-board', 'review-board', 'discard-board'].includes(action)) boardAction(action)
   else if (action === 'layer') layerChange(value)
   else if (action === 'group-mode') {
@@ -1709,7 +1828,13 @@ document.addEventListener('click', async event => {
 })
 
 document.addEventListener('change', event => {
-  const input = event.target, key = input.dataset.key, layer = doc && displayedLayer()
+  const input = event.target
+  const form = input.closest('[data-raster-adjust]')
+  if (form && input.name === 'kind') {
+    chooseAdjustment(form, input.value)
+    return
+  }
+  const key = input.dataset.key, layer = doc && displayedLayer()
   const groupId = input.dataset.clip
   if (groupId) {
     const group = groups.get(groupId)
@@ -2007,7 +2132,7 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
-const editingField = () => document.activeElement?.matches('#inspector :is(input, select), #inspector [data-board-form] button')
+const editingField = () => document.activeElement?.matches('#inspector :is(input, select), #inspector :is([data-board-form], [data-raster-adjust]) button')
 
 async function refresh() {
   if (busy || drag || polling || document.hidden || editingField()) return

@@ -2276,3 +2276,179 @@ fn rejects_invalid_photo_edits_and_preserves_existing_projects() {
         assert_eq!(fs::read(&file).unwrap(), before);
     }
 }
+
+#[test]
+fn photo_discovers_each_adjustment_and_its_batch_form() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let description = photo(&["describe", "adjust"]);
+    assert_eq!(description, photo(&["adjust", "--help"]));
+    assert_eq!(
+        photo(&["help"])["commands"]["adjust"],
+        description["syntax"]
+    );
+    assert_eq!(
+        description["exactly_one_of"],
+        serde_json::json!([
+            "--exposure",
+            "--posterize",
+            "--threshold",
+            "--desaturate",
+            "--invert",
+            "--reset"
+        ])
+    );
+    assert_eq!(description["options"][0]["minimum"].as_f64(), Some(-20.0));
+    assert_eq!(description["options"][0]["maximum"].as_f64(), Some(20.0));
+    assert_eq!(description["options"][1]["minimum"], 2);
+    assert_eq!(description["options"][1]["maximum"], 255);
+    assert_eq!(description["options"][2]["minimum"], 1);
+    assert_eq!(description["options"][2]["maximum"], 255);
+    assert_eq!(description["options"][6]["name"], "--if-revision");
+    assert_eq!(description["batch_example"][0]["op"], "adjust");
+    assert_eq!(
+        description["batch_example"][0]["adjustment"]["kind"],
+        "exposure"
+    );
+    assert_eq!(
+        description["adjustment_examples"][1],
+        serde_json::json!({"kind":"posterize","levels":8})
+    );
+    assert_eq!(
+        description["adjustment_examples"][2],
+        serde_json::json!({"kind":"threshold","level":128})
+    );
+    assert!(
+        photo(&["describe", "apply"])["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("adjust"))
+    );
+}
+
+#[test]
+fn photo_adjusts_raster_pixels_and_restores_the_original_with_history() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let original = [64, 128, 224, 128];
+    fs::write(workspace.0.join("source.png"), support::photo_png(original)).unwrap();
+    photo(&["import", PROJECT, "source.png"]);
+
+    let read = || {
+        let saved = liris::ProjectFile::new(workspace.0.join(PROJECT))
+            .read()
+            .unwrap();
+        let layer = saved.document.inspect()["layers"][0].clone();
+        let bytes = saved
+            .document
+            .asset_png(layer["raster"]["asset"].as_str().unwrap())
+            .unwrap();
+        let (width, height, pixels) = decode_rgba_png(bytes);
+        assert_eq!((width, height), (2, 2));
+        (layer, pixels)
+    };
+    let (initial, pixels) = read();
+    assert_eq!(pixels, original.repeat(4));
+    let original_id = initial["raster"]["asset"].as_str().unwrap();
+    let mut revision = 0;
+
+    for (flags, expected) in [
+        (&["--exposure", "1"][..], [88, 175, 255, 128]),
+        (&["--exposure", "-20"][..], [0, 0, 0, 128]),
+        (&["--exposure", "20"][..], [255, 255, 255, 128]),
+        (&["--posterize", "2"][..], [0, 255, 255, 128]),
+        (&["--posterize", "4"][..], [85, 170, 255, 128]),
+        (&["--posterize", "255"][..], [63, 127, 223, 128]),
+        (&["--threshold", "1"][..], [255, 255, 255, 128]),
+        (&["--threshold", "120"][..], [0, 0, 0, 128]),
+        (&["--threshold", "255"][..], [0, 0, 0, 128]),
+        (&["--desaturate"][..], [144, 144, 144, 128]),
+        (&["--invert"][..], [191, 127, 31, 128]),
+    ] {
+        let expected_revision = revision.to_string();
+        let mut args = vec!["adjust", PROJECT, "@selection"];
+        args.extend_from_slice(flags);
+        args.extend_from_slice(&["--if-revision", &expected_revision]);
+        revision += 1;
+        assert_eq!(
+            photo(&args),
+            serde_json::json!({"revision":revision,"action":"adjust"})
+        );
+        let (adjusted, pixels) = read();
+        assert_eq!(pixels, expected.repeat(4), "{flags:?}");
+        assert_eq!(adjusted["raster"]["original"], original_id);
+        assert_ne!(adjusted["raster"]["asset"], original_id);
+
+        revision += 1;
+        assert_eq!(
+            photo(&["adjust", PROJECT, "@selection", "--reset"])["revision"],
+            revision
+        );
+        assert_eq!(read(), (initial.clone(), original.repeat(4)));
+    }
+
+    photo(&["undo", PROJECT]);
+    let (layer, pixels) = read();
+    assert_eq!(layer["raster"]["original"], original_id);
+    assert_eq!(pixels, [191, 127, 31, 128].repeat(4));
+    photo(&["redo", PROJECT]);
+    assert_eq!(read(), (initial, original.repeat(4)));
+}
+
+#[test]
+fn rejects_invalid_photo_adjustments_without_writing() {
+    let workspace = Workspace::new();
+    fs::write(
+        workspace.0.join("source.png"),
+        support::photo_png([64, 128, 224, 255]),
+    )
+    .unwrap();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    photo(&["import", PROJECT, "source.png"]);
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "vector",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "1",
+        "--height",
+        "1",
+    ]);
+    let file = workspace.0.join(PROJECT);
+    let unchanged = |args: &[&str]| {
+        let before = fs::read(&file).unwrap();
+        workspace.workspace_fails("photo", args);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    };
+    for flags in [
+        &[][..],
+        &["--invert", "--desaturate"][..],
+        &["--reset", "true"][..],
+        &["--exposure", "NaN"][..],
+        &["--exposure", "-21"][..],
+        &["--exposure", "20.5"][..],
+        &["--posterize", "1"][..],
+        &["--posterize", "256"][..],
+        &["--posterize", "3.5"][..],
+        &["--threshold", "0"][..],
+        &["--threshold", "256"][..],
+        &["--invert", "--if-revision", "0"][..],
+    ] {
+        let mut args = vec!["adjust", PROJECT, "image-1"];
+        args.extend_from_slice(flags);
+        unchanged(&args);
+    }
+    unchanged(&["adjust", PROJECT, "vector", "--invert"]);
+    unchanged(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"adjust","id":"image-1","adjustment":{"kind":"invert"}},{"op":"adjust","id":"vector","adjustment":{"kind":"invert"}}]"#,
+    ]);
+    photo(&["set", PROJECT, "image-1", "--locked", "true"]);
+    unchanged(&["adjust", PROJECT, "image-1", "--invert"]);
+}

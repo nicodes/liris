@@ -23,7 +23,7 @@ use path::PathData;
 pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 pub use raster::PNG_IMPORT_MAX_BYTES;
-use raster::{AssetRecord, Assets, Raster};
+use raster::{Adjustment, AssetRecord, Assets, Raster};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "DocumentData")]
@@ -260,6 +260,10 @@ enum Change {
     Unclip {
         id: String,
     },
+    Adjust {
+        id: String,
+        adjustment: Adjustment,
+    },
     Boolean {
         id: String,
         mode: BooleanMode,
@@ -312,7 +316,8 @@ impl Change {
             | Self::Ungroup { id, .. }
             | Self::Transform { id, .. }
             | Self::Clip { id, .. }
-            | Self::Unclip { id, .. } => Some(id),
+            | Self::Unclip { id, .. }
+            | Self::Adjust { id, .. } => Some(id),
             Self::Boolean { .. }
             | Self::AddBoard { .. }
             | Self::SetBoard { .. }
@@ -381,6 +386,7 @@ impl Document {
         changes: impl IntoIterator<Item = Result<Change, String>>,
     ) -> Result<Self, String> {
         let mut candidate = self.clone();
+        let mut processed_pixels = 0;
         for (index, change) in changes.into_iter().enumerate() {
             let result = change.and_then(|mut change| {
                 if let Some(id) = change.layer_or_group_id_mut()
@@ -396,12 +402,15 @@ impl Document {
                     }
                     _ => {}
                 }
-                candidate.apply(change)?;
+                candidate.apply(change, &mut processed_pixels)?;
                 candidate.validate_hierarchy()
             });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
         candidate.assets = candidate.assets.referenced_by(&candidate.layers)?;
+        if !candidate.assets.within_limits() {
+            return Err("document exceeds the embedded PNG asset limit".into());
+        }
         Ok(candidate)
     }
 
@@ -478,7 +487,7 @@ impl Document {
         Ok(output)
     }
 
-    fn apply(&mut self, change: Change) -> Result<(), String> {
+    fn apply(&mut self, change: Change, processed_pixels: &mut u64) -> Result<(), String> {
         match change {
             Change::Create {
                 kind,
@@ -645,6 +654,9 @@ impl Document {
             Change::Clip { id, mask } => self.set_clip(&id, Some(mask))?,
             Change::Unclip { id } => self.set_clip(&id, None)?,
             Change::Boolean { id, mode, members } => self.combine(id, mode, members)?,
+            Change::Adjust { id, adjustment } => {
+                self.adjust_raster(&id, adjustment, processed_pixels)?
+            }
             Change::AddBoard {
                 id,
                 name,

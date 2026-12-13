@@ -13,6 +13,9 @@ use sha2::{Digest, Sha256};
 use super::{Document, FillRule, Layer, Shape, valid_layer_id};
 use crate::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, png_render::encode_png};
 
+mod adjust;
+pub(crate) use adjust::Adjustment;
+
 /// Maximum compressed size for a PNG accepted by Photo.
 pub const PNG_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ASSETS: usize = 128;
@@ -24,6 +27,12 @@ pub(super) type RasterIds = BTreeMap<String, String>;
 #[serde(deny_unknown_fields)]
 pub(super) struct Raster {
     pub(super) asset: String,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    original: Option<String>,
     pub(super) width: u32,
     pub(super) height: u32,
 }
@@ -122,18 +131,17 @@ impl Assets {
     pub(super) fn referenced_by(&self, layers: &[Layer]) -> Result<Self, String> {
         let mut referenced = BTreeMap::new();
         for raster in layers.iter().filter_map(|layer| layer.raster.as_ref()) {
-            let image = self
-                .0
-                .get(&raster.asset)
-                .ok_or_else(|| format!("missing raster asset {:?}", raster.asset))?;
-            if (raster.width, raster.height) != (image.width, image.height) {
-                return Err(format!(
-                    "raster dimensions do not match asset {:?}",
-                    raster.asset
-                ));
-            }
-            if !referenced.contains_key(&raster.asset) {
-                referenced.insert(raster.asset.clone(), image.clone());
+            for asset in raster.references() {
+                let image = self
+                    .0
+                    .get(asset)
+                    .ok_or_else(|| format!("missing raster asset {asset:?}"))?;
+                if (raster.width, raster.height) != (image.width, image.height) {
+                    return Err(format!("raster dimensions do not match asset {asset:?}"));
+                }
+                if !referenced.contains_key(asset) {
+                    referenced.insert(asset.to_owned(), image.clone());
+                }
             }
         }
         Ok(Self(referenced))
@@ -204,10 +212,14 @@ fn validate_dimensions(width: u32, height: u32) -> Result<(), String> {
 
 impl Raster {
     pub(super) fn validate(&self) -> Result<(), String> {
-        if !valid_digest(&self.asset) {
+        if self.references().any(|asset| !valid_digest(asset)) {
             return Err("invalid raster asset digest".into());
         }
         validate_dimensions(self.width, self.height)
+    }
+
+    fn references(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.asset.as_str()).chain(self.original.as_deref())
     }
 
     pub(super) fn pixels(&self) -> u64 {
@@ -299,8 +311,8 @@ fn open_png(bytes: &[u8], stored: bool) -> Result<Reader<BufReader<Cursor<&[u8]>
     Ok(reader)
 }
 
-fn normalized_png(bytes: &[u8]) -> Result<Image, String> {
-    let mut reader = open_png(bytes, false)?;
+fn decode_rgba(bytes: &[u8], stored: bool) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut reader = open_png(bytes, stored)?;
     let (width, height) = (reader.info().width, reader.info().height);
     let pixels = pixel_count(width, height) as usize;
     let mut rgba = Vec::new();
@@ -320,6 +332,15 @@ fn normalized_png(bytes: &[u8]) -> Result<Image, String> {
             rgba[4 * index..4 * index + 4].copy_from_slice(&rgb);
         }
     }
+    Ok((width, height, rgba))
+}
+
+fn normalized_png(bytes: &[u8]) -> Result<Image, String> {
+    let (width, height, rgba) = decode_rgba(bytes, false)?;
+    encode_image(width, height, rgba)
+}
+
+fn encode_image(width: u32, height: u32, rgba: Vec<u8>) -> Result<Image, String> {
     let png = encode_png(width, height, rgba)?;
     if png.len() > PNG_IMPORT_MAX_BYTES {
         return Err("normalized PNG exceeds the 16 MiB asset byte limit".into());
@@ -351,6 +372,7 @@ impl Placement {
         }
         let raster = Raster {
             asset: digest(&image.png),
+            original: None,
             width: image.width,
             height: image.height,
         };

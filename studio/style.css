@@ -359,3 +359,16 @@ dialog button{background:#ffffff0d}
 .photo-tools button:not(.cta){background:var(--input)}
 .photo-tools button:not(.cta):hover{background:var(--hover)}
 #inspector .photo-mobile{width:100%}
+
+.raster-adjustments fieldset{display:grid;gap:7px;margin:0;padding:0;border:0;min-width:0}
+.adjustment-field{display:grid;grid-template-columns:minmax(0,1fr) minmax(68px,1fr);align-items:center;gap:7px;font-size:11px}
+.adjustment-field label{color:var(--muted)}
+.adjustment-field small{display:block;font-size:9px;margin-top:2px}
+.adjustment-field :is(select,input){width:100%;min-width:0;padding:6px 7px;line-height:1.2;background:var(--input);
+  color:var(--ink);border:1px solid var(--line);border-radius:5px;font:inherit}
+.adjustment-field select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.adjustment-actions{display:flex;gap:4px;flex-wrap:wrap}
+.adjustment-actions button,.adjustment-stale button{padding:6px 7px;font-size:11px}
+.adjustment-actions button:not(.cta),.adjustment-stale button{background:var(--input)}
+.raster-adjustments p{font-size:11px;line-height:1.4;margin-top:7px}
+.adjustment-stale button{margin-top:5px}
