@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 60ac2250721737663e5e85c0bf425830dacfcb0fa3aef78303954d8e4aeb60d8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1a63fb383b68674ba84ea917f8db40cdea84680a0d716a35168fa12babd8cce1 -->
 
 # Liris
 
@@ -53,12 +53,15 @@ liris draw create lake.json rectangle window --x 100 --y 60 --width 760 --height
 liris draw group lake.json framed landscape window
 liris draw clip lake.json framed window
 liris draw inspect lake.json framed
+liris draw bounds lake.json framed
 liris draw export lake.json framed.svg
 liris draw unclip lake.json framed
 liris draw ungroup lake.json framed
 ```
 
 Use exactly one of `--translate X,Y`, `--rotate DEGREES`, `--scale X,Y` or `--matrix a,b,c,d,e,f` with `transform`. Transforms apply in the parent's coordinate space. Positive angles turn clockwise. Rotations and scaling use the origin (0, 0) by default. The six matrix numbers follow SVG order. Use `inspect` to read the accumulated matrix on an individual object.
+
+Use `liris draw bounds PROJECT ID` to measure a layer, group or `@selection`. The response gives the saved revision and the axis-aligned box in document pixels after all transforms. Measurements include hidden and locked geometry and exclude stroke width. A clipped group returns the bounds of its mask. Query a child directly for its full bounds before clipping.
 
 Clipping uses a shape or path directly inside the group. It clears the mask's fill and stroke and moves it behind the other members. You can set a new fill behind the artwork or stroke in front. Releasing the clip keeps its current paint. Undo the clip to restore the earlier paint and order. Unclip before ungrouping. Ungrouping carries transforms over to the children. Keep the native project to preserve editable groups and masks.
 

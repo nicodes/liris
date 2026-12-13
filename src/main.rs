@@ -41,6 +41,7 @@ const VERBS: &[&str] = &[
     "select",
     "selection",
     "inspect",
+    "bounds",
     "move",
     "points",
     "move-point",
@@ -131,6 +132,12 @@ fn describe(verb: &str) -> Result<Value> {
             vec![],
             "[ID]",
             "drawing.json".into(),
+        ),
+        "bounds" => (
+            vec![argument("id", "layer-or-group-id", true)],
+            vec![],
+            "ID",
+            "drawing.json mark".into(),
         ),
         "move" => (
             vec![layer()],
@@ -239,7 +246,15 @@ fn describe(verb: &str) -> Result<Value> {
     positionals.extend(arguments);
     if !matches!(
         verb,
-        "new" | "import" | "selection" | "inspect" | "points" | "export" | "describe" | "help"
+        "new"
+            | "import"
+            | "selection"
+            | "inspect"
+            | "bounds"
+            | "points"
+            | "export"
+            | "describe"
+            | "help"
     ) {
         options.push(option("if-revision", "nonnegative-integer", false));
     }
@@ -259,6 +274,12 @@ fn describe(verb: &str) -> Result<Value> {
             description["coordinates"] = json!(
                 "Coordinates are local to the path. Segment indices count all commands including M and Z. Point indices count coordinate pairs in each command, with the anchor last. Both indices start at zero."
             );
+        }
+        "bounds" => {
+            description["coordinates"] = json!(
+                "Axis-aligned bounds in document pixels, including hidden and locked geometry and excluding strokes. A clipped group uses its mask geometry. Query a child directly to measure its geometry before clipping."
+            );
+            description["response"] = json!(["revision", "id", "x", "y", "width", "height"]);
         }
         "create" | "set" => {
             description["paint"] = json!(
@@ -340,7 +361,7 @@ fn help() -> Value {
         "coordinates":"Pixels from the top left. Reorder index 0 is the back layer.",
         "paint_options":"--fill PAINT --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none.",
         "path_options":"Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use liris draw points to inspect path points, liris draw move-point to edit a local coordinate pair, and liris draw set --d to replace path geometry.",
-        "group_options":"Use liris draw inspect to inspect a layer or group. A clip mask is a direct child layer of the group. Selection remains on layers.",
+        "group_options":"Use liris draw inspect for layer or group data and liris draw bounds for document-space geometry. A clip mask is a direct child layer of the group. Selection remains on layers.",
         "edit_options":"--if-revision N rejects stale writes. Use @selection for the active layer ID.",
         "example_batch":serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap()
     })
@@ -576,7 +597,10 @@ fn run() -> Result<Option<Value>> {
         input.drain(i..i + 2);
     }
     let args = &input[..];
-    let read_only = matches!(op.as_str(), "selection" | "inspect" | "points" | "export");
+    let read_only = matches!(
+        op.as_str(),
+        "selection" | "inspect" | "bounds" | "points" | "export"
+    );
     let creates_project = matches!(op.as_str(), "new" | "import");
     if expected.is_some() && (read_only || creates_project) {
         return Err("Revision checks apply to edits only".into());
@@ -612,8 +636,16 @@ fn run() -> Result<Option<Value>> {
     }
     if read_only {
         let snapshot = project.read().map_err(|e| e.to_string())?;
-        let document = snapshot.document.inspect();
         let revision = snapshot.revision;
+        if op == "bounds" {
+            let [id] = args else {
+                return Err("Expected liris draw bounds PROJECT ID".into());
+            };
+            let mut info = json!(snapshot.document.bounds(id)?);
+            info["revision"] = json!(revision);
+            return Ok(Some(info));
+        }
+        let document = snapshot.document.inspect();
         return match (op.as_str(), args) {
             ("inspect", []) => {
                 let mut info = document;

@@ -75,7 +75,7 @@ impl PathData {
         Ok(())
     }
 
-    fn segments(&self) -> Vec<Segment> {
+    pub(super) fn segments(&self) -> Vec<Segment> {
         parse(&self.0).expect("path data is validated at construction and on edits")
     }
 }
@@ -89,13 +89,13 @@ impl TryFrom<String> for PathData {
     }
 }
 
-struct Segment {
-    command: u8,
-    coordinates: Vec<Coordinate>,
+pub(super) struct Segment {
+    pub(super) command: u8,
+    pub(super) coordinates: Vec<Coordinate>,
 }
 
-struct Coordinate {
-    value: f64,
+pub(super) struct Coordinate {
+    pub(super) value: f64,
     span: Range<usize>,
 }
 

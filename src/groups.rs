@@ -71,18 +71,18 @@ pub(super) struct Group {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Node {
+pub(super) enum Node {
     Layer(usize),
     Group(usize),
 }
 
-struct Hierarchy<'a> {
-    nodes: HashMap<&'a str, Node>,
-    parents: HashMap<&'a str, usize>,
+pub(super) struct Hierarchy<'a> {
+    pub(super) nodes: HashMap<&'a str, Node>,
+    pub(super) parents: HashMap<&'a str, usize>,
 }
 
 impl<'a> Hierarchy<'a> {
-    fn new(document: &'a Document) -> Result<Self, String> {
+    pub(super) fn new(document: &'a Document) -> Result<Self, String> {
         let mut nodes = HashMap::new();
         for (index, layer) in document.layers.iter().enumerate() {
             if nodes

@@ -5,10 +5,12 @@ use std::{collections::HashSet, fmt::Write};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+mod bounds;
 mod groups;
 mod path;
 mod project;
 mod svg_import;
+pub use bounds::Bounds;
 use groups::{Group, Matrix};
 use path::PathData;
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};

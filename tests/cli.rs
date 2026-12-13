@@ -1191,3 +1191,147 @@ fn rejects_invalid_group_and_transform_edits_without_writing() {
         assert_eq!(fs::read(&path).unwrap(), before);
     }
 }
+
+fn assert_bounds(bounds: &Value, id: &str, revision: u64, expected: [f64; 4]) {
+    assert_eq!(bounds["id"], id);
+    assert_eq!(bounds["revision"], revision);
+    for (axis, expected) in ["x", "y", "width", "height"].into_iter().zip(expected) {
+        let actual = bounds[axis]
+            .as_f64()
+            .unwrap_or_else(|| panic!("missing numeric {axis} in {bounds}"));
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "{axis}: {actual} != {expected}"
+        );
+    }
+}
+
+#[test]
+fn bounds_measure_transformed_layers_groups_and_mask_geometry() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let changes = serde_json::json!([
+        {"op":"create","kind":"rectangle","id":"rect","x":10,"y":15,"width":86,"height":48},
+        {"op":"create","kind":"ellipse","id":"ellipse","x":53,"y":3,"width":48,"height":44},
+        {"op":"group","id":"gridpair","members":["rect","ellipse"]},
+        {"op":"transform","id":"gridpair","matrix":[0,0.75,-0.75,0,120,5]},
+        {"op":"set","id":"ellipse","visible":false,"locked":true,"stroke":"#abc","stroke_width":20},
+        {"op":"select","id":"ellipse"}
+    ])
+    .to_string();
+    workspace.ok(&["apply", PROJECT, &changes]);
+    let before = workspace.inspect();
+    assert_bounds(
+        &workspace.ok(&["bounds", PROJECT, "gridpair"]),
+        "gridpair",
+        1,
+        [72.75, 12.5, 45.0, 68.25],
+    );
+    assert_bounds(
+        &workspace.ok(&["bounds", PROJECT, "@selection"]),
+        "ellipse",
+        1,
+        [84.75, 44.75, 33.0, 36.0],
+    );
+    assert_bounds(
+        &workspace.ok(&["bounds", PROJECT, "rect"]),
+        "rect",
+        1,
+        [72.75, 12.5, 36.0, 64.5],
+    );
+    assert_eq!(before, workspace.inspect());
+    workspace.fails(&["bounds", PROJECT, "missing"]);
+    workspace.fails(&["bounds", PROJECT, "rect", "--if-revision", "1"]);
+
+    let changes = serde_json::json!([
+        {"op":"set","id":"ellipse","locked":false},
+        {"op":"create","kind":"rectangle","id":"mask","x":40,"y":20,"width":50,"height":55},
+        {"op":"group","id":"parent","members":["gridpair","mask"]},
+        {"op":"clip","id":"parent","mask":"mask"},
+        {"op":"transform","id":"parent","matrix":[1,0,0,1,14,-6]},
+        {"op":"set","id":"mask","stroke":"#abc","stroke_width":23},
+        {"op":"create","kind":"rectangle","id":"other","x":60,"y":25,"width":5,"height":5},
+        {"op":"group","id":"outer","members":["parent","other"]}
+    ])
+    .to_string();
+    workspace.ok(&["apply", PROJECT, &changes]);
+    for id in ["parent", "outer", "mask"] {
+        assert_bounds(
+            &workspace.ok(&["bounds", PROJECT, id]),
+            id,
+            2,
+            [54.0, 14.0, 50.0, 55.0],
+        );
+    }
+    assert_bounds(
+        &workspace.ok(&["bounds", PROJECT, "rect"]),
+        "rect",
+        2,
+        [86.75, 6.5, 36.0, 64.5],
+    );
+}
+
+#[test]
+fn bounds_use_curve_extrema_and_the_transformed_ellipse() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let changes = serde_json::json!([
+        {"op":"create","kind":"path","id":"quadratic","x":10,"y":20,"width":40,"height":40,
+         "d":"M0 0 Q20 40 40 0 M900 900"},
+        {"op":"transform","id":"quadratic","matrix":[1,0,1,1,0,0]},
+        {"op":"create","kind":"path","id":"cubic","x":0,"y":0,"width":60,"height":60,
+         "d":"M0 0 C0 60 60 60 60 0 Z L-5 -2 M999 999"},
+        {"op":"transform","id":"cubic","matrix":[0,1,-1,0,0,0]},
+        {"op":"create","kind":"ellipse","id":"oval","x":0,"y":0,"width":12,"height":16},
+        {"op":"transform","id":"oval","matrix":[1,1,1,-1,0,0]},
+        {"op":"create","kind":"path","id":"line","x":0,"y":0,"width":10,"height":10,"d":"M2 6 L8 6"},
+        {"op":"set","id":"line","width":20,"height":5},
+        {"op":"create","kind":"path","id":"s_curve","x":0,"y":0,"width":30,"height":30,"d":"M0 0 C10 30 20 -30 30 0"}
+    ])
+    .to_string();
+    workspace.ok(&["apply", PROJECT, &changes]);
+    for (id, expected) in [
+        ("quadratic", [30.0, 20.0, 45.0, 20.0]),
+        ("cubic", [-45.0, -5.0, 47.0, 65.0]),
+        ("oval", [4.0, -12.0, 20.0, 20.0]),
+        ("line", [4.0, 3.0, 12.0, 0.0]),
+        (
+            "s_curve",
+            [0.0, -5.0 * 3.0_f64.sqrt(), 30.0, 10.0 * 3.0_f64.sqrt()],
+        ),
+    ] {
+        assert_bounds(&workspace.ok(&["bounds", PROJECT, id]), id, 1, expected);
+    }
+
+    let description = workspace.ok(&["describe", "bounds"]);
+    assert_eq!(description["syntax"], "ID");
+    assert_eq!(description["options"], serde_json::json!([]));
+    assert_eq!(
+        description["response"],
+        serde_json::json!(["revision", "id", "x", "y", "width", "height"])
+    );
+    assert_eq!(workspace.ok(&["help"])["commands"]["bounds"], "ID");
+    workspace.fails(&["bounds", PROJECT, "@selection"]);
+}
+
+#[test]
+fn bounds_handle_extreme_coordinates_without_nonfinite_json() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let changes = serde_json::json!([
+        {"op":"create","kind":"path","id":"wide_curve","x":0,"y":0,"width":10,"height":10,
+         "d":"M1e308 0 Q-1e308 2 1e308 0"},
+        {"op":"create","kind":"path","id":"outside_range","x":0,"y":0,"width":10,"height":10,
+         "d":"M-1e308 0 L1e308 0"}
+    ])
+    .to_string();
+    workspace.ok(&["apply", PROJECT, &changes]);
+    assert_bounds(
+        &workspace.ok(&["bounds", PROJECT, "wide_curve"]),
+        "wide_curve",
+        1,
+        [0.0, 0.0, 1e308, 1.0],
+    );
+    workspace.fails(&["bounds", PROJECT, "outside_range"]);
+    assert_eq!(workspace.inspect()["revision"], 1);
+}
