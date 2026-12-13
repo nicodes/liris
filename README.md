@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8c236b5147d8cc313b2775c9e403376ccfb716205b3752a82c6a123e67e5a06c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 47d0f3d4d9017b3575fd6e9a73671094fd89689eacc7442ac9c699e645534228 -->
 
 # Liris
 
@@ -55,7 +55,7 @@ The importer accepts UTF-8 SVG up to 4 MiB with whole or fractional viewport dim
 
 ## Edit gradient fills
 
-In Draw, select a shape and choose **Linear gradient** or **Radial gradient** under **Fill**. Select a stop to edit its color, position and opacity. Use **Geometry** for direction, coordinates and spread. Choose **Apply fill** to save the edits together or **Discard** to revert the preview.
+In Draw, select a shape and choose **Linear** or **Radial** under **Fill**. Select a stop to edit its color, position and opacity. Use **Geometry** for direction, coordinates and spread. Choose **Apply fill** to save the edits together or **Discard** to revert the preview.
 
 ```sh
 liris draw set imported.json ridge --gradient '{"kind":"linear","x1":0,"y1":0,"x2":0,"y2":1,"stops":[{"offset":0,"color":"#77977c"},{"offset":0.55,"color":"#2b6963"},{"offset":1,"color":"#123643"}]}'
