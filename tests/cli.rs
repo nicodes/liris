@@ -2452,3 +2452,154 @@ fn rejects_invalid_photo_adjustments_without_writing() {
     photo(&["set", PROJECT, "image-1", "--locked", "true"]);
     unchanged(&["adjust", PROJECT, "image-1", "--invert"]);
 }
+
+#[test]
+fn fits_canvas_to_overlapping_painted_artwork_without_moving_layers() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    canvas(&["new", PROJECT, "--width", "40", "--height", "30"]);
+    let edits = r##"[
+        {"op":"create","kind":"rectangle","id":"inside","x":6.25,"y":7.5,"width":8.1,"height":4.2,"stroke":"#660022","stroke_width":2,"locked":true},
+        {"op":"create","kind":"rectangle","id":"edge","x":38,"y":11,"width":7.5,"height":3.25},
+        {"op":"create","kind":"rectangle","id":"touching","x":40,"y":18,"width":4,"height":5},
+        {"op":"create","kind":"rectangle","id":"outside","x":60,"y":40,"width":10,"height":10},
+        {"op":"create","kind":"rectangle","id":"hidden","x":1,"y":1,"width":30,"height":28,"visible":false},
+        {"op":"add_board","id":"second","name":"Second board","x":50,"y":40,"width":20,"height":20}
+    ]"##;
+    canvas(&["apply", PROJECT, edits]);
+    let before = workspace.inspect();
+
+    let info = canvas(&["describe", "fit-board"]);
+    assert_eq!(info, canvas(&["fit-board", "--help"]));
+    assert_eq!(canvas(&["help"])["commands"]["fit-board"], info["syntax"]);
+    assert_eq!(info["options"][0]["name"], "--target");
+    assert_eq!(info["options"][1]["name"], "--if-revision");
+    assert_eq!(
+        info["batch_example"][0],
+        serde_json::json!({"op":"fit_board","id":"main"})
+    );
+    assert!(
+        canvas(&["describe", "apply"])["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("fit_board"))
+    );
+
+    assert_eq!(
+        canvas(&["fit-board", PROJECT, "main", "--if-revision", "1"]),
+        serde_json::json!({"revision":2,"action":"fit-board"})
+    );
+    let boards = canvas(&["boards", PROJECT]);
+    assert_board_frame(&boards["boards"][0], [5.25, 6.5, 41.0, 8.0]);
+    assert_eq!(boards["boards"][1], before["artboards"][1]);
+    assert_eq!(workspace.inspect()["layers"], before["layers"]);
+
+    canvas(&["export", PROJECT, "fitted.svg", "--board", "main"]);
+    let svg = fs::read_to_string(workspace.0.join("fitted.svg")).unwrap();
+    assert!(svg.contains(r#"viewBox="5.25 6.5 41 8""#));
+    canvas(&["render", PROJECT, "fitted.png", "--board", "main"]);
+    let (width, height, _) = decode_rgba_png(&fs::read(workspace.0.join("fitted.png")).unwrap());
+    assert_eq!((width, height), (41, 8));
+
+    canvas(&["undo", PROJECT, "--if-revision", "2"]);
+    let restored = workspace.inspect();
+    assert_eq!(restored["artboards"], before["artboards"]);
+    assert_eq!(restored["layers"], before["layers"]);
+}
+
+fn assert_board_frame(board: &Value, expected: [f64; 4]) {
+    for (key, value) in ["x", "y", "width", "height"].into_iter().zip(expected) {
+        assert!(
+            (board[key].as_f64().expect("numeric board frame") - value).abs() < 1e-8,
+            "unexpected board frame: {board}"
+        );
+    }
+}
+
+#[test]
+fn fits_canvas_to_explicit_groups_and_selection_outside_the_board() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    canvas(&["new", PROJECT, "--width", "40", "--height", "30"]);
+    let edits = r#"[
+        {"op":"create","kind":"rectangle","id":"art","x":0,"y":0,"width":20,"height":20},
+        {"op":"create","kind":"rectangle","id":"mask","x":3.25,"y":4.5,"width":8.25,"height":5.75},
+        {"op":"group","id":"clipped","members":["art","mask"]},
+        {"op":"clip","id":"clipped","mask":"mask"},
+        {"op":"transform","id":"clipped","matrix":[1,0,0,1,70.5,80.75]},
+        {"op":"create","kind":"rectangle","id":"marker","x":-16.25,"y":-8.5,"width":3.5,"height":4.25}
+    ]"#;
+    canvas(&["apply", PROJECT, edits]);
+
+    let file = workspace.0.join(PROJECT);
+    let unchanged = |args: &[&str]| {
+        let before = fs::read(&file).unwrap();
+        workspace.workspace_fails("canvas", args);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    };
+    for args in [
+        &["fit-board", PROJECT, "main"][..],
+        &["fit-board", PROJECT, "main", "--target", "@selection"][..],
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"select","id":"marker"},{"op":"fit_board","id":"main","target":"@selection"}]"#,
+        ][..],
+        &["fit-board", PROJECT, "main", "--target", "missing"][..],
+        &["fit-board", PROJECT, "missing", "--target", "clipped"][..],
+        &[
+            "fit-board",
+            PROJECT,
+            "main",
+            "--target",
+            "clipped",
+            "--if-revision",
+            "0",
+        ][..],
+        &["fit-board", PROJECT, "main", "--target"][..],
+        &[
+            "fit-board",
+            PROJECT,
+            "main",
+            "--target",
+            "marker",
+            "--target",
+            "clipped",
+        ][..],
+    ] {
+        unchanged(args);
+    }
+    canvas(&["set-board", PROJECT, "main", "--locked", "true"]);
+    unchanged(&["fit-board", PROJECT, "main", "--target", "clipped"]);
+    canvas(&["set-board", PROJECT, "main", "--locked", "false"]);
+
+    let before = workspace.inspect();
+    canvas(&[
+        "fit-board",
+        PROJECT,
+        "main",
+        "--target",
+        "clipped",
+        "--if-revision",
+        "3",
+    ]);
+    assert_board_frame(
+        &canvas(&["boards", PROJECT])["boards"][0],
+        [73.75, 85.25, 9.0, 6.0],
+    );
+    workspace.ok(&["select", PROJECT, "marker"]);
+    canvas(&["fit-board", PROJECT, "main", "--target", "@selection"]);
+    assert_board_frame(
+        &canvas(&["boards", PROJECT])["boards"][0],
+        [-16.25, -8.5, 4.0, 5.0],
+    );
+    let fitted = workspace.inspect();
+    assert_eq!(fitted["layers"], before["layers"]);
+    assert_eq!(fitted["groups"], before["groups"]);
+    assert_eq!(fitted["selection"], "marker");
+    canvas(&["undo", PROJECT]);
+    assert_board_frame(
+        &canvas(&["boards", PROJECT])["boards"][0],
+        [73.75, 85.25, 9.0, 6.0],
+    );
+}

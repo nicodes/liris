@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8866be0570944dfab7ba71b3e34194023ab33622aa35ce323cd3026c97aac806 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 25e0a51d8edb3d9015188f5713b3083c1e6a53499a2bd82dfcd1c05f5a5495f4 -->
 
 # Liris
 
@@ -111,6 +111,19 @@ liris canvas remove-board lake.json detail
 Use an ID of up to 128 ASCII characters, starting with a letter or underscore and containing letters, digits, underscores, periods or hyphens. Artboard names may contain spaces. Width and height are positive whole pixels. Unlock a locked board before changing it. Keep at least one board.
 
 Reordering uses zero-based indices. SVG export defaults to the first board. Use `--board ID` to export one viewport, or `--range 1-3,5` for one-based board numbers in document order. Ranges require a new directory and write one SVG per board. Each output filename starts with its board number. If a later file fails, the directory retains completed exports. Keep the project file to preserve the full set of artboards.
+
+### Fit an artboard to artwork
+
+In Canvas choose **Fit to artwork** for the full bounds of artwork overlapping the active frame. Hidden and unpainted layers are excluded. A layer with opacity zero still counts if its visibility is on. Objects that only touch the frame edge are excluded. **Fit to selection** uses the saved selection, even outside the frame. Apply or discard any pending edits to the frame first.
+
+```sh
+liris canvas fit-board badge.json main
+liris canvas fit-board lake.json main --target sun
+liris canvas boards lake.json
+liris canvas undo lake.json
+```
+
+Omit `--target` for overlapping artwork. Give a layer ID, group ID or `@selection` to fit a specific object. The fit includes strokes and transforms and uses the mask bounds for clipped groups. Images include transparent margins. Origins can be fractional. Width and height round up to whole pixels. Fitting changes the frame and leaves layer coordinates untouched.
 
 ## Render a PNG
 

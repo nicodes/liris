@@ -137,7 +137,7 @@ impl<'a> Hierarchy<'a> {
         Ok(Self { nodes, parents })
     }
 
-    fn roots(&self, document: &'a Document) -> Result<Vec<&'a str>, String> {
+    pub(super) fn roots(&self, document: &'a Document) -> Result<Vec<&'a str>, String> {
         let mut roots = Vec::new();
         let mut seen = HashSet::new();
         for layer in &document.layers {

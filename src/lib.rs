@@ -292,6 +292,11 @@ enum Change {
         #[serde(default, deserialize_with = "present")]
         locked: Option<bool>,
     },
+    FitBoard {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        target: Option<String>,
+    },
     RemoveBoard {
         id: String,
     },
@@ -321,6 +326,7 @@ impl Change {
             Self::Boolean { .. }
             | Self::AddBoard { .. }
             | Self::SetBoard { .. }
+            | Self::FitBoard { .. }
             | Self::RemoveBoard { .. }
             | Self::ReorderBoard { .. } => None,
         }
@@ -397,6 +403,12 @@ impl Document {
                 match &mut change {
                     Change::Group { members, .. } => self.resolve_member_selections(members)?,
                     Change::Boolean { members, .. } => self.resolve_member_selections(members)?,
+                    Change::FitBoard {
+                        target: Some(target),
+                        ..
+                    } if target == "@selection" => {
+                        *target = self.resolve_selection(target)?.to_owned();
+                    }
                     Change::Clip { mask, .. } if mask == "@selection" => {
                         *mask = self.resolve_selection(mask)?.to_owned();
                     }
@@ -696,6 +708,7 @@ impl Document {
                     },
                 )?;
             }
+            Change::FitBoard { id, target } => self.fit_board(&id, target.as_deref())?,
             Change::RemoveBoard { id } => self.remove_board(&id)?,
             Change::ReorderBoard { id, index } => self.reorder_board(&id, index)?,
         }

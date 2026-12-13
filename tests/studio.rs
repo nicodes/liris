@@ -1129,3 +1129,87 @@ fn adjusts_one_raster_across_studio_and_cli_using_shared_history() {
     assert_eq!(restored["layers"][0]["raster"]["asset"], original);
     assert!(restored["layers"][0]["raster"].get("original").is_none());
 }
+
+#[test]
+fn shared_canvas_fit_updates_studio_view_and_exports_without_moving_layers() {
+    use resvg::tiny_skia::Pixmap;
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({
+        "revision":0,
+        "changes":[
+            {"op":"create","kind":"rectangle","id":"tile","x":3.25,"y":4.5,"width":7.5,"height":5.25,"fill":"#336699"},
+            {"op":"create","kind":"rectangle","id":"outside","x":80.5,"y":45.25,"width":3.25,"height":4.5,"fill":"#993366"},
+        ]
+    })).assert_status(200);
+    let before = studio.get("/state").json();
+    let fit = studio.post(
+        "/apply",
+        json!({
+            "revision":1,"changes":[{"op":"fit_board","id":"main"}]
+        }),
+    );
+    fit.assert_status(200);
+    assert_eq!(fit.json()["revision"], 2);
+    let fitted = studio.get("/state").json();
+    assert_eq!(fitted["layers"], before["layers"]);
+    let board = &fitted["artboards"][0];
+    assert_eq!(board["x"].as_f64(), Some(3.25));
+    assert_eq!(board["y"].as_f64(), Some(4.5));
+    assert_eq!(board["width"], 8);
+    assert_eq!(board["height"], 6);
+    let svg = studio.get("/export.svg?board=main");
+    svg.assert_status(200);
+    assert!(svg.text().contains(r#"viewBox="3.25 4.5 8 6""#));
+    let png = studio.get("/export.png?board=main");
+    png.assert_status(200);
+    let raster = Pixmap::decode_png(&png.body).unwrap();
+    assert_eq!((raster.width(), raster.height()), (8, 6));
+
+    let output = workspace
+        .liris()
+        .args([
+            "canvas",
+            "fit-board",
+            "main.json",
+            "main",
+            "--target",
+            "outside",
+            "--if-revision",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let from_cli = studio.get("/state").json();
+    assert_eq!(from_cli["revision"], 3);
+    assert_eq!(from_cli["layers"], before["layers"]);
+    let board = &from_cli["artboards"][0];
+    assert_eq!(board["x"].as_f64(), Some(80.5));
+    assert_eq!(board["y"].as_f64(), Some(45.25));
+    assert_eq!(board["width"], 4);
+    assert_eq!(board["height"], 5);
+
+    let persisted = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({
+                "revision":2,"changes":[{"op":"fit_board","id":"main","target":"tile"}]
+            }),
+        )
+        .assert_status(409);
+    assert_eq!(fs::read(&studio.project).unwrap(), persisted);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    let undone = studio.get("/state").json();
+    assert_eq!(undone["artboards"], fitted["artboards"]);
+    assert_eq!(undone["layers"], before["layers"]);
+}

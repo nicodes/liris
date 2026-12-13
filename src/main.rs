@@ -353,6 +353,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID --index N",
             "drawing.json cover --index 0".into(),
         ),
+        "fit-board" => (
+            vec![board()],
+            vec![option("target", "layer-or-group-id", false)],
+            "BOARD_ID [--target ID|@selection]",
+            "drawing.json main --target @selection".into(),
+        ),
         "apply" => (
             vec![argument("source", "json-array-or-stdin", true)],
             vec![],
@@ -502,6 +508,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "reorder-board" => {
             description["behavior"] = json!("Index 0 places the board first.");
         }
+        "fit-board" => {
+            description["behavior"] = json!(
+                "Fits an artboard to the full bounds of visible artwork overlapping its current viewport. Artwork entirely outside or only touching an edge is excluded. Specify a layer, group, or @selection with --target to fit artwork outside the viewport. Bounds account for strokes, masks, and transforms. The origin remains fractional and dimensions round up to whole pixels. Artwork does not move."
+            );
+            description["batch_example"] = json!([{"op":"fit_board","id":"main"}]);
+            description["targeted_batch_example"] =
+                json!([{"op":"fit_board","id":"main","target":"@selection"}]);
+        }
         "export" => {
             description["mutually_exclusive"] = json!(["--board", "--range"]);
             description["behavior"] = json!(
@@ -582,7 +596,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "add_board",
                 "set_board",
                 "remove_board",
-                "reorder_board"
+                "reorder_board",
+                "fit_board"
             ]);
             description["batch_example"] =
                 serde_json::from_str::<Value>(batch_example(workspace)).unwrap();
@@ -626,7 +641,7 @@ fn help(workspace: Workspace) -> Value {
         "draw_aliases": ["vector"],
         "commands": command_help(workspace),
         "raster_options":"Use render for PNG snapshots of individual artboards. See render --help for scales, backgrounds, and size limits.",
-        "board_options":"Use liris canvas boards to list stable artboard IDs and document order. Draw, Canvas, and Photo export one artboard by ID or a range by ordinal.",
+        "board_options":"Use liris canvas boards to list stable artboard IDs and document order, and fit-board to fit a viewport to artwork. Draw, Canvas, and Photo export one artboard by ID or a range by ordinal.",
         "example_batch":serde_json::from_str::<Value>(batch_example(workspace)).unwrap()
     });
     if workspace == Workspace::Draw {
@@ -851,6 +866,13 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             properties["id"] = json!(id);
             properties
         }
+        ("fit-board", [id]) => json!({"id":id}),
+        ("fit-board", [id, flag, target]) if flag == "--target" => json!({"id":id,"target":target}),
+        ("fit-board", _) => {
+            return Err(
+                "Expected liris canvas fit-board PROJECT BOARD_ID [--target ID|@selection]".into(),
+            );
+        }
         ("remove-board", [id]) => json!({"id":id}),
         _ => {
             return Err(format!(
@@ -971,7 +993,10 @@ fn run() -> Result<Option<Value>> {
     let op = input.remove(0);
     let project = ProjectFile::new(input.remove(0));
     let mut expected = None;
-    let revision_index = if matches!(op.as_str(), "add-board" | "set-board" | "reorder-board") {
+    let revision_index = if matches!(
+        op.as_str(),
+        "add-board" | "set-board" | "reorder-board" | "fit-board"
+    ) {
         // A board title can contain the literal text of an option.
         (1..input.len())
             .step_by(2)

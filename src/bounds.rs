@@ -5,6 +5,8 @@ use super::{
     groups::{Hierarchy, Matrix, Node},
 };
 
+mod fit;
+
 /// Axis-aligned geometry bounds in document coordinates.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Bounds {
@@ -27,17 +29,7 @@ impl Document {
             .nodes
             .get(id)
             .ok_or_else(|| format!("unknown layer or group {id:?}"))?;
-        let mut ancestors = Vec::new();
-        let mut child = id;
-        while let Some(&parent) = hierarchy.parents.get(child) {
-            let group = &self.groups[parent];
-            ancestors.push(group.transform);
-            child = &group.id;
-        }
-        let parent = ancestors
-            .into_iter()
-            .rev()
-            .try_fold(Matrix::IDENTITY, Matrix::compose)?;
+        let parent = parent_transform(self, &hierarchy, id)?;
         let extent = node_extent(self, &hierarchy, *node, parent)
             .map_err(|error| format!("bounds for {id:?}: {error}"))?;
         let [x, y] = extent.min;
@@ -54,6 +46,24 @@ impl Document {
             height,
         })
     }
+}
+
+fn parent_transform(
+    document: &Document,
+    hierarchy: &Hierarchy<'_>,
+    id: &str,
+) -> Result<Matrix, String> {
+    let mut ancestors = Vec::new();
+    let mut child = id;
+    while let Some(&parent) = hierarchy.parents.get(child) {
+        let group = &document.groups[parent];
+        ancestors.push(group.transform);
+        child = &group.id;
+    }
+    ancestors
+        .into_iter()
+        .rev()
+        .try_fold(Matrix::IDENTITY, Matrix::compose)
 }
 
 fn node_extent(

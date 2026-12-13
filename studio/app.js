@@ -582,6 +582,30 @@ function boardList(board) {
       <small>${item.width} × ${item.height}</small></span>${item.locked ? icon('lock') : ''}</button>`).join('')}</div>`
 }
 
+const savedFitSelection = () => layers.get(doc.selection) || groups.get(doc.selection)
+const hasVisibleArtwork = () => doc.layers.some(layer => layer.visible)
+
+function boardFitTools(board, dirty) {
+  const selection = savedFitSelection()
+  const visible = hasVisibleArtwork()
+  return `<section class="block board-fit" aria-label="Fit artboard">
+    <h3>Fit frame</h3>
+    <fieldset ${board.locked || dirty ? 'disabled' : ''}>
+      <button type="button" data-action="fit-board:artwork" aria-describedby="fit-visible" ${visible ? '' : 'disabled'}>
+        ${icon('maximize')}Fit to artwork
+      </button>
+      <p class="muted" id="fit-visible">${visible ? 'Uses overlapping painted artwork. Hidden layers are excluded.' : 'No visible artwork to fit.'}</p>
+      <button type="button" data-action="fit-board:selection" aria-describedby="fit-selection" ${selection ? '' : 'disabled'}>
+        ${icon('scan')}Fit to selection
+      </button>
+      <p class="muted" id="fit-selection">${selection
+        ? `Saved selection: <strong>${escape(nodeTitle(selection))}</strong> · ${groups.has(selection.id) ? 'Group' : 'Layer'}`
+        : 'Select a layer in Draw or Photo first.'}</p>
+    </fieldset>
+    <p class="muted" data-fit-draft role="status" ${dirty ? '' : 'hidden'}>Apply or discard the frame edits before fitting.</p>
+  </section>`
+}
+
 function boardInspector(board) {
   const boards = artboards(), index = boards.findIndex(item => item.id === board.id), last = boards.length - 1
   const draft = boardDrafts.get(board.id)
@@ -615,6 +639,7 @@ function boardInspector(board) {
       </div>
       <p class="muted">${board.locked ? 'Unlock the artboard to edit its frame.' : 'The frame sets the visible region and SVG export. Artwork stays in place.'}</p>
     </section>
+    ${boardFitTools(board, Boolean(draft))}
     <section class="block board-order"><h3>Order</h3>
       <div class="line"><span class="muted">${index + 1} of ${last + 1}</span><span class="spacer"></span>
         ${ordinal('earlier-board', 'chevron-up', 'Move artboard earlier', board.locked || index <= 0)}
@@ -1470,6 +1495,21 @@ const set = (id, key, value) => apply([{op: 'set', id, [key]: value}])
 
 const layerIndex = layer => doc.layers.findIndex(item => item.id === layer?.id)
 
+async function fitBoard(target) {
+  if (mode !== 'canvas' || busy || drag || !['artwork', 'selection'].includes(target)) return
+  const board = activeBoard()
+  if (board.locked || boardDrafts.has(board.id)) return
+  const selection = target === 'selection'
+  if (selection ? !savedFitSelection() : !hasVisibleArtwork()) return
+  const change = {op: 'fit_board', id: board.id}
+  if (selection) change.target = '@selection'
+  if (await apply([change], doc.revision) && mode === 'canvas' && activeBoard().id === board.id) {
+    zoom = 1
+    pan = [0, 0]
+    draw()
+  }
+}
+
 async function boardAction(action) {
   if (mode !== 'canvas' || busy || drag) return
   const boards = artboards(), board = activeBoard(), index = boards.findIndex(item => item.id === board.id)
@@ -1632,6 +1672,9 @@ document.addEventListener('input', event => {
     fields: {...draft?.fields, [input.name]: input.value},
   })
   form.nextElementSibling.hidden = false
+  const fit = form.closest('aside').querySelector('.board-fit')
+  fit.querySelector('fieldset').disabled = true
+  fit.querySelector('[data-fit-draft]').hidden = false
 })
 
 document.addEventListener('submit', async event => {
@@ -1690,7 +1733,15 @@ function cliCommands(cli, filePath, shell) {
     ...args.map(quote)].filter(Boolean).join(' ')
   const command = (verb, ...args) => commandFor(mode, verb, filePath, ...args)
   const render = command('render', pngFilename(), ...(doc.artboards ? ['--board', activeBoard().id] : []), '--scale', '1')
-  if (mode === 'canvas') return [command('boards'), command('export', '-', '--board', activeBoard().id), render].join('\n')
+  if (mode === 'canvas') {
+    const id = activeBoard().id
+    return [
+      command('boards'),
+      command('fit-board', id, ...(savedFitSelection() ? ['--target', '@selection'] : []), '--if-revision', String(doc.revision)),
+      command('export', '-', '--board', id),
+      render,
+    ].join('\n')
+  }
   if (mode === 'photo') {
     const {x, y} = activeBoard()
     return [
@@ -1775,6 +1826,7 @@ document.addEventListener('click', async event => {
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'open-png' || action === 'place-png') choosePng(action)
+  else if (action === 'fit-board') fitBoard(value)
   else if (action === 'review-adjust' && adjustmentDraft?.id === value) {
     adjustmentDraft = {id: value, revision: doc.revision}
     panels()

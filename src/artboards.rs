@@ -173,6 +173,24 @@ impl Document {
         boards[index].patch(fields)
     }
 
+    pub(super) fn fit_board(&mut self, id: &str, target: Option<&str>) -> Result<(), String> {
+        let boards = self.artboards();
+        let board = &boards[board_index(&boards, id)?];
+        board.require_unlocked()?;
+        let bounds = self.fit_viewport(board, target)?;
+        self.set_board(
+            id,
+            BoardPatch {
+                name: None,
+                x: Some(bounds.x),
+                y: Some(bounds.y),
+                width: Some(bounds.width),
+                height: Some(bounds.height),
+                locked: None,
+            },
+        )
+    }
+
     pub(super) fn remove_board(&mut self, id: &str) -> Result<(), String> {
         let boards = self.explicit_artboards();
         let index = board_index(boards, id)?;
