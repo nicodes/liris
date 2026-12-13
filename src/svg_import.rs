@@ -1,10 +1,14 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use roxmltree::{Node, ParsingOptions};
 
-use super::{Document, FillRule, Layer, Shape, valid_layer_id};
+use super::{Document, FillRule, Group, Layer, Matrix, Shape, valid_layer_id};
 
+use transform::{Transform, parse_transform};
+
+mod clipping;
 mod path;
+mod transform;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -41,18 +45,27 @@ impl Document {
         let height = dimension(root, "height", view_box.map(|view| view[3]))?;
         let transform = viewport_transform(root, view_box, width, height)?;
         let mut document = Self::new(width, height)?;
+        let mut explicit_ids = HashMap::new();
+        for id in xml.descendants().filter_map(|node| node.attribute("id")) {
+            *explicit_ids.entry(id).or_default() += 1;
+        }
+        let definitions = clipping::Definitions::collect(root, (width, height), &explicit_ids)?;
         let mut importer = Importer {
             namespace,
             document: &mut document,
             ids: HashSet::new(),
-            reserved_ids: xml
-                .descendants()
-                .filter(|node| node.is_element())
-                .filter_map(|node| node.attribute("id").filter(|id| valid_layer_id(id)))
-                .collect(),
+            explicit_ids,
+            definitions,
             next_id: 1,
         };
-        importer.visit(root, &Paint::default(), transform, None, 0)?;
+        validate_attributes(root, "svg", false)?;
+        let paint = Paint::for_node(root, &Paint::default())?;
+        if paint.opacity != 1.0 {
+            return Err("opacity on the SVG viewport is unsupported".into());
+        }
+        for child in importer.visit_children(root, &paint, None, 0)? {
+            importer.finish(child, transform)?;
+        }
         document.validate()?;
         Ok(document)
     }
@@ -62,104 +75,195 @@ struct Importer<'a, 'input> {
     namespace: Option<&'input str>,
     document: &'a mut Document,
     ids: HashSet<String>,
-    reserved_ids: HashSet<&'input str>,
+    explicit_ids: HashMap<&'input str, usize>,
+    definitions: clipping::Definitions,
     next_id: usize,
 }
 
-impl<'input> Importer<'_, 'input> {
-    fn visit(
-        &mut self,
-        node: Node<'input, '_>,
-        inherited: &Paint,
-        parent_transform: Transform,
-        group_id: Option<&str>,
-        depth: usize,
-    ) -> Result<(), String> {
+enum Target {
+    Layer(usize),
+    Group(usize),
+}
+
+struct Imported {
+    target: Target,
+    transform: Transform,
+}
+
+fn at_element<T>(
+    node: Node<'_, '_>,
+    work: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    work().map_err(|error| {
+        if error.starts_with("at <") {
+            return error;
+        }
         let tag = node.tag_name().name();
-        let result = self.visit_inner(node, inherited, parent_transform, group_id, depth);
-        result.map_err(|error| {
-            if depth == 0 || !error.starts_with("at <") {
-                let row = node.document().text_pos_at(node.range().start).row;
-                format!("at <{tag}> on line {row}: {error}")
-            } else {
-                error
-            }
-        })
+        let row = node.document().text_pos_at(node.range().start).row;
+        format!("at <{tag}> on line {row}: {error}")
+    })
+}
+
+impl Importer<'_, '_> {
+    fn visit_children(
+        &mut self,
+        node: Node<'_, '_>,
+        paint: &Paint,
+        fallback_id: Option<&str>,
+        depth: usize,
+    ) -> Result<Vec<Imported>, String> {
+        self.validate_child_metadata(node)?;
+        graphics(node)
+            .filter_map(|child| self.visit(child, paint, fallback_id, depth + 1).transpose())
+            .collect()
     }
 
-    fn visit_inner(
-        &mut self,
-        node: Node<'input, '_>,
-        inherited: &Paint,
-        parent_transform: Transform,
-        group_id: Option<&str>,
-        depth: usize,
-    ) -> Result<(), String> {
-        if depth > MAX_DEPTH {
-            return Err(format!(
-                "SVG nesting exceeds the depth limit of {MAX_DEPTH}"
-            ));
-        }
-        if node.tag_name().namespace() != self.namespace {
-            return Err("foreign XML elements are unsupported".into());
-        }
-        let tag = node.tag_name().name();
-        match tag {
-            "svg" if depth == 0 => {}
-            "title" | "desc" => {
-                if node.children().any(|child| child.is_element()) {
-                    return Err("embedded markup in SVG descriptions is unsupported".into());
-                }
-                return Ok(());
+    fn validate_child_metadata(&self, node: Node<'_, '_>) -> Result<(), String> {
+        for child in element_children(node) {
+            let tag = child.tag_name().name();
+            if child.tag_name().namespace() != self.namespace {
+                return at_element(child, || Err("foreign XML elements are unsupported".into()));
             }
-            "g" | "rect" | "circle" | "ellipse" | "path" | "line" | "polyline" | "polygon" => {}
-            _ => return Err(format!("unsupported SVG element <{tag}>")),
-        }
-        validate_attributes(node, tag)?;
-        let paint = Paint::for_node(node, inherited)?;
-        let transform = match node.attribute("transform") {
-            Some(value) => parent_transform.compose(parse_transform(value)?)?,
-            None => parent_transform,
-        };
-        if matches!(tag, "svg" | "g") {
-            if paint.opacity != 1.0 {
-                return Err("opacity on SVG groups or the viewport is unsupported".into());
+            if matches!(tag, "title" | "desc") && element_children(child).next().is_some() {
+                return at_element(child, || {
+                    Err("embedded markup in SVG descriptions is unsupported".into())
+                });
             }
-            let id = if tag == "g" && graphic_children(node).count() == 1 {
-                node.attribute("id")
-                    .filter(|id| valid_layer_id(id))
-                    .or(group_id)
-            } else {
-                None
-            };
-            for child in graphic_children(node) {
-                self.visit(child, &paint, transform, id, depth + 1)?;
-            }
-        } else {
-            if graphic_children(node).next().is_some() {
-                return Err("nested graphics or animation inside a shape are unsupported".into());
-            }
-            let id = self.layer_id(node.attribute("id"), group_id);
-            let layer = to_layer(
-                node,
-                id,
-                &paint,
-                transform,
-                (self.document.width, self.document.height),
-            )?;
-            layer.validate()?;
-            self.document.layers.push(layer);
-        }
-        for description in node.children().filter(|child| {
-            child.is_element() && matches!(child.tag_name().name(), "title" | "desc")
-        }) {
-            self.visit(description, &paint, transform, None, depth + 1)?;
         }
         Ok(())
     }
 
-    fn layer_id(&mut self, explicit: Option<&str>, group_id: Option<&str>) -> String {
-        if let Some(id) = explicit.or(group_id).filter(|id| valid_layer_id(id))
+    fn visit(
+        &mut self,
+        node: Node<'_, '_>,
+        inherited: &Paint,
+        fallback_id: Option<&str>,
+        depth: usize,
+    ) -> Result<Option<Imported>, String> {
+        at_element(node, || {
+            if depth > MAX_DEPTH {
+                return Err(format!(
+                    "SVG nesting exceeds the depth limit of {MAX_DEPTH}"
+                ));
+            }
+            let tag = node.tag_name().name();
+            if !is_shape(tag) && tag != "g" {
+                return Err(format!("unsupported SVG element <{tag}>"));
+            }
+            let paint = Paint::for_node(node, inherited)?;
+            if tag == "g" {
+                validate_attributes(node, tag, false)?;
+                return self.visit_group(node, &paint, fallback_id, depth);
+            }
+            let id = self.id(node.attribute("id"), fallback_id);
+            let viewport = (self.document.width, self.document.height);
+            let (layer, transform) = load_shape(node, id, &paint, viewport, false)?;
+            let target = Target::Layer(self.document.layers.len());
+            self.document.layers.push(layer);
+            Ok(Some(Imported { target, transform }))
+        })
+    }
+
+    fn visit_group(
+        &mut self,
+        group: Node<'_, '_>,
+        paint: &Paint,
+        fallback_id: Option<&str>,
+        depth: usize,
+    ) -> Result<Option<Imported>, String> {
+        if paint.opacity != 1.0 {
+            return Err("opacity on SVG groups or the viewport is unsupported".into());
+        }
+        let transform = group
+            .attribute("transform")
+            .map(parse_transform)
+            .transpose()?
+            .unwrap_or(Transform::IDENTITY);
+        let original_children: Vec<_> = graphics(group).collect();
+        let direct_clip = clipping::reference(group)?;
+        let native_paint = if direct_clip.is_none() {
+            clipping::native_pattern(
+                &original_children,
+                paint,
+                &self.definitions,
+                &self.explicit_ids,
+            )?
+        } else {
+            None
+        };
+        let (content, clip, mask_paint) = if let Some(repaint) = native_paint {
+            self.validate_child_metadata(group)?;
+            (repaint.content, Some(repaint.clip), Some(repaint.paint))
+        } else {
+            (group, direct_clip, None)
+        };
+        if clip.is_some() && !paint.visible {
+            return Err("clipping with inherited hidden visibility is unsupported".into());
+        }
+        let mask_id = if let Some(clip) = clip {
+            let mut mask = self.definitions.instantiate(clip, mask_paint)?;
+            mask.id = self.id(Some(&mask.id), None);
+            mask.visible &= paint.visible && paint.displayed;
+            let id = mask.id.clone();
+            self.document.layers.push(mask);
+            Some(id)
+        } else {
+            None
+        };
+        let preferred = group
+            .attribute("id")
+            .filter(|id| valid_layer_id(id))
+            .or(fallback_id);
+        let child_fallback = if mask_id.is_none() && original_children.len() == 1 {
+            preferred
+        } else {
+            None
+        };
+        let mut children = self.visit_children(content, paint, child_fallback, depth)?;
+        if children.is_empty() {
+            if mask_id.is_some() {
+                return Err("SVG clip requires at least one supported content node".into());
+            }
+            return Ok(None);
+        }
+        if children.len() == 1 && mask_id.is_none() {
+            let child = &mut children[0];
+            child.transform = transform.compose(child.transform)?;
+            return Ok(children.pop());
+        }
+        let id = self.id(group.attribute("id"), fallback_id);
+        let mut members = mask_id.clone().into_iter().collect::<Vec<_>>();
+        for child in children {
+            members.push(self.finish(child, Transform::IDENTITY)?);
+        }
+        let target = Target::Group(self.document.groups.len());
+        self.document.groups.push(Group {
+            id,
+            members,
+            transform: Matrix::IDENTITY,
+            clip: mask_id,
+        });
+        Ok(Some(Imported { target, transform }))
+    }
+
+    fn finish(&mut self, item: Imported, outer: Transform) -> Result<String, String> {
+        let transform = outer.compose(item.transform)?;
+        match item.target {
+            Target::Layer(index) => {
+                let layer = &mut self.document.layers[index];
+                transform.apply_to_layer(layer)?;
+                Ok(layer.id.clone())
+            }
+            Target::Group(index) => {
+                let group = &mut self.document.groups[index];
+                group.transform = transform.matrix;
+                Ok(group.id.clone())
+            }
+        }
+    }
+
+    fn id(&mut self, explicit: Option<&str>, fallback: Option<&str>) -> String {
+        if let Some(id) = explicit.or(fallback).filter(|id| valid_layer_id(id))
             && self.ids.insert(id.to_owned())
         {
             return id.to_owned();
@@ -167,7 +271,8 @@ impl<'input> Importer<'_, 'input> {
         loop {
             let generated = format!("layer-{}", self.next_id);
             self.next_id += 1;
-            if !self.reserved_ids.contains(generated.as_str()) && self.ids.insert(generated.clone())
+            if !self.explicit_ids.contains_key(generated.as_str())
+                && self.ids.insert(generated.clone())
             {
                 return generated;
             }
@@ -175,12 +280,56 @@ impl<'input> Importer<'_, 'input> {
     }
 }
 
-fn graphic_children<'a, 'input>(node: Node<'a, 'input>) -> impl Iterator<Item = Node<'a, 'input>> {
-    node.children()
-        .filter(|child| child.is_element() && !matches!(child.tag_name().name(), "title" | "desc"))
+fn element_children<'a, 'input>(node: Node<'a, 'input>) -> impl Iterator<Item = Node<'a, 'input>> {
+    node.children().filter(Node::is_element)
 }
 
-fn validate_attributes(node: Node<'_, '_>, tag: &str) -> Result<(), String> {
+fn graphics<'a, 'input>(node: Node<'a, 'input>) -> impl Iterator<Item = Node<'a, 'input>> {
+    element_children(node)
+        .filter(|child| !matches!(child.tag_name().name(), "title" | "desc" | "defs"))
+}
+
+fn is_shape(tag: &str) -> bool {
+    matches!(
+        tag,
+        "rect" | "circle" | "ellipse" | "path" | "line" | "polyline" | "polygon"
+    )
+}
+
+fn load_shape(
+    node: Node<'_, '_>,
+    id: String,
+    paint: &Paint,
+    viewport: (u32, u32),
+    mask: bool,
+) -> Result<(Layer, Transform), String> {
+    let tag = node.tag_name().name();
+    validate_attributes(node, tag, mask)?;
+    for child in element_children(node) {
+        if child.tag_name().namespace() != node.tag_name().namespace()
+            || !matches!(child.tag_name().name(), "title" | "desc")
+            || element_children(child).next().is_some()
+        {
+            return Err("nested graphics or animation inside a shape are unsupported".into());
+        }
+    }
+    let mut layer = to_layer(node, id, paint, viewport)?;
+    let transform = if let Some(value) = node.attribute("transform") {
+        if matches!(layer.kind, Shape::Path) {
+            let (outer, local) = transform::split_path_transform(value)?;
+            local.apply_to_layer(&mut layer)?;
+            outer
+        } else {
+            parse_transform(value)?
+        }
+    } else {
+        Transform::IDENTITY
+    };
+    layer.validate()?;
+    Ok((layer, transform))
+}
+
+fn validate_attributes(node: Node<'_, '_>, tag: &str, mask: bool) -> Result<(), String> {
     let geometry = match tag {
         "svg" => &[
             "width",
@@ -189,7 +338,7 @@ fn validate_attributes(node: Node<'_, '_>, tag: &str) -> Result<(), String> {
             "preserveAspectRatio",
             "version",
         ][..],
-        "g" => &[],
+        "g" => &["clip-path"],
         "rect" => &["x", "y", "width", "height", "rx", "ry"],
         "circle" => &["cx", "cy", "r"],
         "ellipse" => &["cx", "cy", "rx", "ry"],
@@ -200,10 +349,21 @@ fn validate_attributes(node: Node<'_, '_>, tag: &str) -> Result<(), String> {
     };
     for attribute in node.attributes() {
         let name = attribute.name();
+        if name == "stroke-miterlimit" && is_shape(tag) && attribute.namespace().is_none() {
+            let limit = finite_number(attribute.value().trim())?;
+            if limit == 4.0
+                || (tag == "rect" && limit >= std::f64::consts::SQRT_2)
+                || (matches!(tag, "circle" | "ellipse" | "line") && limit >= 1.0)
+            {
+                continue;
+            }
+            return Err("unsupported SVG stroke-miterlimit for this shape".into());
+        }
         if attribute.namespace().is_some()
             || !(geometry.contains(&name)
                 || PRESENTATION.contains(&name)
                 || matches!(name, "id" | "style")
+                || (name == "clip-rule" && mask)
                 || (name == "transform" && tag != "svg")
                 || name.starts_with("data-"))
         {
@@ -265,45 +425,6 @@ fn dimension(node: Node<'_, '_>, key: &str, fallback: Option<f64>) -> Result<u32
     }
 }
 
-#[derive(Clone, Copy)]
-struct Transform {
-    x: f64,
-    y: f64,
-    sx: f64,
-    sy: f64,
-}
-
-impl Transform {
-    const IDENTITY: Self = Self {
-        x: 0.0,
-        y: 0.0,
-        sx: 1.0,
-        sy: 1.0,
-    };
-
-    fn checked(self) -> Result<Self, String> {
-        if ![self.x, self.y, self.sx, self.sy]
-            .into_iter()
-            .all(f64::is_finite)
-            || self.sx <= 0.0
-            || self.sy <= 0.0
-        {
-            return Err("SVG transforms require finite coordinates and positive scales".into());
-        }
-        Ok(self)
-    }
-
-    fn compose(self, local: Self) -> Result<Self, String> {
-        Self {
-            x: self.x + self.sx * local.x,
-            y: self.y + self.sy * local.y,
-            sx: self.sx * local.sx,
-            sy: self.sy * local.sy,
-        }
-        .checked()
-    }
-}
-
 fn viewport_transform(
     node: Node<'_, '_>,
     view_box: Option<[f64; 4]>,
@@ -330,59 +451,10 @@ fn viewport_transform(
             (height - scale * view_height) / 2.0,
         )
     };
-    Transform {
-        x: inset_x - min_x * sx,
-        y: inset_y - min_y * sy,
-        sx,
-        sy,
-    }
-    .checked()
-}
-
-fn parse_transform(mut input: &str) -> Result<Transform, String> {
-    let mut transform = Transform::IDENTITY;
-    loop {
-        let (name, rest) = input
-            .trim_start()
-            .split_once('(')
-            .ok_or("expected an SVG transform function")?;
-        let (arguments, rest) = rest.split_once(')').ok_or("unclosed SVG transform")?;
-        let args = numbers(arguments)?;
-        let local = match (name.trim_end(), args.as_slice()) {
-            ("translate", [x]) => Transform {
-                x: *x,
-                ..Transform::IDENTITY
-            },
-            ("translate", [x, y]) => Transform {
-                x: *x,
-                y: *y,
-                ..Transform::IDENTITY
-            },
-            ("scale", [scale]) => Transform {
-                sx: *scale,
-                sy: *scale,
-                ..Transform::IDENTITY
-            },
-            ("scale", [sx, sy]) => Transform {
-                sx: *sx,
-                sy: *sy,
-                ..Transform::IDENTITY
-            },
-            ("matrix", [sx, 0.0, 0.0, sy, x, y]) => Transform {
-                x: *x,
-                y: *y,
-                sx: *sx,
-                sy: *sy,
-            },
-            _ => return Err(format!("unsupported SVG transform {:?}", name.trim_end())),
-        };
-        transform = transform.compose(local.checked()?)?;
-        let remaining = rest.trim_start();
-        if remaining.is_empty() {
-            return Ok(transform);
-        }
-        input = remaining.strip_prefix(',').unwrap_or(remaining);
-    }
+    Transform::new(
+        [sx, 0.0, 0.0, sy, inset_x - min_x * sx, inset_y - min_y * sy],
+        false,
+    )
 }
 
 const PRESENTATION: [&str; 7] = [
@@ -532,7 +604,6 @@ fn to_layer(
     node: Node<'_, '_>,
     id: String,
     paint: &Paint,
-    transform: Transform,
     viewport: (u32, u32),
 ) -> Result<Layer, String> {
     let get = |name| node.attribute(name).map(length).transpose();
@@ -593,22 +664,16 @@ fn to_layer(
     };
     let stroke_width = if stroke == "none" {
         super::default_stroke_width()
-    } else if matches!(kind, Shape::Path) {
-        paint.stroke_width
-    } else if transform.sx == transform.sy {
-        paint.stroke_width * transform.sx
     } else {
-        return Err(
-            "nonuniform SVG scaling of a stroked rectangle or ellipse is unsupported".into(),
-        );
+        paint.stroke_width
     };
     Ok(Layer {
         kind,
         id,
-        x: transform.x + transform.sx * x,
-        y: transform.y + transform.sy * y,
-        width: transform.sx * width,
-        height: transform.sy * height,
+        x,
+        y,
+        width,
+        height,
         fill: paint.fill.clone(),
         fill_rule: paint.fill_rule,
         stroke: stroke.to_owned(),
@@ -677,13 +742,17 @@ mod tests {
         let state = to_value(&imported).unwrap();
         assert_eq!(state["layers"][0]["visible"], false);
         let tile = &state["layers"][1];
-        assert_eq!(tile["x"], 6.0);
-        assert_eq!(tile["y"], 4.0);
-        assert_eq!(tile["width"], 40.0);
-        assert_eq!(tile["height"], 32.0);
+        assert_eq!(tile["x"], 5.0);
+        assert_eq!(tile["y"], 9.0);
+        assert_eq!(tile["width"], 10.0);
+        assert_eq!(tile["height"], 8.0);
+        assert_eq!(
+            state["groups"][0]["transform"],
+            json!([4.0, 0.0, 0.0, 4.0, -14.0, -32.0])
+        );
         assert_eq!(tile["fill"], "#ff0000");
         assert_eq!(tile["stroke"], "#abc");
-        assert_eq!(tile["stroke_width"], 8.0);
+        assert_eq!(tile["stroke_width"], 2.0);
         assert_eq!(tile["opacity"], 0.75);
         assert_eq!(tile["visible"], true);
     }
@@ -748,6 +817,221 @@ mod tests {
     }
 
     #[test]
+    fn retains_editable_group_affines_and_collapses_singletons() {
+        let mut document = Document::from_svg(r##"
+            <svg xmlns="http://www.w3.org/2000/svg" width="120" height="96">
+              <g id="wrapper" transform="translate(12 3)">
+                <g id="editable" transform="rotate(90 5 5)">
+                  <g id="reflected" transform="scale(2 -3)">
+                    <rect x="3" y="4" width="20" height="10" stroke="#a11" stroke-width="2"/>
+                  </g>
+                  <path id="pin" d="M1 2 L4 8" transform="matrix(1 .25 .5 1 6 8) translate(9 10) scale(3 2)"/>
+                </g>
+              </g>
+            </svg>
+        "##).unwrap();
+        let state = document.inspect();
+        assert_eq!(state["groups"].as_array().unwrap().len(), 1);
+        assert_eq!(state["groups"][0]["id"], "editable");
+        assert_eq!(state["groups"][0]["members"], json!(["reflected", "pin"]));
+        assert_eq!(
+            state["groups"][0]["transform"],
+            json!([0.0, 1.0, -1.0, 0.0, 22.0, 3.0])
+        );
+        assert_eq!(state["layers"][0]["x"], 3.0);
+        assert_eq!(state["layers"][0]["stroke_width"], 2.0);
+        assert_eq!(
+            state["layers"][0]["transform"],
+            json!([2.0, 0.0, 0.0, -3.0, 0.0, 0.0])
+        );
+        assert_eq!(state["layers"][1]["x"], 9.0);
+        assert_eq!(
+            state["layers"][1]["transform"],
+            json!([1.0, 0.25, 0.5, 1.0, 6.0, 8.0])
+        );
+        let initial_svg = document.svg().unwrap();
+        assert_eq!(
+            Document::from_svg(&initial_svg).unwrap().svg().unwrap(),
+            initial_svg
+        );
+        document
+            .edit(&[
+                json!({"op":"ungroup","id":"editable"}),
+                json!({"op":"move_point","id":"pin","segment":1,"point":0,"x":5,"y":11}),
+            ])
+            .unwrap();
+        assert_eq!(
+            document.inspect()["layers"][0]["transform"],
+            json!([0.0, 2.0, 3.0, 0.0, 22.0, 3.0])
+        );
+        assert_eq!(document.inspect()["layers"][1]["d"], "M1 2 L5 11");
+    }
+
+    #[test]
+    fn clones_shared_clip_geometry_into_independently_editable_masks() {
+        let mut document = Document::from_svg(
+            r##"
+            <svg xmlns="http://www.w3.org/2000/svg" width="96" height="64">
+              <defs><clipPath id="local" clip-rule="evenodd" transform="translate(8 9)">
+                <path id="holes" d="M0 0 H20 V20 H0 Z M5 5 H15 V15 H5 Z" transform="scale(-1 1)"/>
+              </clipPath></defs>
+              <g id="first" transform="rotate(90)" clip-path="url(#local)">
+                <rect id="a" width="30" height="60" fill="#abc"/>
+              </g>
+              <g id="second" clip-path="url('#local')">
+                <ellipse id="b" cx="10" cy="12" rx="6" ry="9" fill="#e11"/>
+              </g>
+            </svg>
+        "##,
+        )
+        .unwrap();
+        let state = document.inspect();
+        assert_eq!(state["groups"][0]["members"], json!(["holes", "a"]));
+        assert_eq!(state["groups"][1]["members"], json!(["layer-1", "b"]));
+        assert_eq!(
+            state["layers"][0]["transform"],
+            json!([-1.0, 0.0, 0.0, 1.0, 8.0, 9.0])
+        );
+        assert_eq!(state["layers"][0]["fill_rule"], "evenodd");
+        assert_eq!(state["layers"][0]["fill"], "none");
+        assert_eq!(state["layers"][0]["d"], state["layers"][2]["d"]);
+        let svg = document.svg().unwrap();
+        assert_eq!(svg.matches("clip-rule=\"evenodd\"").count(), 2);
+        assert_eq!(Document::from_svg(&svg).unwrap().svg().unwrap(), svg);
+        document
+            .edit(&[
+                json!({"op":"unclip","id":"first"}),
+                json!({"op":"move_point","id":"holes","segment":1,"point":0,"x":25,"y":0}),
+            ])
+            .unwrap();
+        assert_eq!(document.inspect()["groups"][1]["clip"], "layer-1");
+        assert_eq!(
+            document.inspect()["layers"][2]["d"],
+            state["layers"][2]["d"]
+        );
+    }
+
+    #[test]
+    fn restores_native_repaint_as_one_editable_mask() {
+        let mut original = Document::new(100, 100).unwrap();
+        original.edit(&[
+            json!({"op":"create","id":"art","kind":"ellipse","x":2,"y":4,"width":85,"height":85}),
+            json!({"op":"create","id":"silhouette","kind":"path","x":3,"y":6,"width":40,"height":30,
+                "d":"M0 0 L35 2 L31 27 L0 20 Z M10 9 L20 10 L20 16 L10 16 Z","fill_rule":"evenodd"}),
+            json!({"op":"group","id":"cover","members":["art","silhouette"]}),
+            json!({"op":"transform","id":"cover","matrix":[0,1,-1,0,80,5]}),
+            json!({"op":"transform","id":"silhouette","matrix":[1,0,0.25,1,3,4]}),
+            json!({"op":"set","id":"silhouette","width":60,"height":15}),
+            json!({"op":"clip","id":"cover","mask":"silhouette"}),
+            json!({"op":"set","id":"silhouette","fill":"#ffa","stroke":"#a23","stroke_width":2,"opacity":0.75}),
+        ]).unwrap();
+        let svg = original.svg().unwrap();
+        let mut imported = Document::from_svg(&svg).unwrap();
+        assert_eq!(imported.svg().unwrap(), svg);
+        let state = imported.inspect();
+        assert_eq!(state["groups"][0]["members"], json!(["silhouette", "art"]));
+        assert_eq!(state["groups"][0]["clip"], "silhouette");
+        assert_eq!(state["layers"][0]["fill_rule"], "evenodd");
+        assert_eq!(state["layers"][0]["opacity"], 0.75);
+        imported
+            .edit(&[json!({"op":"unclip","id":"cover"})])
+            .unwrap();
+        let released = imported.svg().unwrap();
+        assert!(!released.contains("<use"));
+        assert!(
+            released
+                .contains("fill=\"#ffa\" opacity=\"0.75\" fill-rule=\"evenodd\" stroke=\"#a23\"")
+        );
+        assert_eq!(
+            Document::from_svg(&released).unwrap().svg().unwrap(),
+            released
+        );
+    }
+
+    #[test]
+    fn rejects_missing_unsafe_or_unsupported_clip_definitions_and_references() {
+        for (inside, expected) in [
+            (
+                "<g clip-path='url(https://example.org/a.svg#clip)'><rect width='4' height='2'/></g>",
+                "local clipPath",
+            ),
+            (
+                "<g clip-path='url(#missing)'><rect width='4' height='2'/></g>",
+                "unknown SVG clipPath",
+            ),
+            (
+                "<clipPath id='c'><rect width='4' height='2'/></clipPath>",
+                "unsupported SVG element",
+            ),
+            (
+                "<defs><clipPath id='c' clipPathUnits='objectBoundingBox'><rect width='4' height='2'/></clipPath></defs>",
+                "userSpaceOnUse",
+            ),
+            (
+                "<defs><clipPath id='c'><g><rect width='4' height='2'/></g></clipPath></defs>",
+                "single supported shape",
+            ),
+            (
+                "<defs><clipPath id='c'><rect width='4' height='2'/><rect width='9' height='4'/></clipPath></defs>",
+                "single supported shape",
+            ),
+            (
+                "<defs><clipPath id='c'><rect width='4' height='2'/></clipPath><clipPath id='c'><path d='M0 0 L4 2'/></clipPath></defs>",
+                "ambiguous SVG clipPath ID",
+            ),
+            (
+                "<defs><clipPath id='c'><use href='external.svg#rect'/></clipPath></defs>",
+                "single supported shape",
+            ),
+            (
+                "<defs><clipPath id='c'><path d='M0 0 L4 2' clip-path='url(#c)'/></clipPath></defs>",
+                "unsupported SVG attribute",
+            ),
+            (
+                "<defs><linearGradient id='c'/></defs>",
+                "unsupported SVG element",
+            ),
+            (
+                "<g><use href='https://example.org/a.svg#clip'/></g>",
+                "native clip repaint pattern",
+            ),
+            (
+                "<defs><clipPath id='c'><rect id='shape' width='4' height='2'/></clipPath></defs><g><use href='file.svg#shape'/><g clip-path='url(#c)'><rect width='4' height='2'/></g></g>",
+                "local clip silhouette",
+            ),
+            (
+                "<defs><clipPath id='c' transform='translate(2)'><rect id='shape' width='4' height='2'/></clipPath></defs><g><use href='#shape'/><g clip-path='url(#c)'><rect width='4' height='2'/></g></g>",
+                "untransformed clipPath",
+            ),
+            (
+                "<rect width='4' height='2' clip-path='url(#c)'/>",
+                "unsupported SVG attribute",
+            ),
+        ] {
+            let source = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">{inside}</svg>"#
+            );
+            let error = Document::from_svg(&source).unwrap_err();
+            assert!(error.contains(expected), "{inside}: {error}");
+        }
+    }
+
+    #[test]
+    fn bounds_expansion_of_reused_clip_geometry() {
+        let inside = "<g clip-path='url(#m)'><rect width='3' height='4'/></g>".repeat(64);
+        let path = " L1 1".repeat(30_000);
+        let source = format!(
+            "<svg width='64' height='48'><defs><clipPath id='m'><path d='M0 0{path}'/></clipPath></defs>{inside}</svg>"
+        );
+        assert!(source.len() < MAX_BYTES);
+        assert!(
+            Document::from_svg(&source)
+                .unwrap_err()
+                .contains("expanded SVG clip geometry")
+        );
+    }
+
+    #[test]
     fn rejects_unsupported_visual_features_and_malformed_input() {
         for (source, expected) in [
             ("<svg width='5' height='6'><rect></svg>", "invalid SVG XML"),
@@ -776,12 +1060,12 @@ mod tests {
                 "unsupported SVG paint",
             ),
             (
-                "<svg width='5' height='6'><path d='M1 2 L2 3' transform='rotate(30)'/></svg>",
-                "unsupported SVG transform",
+                "<svg width='5' height='6'><path d='M1 2 L2 3' transform='rotate(30,0)'/></svg>",
+                "invalid SVG transform",
             ),
             (
-                "<svg width='5' height='6'><path d='M1 2 L2 3' transform='scale(-1)'/></svg>",
-                "positive scales",
+                "<svg width='5' height='6'><path d='M1 2 L2 3' transform='scale(0)'/></svg>",
+                "invertible",
             ),
             (
                 "<svg width='5' height='6'><g opacity='.5'><path d='M1 2 L2 3'/></g></svg>",
@@ -796,8 +1080,8 @@ mod tests {
                 "animation",
             ),
             (
-                "<svg width='5' height='6'><rect width='3' height='4' transform='scale(2 3)' stroke='red'/></svg>",
-                "nonuniform SVG scaling",
+                "<svg width='5' height='6'><rect width='3' height='4' transform='scale(2 3,)' stroke='red'/></svg>",
+                "invalid comma",
             ),
         ] {
             let error = Document::from_svg(source).unwrap_err();

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ebe07cdeb1aca66cef1a9029b29ddd6edc221d3189d980e6ee4f0f28ac890bb7 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 60ac2250721737663e5e85c0bf425830dacfcb0fa3aef78303954d8e4aeb60d8 -->
 
 # Liris
 
@@ -39,7 +39,7 @@ liris draw points imported.json ridge
 liris draw export imported.json revised.svg
 ```
 
-The importer accepts UTF-8 SVG up to 4 MiB with a whole-pixel viewport. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. Each imported path has a 512 KiB and 32,768 segment limit. It flattens simple groups and supports translation, positive axis scaling, solid paint, and nonzero or even-odd fill rules. Imported path coordinates remain local to the original SVG frame. Unsupported features such as elliptical arcs, text, external images, gradients and rotations produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
+The importer accepts UTF-8 SVG up to 4 MiB with a whole-pixel viewport. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. Each imported path has a 512 KiB and 32,768 segment limit. It keeps groups with multiple children and applies the transforms of single-child wrappers directly to their contents. It supports affine transforms, solid paint and nonzero or even-odd fill rules. A group may reference a local clip path containing one shape in user space. Each use becomes an independently editable mask. Imported path coordinates remain local to the original SVG frame. Unsupported features such as elliptical arcs, text, external images, gradients and group opacity produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
 
 ## Group, transform and clip
 

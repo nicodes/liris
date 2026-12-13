@@ -11,12 +11,12 @@ const MAX_GROUP_DEPTH: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(transparent)]
-pub(super) struct Matrix([f64; 6]);
+pub(super) struct Matrix(pub(super) [f64; 6]);
 
 impl Matrix {
-    const IDENTITY: Self = Self([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    pub(super) const IDENTITY: Self = Self([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
 
-    fn validate(self) -> Result<(), String> {
+    pub(super) fn validate(self) -> Result<(), String> {
         let [a, b, c, d, ..] = self.0;
         if !self.0.into_iter().all(f64::is_finite) {
             return Err("affine matrix values must be finite".into());
@@ -31,7 +31,7 @@ impl Matrix {
         Ok(())
     }
 
-    fn compose(self, local: Self) -> Result<Self, String> {
+    pub(super) fn compose(self, local: Self) -> Result<Self, String> {
         if self == Self::IDENTITY {
             local.validate()?;
             return Ok(local);
@@ -65,9 +65,9 @@ impl Matrix {
 #[serde(deny_unknown_fields)]
 pub(super) struct Group {
     pub(super) id: String,
-    members: Vec<String>,
-    transform: Matrix,
-    clip: Option<String>,
+    pub(super) members: Vec<String>,
+    pub(super) transform: Matrix,
+    pub(super) clip: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

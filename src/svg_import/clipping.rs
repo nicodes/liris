@@ -1,0 +1,328 @@
+use std::collections::HashMap;
+
+use roxmltree::Node;
+
+use super::{
+    FillRule, Layer, MAX_BYTES, MAX_DEPTH, Paint, Transform, element_children, is_shape,
+    load_shape, parse_transform, valid_layer_id,
+};
+
+struct Clip {
+    mask: Layer,
+    transformed_coordinates: bool,
+}
+
+pub(super) struct Definitions {
+    clips: HashMap<String, Clip>,
+    expanded_bytes: usize,
+}
+
+impl Definitions {
+    pub(super) fn collect(
+        root: Node<'_, '_>,
+        viewport: (u32, u32),
+        ids: &HashMap<&str, usize>,
+    ) -> Result<Self, String> {
+        let mut clips = HashMap::new();
+        for defs in root.descendants().filter(|node| node.has_tag_name("defs")) {
+            super::at_element(defs, || {
+                if defs.tag_name().namespace() != root.tag_name().namespace()
+                    || !defs
+                        .parent_element()
+                        .is_some_and(|node| matches!(node.tag_name().name(), "svg" | "g"))
+                {
+                    return Err("SVG defs must belong to a group or the viewport".into());
+                }
+                let ancestors: Vec<_> = defs
+                    .ancestors()
+                    .skip(1)
+                    .filter(Node::is_element)
+                    .take(MAX_DEPTH + 1)
+                    .collect();
+                if ancestors.len() > MAX_DEPTH {
+                    return Err(format!(
+                        "SVG nesting exceeds the depth limit of {MAX_DEPTH}"
+                    ));
+                }
+                let mut ancestor_paint = Paint::default();
+                for ancestor in ancestors.into_iter().rev() {
+                    ancestor_paint = Paint::for_node(ancestor, &ancestor_paint)?;
+                }
+                if !ancestor_paint.visible {
+                    return Err(
+                        "clip definitions with inherited hidden visibility are unsupported".into(),
+                    );
+                }
+                only_attributes(defs, &["id"])?;
+                for clip in element_children(defs) {
+                    let (id, layer) =
+                        super::at_element(clip, || parse_definition(clip, viewport, ids))?;
+                    clips.insert(id, layer);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(Self {
+            clips,
+            expanded_bytes: 0,
+        })
+    }
+
+    fn get(&self, id: &str) -> Result<&Clip, String> {
+        self.clips
+            .get(id)
+            .ok_or_else(|| format!("unknown SVG clipPath reference #{id}"))
+    }
+
+    pub(super) fn instantiate(
+        &mut self,
+        id: &str,
+        paint: Option<MaskPaint>,
+    ) -> Result<Layer, String> {
+        let mask = &self.get(id)?.mask;
+        let bytes = mask.d.as_ref().map_or(0, |path| path.as_str().len()) + 128;
+        if self.expanded_bytes + bytes > MAX_BYTES {
+            return Err("expanded SVG clip geometry exceeds the input byte limit".into());
+        }
+        let mut mask = mask.clone();
+        self.expanded_bytes += bytes;
+        if let Some(paint) = paint {
+            mask.fill = paint.fill;
+            mask.stroke = paint.stroke;
+            mask.stroke_width = paint.stroke_width;
+            mask.opacity = paint.opacity;
+            mask.visible = paint.visible;
+        }
+        Ok(mask)
+    }
+}
+
+fn only_attributes(node: Node<'_, '_>, allowed: &[&str]) -> Result<(), String> {
+    for attribute in node.attributes() {
+        if attribute.namespace().is_some() || !allowed.contains(&attribute.name()) {
+            return Err(format!("unsupported SVG attribute {:?}", attribute.name()));
+        }
+    }
+    Ok(())
+}
+
+fn parse_definition(
+    clip: Node<'_, '_>,
+    viewport: (u32, u32),
+    ids: &HashMap<&str, usize>,
+) -> Result<(String, Clip), String> {
+    if !clip.has_tag_name("clipPath")
+        || clip
+            .parent_element()
+            .map(|node| node.tag_name().namespace())
+            != Some(clip.tag_name().namespace())
+    {
+        return Err(format!(
+            "unsupported SVG element <{}> in defs",
+            clip.tag_name().name()
+        ));
+    }
+    only_attributes(clip, &["id", "clipPathUnits", "transform", "clip-rule"])?;
+    let id = clip
+        .attribute("id")
+        .filter(|id| valid_layer_id(id))
+        .ok_or("clipPath requires a valid ID")?;
+    if ids.get(id) != Some(&1) {
+        return Err(format!("ambiguous SVG clipPath ID {id:?}"));
+    }
+    if clip
+        .attribute("clipPathUnits")
+        .is_some_and(|units| units.trim() != "userSpaceOnUse")
+    {
+        return Err("SVG clipPathUnits must be userSpaceOnUse".into());
+    }
+    let mut children = element_children(clip);
+    let shape = children
+        .next()
+        .ok_or("clipPath requires a single supported shape")?;
+    if children.next().is_some()
+        || !is_shape(shape.tag_name().name())
+        || shape.tag_name().namespace() != clip.tag_name().namespace()
+    {
+        return Err("clipPath requires a single supported shape".into());
+    }
+    // Clip silhouettes do not need paint. Refusing paint on the definition
+    // also keeps the native repaint <use> inheritance unambiguous.
+    for attribute in shape.attributes() {
+        if super::PRESENTATION.contains(&attribute.name()) || attribute.name() == "style" {
+            return Err(format!(
+                "unsupported SVG clip geometry paint {:?}",
+                attribute.name()
+            ));
+        }
+    }
+    let rule = shape
+        .attribute("clip-rule")
+        .or_else(|| clip.attribute("clip-rule"));
+    let paint = Paint {
+        fill: "none".into(),
+        fill_rule: match rule.map(str::trim) {
+            None | Some("nonzero") => FillRule::Nonzero,
+            Some("evenodd") => FillRule::Evenodd,
+            Some(value) => return Err(format!("unsupported SVG clip-rule {value:?}")),
+        },
+        ..Paint::default()
+    };
+    let transform = clip
+        .attribute("transform")
+        .map(parse_transform)
+        .transpose()?
+        .unwrap_or(Transform::IDENTITY);
+    let shape_id = shape.attribute("id").unwrap_or_default();
+    let (mut layer, inner) = load_shape(shape, "_clip_geometry".into(), &paint, viewport, true)?;
+    let mut composed = transform.compose(inner)?;
+    // A later repaint adds stroke in the silhouette's source coordinates.
+    // Keep the matrix even when baking it into an unpainted shape looks equal.
+    composed.preserve_matrix();
+    composed.apply_to_layer(&mut layer)?;
+    layer.id = shape_id.to_owned();
+    Ok((
+        id.to_owned(),
+        Clip {
+            mask: layer,
+            transformed_coordinates: transform.matrix != super::Matrix::IDENTITY,
+        },
+    ))
+}
+
+pub(super) fn reference<'a, 'input>(node: Node<'a, 'input>) -> Result<Option<&'a str>, String> {
+    let Some(value) = node.attribute("clip-path").map(str::trim) else {
+        return Ok(None);
+    };
+    if value == "none" {
+        return Ok(None);
+    }
+    let value = value
+        .strip_prefix("url(")
+        .and_then(|value| value.strip_suffix(')'))
+        .map(str::trim)
+        .ok_or("SVG clip-path must reference a local clipPath")?;
+    let value = value
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .or_else(|| {
+            value
+                .strip_prefix('\'')
+                .and_then(|inner| inner.strip_suffix('\''))
+        })
+        .unwrap_or(value);
+    let id = value
+        .strip_prefix('#')
+        .filter(|id| valid_layer_id(id))
+        .ok_or("SVG clip-path must reference a local clipPath")?;
+    Ok(Some(id))
+}
+
+pub(super) struct MaskPaint {
+    fill: String,
+    stroke: String,
+    stroke_width: f64,
+    opacity: f64,
+    visible: bool,
+}
+
+pub(super) struct Repaint<'a, 'input> {
+    pub(super) content: Node<'a, 'input>,
+    pub(super) clip: &'a str,
+    pub(super) paint: MaskPaint,
+}
+
+pub(super) fn native_pattern<'a, 'input>(
+    graphics: &[Node<'a, 'input>],
+    paint: &Paint,
+    definitions: &Definitions,
+    ids: &HashMap<&str, usize>,
+) -> Result<Option<Repaint<'a, 'input>>, String> {
+    if !graphics.iter().any(|node| node.has_tag_name("use")) {
+        return Ok(None);
+    }
+    let (behind, group, above) = match graphics {
+        [first, group, last] if first.has_tag_name("use") && last.has_tag_name("use") => {
+            (Some(*first), *group, Some(*last))
+        }
+        [first, group] if first.has_tag_name("use") => (Some(*first), *group, None),
+        [group, last] if last.has_tag_name("use") => (None, *group, Some(*last)),
+        _ => return Err("unsupported SVG use outside the native clip repaint pattern".into()),
+    };
+    if !group.has_tag_name("g") {
+        return Err("unsupported SVG use outside the native clip repaint pattern".into());
+    }
+    only_attributes(group, &["clip-path"])?;
+    let id = reference(group)?.ok_or("expected a local clipPath beside the SVG use")?;
+    let clip = definitions.get(id)?;
+    if clip.transformed_coordinates {
+        return Err("SVG clip repaint requires an untransformed clipPath coordinate system".into());
+    }
+    let mask = &clip.mask;
+    if !valid_layer_id(&mask.id) || ids.get(mask.id.as_str()) != Some(&1) {
+        return Err("ambiguous mask geometry referenced by SVG use".into());
+    }
+    let read_paint = |node: Node<'_, '_>| {
+        if node.tag_name().namespace() != group.tag_name().namespace() {
+            return Err("foreign SVG use is unsupported".into());
+        }
+        only_attributes(
+            node,
+            &[
+                "href",
+                "fill",
+                "fill-rule",
+                "stroke",
+                "stroke-width",
+                "opacity",
+            ],
+        )?;
+        if node
+            .attribute("href")
+            .and_then(|value| value.strip_prefix('#'))
+            != Some(&mask.id)
+            || element_children(node).next().is_some()
+        {
+            return Err("SVG use must refer to the local clip silhouette".into());
+        }
+        Paint::for_node(node, paint)
+    };
+    let behind = behind.map(read_paint).transpose()?;
+    let above = above.map(read_paint).transpose()?;
+    if behind.as_ref().is_some_and(|paint| {
+        paint.stroke != "none"
+            || !matches!(
+                (paint.fill_rule, mask.fill_rule),
+                (FillRule::Nonzero, FillRule::Nonzero) | (FillRule::Evenodd, FillRule::Evenodd),
+            )
+    }) || above.as_ref().is_some_and(|paint| paint.fill != "none")
+        || matches!((&behind, &above), (Some(behind), Some(above)) if behind.opacity != above.opacity)
+    {
+        return Err("unsupported paint on SVG clip uses".into());
+    }
+    let common = behind
+        .as_ref()
+        .or(above.as_ref())
+        .expect("at least one use");
+    let mask_paint = MaskPaint {
+        opacity: common.opacity,
+        visible: common.visible && common.displayed,
+        fill: behind.map_or_else(|| "none".into(), |paint| paint.fill),
+        stroke_width: above.as_ref().map_or(1.0, |paint| paint.stroke_width),
+        stroke: above.map_or_else(
+            || "none".into(),
+            |paint| {
+                if paint.stroke_width == 0.0 {
+                    "none".into()
+                } else {
+                    paint.stroke
+                }
+            },
+        ),
+    };
+    Ok(Some(Repaint {
+        content: group,
+        clip: id,
+        paint: mask_paint,
+    }))
+}
