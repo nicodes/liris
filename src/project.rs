@@ -37,6 +37,26 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Writes a plain text export without replacing an existing file.
+    pub fn write_txt(&self, path: &Path) -> Result<usize, ProjectError> {
+        let text = self
+            .document
+            .export_txt()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, text.as_bytes(), false)?;
+        Ok(text.len())
+    }
+
+    /// Writes a Markdown export without replacing an existing file.
+    pub fn write_md(&self, path: &Path) -> Result<usize, ProjectError> {
+        let text = self
+            .document
+            .export_md()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, text.as_bytes(), false)?;
+        Ok(text.len())
+    }
+
     /// Writes an SVG export without replacing an existing file.
     pub fn write_svg(&self, path: &Path) -> Result<usize, ProjectError> {
         let svg = self.document.svg().map_err(ProjectError::InvalidDocument)?;
@@ -814,6 +834,42 @@ mod tests {
 
     fn raster_png() -> Vec<u8> {
         crate::png_render::encode_png(2, 1, vec![20, 90, 220, 255, 98, 12, 180, 144]).unwrap()
+    }
+
+    #[test]
+    fn docs_export_uses_saved_snapshot_and_never_replaces_output() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("writing.json");
+        let text = workspace.0.join("writing.txt");
+        let markdown = workspace.0.join("writing.md");
+        let file = ProjectFile::new(&path);
+        let initial = file
+            .create(Document::from_txt(b"Morning\n").unwrap())
+            .unwrap();
+        let edited = file
+            .update(
+                Some(0),
+                batch(vec![
+                    json!({"op":"set_paragraph","id":"p-1","text":"Lake","style":"heading-2"}),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(initial.write_txt(&text).unwrap(), 9);
+        assert_eq!(fs::read(&text).unwrap(), b"Morning\r\n");
+        assert!(edited.write_txt(&text).is_err());
+        assert_eq!(fs::read(&text).unwrap(), b"Morning\r\n");
+        assert_eq!(edited.write_md(&markdown).unwrap(), 8);
+        assert_eq!(fs::read(&markdown).unwrap(), b"## Lake\n");
+        assert!(initial.write_md(&markdown).is_err());
+        assert_eq!(fs::read(&markdown).unwrap(), b"## Lake\n");
+        assert_eq!(
+            file.read().unwrap().document.inspect(),
+            edited.document.inspect()
+        );
+        let undone = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undone.document.inspect(), initial.document.inspect());
+        let redone = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), edited.document.inspect());
     }
 
     #[test]

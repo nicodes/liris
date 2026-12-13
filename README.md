@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fffc5ef41305be10efb5983d162507e42fac1d61a7ec3029c62ae7db57cba06d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: da42544517601b9a39569fd74e4c8435a12d05694e0350364b95230201ca610c -->
 
 # Liris
 
-Edit artwork, animate layers and mix audio in a local project from the shell or Studio.
+Edit artwork, animate layers, mix audio and write documents in a local project from the shell or Studio.
 
-Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for PNG layers, `liris video` for animation and `liris audio` for WAV clips. All five workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for PNG layers, `liris video` for animation, `liris audio` for WAV clips and `liris docs` for paragraphs. All six workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
 
 ## Getting started
 
@@ -254,6 +254,40 @@ liris video bounce scene.json opening.wav --from 0 --to 2
 ```
 
 Frame ranges include the first and last frame. At 12 fps and 48 kHz, frames 0 through 2 contain 12,000 sample frames. For fractional rates, Liris rounds down the sample position at the start of the first frame and the start of the frame following the last one. The latter boundary is exclusive. The WAV includes silence where no clips play. The Audio bounce limit applies. Use `-` to send the WAV to standard output.
+
+## Write in Docs
+
+In Studio, open **Docs** and add a paragraph, or choose **Open TXT** to start a project from a file. Click a paragraph on the page to edit it. Choose a style in the inspector. Press Enter to split at the cursor or Ctrl+S (⌘S on Mac) to save the current draft. Pasting multiple lines and saving creates one paragraph per line in a single edit.
+
+Drafts stay in the browser until saved. Exports reflect saved paragraphs. If the CLI saves a change while you type, review the latest paragraph before saving your draft or discard the draft to keep the saved version.
+
+A paragraph has an ID, text and a style. Use the ID to edit a paragraph even after its position changes. The first example creates a document, inserts a paragraph between two others and saves it as Markdown.
+
+```sh
+liris docs new story.json
+liris docs add-paragraph story.json title --style heading-1 --text "Morning light"
+liris docs add-paragraph story.json ending --text "The boat drifts home."
+liris docs add-paragraph story.json opening --text "The ridge glows." --after title --if-revision 2
+liris docs set-paragraph story.json ending --style quote
+liris docs inspect story.json opening
+liris docs export story.json story.md --format md
+liris docs export story.json story.txt --format txt
+liris docs import copy.json story.txt
+```
+
+Use `normal`, `heading-1`, `heading-2`, `heading-3` or `quote` for the style. Adding a paragraph appends it by default. Use `move-paragraph` with a zero-based final index to reorder paragraphs. To add notes to an existing artwork, use the same project file.
+
+```sh
+liris docs move-paragraph story.json ending --index 1
+liris docs remove-paragraph story.json opening
+liris docs undo story.json
+liris docs add-paragraph scene.json caption --text "A badge crosses the frame."
+liris docs export scene.json - --format txt
+```
+
+TXT import reads UTF-8 and assigns IDs starting at `p-1`. Each line becomes a paragraph, including blank lines and a final empty line after a newline. TXT export uses CRLF line endings and drops styles. Markdown includes headings and quotations, escapes formatting characters and skips empty paragraphs. Keep the project file to preserve IDs, styles and history. Use `-` to read TXT from standard input or write an export to standard output.
+
+Each project accepts up to 4,096 paragraphs, 64 KiB per paragraph and 1 MiB of UTF-8 paragraph text in total. TXT imports are limited to 1 MiB including line endings.
 
 ## Batch edits
 

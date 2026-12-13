@@ -1902,3 +1902,130 @@ fn studio_video_audio_export_matches_sample_bounce_and_validates_scope_and_revis
         .assert_status(409);
     assert_eq!(studio.get(&format!("{prefix}/state")).json()["revision"], 1);
 }
+
+#[test]
+fn studio_txt_import_exports_and_cli_share_revisioned_paragraphs() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let upload = |path: &str, media: &str, filename: &str, body: &[u8]| {
+        studio.raw(
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nX-Liris-Filename: {filename}\r\nContent-Length: {1}\r\n\r\n",
+                studio.authority, body.len(),
+            ),
+            body,
+        )
+    };
+
+    studio.get("/export.txt?revision=0").assert_status(422);
+    let input = "Morning light\r\nThe ridge glows.\r\n\r\nA café by the lake 🏔\r\n";
+    let imported = upload(
+        "/import-txt",
+        "text/plain; charset=utf-8",
+        "Draft%20notes.TXT",
+        input.as_bytes(),
+    );
+    imported.assert_status(201);
+    let info = imported.json();
+    assert_eq!(info["name"], "Draft notes");
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let get = |path: &str| studio.get(&format!("{prefix}{path}"));
+    let state = get("/state").json();
+    assert_eq!(state["revision"], 0);
+    assert_eq!(state["docs"]["paragraphs"].as_array().unwrap().len(), 5);
+    assert_eq!(state["docs"]["paragraphs"][4]["text"], "");
+    let text = get("/export.txt?revision=0");
+    text.assert_status(200);
+    assert!(
+        text.headers
+            .contains("content-type: text/plain; charset=utf-8")
+    );
+    assert!(text.headers.contains("content-disposition: attachment;"));
+    assert!(text.headers.contains("draft-notes.txt"));
+    assert_eq!(text.text(), input);
+
+    let style = studio.post(
+        &format!("{prefix}/apply"),
+        json!({"revision":0,"changes":[
+            {"op":"set_paragraph","id":"p-1","style":"heading-1"},
+            {"op":"set_paragraph","id":"p-4","style":"quote"}
+        ]}),
+    );
+    style.assert_status(200);
+    let md = get("/export.md?revision=1");
+    md.assert_status(200);
+    assert!(
+        md.headers
+            .contains("content-type: text/markdown; charset=utf-8")
+    );
+    assert!(md.headers.contains("draft-notes.md"));
+    assert_eq!(
+        md.text(),
+        "# Morning light\n\nThe ridge glows.\n\n> A café by the lake 🏔\n"
+    );
+    let setup = get("/setup").json();
+    let output = workspace
+        .liris()
+        .args([
+            "docs",
+            "set-paragraph",
+            setup["project"].as_str().unwrap(),
+            "p-2",
+            "--text",
+            "Clouds roll in.",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    get("/export.md?revision=1").assert_status(409);
+    let new_text = get("/export.txt?revision=2");
+    new_text.assert_status(200);
+    assert_eq!(
+        new_text.text(),
+        input.replace("The ridge glows.", "Clouds roll in.")
+    );
+    studio.get("/export.txt?revision=0").assert_status(422);
+    for query in [
+        "",
+        "revision=-1",
+        "revision=2&revision=2",
+        "revision=2&extra=1",
+    ] {
+        get(&format!("/export.txt?{query}")).assert_status(400);
+    }
+    upload("/import-txt", "text/html", "draft.txt", b"Hello").assert_status(400);
+    upload("/import-txt", "text/plain", "draft.txt", &[0xff]).assert_status(422);
+    studio.raw(
+        &format!("POST /import-txt HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: text/plain\r\nContent-Length: 1048577\r\n\r\n", studio.authority),
+        b"",
+    ).assert_status(400);
+    studio.raw(
+        &format!("POST /import-txt HTTP/1.1\r\nHost: {}\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n", studio.authority),
+        b"",
+    ).assert_status(403);
+    upload(
+        &format!("{prefix}/import-txt"),
+        "text/plain",
+        "draft.txt",
+        b"Hello",
+    )
+    .assert_status(404);
+
+    let empty = upload("/import-txt", "text/plain", "empty.txt", b"");
+    empty.assert_status(201);
+    let empty_info = empty.json();
+    let empty_prefix = empty_info["url"].as_str().unwrap().trim_end_matches('/');
+    let empty_text = studio.get(&format!("{empty_prefix}/export.txt?revision=0"));
+    empty_text.assert_status(200);
+    assert!(empty_text.body.is_empty());
+    let empty_md = studio.get(&format!("{empty_prefix}/export.md?revision=0"));
+    empty_md.assert_status(200);
+    assert_eq!(empty_md.text(), "\n");
+}

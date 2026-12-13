@@ -28,7 +28,7 @@ const artboards = () => doc.artboards || [{
   id: 'main', name: 'Artboard 1', x: 0, y: 0, width: doc.width, height: doc.height, locked: false,
 }]
 const activeBoard = () => artboards().find(board => board.id === boardId) || artboards()[0]
-const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo', video: 'Video', audio: 'Audio'}
+const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo', video: 'Video', audio: 'Audio', docs: 'Docs'}
 const workspaceTitle = () => workspaceNames[mode]
 let videoFrame = 0, playback = null, videoSettingsDraft = null, videoKeyDraft = null
 let videoMuted = false, videoSoundStatus = '', videoWavDownload = null
@@ -74,6 +74,7 @@ function changeView(nextMode, nextId, method) {
     audioMix = null
     audioDownload?.abort()
   }
+  if (mode === 'docs') docsDownload?.abort()
   const nextBoard = artboards().find(board => board.id === nextId) || artboards()[0]
   if (drag) {
     const stage = $('#stage'), pointer = drag.pointer
@@ -201,6 +202,7 @@ function say(message) {
 }
 
 function toolbar() {
+  if (mode === 'docs') return ''
   if (mode === 'photo' || mode === 'video') {
     return button('tool:select', 'mouse-pointer-2', mode === 'video' ? 'Select layer (V)' : 'Select and move (V)', tool === 'select' ? 'active' : '')
       + button('tool:hand', 'hand', 'Pan (H)', tool === 'hand' ? 'active' : '')
@@ -247,7 +249,7 @@ function mount() {
         <li data-workspace="video"><button type="button" data-action="workspace:video"><strong>Video</strong><span class="workspace-status"></span></button><p>Animate layer position and opacity</p></li>
         <li data-workspace="audio"><button type="button" data-action="workspace:audio"><strong>Audio</strong><span class="workspace-status"></span></button><p>Arrange, trim, and mix WAV clips</p></li>
         <li><strong>Sculpt</strong><span class="workspace-status">Planned</span><p>3D modeling, CAD, and fabrication</p></li>
-        <li><strong>Docs</strong><span class="workspace-status">Planned</span><p>Documents, spreadsheets, presentations, and PDF</p></li>
+        <li data-workspace="docs"><button type="button" data-action="workspace:docs"><strong>Docs</strong><span class="workspace-status"></span></button><p>Write and organize styled paragraphs</p></li>
       </ul>
     </section>
     <span class="breadcrumb muted">${icon('chevron-right')}</span>
@@ -264,6 +266,7 @@ function mount() {
         <button type="button" data-action="place-png">${icon('plus')}Place PNG…</button>
         <button type="button" data-action="audio-open">${icon('waves')}Open WAV as project…</button>
         <button type="button" data-action="audio-place">${icon('plus')}Place WAV…</button>
+        <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT as project…</button>
         <a data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
       </div>
     </section>
@@ -272,6 +275,7 @@ function mount() {
     <input id="place-png-file" type="file" accept=".png,image/png" hidden>
     <input id="open-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
     <input id="place-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
+    <input id="open-txt-file" type="file" accept=".txt,text/plain" hidden>
     <div class="spacer"></div>
     <div class="chip"><i></i><span id="connection">Saved locally</span></div>${separator}
     <div class="ctrl">${button('undo', 'undo-2', 'Undo (Ctrl Z)')}${button('redo', 'redo-2', 'Redo (Ctrl Shift Z)')}</div>
@@ -279,6 +283,12 @@ function mount() {
     ${button('guide', 'terminal', 'CLI setup')}
     ${progressLink()}
     <div class="export-actions">
+      <button type="button" class="cta" id="docs-export" popovertarget="docs-export-menu" aria-label="Export document" hidden>${icon('download')}Export</button>
+      <section id="docs-export-menu" popover aria-label="Export saved document">
+        <button type="button" data-action="docs-download:txt">Download TXT</button>
+        <button type="button" data-action="docs-download:md">Download Markdown</button>
+        <p class="muted" id="docs-export-note">Downloads the saved revision.</p>
+      </section>
       <button type="button" class="cta" id="audio-bounce" data-action="audio-bounce" aria-label="Download WAV mix" hidden>${icon('download')}Bounce WAV</button>
       <a class="cta" aria-label="Export SVG" title="Download SVG" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Export SVG</a>
       <button class="cta png-settings" id="png-settings" popovertarget="png-export" type="button"
@@ -345,6 +355,7 @@ function mount() {
       <div id="box" hidden>${transformHandles}<small></small></div>
     </div></div><div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
     ${audioStage()}
+    ${docsStage()}
     <aside id="inspector" aria-label="Inspector"></aside>
   </div>
   ${videoTransport()}
@@ -366,6 +377,16 @@ function mount() {
   $('#place-png-file').addEventListener('change', placePng)
   $('#open-wav-file').addEventListener('change', event => loadWav(event, false))
   $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
+  $('#open-txt-file').addEventListener('change', importTxt)
+  let paperWidth
+  new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width === paperWidth) return
+    paperWidth = entry.contentRect.width
+    const editor = $('#docs-text')
+    if (editor) sizeDocsEditor(editor)
+  }).observe($('#docs-paper'))
+  $('#docs-stage').addEventListener('compositionstart', () => { docsComposing = true })
+  $('#docs-stage').addEventListener('compositionend', () => { docsComposing = false })
   $('#audio-scrub').addEventListener('input', event => seekAudio(event.target.valueAsNumber))
   $('#audio-frame').addEventListener('change', event => {
     seekAudio(event.target.valueAsNumber)
@@ -635,17 +656,18 @@ function syncWorkspace() {
     else control.removeAttribute('aria-current')
     item.querySelector('.workspace-status').textContent = current ? 'Current' : 'Open'
   }
-  const audio = mode === 'audio', video = mode === 'video'
-  $('#layers').setAttribute('aria-label', mode === 'canvas' ? 'Artboards' : audio ? 'Audio clips' : 'Layers')
+  const audio = mode === 'audio', video = mode === 'video', docs = mode === 'docs'
+  $('#layers').setAttribute('aria-label', mode === 'canvas' ? 'Artboards' : audio ? 'Audio clips' : docs ? 'Document outline' : 'Layers')
   $('#audio-stage').hidden = !audio
   $('#audio-bounce').hidden = !audio
-  $('#stage').hidden = audio
-  $('#artwork-zoom').hidden = audio
+  $('#docs-stage').hidden = $('#docs-export').hidden = !docs
+  $('#stage').hidden = audio || docs
+  $('#artwork-zoom').hidden = audio || docs
   $('#video-transport').hidden = !video
   $('#video-export').hidden = !video
-  $('#png-settings').hidden = video || audio
-  $('.export-actions [data-board-export]').hidden = video || audio
-  $('#project-menu [data-action="place-png"]').hidden = video || audio
+  $('#png-settings').hidden = video || audio || docs
+  $('.export-actions [data-board-export]').hidden = video || audio || docs
+  $('#project-menu [data-action="place-png"]').hidden = video || audio || docs
   document.title = `Liris ${name} · ${project.name}`
   $('#sheet').dataset.tool = tool
   $('.tools').innerHTML = toolbar()
@@ -737,7 +759,7 @@ function syncBoard() {
     return option.value !== item.id || option.text !== item.name
   })) select.replaceChildren(...boards.map(item => new Option(item.name, item.id)))
   select.value = board.id
-  $('#board-switcher').hidden = mode === 'audio' || mode === 'draw' && !doc.artboards
+  $('#board-switcher').hidden = mode === 'docs' || mode === 'audio' || mode === 'draw' && !doc.artboards
   $('#editor').classList.toggle('board-scoped', Boolean(doc.artboards))
   const suffix = doc.artboards ? '?board=' + encodeURIComponent(board.id) : ''
   const filename = doc.artboards ? project.filename.replace(/\.svg$/i, '') + '-' + board.id + '.svg' : project.filename
@@ -961,7 +983,7 @@ async function downloadVideoWav(event) {
   try {
     const blob = await readWav('/video.wav?' + query, controller.signal)
     controller.signal.throwIfAborted()
-    saveWav(blob, filename)
+    saveDownload(blob, filename)
     videoWavDownload = null
     if (popover.matches(':popover-open')) {
       popover.hidePopover()
@@ -1634,7 +1656,7 @@ function readBounce(revision, signal) {
   return readWav('/bounce.wav?revision=' + revision, signal)
 }
 
-function saveWav(blob, filename) {
+function saveDownload(blob, filename) {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
@@ -1698,7 +1720,7 @@ async function downloadBounce() {
   try {
     const blob = await readBounce(doc.revision, controller.signal)
     if (controller.signal.aborted || mode !== 'audio') return
-    saveWav(blob, project.filename.replace(/\.(svg|wav)$/i, '') + '.wav')
+    saveDownload(blob, project.filename.replace(/\.(svg|wav)$/i, '') + '.wav')
   } catch (error) {
     if (!controller.signal.aborted) say(error.message || 'WAV bounce failed')
   } finally {
@@ -1873,6 +1895,348 @@ function photoTools() {
   </div>`
 }
 
+const docsStyles = {
+  normal: 'Normal text', 'heading-1': 'Heading 1', 'heading-2': 'Heading 2',
+  'heading-3': 'Heading 3', quote: 'Quote',
+}
+const docsDrafts = new Map()
+const paragraphs = () => doc.docs?.paragraphs || []
+const docsMaxBytes = 1024 * 1024
+const docsEncoder = new TextEncoder()
+const textBytes = text => docsEncoder.encode(text).length
+const lineBreaks = /\r\n?|\n/
+let paragraphId = '', docsWorking = false, docsComposing = false, docsDownload = null
+let docsMessage = ''
+
+window.addEventListener('beforeunload', event => {
+  if (!docsDrafts.size) return
+  event.preventDefault()
+  event.returnValue = true
+})
+
+function nextParagraphId(taken = new Set([...paragraphs().map(item => item.id), ...docsDrafts.keys()])) {
+  let i = 1
+  while (taken.has('p-' + i)) i++
+  const id = 'p-' + i
+  taken.add(id)
+  return id
+}
+
+function docsOutline() {
+  const items = paragraphs()
+  return `<div class="panelhead"><h3>Outline</h3>${button('docs-add', 'plus', 'Add paragraph')}</div>
+    <div class="docs-outline">${items.map((item, index) => {
+      const text = docsDrafts.get(item.id)?.text ?? item.text
+      const label = text.trim().slice(0, 90) || 'Empty paragraph'
+      return `<button type="button" data-action="docs-select:${escape(item.id)}" data-style="${escape(item.style)}"
+        ${item.id === paragraphId ? 'aria-current="true"' : ''} title="${escape(label)}">
+        <small>${index + 1}</small><span>${escape(label)}</span>${docsDrafts.has(item.id) ? '<i title="Unsaved draft" aria-label="Unsaved draft"></i>' : ''}</button>`
+    }).join('')}${[...docsDrafts.keys()].filter(id => !items.some(item => item.id === id)).map(id =>
+      `<button type="button" data-action="docs-select:${escape(id)}" ${id === paragraphId ? 'aria-current="true"' : ''}>
+        <small>—</small><span>Removed paragraph</span><i title="Unsaved draft" aria-label="Unsaved draft"></i></button>`).join('')}
+      ${!items.length && !docsDrafts.size ? '<p class="muted">Your paragraphs will appear here.</p>' : ''}</div>`
+}
+
+function docsInspector() {
+  const items = paragraphs(), index = items.findIndex(item => item.id === paragraphId), item = items[index]
+  const draft = docsDrafts.get(paragraphId)
+  const style = draft?.style ?? item?.style ?? 'normal'
+  if (!item && !draft) return `<div class="block"><h3>Paragraph</h3><p class="muted">Select a paragraph to edit its text and style.</p></div>`
+  return `<div class="block docs-inspector">
+    <label for="docs-style">Paragraph style</label>
+    <select id="docs-style">${Object.entries(docsStyles).map(([value, label]) =>
+      `<option value="${value}" ${style === value ? 'selected' : ''}>${label}</option>`).join('')}</select>
+    <div class="docs-order" role="group" aria-label="Paragraph order">
+      <button type="button" data-action="docs-move:up" ${index <= 0 || draft ? 'disabled' : ''} aria-label="Move paragraph up">↑ Up</button>
+      <button type="button" data-action="docs-move:down" ${index < 0 || index >= items.length - 1 || draft ? 'disabled' : ''} aria-label="Move paragraph down">↓ Down</button>
+    </div>
+    <button type="button" class="docs-delete" data-action="docs-remove" ${!item || draft ? 'disabled' : ''}>${icon('trash-2')}Delete paragraph</button>
+  </div>`
+}
+
+function docsPaper() {
+  const items = paragraphs(), draft = docsDrafts.get(paragraphId)
+  const item = items.find(item => item.id === paragraphId)
+  const style = draft?.style ?? item?.style ?? 'normal'
+  const renderEditor = () => `<div class="docs-writing" data-style="${escape(style)}">
+    <textarea id="docs-text" aria-label="${item ? 'Edit paragraph ' + (items.indexOf(item) + 1) : 'Edit recovered draft'}"
+      aria-describedby="docs-hint" placeholder="¶" rows="1" spellcheck="true"></textarea>
+  </div>`
+  return items.map((item, index) => item.id === paragraphId ? renderEditor() : `<button type="button"
+    class="docs-line" data-style="${escape(docsDrafts.get(item.id)?.style ?? item.style)}"
+    data-action="docs-edit:${escape(item.id)}"
+    aria-label="Edit paragraph ${index + 1}${docsDrafts.has(item.id) ? ', unsaved draft' : ''}">${escape(docsDrafts.get(item.id)?.text ?? item.text) || '<span class="docs-placeholder" aria-hidden="true">¶</span>'}</button>`).join('')
+    + (!item && draft ? renderEditor() : '')
+    + (!items.length && !draft ? `<div class="docs-empty">
+      <h2>Start writing</h2><p>Add a paragraph or open a text file as a new project.</p>
+      <div><button type="button" class="cta" data-action="docs-add">${icon('plus')}Add paragraph</button>
+      <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT…</button></div>
+    </div>` : '')
+}
+
+function syncDocsControls() {
+  const draft = docsDrafts.get(paragraphId)
+  const item = paragraphs().find(item => item.id === paragraphId)
+  const stale = Boolean(draft && draft.revision !== doc.revision)
+  $('#docs-save').disabled = !draft || stale || docsWorking
+  $('#docs-discard').hidden = !draft
+  $('#docs-discard').disabled = docsWorking
+  const conflict = $('#docs-conflict')
+  conflict.hidden = !stale
+  if (stale) {
+    $('#docs-saved-text').textContent = item?.text || (item ? 'Empty paragraph' : 'Paragraph removed')
+    $('#docs-saved-style').textContent = item ? docsStyles[item.style] : ''
+    $('#docs-review').textContent = item ? 'Use draft on current revision' : 'Keep draft as new paragraph'
+  }
+  $('#docs-state').textContent = docsWorking ? 'Saving…' : docsDrafts.size
+    ? `${docsDrafts.size} unsaved ${docsDrafts.size === 1 ? 'draft' : 'drafts'}` : 'Saved'
+  $('#docs-message').textContent = docsMessage
+  $('#docs-message').hidden = !docsMessage
+  $('#docs-stage').classList.toggle('docs-has-drafts', docsDrafts.size > 0)
+  for (const action of ['up', 'down']) {
+    const button = $('#inspector [data-action="docs-move:' + action + '"]')
+    const index = paragraphs().indexOf(item)
+    if (button) button.disabled = !item || Boolean(draft) || (action === 'up' ? index <= 0 : index >= paragraphs().length - 1)
+  }
+  const styleField = $('#docs-style')
+  if (styleField) styleField.disabled = docsWorking
+  const remove = $('#inspector [data-action="docs-remove"]')
+  if (remove) remove.disabled = !item || Boolean(draft)
+  $('#docs-export').disabled = !doc.docs || Boolean(docsDownload)
+  $('#docs-export-note').textContent = docsDrafts.size ? 'Downloads exclude unsaved drafts.' : 'Downloads the saved revision.'
+}
+
+function renderDocs() {
+  const items = paragraphs()
+  const prior = $('#docs-text')
+  const focused = document.activeElement === prior && prior
+  const selected = prior?.dataset.id
+  const oldRange = focused && [prior.selectionStart, prior.selectionEnd, prior.selectionDirection]
+  if (!items.some(item => item.id === paragraphId) && !docsDrafts.has(paragraphId)) paragraphId = items[0]?.id || ''
+  $('#layers').innerHTML = docsOutline()
+  $('#inspector').innerHTML = `<div class="tabs"><button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Paragraph</button>
+    <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Outline</button></div>
+    ${tab === 'layers' ? docsOutline() : docsInspector()}`
+  $('#docs-paper').innerHTML = docsPaper()
+  const editor = $('#docs-text')
+  if (editor) {
+    const item = items.find(item => item.id === paragraphId)
+    editor.dataset.id = paragraphId
+    editor.value = docsDrafts.get(paragraphId)?.text ?? item?.text ?? ''
+    editor.readOnly = docsWorking
+    if (focused && selected === paragraphId) {
+      editor.focus({preventScroll: true})
+      editor.setSelectionRange(...oldRange)
+    }
+    sizeDocsEditor(editor)
+  }
+  syncDocsControls()
+}
+
+function sizeDocsEditor(editor) {
+  editor.style.height = 'auto'
+  editor.style.height = `${editor.scrollHeight + 2}px`
+}
+
+function writeDocsDraft(field, value) {
+  const item = paragraphs().find(item => item.id === paragraphId)
+  if (docsWorking || (!item && !docsDrafts.has(paragraphId))) return
+  const draft = docsDrafts.get(paragraphId) || {
+    text: item.text, style: item.style, baseText: item.text, baseStyle: item.style, revision: doc.revision,
+  }
+  draft[field] = value
+  if (item && draft.revision === doc.revision && draft.text === item.text && draft.style === item.style) docsDrafts.delete(paragraphId)
+  else docsDrafts.set(paragraphId, draft)
+  docsMessage = ''
+  $('#layers').innerHTML = docsOutline()
+  if (tab === 'layers') $('#inspector .docs-outline').replaceWith(document.createRange().createContextualFragment(docsOutline()).querySelector('.docs-outline'))
+  const editor = $('#docs-text')
+  if (editor) {
+    editor.parentElement.dataset.style = draft.style
+    sizeDocsEditor(editor)
+  }
+  syncDocsControls()
+}
+
+function focusDocsParagraph(id, editText = false) {
+  paragraphId = id
+  docsMessage = ''
+  panels()
+  const editor = $('#docs-text')
+  if (editor) {
+    editor.scrollIntoView({block: 'nearest'})
+    if (editText) editor.focus({preventScroll: true})
+  }
+}
+
+async function docsApply(changes, revision, after) {
+  if (docsWorking || busy) return
+  if (docsComposing) return
+  docsWorking = true
+  docsMessage = ''
+  const editor = $('#docs-text')
+  if (editor) editor.readOnly = true
+  syncDocsControls()
+  try {
+    if (await apply(changes, revision, message => { docsMessage = message; say(message) })) after()
+  } finally {
+    docsWorking = false
+    if (mode === 'docs') panels()
+  }
+}
+
+async function saveDocsParagraph(insert = false) {
+  const id = paragraphId, draft = docsDrafts.get(id)
+  if (!draft || draft.revision !== doc.revision || docsWorking || busy) return
+  const lines = draft.text.split(lineBreaks)
+  const items = paragraphs()
+  const item = items.find(item => item.id === id)
+  const taken = new Set([...items.map(item => item.id), ...docsDrafts.keys()])
+  const fail = message => { docsMessage = message; syncDocsControls() }
+  if (items.length + lines.length - Number(Boolean(item)) > 4096) return fail('A document can contain up to 4,096 paragraphs.')
+  if (lines.some(line => /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(line))) return fail('Remove control characters before saving.')
+  if (lines.some(line => textBytes(line) > 65536)) return fail('Each paragraph can contain up to 64 KiB of text.')
+  if (items.reduce((size, item) => item.id === id ? size : size + textBytes(item.text), 0)
+      + lines.reduce((size, line) => size + textBytes(line), 0) > docsMaxBytes) return fail('A document can contain up to 1 MiB of text.')
+  const first = item?.id ?? nextParagraphId(taken)
+  const changes = [{op: item ? 'set_paragraph' : 'add_paragraph', id: first, text: lines[0], style: draft.style}]
+  let tail = first
+  for (const text of lines.slice(1)) {
+    const next = nextParagraphId(taken)
+    changes.push({op: 'add_paragraph', id: next, after: tail, text, style: 'normal'})
+    tail = next
+  }
+  await docsApply(changes, draft.revision, () => {
+    docsDrafts.delete(id)
+    paragraphId = insert ? changes[1]?.id ?? first : first
+  })
+  if (mode === 'docs' && !docsDrafts.has(id)) {
+    const editor = $('#docs-text')
+    editor?.scrollIntoView({block: 'nearest'})
+    editor?.focus({preventScroll: true})
+    if (insert) editor?.setSelectionRange(0, 0)
+  }
+}
+
+async function docsAction(action, value, control) {
+  if (action === 'docs-open') {
+    if (!busy && !importing && !drag) {
+      const menu = $('#project-menu')
+      if (menu.matches(':popover-open')) menu.hidePopover()
+      $('#open-txt-file').click()
+    }
+    return
+  }
+  if (mode !== 'docs' || docsWorking || busy) return
+  if (action === 'docs-select' || action === 'docs-edit') {
+    const compactOutline = control.closest('#inspector') && tab === 'layers'
+    if (compactOutline) {
+      tab = 'design'
+      if (matchMedia('(max-width: 640px)').matches) $('#inspector').classList.remove('show')
+    }
+    focusDocsParagraph(value, action === 'docs-edit' || compactOutline)
+  } else if (action === 'docs-save') {
+    await saveDocsParagraph()
+  } else if (action === 'docs-discard') {
+    docsDrafts.delete(paragraphId)
+    focusDocsParagraph(paragraphId, true)
+  } else if (action === 'docs-review') {
+    const draft = docsDrafts.get(paragraphId)
+    if (!draft) return
+    const latest = paragraphs().find(item => item.id === paragraphId)
+    if (latest) {
+      if (draft.text === draft.baseText) draft.text = latest.text
+      if (draft.style === draft.baseStyle) draft.style = latest.style
+      draft.baseText = latest.text
+      draft.baseStyle = latest.style
+      if (draft.text === latest.text && draft.style === latest.style) docsDrafts.delete(paragraphId)
+    }
+    draft.revision = doc.revision
+    panels()
+    if (docsDrafts.has(paragraphId)) $('#docs-save').focus()
+    else $('#docs-text')?.focus()
+  } else if (action === 'docs-add') {
+    const id = nextParagraphId()
+    const after = paragraphs().some(item => item.id === paragraphId) ? paragraphId : undefined
+    await docsApply([{op: 'add_paragraph', id, text: '', after}], doc.revision, () => { paragraphId = id })
+    if (mode === 'docs' && paragraphId === id) focusDocsParagraph(id, true)
+  } else if (action === 'docs-remove' || action === 'docs-move') {
+    if (docsDrafts.has(paragraphId)) return
+    const items = paragraphs(), index = items.findIndex(item => item.id === paragraphId)
+    if (index < 0) return
+    const removing = action === 'docs-remove'
+    const target = index + (value === 'up' ? -1 : 1)
+    if (!removing && (target < 0 || target >= items.length)) return
+    await docsApply([removing ? {op: 'remove_paragraph', id: paragraphId}
+      : {op: 'move_paragraph', id: paragraphId, index: target}], doc.revision, () => {
+      if (removing) paragraphId = (items[index + 1] || items[index - 1])?.id || ''
+    })
+  } else if (action === 'docs-download') {
+    await downloadDocs(value)
+  }
+}
+
+async function importTxt(event) {
+  const input = event.currentTarget, file = input.files[0]
+  input.value = ''
+  if (!file || busy || importing) return
+  if (file.size > docsMaxBytes) { say('Choose a TXT file of at most 1 MiB'); return }
+  importing = true
+  try {
+    const created = await request('/import-txt', {method: 'POST',
+      headers: {'Content-Type': 'text/plain', 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file})
+    if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
+    location.assign(created.url + boardHash('docs'))
+  } catch (error) {
+    say(error.message)
+  } finally {
+    importing = false
+  }
+}
+
+async function downloadDocs(format) {
+  if (!doc.docs || docsDownload || !['txt', 'md'].includes(format)) return
+  $('#docs-export-menu').hidePopover()
+  const controller = new AbortController()
+  docsDownload = controller
+  syncDocsControls()
+  try {
+    const response = await fetch(`${projectPrefix}/export.${format}?revision=${doc.revision}`, {signal: controller.signal})
+    if (!response.ok) await jsonReply(response)
+    const blob = await response.blob()
+    if (controller.signal.aborted) return
+    const name = project.filename.replace(/\.[^.]+$/, '') + '.' + format
+    saveDownload(blob, name)
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      say(error.message)
+      if (mode === 'docs') { docsMessage = error.message; syncDocsControls() }
+    }
+  } finally {
+    if (docsDownload === controller) docsDownload = null
+    if (mode === 'docs') syncDocsControls()
+  }
+}
+
+function docsStage() {
+  return `<section id="docs-stage" aria-label="Writing workspace" hidden>
+    <div class="docs-toolbar"><div class="docs-status">
+      <span id="docs-state" role="status">Saved</span>
+      <span id="docs-hint">Enter starts a new paragraph · Ctrl/⌘+S saves</span></div>
+      <button type="button" data-action="docs-discard" id="docs-discard" hidden>Discard draft</button>
+      <button type="button" class="cta" data-action="docs-save" id="docs-save">Save draft</button>
+    </div>
+    <p id="docs-message" role="alert" hidden></p>
+    <aside id="docs-conflict" hidden aria-label="Revision conflict">
+      <strong>Project changed since this draft began</strong>
+      <p>Saved paragraph <span id="docs-saved-style"></span></p>
+      <div id="docs-saved-text"></div>
+      <button type="button" data-action="docs-review" id="docs-review"></button>
+    </aside>
+    <div class="docs-scroll"><article id="docs-paper" aria-label="Document page"></article></div>
+  </section>`
+}
+
 function panels() {
   const left = $('#layers'), right = $('#inspector')
   const focused = document.activeElement
@@ -1890,7 +2254,9 @@ function panels() {
   const videoForm = focused?.closest('[data-video-settings], [data-video-key]')
   const videoField = videoForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
   const scroll = [left.scrollTop, right.scrollTop]
-  if (mode === 'audio') {
+  if (mode === 'docs') {
+    renderDocs()
+  } else if (mode === 'audio') {
     left.innerHTML = audioList()
     right.innerHTML = `<div class="tabs"><button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Clip</button>
       <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Clips</button></div>
@@ -1959,8 +2325,8 @@ function panels() {
       || (focused.closest('.layer-controls') ? controls?.querySelector('button:enabled') || controls : null)
     replacement?.focus({preventScroll: true})
   }
-  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? audioClips().length : doc.layers.length
-  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? 'clip' : 'layer'
+  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? audioClips().length : mode === 'docs' ? paragraphs().length : doc.layers.length
+  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? 'clip' : mode === 'docs' ? 'paragraph' : 'layer'
   $('#count').textContent = `${count} ${item}${count === 1 ? '' : 's'}`
   syncBoard()
   $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
@@ -2302,7 +2668,7 @@ function view() {
 }
 
 function draw() {
-  if (mode === 'audio') return
+  if (mode === 'audio' || mode === 'docs') return
   const board = activeBoard()
   const {width, height} = board
   const art = $('#art'), sheet = $('#sheet'), box = $('#box')
@@ -3017,6 +3383,7 @@ async function applyRasterAdjustment(form, reset) {
 }
 
 document.addEventListener('input', event => {
+  if (event.target.id === 'docs-text') { writeDocsDraft('text', event.target.value); return }
   const input = event.target
   if (rememberAudioEdit(input)) return
   if (rememberVideoEdit(input)) return
@@ -3108,6 +3475,14 @@ function cliCommands(cli, filePath, shell) {
   const command = (verb, ...args) => commandFor(mode, verb, filePath, ...args)
   const render = command('render', pngFilename(), ...(doc.artboards ? ['--board', activeBoard().id] : []),
     '--scale', '1', ...(mode === 'video' && doc.timeline ? ['--frame', String(videoFrame)] : []))
+  if (mode === 'docs') return [
+    commandFor('docs', 'new', 'new-document.json'),
+    commandFor('docs', 'import', 'imported-document.json', 'source.txt'),
+    command('inspect', ...(paragraphId ? [paragraphId] : [])),
+    command('add-paragraph', nextParagraphId(), '--text', 'A new paragraph', '--if-revision', String(doc.revision)),
+    command('export', 'document.txt', '--format', 'txt'),
+    command('export', 'document.md', '--format', 'md'),
+  ].join('\n')
   if (mode === 'audio') {
     const clip = currentAudioClip(), revision = String(doc.revision)
     const midpoint = clip && clip.start + Math.floor(clip.length / 2)
@@ -3237,6 +3612,7 @@ document.addEventListener('click', async event => {
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'open-png' || action === 'place-png') choosePng(action)
+  else if (action.startsWith('docs-')) docsAction(action, value, control)
   else if (action.startsWith('audio-')) audioAction(action, value)
   else if (action.startsWith('video-')) videoAction(action, value)
   else if (action === 'fit-board') fitBoard(value)
@@ -3293,6 +3669,7 @@ document.addEventListener('click', async event => {
 })
 
 document.addEventListener('change', event => {
+  if (event.target.id === 'docs-style') { writeDocsDraft('style', event.target.value); return }
   const input = event.target
   const form = input.closest('[data-raster-adjust]')
   if (form && input.name === 'kind') {
@@ -3337,6 +3714,25 @@ document.addEventListener('keydown', event => {
     return
   }
   if (!doc || document.querySelector('dialog[open]') || document.querySelector('[popover]:popover-open') || event.target.isContentEditable) return
+  if (mode === 'docs' && (event.target.id === 'docs-text' && (event.isComposing || docsComposing || event.keyCode === 229))) return
+  if (mode === 'docs' && !event.isComposing && !docsComposing) {
+    const primary = event.ctrlKey || event.metaKey
+    if (primary && (key === 's' || key === 'enter')) {
+      event.preventDefault()
+      saveDocsParagraph()
+      return
+    }
+    if (event.target.id === 'docs-text' && key === 'enter' && !event.shiftKey && !event.altKey) {
+      event.preventDefault()
+      const editor = event.target
+      if (editor.readOnly || busy) return
+      editor.setRangeText('\n', editor.selectionStart, editor.selectionEnd, 'end')
+      writeDocsDraft('text', editor.value)
+      saveDocsParagraph(true)
+      return
+    }
+    if (event.target.id === 'docs-text') return
+  }
   if (event.target.matches('input, select, textarea')) {
     if (event.key === 'Enter' && !event.target.closest('form')) event.target.blur()
     return
@@ -3615,7 +4011,7 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
-const editingField = () => document.activeElement?.matches('#inspector :is(input, select), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-audio-edit]) button')
+const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input, select), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-audio-edit]) button')
 
 async function refresh() {
   if (busy || drag || polling || document.hidden || editingField()) return

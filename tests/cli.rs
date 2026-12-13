@@ -1,6 +1,6 @@
 mod support;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
@@ -428,7 +428,10 @@ fn discovers_workspaces_and_rejects_planned_edits() {
     let before = fs::read(&project_path).unwrap();
     for (entry, name) in workspaces.iter().zip(names) {
         assert_eq!(entry["name"], name);
-        if matches!(name, "canvas" | "draw" | "photo" | "video" | "audio") {
+        if matches!(
+            name,
+            "canvas" | "draw" | "photo" | "video" | "audio" | "docs"
+        ) {
             assert_eq!(entry["status"], "partial");
             continue;
         }
@@ -4134,4 +4137,191 @@ fn video_bounce_rejects_missing_tracks_invalid_ranges_and_existing_destinations(
     ]);
     assert!(!workspace.0.join("invalid.wav").exists());
     assert_eq!(fs::read(&project).unwrap(), saved);
+}
+
+#[test]
+fn docs_paragraph_commands_embed_text_and_preserve_edit_history() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("docs", args);
+    let export = docs(&["describe", "export"]);
+    assert_eq!(export["options"][0]["name"], "--format");
+    assert!(export.get("range_response").is_none());
+    assert_eq!(
+        export["file_response"],
+        json!(["revision", "output", "format", "bytes"])
+    );
+    assert_eq!(docs(&["new", PROJECT])["revision"], 0);
+    let blank = docs(&["inspect", PROJECT]);
+    assert_eq!(blank["docs"]["paragraphs"], json!([]));
+    assert_eq!(blank["width"], 816);
+    assert_eq!(blank["height"], 1056);
+
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "title",
+        "--text",
+        "Morning light",
+        "--style",
+        "heading-1",
+    ]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "quote",
+        "--text",
+        "A café by the lake 🏔",
+        "--style",
+        "quote",
+    ]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "literal",
+        "--text",
+        "--if-revision",
+        "--after",
+        "title",
+        "--if-revision",
+        "2",
+    ]);
+    docs(&[
+        "set-paragraph",
+        PROJECT,
+        "literal",
+        "--text",
+        "--if-revision",
+        "--style",
+        "heading-3",
+        "--if-revision",
+        "3",
+    ]);
+    let literal = docs(&["inspect", PROJECT, "literal"]);
+    assert_eq!(
+        literal,
+        json!({"id":"literal","style":"heading-3","text":"--if-revision"})
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    fail(&["remove-paragraph", PROJECT, "title", "--if-revision", "2"]);
+    fail(&["add-paragraph", PROJECT, "title", "--text", "Duplicate"]);
+    fail(&[
+        "add-paragraph",
+        PROJECT,
+        "another",
+        "--text",
+        "New",
+        "--after",
+        "missing",
+    ]);
+    fail(&["set-paragraph", PROJECT, "literal", "--text", "break\nline"]);
+    fail(&["set-paragraph", PROJECT, "literal", "--style", "emphasis"]);
+    fail(&[
+        "set-paragraph",
+        PROJECT,
+        "literal",
+        "--text",
+        "Repeated",
+        "--text",
+        "option",
+    ]);
+    fail(&["move-paragraph", PROJECT, "literal", "--index", "3"]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    docs(&[
+        "set-paragraph",
+        PROJECT,
+        "literal",
+        "--text",
+        "The ridge glows.",
+        "--style",
+        "normal",
+    ]);
+    docs(&["move-paragraph", PROJECT, "literal", "--index", "2"]);
+    docs(&["remove-paragraph", PROJECT, "literal"]);
+    docs(&["undo", PROJECT, "--if-revision", "7"]);
+    let undone = docs(&["inspect", PROJECT]);
+    assert_eq!(undone["docs"]["paragraphs"][2]["id"], "literal");
+    docs(&["redo", PROJECT, "--if-revision", "8"]);
+    fail(&["inspect", PROJECT, "literal"]);
+
+    let md = "# Morning light\n\n> A café by the lake 🏔\n";
+    assert_eq!(
+        docs(&["export", PROJECT, "story.md", "--format", "md"]),
+        json!({
+            "revision":9,"output":"story.md","format":"md","bytes":md.len()
+        })
+    );
+    fail(&["export", PROJECT, "story.md", "--format", "txt"]);
+    assert_eq!(
+        fs::read_to_string(workspace.0.join("story.md")).unwrap(),
+        md
+    );
+    let raw = workspace
+        .workspace_command("docs", &["export", PROJECT, "-", "--format", "txt"])
+        .output()
+        .unwrap();
+    assert!(raw.status.success());
+    assert_eq!(
+        raw.stdout,
+        "Morning light\r\nA café by the lake 🏔".as_bytes()
+    );
+}
+
+#[test]
+fn docs_import_preserves_line_endings_and_reuses_existing_projects() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("docs", args);
+    let input = workspace.0.join("story.txt");
+    fs::write(&input, "First\r\n\r  A café\t \n").unwrap();
+    docs(&["import", "story.json", "story.txt"]);
+    let story = docs(&["inspect", "story.json"]);
+    assert_eq!(
+        story["docs"]["paragraphs"],
+        json!([
+            {"id":"p-1","text":"First","style":"normal"},
+            {"id":"p-2","text":"","style":"normal"},
+            {"id":"p-3","text":"  A café\t ","style":"normal"},
+            {"id":"p-4","text":"","style":"normal"}
+        ])
+    );
+    docs(&["export", "story.json", "copy.txt", "--format", "txt"]);
+    assert_eq!(
+        fs::read(workspace.0.join("copy.txt")).unwrap(),
+        "First\r\n\r\n  A café\t \r\n".as_bytes()
+    );
+    fs::write(&input, [0xff]).unwrap();
+    fail(&["import", "invalid.json", "story.txt"]);
+    fs::write(&input, vec![b' '; 1024 * 1024 + 1]).unwrap();
+    fail(&["import", "invalid.json", "story.txt"]);
+    assert!(!workspace.0.join("invalid.json").exists());
+
+    let empty = workspace
+        .workspace_command("docs", &["import", "empty.json", "-"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(empty.status.success());
+    assert_eq!(
+        docs(&["inspect", "empty.json"])["docs"]["paragraphs"][0]["text"],
+        ""
+    );
+
+    workspace.create_project();
+    workspace.create_dot();
+    let artwork = workspace.ok(&["inspect", PROJECT]);
+    fail(&["export", PROJECT, "invalid.txt", "--format", "txt"]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"add_paragraph","id":"dot","text":"Drawing notes"}]"#,
+    ]);
+    let mixed = docs(&["inspect", PROJECT]);
+    assert_eq!(mixed["layers"], artwork["layers"]);
+    assert_eq!(docs(&["inspect", PROJECT, "dot"])["text"], "Drawing notes");
+    fail(&["import", PROJECT, "story.txt"]);
+    assert_eq!(docs(&["inspect", PROJECT]), mixed);
 }

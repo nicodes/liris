@@ -28,7 +28,8 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
     AnimationOptions, Artboard, Document, EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES,
-    PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile, WAV_IMPORT_MAX_BYTES,
+    PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile, TXT_IMPORT_MAX_BYTES,
+    WAV_IMPORT_MAX_BYTES,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -51,6 +52,9 @@ const EDIT_LIMIT: usize = MAX_FILE_BYTES as usize;
 const NEW_LIMIT: usize = 4096;
 const MAX_FILENAME_BYTES: usize = 255;
 const JSON: &str = "application/json";
+const TXT: &str = "text/plain";
+const TXT_UTF8: &str = "text/plain; charset=utf-8";
+const MARKDOWN: &str = "text/markdown; charset=utf-8";
 const SVG: &str = "image/svg+xml";
 const PNG: &str = "image/png";
 const APNG: &str = "image/apng";
@@ -144,6 +148,12 @@ pub(super) fn help() -> Value {
             "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N[&start=N&end=N]",
             "media_type":"audio/wav",
             "maximum_upload_bytes":WAV_IMPORT_MAX_BYTES
+        },
+        "docs_routes":{
+            "import":"POST /import-txt",
+            "text":"GET [PROJECT_PREFIX]/export.txt?revision=N",
+            "markdown":"GET [PROJECT_PREFIX]/export.md?revision=N",
+            "maximum_upload_bytes":TXT_IMPORT_MAX_BYTES
         },
         "photo_routes":{
             "import":"POST /import-png",
@@ -285,7 +295,10 @@ impl Studio {
             return Ok(json_reply(StatusCode::OK, self.library.list(&self.info)?));
         }
         let (id, endpoint) = project_route(path);
-        if !matches!(endpoint, "" | "state" | "setup" | "export.svg") {
+        if !matches!(
+            endpoint,
+            "" | "state" | "setup" | "export.svg" | "export.txt" | "export.md"
+        ) {
             return Err(ApiError::not_found("Unknown route"));
         }
         let (info, path) = self.map_project(id)?;
@@ -304,6 +317,24 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, out))
             }
             "state" => self.state(&path, if_none_match),
+            "export.txt" | "export.md" => {
+                let revision = text_revision(query)?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let (result, media, extension) = if endpoint == "export.md" {
+                    (snapshot.document.export_md(), MARKDOWN, ".md")
+                } else {
+                    (snapshot.document.export_txt(), TXT_UTF8, ".txt")
+                };
+                let filename = export_filename(&info.filename, None, extension);
+                attachment(media, result.map_err(render_error)?, &filename)
+            }
             "export.svg" => {
                 let board = requested_board(query)?;
                 let snapshot = ProjectFile::new(path)
@@ -515,6 +546,13 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
+            Post::ImportTxt => {
+                let document = Document::from_txt(&body).map_err(render_error)?;
+                let info = self
+                    .library
+                    .create(imported_title(filename, ".txt"), document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
             Post::ImportWav => {
                 let document =
                     Document::from_wav(&body, crate::audio::DEFAULT_ID).map_err(render_error)?;
@@ -596,6 +634,7 @@ enum Post {
     ImportPng,
     PlacePng(Option<String>, PlaceOptions),
     ImportWav,
+    ImportTxt,
     PlaceWav(Option<String>, WavPlacement),
     Edit(Option<String>, Edit),
 }
@@ -613,6 +652,8 @@ impl Post {
             "/import" => Ok(Self::ImportSvg),
             "/import-png" if query.is_none() => Ok(Self::ImportPng),
             "/import-png" => Err(ApiError::invalid("PNG import does not take query options")),
+            "/import-txt" if query.is_none() => Ok(Self::ImportTxt),
+            "/import-txt" => Err(ApiError::invalid("TXT import does not take query options")),
             "/import-wav" if query.is_none() => Ok(Self::ImportWav),
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
@@ -864,6 +905,23 @@ fn asset_request(name: &str) -> ApiResult<(&str, &'static str)> {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
         .ok_or_else(|| ApiError::not_found("Project asset not found"))
+}
+
+fn text_revision(query: Option<&str>) -> ApiResult<u64> {
+    let invalid = || ApiError::invalid("Text export requires exactly one nonnegative revision=N");
+    let (key, value) = query
+        .and_then(|query| query.split_once('='))
+        .ok_or_else(invalid)?;
+    let key = percent_decode_str(key)
+        .decode_utf8()
+        .map_err(|_| invalid())?;
+    let value = percent_decode_str(value)
+        .decode_utf8()
+        .map_err(|_| invalid())?;
+    if key != "revision" || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    value.parse().map_err(|_| invalid())
 }
 
 fn requested_board(query: Option<&str>) -> ApiResult<Option<Cow<'_, str>>> {
@@ -1144,9 +1202,16 @@ fn permitted(studio: &Studio, headers: &HeaderMap, mutates: bool) -> bool {
 }
 
 async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> ApiResult<Bytes> {
+    // An empty TXT file is a valid import containing one empty paragraph.
+    let minimum = usize::from(!matches!(action, Post::ImportTxt));
     let (media, limit, error) = match action {
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
         Post::ImportSvg => (SVG, IMPORT_LIMIT, "Choose an SVG file of at most 4 MiB"),
+        Post::ImportTxt => (
+            TXT,
+            TXT_IMPORT_MAX_BYTES,
+            "Choose a UTF-8 TXT file of at most 1 MiB",
+        ),
         Post::ImportPng | Post::PlacePng(..) => (
             PNG,
             PNG_IMPORT_MAX_BYTES,
@@ -1168,7 +1233,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
         .flatten()
         .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|value| value.parse::<usize>().ok())
-        .filter(|length| (1..=limit).contains(length));
+        .filter(|length| (minimum..=limit).contains(length));
     let Some(length) = length else {
         return Err(ApiError::invalid(error));
     };

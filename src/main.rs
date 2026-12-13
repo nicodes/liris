@@ -1,5 +1,6 @@
 mod audio_cli;
 mod canvas;
+mod docs_cli;
 mod photo;
 mod studio;
 mod video;
@@ -10,7 +11,7 @@ use liris::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
     AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, AnimationOptions, Document, EditBatch, MAX_FILE_BYTES,
     PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES,
-    ProjectEdit, ProjectFile, Snapshot, WAV_IMPORT_MAX_BYTES,
+    ProjectEdit, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
 };
 use serde_json::{Value, json};
 use std::{
@@ -48,7 +49,7 @@ const WORKSPACES: &[(&str, &str, &str)] = &[
     ),
     (
         "docs",
-        "planned",
+        "partial",
         "Documents, spreadsheets, presentations, and PDF",
     ),
 ];
@@ -93,6 +94,7 @@ enum Workspace {
     Photo,
     Video,
     Audio,
+    Docs,
 }
 
 impl Workspace {
@@ -103,6 +105,7 @@ impl Workspace {
             Self::Photo => "photo",
             Self::Video => "video",
             Self::Audio => "audio",
+            Self::Docs => "docs",
         }
     }
 
@@ -113,6 +116,7 @@ impl Workspace {
             Self::Photo => photo::VERBS,
             Self::Video => video::VERBS,
             Self::Audio => audio::VERBS,
+            Self::Docs => docs_cli::VERBS,
         }
     }
 
@@ -128,6 +132,7 @@ impl Workspace {
             Self::Photo => "Photo",
             Self::Video => "Video",
             Self::Audio => "Audio",
+            Self::Docs => "Docs",
         };
         format!("Unknown {title} verb {verb}. Run liris {name} help")
     }
@@ -156,6 +161,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Err(workspace.unknown_verb(verb));
     }
     let namespace = workspace.name();
+    let paragraph = || argument("id", "paragraph-id", true);
+    let style =
+        || json!({"name":"--style","type":"enum","values":docs_cli::STYLES,"required":false});
     let layer = || argument("id", "layer-id", true);
     let board = || argument("id", "board-id", true);
     let group = || argument("group_id", "group-id", true);
@@ -186,6 +194,48 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     };
     let path_data = || json!({"name":"--d", "type":"svg-path-data", "required":false, "allowed_for":{"kind":"path"}});
     let (arguments, mut options, syntax, example) = match verb {
+        "new" if workspace == Workspace::Docs => (vec![], vec![], "", "story.json".into()),
+        "import" if workspace == Workspace::Docs => (
+            vec![argument("source", "txt-file-or-stdin", true)],
+            vec![],
+            "SOURCE.txt|-",
+            "story.json draft.txt".into(),
+        ),
+        "inspect" if workspace == Workspace::Docs => (
+            vec![argument("id", "paragraph-id", false)],
+            vec![],
+            "[ID]",
+            "story.json p-1".into(),
+        ),
+        "add-paragraph" => (
+            vec![argument("id", "new-paragraph-id", true)],
+            vec![
+                option("text", "paragraph-text", true),
+                style(),
+                option("after", "paragraph-id", false),
+            ],
+            "ID --text TEXT [--style STYLE] [--after OTHER_ID]",
+            "story.json title --text 'Morning light' --style heading-1".into(),
+        ),
+        "set-paragraph" => (
+            vec![paragraph()],
+            vec![option("text", "paragraph-text", false), style()],
+            "ID [--text TEXT] [--style STYLE]",
+            "story.json title --text 'Morning at the lake'".into(),
+        ),
+        "move-paragraph" => (
+            vec![paragraph()],
+            vec![option("index", "nonnegative-integer", true)],
+            "ID --index N",
+            "story.json title --index 0".into(),
+        ),
+        "remove-paragraph" => (vec![paragraph()], vec![], "ID", "story.json title".into()),
+        "export" if workspace == Workspace::Docs => (
+            vec![argument("output", "file-or-stdout", true)],
+            vec![json!({"name":"--format","type":"enum","values":["txt","md"],"required":true})],
+            "OUTPUT|- --format txt|md",
+            "story.json story.md --format md".into(),
+        ),
         "new" => (
             vec![],
             vec![
@@ -555,6 +605,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 Workspace::Photo => "import",
                 Workspace::Video => "set-timeline",
                 Workspace::Audio => "bounce",
+                Workspace::Docs => "add-paragraph",
             }
             .into(),
         ),
@@ -592,7 +643,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "options": options,
         "examples": [example.trim_end()],
     });
-    if matches!(verb, "set" | "set-board" | "set-clip") {
+    if matches!(verb, "set" | "set-board" | "set-clip" | "set-paragraph") {
         description["minimum_edit_options"] = json!(1);
     }
     match verb {
@@ -680,7 +731,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["targeted_batch_example"] =
                 json!([{"op":"fit_board","id":"main","target":"@selection"}]);
         }
-        "export" => {
+        "export" if workspace != Workspace::Docs => {
             description["mutually_exclusive"] = json!(["--board", "--range"]);
             description["behavior"] = json!(
                 "Default export uses the first artboard. Select one by ID with --board, or export one-based ordinals such as 1-3,5 into a new directory with --range. Range files follow document order and use ordinal-ID.svg filenames."
@@ -708,6 +759,41 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["batch_example"] = json!([
                 {"op":"adjust","id":"@selection","adjustment":{"kind":"exposure","stops":1}}
             ]);
+        }
+        "new" if workspace == Workspace::Docs => {
+            description["behavior"] = json!(
+                "Creates a blank writing project with an empty paragraph list and an 816 × 1056 artboard."
+            );
+        }
+        "import" if workspace == Workspace::Docs => {
+            description["behavior"] = json!(
+                "Imports UTF-8 as a new project with one paragraph per line, including empty and trailing lines."
+            );
+            description["limits"] = json!({"maximum_input_bytes": TXT_IMPORT_MAX_BYTES});
+        }
+        "add-paragraph" => {
+            description["behavior"] = json!(
+                "Appends a normal paragraph by default. Use --after to insert after an existing paragraph and --style to set its style."
+            );
+            description["batch_example"] = json!([{"op":"add_paragraph","id":"title","text":"Morning light","style":"heading-1"}]);
+        }
+        "set-paragraph" => {
+            description["behavior"] = json!("Changes the paragraph's text, style, or both.");
+            description["batch_example"] =
+                json!([{"op":"set_paragraph","id":"title","text":"Morning at the lake"}]);
+        }
+        "move-paragraph" => {
+            description["behavior"] = json!("Moves a paragraph to its zero-based final index.");
+            description["batch_example"] = json!([{"op":"move_paragraph","id":"title","index":0}]);
+        }
+        "remove-paragraph" => {
+            description["batch_example"] = json!([{"op":"remove_paragraph","id":"title"}]);
+        }
+        "export" if workspace == Workspace::Docs => {
+            description["behavior"] = json!(
+                "Writes UTF-8 text with CRLF line endings or styled Markdown with LF line endings. Use - for raw text on stdout. File output refuses existing destinations."
+            );
+            description["file_response"] = json!(["revision", "output", "format", "bytes"]);
         }
         "import" | "place" if workspace == Workspace::Audio => {
             description["format"] = json!("Mono or stereo signed PCM16 WAV at 44.1 or 48 kHz");
@@ -896,7 +982,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "split_clip",
                 "fade_clip",
                 "set_clip",
-                "remove_clip"
+                "remove_clip",
+                "add_paragraph",
+                "set_paragraph",
+                "move_paragraph",
+                "remove_paragraph"
             ]);
             description["batch_example"] =
                 serde_json::from_str::<Value>(batch_example(workspace)).unwrap();
@@ -913,6 +1003,7 @@ fn batch_example(workspace: Workspace) -> &'static str {
         Workspace::Photo => photo::BATCH_EXAMPLE,
         Workspace::Video => video::BATCH_EXAMPLE,
         Workspace::Audio => audio::BATCH_EXAMPLE,
+        Workspace::Docs => docs_cli::BATCH_EXAMPLE,
     }
 }
 
@@ -958,6 +1049,7 @@ fn help(workspace: Workspace) -> Value {
     if workspace == Workspace::Draw {
         help["video_commands"] = json!(command_help(Workspace::Video));
         help["audio_commands"] = json!(command_help(Workspace::Audio));
+        help["docs_commands"] = json!(command_help(Workspace::Docs));
         help["canvas_commands"] = json!(command_help(Workspace::Canvas));
         help["photo_commands"] = json!(command_help(Workspace::Photo));
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
@@ -978,6 +1070,11 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Canvas {
         help["coordinates"] =
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
+        help["edit_options"] = json!("--if-revision N rejects stale writes.");
+    } else if workspace == Workspace::Docs {
+        help["paragraph_options"] = json!(
+            "Use paragraph IDs to inspect, insert, edit, move, or remove text. Export to TXT or Markdown."
+        );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Audio {
         help["audio_options"] = json!(
@@ -1192,6 +1289,13 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             properties["id"] = json!(id);
             properties
         }
+        ("add-paragraph" | "set-paragraph", [id, flags @ ..]) => {
+            docs_cli::paragraph_fields(id, flags, op == "add-paragraph")?
+        }
+        ("move-paragraph", [id, flag, index]) if flag == "--index" => {
+            json!({"id":id,"index":docs_cli::paragraph_index(index)?})
+        }
+        ("remove-paragraph", [id]) => json!({"id":id}),
         ("split-clip", [id, new_id, flag, at]) if flag == "--at" => {
             json!({"id":id,"new_id":new_id,"at":audio::sample_frame(at)?})
         }
@@ -1397,6 +1501,10 @@ fn run() -> Result<Option<Value>> {
             input.remove(0);
             Workspace::Audio
         }
+        Some("docs") => {
+            input.remove(0);
+            Workspace::Docs
+        }
         Some("draw" | "vector") => {
             input.remove(0);
             Workspace::Draw
@@ -1444,9 +1552,14 @@ fn run() -> Result<Option<Value>> {
     let mut expected = None;
     let revision_index = if matches!(
         op.as_str(),
-        "add-board" | "set-board" | "reorder-board" | "fit-board"
+        "add-board"
+            | "set-board"
+            | "reorder-board"
+            | "fit-board"
+            | "add-paragraph"
+            | "set-paragraph"
     ) {
-        // A board title can contain the literal text of an option.
+        // A board title or paragraph can contain the literal text of an option.
         (1..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
@@ -1485,7 +1598,9 @@ fn run() -> Result<Option<Value>> {
         return Err("Revision checks apply to edits only".into());
     }
     if creates_project {
-        let document = if op == "new" {
+        let document = if op == "new" && workspace == Workspace::Docs {
+            docs_cli::new(args)?
+        } else if op == "new" {
             let p = props(args)?;
             if args.len() != 4 {
                 return Err("Provide --width and --height".into());
@@ -1500,6 +1615,8 @@ fn run() -> Result<Option<Value>> {
             photo::import(&project, args)?
         } else if workspace == Workspace::Audio {
             audio::import(&project, args)?
+        } else if workspace == Workspace::Docs {
+            docs_cli::import(&project, args)?
         } else {
             let [source] = args else {
                 return Err(format!(
@@ -1531,7 +1648,11 @@ fn run() -> Result<Option<Value>> {
             };
         }
         if op == "export" {
-            return canvas::export(&snapshot, args);
+            return if workspace == Workspace::Docs {
+                docs_cli::export(&snapshot, args)
+            } else {
+                canvas::export(&snapshot, args)
+            };
         }
         if op == "render" {
             return render_png(workspace, snapshot, args);
@@ -1577,6 +1698,11 @@ fn run() -> Result<Option<Value>> {
                 let mut info = document;
                 info["revision"] = json!(revision);
                 Ok(Some(info))
+            }
+            ("inspect", [id]) if workspace == Workspace::Docs => {
+                let paragraph = find_entry(&document["docs"]["paragraphs"], id)
+                    .ok_or_else(|| format!("Unknown paragraph {id}"))?;
+                Ok(Some(paragraph.clone()))
             }
             ("inspect", [id]) if workspace == Workspace::Audio => {
                 let clip = find_entry(&document["audio"]["clips"], id)

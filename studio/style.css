@@ -537,3 +537,60 @@ dialog button{background:#ffffff0d}
   #video-wav-export{right:8px;width:min(288px,calc(100vw - 16px))}
   .video-sound-row button{padding:3px 6px}
 }
+
+#docs-stage{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:#212229}
+.docs-toolbar{min-height:47px;display:flex;align-items:center;gap:8px;padding:6px 16px;border-bottom:1px solid var(--line);background:#24252b}
+.docs-status{display:grid;gap:2px;flex:1;min-width:0}
+#docs-state{color:var(--ink);font-weight:550}
+.docs-has-drafts #docs-state{color:#dfc5ff}
+#docs-hint{font-size:10px;color:var(--muted)}
+.docs-toolbar button{font-size:11px}
+#docs-message,#docs-conflict{margin:0;padding:9px 16px;background:#332c3f;color:#f0dcff;border-bottom:1px solid #514260}
+#docs-conflict p{margin:4px 0;color:#d4c5e2}
+#docs-saved-style:not(:empty)::before{content:" · "}
+#docs-saved-text{max-height:90px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 7px;padding:6px 8px;background:#251f2e;border-radius:4px}
+#docs-review{background:#533e66}
+.docs-scroll{flex:1;min-height:0;overflow:auto;scrollbar-color:#58565f transparent;padding:clamp(14px,3cqw,40px)}
+#docs-paper{min-height:100%;width:min(100%,740px);margin:auto;padding:clamp(22px,5cqw,70px);background:#fcfaf6;color:#302a28;
+  box-shadow:0 4px 22px #0005;border:1px solid #d7cfc3;border-radius:2px;color-scheme:light;overflow-wrap:anywhere}
+.docs-line,.docs-writing{display:block;width:100%;margin:0 0 .55em;padding:0;text-align:left;white-space:pre-wrap;
+  color:inherit;font:17px/1.58 Georgia,serif;font-optical-sizing:auto;overflow-wrap:anywhere;min-height:1.58em}
+.docs-line{border-radius:3px;cursor:text}
+.docs-writing{white-space:normal}
+.docs-line:hover:enabled,.docs-writing{background:#ede8f1;box-shadow:0 0 0 5px #ede8f1}
+.docs-writing:focus-within{box-shadow:0 0 0 4px #e5dced,0 0 0 5px #a68cbf}
+.docs-line[data-style="heading-1"],.docs-writing[data-style="heading-1"]{font-size:clamp(23px,3cqw,35px);font-weight:700;line-height:1.26;margin-top:.38em}
+.docs-line[data-style="heading-2"],.docs-writing[data-style="heading-2"]{font-size:clamp(21px,2.3cqw,27px);font-weight:700;line-height:1.32;margin-top:.5em}
+.docs-line[data-style="heading-3"],.docs-writing[data-style="heading-3"]{font-size:21px;font-weight:700;line-height:1.38;margin-top:.5em}
+.docs-line[data-style="quote"],.docs-writing[data-style="quote"]{font-style:italic;border-left:3px solid #b4a3c0;padding-left:.7em}
+#docs-text{width:100%;display:block;min-height:1.3em;padding:0;font:inherit;color:inherit;resize:none;overflow:hidden;
+  background:transparent;border:0;outline:none;tab-size:4}
+.docs-placeholder,#docs-text::placeholder{color:#766981;opacity:1}
+.docs-empty{max-width:360px;margin:clamp(10px,5cqh,44px) auto;text-align:center}
+.docs-empty h2{font:600 32px/1.2 Georgia,serif;letter-spacing:-.025em}
+.docs-empty p{margin:10px auto 19px;font-size:13px;line-height:1.5;color:#5f5656}
+.docs-empty div{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+.docs-empty button:not(.cta){background:#eae3eb;color:#432c54}
+.docs-outline{padding:8px;display:grid;gap:2px}
+.docs-outline p{padding:8px;line-height:1.5}
+.docs-outline button{min-width:0;justify-content:flex-start;text-align:left;gap:7px;padding-inline:6px}
+.docs-outline span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.docs-outline small{width:24px;text-align:right;font:10px var(--mono);color:var(--muted);flex:none}
+.docs-outline [data-style^="heading"]{font-weight:650}
+.docs-outline [aria-current]{background:var(--tint);color:#f0e5ff}
+.docs-outline i{margin-left:auto;width:6px;height:6px;flex:none;border-radius:50%;background:#ce9fff}
+.docs-inspector{display:grid;gap:9px}
+.docs-inspector label{font-weight:600}
+#docs-style{width:100%;background:var(--input);color:inherit;border:1px solid var(--line);border-radius:5px;font:inherit;padding:7px}
+.docs-order{display:flex;gap:6px}
+.docs-order button,.docs-delete{background:var(--input);min-width:0}
+.docs-delete{justify-self:start;color:#efc1cb}
+#docs-export-menu{background:var(--surface);color:inherit;border:1px solid var(--line);border-radius:8px;padding:6px;inset:54px 10px auto auto;margin:0;box-shadow:0 8px 25px #0006}
+#docs-export-menu button{display:flex;width:100%;justify-content:flex-start}
+#docs-export-menu p{font-size:10px;padding:5px 8px}
+@container (max-width:640px){
+  .docs-toolbar{padding-inline:8px;gap:4px}
+  .docs-toolbar button{padding-inline:6px}
+  .docs-scroll{padding:12px}
+  #docs-paper{padding:22px 17px}
+}

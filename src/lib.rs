@@ -10,6 +10,7 @@ mod artboards;
 mod audio;
 mod boolean;
 mod bounds;
+mod docs;
 mod groups;
 mod path;
 mod png_render;
@@ -28,6 +29,8 @@ pub use audio::{
 use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
 pub use bounds::Bounds;
+pub use docs::TXT_IMPORT_MAX_BYTES;
+use docs::{Docs, ParagraphStyle};
 use groups::{Group, Matrix};
 use path::PathData;
 pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
@@ -50,6 +53,7 @@ pub struct Document {
     assets: Assets,
     audio: Option<Audio>,
     audio_assets: WavePool,
+    docs: Option<Docs>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +75,8 @@ struct DocumentData {
     audio: Option<Audio>,
     #[serde(default)]
     audio_assets: Vec<WaveRecord>,
+    #[serde(default, deserialize_with = "present")]
+    docs: Option<Docs>,
 }
 
 impl TryFrom<DocumentData> for Document {
@@ -102,6 +108,7 @@ impl DocumentData {
             assets,
             audio: data.audio,
             audio_assets,
+            docs: data.docs,
         };
         document.validate()?;
         Ok(document)
@@ -126,6 +133,8 @@ struct DocumentView<'a> {
     audio: Option<&'a Audio>,
     #[serde(skip_serializing_if = "Option::is_none")]
     audio_assets: Option<&'a WavePool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    docs: Option<&'a Docs>,
 }
 
 impl Serialize for Document {
@@ -327,6 +336,28 @@ enum Change {
     RemoveClip {
         id: String,
     },
+    AddParagraph {
+        id: String,
+        text: String,
+        #[serde(default)]
+        style: ParagraphStyle,
+        #[serde(default, deserialize_with = "present")]
+        after: Option<String>,
+    },
+    SetParagraph {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        text: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        style: Option<ParagraphStyle>,
+    },
+    RemoveParagraph {
+        id: String,
+    },
+    MoveParagraph {
+        id: String,
+        index: usize,
+    },
     SetTimeline {
         fps: f64,
         frames: u32,
@@ -418,6 +449,10 @@ impl Change {
             | Self::FadeClip { .. }
             | Self::SplitClip { .. }
             | Self::RemoveClip { .. }
+            | Self::AddParagraph { .. }
+            | Self::SetParagraph { .. }
+            | Self::RemoveParagraph { .. }
+            | Self::MoveParagraph { .. }
             | Self::SetTimeline { .. }
             | Self::Boolean { .. }
             | Self::AddBoard { .. }
@@ -472,6 +507,7 @@ impl Document {
             assets: Vec::new(),
             audio: None,
             audio_assets: Vec::new(),
+            docs: None,
         })
     }
 
@@ -519,6 +555,9 @@ impl Document {
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
         candidate.validate_timeline()?;
+        if let Some(docs) = &candidate.docs {
+            docs.validate()?;
+        }
         candidate.assets = candidate.assets.referenced_by(&candidate.layers)?;
         candidate.audio_assets = candidate
             .audio_assets
@@ -552,6 +591,7 @@ impl Document {
             audio: self.audio.as_ref(),
             audio_assets: (include_assets && !self.audio_assets.is_empty())
                 .then_some(&self.audio_assets),
+            docs: self.docs.as_ref(),
         }
     }
 
@@ -789,6 +829,17 @@ impl Document {
             } => self.fade_clip(&id, side, length, shape)?,
             Change::SplitClip { id, new_id, at } => self.split_clip(&id, new_id, at)?,
             Change::RemoveClip { id } => self.remove_clip(&id)?,
+            Change::AddParagraph {
+                id,
+                text,
+                style,
+                after,
+            } => {
+                self.add_paragraph(id, text, style, after.as_deref())?;
+            }
+            Change::SetParagraph { id, text, style } => self.set_paragraph(&id, text, style)?,
+            Change::RemoveParagraph { id } => self.remove_paragraph(&id)?,
+            Change::MoveParagraph { id, index } => self.move_paragraph(&id, index)?,
             Change::SetTimeline { fps, frames } => self.set_timeline(Timeline { fps, frames })?,
             Change::SetKey {
                 id,
@@ -916,6 +967,9 @@ impl Document {
         self.validate_timeline()?;
         if let Some(audio) = &self.audio {
             audio.validate()?;
+        }
+        if let Some(docs) = &self.docs {
+            docs.validate()?;
         }
         self.audio_assets.referenced_by(self.audio.as_ref())?;
         self.assets.referenced_by(&self.layers)?;
