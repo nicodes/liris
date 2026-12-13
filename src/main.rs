@@ -23,6 +23,36 @@ struct Project {
     future: Vec<Document>,
 }
 
+const WORKSPACES: &[(&str, &str, &str)] = &[
+    (
+        "canvas",
+        "planned",
+        "Graphic design, UI design, layout, and typography",
+    ),
+    ("draw", "partial", "Illustration and 2D animation"),
+    (
+        "photo",
+        "planned",
+        "Photo editing, RAW development, and retouching",
+    ),
+    ("video", "planned", "Video editing, compositing, and VFX"),
+    (
+        "audio",
+        "planned",
+        "Audio editing, music production, and mixing",
+    ),
+    (
+        "sculpt",
+        "planned",
+        "3D modeling and materials, CAD, and fabrication",
+    ),
+    (
+        "docs",
+        "planned",
+        "Documents, spreadsheets, presentations, and PDF",
+    ),
+];
+
 const VERBS: &[&str] = &[
     "new",
     "create",
@@ -166,13 +196,13 @@ fn describe(verb: &str) -> Result<Value> {
             "drawing.json drawing.svg".into(),
         ),
         "describe" => (
-            vec![argument("verb", "vector-verb", true)],
+            vec![argument("verb", "draw-verb", true)],
             vec![],
             "VERB",
             "create".into(),
         ),
         "help" => (vec![], vec![], "", String::new()),
-        _ => return Err(format!("Unknown vector verb {verb}. Run liris vector help")),
+        _ => return Err(format!("Unknown Draw verb {verb}. Run liris draw help")),
     };
     let mut positionals = Vec::new();
     if !matches!(verb, "describe" | "help") {
@@ -185,7 +215,7 @@ fn describe(verb: &str) -> Result<Value> {
     ) {
         options.push(option("if-revision", "nonnegative-integer", false));
     }
-    let example = format!("liris vector {verb} {example}");
+    let example = format!("liris draw {verb} {example}");
     let mut description = json!({
         "verb": verb,
         "syntax": syntax,
@@ -231,12 +261,18 @@ fn help() -> Value {
         .iter()
         .map(|verb| ((*verb).into(), describe(verb).unwrap()["syntax"].clone()))
         .collect();
+    let workspaces: Vec<Value> = WORKSPACES
+        .iter()
+        .map(|(name, status, scope)| json!({"name": name, "status": status, "scope": scope}))
+        .collect();
     json!({
-        "usage":"liris vector VERB FILE [arguments] or liris vector describe VERB",
+        "workspaces": workspaces,
+        "usage":"liris draw VERB FILE [arguments] or liris draw describe VERB",
+        "draw_aliases": ["vector"],
         "commands": commands,
         "coordinates":"Pixels from the top left. Reorder index 0 is the back layer.",
         "paint_options":"--fill PAINT --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none.",
-        "path_options":"Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use points ID to inspect path points and move-point to edit a local coordinate pair. Use set --d to replace path geometry.",
+        "path_options":"Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use liris draw points to inspect path points, liris draw move-point to edit a local coordinate pair, and liris draw set --d to replace path geometry.",
         "edit_options":"--if-revision N rejects stale writes. Use @selection for the active layer ID.",
         "example_batch":serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap()
     })
@@ -368,7 +404,7 @@ fn steps(doc: &Value, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("duplicate", [id, new_id]) => json!({"id":resolve(doc,id)?,"new_id":new_id}),
         _ => {
             return Err(format!(
-                "Unknown command or arguments for {op}. Run liris vector help"
+                "Unknown command or arguments for {op}. Run liris draw help"
             ));
         }
     };
@@ -377,12 +413,19 @@ fn steps(doc: &Value, op: &str, a: &[String]) -> Result<Vec<Value>> {
 }
 fn run() -> Result<Option<Value>> {
     let mut input = env::args().skip(1).collect::<Vec<_>>();
-    if input.first().is_some_and(|a| a == "vector") {
-        input.remove(0);
-    } else if !input.is_empty()
-        && !matches!(input[0].as_str(), "help" | "--help" | "-h" | "--version")
-    {
-        return Err("Expected liris vector VERB. Run liris help".into());
+    if let Some(namespace) = input.first().map(String::as_str) {
+        if matches!(namespace, "draw" | "vector") {
+            input.remove(0);
+        } else if WORKSPACES
+            .iter()
+            .any(|(name, status, _)| *name == namespace && *status == "planned")
+        {
+            return Err(format!(
+                "The {namespace} workspace is planned. Run liris help"
+            ));
+        } else if !matches!(namespace, "help" | "--help" | "-h" | "--version") {
+            return Err("Expected liris draw VERB. Run liris help".into());
+        }
     }
     if input.is_empty() || matches!(input[0].as_str(), "help" | "--help" | "-h") {
         return Ok(Some(help()));
@@ -400,10 +443,10 @@ fn run() -> Result<Option<Value>> {
         }
         [command, verb] if command == "describe" => return Ok(Some(describe(verb)?)),
         [command, ..] if command == "describe" => {
-            return Err("Expected liris vector describe VERB".into());
+            return Err("Expected liris draw describe VERB".into());
         }
         [verb, ..] if !VERBS.contains(&verb.as_str()) => {
-            return Err(format!("Unknown vector verb {verb}. Run liris vector help"));
+            return Err(format!("Unknown Draw verb {verb}. Run liris draw help"));
         }
         _ => {}
     }

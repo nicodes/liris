@@ -26,7 +26,7 @@ impl Workspace {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_liris"));
-        command.current_dir(&self.0).arg("vector").args(args);
+        command.current_dir(&self.0).arg("draw").args(args);
         command
     }
 
@@ -38,12 +38,12 @@ impl Workspace {
         let output = self.run(args);
         assert!(
             output.status.success(),
-            "vector {args:?} failed: {}",
+            "draw {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
             panic!(
-                "vector {args:?} returned invalid JSON: {error}: {}",
+                "draw {args:?} returned invalid JSON: {error}: {}",
                 String::from_utf8_lossy(&output.stdout)
             )
         })
@@ -53,16 +53,16 @@ impl Workspace {
         let output = self.run(args);
         assert!(
             !output.status.success(),
-            "vector {args:?} succeeded: {}",
+            "draw {args:?} succeeded: {}",
             String::from_utf8_lossy(&output.stdout)
         );
         let error: Value = serde_json::from_slice(&output.stderr).unwrap_or_else(|error| {
             panic!(
-                "vector {args:?} returned invalid error JSON: {error}: {}",
+                "draw {args:?} returned invalid error JSON: {error}: {}",
                 String::from_utf8_lossy(&output.stderr)
             )
         });
-        assert!(error.is_object(), "vector {args:?} returned {error}");
+        assert!(error.is_object(), "draw {args:?} returned {error}");
     }
 
     fn create_project(&self) -> Value {
@@ -378,7 +378,79 @@ fn accepts_stroke_properties_on_rectangles_and_ellipses() {
 }
 
 #[test]
-fn describes_vector_verbs_without_opening_a_project() {
+fn discovers_workspaces_and_rejects_planned_edits() {
+    let workspace = Workspace::new();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_liris"))
+            .current_dir(&workspace.0)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let help = workspace.ok(&["--help"]);
+    for flag in ["help", "--help"] {
+        let output = run(&[flag]);
+        assert!(output.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            help
+        );
+    }
+    let workspaces = help["workspaces"].as_array().unwrap();
+    let names = [
+        "canvas", "draw", "photo", "video", "audio", "sculpt", "docs",
+    ];
+    assert_eq!(workspaces.len(), names.len());
+    workspace.create_project();
+    workspace.create_dot();
+    let project_path = workspace.0.join(PROJECT);
+    let before = fs::read(&project_path).unwrap();
+    for (entry, name) in workspaces.iter().zip(names) {
+        assert_eq!(entry["name"], name);
+        if name == "draw" {
+            assert_eq!(entry["status"], "partial");
+            continue;
+        }
+        assert_eq!(entry["status"], "planned");
+        let output = run(&[name, "delete", PROJECT, "dot"]);
+        assert!(!output.status.success());
+        let error = serde_json::from_slice::<Value>(&output.stderr).unwrap();
+        assert_eq!(
+            error["error"],
+            format!("The {name} workspace is planned. Run liris help")
+        );
+    }
+    let output = run(&["delete", PROJECT, "dot"]);
+    assert!(!output.status.success());
+    let error = serde_json::from_slice::<Value>(&output.stderr).unwrap();
+    assert_eq!(error["error"], "Expected liris draw VERB. Run liris help");
+    assert_eq!(fs::read(project_path).unwrap(), before);
+
+    let description = workspace.ok(&["describe", "create"]);
+    assert!(
+        description["examples"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("liris draw create ")
+    );
+    let output = run(&["vector", "describe", "create"]);
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        description
+    );
+
+    let output = run(&["vector", "inspect", PROJECT]);
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        workspace.inspect()
+    );
+}
+
+#[test]
+fn describes_draw_verbs_without_opening_a_project() {
     let workspace = Workspace::new();
     let help = workspace.ok(&["--help"]);
     for verb in help["commands"].as_object().unwrap().keys() {
