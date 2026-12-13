@@ -190,13 +190,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             option("locked", "boolean", false),
         ]
     };
+    let dimension = |name: &str, required| json!({"name":format!("--{name}"),"type":"number","required":required,"minimum":1,"maximum":u32::MAX});
     let board_options = |required| {
         vec![
             option("name", "string", required),
             option("x", "number", required),
             option("y", "number", required),
-            option("width", "positive-integer", required),
-            option("height", "positive-integer", required),
+            dimension("width", required),
+            dimension("height", required),
         ]
     };
     let path_data = || json!({"name":"--d", "type":"svg-path-data", "required":false, "allowed_for":{"kind":"path"}});
@@ -309,12 +310,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "new" => (
             vec![],
-            vec![
-                option("width", "positive-integer", true),
-                option("height", "positive-integer", true),
-            ],
+            vec![dimension("width", true), dimension("height", true)],
             "--width N --height N",
-            "drawing.json --width 192 --height 96".into(),
+            "drawing.json --width 192.5 --height 96.25".into(),
         ),
         "import" if workspace == Workspace::Audio => (
             vec![argument("source", "wav-file-or-stdin", true)],
@@ -800,7 +798,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "add-board" | "set-board" => {
             description["coordinates"] = json!(
-                "Artboard origins use document coordinates. Width and height are positive integers in pixels."
+                "Artboard origins use document coordinates. Width and height are pixels and may be fractional, with a minimum of 1 pixel."
             );
         }
         "reorder-board" => {
@@ -808,7 +806,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "fit-board" => {
             description["behavior"] = json!(
-                "Fits an artboard to the full bounds of visible artwork overlapping its current viewport. Artwork entirely outside or only touching an edge is excluded. Specify a layer, group, or @selection with --target to fit artwork outside the viewport. Bounds account for strokes, masks, and transforms. The origin remains fractional and dimensions round up to whole pixels. Artwork does not move."
+                "Fits an artboard to the full bounds of visible artwork overlapping its current viewport. Artwork entirely outside or only touching an edge is excluded. Specify a layer, group, or @selection with --target to fit artwork outside the viewport. Bounds account for strokes, masks, and transforms. The origin and dimensions retain fractional precision. Dimensions smaller than 1 pixel fit to 1 pixel. Artwork does not move."
             );
             description["batch_example"] = json!([{"op":"fit_board","id":"main"}]);
             description["targeted_batch_example"] =
@@ -1089,7 +1087,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "render" => {
             description["behavior"] = json!(
-                "Renders the first artboard or --board ID as straight RGBA8 PNG. The default background is transparent. An opaque background uses #RRGGBB. Use - for PNG bytes on stdout. A file export refuses existing destinations."
+                "Renders the first artboard or --board ID as straight RGBA8 PNG. Fractional dimensions are multiplied by scale before rounding to the nearest pixel, with halves rounded up. The default background is transparent. An opaque background uses #RRGGBB. Use - for PNG bytes on stdout. A file export refuses existing destinations."
             );
             description["limits"] = json!({
                 "maximum_width": PNG_MAX_DIMENSION,
@@ -1104,7 +1102,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     "The default renders the base artwork. Supply --frame N to evaluate an existing timeline at a zero-based frame below the frame count."
                 );
                 description["animation_behavior"] = json!(
-                    "With --format apng or sequence, export the whole timeline or an inclusive zero-based range. --loop sets the APNG playback count and 0 repeats forever. Use - for APNG bytes on stdout. Sequences require a new directory and use one-based filenames such as frame_00001.png."
+                    "With --format apng or sequence, export the whole timeline or an inclusive zero-based range. Each frame uses the same fractional dimension rounding as PNG. --loop sets the APNG playback count and 0 repeats forever. Use - for APNG bytes on stdout. Sequences require a new directory and use one-based filenames such as frame_00001.png."
                 );
                 description["animation_limits"] = json!({
                     "maximum_frames": ANIMATION_MAX_FRAMES,
@@ -1203,7 +1201,7 @@ fn help(workspace: Workspace) -> Value {
         "draw_aliases": ["vector"],
         "commands": command_help(workspace),
         "raster_options":"Use render for PNG snapshots of individual artboards. See render --help for scales, backgrounds, and size limits.",
-        "board_options":"Use liris canvas boards to list stable artboard IDs and document order, and fit-board to fit a viewport to artwork. Draw, Canvas, Photo, and Video export one artboard by ID or a range by ordinal.",
+        "board_options":"Use liris canvas boards to list stable artboard IDs and dimensions, and fit-board to fit a viewport to artwork. Artboard dimensions can be fractional. Draw, Canvas, Photo, and Video export one artboard by ID or a range by ordinal.",
         "example_batch":serde_json::from_str::<Value>(batch_example(workspace)).unwrap()
     });
     if workspace.supports_timeline() {
@@ -1803,11 +1801,10 @@ fn run() -> Result<Option<Value>> {
                 return Err("Provide --width and --height".into());
             }
             let size = |k: &str| {
-                p[k].as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or_else(|| format!("Expected integer --{k}"))
+                p[k].as_f64()
+                    .ok_or_else(|| format!("Expected a number for --{k}"))
             };
-            Document::new(size("width")?, size("height")?)?
+            Document::new_sized(size("width")?, size("height")?)?
         } else if workspace == Workspace::Photo {
             photo::import(&project, args)?
         } else if workspace == Workspace::Audio {

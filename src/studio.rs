@@ -142,6 +142,7 @@ pub(super) fn help() -> Value {
         ],
         "startup_output":{"url":"http://127.0.0.1:PORT/","project":"ABSOLUTE_PATH","library":"ABSOLUTE_PATH"},
         "licenses":"/licenses",
+        "new_project":{"route":"POST /new","dimensions":{"type":"number","minimum":1,"maximum":u32::MAX}},
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N",
         "video_audio_export":"GET [PROJECT_PREFIX]/video.wav?revision=N[&from=N&to=N]",
         "animation_export":"GET [PROJECT_PREFIX]/export.apng?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
@@ -620,8 +621,8 @@ impl Studio {
                 let payload: NewProject =
                     decode(&body, "Provide a project name, width, and height")?;
                 let name = checked_title(&payload.name)?;
-                let document =
-                    Document::new(payload.width, payload.height).map_err(ApiError::invalid)?;
+                let document = Document::new_sized(payload.width, payload.height)
+                    .map_err(ApiError::invalid)?;
                 Ok(json_reply(
                     StatusCode::CREATED,
                     self.library.create(name, document)?,
@@ -753,8 +754,8 @@ impl Studio {
 #[serde(deny_unknown_fields)]
 struct NewProject {
     name: String,
-    width: u32,
-    height: u32,
+    width: f64,
+    height: f64,
 }
 
 #[derive(Deserialize)]

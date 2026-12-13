@@ -24,6 +24,10 @@ let stateTag = null, stateReadEpoch = 0
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
 let mode = 'draw', boardId = '', drawTool = 'select'
 const boardDrafts = new Map()
+const maxArtboardSide = 4_294_967_295
+const artboardNumber = new Intl.NumberFormat(undefined, {useGrouping: false, maximumFractionDigits: 4})
+const artboardSizeText = (width, height) => `${artboardNumber.format(width)} × ${artboardNumber.format(height)}`
+const validArtboardSide = value => Number.isFinite(value) && value >= 1 && value <= maxArtboardSide
 const artboards = () => doc.artboards || [{
   id: 'main', name: 'Artboard 1', x: 0, y: 0, width: doc.width, height: doc.height, locked: false,
 }]
@@ -701,7 +705,7 @@ function boardList(board) {
     <div class="board-list">${artboards().map(item => `<button type="button" data-action="select-board:${item.id}"
       class="board-row" ${item.id === board.id ? 'aria-current="true"' : ''}>
       ${icon('frame')}<span class="board-row-info"><strong>${escape(item.name)}</strong>
-      <small>${item.width} × ${item.height}</small></span>${item.locked ? icon('lock') : ''}</button>`).join('')}</div>`
+      <small title="${item.width} × ${item.height}">${artboardSizeText(item.width, item.height)}</small></span>${item.locked ? icon('lock') : ''}</button>`).join('')}</div>`
 }
 
 const savedFitSelection = () => layers.get(doc.selection) || groups.get(doc.selection)
@@ -735,7 +739,7 @@ function boardInspector(board) {
   const stale = draft && draft.revision !== doc.revision
   const field = (key, label, attrs = '') =>
     `<label class="field">${label}<input type="number" name="${key}" value="${value(key)}" ${attrs} required></label>`
-  const size = 'min="1" max="4294967295" step="1"'
+  const size = `min="1" max="${maxArtboardSide}" step="any" inputmode="decimal"`
   const ordinal = (key, glyph, label, disabled) =>
     button(key, glyph, label).replace('<button ', disabled ? '<button disabled ' : '<button ')
   return `<div class="panelhead"><h3>Artboard</h3>${button('add-board', 'plus', 'Add artboard')}</div>
@@ -3958,7 +3962,9 @@ function draw() {
   sheet.style.aspectRatio = `${width} / ${height}`
   sheet.style.width = `min(100cqw, ${100 * width / height}cqh)`
   art.setAttribute('viewBox', `${board.x} ${board.y} ${width} ${height}`)
-  $('#dimensions').textContent = `${width} × ${height}`
+  const dimensions = $('#dimensions')
+  dimensions.textContent = artboardSizeText(width, height)
+  dimensions.title = `${width} × ${height}`
   const item = mode === 'draw' || mode === 'photo' ? displayedLayer() : null
   const pointPath = drag?.pointEdit?.preview
   const layer = drag?.creating ? preview : item && {...item, ...preview,
@@ -4030,7 +4036,7 @@ function apngOptions() {
 
 function updatePngSize() {
   const board = activeBoard(), scale = Number($('#png-scale').value)
-  const width = board.width * scale, height = board.height * scale
+  const width = Math.round(board.width * scale), height = Math.round(board.height * scale)
   const pixels = width * height
   const form = $('#png-form'), busy = form.getAttribute('aria-busy') === 'true'
   const video = mode === 'video' && Boolean(doc.timeline)
@@ -4286,6 +4292,14 @@ projectForm.addEventListener('submit', async event => {
     return
   }
 
+  const width = fields.width.valueAsNumber, height = fields.height.valueAsNumber
+  if (!validArtboardSide(width) || !validArtboardSide(height)) {
+    error.textContent = 'Enter dimensions from 1 to 4,294,967,295 px.'
+    error.hidden = false
+    fields[validArtboardSide(width) ? 'height' : 'width'].focus()
+    return
+  }
+
   const submit = projectForm.querySelector('[type=submit]')
   const cancel = $('#cancel-new-project')
   error.hidden = true
@@ -4296,7 +4310,7 @@ projectForm.addEventListener('submit', async event => {
     const created = await request('/new', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({name, width: fields.width.valueAsNumber, height: fields.height.valueAsNumber}),
+      body: JSON.stringify({name, width, height}),
     })
     location.assign(openProject(created.url))
   } catch (failure) {
@@ -4735,7 +4749,12 @@ document.addEventListener('submit', async event => {
     if (name !== board.name) changes.name = name
     for (const key of ['x', 'y', 'width', 'height']) {
       const value = fields[key].valueAsNumber
-      if (!Number.isFinite(value)) { say('Enter finite artboard coordinates and dimensions'); return }
+      const size = key === 'width' || key === 'height'
+      if (size ? !validArtboardSide(value) : !Number.isFinite(value)) {
+        say(size ? 'Enter dimensions from 1 to 4,294,967,295 px.' : 'Enter finite artboard coordinates.')
+        fields[key].focus()
+        return
+      }
       if (value !== board[key]) changes[key] = value
     }
     if (Object.keys(changes).length > 2 && !await apply([changes], Number(form.dataset.revision))) return

@@ -292,7 +292,7 @@ dialog button{background:#ffffff0d}
 .board-row>svg:first-child{color:var(--accent)}
 .board-row-info{display:grid;gap:4px;flex:1;min-width:0}
 .board-row-info strong,.board-editor-name strong{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.board-row-info small{color:var(--muted);font:10px var(--mono)}
+.board-row-info small{color:var(--muted);font:10px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .board-editor-name{gap:8px;margin-bottom:12px}
 .board-editor-name>svg{color:var(--accent)}
 .board-editor-name strong{min-width:0}

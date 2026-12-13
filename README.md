@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4ab71ced8a9d85fc07e32c587caee9cf3d7dce2a9f5854798e47d32e0c47d7ea -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e3f206e407d68407408187c5b8d76ac73f76e719595c8869923cf82fc2be3297 -->
 
 # Liris
 
@@ -51,7 +51,7 @@ liris draw points imported.json ridge
 liris draw export imported.json revised.svg
 ```
 
-The importer accepts UTF-8 SVG up to 4 MiB with a whole-pixel viewport. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. It approximates elliptical arcs with editable cubic Bézier segments of at most a quarter turn each. Each imported path has a 512 KiB and 32,768 segment limit. It keeps groups with multiple children and applies the transforms of single-child wrappers directly to their contents. It supports affine transforms, solid paint and nonzero or even-odd fill rules. A group may reference a local clip path containing one shape in user space. Each use becomes an independently editable mask. Imported path coordinates remain local to the original SVG frame. Unsupported features such as text, external images, gradients and group opacity produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
+The importer accepts UTF-8 SVG up to 4 MiB with whole or fractional viewport dimensions. When the viewBox and viewport have the same size, the artboard retains the viewBox origin and artwork keeps its original coordinates. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. It approximates elliptical arcs with editable cubic Bézier segments of at most a quarter turn each. Each imported path has a 512 KiB and 32,768 segment limit. It keeps groups with multiple children and applies the transforms of single-child wrappers directly to their contents. It supports affine transforms, solid paint and nonzero or even-odd fill rules. A group may reference a local clip path containing one shape in user space. Each use becomes an independently editable mask. Imported path coordinates remain local to the original SVG frame. Unsupported features such as text, external images, gradients and group opacity produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
 
 ## Group, transform and clip
 
@@ -97,6 +97,8 @@ Each path input can have up to 128 commands and 64 KiB of path data. A combinati
 A drawing starts with one artboard named Artboard 1 and ID `main`. An artboard frames a region in document coordinates. Adding, moving or removing a frame leaves the artwork in place.
 
 ```sh
+liris canvas new card.json --width 31.25 --height 20.25
+liris canvas render card.json card.png --scale 2
 liris canvas boards lake.json
 liris canvas add-board lake.json detail --name Detail --x 360 --y 60 --width 440 --height 360
 liris draw export lake.json detail.svg --board detail
@@ -108,7 +110,7 @@ liris canvas set-board lake.json detail --locked false
 liris canvas remove-board lake.json detail
 ```
 
-Use an ID of up to 128 ASCII characters, starting with a letter or underscore and containing letters, digits, underscores, periods or hyphens. Artboard names may contain spaces. Width and height are positive whole pixels. Unlock a locked board before changing it. Keep at least one board.
+Use an ID of up to 128 ASCII characters, starting with a letter or underscore and containing letters, digits, underscores, periods or hyphens. Artboard names may contain spaces. Project and artboard sizes can include fractional pixels. Each dimension must be between 1 and 4,294,967,295 pixels. Unlock a locked board before changing it. Keep at least one board.
 
 Reordering uses zero-based indices. SVG export defaults to the first board. Use `--board ID` to export one viewport, or `--range 1-3,5` for one-based board numbers in document order. Ranges require a new directory and write one SVG per board. Each output filename starts with its board number. If a later file fails, the directory retains completed exports. Keep the project file to preserve the full set of artboards.
 
@@ -123,11 +125,11 @@ liris canvas boards lake.json
 liris canvas undo lake.json
 ```
 
-Omit `--target` for overlapping artwork. Give a layer ID, group ID or `@selection` to fit a specific object. The fit includes strokes and transforms and uses the mask bounds for clipped groups. Images include transparent margins. Origins can be fractional. Width and height round up to whole pixels. Fitting changes the frame and leaves layer coordinates untouched.
+Omit `--target` for overlapping artwork. Give a layer ID, group ID or `@selection` to fit a specific object. The fit includes strokes and transforms and uses the mask bounds for clipped groups. Images include transparent margins. The fit preserves fractional origins and dimensions. Each fitted dimension is at least one pixel. Fitting changes the frame and leaves layer coordinates untouched.
 
 ## Render a PNG
 
-Draw, Canvas, Photo and Video use the same renderer. Choose a scale from 1 to 8 in whole numbers. A scale of 2 doubles both dimensions. The background is transparent unless you specify a solid hex color.
+Draw, Canvas, Photo and Video use the same renderer. Choose a scale from 1 to 8 in whole numbers. Each raster dimension is rounded to the nearest pixel after scaling, with halves rounded up. For example, a 31.25 × 20.25 frame produces 31 × 20 pixels at scale 1 and 63 × 41 at scale 2. The outermost pixel can include artwork just beyond the fractional edge. Animated PNGs and frame sequences follow the same rule. The background is transparent unless you specify a solid hex color.
 
 ```sh
 liris draw render lake.json lake.png --scale 2

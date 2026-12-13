@@ -1168,15 +1168,15 @@ fn shared_canvas_fit_updates_studio_view_and_exports_without_moving_layers() {
     let board = &fitted["artboards"][0];
     assert_eq!(board["x"].as_f64(), Some(3.25));
     assert_eq!(board["y"].as_f64(), Some(4.5));
-    assert_eq!(board["width"], 8);
-    assert_eq!(board["height"], 6);
+    assert_eq!(board["width"], 7.5);
+    assert_eq!(board["height"], 5.25);
     let svg = studio.get("/export.svg?board=main");
     svg.assert_status(200);
-    assert!(svg.text().contains(r#"viewBox="3.25 4.5 8 6""#));
+    assert!(svg.text().contains(r#"viewBox="3.25 4.5 7.5 5.25""#));
     let png = studio.get("/export.png?board=main");
     png.assert_status(200);
     let raster = Pixmap::decode_png(&png.body).unwrap();
-    assert_eq!((raster.width(), raster.height()), (8, 6));
+    assert_eq!((raster.width(), raster.height()), (8, 5));
 
     let output = workspace
         .liris()
@@ -1203,8 +1203,8 @@ fn shared_canvas_fit_updates_studio_view_and_exports_without_moving_layers() {
     let board = &from_cli["artboards"][0];
     assert_eq!(board["x"].as_f64(), Some(80.5));
     assert_eq!(board["y"].as_f64(), Some(45.25));
-    assert_eq!(board["width"], 4);
-    assert_eq!(board["height"], 5);
+    assert_eq!(board["width"], 3.25);
+    assert_eq!(board["height"], 4.5);
 
     let persisted = fs::read(&studio.project).unwrap();
     studio
@@ -2521,4 +2521,98 @@ fn studio_texture_query_preserves_material_names_and_shares_cli_assets() {
         get("/sculpt.png?revision=4&view=color&width=96&height=96").body,
         changed.body
     );
+}
+
+#[test]
+fn studio_accepts_fractional_new_board_dimensions_and_scales_frame_exports() {
+    use resvg::tiny_skia::Pixmap;
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    for width in [json!(0.9), json!(4294967295.5), json!("31.25"), json!(null)] {
+        studio
+            .post(
+                "/new",
+                json!({"name":"Invalid","width":width,"height":20.25}),
+            )
+            .assert_status(400);
+    }
+    let new = studio.post(
+        "/new",
+        json!({"name":"Fractional","width":31.25,"height":20.25}),
+    );
+    new.assert_status(201);
+    let info = new.json();
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let get = |uri: &str| studio.get(&format!("{prefix}{uri}"));
+    let state = get("/state").json();
+    assert_eq!(state["width"], 31.25);
+    assert_eq!(state["height"], 20.25);
+    studio.post(&format!("{prefix}/apply"), json!({"revision":0,"changes":[
+        {"op":"create","kind":"rectangle","id":"shape","x":0,"y":0,"width":19.75,"height":11.25},
+        {"op":"add_board","id":"detail","name":"Detail","x":0.25,"y":0.125,"width":19.75,"height":11.25},
+        {"op":"set_timeline","fps":12,"frames":2},
+        {"op":"set_key","id":"shape","frame":0,"x":0},
+        {"op":"set_key","id":"shape","frame":1,"x":1}
+    ]})).assert_status(200);
+    let svg = get("/export.svg?board=detail");
+    svg.assert_status(200);
+    assert!(svg.text().contains(r#"viewBox="0.25 0.125 19.75 11.25""#));
+    let reopened = studio.raw(
+        &format!(
+            "POST /import HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: image/svg+xml\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority,
+            svg.body.len(),
+        ),
+        &svg.body,
+    );
+    reopened.assert_status(201);
+    let reopened_info = reopened.json();
+    let reopened_state = studio
+        .get(&format!("{}state", reopened_info["url"].as_str().unwrap()))
+        .json();
+    let main = &reopened_state["artboards"][0];
+    assert_eq!(main["x"], 0.25);
+    assert_eq!(main["y"], 0.125);
+    assert_eq!(main["width"], 19.75);
+    assert_eq!(main["height"], 11.25);
+    assert_eq!(reopened_state["layers"][0]["x"].as_f64(), Some(0.0));
+    assert_eq!(reopened_state["layers"][0]["y"].as_f64(), Some(0.0));
+
+    let original_png = get("/export.png?board=detail&scale=2");
+    original_png.assert_status(200);
+    let reopened_png = studio.get(&format!(
+        "{}export.png?scale=2",
+        reopened_info["url"].as_str().unwrap(),
+    ));
+    reopened_png.assert_status(200);
+    assert_eq!(reopened_png.body, original_png.body);
+
+    let png = get("/export.png?board=detail&scale=2&frame=1");
+    png.assert_status(200);
+    let pixmap = Pixmap::decode_png(&png.body).unwrap();
+    assert_eq!((pixmap.width(), pixmap.height()), (40, 23));
+    let apng = get("/export.apng?revision=1&board=detail&scale=2&from=0&to=1");
+    apng.assert_status(200);
+    let (_, frames) = support::read_apng(&apng.body);
+    assert_eq!(frames.len(), 2);
+    assert!(frames.iter().all(|frame| frame.size == (40, 23)));
+
+    studio.post(
+        &format!("{prefix}/apply"),
+        json!({"revision":1,"changes":[{"op":"set_board","id":"detail","width":19.25,"height":11.75}]}),
+    ).assert_status(200);
+    assert_eq!(get("/state").json()["artboards"][1]["width"], 19.25);
+    let resized = get("/export.png?board=detail&scale=2&frame=1");
+    resized.assert_status(200);
+    let pixmap = Pixmap::decode_png(&resized.body).unwrap();
+    assert_eq!((pixmap.width(), pixmap.height()), (39, 24));
+    get("/export.apng?revision=1&board=detail&scale=2").assert_status(409);
+    studio
+        .post(
+            &format!("{prefix}/apply"),
+            json!({"revision":2,"changes":[{"op":"set_board","id":"detail","height":0.8}]}),
+        )
+        .assert_status(422);
+    assert_eq!(get("/state").json()["revision"], 2);
 }

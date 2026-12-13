@@ -6,8 +6,8 @@ use crate::Artboard;
 pub(crate) struct FitViewport {
     pub(crate) x: f64,
     pub(crate) y: f64,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
 }
 
 impl Document {
@@ -49,35 +49,26 @@ impl Document {
         Ok(FitViewport {
             x: extent.min[0],
             y: extent.min[1],
-            width: whole_pixels(extent.max[0] - extent.min[0])?,
-            height: whole_pixels(extent.max[1] - extent.min[1])?,
+            width: fit_dimension(extent.max[0] - extent.min[0])?,
+            height: fit_dimension(extent.max[1] - extent.min[1])?,
         })
     }
 }
 
 fn overlaps_board(extent: Extent, board: &Artboard) -> bool {
     let origin = [board.x, board.y];
-    let end = [
-        board.x + f64::from(board.width),
-        board.y + f64::from(board.height),
-    ];
+    let end = [board.x + board.width, board.y + board.height];
     (0..2).all(|axis| extent.min[axis].max(origin[axis]) < extent.max[axis].min(end[axis]))
 }
 
-fn whole_pixels(size: f64) -> Result<u32, String> {
+fn fit_dimension(size: f64) -> Result<f64, String> {
     if !size.is_finite() || size <= 0.0 {
         return Err("fit requires positive finite artwork dimensions".into());
     }
-    let nearest = size.round();
-    let pixels = if nearest > 0.0 && (size - nearest).abs() <= 16.0 * f64::EPSILON * size.max(1.0) {
-        nearest
-    } else {
-        size.ceil()
-    };
-    if pixels > f64::from(u32::MAX) {
+    if size > f64::from(u32::MAX) {
         return Err("fitted artboard exceeds the supported dimensions".into());
     }
-    Ok(pixels as u32)
+    Ok(size.max(1.0))
 }
 
 fn merge(extent: Option<Extent>, next: Extent) -> Result<Extent, String> {
@@ -286,7 +277,7 @@ mod tests {
         json!({"op":"fit_board","id":id,"target":target})
     }
 
-    fn bounds(doc: &Document) -> (f64, f64, u32, u32) {
+    fn bounds(doc: &Document) -> (f64, f64, f64, f64) {
         let boards = doc.artboards();
         let board = &boards[0];
         (board.x, board.y, board.width, board.height)
@@ -312,7 +303,7 @@ mod tests {
         .unwrap();
         let before = doc.inspect();
         doc.edit(&[json!({"op":"fit_board","id":"main"})]).unwrap();
-        assert_eq!(bounds(&doc), (8.0, 10.0, 109, 58));
+        assert_eq!(bounds(&doc), (8.0, 10.0, 109.0, 58.0));
         let mut after = doc.inspect();
         after.as_object_mut().unwrap().remove("artboards");
         assert_eq!(before, after);
@@ -332,16 +323,16 @@ mod tests {
             fit("main", "@selection"),
         ])
         .unwrap();
-        assert_eq!(bounds(&doc), (160.25, -100.125, 32, 21));
+        assert_eq!(bounds(&doc), (160.25, -100.125, 31.25, 20.25));
         assert_eq!(doc.inspect()["selection"], "inside");
         doc.edit(&[fit("main", "art")]).unwrap();
-        assert_eq!(bounds(&doc), (160.25, -100.125, 32, 21));
+        assert_eq!(bounds(&doc), (160.25, -100.125, 31.25, 20.25));
         let reopened: Document = serde_json::from_value(doc.inspect()).unwrap();
         assert!(
             reopened
                 .svg()
                 .unwrap()
-                .contains("viewBox=\"160.25 -100.125 32 21\"")
+                .contains("viewBox=\"160.25 -100.125 31.25 20.25\"")
         );
     }
 
@@ -360,14 +351,14 @@ mod tests {
             fit("main", "masked"),
         ])
         .unwrap();
-        assert_eq!(bounds(&doc), (123.0, 105.0, 25, 20));
+        assert_eq!(bounds(&doc), (123.0, 105.0, 25.0, 20.0));
         assert_eq!(doc.bounds("masked").unwrap().width, 25.0);
         doc.edit(&[fit("main", "content")]).unwrap();
-        assert_eq!(bounds(&doc), (100.0, 95.0, 60, 60));
+        assert_eq!(bounds(&doc), (100.0, 95.0, 60.0, 60.0));
         doc.edit(&[fit("main", "outer")]).unwrap();
-        assert_eq!(bounds(&doc), (60.0, 95.0, 100, 100));
+        assert_eq!(bounds(&doc), (60.0, 95.0, 100.0, 100.0));
         doc.edit(&[json!({"op":"fit_board","id":"main"})]).unwrap();
-        assert_eq!(bounds(&doc), (123.0, 105.0, 25, 20));
+        assert_eq!(bounds(&doc), (123.0, 105.0, 25.0, 20.0));
     }
 
     #[test]
@@ -380,7 +371,7 @@ mod tests {
         .unwrap();
         assert_eq!(doc.bounds("outlined").unwrap().width, 15.0);
         doc.edit(&[fit("main", "outlined")]).unwrap();
-        assert_eq!(bounds(&doc), (8.75, 8.0, 20, 18));
+        assert_eq!(bounds(&doc), (8.75, 8.0, 20.0, 18.0));
 
         let mut doc = Document::new(140, 100).unwrap();
         let cos = 30.0_f64.to_radians().cos();
@@ -395,7 +386,8 @@ mod tests {
         let (x, y, width, height) = bounds(&doc);
         assert!((x - (60.0 - 2.0 * cos - 37.0 * sin)).abs() < 1e-12);
         assert!((y - (15.0 - 2.0 * sin - 2.0 * cos)).abs() < 1e-12);
-        assert_eq!((width, height), (62, 59));
+        assert!((width - (49.0 * cos + 39.0 * sin)).abs() < 1e-12);
+        assert!((height - (49.0 * sin + 39.0 * cos)).abs() < 1e-12);
 
         let mut doc = Document::new(140, 100).unwrap();
         doc.edit(&[
@@ -407,8 +399,19 @@ mod tests {
         .unwrap();
         let (x, y, width, height) = bounds(&doc);
         assert!((x - 15.0).abs() < 1e-12 && (y - 12.0).abs() < 1e-12);
-        assert_eq!((width, height), (40, 12));
+        assert_eq!((width, height), (40.0, 12.0));
         assert_eq!(doc.bounds("line").unwrap().height, 0.0);
+    }
+
+    #[test]
+    fn positive_subpixel_fit_keeps_artwork_and_clamps_only_viewport_size() {
+        let mut doc = Document::new(20, 20).unwrap();
+        doc.edit(&[rect("tiny", 5.25, 7.9, 0.25, 0.55)]).unwrap();
+        let original = doc.inspect()["layers"].clone();
+        doc.edit(&[json!({"op":"fit_board","id":"main"})]).unwrap();
+        assert_eq!(bounds(&doc), (5.25, 7.9, 1.0, 1.0));
+        assert_eq!(doc.inspect()["layers"], original);
+        assert!(doc.svg().unwrap().contains(r#"viewBox="5.25 7.9 1 1""#));
     }
 
     #[test]
@@ -421,7 +424,7 @@ mod tests {
             json!({"op":"fit_board","id":"main"}),
         ])
         .unwrap();
-        assert_eq!(bounds(&doc), (1.25, -2.0, 6, 5));
+        assert_eq!(bounds(&doc), (1.25, -2.0, 5.25, 5.0));
     }
 
     #[test]
@@ -458,7 +461,7 @@ mod tests {
             assert!(doc.edit(&[invalid]).is_err());
             assert_eq!(doc.inspect(), before);
         }
-        assert_eq!(whole_pixels(10.0 + 8.0 * f64::EPSILON).unwrap(), 10);
-        assert_eq!(whole_pixels(10.0001).unwrap(), 11);
+        assert_eq!(fit_dimension(0.25).unwrap(), 1.0);
+        assert_eq!(fit_dimension(10.0001).unwrap(), 10.0001);
     }
 }

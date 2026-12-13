@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use roxmltree::{Node, ParsingOptions};
 
-use super::{Document, FillRule, Group, Layer, Matrix, Shape, valid_layer_id};
+use super::{
+    BoardPatch, Document, FillRule, Group, Layer, Matrix, Shape, valid_dimension, valid_layer_id,
+};
 
 use transform::{Transform, parse_transform};
 
@@ -43,8 +45,21 @@ impl Document {
         let view_box = root.attribute("viewBox").map(parse_view_box).transpose()?;
         let width = dimension(root, "width", view_box.map(|view| view[2]))?;
         let height = dimension(root, "height", view_box.map(|view| view[3]))?;
-        let transform = viewport_transform(root, view_box, width, height)?;
-        let mut document = Self::new(width, height)?;
+        let (transform, origin) = viewport_transform(root, view_box, width, height)?;
+        let mut document = Self::new_sized(width, height)?;
+        if let Some([x, y]) = origin {
+            document.set_board(
+                "main",
+                BoardPatch {
+                    name: None,
+                    x: Some(x),
+                    y: Some(y),
+                    width: None,
+                    height: None,
+                    locked: None,
+                },
+            )?;
+        }
         let mut explicit_ids = HashMap::new();
         for id in xml.descendants().filter_map(|node| node.attribute("id")) {
             *explicit_ids.entry(id).or_default() += 1;
@@ -300,7 +315,7 @@ fn load_shape(
     node: Node<'_, '_>,
     id: String,
     paint: &Paint,
-    viewport: (u32, u32),
+    viewport: (f64, f64),
     mask: bool,
 ) -> Result<(Layer, Transform), String> {
     let tag = node.tag_name().name();
@@ -413,32 +428,30 @@ fn parse_view_box(value: &str) -> Result<[f64; 4], String> {
     Ok(view)
 }
 
-fn dimension(node: Node<'_, '_>, key: &str, fallback: Option<f64>) -> Result<u32, String> {
+fn dimension(node: Node<'_, '_>, key: &str, fallback: Option<f64>) -> Result<f64, String> {
     let value = node.attribute(key).map(length).transpose()?.or(fallback);
-    match value {
-        Some(value) if value.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&value) => {
-            Ok(value as u32)
-        }
-        _ => Err(format!(
-            "SVG {key} must be a positive whole number of pixels"
-        )),
-    }
+    value
+        .filter(|&value| valid_dimension(value))
+        .ok_or_else(|| format!("SVG {key} must be between 1 and {} pixels", u32::MAX))
 }
 
 fn viewport_transform(
     node: Node<'_, '_>,
     view_box: Option<[f64; 4]>,
-    width: u32,
-    height: u32,
-) -> Result<Transform, String> {
+    width: f64,
+    height: f64,
+) -> Result<(Transform, Option<[f64; 2]>), String> {
     let aspect = node.attribute("preserveAspectRatio").map(str::trim);
     if !matches!(aspect, None | Some("none" | "xMidYMid" | "xMidYMid meet")) {
         return Err("unsupported SVG preserveAspectRatio value".into());
     }
     let Some([min_x, min_y, view_width, view_height]) = view_box else {
-        return Ok(Transform::IDENTITY);
+        return Ok((Transform::IDENTITY, None));
     };
-    let (width, height) = (f64::from(width), f64::from(height));
+    if width == view_width && height == view_height {
+        let origin = (min_x != 0.0 || min_y != 0.0).then_some([min_x, min_y]);
+        return Ok((Transform::IDENTITY, origin));
+    }
     let (sx, sy) = (width / view_width, height / view_height);
     let (sx, sy, inset_x, inset_y) = if aspect == Some("none") || sx == sy {
         (sx, sy, 0.0, 0.0)
@@ -455,6 +468,7 @@ fn viewport_transform(
         [sx, 0.0, 0.0, sy, inset_x - min_x * sx, inset_y - min_y * sy],
         false,
     )
+    .map(|transform| (transform, None))
 }
 
 const PRESENTATION: [&str; 7] = [
@@ -604,7 +618,7 @@ fn to_layer(
     node: Node<'_, '_>,
     id: String,
     paint: &Paint,
-    viewport: (u32, u32),
+    viewport: (f64, f64),
 ) -> Result<Layer, String> {
     let get = |name| node.attribute(name).map(length).transpose();
     let required = |name| get(name)?.ok_or_else(|| format!("missing SVG attribute {name:?}"));
@@ -647,13 +661,7 @@ fn to_layer(
                     tag == "polygon",
                 )?,
             });
-            (
-                Shape::Path,
-                0.0,
-                0.0,
-                f64::from(viewport.0),
-                f64::from(viewport.1),
-            )
+            (Shape::Path, 0.0, 0.0, viewport.0, viewport.1)
         }
         _ => unreachable!(),
     };
@@ -695,6 +703,33 @@ mod tests {
     use serde_json::{json, to_value};
 
     use super::*;
+
+    #[test]
+    fn fractional_svg_viewports_keep_sizes_and_clip_in_local_coordinates() {
+        let input = r##"<svg width="2.500000000000013" height="4.125" viewBox="5 8 2.500000000000013 4.125">
+            <defs><clipPath id="mask"><path d="M5 8 L7 8 L7 11 L5 11 Z"/></clipPath></defs>
+            <g id="cut" clip-path="url(#mask)"><rect id="fill" x="4" y="6" width="7" height="9" fill="#ed6100"/></g>
+        </svg>"##;
+        let doc = Document::from_svg(input).unwrap();
+        let viewport = &doc.artboards()[0];
+        assert_eq!(viewport.width, 2.500_000_000_000_013);
+        assert_eq!(viewport.height, 4.125);
+        let exported = doc.svg().unwrap();
+        assert!(exported.contains(r#"viewBox="5 8 2.500000000000013 4.125""#));
+        assert!(exported.contains("clipPath"));
+        let reopened = Document::from_svg(&exported).unwrap();
+        assert_eq!(reopened.svg().unwrap(), exported);
+        assert_eq!(
+            reopened.render_png(None, 2, None).unwrap(),
+            doc.render_png(None, 2, None).unwrap()
+        );
+        let fallback = Document::from_svg(r#"<svg viewBox="0 0 2.5 4.25"/>"#).unwrap();
+        assert_eq!(fallback.inspect()["width"], 2.5);
+        assert_eq!(fallback.inspect()["height"], 4.25);
+        for size in ["0.8", "NaN", "4294967295.5"] {
+            assert!(Document::from_svg(&format!(r#"<svg width="{size}" height="1"/>"#)).is_err());
+        }
+    }
 
     #[test]
     fn imports_reference_shapes_as_editable_layers_in_paint_order() {

@@ -1471,7 +1471,7 @@ fn persists_canvas_artboard_edits_with_revisions_and_history() {
             "2",
         ][..],
         &["set-board", PROJECT, "main", "--width", "0"][..],
-        &["set-board", PROJECT, "main", "--width", "2.5"][..],
+        &["set-board", PROJECT, "main", "--width", "0.5"][..],
         &["set-board", PROJECT, "main", "--x", "NaN"][..],
         &["set-board", PROJECT, "main"][..],
     ] {
@@ -2484,16 +2484,16 @@ fn fits_canvas_to_overlapping_painted_artwork_without_moving_layers() {
         serde_json::json!({"revision":2,"action":"fit-board"})
     );
     let boards = canvas(&["boards", PROJECT]);
-    assert_board_frame(&boards["boards"][0], [5.25, 6.5, 41.0, 8.0]);
+    assert_board_frame(&boards["boards"][0], [5.25, 6.5, 40.25, 7.75]);
     assert_eq!(boards["boards"][1], before["artboards"][1]);
     assert_eq!(workspace.inspect()["layers"], before["layers"]);
 
     canvas(&["export", PROJECT, "fitted.svg", "--board", "main"]);
     let svg = fs::read_to_string(workspace.0.join("fitted.svg")).unwrap();
-    assert!(svg.contains(r#"viewBox="5.25 6.5 41 8""#));
+    assert!(svg.contains(r#"viewBox="5.25 6.5 40.25 7.75""#));
     canvas(&["render", PROJECT, "fitted.png", "--board", "main"]);
     let (width, height, _) = decode_rgba_png(&fs::read(workspace.0.join("fitted.png")).unwrap());
-    assert_eq!((width, height), (41, 8));
+    assert_eq!((width, height), (40, 8));
 
     canvas(&["undo", PROJECT, "--if-revision", "2"]);
     let restored = workspace.inspect();
@@ -2579,13 +2579,13 @@ fn fits_canvas_to_explicit_groups_and_selection_outside_the_board() {
     ]);
     assert_board_frame(
         &canvas(&["boards", PROJECT])["boards"][0],
-        [73.75, 85.25, 9.0, 6.0],
+        [73.75, 85.25, 8.25, 5.75],
     );
     workspace.ok(&["select", PROJECT, "marker"]);
     canvas(&["fit-board", PROJECT, "main", "--target", "@selection"]);
     assert_board_frame(
         &canvas(&["boards", PROJECT])["boards"][0],
-        [-16.25, -8.5, 4.0, 5.0],
+        [-16.25, -8.5, 3.5, 4.25],
     );
     let fitted = workspace.inspect();
     assert_eq!(fitted["layers"], before["layers"]);
@@ -2594,7 +2594,7 @@ fn fits_canvas_to_explicit_groups_and_selection_outside_the_board() {
     canvas(&["undo", PROJECT]);
     assert_board_frame(
         &canvas(&["boards", PROJECT])["boards"][0],
-        [73.75, 85.25, 9.0, 6.0],
+        [73.75, 85.25, 8.25, 5.75],
     );
 }
 
@@ -4948,4 +4948,218 @@ fn sculpt_texture_slots_render_and_round_trip_with_history() {
     sculpt(&["redo", PROJECT, "--if-revision", "5"]);
     assert_eq!(raw_texture(), green);
     assert_eq!(fs::read(workspace.0.join("output.png")).unwrap(), original);
+}
+
+#[test]
+fn fractional_board_sizes_survive_shared_project_creation_edits_and_svg_round_trip() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    for namespace in ["canvas", "draw", "vector", "photo", "video"] {
+        let file = format!("{namespace}.json");
+        let run = |args: &[&str]| workspace.workspace_ok(namespace, args);
+        let width = &run(&["describe", "new"])["options"][0];
+        assert_eq!(width["type"], "number");
+        assert_eq!(width["minimum"], 1);
+        assert_eq!(width["maximum"], u32::MAX);
+        run(&["new", &file, "--width", "31.25", "--height", "20.25"]);
+        let state = canvas(&["inspect", &file]);
+        assert_eq!(state["width"], 31.25);
+        assert_eq!(state["height"], 20.25);
+        assert_board_frame(
+            &canvas(&["boards", &file])["boards"][0],
+            [0.0, 0.0, 31.25, 20.25],
+        );
+    }
+    for invalid in ["0.9999", "-1.5", "4294967295.5", "NaN", "1e9999"] {
+        workspace.workspace_fails(
+            "canvas",
+            &["new", "invalid.json", "--width", invalid, "--height", "10"],
+        );
+        assert!(!workspace.0.join("invalid.json").exists());
+    }
+
+    let source = r##"<svg xmlns="http://www.w3.org/2000/svg" width="41.125" height="37.75" viewBox="0 0 41.125 37.75"><rect id="shape" x="5.25" y="7.875" width="31.25" height="20.25" fill="#bf452d"/></svg>"##;
+    fs::write(workspace.0.join("fractional.svg"), source).unwrap();
+    canvas(&["import", PROJECT, "fractional.svg"]);
+    let initial = canvas(&["inspect", PROJECT]);
+    assert_eq!(initial["width"], 41.125);
+    assert_eq!(initial["height"], 37.75);
+    canvas(&[
+        "add-board",
+        PROJECT,
+        "trim",
+        "--name",
+        "Trim",
+        "--x",
+        "5.25",
+        "--y",
+        "7.875",
+        "--width",
+        "20.125",
+        "--height",
+        "16.625",
+    ]);
+    canvas(&[
+        "set-board",
+        PROJECT,
+        "trim",
+        "--width",
+        "31.25",
+        "--height",
+        "20.25",
+        "--if-revision",
+        "1",
+    ]);
+    let edited = canvas(&["boards", PROJECT]);
+    assert_board_frame(&edited["boards"][1], [5.25, 7.875, 31.25, 20.25]);
+    canvas(&[
+        "fit-board",
+        PROJECT,
+        "main",
+        "--target",
+        "shape",
+        "--if-revision",
+        "2",
+    ]);
+    let fitted = canvas(&["inspect", PROJECT]);
+    assert_board_frame(&fitted["artboards"][0], [5.25, 7.875, 31.25, 20.25]);
+    assert_eq!(fitted["layers"], initial["layers"]);
+    let file = workspace.0.join(PROJECT);
+    let bytes = fs::read(&file).unwrap();
+    for width in ["0.25", "Infinity", "4294967296"] {
+        workspace.workspace_fails("canvas", &["set-board", PROJECT, "trim", "--width", width]);
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+    workspace.workspace_ok(
+        "vector",
+        &["export", PROJECT, "fitted.svg", "--board", "trim"],
+    );
+    let svg = fs::read_to_string(workspace.0.join("fitted.svg")).unwrap();
+    assert!(svg.contains(r#"width="31.25" height="20.25""#));
+    assert!(svg.contains(r#"viewBox="5.25 7.875 31.25 20.25""#));
+    workspace.workspace_fails("canvas", &["export", PROJECT, "fitted.svg"]);
+    assert_eq!(
+        fs::read_to_string(workspace.0.join("fitted.svg")).unwrap(),
+        svg
+    );
+
+    canvas(&["import", "roundtrip.json", "fitted.svg"]);
+    let reopened = canvas(&["inspect", "roundtrip.json"]);
+    assert_eq!(reopened["width"], 31.25);
+    assert_eq!(reopened["height"], 20.25);
+    assert_board_frame(
+        &canvas(&["boards", "roundtrip.json"])["boards"][0],
+        [5.25, 7.875, 31.25, 20.25],
+    );
+    assert_board_frame(&reopened["layers"][0], [5.25, 7.875, 31.25, 20.25]);
+
+    let png = |project: &str, board: &str| {
+        let result = workspace
+            .workspace_command(
+                "canvas",
+                &["render", project, "-", "--board", board, "--scale", "2"],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    assert_eq!(png(PROJECT, "trim"), png("roundtrip.json", "main"));
+
+    canvas(&["new", "legacy.json", "--width", "20", "--height", "10"]);
+    let legacy = canvas(&["inspect", "legacy.json"]);
+    assert_eq!(legacy["width"].as_u64(), Some(20));
+    assert_eq!(legacy["height"].as_u64(), Some(10));
+}
+
+#[test]
+fn fractional_artboard_scale_agrees_across_png_video_apng_and_sequences() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "31.25", "--height", "20.25"]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","kind":"rectangle","id":"panel","x":0,"y":0,"width":31.25,"height":20.25,"fill":"#228849"},
+        {"op":"set_timeline","fps":12,"frames":2},
+        {"op":"set_key","id":"panel","frame":0,"x":0},
+        {"op":"set_key","id":"panel","frame":1,"x":1}
+    ]"##,
+    ]);
+    let render = |namespace: &str, args: &[&str]| {
+        let output = workspace
+            .workspace_command(namespace, args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    for (scale, expected) in [
+        ("1", (31, 20)),
+        ("2", (63, 41)),
+        ("3", (94, 61)),
+        ("4", (125, 81)),
+    ] {
+        let (width, height, _) = decode_rgba_png(&render(
+            "canvas",
+            &["render", PROJECT, "-", "--scale", scale],
+        ));
+        assert_eq!((width, height), expected);
+    }
+    let first = render(
+        "video",
+        &["render", PROJECT, "-", "--scale", "2", "--frame", "0"],
+    );
+    let second = render(
+        "video",
+        &["render", PROJECT, "-", "--scale", "2", "--frame", "1"],
+    );
+    let first = decode_rgba_png(&first);
+    let second = decode_rgba_png(&second);
+    assert_ne!(first.2, second.2);
+    let alpha = |x: usize, y: usize| first.2[(y * 63 + x) * 4 + 3];
+    assert_eq!(alpha(61, 39), 255);
+    assert!(
+        (1..255).contains(&alpha(62, 39)),
+        "rounded width changed geometric scale"
+    );
+    assert!(
+        (1..255).contains(&alpha(61, 40)),
+        "rounded height changed geometric scale"
+    );
+    let apng = render(
+        "video",
+        &[
+            "render", PROJECT, "-", "--scale", "2", "--format", "apng", "--from", "0", "--to", "1",
+        ],
+    );
+    let (_, frames) = support::read_apng(&apng);
+    assert_eq!(frames.len(), 2);
+    let sequence = video(&[
+        "render", PROJECT, "sequence", "--scale", "2", "--format", "sequence",
+    ]);
+    assert_eq!(sequence["width"], 63);
+    assert_eq!(sequence["height"], 41);
+    for (index, still) in [first, second].into_iter().enumerate() {
+        assert_eq!(frames[index].size, (63, 41));
+        assert_eq!(frames[index].pixels, still.2);
+        let path = workspace
+            .0
+            .join("sequence")
+            .join(format!("frame_{:05}.png", index + 1));
+        assert_eq!(decode_rgba_png(&fs::read(path).unwrap()).2, still.2);
+    }
+    workspace.workspace_fails(
+        "video",
+        &["render", PROJECT, "sequence", "--format", "sequence"],
+    );
 }

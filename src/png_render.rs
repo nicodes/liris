@@ -151,11 +151,15 @@ impl Document {
     }
 }
 
-fn scaled_dimension(value: u32, scale: u32) -> Result<u32, String> {
-    value
-        .checked_mul(scale)
-        .filter(|&dimension| (1..=PNG_MAX_DIMENSION).contains(&dimension))
-        .ok_or_else(|| format!("PNG dimensions must be from 1 to {PNG_MAX_DIMENSION} pixels"))
+fn scaled_dimension(value: f64, scale: u32) -> Result<u32, String> {
+    let pixels = (value * f64::from(scale)).round();
+    if (1.0..=f64::from(PNG_MAX_DIMENSION)).contains(&pixels) {
+        Ok(pixels as u32)
+    } else {
+        Err(format!(
+            "PNG dimensions must be from 1 to {PNG_MAX_DIMENSION} pixels"
+        ))
+    }
 }
 
 fn parse_background(value: &str) -> Result<Color, String> {
@@ -210,6 +214,56 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn fractional_png_and_animation_share_half_up_raster_dimensions() {
+        use crate::{AnimationOptions, animation_export::AnimationPlan};
+        let mut doc = Document::new_sized(31.25, 20.25).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":2})])
+            .unwrap();
+        let png = doc.render_png(None, 2, None).unwrap();
+        let options = AnimationOptions {
+            scale: 2,
+            ..Default::default()
+        };
+        let apng = doc.render_apng(options, 0).unwrap();
+        let sequence = AnimationPlan::new(&doc, options)
+            .unwrap()
+            .frame_png(&doc, 0)
+            .unwrap();
+        let expected = [0, 0, 0, 63, 0, 0, 0, 41];
+        assert_eq!(png[16..24], expected);
+        assert_eq!(apng[16..24], expected);
+        assert_eq!(sequence, png);
+        assert_eq!(scaled_dimension(16383.49, 1).unwrap(), 16383);
+        assert_eq!(scaled_dimension(16384.49, 1).unwrap(), 16384);
+        assert!(scaled_dimension(16384.5, 1).is_err());
+    }
+
+    #[test]
+    fn fractional_png_crops_to_bitmap_without_rescaling_or_adding_viewport_mask() {
+        let render = |x, y, width, height| {
+            let mut doc = Document::new_sized(22.5, 20.75).unwrap();
+            doc.edit(&[json!({"op":"create","id":"edge","kind":"rectangle","x":x,"y":y,"width":width,"height":height})]).unwrap();
+            PngPlan::new(&doc, None, 1, None)
+                .unwrap()
+                .render_pixels(&doc, None)
+                .unwrap()
+        };
+        let samples = |pixels: Vec<u8>| {
+            [(22, 4), (4, 20), (22, 20)].map(|(x, y)| pixels[(y * 23 + x) * 4 + 3])
+        };
+        assert_eq!(samples(render(0.0, 0.0, 24.0, 22.0)), [255, 255, 255]);
+        let actual = samples(render(0.0, 0.0, 22.5, 20.75));
+        for (sample, target) in actual.into_iter().zip([128, 191, 96]) {
+            assert!(
+                sample.abs_diff(target) <= 1,
+                "actual alpha {sample}, expected {target}"
+            );
+        }
+        let actual = samples(render(22.5, 0.0, 0.5, 22.0));
+        assert!(actual[0].abs_diff(128) <= 1);
+    }
 
     #[test]
     fn limits_large_nested_clipping_surfaces_before_rasterization() {

@@ -2,7 +2,7 @@ use std::{borrow::Cow, collections::HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Document, valid_layer_id};
+use super::{Document, serialize_dimension, valid_dimension, valid_layer_id};
 
 const MAX_ID_BYTES: usize = 128;
 
@@ -14,8 +14,10 @@ pub struct Artboard {
     pub name: String,
     pub x: f64,
     pub y: f64,
-    pub width: u32,
-    pub height: u32,
+    #[serde(serialize_with = "serialize_dimension")]
+    pub width: f64,
+    #[serde(serialize_with = "serialize_dimension")]
+    pub height: f64,
     #[serde(default)]
     pub locked: bool,
 }
@@ -24,8 +26,8 @@ pub(super) struct BoardPatch {
     pub(super) name: Option<String>,
     pub(super) x: Option<f64>,
     pub(super) y: Option<f64>,
-    pub(super) width: Option<u32>,
-    pub(super) height: Option<u32>,
+    pub(super) width: Option<f64>,
+    pub(super) height: Option<f64>,
     pub(super) locked: Option<bool>,
 }
 
@@ -54,14 +56,15 @@ impl Artboard {
         if !self.x.is_finite() || !self.y.is_finite() {
             return Err(format!("artboard {:?} origin must be finite", self.id));
         }
-        if self.width == 0 || self.height == 0 {
+        if !valid_dimension(self.width) || !valid_dimension(self.height) {
             return Err(format!(
-                "artboard {:?} dimensions must be positive",
-                self.id
+                "artboard {:?} dimensions must be between 1 and {}",
+                self.id,
+                u32::MAX
             ));
         }
         for (origin, extent) in [(self.x, self.width), (self.y, self.height)] {
-            let end = origin + f64::from(extent);
+            let end = origin + extent;
             if !end.is_finite() || end <= origin {
                 return Err(format!(
                     "artboard {:?} requires finite, distinct viewport edges",
@@ -255,8 +258,8 @@ mod tests {
                 name: "Artboard 1".into(),
                 x: 0.0,
                 y: 0.0,
-                width: 192,
-                height: 96,
+                width: 192.0,
+                height: 96.0,
                 locked: false,
             }]
         );
@@ -271,6 +274,41 @@ mod tests {
         .unwrap();
         assert!(doc.inspect().get("artboards").is_none());
         assert!(doc.svg_for_board("@selection").is_err());
+    }
+
+    #[test]
+    fn fractional_viewport_round_trips_and_keeps_whole_json_numbers() {
+        let width = 31.250_000_000_000_014;
+        let mut doc = Document::new_sized(width, 20.0).unwrap();
+        assert_eq!(doc.inspect()["width"], json!(width));
+        assert_eq!(doc.inspect()["height"], json!(20));
+        assert!(doc.inspect().get("artboards").is_none());
+        let implicit = doc.svg().unwrap();
+        assert!(implicit.contains(&format!(r#"viewBox="0 0 {width} 20""#)));
+
+        doc.edit(&[
+            json!({"op":"add_board","id":"detail","name":"Detail","x":5.25,"y":7.9,"width":22.5,"height":23}),
+            json!({"op":"set_board","id":"main","height":20.25}),
+        ]).unwrap();
+        let view = doc.inspect();
+        assert_eq!(view["artboards"][0]["width"], json!(width));
+        assert_eq!(view["artboards"][0]["height"], json!(20.25));
+        assert_eq!(view["artboards"][1]["width"], json!(22.5));
+        assert_eq!(view["artboards"][1]["height"], json!(23));
+        let reopened: Document =
+            serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(reopened.inspect(), view);
+        assert_eq!(reopened.svg(), doc.svg());
+        assert!(
+            reopened
+                .svg_for_board("detail")
+                .unwrap()
+                .contains(r#"viewBox="5.25 7.9 22.5 23""#)
+        );
+        for invalid in [f64::NAN, f64::INFINITY, 0.8, f64::from(u32::MAX) + 0.5] {
+            assert!(Document::new_sized(invalid, 1.0).is_err());
+            assert!(Document::new_sized(1.0, invalid).is_err());
+        }
     }
 
     #[test]
@@ -368,7 +406,8 @@ mod tests {
             json!({"op":"set_board","id":"main","name":"bad direction\u{202e}"}),
             json!({"op":"set_board","id":"main","width":0}),
             json!({"op":"set_board","id":"main","height":-1}),
-            json!({"op":"set_board","id":"main","height":7.5}),
+            json!({"op":"set_board","id":"main","height":0.8}),
+            json!({"op":"set_board","id":"main","width":4294967295.5}),
             json!({"op":"set_board","id":"main","x":1e300}),
             json!({"op":"set_board","id":"main","y":-1e300}),
             json!({"op":"set_board","id":"main","x":null}),

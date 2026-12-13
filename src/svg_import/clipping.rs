@@ -20,7 +20,7 @@ pub(super) struct Definitions {
 impl Definitions {
     pub(super) fn collect(
         root: Node<'_, '_>,
-        viewport: (u32, u32),
+        viewport: (f64, f64),
         ids: &HashMap<&str, usize>,
     ) -> Result<Self, String> {
         let mut clips = HashMap::new();
@@ -108,7 +108,7 @@ fn only_attributes(node: Node<'_, '_>, allowed: &[&str]) -> Result<(), String> {
 
 fn parse_definition(
     clip: Node<'_, '_>,
-    viewport: (u32, u32),
+    viewport: (f64, f64),
     ids: &HashMap<&str, usize>,
 ) -> Result<(String, Clip), String> {
     if !clip.has_tag_name("clipPath")

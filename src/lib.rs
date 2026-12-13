@@ -50,8 +50,8 @@ use timeline::{KeyProperty, Keyframe, Timeline};
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "DocumentData")]
 pub struct Document {
-    width: u32,
-    height: u32,
+    width: f64,
+    height: f64,
     layers: Vec<Layer>,
     groups: Vec<Group>,
     artboards: Option<Vec<Artboard>>,
@@ -68,8 +68,8 @@ pub struct Document {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DocumentData {
-    width: u32,
-    height: u32,
+    width: f64,
+    height: f64,
     layers: Vec<Layer>,
     #[serde(default)]
     groups: Vec<Group>,
@@ -141,8 +141,10 @@ impl DocumentData {
 
 #[derive(Serialize)]
 struct DocumentView<'a> {
-    width: u32,
-    height: u32,
+    #[serde(serialize_with = "serialize_dimension")]
+    width: f64,
+    #[serde(serialize_with = "serialize_dimension")]
+    height: f64,
     layers: &'a [Layer],
     #[serde(skip_serializing_if = "<[Group]>::is_empty")]
     groups: &'a [Group],
@@ -426,8 +428,8 @@ enum Change {
         name: String,
         x: f64,
         y: f64,
-        width: u32,
-        height: u32,
+        width: f64,
+        height: f64,
     },
     SetBoard {
         id: String,
@@ -438,9 +440,9 @@ enum Change {
         #[serde(default, deserialize_with = "present")]
         y: Option<f64>,
         #[serde(default, deserialize_with = "present")]
-        width: Option<u32>,
+        width: Option<f64>,
         #[serde(default, deserialize_with = "present")]
-        height: Option<u32>,
+        height: Option<f64>,
         #[serde(default, deserialize_with = "present")]
         locked: Option<bool>,
     },
@@ -533,6 +535,11 @@ where
 
 impl Document {
     pub fn new(width: u32, height: u32) -> Result<Self, String> {
+        Self::new_sized(f64::from(width), f64::from(height))
+    }
+
+    /// Creates a document with positive viewport dimensions, including fractional pixels.
+    pub fn new_sized(width: f64, height: f64) -> Result<Self, String> {
         Self::try_from(DocumentData {
             width,
             height,
@@ -1004,8 +1011,11 @@ impl Document {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if self.width == 0 || self.height == 0 {
-            return Err("document dimensions must be positive".into());
+        if !valid_dimension(self.width) || !valid_dimension(self.height) {
+            return Err(format!(
+                "document dimensions must be between 1 and {}",
+                u32::MAX
+            ));
         }
         let mut ids = HashSet::new();
         for layer in &self.layers {
@@ -1035,6 +1045,21 @@ impl Document {
             return Err("document exceeds the embedded PNG asset limit".into());
         }
         self.validate_hierarchy()
+    }
+}
+
+fn valid_dimension(value: f64) -> bool {
+    (1.0..=f64::from(u32::MAX)).contains(&value)
+}
+
+fn serialize_dimension<S: serde::Serializer>(
+    value: &f64,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if valid_dimension(*value) && value.fract() == 0.0 {
+        serializer.serialize_u32(*value as u32)
+    } else {
+        serializer.serialize_f64(*value)
     }
 }
 
