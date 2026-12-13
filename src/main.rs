@@ -55,6 +55,7 @@ const WORKSPACES: &[(&str, &str, &str)] = &[
 
 const VERBS: &[&str] = &[
     "new",
+    "import",
     "create",
     "select",
     "selection",
@@ -90,6 +91,7 @@ fn describe(verb: &str) -> Result<Value> {
     let appearance = || {
         vec![
             option("fill", "paint", false),
+            json!({"name":"--fill-rule","type":"enum","values":["nonzero","evenodd"],"required":false}),
             option("stroke", "paint", false),
             option("stroke-width", "positive-number", false),
             option("opacity", "unit-interval", false),
@@ -107,6 +109,12 @@ fn describe(verb: &str) -> Result<Value> {
             ],
             "--width N --height N",
             "drawing.json --width 192 --height 96".into(),
+        ),
+        "import" => (
+            vec![argument("source", "svg-file-or-stdin", true)],
+            vec![],
+            "SOURCE.svg or - for stdin",
+            "drawing.json drawing.svg".into(),
         ),
         "create" => {
             let mut options = vec![
@@ -211,7 +219,7 @@ fn describe(verb: &str) -> Result<Value> {
     positionals.extend(arguments);
     if !matches!(
         verb,
-        "new" | "selection" | "inspect" | "points" | "export" | "describe" | "help"
+        "new" | "import" | "selection" | "inspect" | "points" | "export" | "describe" | "help"
     ) {
         options.push(option("if-revision", "nonnegative-integer", false));
     }
@@ -271,7 +279,7 @@ fn help() -> Value {
         "draw_aliases": ["vector"],
         "commands": commands,
         "coordinates":"Pixels from the top left. Reorder index 0 is the back layer.",
-        "paint_options":"--fill PAINT --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none.",
+        "paint_options":"--fill PAINT --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none.",
         "path_options":"Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use liris draw points to inspect path points, liris draw move-point to edit a local coordinate pair, and liris draw set --d to replace path geometry.",
         "edit_options":"--if-revision N rejects stale writes. Use @selection for the active layer ID.",
         "example_batch":serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap()
@@ -327,16 +335,16 @@ fn props(args: &[String]) -> Result<Value> {
             .strip_prefix("--")
             .ok_or("Expected a named option")?;
         let v = &pair[1];
-        let key = if k == "stroke-width" {
-            "stroke_width"
-        } else {
-            k
+        let key = match k {
+            "fill-rule" => "fill_rule",
+            "stroke-width" => "stroke_width",
+            _ => k,
         };
         if p.get(key).is_some() {
             return Err(format!("Repeated --{k}"));
         }
         p[key] = match k {
-            "fill" | "stroke" | "d" => json!(v),
+            "fill" | "fill-rule" | "stroke" | "d" => json!(v),
             "visible" | "locked" => json!(
                 v.parse::<bool>()
                     .map_err(|_| format!("Expected true or false for {k}"))?
@@ -468,7 +476,8 @@ fn run() -> Result<Option<Value>> {
     }
     let args = &input[..];
     let read_only = matches!(op.as_str(), "selection" | "inspect" | "points" | "export");
-    if expected.is_some() && (read_only || op == "new") {
+    let creates_project = matches!(op.as_str(), "new" | "import");
+    if expected.is_some() && (read_only || creates_project) {
         return Err("Revision checks apply to edits only".into());
     }
     if path.is_symlink() {
@@ -488,20 +497,38 @@ fn run() -> Result<Option<Value>> {
         lock.lock().map_err(|e| e.to_string())?;
         Some(lock)
     };
-    let mut project = if op == "new" {
-        let p = props(args)?;
-        if args.len() != 4 {
-            return Err("Provide --width and --height".into());
-        }
-        let size = |k: &str| {
-            p[k].as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(|| format!("Expected integer --{k}"))
+    let mut project = if creates_project {
+        let document = if op == "new" {
+            let p = props(args)?;
+            if args.len() != 4 {
+                return Err("Provide --width and --height".into());
+            }
+            let size = |k: &str| {
+                p[k].as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| format!("Expected integer --{k}"))
+            };
+            Document::new(size("width")?, size("height")?)?
+        } else {
+            let [source] = args else {
+                return Err("Expected liris draw import PROJECT SOURCE.svg or - for stdin".into());
+            };
+            if path.try_exists().map_err(|e| e.to_string())? {
+                return Err(format!("Project already exists: {}", path.display()));
+            }
+            let bytes = if source == "-" {
+                data(std::io::stdin().lock())?
+            } else {
+                let f = File::open(source).map_err(|e| format!("Cannot open {source}: {e}"))?;
+                data(f)?
+            };
+            let svg = std::str::from_utf8(&bytes).map_err(|e| format!("Invalid SVG UTF-8: {e}"))?;
+            Document::from_svg(svg)?
         };
         Project {
             format: 1,
             revision: 0,
-            document: Document::new(size("width")?, size("height")?)?,
+            document,
             past: vec![],
             future: vec![],
         }
@@ -521,7 +548,7 @@ fn run() -> Result<Option<Value>> {
     let mut info = project.document.inspect();
     info["revision"] = json!(project.revision);
     match (op.as_str(), args) {
-        ("new", _) => {}
+        ("new" | "import", _) => {}
         ("inspect", []) => return Ok(Some(info)),
         ("inspect", [id]) => return Ok(Some(get_layer(&info, resolve(&info, id)?)?)),
         ("points", [id]) => {
@@ -567,12 +594,12 @@ fn run() -> Result<Option<Value>> {
             project.future.clear();
         }
     }
-    if op != "new" {
+    if !creates_project {
         project.revision = project.revision.checked_add(1).ok_or("Revision overflow")?;
     }
     project.document.svg()?;
     let bytes = serde_json::to_vec(&project).map_err(|e| e.to_string())?;
-    store(&path, &bytes, op != "new")?;
+    store(&path, &bytes, !creates_project)?;
     Ok(Some(json!({"revision":project.revision,"action":op})))
 }
 fn main() -> ExitCode {

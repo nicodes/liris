@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 mod path;
+mod svg_import;
 use path::PathData;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -51,6 +52,8 @@ struct Layer {
     width: f64,
     height: f64,
     fill: String,
+    #[serde(default)]
+    fill_rule: FillRule,
     #[serde(default = "default_stroke")]
     stroke: String,
     #[serde(default = "default_stroke_width")]
@@ -86,6 +89,14 @@ enum Shape {
     Path,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum FillRule {
+    #[default]
+    Nonzero,
+    Evenodd,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
@@ -98,6 +109,8 @@ enum Change {
         height: f64,
         #[serde(default = "default_fill")]
         fill: String,
+        #[serde(default)]
+        fill_rule: FillRule,
         #[serde(default = "default_stroke")]
         stroke: String,
         #[serde(default = "default_stroke_width")]
@@ -127,6 +140,8 @@ enum Change {
         id: String,
         #[serde(default, deserialize_with = "present")]
         fill: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        fill_rule: Option<FillRule>,
         #[serde(default, deserialize_with = "present")]
         stroke: Option<String>,
         #[serde(default, deserialize_with = "present")]
@@ -273,6 +288,7 @@ impl Document {
                 width,
                 height,
                 fill,
+                fill_rule,
                 stroke,
                 stroke_width,
                 d,
@@ -288,6 +304,7 @@ impl Document {
                     width,
                     height,
                     fill,
+                    fill_rule,
                     stroke,
                     stroke_width,
                     d,
@@ -323,6 +340,7 @@ impl Document {
             Change::Set {
                 id,
                 fill,
+                fill_rule,
                 stroke,
                 stroke_width,
                 d,
@@ -335,6 +353,7 @@ impl Document {
                 let index = self.layer_index(&id)?;
                 let layer = &mut self.layers[index];
                 let modifies_layer = fill.is_some()
+                    || fill_rule.is_some()
                     || stroke.is_some()
                     || stroke_width.is_some()
                     || d.is_some()
@@ -347,6 +366,9 @@ impl Document {
                 }
                 if let Some(fill) = fill {
                     layer.fill = fill;
+                }
+                if let Some(fill_rule) = fill_rule {
+                    layer.fill_rule = fill_rule;
                 }
                 if let Some(stroke) = stroke {
                     layer.stroke = stroke;
@@ -578,6 +600,9 @@ impl Layer {
             self.fill, self.opacity
         )
         .expect("writing to a String is infallible");
+        if matches!(self.fill_rule, FillRule::Evenodd) {
+            output.push_str(" fill-rule=\"evenodd\"");
+        }
         if self.stroke != "none" {
             write!(
                 output,

@@ -1,6 +1,6 @@
 use serde_json::Value;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use std::process::{self, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -674,4 +674,179 @@ fn describes_path_point_commands_and_batch_fields() {
             .unwrap()
             .contains(&Value::from("move_point"))
     );
+}
+
+const IMPORT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60" viewBox="0 0 80 60">
+  <rect id="box" x="2" y="3" width="12" height="16" fill="#446688"/>
+  <circle id="circle" cx="32" cy="24" r="6" fill="#224466"/>
+  <path id="mark" d="M 0 0 L 30 0 L 30 20 L 0 20 Z M 10 5 L 20 5 L 20 15 L 10 15 Z" fill="#881144" fill-rule="evenodd"/>
+</svg>"##;
+
+#[test]
+fn imports_and_round_trips_editable_svg_shapes() {
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("source.svg"), IMPORT_SVG).unwrap();
+
+    let imported = workspace.ok(&["import", PROJECT, "source.svg"]);
+    assert_eq!(
+        imported,
+        serde_json::json!({"revision": 0, "action": "import"})
+    );
+    let doc = workspace.inspect();
+    assert_eq!(doc["width"], 80);
+    assert_eq!(doc["height"], 60);
+    let layers = doc["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 3);
+    assert_eq!(layers[0]["id"], "box");
+    assert_eq!(layers[0]["kind"], "rectangle");
+    assert_eq!(layers[0]["width"].as_f64(), Some(12.0));
+    assert_eq!(layers[1]["id"], "circle");
+    assert_eq!(layers[1]["kind"], "ellipse");
+    assert_eq!(layers[1]["x"].as_f64(), Some(26.0));
+    assert_eq!(layers[1]["width"].as_f64(), Some(12.0));
+    assert_eq!(layers[2]["id"], "mark");
+    assert_eq!(layers[2]["fill_rule"], "evenodd");
+
+    let before = workspace.ok(&["points", PROJECT, "mark"]);
+    assert_eq!(before["points"][1]["role"], "anchor");
+    assert_eq!(before["points"][1]["x"].as_f64(), Some(30.0));
+    let moved = workspace.ok(&[
+        "move-point",
+        PROJECT,
+        "mark",
+        "--segment",
+        "1",
+        "--point",
+        "0",
+        "--x",
+        "25",
+        "--y",
+        "3",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(moved["revision"], 1);
+    let after = workspace.ok(&["points", PROJECT, "mark"]);
+    assert_eq!(after["points"][1]["x"].as_f64(), Some(25.0));
+    assert_eq!(after["points"][1]["y"].as_f64(), Some(3.0));
+
+    workspace.ok(&["export", PROJECT, "export.svg"]);
+    let export = fs::read_to_string(workspace.0.join("export.svg")).unwrap();
+    assert!(export.contains(r#"fill-rule="evenodd""#));
+    workspace.ok(&["import", "round-trip.json", "export.svg"]);
+    let reopened = workspace.ok(&["points", "round-trip.json", "mark"]);
+    assert_eq!(reopened["revision"], 0);
+    assert_eq!(reopened["points"], after["points"]);
+    assert_eq!(
+        workspace.ok(&["inspect", "round-trip.json"])["layers"],
+        workspace.inspect()["layers"]
+    );
+}
+
+#[test]
+fn imports_svg_from_stdin_and_rejects_invalid_creations() {
+    let workspace = Workspace::new();
+    let mut child = workspace
+        .command(&["import", PROJECT, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(IMPORT_SVG.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["revision"],
+        0
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    fs::write(workspace.0.join("source.svg"), IMPORT_SVG).unwrap();
+    workspace.fails(&["import", PROJECT, "source.svg"]);
+    assert_eq!(fs::read(path).unwrap(), before);
+    workspace.fails(&[
+        "import",
+        "rejected.json",
+        "source.svg",
+        "--if-revision",
+        "0",
+    ]);
+    workspace.fails(&["import", "rejected.json", "source.svg", "extra"]);
+    workspace.fails(&["import", "rejected.json", "missing.svg"]);
+
+    for invalid in [
+        b"<svg".as_slice(),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="image.png"/></svg>"#,
+        b"\xff",
+    ] {
+        fs::write(workspace.0.join("invalid.svg"), invalid).unwrap();
+        workspace.fails(&["import", "rejected.json", "invalid.svg"]);
+        assert!(!workspace.0.join("rejected.json").exists());
+    }
+    let large_svg = fs::File::create(workspace.0.join("large.svg")).unwrap();
+    large_svg.set_len(32 * 1024 * 1024 + 1).unwrap();
+    let output = workspace.run(&["import", "rejected.json", "large.svg"]);
+    assert!(!output.status.success());
+    let error = serde_json::from_slice::<Value>(&output.stderr).unwrap();
+    assert_eq!(error["error"], "Input exceeds 32 MiB");
+    assert!(!workspace.0.join("rejected.json").exists());
+    let description = workspace.ok(&["import", "--help"]);
+    assert_eq!(description["arguments"][1]["type"], "svg-file-or-stdin");
+    assert!(description["options"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn creates_and_updates_path_fill_rules() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+
+    for verb in ["create", "set"] {
+        let description = workspace.ok(&["describe", verb]);
+        let rule = description["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "--fill-rule")
+            .unwrap();
+        assert_eq!(rule["values"], serde_json::json!(["nonzero", "evenodd"]));
+    }
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "path",
+        "mark",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "20",
+        "--height",
+        "10",
+        "--d",
+        "M 0 0 L 20 0 L 20 10 Z",
+        "--fill-rule",
+        "evenodd",
+    ]);
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "mark"])["fill_rule"],
+        "evenodd"
+    );
+    workspace.fails(&["set", PROJECT, "mark", "--fill-rule", "invalid"]);
+    assert_eq!(workspace.inspect()["revision"], 1);
+    workspace.ok(&["set", PROJECT, "mark", "--fill-rule", "nonzero"]);
+    workspace.ok(&["export", PROJECT, "updated.svg"]);
+    let svg = fs::read_to_string(workspace.0.join("updated.svg")).unwrap();
+    assert!(!svg.contains(r#"fill-rule="evenodd""#));
 }

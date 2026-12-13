@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cacf1d93420557e3788db4f6b0798244e01a7f799e5dfa06302566442e6d4809 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f17a67bb6f78fd909e3e2823eae72f996775266396eaeace19bbec5b35347dc6 -->
 
 # Liris
 
@@ -27,6 +27,19 @@ liris draw export lake.json lake.svg
 Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use `liris draw help` for commands and options.
 
 Paths accept absolute M, L, Q, C and Z commands with local coordinates. Segment indices count every command from zero, including M and Z. Point indices count coordinate pairs within a segment from zero. The last pair is the anchor. Earlier pairs are control points. Set the fill and stroke separately using hex colors or `none`. Use `liris draw describe VERB` for structured command details.
+
+## Import an SVG
+
+Create an editable project from an SVG. The destination must be new. Use `-` for standard input.
+
+```sh
+liris draw import imported.json lake.svg
+liris draw set imported.json ridge --fill-rule evenodd
+liris draw points imported.json ridge
+liris draw export imported.json revised.svg
+```
+
+The importer accepts UTF-8 SVG up to 4 MiB with a whole-pixel viewport. It reads rectangles, circles, ellipses and paths in the command subset above. It flattens simple groups and supports translation, positive axis scaling, solid paint, and nonzero or even-odd fill rules. Imported path coordinates remain local to the original SVG frame. Unsupported features such as text, external images, gradients and rotations produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
 
 ## Batch edits
 
