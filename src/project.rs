@@ -37,6 +37,16 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Writes a DOCX export without replacing an existing file.
+    pub fn write_docx(&self, path: &Path) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_docx()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a plain text export without replacing an existing file.
     pub fn write_txt(&self, path: &Path) -> Result<usize, ProjectError> {
         let text = self

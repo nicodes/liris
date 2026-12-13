@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use liris::{Document, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES};
+use liris::{DOCX_IMPORT_MAX_BYTES, Document, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES};
 use serde_json::{Value, json};
 
 use crate::Result;
@@ -24,6 +24,7 @@ pub(super) const VERBS: &[&str] = &[
     "describe",
     "help",
 ];
+pub(super) const DOCX_SCOPE: &str = "DOCX interchange covers paragraph text and supported paragraph styles. Inline formatting and page layout are outside its scope. Export creates a fresh DOCX package.";
 pub(super) const STYLES: &[&str] = &["normal", "heading-1", "heading-2", "heading-3", "quote"];
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"add_paragraph","id":"title","text":"Morning light","style":"heading-1"},{"op":"add_paragraph","id":"opening","text":"The ridge glows.","after":"title"}]"#;
 
@@ -35,30 +36,52 @@ pub(super) fn new(args: &[String]) -> Result<Document> {
 }
 
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
-    let [source] = args else {
-        return Err("Expected liris docs import PROJECT SOURCE.txt|-".into());
+    let (source, docx) = match args {
+        [source] => (
+            source,
+            Path::new(source)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("docx")),
+        ),
+        [source, flag, format]
+            if flag == "--format" && matches!(format.as_str(), "txt" | "docx") =>
+        {
+            (source, format == "docx")
+        }
+        _ => return Err("Expected liris docs import PROJECT SOURCE|- [--format txt|docx]".into()),
     };
     project
         .check_new_destination()
         .map_err(|error| error.to_string())?;
-    fn read(source: impl Read) -> Result<Vec<u8>> {
+    let read = |source: &mut dyn Read| -> Result<Vec<u8>> {
+        let limit = if docx {
+            DOCX_IMPORT_MAX_BYTES
+        } else {
+            TXT_IMPORT_MAX_BYTES
+        };
         let mut data = Vec::new();
         source
-            .take((TXT_IMPORT_MAX_BYTES + 1) as u64)
+            .take((limit + 1) as u64)
             .read_to_end(&mut data)
             .map_err(|error| error.to_string())?;
-        if data.len() > TXT_IMPORT_MAX_BYTES {
-            return Err("TXT input exceeds 1 MiB".into());
+        if data.len() > limit {
+            let format = if docx { "DOCX" } else { "TXT" };
+            return Err(format!("{format} input exceeds {limit} bytes"));
         }
         Ok(data)
-    }
-    let bytes = if source == "-" {
-        read(io::stdin().lock())?
-    } else {
-        let file = File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
-        read(file)?
     };
-    Document::from_txt(&bytes)
+    let bytes = if source == "-" {
+        read(&mut io::stdin().lock())?
+    } else {
+        let mut file =
+            File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
+        read(&mut file)?
+    };
+    if docx {
+        Document::from_docx(&bytes)
+    } else {
+        Document::from_txt(&bytes)
+    }
 }
 
 pub(super) fn paragraph_fields(id: &str, flags: &[String], adding: bool) -> Result<Value> {
@@ -93,33 +116,33 @@ pub(super) fn paragraph_index(value: &str) -> Result<u32> {
 }
 
 pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let syntax = "Expected liris docs export PROJECT OUTPUT|- --format txt|md|docx";
     let [target, flag, format] = args else {
-        return Err("Expected liris docs export PROJECT OUTPUT|- --format txt|md".into());
+        return Err(syntax.into());
     };
-    if flag != "--format" || !matches!(format.as_str(), "txt" | "md") {
-        return Err("Docs export requires --format txt or --format md".into());
+    if flag != "--format" || !matches!(format.as_str(), "txt" | "md" | "docx") {
+        return Err(syntax.into());
     }
 
-    let markdown = format == "md";
     if target == "-" {
-        let text = if markdown {
-            snapshot.document.export_md()?
-        } else {
-            snapshot.document.export_txt()?
+        let bytes = match format.as_str() {
+            "docx" => snapshot.document.export_docx()?,
+            "md" => snapshot.document.export_md()?.into_bytes(),
+            _ => snapshot.document.export_txt()?.into_bytes(),
         };
         let mut stdout = io::stdout().lock();
         stdout
-            .write_all(text.as_bytes())
+            .write_all(&bytes)
             .and_then(|()| stdout.flush())
             .map_err(|error| error.to_string())?;
         return Ok(None);
     }
 
     let path = Path::new(target);
-    let bytes = if markdown {
-        snapshot.write_md(path)
-    } else {
-        snapshot.write_txt(path)
+    let bytes = match format.as_str() {
+        "docx" => snapshot.write_docx(path),
+        "md" => snapshot.write_md(path),
+        _ => snapshot.write_txt(path),
     }
     .map_err(|error| error.to_string())?;
     Ok(Some(

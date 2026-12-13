@@ -266,7 +266,8 @@ function mount() {
         <button type="button" data-action="place-png">${icon('plus')}Place PNG…</button>
         <button type="button" data-action="audio-open">${icon('waves')}Open WAV as project…</button>
         <button type="button" data-action="audio-place">${icon('plus')}Place WAV…</button>
-        <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT as project…</button>
+        <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX as project…</button>
+        <small class="muted docs-file-scope">${docxScope}</small>
         <a data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
       </div>
     </section>
@@ -275,7 +276,7 @@ function mount() {
     <input id="place-png-file" type="file" accept=".png,image/png" hidden>
     <input id="open-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
     <input id="place-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
-    <input id="open-txt-file" type="file" accept=".txt,text/plain" hidden>
+    <input id="open-doc-file" type="file" accept=".txt,.docx,text/plain,${docxMime}" hidden>
     <div class="spacer"></div>
     <div class="chip"><i></i><span id="connection">Saved locally</span></div>${separator}
     <div class="ctrl">${button('undo', 'undo-2', 'Undo (Ctrl Z)')}${button('redo', 'redo-2', 'Redo (Ctrl Shift Z)')}</div>
@@ -287,6 +288,8 @@ function mount() {
       <section id="docs-export-menu" popover aria-label="Export saved document">
         <button type="button" data-action="docs-download:txt">Download TXT</button>
         <button type="button" data-action="docs-download:md">Download Markdown</button>
+        <button type="button" data-action="docs-download:docx">Download DOCX</button>
+        <p class="muted docs-file-scope">${docxScope}</p>
         <p class="muted" id="docs-export-note">Downloads the saved revision.</p>
       </section>
       <button type="button" class="cta" id="audio-bounce" data-action="audio-bounce" aria-label="Download WAV mix" hidden>${icon('download')}Bounce WAV</button>
@@ -377,7 +380,7 @@ function mount() {
   $('#place-png-file').addEventListener('change', placePng)
   $('#open-wav-file').addEventListener('change', event => loadWav(event, false))
   $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
-  $('#open-txt-file').addEventListener('change', importTxt)
+  $('#open-doc-file').addEventListener('change', importDocs)
   let paperWidth
   new ResizeObserver(([entry]) => {
     if (entry.contentRect.width === paperWidth) return
@@ -1902,6 +1905,9 @@ const docsStyles = {
 const docsDrafts = new Map()
 const paragraphs = () => doc.docs?.paragraphs || []
 const docsMaxBytes = 1024 * 1024
+const docxMaxBytes = 16 * 1024 * 1024
+const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const docxScope = 'DOCX keeps paragraph text and supported styles. Inline formatting and page layout are omitted.'
 const docsEncoder = new TextEncoder()
 const textBytes = text => docsEncoder.encode(text).length
 const lineBreaks = /\r\n?|\n/
@@ -1968,9 +1974,10 @@ function docsPaper() {
     aria-label="Edit paragraph ${index + 1}${docsDrafts.has(item.id) ? ', unsaved draft' : ''}">${escape(docsDrafts.get(item.id)?.text ?? item.text) || '<span class="docs-placeholder" aria-hidden="true">¶</span>'}</button>`).join('')
     + (!item && draft ? renderEditor() : '')
     + (!items.length && !draft ? `<div class="docs-empty">
-      <h2>Start writing</h2><p>Add a paragraph or open a text file as a new project.</p>
+      <h2>Start writing</h2><p>Opening a file creates a separate project.</p>
       <div><button type="button" class="cta" data-action="docs-add">${icon('plus')}Add paragraph</button>
-      <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT…</button></div>
+      <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX…</button></div>
+      <small class="docs-file-scope">${docxScope}</small>
     </div>` : '')
 }
 
@@ -2123,7 +2130,7 @@ async function docsAction(action, value, control) {
     if (!busy && !importing && !drag) {
       const menu = $('#project-menu')
       if (menu.matches(':popover-open')) menu.hidePopover()
-      $('#open-txt-file').click()
+      $('#open-doc-file').click()
     }
     return
   }
@@ -2176,15 +2183,22 @@ async function docsAction(action, value, control) {
   }
 }
 
-async function importTxt(event) {
+async function importDocs(event) {
   const input = event.currentTarget, file = input.files[0]
   input.value = ''
   if (!file || busy || importing) return
-  if (file.size > docsMaxBytes) { say('Choose a TXT file of at most 1 MiB'); return }
+  const format = file.name.match(/\.(txt|docx)$/i)?.[1].toLowerCase()
+  if (!format) { say('Choose a .txt or .docx file'); return }
+  const isDocx = format === 'docx'
+  if (file.size > (isDocx ? docxMaxBytes : docsMaxBytes)) {
+    say(isDocx ? 'Choose a DOCX file of at most 16 MiB' : 'Choose a TXT file of at most 1 MiB')
+    return
+  }
   importing = true
   try {
-    const created = await request('/import-txt', {method: 'POST',
-      headers: {'Content-Type': 'text/plain', 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file})
+    const created = await request('/import-' + format, {method: 'POST',
+      headers: {'Content-Type': isDocx ? docxMime : 'text/plain', 'X-Liris-Filename': encodeURIComponent(file.name)},
+      body: file})
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
     location.assign(created.url + boardHash('docs'))
   } catch (error) {
@@ -2195,7 +2209,7 @@ async function importTxt(event) {
 }
 
 async function downloadDocs(format) {
-  if (!doc.docs || docsDownload || !['txt', 'md'].includes(format)) return
+  if (!doc.docs || docsDownload || !['txt', 'md', 'docx'].includes(format)) return
   $('#docs-export-menu').hidePopover()
   const controller = new AbortController()
   docsDownload = controller
@@ -3478,10 +3492,12 @@ function cliCommands(cli, filePath, shell) {
   if (mode === 'docs') return [
     commandFor('docs', 'new', 'new-document.json'),
     commandFor('docs', 'import', 'imported-document.json', 'source.txt'),
+    commandFor('docs', 'import', 'imported-word-document.json', 'source.docx'),
     command('inspect', ...(paragraphId ? [paragraphId] : [])),
     command('add-paragraph', nextParagraphId(), '--text', 'A new paragraph', '--if-revision', String(doc.revision)),
     command('export', 'document.txt', '--format', 'txt'),
     command('export', 'document.md', '--format', 'md'),
+    command('export', 'document.docx', '--format', 'docx'),
   ].join('\n')
   if (mode === 'audio') {
     const clip = currentAudioClip(), revision = String(doc.revision)

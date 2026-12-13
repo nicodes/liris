@@ -4325,3 +4325,96 @@ fn docs_import_preserves_line_endings_and_reuses_existing_projects() {
     fail(&["import", PROJECT, "story.txt"]);
     assert_eq!(docs(&["inspect", PROJECT]), mixed);
 }
+
+#[test]
+fn docs_docx_interchange_supports_files_pipes_and_format_override() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("docs", args);
+    let info = docs(&["describe", "import"]);
+    assert_eq!(info["options"][0]["values"], json!(["txt", "docx"]));
+    assert!(
+        info["docx_scope"]
+            .as_str()
+            .unwrap()
+            .contains("Inline formatting")
+    );
+    assert_eq!(
+        docs(&["describe", "export"])["options"][0]["values"],
+        json!(["txt", "md", "docx"])
+    );
+
+    docs(&["new", PROJECT]);
+    let original = "  \tA café 🏔 <rain & snow>  ";
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "caption",
+        "--text",
+        original,
+        "--style",
+        "heading-2",
+    ]);
+    docs(&["add-paragraph", PROJECT, "blank", "--text", ""]);
+    let exported = docs(&["export", PROJECT, "Draft.DoCX", "--format", "docx"]);
+    let archive = fs::read(workspace.0.join("Draft.DoCX")).unwrap();
+    assert_eq!(
+        exported,
+        json!({"revision":2,"output":"Draft.DoCX","format":"docx","bytes":archive.len()})
+    );
+    assert!(archive.starts_with(b"PK\x03\x04"));
+    fail(&["export", PROJECT, "Draft.DoCX", "--format", "docx"]);
+    assert_eq!(fs::read(workspace.0.join("Draft.DoCX")).unwrap(), archive);
+    let raw = workspace
+        .workspace_command("docs", &["export", PROJECT, "-", "--format", "docx"])
+        .output()
+        .unwrap();
+    assert!(raw.status.success());
+    assert_eq!(raw.stdout, archive);
+
+    docs(&["import", "copy.json", "Draft.DoCX"]);
+    let copy = docs(&["inspect", "copy.json"]);
+    assert_eq!(copy["revision"], 0);
+    assert_eq!(
+        copy["docs"]["paragraphs"],
+        json!([
+            {"id":"p-1","text":original,"style":"heading-2"},
+            {"id":"p-2","text":"","style":"normal"},
+        ])
+    );
+    let mut process = workspace
+        .workspace_command("docs", &["import", "piped.json", "-", "--format", "docx"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    process.stdin.take().unwrap().write_all(&archive).unwrap();
+    let output = process.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(docs(&["inspect", "piped.json"]), copy);
+    fs::write(workspace.0.join("misnamed.docx"), b"Plain text").unwrap();
+    fs::write(workspace.0.join("package.bin"), &archive).unwrap();
+    docs(&["import", "explicit.json", "package.bin", "--format", "docx"]);
+    assert_eq!(docs(&["inspect", "explicit.json"]), copy);
+    docs(&["import", "plain.json", "misnamed.docx", "--format", "txt"]);
+    assert_eq!(
+        docs(&["inspect", "plain.json", "p-1"])["text"],
+        "Plain text"
+    );
+
+    let before = fs::read(workspace.0.join("copy.json")).unwrap();
+    fail(&["import", "copy.json", "Draft.DoCX"]);
+    assert_eq!(fs::read(workspace.0.join("copy.json")).unwrap(), before);
+    fail(&["import", "bad.json", "misnamed.docx"]);
+    fail(&["import", "bad.json", "Draft.DoCX", "--format", "md"]);
+    fail(&["import", "bad.json", "Draft.DoCX", "--if-revision", "0"]);
+    let huge = fs::File::create(workspace.0.join("huge.docx")).unwrap();
+    huge.set_len((16 * 1024 * 1024 + 1) as u64).unwrap();
+    fail(&["import", "bad.json", "huge.docx"]);
+    assert!(!workspace.0.join("bad.json").exists());
+}

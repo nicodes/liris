@@ -27,9 +27,9 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
-    AnimationOptions, Artboard, Document, EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES,
-    PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile, TXT_IMPORT_MAX_BYTES,
-    WAV_IMPORT_MAX_BYTES,
+    AnimationOptions, Artboard, DOCX_IMPORT_MAX_BYTES, Document, EditBatch, MAX_FILE_BYTES,
+    PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile,
+    TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -54,6 +54,7 @@ const MAX_FILENAME_BYTES: usize = 255;
 const JSON: &str = "application/json";
 const TXT: &str = "text/plain";
 const TXT_UTF8: &str = "text/plain; charset=utf-8";
+const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const MARKDOWN: &str = "text/markdown; charset=utf-8";
 const SVG: &str = "image/svg+xml";
 const PNG: &str = "image/png";
@@ -85,6 +86,7 @@ struct Studio {
     png_exports: Arc<Semaphore>,
     asset_reads: Arc<Semaphore>,
     wav_bounces: Arc<Semaphore>,
+    docx_exports: Arc<Semaphore>,
 }
 
 struct ApiError {
@@ -153,7 +155,12 @@ pub(super) fn help() -> Value {
             "import":"POST /import-txt",
             "text":"GET [PROJECT_PREFIX]/export.txt?revision=N",
             "markdown":"GET [PROJECT_PREFIX]/export.md?revision=N",
-            "maximum_upload_bytes":TXT_IMPORT_MAX_BYTES
+            "maximum_upload_bytes":TXT_IMPORT_MAX_BYTES,
+            "import_docx":"POST /import-docx",
+            "export_docx":"GET [PROJECT_PREFIX]/export.docx?revision=N",
+            "docx_media_type":DOCX,
+            "maximum_docx_upload_bytes":DOCX_IMPORT_MAX_BYTES,
+            "docx_scope":crate::docs_cli::DOCX_SCOPE
         },
         "photo_routes":{
             "import":"POST /import-png",
@@ -270,6 +277,7 @@ impl Studio {
                 png_exports: Arc::new(Semaphore::new(1)),
                 asset_reads: Arc::new(Semaphore::new(4)),
                 wav_bounces: Arc::new(Semaphore::new(1)),
+                docx_exports: Arc::new(Semaphore::new(1)),
             },
             options.port,
         ))
@@ -290,6 +298,7 @@ impl Studio {
         path: &str,
         query: Option<&str>,
         if_none_match: Option<&str>,
+        docx_slot: Option<OwnedSemaphorePermit>,
     ) -> ApiResult<Reply> {
         if path == "/projects" {
             return Ok(json_reply(StatusCode::OK, self.library.list(&self.info)?));
@@ -297,7 +306,7 @@ impl Studio {
         let (id, endpoint) = project_route(path);
         if !matches!(
             endpoint,
-            "" | "state" | "setup" | "export.svg" | "export.txt" | "export.md"
+            "" | "state" | "setup" | "export.svg" | "export.txt" | "export.md" | "export.docx"
         ) {
             return Err(ApiError::not_found("Unknown route"));
         }
@@ -317,7 +326,7 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, out))
             }
             "state" => self.state(&path, if_none_match),
-            "export.txt" | "export.md" => {
+            "export.txt" | "export.md" | "export.docx" => {
                 let revision = text_revision(query)?;
                 let snapshot = ProjectFile::new(path)
                     .read()
@@ -327,13 +336,31 @@ impl Studio {
                         current_revision: snapshot.revision,
                     }));
                 }
-                let (result, media, extension) = if endpoint == "export.md" {
-                    (snapshot.document.export_md(), MARKDOWN, ".md")
-                } else {
-                    (snapshot.document.export_txt(), TXT_UTF8, ".txt")
+                let document = &snapshot.document;
+                let (body, media, extension) = match endpoint {
+                    "export.docx" => {
+                        let slot = docx_slot
+                            .ok_or_else(|| ApiError::unavailable("DOCX export slot unavailable"))?;
+                        let bytes = document.export_docx().map_err(render_error)?;
+                        (
+                            Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
+                            DOCX,
+                            ".docx",
+                        )
+                    }
+                    "export.md" => (
+                        document.export_md().map_err(render_error)?.into(),
+                        MARKDOWN,
+                        ".md",
+                    ),
+                    _ => (
+                        document.export_txt().map_err(render_error)?.into(),
+                        TXT_UTF8,
+                        ".txt",
+                    ),
                 };
                 let filename = export_filename(&info.filename, None, extension);
-                attachment(media, result.map_err(render_error)?, &filename)
+                attachment(media, body, &filename)
             }
             "export.svg" => {
                 let board = requested_board(query)?;
@@ -546,11 +573,15 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
-            Post::ImportTxt => {
-                let document = Document::from_txt(&body).map_err(render_error)?;
-                let info = self
-                    .library
-                    .create(imported_title(filename, ".txt"), document)?;
+            Post::ImportTxt | Post::ImportDocx => {
+                let (document, suffix) = match action {
+                    Post::ImportDocx => (Document::from_docx(&body), ".docx"),
+                    _ => (Document::from_txt(&body), ".txt"),
+                };
+                let info = self.library.create(
+                    imported_title(filename, suffix),
+                    document.map_err(render_error)?,
+                )?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
             Post::ImportWav => {
@@ -635,6 +666,7 @@ enum Post {
     PlacePng(Option<String>, PlaceOptions),
     ImportWav,
     ImportTxt,
+    ImportDocx,
     PlaceWav(Option<String>, WavPlacement),
     Edit(Option<String>, Edit),
 }
@@ -654,6 +686,8 @@ impl Post {
             "/import-png" => Err(ApiError::invalid("PNG import does not take query options")),
             "/import-txt" if query.is_none() => Ok(Self::ImportTxt),
             "/import-txt" => Err(ApiError::invalid("TXT import does not take query options")),
+            "/import-docx" if query.is_none() => Ok(Self::ImportDocx),
+            "/import-docx" => Err(ApiError::invalid("DOCX import does not take query options")),
             "/import-wav" if query.is_none() => Ok(Self::ImportWav),
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
@@ -908,7 +942,7 @@ fn asset_request(name: &str) -> ApiResult<(&str, &'static str)> {
 }
 
 fn text_revision(query: Option<&str>) -> ApiResult<u64> {
-    let invalid = || ApiError::invalid("Text export requires exactly one nonnegative revision=N");
+    let invalid = || ApiError::invalid("Docs export requires exactly one nonnegative revision=N");
     let (key, value) = query
         .and_then(|query| query.split_once('='))
         .ok_or_else(invalid)?;
@@ -1212,6 +1246,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             TXT_IMPORT_MAX_BYTES,
             "Choose a UTF-8 TXT file of at most 1 MiB",
         ),
+        Post::ImportDocx => (
+            DOCX,
+            DOCX_IMPORT_MAX_BYTES,
+            "Choose a DOCX file of at most 16 MiB",
+        ),
         Post::ImportPng | Post::PlacePng(..) => (
             PNG,
             PNG_IMPORT_MAX_BYTES,
@@ -1338,13 +1377,27 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return blocking(move || studio.asset(project.as_deref(), &hash, media, slot))
                     .await;
             }
+            let docx_slot = if endpoint == "export.docx" {
+                Some(
+                    Arc::clone(&studio.docx_exports)
+                        .try_acquire_owned()
+                        .map_err(|_| {
+                            ApiError::unavailable("Studio is exporting another DOCX. Try again.")
+                        })?,
+                )
+            } else {
+                None
+            };
             let path = path.to_owned();
             let query = parts.uri.query().map(str::to_owned);
             let if_none_match = single_header(&parts.headers, IF_NONE_MATCH)
                 .ok()
                 .flatten()
                 .map(str::to_owned);
-            blocking(move || studio.get(&path, query.as_deref(), if_none_match.as_deref())).await
+            blocking(move || {
+                studio.get(&path, query.as_deref(), if_none_match.as_deref(), docx_slot)
+            })
+            .await
         }
         Method::POST => {
             let action = Post::from_path(path, parts.uri.query())?;

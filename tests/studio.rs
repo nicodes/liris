@@ -2029,3 +2029,125 @@ fn studio_txt_import_exports_and_cli_share_revisioned_paragraphs() {
     empty_md.assert_status(200);
     assert_eq!(empty_md.text(), "\n");
 }
+
+#[test]
+fn studio_docx_downloads_and_imports_share_saved_paragraphs() {
+    const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| {
+        let output = workspace.liris().arg("docs").args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    docs(&["new", "main.json"]);
+    docs(&[
+        "add-paragraph",
+        "main.json",
+        "title",
+        "--text",
+        "Heading & <weather>\t ",
+        "--style",
+        "heading-1",
+    ]);
+    docs(&["export", "main.json", "initial.docx", "--format", "docx"]);
+    let initial = fs::read(workspace.0.join("initial.docx")).unwrap();
+    let help = workspace
+        .liris()
+        .args(["studio", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help = serde_json::from_slice::<Value>(&help.stdout).unwrap();
+    assert_eq!(help["docs_routes"]["docx_media_type"], DOCX);
+    assert_eq!(
+        help["docs_routes"]["maximum_docx_upload_bytes"],
+        16 * 1024 * 1024
+    );
+    let studio = workspace.serve(&["main.json"]);
+    let upload = |path: &str, media: &str, body: &[u8], length: usize| {
+        studio.raw(&format!(
+            "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nX-Liris-Filename: Field%20notes.DOCX\r\nContent-Length: {length}\r\n\r\n",
+            studio.authority,
+        ), body)
+    };
+    let exported = studio.get("/export.docx?revision=1");
+    exported.assert_status(200);
+    assert!(exported.headers.contains(&format!("content-type: {DOCX}")));
+    assert!(
+        exported
+            .headers
+            .contains("content-disposition: attachment; filename=\"main.docx\"")
+    );
+    assert!(exported.headers.contains("x-content-type-options: nosniff"));
+    assert!(exported.headers.contains("cache-control: no-store"));
+    assert_eq!(exported.body, initial);
+    studio.raw(
+        &format!(
+            "GET /export.docx?revision=1 HTTP/1.1\r\nHost: {}\r\nOrigin: http://example.org\r\n\r\n",
+            studio.authority,
+        ),
+        b"",
+    ).assert_status(403);
+    let imported = upload("/import-docx", DOCX, &initial, initial.len());
+    imported.assert_status(201);
+    let info = imported.json();
+    assert_eq!(info["name"], "Field notes");
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let get = |path: &str| studio.get(&format!("{prefix}{path}"));
+    let state = get("/state").json();
+    assert_eq!(
+        state["docs"]["paragraphs"],
+        json!([
+            {"id":"p-1","text":"Heading & <weather>\t ","style":"heading-1"}
+        ])
+    );
+    let path = get("/setup").json()["project"].as_str().unwrap().to_owned();
+    docs(&[
+        "set-paragraph",
+        &path,
+        "p-1",
+        "--text",
+        "Revision two",
+        "--style",
+        "quote",
+        "--if-revision",
+        "0",
+    ]);
+    get("/export.docx?revision=0").assert_status(409);
+    let changed = get("/export.docx?revision=1");
+    changed.assert_status(200);
+    assert!(changed.headers.contains("filename=\"field-notes.docx\""));
+    assert_ne!(changed.body, initial);
+    fs::write(workspace.0.join("changed.docx"), changed.body).unwrap();
+    docs(&["import", "changed.json", "changed.docx"]);
+    assert_eq!(
+        docs(&["inspect", "changed.json", "p-1"]),
+        json!({
+            "id":"p-1","text":"Revision two","style":"quote"
+        })
+    );
+    assert_eq!(studio.get("/export.docx?revision=1").body, initial);
+
+    for query in ["", "?revision=-1", "?revision=1&revision=1", "?board=main"] {
+        get(&format!("/export.docx{query}")).assert_status(400);
+    }
+    upload("/import-docx", "application/zip", &initial, initial.len()).assert_status(400);
+    upload("/import-docx", DOCX, b"", 0).assert_status(400);
+    upload("/import-docx", DOCX, b"", 16 * 1024 * 1024 + 1).assert_status(400);
+    upload("/import-docx", DOCX, b"Not a DOCX", 10).assert_status(422);
+    upload(
+        &format!("{prefix}/import-docx"),
+        DOCX,
+        &initial,
+        initial.len(),
+    )
+    .assert_status(404);
+    studio.raw(&format!(
+        "POST /import-docx HTTP/1.1\r\nHost: {}\r\nContent-Type: {DOCX}\r\nContent-Length: 0\r\n\r\n",
+        studio.authority,
+    ), b"").assert_status(403);
+}

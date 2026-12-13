@@ -29,7 +29,7 @@ pub use audio::{
 use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
 pub use bounds::Bounds;
-pub use docs::TXT_IMPORT_MAX_BYTES;
+pub use docs::{DOCX_IMPORT_MAX_BYTES, TXT_IMPORT_MAX_BYTES};
 use docs::{Docs, ParagraphStyle};
 use groups::{Group, Matrix};
 use path::PathData;

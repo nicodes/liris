@@ -588,6 +588,8 @@ dialog button{background:#ffffff0d}
 #docs-export-menu{background:var(--surface);color:inherit;border:1px solid var(--line);border-radius:8px;padding:6px;inset:54px 10px auto auto;margin:0;box-shadow:0 8px 25px #0006}
 #docs-export-menu button{display:flex;width:100%;justify-content:flex-start}
 #docs-export-menu p{font-size:10px;padding:5px 8px}
+.project-actions .docs-file-scope,#docs-export-menu .docs-file-scope{font-size:11px;line-height:1.45;max-width:25ch;padding-top:2px}
+.docs-empty .docs-file-scope{display:block;margin:12px auto 0;color:#625864;font-size:11px;line-height:1.45}
 @container (max-width:640px){
   .docs-toolbar{padding-inline:8px;gap:4px}
   .docs-toolbar button{padding-inline:6px}

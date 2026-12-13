@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{Document, valid_layer_id};
 
+mod docx;
+pub use docx::DOCX_IMPORT_MAX_BYTES;
+
 /// Maximum supported size of a plain text import, in bytes.
 pub const TXT_IMPORT_MAX_BYTES: usize = 1024 * 1024;
 const MAX_PARAGRAPHS: usize = 4096;

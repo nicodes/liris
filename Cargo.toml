@@ -26,6 +26,7 @@ svgtypes = "0.16.1"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

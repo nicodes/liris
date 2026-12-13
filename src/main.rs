@@ -9,9 +9,10 @@ use audio_cli as audio;
 
 use liris::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
-    AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, AnimationOptions, Document, EditBatch, MAX_FILE_BYTES,
-    PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES,
-    ProjectEdit, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
+    AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, AnimationOptions, DOCX_IMPORT_MAX_BYTES, Document,
+    EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS,
+    PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES,
+    WAV_IMPORT_MAX_BYTES,
 };
 use serde_json::{Value, json};
 use std::{
@@ -196,9 +197,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     let (arguments, mut options, syntax, example) = match verb {
         "new" if workspace == Workspace::Docs => (vec![], vec![], "", "story.json".into()),
         "import" if workspace == Workspace::Docs => (
-            vec![argument("source", "txt-file-or-stdin", true)],
-            vec![],
-            "SOURCE.txt|-",
+            vec![argument("source", "txt-docx-file-or-stdin", true)],
+            vec![json!({"name":"--format","type":"enum","values":["txt","docx"],"required":false})],
+            "SOURCE|- [--format txt|docx]",
             "story.json draft.txt".into(),
         ),
         "inspect" if workspace == Workspace::Docs => (
@@ -232,8 +233,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "remove-paragraph" => (vec![paragraph()], vec![], "ID", "story.json title".into()),
         "export" if workspace == Workspace::Docs => (
             vec![argument("output", "file-or-stdout", true)],
-            vec![json!({"name":"--format","type":"enum","values":["txt","md"],"required":true})],
-            "OUTPUT|- --format txt|md",
+            vec![
+                json!({"name":"--format","type":"enum","values":["txt","md","docx"],"required":true}),
+            ],
+            "OUTPUT|- --format txt|md|docx",
             "story.json story.md --format md".into(),
         ),
         "new" => (
@@ -767,9 +770,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "import" if workspace == Workspace::Docs => {
             description["behavior"] = json!(
-                "Imports UTF-8 as a new project with one paragraph per line, including empty and trailing lines."
+                "Creates a new project. A .docx filename selects DOCX case-insensitively. All other names and stdin default to TXT. Use --format to override. TXT uses one paragraph per line and preserves empty and trailing lines."
             );
-            description["limits"] = json!({"maximum_input_bytes": TXT_IMPORT_MAX_BYTES});
+            description["limits"] = json!({"maximum_input_bytes": TXT_IMPORT_MAX_BYTES, "maximum_docx_input_bytes": DOCX_IMPORT_MAX_BYTES});
+            description["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
+            description["examples"] = json!([
+                example.trim_end(),
+                "liris docs import story.json draft.docx",
+                "liris docs import story.json - --format docx"
+            ]);
         }
         "add-paragraph" => {
             description["behavior"] = json!(
@@ -791,8 +800,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "export" if workspace == Workspace::Docs => {
             description["behavior"] = json!(
-                "Writes UTF-8 text with CRLF line endings or styled Markdown with LF line endings. Use - for raw text on stdout. File output refuses existing destinations."
+                "Writes UTF-8 text with CRLF line endings, styled Markdown with LF line endings, or a DOCX package. Use - for raw bytes on stdout. File output refuses existing destinations."
             );
+            description["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
+            description["examples"] = json!([
+                example.trim_end(),
+                "liris docs export story.json story.docx --format docx"
+            ]);
             description["file_response"] = json!(["revision", "output", "format", "bytes"]);
         }
         "import" | "place" if workspace == Workspace::Audio => {
@@ -1072,8 +1086,9 @@ fn help(workspace: Workspace) -> Value {
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Docs {
+        help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
         help["paragraph_options"] = json!(
-            "Use paragraph IDs to inspect, insert, edit, move, or remove text. Export to TXT or Markdown."
+            "Use paragraph IDs to inspect, insert, edit, move, or remove text. Export to TXT, Markdown, or DOCX."
         );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Audio {

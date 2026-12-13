@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: da42544517601b9a39569fd74e4c8435a12d05694e0350364b95230201ca610c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c3b3362e19ac26041eb56f3c5d71a681b72a4c7b8842a0b1842477afd2541ce0 -->
 
 # Liris
 
@@ -257,7 +257,7 @@ Frame ranges include the first and last frame. At 12 fps and 48 kHz, frames 0 th
 
 ## Write in Docs
 
-In Studio, open **Docs** and add a paragraph, or choose **Open TXT** to start a project from a file. Click a paragraph on the page to edit it. Choose a style in the inspector. Press Enter to split at the cursor or Ctrl+S (⌘S on Mac) to save the current draft. Pasting multiple lines and saving creates one paragraph per line in a single edit.
+In Studio, open **Docs** and add a paragraph, or choose **Open TXT or DOCX** to start a project from a file. Click a paragraph on the page to edit it. Choose a style in the inspector. Press Enter to split at the cursor or Ctrl+S (⌘S on Mac) to save the current draft. Pasting multiple lines and saving creates one paragraph per line in a single edit.
 
 Drafts stay in the browser until saved. Exports reflect saved paragraphs. If the CLI saves a change while you type, review the latest paragraph before saving your draft or discard the draft to keep the saved version.
 
@@ -288,6 +288,20 @@ liris docs export scene.json - --format txt
 TXT import reads UTF-8 and assigns IDs starting at `p-1`. Each line becomes a paragraph, including blank lines and a final empty line after a newline. TXT export uses CRLF line endings and drops styles. Markdown includes headings and quotations, escapes formatting characters and skips empty paragraphs. Keep the project file to preserve IDs, styles and history. Use `-` to read TXT from standard input or write an export to standard output.
 
 Each project accepts up to 4,096 paragraphs, 64 KiB per paragraph and 1 MiB of UTF-8 paragraph text in total. TXT imports are limited to 1 MiB including line endings.
+
+### Exchange a DOCX file
+
+Use DOCX to transfer paragraph text and the five supported paragraph styles. In Studio choose **Export** and **Download DOCX**. Each export creates a new document. Keep your original if you need inline formatting, page layout, metadata or other content beyond these paragraphs.
+
+```sh
+liris docs export story.json draft.docx --format docx
+liris docs import revised.json draft.docx
+liris docs inspect revised.json p-1
+```
+
+The importer recognizes a `.docx` extension regardless of case. For a stream use `liris docs import revised.json - --format docx` with a fresh destination. Use `--format txt` to select plain text explicitly. Imported paragraphs get new IDs in document order.
+
+Imports accept DOCX packages up to 16 MiB with the main text in `word/document.xml`. The 1 MiB text and paragraph limits still apply. The reader checks expanded size and XML complexity and rejects unsupported content such as tables, pictures, tracked changes, external relationships and unknown paragraph styles. Only open a DOCX here for paragraph editing. Liris omits inline formatting and layout on import and export.
 
 ## Batch edits
 
