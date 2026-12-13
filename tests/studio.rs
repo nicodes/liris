@@ -1721,3 +1721,107 @@ fn studio_rejects_malformed_wav_requests_and_preserves_revision_and_locked_audio
         .assert_status(422);
     assert_eq!(fs::read(&studio.project).unwrap(), locked);
 }
+
+#[test]
+fn studio_audio_batch_fades_and_splits_are_visible_to_cli_and_bounce() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post_wav(
+            "/place-wav?id=voice&start=2400&revision=0",
+            "tone.wav",
+            &support::constant_stereo_wav(),
+        )
+        .assert_status(200);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"fade_clip","id":"voice","side":"in","length":2400,"shape":"equal-power"},
+                {"op":"fade_clip","id":"voice","side":"out","length":4800,"shape":"s-curve"}
+            ]}),
+        )
+        .assert_status(200);
+    let full = studio.get("/bounce.wav?revision=2");
+    full.assert_status(200);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"split_clip","id":"voice","new_id":"tail","at":8200}
+            ]}),
+        )
+        .assert_status(200);
+
+    let state = studio.get("/state").json();
+    let clips = state["audio"]["clips"].as_array().unwrap();
+    assert_eq!(clips.len(), 2);
+    assert_eq!(
+        clips[0]["fade_in"],
+        json!({"length":2400,"shape":"equal-power"})
+    );
+    assert!(clips[0].get("fade_out").is_none());
+    assert_eq!(
+        clips[1]["fade_out"],
+        json!({"length":4800,"shape":"s-curve"})
+    );
+    assert!(clips[1].get("fade_in").is_none());
+    assert_eq!(clips[1]["offset"], 5800);
+    assert_eq!(clips[0]["asset"], clips[1]["asset"]);
+    assert_eq!(workspace.draw(&["inspect", "main.json"]), state);
+
+    let split = studio.get("/bounce.wav?revision=3");
+    split.assert_status(200);
+    assert_eq!(split.body, full.body);
+    let saved = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[
+                {"op":"fade_clip","id":"tail","side":"out","length":0,"shape":"linear"},
+                {"op":"split_clip","id":"voice","new_id":"tail","at":3600}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), saved);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"fade_clip","id":"tail","side":"out","length":0,"shape":"linear"}
+            ]}),
+        )
+        .assert_status(409);
+
+    let output = workspace
+        .liris()
+        .args([
+            "audio",
+            "fade-clip",
+            "main.json",
+            "tail",
+            "--side",
+            "out",
+            "--length",
+            "0",
+            "--if-revision",
+            "3",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let cleared = studio.get("/bounce.wav?revision=4&start=14399&end=14400");
+    cleared.assert_status(200);
+    assert_eq!(support::decode_pcm16(&cleared.body).2, support::FADE_SAMPLE);
+    studio
+        .post("/undo", json!({"revision":4}))
+        .assert_status(200);
+    let restored = studio.get("/bounce.wav?revision=5");
+    restored.assert_status(200);
+    assert_eq!(restored.body, split.body);
+}

@@ -224,6 +224,22 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID --start N --end N",
             "sound.json voice --start 3600 --end 12000".into(),
         ),
+        "split-clip" => (
+            vec![clip(), argument("new_id", "new-clip-id", true)],
+            vec![sample("at", true)],
+            "ID NEW_ID --at N",
+            "sound.json voice tail --at 8200".into(),
+        ),
+        "fade-clip" => (
+            vec![clip()],
+            vec![
+                json!({"name":"--side","type":"enum","values":audio::FADE_SIDES,"required":true}),
+                sample("length", true),
+                json!({"name":"--shape","type":"enum","values":audio::FADE_SHAPES,"required":false,"default":"linear"}),
+            ],
+            "ID --side in|out --length N [--shape linear|equal-power|s-curve|exponential|logarithmic]",
+            "sound.json voice --side in --length 2400 --shape equal-power".into(),
+        ),
         "set-clip" => (
             vec![clip()],
             vec![
@@ -713,6 +729,20 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["batch_example"] =
                 json!([{"op":"trim_clip","id":"voice","start":3600,"end":12000}]);
         }
+        "split-clip" => {
+            description["behavior"] = json!(
+                "Splits at an absolute sample frame strictly inside the clip. The left clip keeps its ID and fade-in. The right clip gets NEW_ID and keeps the fade-out. Both retain the source and gain."
+            );
+            description["batch_example"] =
+                json!([{"op":"split_clip","id":"voice","new_id":"tail","at":8200}]);
+        }
+        "fade-clip" => {
+            description["behavior"] = json!(
+                "Sets a fade-in or fade-out in samples. A length of zero clears that side. The fade is capped at clip length, and overlapping fades multiply."
+            );
+            description["batch_example"] =
+                json!([{"op":"fade_clip","id":"voice","side":"in","length":2400,"shape":"linear"}]);
+        }
         "set-clip" => {
             description["behavior"] =
                 json!("Changes gain, mute, or lock. A locked clip accepts an unlock by itself.");
@@ -836,6 +866,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_key",
                 "move_clip",
                 "trim_clip",
+                "split_clip",
+                "fade_clip",
                 "set_clip",
                 "remove_clip"
             ]);
@@ -917,7 +949,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Audio {
         help["audio_options"] = json!(
-            "Use integer sample frames, with inclusive start and exclusive end. Imported WAV assets stay embedded. Bounce mixes to stereo PCM16."
+            "Use integer sample frames, with inclusive start and exclusive end. Imported WAV assets stay embedded. Use split-clip and fade-clip for clip boundaries and fades. Bounce mixes to stereo PCM16."
         );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else {
@@ -1128,6 +1160,13 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             properties["id"] = json!(id);
             properties
         }
+        ("split-clip", [id, new_id, flag, at]) if flag == "--at" => {
+            json!({"id":id,"new_id":new_id,"at":audio::sample_frame(at)?})
+        }
+        ("split-clip", _) => {
+            return Err("Expected liris audio split-clip PROJECT ID NEW_ID --at N".into());
+        }
+        ("fade-clip", [id, flags @ ..]) => audio::fade(id, flags)?,
         ("remove-clip", [id]) => json!({"id":id}),
         ("set-timeline", flags) => props(flags)?,
         ("set-key" | "remove-key", [id, flags @ ..]) => {

@@ -15,6 +15,8 @@ pub(super) const VERBS: &[&str] = &[
     "inspect",
     "move-clip",
     "trim-clip",
+    "split-clip",
+    "fade-clip",
     "set-clip",
     "remove-clip",
     "bounce",
@@ -23,6 +25,14 @@ pub(super) const VERBS: &[&str] = &[
     "redo",
     "describe",
     "help",
+];
+pub(super) const FADE_SIDES: &[&str] = &["in", "out"];
+pub(super) const FADE_SHAPES: &[&str] = &[
+    "linear",
+    "equal-power",
+    "s-curve",
+    "exponential",
+    "logarithmic",
 ];
 pub(super) const DEFAULT_ID: &str = "clip-1";
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"move_clip","id":"clip-1","start":2400},{"op":"trim_clip","id":"clip-1","start":3600,"end":12000},{"op":"set_clip","id":"clip-1","gain_db":-6,"muted":false}]"#;
@@ -48,6 +58,44 @@ pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
     }
     let start = sample_frame(start)?;
     ProjectEdit::place_wav(&read_wav(source)?, id, start).map_err(|error| error.to_string())
+}
+
+pub(super) fn fade(id: &str, flags: &[String]) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each fade option".into());
+    }
+    let mut side = None;
+    let mut length = None;
+    let mut shape = None;
+    for pair in flags.chunks_exact(2) {
+        let value = pair[1].as_str();
+        match pair[0].as_str() {
+            "--side" if side.is_none() => {
+                if !FADE_SIDES.contains(&value) {
+                    return Err("Fade side must be in or out".into());
+                }
+                side = Some(value);
+            }
+            "--length" if length.is_none() => length = Some(sample_frame(value)?),
+            "--shape" if shape.is_none() => {
+                if !FADE_SHAPES.contains(&value) {
+                    return Err(format!(
+                        "Fade shape must be one of {}",
+                        FADE_SHAPES.join(", ")
+                    ));
+                }
+                shape = Some(value);
+            }
+            flag @ ("--side" | "--length" | "--shape") => {
+                return Err(format!("Repeated fade option {flag}"));
+            }
+            flag => return Err(format!("Unknown fade option {flag}")),
+        }
+    }
+    let (Some(side), Some(length)) = (side, length) else {
+        return Err("Provide --side and --length for the fade".into());
+    };
+    Ok(json!({"id":id,"side":side,"length":length,"shape":shape.unwrap_or("linear")}))
 }
 
 pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {

@@ -25,7 +25,7 @@ use artboards::BoardPatch;
 pub use audio::{
     AUDIO_MAX_CLIPS, AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, WAV_IMPORT_MAX_BYTES,
 };
-use audio::{Audio, WavePool, WaveRecord};
+use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
 pub use bounds::Bounds;
 use groups::{Group, Matrix};
@@ -311,6 +311,18 @@ enum Change {
         #[serde(default, deserialize_with = "present")]
         locked: Option<bool>,
     },
+    FadeClip {
+        id: String,
+        side: FadeSide,
+        length: u32,
+        #[serde(default)]
+        shape: FadeShape,
+    },
+    SplitClip {
+        id: String,
+        new_id: String,
+        at: u32,
+    },
     RemoveClip {
         id: String,
     },
@@ -402,6 +414,8 @@ impl Change {
             Self::MoveClip { .. }
             | Self::TrimClip { .. }
             | Self::SetClip { .. }
+            | Self::FadeClip { .. }
+            | Self::SplitClip { .. }
             | Self::RemoveClip { .. }
             | Self::SetTimeline { .. }
             | Self::Boolean { .. }
@@ -766,6 +780,13 @@ impl Document {
                 muted,
                 locked,
             } => self.set_audio_clip(&id, gain_db, muted, locked)?,
+            Change::FadeClip {
+                id,
+                side,
+                length,
+                shape,
+            } => self.fade_clip(&id, side, length, shape)?,
+            Change::SplitClip { id, new_id, at } => self.split_clip(&id, new_id, at)?,
             Change::RemoveClip { id } => self.remove_clip(&id)?,
             Change::SetTimeline { fps, frames } => self.set_timeline(Timeline { fps, frames })?,
             Change::SetKey {

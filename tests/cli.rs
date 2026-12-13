@@ -3506,3 +3506,377 @@ fn invalid_audio_edits_reject_limits_conflicts_and_locked_clips_atomically() {
         [0; 4]
     );
 }
+
+fn fade_fixture() -> Workspace {
+    let workspace = Workspace::new();
+    fs::write(
+        workspace.0.join("constant.wav"),
+        support::constant_stereo_wav(),
+    )
+    .unwrap();
+    workspace.workspace_ok("audio", &["import", PROJECT, "constant.wav"]);
+    workspace.workspace_ok(
+        "audio",
+        &["move-clip", PROJECT, "clip-1", "--start", "2400"],
+    );
+    workspace
+}
+
+fn bounce_fade(workspace: &Workspace, flags: &[&str]) -> Vec<u8> {
+    let mut args = vec!["bounce", PROJECT, "-"];
+    args.extend_from_slice(flags);
+    let output = workspace
+        .workspace_command("audio", &args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+fn expected_fade_gain(
+    frame: u32,
+    bounce: std::ops::Range<u32>,
+    clip: std::ops::Range<u32>,
+    fades: [u32; 2],
+    shape: &str,
+) -> f64 {
+    if !clip.contains(&frame) {
+        return 0.0;
+    }
+    let curve = |ratio: f64| match shape {
+        "linear" => ratio,
+        "exponential" => ratio.powi(3),
+        "logarithmic" => 1.0 - (1.0 - ratio).powi(3),
+        "equal-power" => (ratio * std::f64::consts::FRAC_PI_2).sin(),
+        "s-curve" => (1.0 - (ratio * std::f64::consts::PI).cos()) / 2.0,
+        _ => panic!("unknown curve: {shape}"),
+    };
+    let at = |position: u32| {
+        let in_ratio = f64::from(position - clip.start) / f64::from(fades[0]);
+        let out_ratio = f64::from(clip.end - position) / f64::from(fades[1]);
+        curve(in_ratio.min(1.0)) * curve(out_ratio.min(1.0))
+    };
+    let block = bounce.start + (frame - bounce.start) / 32 * 32;
+    let first = block.max(clip.start);
+    let last = (block + 32).min(bounce.end).min(clip.end) - 1;
+    if first == last {
+        return at(first);
+    }
+    let time = f64::from(frame - first) / f64::from(last - first);
+    at(first) * (1.0 - time) + at(last) * time
+}
+
+#[test]
+fn audio_fades_follow_measured_pcm_curves_in_full_and_off_grid_bounces() {
+    let shapes = [
+        "linear",
+        "equal-power",
+        "s-curve",
+        "exponential",
+        "logarithmic",
+    ];
+    for shape in shapes {
+        let workspace = fade_fixture();
+        let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+        let description = audio(&["describe", "fade-clip"]);
+        assert_eq!(description, audio(&["fade-clip", "--help"]));
+        assert_eq!(
+            description["options"][2]["values"],
+            serde_json::json!(shapes)
+        );
+        assert_eq!(description["options"][2]["default"], "linear");
+        assert_eq!(description["options"][3]["name"], "--if-revision");
+        assert_eq!(description["batch_example"][0]["op"], "fade_clip");
+
+        audio(&[
+            "fade-clip",
+            PROJECT,
+            "clip-1",
+            "--side",
+            "in",
+            "--length",
+            "2400",
+            "--shape",
+            shape,
+        ]);
+        audio(&[
+            "fade-clip",
+            PROJECT,
+            "clip-1",
+            "--side",
+            "out",
+            "--length",
+            "4800",
+            "--shape",
+            shape,
+        ]);
+        for (range, flags) in [
+            (0..14_400, &[][..]),
+            (2_773..13_483, &["--start", "2773", "--end", "13483"][..]),
+        ] {
+            let (channels, rate, samples) = support::decode_pcm16(&bounce_fade(&workspace, flags));
+            assert_eq!((channels, rate), (2, 48_000));
+            assert_eq!(samples.len(), range.len() * 2);
+            for (frame, pair) in range.clone().zip(samples.chunks_exact(2)) {
+                let gain =
+                    expected_fade_gain(frame, range.clone(), 2_400..14_400, [2_400, 4_800], shape);
+                for (actual, source) in pair.iter().zip(support::FADE_SAMPLE) {
+                    let expected = (f64::from(source) * gain).round() as i16;
+                    assert!(
+                        actual.abs_diff(expected) <= 1,
+                        "{shape}, frame {frame}, source {source}: {actual} vs {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn audio_split_preserves_fades_gain_source_alignment_and_history() {
+    let workspace = fade_fixture();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let split = audio(&["describe", "split-clip"]);
+    assert_eq!(split["options"][0]["name"], "--at");
+    assert_eq!(split["options"][0]["required"], true);
+    assert_eq!(split["batch_example"][0]["op"], "split_clip");
+    let operations = audio(&["describe", "apply"])["operations"].clone();
+    for op in ["split_clip", "fade_clip"] {
+        assert!(operations.as_array().unwrap().contains(&Value::from(op)));
+    }
+    audio(&[
+        "fade-clip",
+        PROJECT,
+        "clip-1",
+        "--side",
+        "in",
+        "--length",
+        "2400",
+    ]);
+    audio(&[
+        "fade-clip",
+        PROJECT,
+        "clip-1",
+        "--side",
+        "out",
+        "--length",
+        "4800",
+    ]);
+    audio(&["set-clip", PROJECT, "clip-1", "--gain-db", "-6"]);
+    let unsplit = audio(&["inspect", PROJECT, "clip-1"]);
+    assert_eq!(
+        unsplit["fade_in"],
+        serde_json::json!({"length":2400,"shape":"linear"})
+    );
+    assert_eq!(
+        unsplit["fade_out"],
+        serde_json::json!({"length":4800,"shape":"linear"})
+    );
+    let full = bounce_fade(&workspace, &[]);
+
+    assert_eq!(
+        audio(&[
+            "split-clip",
+            PROJECT,
+            "clip-1",
+            "tail",
+            "--at",
+            "8200",
+            "--if-revision",
+            "4"
+        ]),
+        serde_json::json!({"revision":5,"action":"split-clip"})
+    );
+    let left = audio(&["inspect", PROJECT, "clip-1"]);
+    let right = audio(&["inspect", PROJECT, "tail"]);
+    assert_eq!(left["start"], 2400);
+    assert_eq!(left["length"], 5800);
+    assert_eq!(left["offset"], 0);
+    assert_eq!(left["fade_in"], unsplit["fade_in"]);
+    assert!(left.get("fade_out").is_none());
+    assert_eq!(right["start"], 8200);
+    assert_eq!(right["length"], 6200);
+    assert_eq!(right["offset"], 5800);
+    assert_eq!(right["fade_out"], unsplit["fade_out"]);
+    assert!(right.get("fade_in").is_none());
+    for half in [left.clone(), right.clone()] {
+        assert_eq!(half["asset"], unsplit["asset"]);
+        assert_eq!(half["gain_db"].as_f64(), Some(-6.0));
+        assert_eq!(half["source_frames"], 12_000);
+    }
+    assert_eq!(bounce_fade(&workspace, &[]), full);
+    audio(&["undo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(audio(&["inspect", PROJECT, "clip-1"]), unsplit);
+    audio(&["redo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(audio(&["inspect", PROJECT, "tail"]), right);
+    assert_eq!(bounce_fade(&workspace, &[]), full);
+
+    audio(&["undo", PROJECT]);
+    audio(&[
+        "split-clip",
+        PROJECT,
+        "clip-1",
+        "short-tail",
+        "--at",
+        "3600",
+    ]);
+    assert_eq!(
+        audio(&["inspect", PROJECT, "clip-1"])["fade_in"]["length"],
+        1200
+    );
+    assert_eq!(audio(&["inspect", PROJECT, "short-tail"])["offset"], 1200);
+    audio(&["undo", PROJECT]);
+
+    audio(&[
+        "trim-clip",
+        PROJECT,
+        "clip-1",
+        "--start",
+        "5600",
+        "--end",
+        "6600",
+    ]);
+    let trimmed = audio(&["inspect", PROJECT, "clip-1"]);
+    assert_eq!(trimmed["offset"], 3200);
+    assert_eq!(trimmed["fade_in"]["length"], 1000);
+    assert_eq!(trimmed["fade_out"]["length"], 1000);
+    audio(&[
+        "fade-clip",
+        PROJECT,
+        "clip-1",
+        "--side",
+        "in",
+        "--length",
+        "99999",
+    ]);
+    assert_eq!(
+        audio(&["inspect", PROJECT, "clip-1"])["fade_in"]["length"],
+        1000
+    );
+    let mixed = support::decode_pcm16(&bounce_fade(
+        &workspace,
+        &["--start", "5600", "--end", "6600"],
+    ))
+    .2;
+    for (frame, pair) in (5600..6600).zip(mixed.chunks_exact(2)) {
+        let gain = expected_fade_gain(frame, 5600..6600, 5600..6600, [1000, 1000], "linear")
+            * 10_f64.powf(-6.0 / 20.0);
+        for (actual, source) in pair.iter().zip(support::FADE_SAMPLE) {
+            assert!(actual.abs_diff((f64::from(source) * gain).round() as i16) <= 1);
+        }
+    }
+    audio(&[
+        "fade-clip",
+        PROJECT,
+        "clip-1",
+        "--side",
+        "in",
+        "--length",
+        "0",
+    ]);
+    let cleared = audio(&["inspect", PROJECT, "clip-1"]);
+    assert!(cleared.get("fade_in").is_none());
+    assert_eq!(cleared["fade_out"]["length"], 1000);
+}
+
+#[test]
+fn rejects_invalid_or_locked_audio_split_and_fade_edits_atomically() {
+    let workspace = fade_fixture();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let file = workspace.0.join(PROJECT);
+    let unchanged = |args: &[&str]| {
+        let before = fs::read(&file).unwrap();
+        workspace.workspace_fails("audio", args);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    };
+    for args in [
+        &["split-clip", PROJECT, "clip-1", "tail", "--at", "2400"][..],
+        &["split-clip", PROJECT, "clip-1", "tail", "--at", "14400"][..],
+        &["split-clip", PROJECT, "clip-1", "clip-1", "--at", "8200"][..],
+        &["split-clip", PROJECT, "clip-1", "tail", "--at", "8200.5"][..],
+        &[
+            "split-clip",
+            PROJECT,
+            "clip-1",
+            "tail",
+            "--at",
+            "8200",
+            "--if-revision",
+            "0",
+        ][..],
+        &["fade-clip", PROJECT, "clip-1", "--side", "in"][..],
+        &[
+            "fade-clip",
+            PROJECT,
+            "clip-1",
+            "--side",
+            "both",
+            "--length",
+            "1",
+        ][..],
+        &[
+            "fade-clip",
+            PROJECT,
+            "clip-1",
+            "--side",
+            "out",
+            "--length",
+            "-1",
+        ][..],
+        &[
+            "fade-clip",
+            PROJECT,
+            "clip-1",
+            "--side",
+            "out",
+            "--length",
+            "1",
+            "--shape",
+            "cubic",
+        ][..],
+        &[
+            "fade-clip",
+            PROJECT,
+            "clip-1",
+            "--side",
+            "in",
+            "--length",
+            "100",
+            "--length",
+            "101",
+        ][..],
+        &[
+            "fade-clip",
+            PROJECT,
+            "clip-1",
+            "--side",
+            "in",
+            "--length",
+            "100",
+            "--if-revision",
+            "0",
+        ][..],
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"fade_clip","id":"clip-1","side":"in","length":48,"shape":"linear"},{"op":"split_clip","id":"clip-1","new_id":"tail","at":14400}]"#,
+        ][..],
+    ] {
+        unchanged(args);
+    }
+    audio(&["set-clip", PROJECT, "clip-1", "--locked", "true"]);
+    unchanged(&["split-clip", PROJECT, "clip-1", "tail", "--at", "8200"]);
+    unchanged(&[
+        "fade-clip",
+        PROJECT,
+        "clip-1",
+        "--side",
+        "in",
+        "--length",
+        "2400",
+    ]);
+}

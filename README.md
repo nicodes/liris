@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 172afd2afdff241a0742d080961368668cff795c399b3797ecf6573320b43354 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 694b6ca9926615c8ab3e8c114919e595eb33c1af07aa6db5305049dfefa3ca88 -->
 
 # Liris
 
@@ -229,6 +229,20 @@ liris audio place scene.json voice source.wav --start 0
 Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the last clip, including silence. Use `-` for WAV input on standard input or bounce output on standard output. Video playback and animated PNG export are silent.
 
 Use mono or stereo PCM16 WAV files up to 16 MiB, all at the same rate of 44.1 or 48 kHz. Projects embed audio and accept up to 128 clips within the 32 MiB project limit. The last clip or bounce must end by sample frame 8,388,597.
+
+### Split clips and create fades
+
+With the trimmed voice clip above, fade in for 25 ms and out for 50 ms. Split it at 150 ms to edit the tail separately. Both clips share the embedded recording.
+
+```sh
+liris audio fade-clip sound.json voice --side in --length 1200 --shape equal-power
+liris audio fade-clip sound.json voice --side out --length 2400 --shape s-curve
+liris audio split-clip sound.json voice tail --at 7200
+liris audio inspect sound.json tail
+liris audio bounce sound.json faded.wav
+```
+
+In Studio select a clip, set the fade lengths and curves, and choose **Apply fades**. To split, set the playhead inside the clip and choose **Split**. The original keeps its fade-in and the new clip keeps the fade-out. A cut through a fade shortens it to fit. Overlapping fades multiply. Use **Clear** or set a length of zero to remove a fade. Curve names are `linear` (default), `equal-power`, `s-curve`, `exponential` and `logarithmic`.
 
 ## Batch edits
 

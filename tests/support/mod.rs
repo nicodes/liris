@@ -45,6 +45,22 @@ pub fn read_apng(bytes: &[u8]) -> (u32, Vec<ApngFrame>) {
 pub const PULSE_FRAMES: usize = 12_000;
 
 pub fn pulse_wav(channels: u16, sample_rate: u32) -> Vec<u8> {
+    pcm16_wave(channels, sample_rate, |frame| {
+        let phase = (std::f64::consts::TAU * f64::from(frame) / 96.0).cos();
+        [
+            (8192.0 * phase).round() as i16,
+            (-4096.0 * phase).round() as i16,
+        ]
+    })
+}
+
+pub const FADE_SAMPLE: [i16; 2] = [24_000, -16_000];
+
+pub fn constant_stereo_wav() -> Vec<u8> {
+    pcm16_wave(2, 48_000, |_| FADE_SAMPLE)
+}
+
+fn pcm16_wave(channels: u16, sample_rate: u32, sample: impl Fn(u32) -> [i16; 2]) -> Vec<u8> {
     let frames = PULSE_FRAMES as u32;
     let align = channels * 2;
     let data_size = frames * u32::from(align);
@@ -62,10 +78,8 @@ pub fn pulse_wav(channels: u16, sample_rate: u32) -> Vec<u8> {
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data_size.to_le_bytes());
     for frame in 0..frames {
-        let phase = (std::f64::consts::TAU * f64::from(frame) / 96.0).cos();
-        wav.extend_from_slice(&((8192.0 * phase).round() as i16).to_le_bytes());
-        if channels == 2 {
-            wav.extend_from_slice(&((-4096.0 * phase).round() as i16).to_le_bytes());
+        for channel in &sample(frame)[..usize::from(channels)] {
+            wav.extend_from_slice(&channel.to_le_bytes());
         }
     }
     wav

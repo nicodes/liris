@@ -1088,6 +1088,7 @@ function audioStage() {
       ${button('audio-play', 'play', 'Play mix')}
       <output id="audio-time" aria-label="Playhead time">0:00.000</output>
       <label class="audio-frame-label">Sample <input id="audio-frame" type="number" min="0" max="0" step="1" value="0"></label>
+      <button type="button" data-action="audio-split" aria-label="Split clip at playhead" title="Split clip at playhead" disabled>${icon('columns-2')}Split</button>
       <span class="spacer"></span>
       <label class="audio-zoom-label">Zoom <select id="audio-zoom">
         <option value="1">Fit mix</option><option value="2">2×</option><option value="4">4×</option>
@@ -1126,6 +1127,54 @@ const audioFields = {
   move: {label: 'Move', op: 'move_clip', keys: ['start']},
   trim: {label: 'Apply trim', op: 'trim_clip', keys: ['start', 'end']},
   gain: {label: 'Apply gain', op: 'set_clip', keys: ['gain_db']},
+  fade: {keys: ['in_length', 'in_shape', 'out_length', 'out_shape']},
+}
+const fadeShapes = {
+  linear: 'Linear', 'equal-power': 'Equal power', 's-curve': 'S-curve',
+  exponential: 'Exponential', logarithmic: 'Logarithmic',
+}
+const fadeSides = ['in', 'out']
+const clipHasDraft = clip => Object.keys(audioFields).some(key => audioDrafts.has(clip.id + ':' + key))
+const canSplitClip = (clip, at) => clip && !clip.locked && at > clip.start
+  && at < clip.start + clip.length && !clipHasDraft(clip)
+
+function fadeControls(clip) {
+  const id = escape(clip.id)
+  const draft = audioDrafts.get(clip.id + ':fade')
+  const revision = draft?.revision ?? doc.revision
+  const stale = revision !== doc.revision
+  return `<section class="block audio-fades" aria-label="Clip fades">
+    <h3>Fades</h3>
+    <form data-audio-edit="fade" data-id="${id}" data-revision="${revision}">
+      <fieldset ${clip.locked ? 'disabled' : ''}>
+        ${fadeSides.map(side => {
+          const saved = clip['fade_' + side]
+          const label = 'Fade ' + side
+          const length = escape(draft?.values[side + '_length'] ?? saved?.length ?? 0)
+          const shape = draft?.values[side + '_shape'] ?? saved?.shape ?? 'linear'
+          return `<div class="fade-row">
+            <div class="fade-row-heading"><strong>${label}</strong>
+              <button type="button" data-action="audio-clear-fade:${side}" aria-label="Clear ${label.toLowerCase()}"
+                ${saved && !draft ? '' : 'disabled'}>Clear</button></div>
+            <div class="pair">
+              <label class="field">${label} length (samples)
+                <input type="number" name="${side}_length" min="0" max="${AUDIO_MAX_FRAME}" step="1" value="${length}" required></label>
+              <label class="field">${label} curve
+                <select name="${side}_shape" aria-label="${label} curve">${Object.entries(fadeShapes).map(([key, text]) =>
+                  `<option value="${key}" ${shape === key ? 'selected' : ''}>${text}</option>`).join('')}</select></label>
+            </div>
+            ${stale ? `<p class="muted">Saved ${saved?.length ?? 0} samples · ${fadeShapes[saved?.shape ?? 'linear']}</p>` : ''}
+          </div>`
+        }).join('')}
+        <div class="fade-actions">
+          <button class="cta" type="submit">Apply fades</button>
+          <button type="button" data-action="audio-discard-fades" ${draft ? '' : 'hidden'}>Discard changes</button>
+        </div>
+      </fieldset>
+    </form>
+    ${stale ? '<p class="muted" role="status">The clip changed while editing.</p><button type="button" data-action="audio-review:fade">Use latest clip</button>' : ''}
+    <p class="muted">0 clears a fade. Lengths are limited to the clip.</p>
+  </section>`
 }
 
 function audioInspector() {
@@ -1162,6 +1211,7 @@ function audioInspector() {
     ${clip.locked ? '<p class="muted">Unlock the clip to edit it.</p>' : ''}
   </section>
   ${section('gain', 'Gain', [['gain_db', 'Gain (dB)', clip.gain_db]])}
+  ${fadeControls(clip)}
   <details class="audio-precision"><summary>Position and trim</summary>
     ${section('move', 'Position', [['start', 'Start sample', clip.start]])}
     ${section('trim', 'Trim', [['start', 'Start sample', clip.start], ['end', 'End sample (exclusive)', clip.start + clip.length]])}
@@ -1211,6 +1261,25 @@ function waveform(asset) {
   return waveformCache.get(asset)
 }
 
+function fadeCurve(shape, t) {
+  if (shape === 'equal-power') return Math.sin(Math.PI * t / 2)
+  if (shape === 's-curve') return (1 - Math.cos(Math.PI * t)) / 2
+  if (shape === 'exponential') return t ** 3
+  if (shape === 'logarithmic') return 1 - (1 - t) ** 3
+  return t
+}
+
+function clipEnvelope(clip, sample) {
+  const {fade_in: start, fade_out: end, length} = clip
+  const gain = at => (start?.length ? fadeCurve(start.shape, Math.min(1, at / start.length)) : 1)
+    * (end?.length ? fadeCurve(end.shape, Math.min(1, (length - at) / end.length)) : 1)
+  const windowStart = Math.floor((clip.start + sample) / 32) * 32 - clip.start
+  const first = Math.max(0, windowStart), last = Math.min(length - 1, windowStart + 31)
+  const firstGain = gain(first)
+  if (first === last) return firstGain
+  return firstGain + (gain(last) - firstGain) * (sample - first) / (last - first)
+}
+
 async function paintWaveform(canvas, clip) {
   try {
     const {low, high, stride} = await waveform(clip.asset)
@@ -1219,6 +1288,9 @@ async function paintWaveform(canvas, clip) {
     const {width, height} = canvas
     ctx.clearRect(0, 0, width, height)
     const center = height / 2
+    const faded = Boolean(clip.fade_in || clip.fade_out)
+    const envelope = faded ? Array.from({length: width}, (_, x) =>
+      clipEnvelope(clip, Math.round(x * (clip.length - 1) / (width - 1)))) : null
     ctx.strokeStyle = '#d6ffff'
     ctx.beginPath()
     for (let x = 0; x < width; x++) {
@@ -1229,10 +1301,22 @@ async function paintWaveform(canvas, clip) {
         bottom = Math.min(bottom, low[bin])
         top = Math.max(top, high[bin])
       }
-      ctx.moveTo(x + .5, center - top * center / 32768)
-      ctx.lineTo(x + .5, center - bottom * center / 32768 + 1)
+      const fade = envelope?.[x] ?? 1
+      ctx.moveTo(x + .5, center - top * center * fade / 32768)
+      ctx.lineTo(x + .5, center - bottom * center * fade / 32768 + 1)
     }
     ctx.stroke()
+    if (envelope) {
+      ctx.strokeStyle = '#ffd497'
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      envelope.forEach((gain, x) => {
+        const y = center - gain * (center - 2)
+        if (x === 0) ctx.moveTo(x + .5, y)
+        else ctx.lineTo(x + .5, y)
+      })
+      ctx.stroke()
+    }
   } catch {
     if (canvas.isConnected) canvas.parentElement.classList.add('wave-unavailable')
   }
@@ -1293,6 +1377,10 @@ function syncAudioTransport() {
   }
   $('#audio-bounce').disabled = !end || Boolean(audioDownload)
   $('#audio-stage [data-action="audio-start"]').disabled = !end
+  const split = $('#audio-stage [data-action="audio-split"]'), clip = currentAudioClip()
+  split.disabled = busy || !canSplitClip(clip, position)
+  split.title = clip?.locked ? 'Unlock this clip to split' : clip && clipHasDraft(clip)
+    ? 'Apply or discard clip edits before splitting' : split.disabled ? 'Move the playhead inside the selected clip' : 'Split clip at playhead'
   $('#audio-zoom').disabled = !end
 }
 
@@ -1461,6 +1549,27 @@ async function loadWav(event, place) {
   }
 }
 
+async function splitAudioClip() {
+  if (busy) return
+  const at = audioPosition(), clip = currentAudioClip()
+  if (!canSplitClip(clip, at)) return
+  const nextId = nextAudioId()
+  stopAudio(false)
+  audioHead = at
+  if (await apply([{op: 'split_clip', id: clip.id, new_id: nextId, at}], doc.revision)) {
+    audioClipId = nextId
+    panels()
+    $('#audio-lanes').querySelector(`[data-action="audio-select:${CSS.escape(nextId)}"]`)?.focus({preventScroll: true})
+  }
+  if (mode === 'audio') syncAudioTransport()
+}
+
+function clearAudioFade(side, clip) {
+  if (busy || clip.locked || !fadeSides.includes(side) || !clip['fade_' + side]
+    || audioDrafts.has(clip.id + ':fade')) return
+  apply([{op: 'fade_clip', id: clip.id, side, length: 0}], doc.revision)
+}
+
 async function audioAction(action, value) {
   if (action === 'audio-open' || action === 'audio-place') { chooseWav(action); return }
   if (mode !== 'audio') return
@@ -1468,7 +1577,12 @@ async function audioAction(action, value) {
   if (action === 'audio-start') seekAudio(0)
   else if (action === 'audio-play') toggleAudio()
   else if (action === 'audio-bounce') downloadBounce()
-  else if (action === 'audio-select' && audioClips().some(item => item.id === value)) {
+  else if (action === 'audio-split') splitAudioClip()
+  else if (action === 'audio-clear-fade' && clip) clearAudioFade(value, clip)
+  else if (action === 'audio-discard-fades' && clip) {
+    audioDrafts.delete(clip.id + ':fade')
+    panels()
+  } else if (action === 'audio-select' && audioClips().some(item => item.id === value)) {
     audioClipId = value
     panels()
   } else if (action === 'audio-review' && clip) {
@@ -1490,6 +1604,11 @@ function rememberAudioEdit(input) {
   const prior = audioDrafts.get(key)
   audioDrafts.set(key, {revision: prior?.revision ?? Number(form.dataset.revision),
     values: {...prior?.values, [input.name]: input.value}})
+  if (form.dataset.audioEdit === 'fade') {
+    form.querySelector('[data-action="audio-discard-fades"]').hidden = false
+    for (const control of form.querySelectorAll('[data-action^="audio-clear-fade:"]')) control.disabled = true
+  }
+  syncAudioTransport()
   return true
 }
 
@@ -1498,17 +1617,33 @@ async function editAudioClip(form) {
   if (mode !== 'audio' || busy || !clip || id !== clip.id || clip.locked) return
   const revision = Number(form.dataset.revision)
   if (revision !== doc.revision) { say('Review the latest clip before applying edits'); return }
-  const fields = audioFields[action], change = {op: fields.op, id}
-  for (const key of fields.keys) {
-    const input = form.elements[key]
-    if (!input.checkValidity() || !Number.isFinite(input.valueAsNumber)) { input.reportValidity(); return }
-    change[key] = input.valueAsNumber
+  const fields = audioFields[action], changes = []
+  if (action === 'fade') {
+    for (const side of fadeSides) {
+      const input = form.elements[side + '_length']
+      const length = input.valueAsNumber, shape = form.elements[side + '_shape'].value
+      if (!input.checkValidity() || !Number.isInteger(length)) { input.reportValidity(); return }
+      if (!Object.hasOwn(fadeShapes, shape)) return
+      const saved = clip['fade_' + side]
+      if (length !== (saved?.length ?? 0) || length > 0 && shape !== saved?.shape) {
+        changes.push({op: 'fade_clip', id, side, length, shape})
+      }
+    }
+  } else {
+    const change = {op: fields.op, id}
+    for (const key of fields.keys) {
+      const input = form.elements[key]
+      if (!input.checkValidity() || !Number.isFinite(input.valueAsNumber)) { input.reportValidity(); return }
+      change[key] = input.valueAsNumber
+    }
+    if (action === 'trim' && change.end <= change.start) { say('The trim end must be after its start'); return }
+    changes.push(change)
   }
-  if (action === 'trim' && change.end <= change.start) { say('The trim end must be after its start'); return }
   const key = id + ':' + action
   const prior = audioDrafts.get(key)
   audioDrafts.delete(key)
-  if (!await apply([change], revision) && prior) {
+  if (!changes.length) { panels(); return }
+  if (!await apply(changes, revision) && prior) {
     if (!audioDrafts.has(key)) audioDrafts.set(key, prior)
     panels()
   }
@@ -2494,6 +2629,7 @@ async function edit(action, changes, revision = doc.revision, reportError = say)
     say(error.message)
   } finally {
     busy = false
+    if (mode === 'audio') syncAudioTransport()
   }
   return saved
 }
@@ -2756,12 +2892,17 @@ function cliCommands(cli, filePath, shell) {
     '--scale', '1', ...(mode === 'video' && doc.timeline ? ['--frame', String(videoFrame)] : []))
   if (mode === 'audio') {
     const clip = currentAudioClip(), revision = String(doc.revision)
+    const midpoint = clip && clip.start + Math.floor(clip.length / 2)
     return [
       commandFor('audio', 'import', 'new-audio.json', 'source.wav'),
       command('place', nextAudioId(), 'source.wav', '--start', String(audioHead), '--if-revision', revision),
       ...(clip && !clip.locked ? [
         command('move-clip', clip.id, '--start', String(audioHead), '--if-revision', revision),
         command('set-clip', clip.id, '--gain-db', '-6', '--if-revision', revision),
+        command('fade-clip', clip.id, '--side', 'in', '--length', String(Math.min(clip.length, Math.round(audioRate() / 20))),
+          '--shape', 'linear', '--if-revision', revision),
+        ...(clip.length > 1 ? [command('split-clip', clip.id, nextAudioId(), '--at', String(midpoint),
+          '--if-revision', revision)] : []),
       ] : []),
       command('bounce', 'mix.wav'),
     ].join('\n')

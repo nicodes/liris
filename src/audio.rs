@@ -4,9 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{Document, valid_layer_id};
 
+mod fade;
 mod pool;
 mod wav;
 
+use fade::{Fade, WINDOW_FRAMES};
+pub(crate) use fade::{FadeShape, FadeSide};
 pub(crate) use pool::{WavePool, WaveRecord};
 use pool::{digest, valid_digest};
 use wav::{Format, Wave, header};
@@ -42,6 +45,18 @@ struct Clip {
     gain_db: f64,
     muted: bool,
     locked: bool,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    fade_in: Option<Fade>,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    fade_out: Option<Fade>,
 }
 
 impl Clip {
@@ -67,7 +82,29 @@ impl Clip {
                 "clip gain must be finite and between {AUDIO_MIN_GAIN_DB} and {AUDIO_MAX_GAIN_DB} dB"
             ));
         }
+        for fade in [self.fade_in, self.fade_out].into_iter().flatten() {
+            if fade.length == 0 || fade.length > self.length {
+                return Err(format!("invalid fade length on audio clip {:?}", self.id));
+            }
+        }
         Ok(())
+    }
+
+    fn clamp_fades(&mut self) {
+        for fade in [&mut self.fade_in, &mut self.fade_out]
+            .into_iter()
+            .flatten()
+        {
+            fade.length = fade.length.min(self.length);
+        }
+    }
+
+    fn envelope(&self, frame: u32) -> f64 {
+        let local = frame - self.start;
+        self.fade_in.map_or(1.0, |fade| fade.gain(local))
+            * self
+                .fade_out
+                .map_or(1.0, |fade| fade.gain(self.length - local))
     }
 
     fn end(&self) -> u32 {
@@ -142,6 +179,8 @@ impl WavPlacement {
             gain_db: 0.0,
             muted: false,
             locked: false,
+            fade_in: None,
+            fade_out: None,
         };
         clip.validate()?;
         Ok(Self { clip, wave })
@@ -223,7 +262,59 @@ impl Document {
         clip.start = start;
         clip.offset = offset;
         clip.length = length;
+        clip.clamp_fades();
         clip.validate()
+    }
+
+    pub(super) fn fade_clip(
+        &mut self,
+        id: &str,
+        side: FadeSide,
+        length: u32,
+        shape: FadeShape,
+    ) -> Result<(), String> {
+        let clip = self.clip_mut(id)?;
+        clip.require_unlocked()?;
+        let fade = (length > 0).then_some(Fade {
+            length: length.min(clip.length),
+            shape,
+        });
+        match side {
+            FadeSide::In => clip.fade_in = fade,
+            FadeSide::Out => clip.fade_out = fade,
+        }
+        Ok(())
+    }
+
+    pub(super) fn split_clip(&mut self, id: &str, new_id: String, at: u32) -> Result<(), String> {
+        let audio = self.audio_mut()?;
+        let index = audio.clip_index(id)?;
+        let left = &audio.clips[index];
+        left.require_unlocked()?;
+        validate_id(&new_id)?;
+        if audio.clips.iter().any(|clip| clip.id == new_id) {
+            return Err(format!("duplicate audio clip ID {new_id:?}"));
+        }
+        if audio.clips.len() >= AUDIO_MAX_CLIPS {
+            return Err(format!("document exceeds the {AUDIO_MAX_CLIPS} clip limit"));
+        }
+        if at <= left.start || at >= left.end() {
+            return Err("split frame must be strictly inside the audio clip".into());
+        }
+        let mut right = left.clone();
+        let left = &mut audio.clips[index];
+        let left_length = at - left.start;
+        right.id = new_id;
+        right.start = at;
+        right.offset += left_length;
+        right.length -= left_length;
+        right.fade_in = None;
+        right.clamp_fades();
+        left.length = left_length;
+        left.fade_out = None;
+        left.clamp_fades();
+        audio.clips.insert(index + 1, right);
+        Ok(())
     }
 
     pub(super) fn set_audio_clip(
@@ -312,7 +403,11 @@ impl Document {
                 if first < last {
                     let samples = wave.samples(clip.offset + (first - clip.start), last - first);
                     let destination = &mut mix[(first - block) as usize..(last - block) as usize];
-                    add_samples(destination, samples, clip.channels, gain);
+                    if clip.fade_in.is_none() && clip.fade_out.is_none() {
+                        add_samples(destination, samples, clip.channels, gain);
+                    } else {
+                        add_faded_samples(destination, samples, clip, gain, block, first);
+                    }
                 }
             }
             for sample in mix.iter().flatten() {
@@ -325,6 +420,55 @@ impl Document {
         }
         Ok(output)
     }
+}
+
+fn add_faded_samples(
+    destination: &mut [[f64; 2]],
+    samples: &[u8],
+    clip: &Clip,
+    gain: f64,
+    block: u32,
+    first: u32,
+) {
+    let end = first + destination.len() as u32;
+    let bytes_per_frame = usize::from(clip.channels) * 2;
+    let mut start = first;
+    // Mixing blocks are a multiple of WINDOW_FRAMES and start at the bounce origin.
+    while start < end {
+        let next_window = start + WINDOW_FRAMES - (start - block) % WINDOW_FRAMES;
+        let until = end.min(next_window);
+        let size = until - start;
+        let first_gain = clip.envelope(start);
+        let offset = (start - first) as usize;
+        let count = size as usize;
+        let destination = &mut destination[offset..offset + count];
+        let source = &samples[offset * bytes_per_frame..(offset + count) * bytes_per_frame];
+        let last_gain = clip.envelope(until - 1);
+        if first_gain == last_gain {
+            add_samples(destination, source, clip.channels, gain * first_gain);
+        } else {
+            let step = (last_gain - first_gain) / f64::from(size - 1);
+            for (index, (out, raw)) in destination
+                .iter_mut()
+                .zip(source.chunks_exact(bytes_per_frame))
+                .enumerate()
+            {
+                let scaled = gain * (first_gain + step * index as f64);
+                add_frame(out, raw, clip.channels, scaled);
+            }
+        }
+        start = until;
+    }
+}
+
+fn add_frame(out: &mut [f64; 2], raw: &[u8], channels: u16, gain: f64) {
+    let left = f64::from(i16::from_le_bytes([raw[0], raw[1]])) * gain;
+    out[0] += left;
+    out[1] += if channels == 1 {
+        left
+    } else {
+        f64::from(i16::from_le_bytes([raw[2], raw[3]])) * gain
+    };
 }
 
 fn add_samples(destination: &mut [[f64; 2]], source: &[u8], channels: u16, gain: f64) {
@@ -652,5 +796,173 @@ pub(crate) mod tests {
                 .to_string()
                 .contains("duplicate")
         );
+    }
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn fixture() -> Document {
+        let frames = 12000;
+        let mut wav = header(Format {
+            sample_rate: 48000,
+            channels: 2,
+            frames,
+        });
+        for _ in 0..frames {
+            wav.extend_from_slice(&24000_i16.to_le_bytes());
+            wav.extend_from_slice(&(-16000_i16).to_le_bytes());
+        }
+        let mut doc = Document::from_wav(&wav, "source").unwrap();
+        doc.move_clip("source", 2400).unwrap();
+        doc
+    }
+
+    fn fades(doc: &mut Document, shape: &str) {
+        doc.edit(&[
+            json!({"op":"fade_clip","id":"source","side":"in","length":2400,"shape":shape}),
+            json!({"op":"fade_clip","id":"source","side":"out","length":4800,"shape":shape}),
+        ])
+        .unwrap();
+    }
+
+    fn clips(doc: &Document) -> Value {
+        doc.inspect()["audio"]["clips"].clone()
+    }
+
+    fn sample(bytes: &[u8], frame: usize) -> i16 {
+        let i = 44 + frame * 4;
+        i16::from_le_bytes([bytes[i], bytes[i + 1]])
+    }
+
+    #[test]
+    fn split_retains_outside_fades_alignment_gain_and_asset() {
+        let mut doc = fixture();
+        fades(&mut doc, "linear");
+        doc.set_audio_clip("source", Some(-6.0), None, None)
+            .unwrap();
+        let before = doc.bounce_wav(None, None).unwrap();
+        doc.edit(&[json!({"op":"split_clip","id":"source","new_id":"tail","at":8200})])
+            .unwrap();
+        assert_eq!(before, doc.bounce_wav(None, None).unwrap());
+        let parts = clips(&doc);
+        assert_eq!(parts[0]["length"], 5800);
+        assert_eq!(parts[1]["offset"], 5800);
+        assert_eq!(parts[1]["length"], 6200);
+        assert_eq!(parts[0]["fade_in"]["length"], 2400);
+        assert_eq!(parts[1]["fade_out"]["length"], 4800);
+        assert!(parts[0].get("fade_out").is_none());
+        assert!(parts[1].get("fade_in").is_none());
+        assert_eq!(parts[0]["gain_db"], -6.0);
+        assert_eq!(parts[1]["gain_db"], -6.0);
+        assert_eq!(parts[0]["asset"], parts[1]["asset"]);
+        assert_eq!(doc.audio_assets.0.len(), 1);
+        let reopened: Document =
+            serde_json::from_value(serde_json::to_value(doc).unwrap()).unwrap();
+        assert_eq!(clips(&reopened), parts);
+        assert_eq!(reopened.bounce_wav(None, None).unwrap(), before);
+    }
+
+    #[test]
+    fn trims_clamp_each_side_and_splits_through_either_fade() {
+        let mut doc = fixture();
+        fades(&mut doc, "s-curve");
+        let mut trim = doc.clone();
+        trim.edit(&[json!({"op":"trim_clip","id":"source","start":5600,"end":6600})])
+            .unwrap();
+        assert_eq!(clips(&trim)[0]["fade_in"]["length"], 1000);
+        assert_eq!(clips(&trim)[0]["fade_out"]["length"], 1000);
+        assert_eq!(clips(&trim)[0]["fade_in"]["shape"], "s-curve");
+        let mut early = doc.clone();
+        early
+            .edit(&[json!({"op":"split_clip","id":"source","new_id":"tail","at":3600})])
+            .unwrap();
+        assert_eq!(clips(&early)[0]["fade_in"]["length"], 1200);
+        doc.edit(&[json!({"op":"split_clip","id":"source","new_id":"tail","at":13200})])
+            .unwrap();
+        assert_eq!(clips(&doc)[1]["fade_out"]["length"], 1200);
+        doc.edit(&[
+            json!({"op":"fade_clip","id":"tail","side":"in","length":u32::MAX}),
+            json!({"op":"fade_clip","id":"tail","side":"out","length":0}),
+        ])
+        .unwrap();
+        assert_eq!(
+            clips(&doc)[1]["fade_in"],
+            json!({"length":1200,"shape":"linear"})
+        );
+        assert!(clips(&doc)[1].get("fade_out").is_none());
+    }
+
+    #[test]
+    fn off_grid_and_single_sample_windows_use_clip_local_fade_coordinates() {
+        let mut doc = fixture();
+        fades(&mut doc, "exponential");
+        let start = 2773_u32;
+        let from = |frame: u32| (f64::from(frame - 2400) / 2400.0).powi(3);
+        let wave = doc.bounce_wav(Some(start), Some(start + 33)).unwrap();
+        let mid = from(start) + 16.0 / 31.0 * (from(start + 31) - from(start));
+        assert_eq!(sample(&wave, 16), (24000.0 * mid).round() as i16);
+        assert_eq!(
+            sample(&wave, 32),
+            (24000.0 * from(start + 32)).round() as i16
+        );
+        let wave = doc.bounce_wav(Some(14399), Some(14400)).unwrap();
+        assert_eq!(sample(&wave, 0), 0);
+        let wave = doc.bounce_wav(Some(2399), Some(2402)).unwrap();
+        assert_eq!(sample(&wave, 0), 0);
+        assert_eq!(sample(&wave, 1), 0);
+    }
+
+    #[test]
+    fn malformed_fades_and_invalid_splits_roll_back() {
+        let mut doc = fixture();
+        fades(&mut doc, "linear");
+        let before = doc.inspect();
+        for invalid in [
+            json!({"op":"split_clip","id":"source","new_id":"source","at":8200}),
+            json!({"op":"split_clip","id":"source","new_id":"@selection","at":8200}),
+            json!({"op":"split_clip","id":"source","new_id":"tail","at":2400}),
+            json!({"op":"split_clip","id":"source","new_id":"tail","at":14400}),
+            json!({"op":"fade_clip","id":"source","side":"both","length":100}),
+            json!({"op":"fade_clip","id":"source","side":"out","length":-1}),
+            json!({"op":"fade_clip","id":"source","side":"in","length":0,"shape":null}),
+            json!({"op":"fade_clip","id":"source","side":"out","length":10,"gain_db":0}),
+        ] {
+            assert!(
+                doc.edit(&[
+                    json!({"op":"move_clip","id":"source","start":2400}),
+                    invalid
+                ])
+                .is_err()
+            );
+            assert_eq!(doc.inspect(), before);
+        }
+        doc.set_audio_clip("source", None, None, Some(true))
+            .unwrap();
+        assert!(
+            doc.edit(&[json!({"op":"split_clip","id":"source","new_id":"tail","at":8200})])
+                .is_err()
+        );
+        assert!(
+            doc.edit(&[json!({"op":"fade_clip","id":"source","side":"in","length":0})])
+                .is_err()
+        );
+
+        let stored = serde_json::to_value(&doc).unwrap();
+        for bad in [
+            Value::Null,
+            json!({"length":0,"shape":"linear"}),
+            json!({"length":12001,"shape":"linear"}),
+            json!({"length":100,"shape":"ease"}),
+            json!({"length":100,"shape":"linear","extra":0}),
+            json!({"length":100}),
+        ] {
+            let mut corrupt = stored.clone();
+            corrupt["audio"]["clips"][0]["fade_in"] = bad;
+            assert!(serde_json::from_value::<Document>(corrupt).is_err());
+        }
     }
 }
