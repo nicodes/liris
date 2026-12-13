@@ -21,6 +21,70 @@ const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.
 let project, importing = false
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
+let mode = 'draw', boardId = '', drawTool = 'select'
+const boardDrafts = new Map()
+const artboards = () => doc.artboards || [{
+  id: 'main', name: 'Artboard 1', x: 0, y: 0, width: doc.width, height: doc.height, locked: false,
+}]
+const activeBoard = () => artboards().find(board => board.id === boardId) || artboards()[0]
+const workspaceTitle = () => mode === 'canvas' ? 'Canvas' : 'Draw'
+
+function fragment() {
+  const params = new URLSearchParams(location.hash.slice(1))
+  return {mode: params.get('workspace') === 'canvas' ? 'canvas' : 'draw', id: params.get('board') || ''}
+}
+
+function boardHash(targetMode = mode, id) {
+  const params = new URLSearchParams({workspace: targetMode})
+  if (id) params.set('board', id)
+  return '#' + params
+}
+
+function openProject(url) {
+  return mode === 'canvas' ? url + boardHash() : url
+}
+
+function updateRoute(method = 'replaceState') {
+  if (mode === 'draw' && !doc.artboards && !location.hash) return
+  const hash = boardHash(mode, activeBoard().id)
+  if (location.hash !== hash) history[method](null, '', hash)
+}
+
+function changeView(nextMode, nextId, method) {
+  const nextBoard = artboards().find(board => board.id === nextId) || artboards()[0]
+  if (drag) {
+    const stage = $('#stage'), pointer = drag.pointer
+    drag = preview = null
+    delete stage.dataset.transforming
+    stage.classList.remove('dragging')
+    if (stage.hasPointerCapture(pointer)) stage.releasePointerCapture(pointer)
+  }
+  if (nextMode !== mode) {
+    if (mode === 'draw') drawTool = tool
+    mode = nextMode
+    tool = mode === 'canvas' ? 'hand' : drawTool
+    grouping = false
+    groupPicks.clear()
+  }
+  boardId = nextBoard.id
+  pen = null
+  zoom = 1
+  pan = [0, 0]
+  updateRoute(method)
+  syncWorkspace()
+  panels()
+  draw()
+}
+
+const restoreView = () => {
+  if (!doc) return
+  const next = fragment()
+  if (mode !== next.mode || activeBoard().id !== (next.id || artboards()[0].id)) {
+    changeView(next.mode, next.id)
+  }
+}
+window.addEventListener('hashchange', restoreView)
+
 const selected = () => doc.layers.find(layer => layer.id === (drag?.id || doc.selection))
 let groups, layers, parents, roots, worldMatrices, lockedNodes
 let focusedGroup, grouping = false, groupPicks = new Set()
@@ -86,7 +150,7 @@ function indexScene() {
 function groupingProblem() {
   const picks = [...groupPicks]
   if (picks.length < 2) return 'Select two or more layers or groups.'
-  if (picks.some(id => parents.get(id) !== parents.get(picks[0]))) return 'Select items from the same group or artboard.'
+  if (picks.some(id => parents.get(id) !== parents.get(picks[0]))) return 'Select items from the same group, or items at the top level.'
   if (picks.some(id => lockedNodes.has(id))) return 'Unlock the selected items and their children.'
   if (picks.some(id => groups.get(parents.get(id))?.clip === id)) return 'Clear clipping before grouping the mask.'
   return ''
@@ -101,6 +165,12 @@ function say(message) {
 }
 
 function toolbar() {
+  if (mode === 'canvas') {
+    return button('tool:hand', 'hand', 'Pan (H)', tool === 'hand' ? 'active' : '')
+      + button('tool:zoom', 'zoom-in', 'Zoom (Z)', tool === 'zoom' ? 'active' : '')
+      + separator + button('grid', 'grid-2x2', 'Toggle grid (G)', grid ? 'active' : '')
+      + button('fit', 'maximize', 'Fit artboard (0)')
+  }
   return ['select', 'direct', 'pen', 'hand', 'rectangle', 'ellipse', 'zoom'].map((name, index) => button(
     'tool:' + name, ['mouse-pointer-2', 'spline', 'pen-tool', 'hand', 'square', 'circle', 'zoom-in'][index],
     ['Select and move (V)', 'Direct select (A)', 'Draw path (P)', 'Pan (H)', 'Draw rectangle (R)', 'Draw ellipse (E)', 'Zoom (Z)'][index],
@@ -123,13 +193,13 @@ function progressLink() {
 function mount() {
   $('#studio').innerHTML = `<section id="editor"><header class="bar">
     <button type="button" class="brand" popovertarget="workspaces" aria-label="Liris Draw workspaces">
-      ${mark}<span><span class="brand-suite">Liris </span>Draw</span>${icon('chevron-down')}
+      ${mark}<span><span class="brand-suite">Liris </span><span id="workspace-name">Draw</span></span>${icon('chevron-down')}
     </button>
     <section id="workspaces" popover aria-labelledby="workspaces-heading" tabindex="-1" autofocus>
       <h2 id="workspaces-heading">Liris workspaces</h2>
       <ul>
-        <li><strong>Canvas</strong><span class="workspace-status">Planned</span><p>Graphic and UI design, layout, typography</p></li>
-        <li aria-current="true"><strong>Draw</strong><span class="workspace-status">Current</span><p>Illustration and 2D animation</p></li>
+        <li data-workspace="canvas"><button type="button" data-action="workspace:canvas"><strong>Canvas</strong><span class="workspace-status"></span></button><p>Graphic and UI design, layout, typography</p></li>
+        <li data-workspace="draw"><button type="button" data-action="workspace:draw"><strong>Draw</strong><span class="workspace-status"></span></button><p>Illustration and 2D animation</p></li>
         <li><strong>Photo</strong><span class="workspace-status">Planned</span><p>Raster editing and RAW development</p></li>
         <li><strong>Video</strong><span class="workspace-status">Planned</span><p>Video editing, compositing, and VFX</p></li>
         <li><strong>Audio</strong><span class="workspace-status">Planned</span><p>Audio editing, music production, and mixing</p></li>
@@ -147,7 +217,7 @@ function mount() {
       <div class="project-actions">
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
-        <a href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
+        <a data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
       </div>
     </section>
     <input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden>
@@ -157,7 +227,7 @@ function mount() {
     ${button('panel', 'panel-right', 'Toggle inspector', 'mobile')}
     ${button('guide', 'terminal', 'CLI setup')}
     ${progressLink()}
-    <a class="cta" aria-label="Export SVG" title="Download SVG" href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Export SVG</a>
+    <a class="cta" aria-label="Export SVG" title="Download SVG" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Export SVG</a>
   </header>
   <div class="workspace">
     <aside id="layers" aria-label="Layers"></aside>
@@ -170,7 +240,9 @@ function mount() {
     <aside id="inspector" aria-label="Inspector"></aside>
   </div>
   <footer class="foot"><div class="cluster">${icon('hard-drive')}<span id="rev"></span></div>${separator}
-    <span class="cluster location">${icon('layers')}<span id="count"></span></span><span class="spacer"></span>
+    <span class="cluster location">${icon('layers')}<span id="count"></span></span>
+    <label id="board-switcher" class="cluster" hidden>${icon('frame')}<select aria-label="Active artboard" id="active-board"></select></label>
+    <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
   </footer></section>`
@@ -181,7 +253,9 @@ function mount() {
   $('#open-new-project').addEventListener('click', openNewProject)
   $('#import-svg').addEventListener('click', () => $('#svg-file').click())
   $('#svg-file').addEventListener('change', importSvg)
-  document.title = `Liris Draw · ${project.name}`
+  $('#active-board').addEventListener('change', event => {
+    changeView(mode, event.target.value, 'pushState')
+  })
   new ResizeObserver(() => { if (doc) drawPathOverlay() }).observe($('#sheet'))
 }
 
@@ -320,6 +394,99 @@ function properties(layer) {
     <div class="pair">${field(layer, 'stroke_width', 'Width', 'min="0.001"')}</div></div>`}`
 }
 
+function syncWorkspace() {
+  const name = workspaceTitle()
+  $('#editor').dataset.workspace = mode
+  $('#workspace-name').textContent = name
+  $('.bar .brand').setAttribute('aria-label', `Liris ${name} workspaces`)
+  for (const item of document.querySelectorAll('#workspaces li[data-workspace]')) {
+    const current = item.dataset.workspace === mode
+    item.toggleAttribute('data-current', current)
+    const control = item.querySelector('button')
+    if (current) control.setAttribute('aria-current', 'page')
+    else control.removeAttribute('aria-current')
+    item.querySelector('.workspace-status').textContent = current ? 'Current' : 'Open'
+  }
+  $('#layers').setAttribute('aria-label', mode === 'canvas' ? 'Artboards' : 'Layers')
+  document.title = `Liris ${name} · ${project.name}`
+  $('#sheet').dataset.tool = tool
+  $('.tools').innerHTML = toolbar()
+}
+
+function boardList(board) {
+  return `<div class="panelhead"><h3>Artboards</h3>${button('add-board', 'plus', 'Add artboard')}</div>
+    <div class="board-list">${artboards().map(item => `<button type="button" data-action="select-board:${item.id}"
+      class="board-row" ${item.id === board.id ? 'aria-current="true"' : ''}>
+      ${icon('frame')}<span class="board-row-info"><strong>${escape(item.name)}</strong>
+      <small>${item.width} × ${item.height}</small></span>${item.locked ? icon('lock') : ''}</button>`).join('')}</div>`
+}
+
+function boardInspector(board) {
+  const boards = artboards(), index = boards.findIndex(item => item.id === board.id), last = boards.length - 1
+  const draft = boardDrafts.get(board.id)
+  const value = key => escape(draft?.fields[key] ?? board[key])
+  const stale = draft && draft.revision !== doc.revision
+  const field = (key, label, attrs = '') =>
+    `<label class="field">${label}<input type="number" name="${key}" value="${value(key)}" ${attrs} required></label>`
+  const size = 'min="1" max="4294967295" step="1"'
+  const ordinal = (key, glyph, label, disabled) =>
+    button(key, glyph, label).replace('<button ', disabled ? '<button disabled ' : '<button ')
+  return `<div class="panelhead"><h3>Artboard</h3>${button('add-board', 'plus', 'Add artboard')}</div>
+    <section class="block board-editor">
+      <div class="line board-editor-name">${icon('frame')}<strong>${escape(board.name)}</strong><span class="spacer"></span>
+        ${button('lock-board', board.locked ? 'lock' : 'lock-open', board.locked ? 'Unlock artboard' : 'Lock artboard')}</div>
+      <form data-board-form="${board.id}" data-revision="${draft?.revision ?? doc.revision}">
+        <fieldset ${board.locked ? 'disabled' : ''}>
+          <label class="field">Name<input name="name" value="${value('name')}" required></label>
+          <div class="pair">${field('x', 'X', 'step="any"')}${field('y', 'Y', 'step="any"')}</div>
+          <div class="pair">${field('width', 'Width', size)}${field('height', 'Height', size)}</div>
+          <button type="submit" class="cta">Apply artboard</button>
+        </fieldset>
+      </form>
+      <div class="board-draft" ${draft ? '' : 'hidden'}>
+        ${stale ? `<p class="muted" role="status">The project changed while you were editing.</p>
+          <p class="muted">Saved artboard: <strong>${escape(board.name)}</strong><br>
+            X ${board.x} · Y ${board.y}<br>W ${board.width} · H ${board.height}</p>` : ''}
+        <div class="line">
+          ${stale ? '<button type="button" data-action="review-board">Review latest</button>' : ''}
+          <button type="button" data-action="discard-board">Discard edits</button>
+        </div>
+      </div>
+      <p class="muted">${board.locked ? 'Unlock the artboard to edit its frame.' : 'The frame sets the visible region and SVG export. Artwork stays in place.'}</p>
+    </section>
+    <section class="block board-order"><h3>Order</h3>
+      <div class="line"><span class="muted">${index + 1} of ${last + 1}</span><span class="spacer"></span>
+        ${ordinal('earlier-board', 'chevron-up', 'Move artboard earlier', board.locked || index <= 0)}
+        ${ordinal('later-board', 'chevron-down', 'Move artboard later', board.locked || index < 0 || index === last)}</div>
+      <button data-action="remove-board" class="remove-board" type="button" ${board.locked || last === 0 ? 'disabled' : ''}>
+        ${icon('trash-2')}Remove artboard</button>
+      ${last === 0 ? '<p class="muted">Keep at least one artboard.</p>' : ''}
+    </section>`
+}
+
+function syncBoard() {
+  const board = activeBoard()
+  const select = $('#active-board')
+  const boards = artboards()
+  if (select.options.length !== boards.length || boards.some((item, index) => {
+    const option = select.options[index]
+    return option.value !== item.id || option.text !== item.name
+  })) select.replaceChildren(...boards.map(item => new Option(item.name, item.id)))
+  select.value = board.id
+  $('#board-switcher').hidden = mode === 'draw' && !doc.artboards
+  $('#editor').classList.toggle('board-scoped', Boolean(doc.artboards))
+  const suffix = doc.artboards ? '?board=' + encodeURIComponent(board.id) : ''
+  const filename = doc.artboards ? project.filename.replace(/\.svg$/i, '') + '-' + board.id + '.svg' : project.filename
+  for (const link of document.querySelectorAll('[data-board-export]')) {
+    link.href = projectPrefix + '/export.svg' + suffix
+    link.download = filename
+    link.title = doc.artboards ? `Download ${board.name} as SVG` : 'Download SVG'
+  }
+  const label = doc.artboards || mode === 'canvas' ? board.name : project.name
+  $('.boardlabel span:first-child').textContent = label
+  $('#art').setAttribute('aria-label', `${label} artboard`)
+}
+
 function panels() {
   const left = $('#layers'), right = $('#inspector')
   const focused = document.activeElement
@@ -329,13 +496,19 @@ function panels() {
   const previousEditor = right.querySelector('.affine-editor[open] form')?.dataset.transform
   const transformFocus = focused?.closest('form[data-transform]') && (focused.name || 'submit')
   const scroll = [left.scrollTop, right.scrollTop]
-  left.innerHTML = `<div class="panelhead"><h3>Layers</h3>${layerControls()}</div>
+  if (mode === 'canvas') {
+    const board = activeBoard()
+    left.innerHTML = boardList(board)
+    right.innerHTML = boardInspector(board)
+  } else {
+    left.innerHTML = `<div class="panelhead"><h3>Layers</h3>${layerControls()}</div>
     <div class="boardname">${icon('chevron-down')}${icon('frame')}<span>${escape(project.name)}</span></div>${groupTools()}${list()}`
   right.innerHTML = `<div class="tabs">
     <button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Design</button>
     <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Layers</button>
   </div>` + (tab === 'layers' ? layerControls() + groupTools() + list()
     : focusedGroup ? groupProperties(groups.get(focusedGroup)) : properties(displayedLayer()))
+  }
   const newEditor = right.querySelector('.affine-editor')
   if (previousEditor && newEditor?.querySelector('form').dataset.transform === previousEditor) {
     newEditor.open = true
@@ -354,7 +527,10 @@ function panels() {
       || (focused.closest('.layer-controls') ? controls?.querySelector('button:enabled') || controls : null)
     replacement?.focus({preventScroll: true})
   }
-  $('#count').textContent = `${doc.layers.length} ${doc.layers.length === 1 ? 'layer' : 'layers'}`
+  const count = mode === 'canvas' ? artboards().length : doc.layers.length
+  const item = mode === 'canvas' ? 'artboard' : 'layer'
+  $('#count').textContent = `${count} ${item}${count === 1 ? '' : 's'}`
+  syncBoard()
   $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
 }
 
@@ -583,6 +759,11 @@ function pathNodes(segments, map, unit, active, editable) {
 
 function drawPathOverlay() {
   const overlay = $('#point-overlay'), hints = $('#tool-hint')
+  if (mode === 'canvas') {
+    overlay.replaceChildren()
+    hints.hidden = true
+    return
+  }
   const selectedLayer = displayedLayer()
   const pointEditing = tool === 'direct' && selectedLayer?.kind === 'path'
     && (selectedLayer.visible || groups.get(parents.get(selectedLayer.id))?.clip === selectedLayer.id)
@@ -592,8 +773,9 @@ function drawPathOverlay() {
     : !pointEditing ? 'Select a path to edit anchors and handles'
       : selectedLayer.locked ? 'Unlock this path to edit its points' : 'Drag an anchor or handle'
   if (tool !== 'pen' && !pointEditing) { overlay.replaceChildren(); return }
-  const unit = doc.width / $('#sheet').getBoundingClientRect().width
-  overlay.setAttribute('viewBox', `0 0 ${doc.width} ${doc.height}`)
+  const board = activeBoard()
+  const unit = board.width / $('#sheet').getBoundingClientRect().width
+  overlay.setAttribute('viewBox', `${board.x} ${board.y} ${board.width} ${board.height}`)
   if (tool === 'pen') {
     const anchors = [...(pen?.anchors || []), ...(drag?.penAnchor ? [drag.penAnchor] : [])]
     const segments = penSegments(anchors)
@@ -664,13 +846,14 @@ function view() {
 }
 
 function draw() {
-  const {width, height} = doc
+  const board = activeBoard()
+  const {width, height} = board
   const art = $('#art'), sheet = $('#sheet'), box = $('#box')
   sheet.style.aspectRatio = `${width} / ${height}`
   sheet.style.width = `min(100cqw, ${100 * width / height}cqh)`
-  art.setAttribute('viewBox', `0 0 ${width} ${height}`)
+  art.setAttribute('viewBox', `${board.x} ${board.y} ${width} ${height}`)
   $('#dimensions').textContent = `${width} × ${height}`
-  const item = displayedLayer()
+  const item = mode === 'draw' ? displayedLayer() : null
   const pointPath = drag?.pointEdit?.preview
   const layer = drag?.creating ? preview : item && {...item, ...preview,
     ...(pointPath ? {d: pathString(pointPath)} : {})}
@@ -686,7 +869,7 @@ function draw() {
     reveal.append(outline)
     art.append(reveal)
   }
-  box.hidden = !bounds || (!focusedGroup && !layer?.visible && !mask) || tool === 'pen'
+  box.hidden = mode === 'canvas' || !bounds || (!focusedGroup && !layer?.visible && !mask) || tool === 'pen'
     || (tool === 'direct' && layer?.kind === 'path') || (!target && !layer)
   selectionFrame = null
   if (!box.hidden) {
@@ -700,7 +883,8 @@ function draw() {
       geometry = geometryBounds(layer, target, art)
     }
     const [x, y, boxWidth, boxHeight] = geometry
-    Object.assign(box.style, {left: x / width * 100 + '%', top: y / height * 100 + '%',
+    if (x + boxWidth < board.x || x > board.x + width || y + boxHeight < board.y || y > board.y + height) box.hidden = true
+    Object.assign(box.style, {left: (x - board.x) / width * 100 + '%', top: (y - board.y) / height * 100 + '%',
       width: boxWidth / width * 100 + '%', height: boxHeight / height * 100 + '%'})
     const id = focusedGroup || layer?.id
     const locked = lockedNodes.has(id)
@@ -772,7 +956,7 @@ projectForm.addEventListener('submit', async event => {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({name, width: fields.width.valueAsNumber, height: fields.height.valueAsNumber}),
     })
-    location.assign(created.url)
+    location.assign(openProject(created.url))
   } catch (failure) {
     error.textContent = failure.message
     error.hidden = false
@@ -790,7 +974,7 @@ async function loadProjects() {
     const projects = await request('/projects')
     list.replaceChildren(...projects.map(item => {
       const link = document.createElement('a')
-      link.href = item.url
+      link.href = openProject(item.url)
       link.textContent = item.name
       if (item.id === project.id) {
         link.setAttribute('aria-current', 'page')
@@ -822,7 +1006,7 @@ async function importSvg(event) {
       headers: {'Content-Type': 'image/svg+xml', 'X-Liris-Filename': encodeURIComponent(file.name)},
       body: file,
     })
-    location.assign(imported.url)
+    location.assign(openProject(imported.url))
   } catch (error) {
     say(error.message)
   } finally {
@@ -832,7 +1016,24 @@ async function importSvg(event) {
 }
 
 function update(next) {
+  if (!doc) {
+    const initial = fragment()
+    mode = initial.mode
+    boardId = initial.id
+    if (mode === 'canvas') tool = 'hand'
+    syncWorkspace()
+  }
+  const prior = doc && activeBoard().id
   doc = next
+  for (const id of boardDrafts.keys()) {
+    if (!artboards().some(board => board.id === id)) {
+      boardDrafts.delete(id)
+      say('An artboard with unsaved edits was removed')
+    }
+  }
+  boardId = activeBoard().id
+  if (prior && prior !== boardId) { zoom = 1; pan = [0, 0]; pen = null }
+  updateRoute()
   indexScene()
   panels()
   draw()
@@ -870,6 +1071,41 @@ const apply = (changes, revision) => edit('apply', changes, revision)
 const set = (id, key, value) => apply([{op: 'set', id, [key]: value}])
 
 const layerIndex = layer => doc.layers.findIndex(item => item.id === layer?.id)
+
+async function boardAction(action) {
+  if (mode !== 'canvas' || busy || drag) return
+  const boards = artboards(), board = activeBoard(), index = boards.findIndex(item => item.id === board.id)
+  if (index < 0) return
+  if (action === 'review-board') {
+    const draft = boardDrafts.get(board.id)
+    if (draft) boardDrafts.set(board.id, {...draft, revision: doc.revision})
+    panels()
+    $('#inspector input[name="name"]:enabled')?.focus({preventScroll: true})
+  } else if (action === 'discard-board') {
+    boardDrafts.delete(board.id)
+    panels()
+  } else if (action === 'add-board') {
+    let suffix = 2
+    while (boards.some(item => item.id === 'board-' + suffix)) suffix++
+    const id = 'board-' + suffix
+    const {x, y, width, height} = board
+    if (await apply([{op: 'add_board', id, name: 'Artboard ' + suffix, x: x + width + 64, y, width, height}])) {
+      changeView(mode, id, 'pushState')
+      const name = $('#inspector input[name="name"]')
+      name?.focus({preventScroll: true})
+      name?.select()
+    }
+  } else if (action === 'lock-board') {
+    apply([{op: 'set_board', id: board.id, locked: !board.locked}])
+  } else if (!board.locked) {
+    if (action === 'remove-board' && boards.length > 1) {
+      const neighbor = boards[index + 1] || boards[index - 1]
+      if (await apply([{op: 'remove_board', id: board.id}])) changeView(mode, neighbor.id)
+    } else if (action === 'earlier-board' && index > 0 || action === 'later-board' && index < boards.length - 1) {
+      apply([{op: 'reorder_board', id: board.id, index: index + (action === 'earlier-board' ? -1 : 1)}])
+    }
+  }
+}
 
 function layerChange(action) {
   const layer = displayedLayer()
@@ -916,8 +1152,48 @@ async function createGroup() {
   }
 }
 
-document.addEventListener('submit', event => {
-  const id = event.target.dataset.transform
+document.addEventListener('input', event => {
+  const input = event.target, form = input.closest('[data-board-form]')
+  if (!form || !['name', 'x', 'y', 'width', 'height'].includes(input.name)) return
+  const id = form.dataset.boardForm
+  const draft = boardDrafts.get(id)
+  boardDrafts.set(id, {
+    revision: draft?.revision ?? Number(form.dataset.revision),
+    fields: {...draft?.fields, [input.name]: input.value},
+  })
+  form.nextElementSibling.hidden = false
+})
+
+document.addEventListener('submit', async event => {
+  const form = event.target
+  if (form.dataset.boardForm) {
+    event.preventDefault()
+    if (busy || mode !== 'canvas') return
+    const board = activeBoard()
+    if (board.locked || form.dataset.boardForm !== board.id) return
+    const draft = boardDrafts.get(board.id)
+    if (draft && draft.revision !== doc.revision) {
+      say('Review the latest artboard frame before applying your edits')
+      return
+    }
+    const fields = form.elements
+    const name = fields.name.value
+    if (!name.trim()) { say('Enter an artboard name'); fields.name.focus(); return }
+    const changes = {op: 'set_board', id: board.id}
+    if (name !== board.name) changes.name = name
+    for (const key of ['x', 'y', 'width', 'height']) {
+      const value = fields[key].valueAsNumber
+      if (!Number.isFinite(value)) { say('Enter finite artboard coordinates and dimensions'); return }
+      if (value !== board[key]) changes[key] = value
+    }
+    if (Object.keys(changes).length > 2 && !await apply([changes], Number(form.dataset.revision))) return
+    if (draft === boardDrafts.get(board.id)) {
+      boardDrafts.delete(board.id)
+      panels()
+    }
+    return
+  }
+  const id = form.dataset.transform
   if (!id) return
   event.preventDefault()
   if (busy || drag || pen || lockedNodes.has(id) || !groups.has(id) && !layers.has(id)) return
@@ -935,8 +1211,9 @@ document.addEventListener('submit', event => {
 function cliCommands(cli, filePath, shell) {
   const powershell = shell === 'powershell'
   const quote = value => powershell ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\"'\"'")}'`
-  const command = (verb, ...args) => [powershell ? '&' : '', quote(cli), 'draw', verb, quote(filePath),
+  const command = (verb, ...args) => [powershell ? '&' : '', quote(cli), mode, verb, quote(filePath),
     ...args.map(quote)].filter(Boolean).join(' ')
+  if (mode === 'canvas') return [command('boards'), command('export', '-', '--board', activeBoard().id)].join('\n')
   return [
     command('inspect'),
     command('selection'),
@@ -954,7 +1231,7 @@ async function setup() {
     const {cli, project: filePath} = await request(projectPrefix + '/setup')
     const defaultShell = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(cli) ? 'powershell' : 'posix'
     guide.innerHTML = `<div class="between"><h2 id="guide-heading">CLI setup</h2>${button('close', 'x', 'Close')}</div>
-      <p>Studio follows selection and saved edits in the same project. Use a terminal with access to the paths shown.</p>
+      <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown.</p>
       <label class="guide-shell">Shell <select id="guide-shell">
         <option value="posix">POSIX shell (bash, zsh, or WSL)</option>
         <option value="powershell">PowerShell</option>
@@ -976,7 +1253,7 @@ async function setup() {
 }
 
 function setTool(value) {
-  if (drag) return
+  if (drag || mode === 'canvas' && !['hand', 'zoom'].includes(value)) return
   if (value !== 'pen') pen = null
   tool = value
   $('#sheet').dataset.tool = tool
@@ -1001,6 +1278,12 @@ document.addEventListener('click', async event => {
       say('Select the commands above to copy them')
     }
   } else if (action === 'guide') setup()
+  else if (action === 'workspace') {
+    $('#workspaces').hidePopover()
+    if (value !== mode) changeView(value, activeBoard().id, 'pushState')
+    $('.bar .brand').focus()
+  } else if (action === 'select-board') changeView(mode, value, 'pushState')
+  else if (['add-board', 'lock-board', 'earlier-board', 'later-board', 'remove-board', 'review-board', 'discard-board'].includes(action)) boardAction(action)
   else if (action === 'layer') layerChange(value)
   else if (action === 'group-mode') {
     grouping = !grouping
@@ -1110,7 +1393,7 @@ document.addEventListener('keydown', event => {
           : !primary && !event.altKey && (key === 'delete' || key === 'backspace') ? 'delete' : ''
   )
   if (layerAction) {
-    if (layerChange(layerAction)) event.preventDefault()
+    if (mode === 'draw' && layerChange(layerAction)) event.preventDefault()
     return
   }
   let action = {v: 'tool:select', a: 'tool:direct', p: 'tool:pen', h: 'tool:hand', r: 'tool:rectangle', e: 'tool:ellipse', z: 'tool:zoom',
@@ -1231,11 +1514,11 @@ document.addEventListener('pointerdown', event => {
     return
   }
   if (tool !== 'hand') focusedGroup = null
-  const rect = $('#sheet').getBoundingClientRect()
-  const pixel = doc.width / rect.width
+  const rect = $('#sheet').getBoundingClientRect(), board = activeBoard()
+  const pixel = board.width / rect.width
   drag = {pointer: event.pointerId, sx: event.clientX, sy: event.clientY, pixel, revision: doc.revision,
     id: layer?.id, layer, inverse, creating, hand: tool === 'hand', pan: [...pan],
-    x: (event.clientX - rect.left) * pixel, y: (event.clientY - rect.top) * pixel}
+    x: board.x + (event.clientX - rect.left) * pixel, y: board.y + (event.clientY - rect.top) * pixel}
   if (tool === 'pen') {
     pen ||= {anchors: [], revision: doc.revision}
     drag.penAnchor = {x: drag.x, y: drag.y}
@@ -1339,13 +1622,15 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
+const editingField = () => document.activeElement?.matches('#inspector :is(input, select), #inspector [data-board-form] button')
+
 async function refresh() {
-  if (busy || drag || polling || document.hidden || document.activeElement?.matches('#inspector :is(input, select)')) return
+  if (busy || drag || polling || document.hidden || editingField()) return
   polling = true
   try {
     const next = await request(projectPrefix + '/state')
     if (!doc) project = await request(projectPrefix + '/setup')
-    if (!busy && !drag && !document.activeElement?.matches('#inspector :is(input, select)')) {
+    if (!busy && !drag && !editingField()) {
       if (!doc) mount()
       if (!doc || next.revision > doc.revision) update(next)
       connection('Saved locally')

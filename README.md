@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f672ef2c31f421629a14bd10c4a0233b91e8895fd0ba7eec89933ad389f2b76a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ccbf89014d853d65982eeb05595b626c83e910209c1bf6c6f9235a10177f2cd7 -->
 
 # Liris
 
@@ -33,6 +33,8 @@ Paths accept absolute M, L, Q, C and Z commands with local coordinates. Segment 
 Run `liris studio lake.json` after creating the example project. Open the URL in the first JSON line on standard output. Keep the process running while working in the browser. Use Ctrl+C in that terminal to stop it. The editor and its assets are built into Liris.
 
 Use **CLI setup** in Studio to copy shell commands for the active file. An external agent can use the same file while Studio is open. Studio polls for saved revisions and checks the revision before writing an edit. If another editor saved first, review the updated file and retry the change.
+
+Open the workspace menu in the top left and choose **Canvas** to add or reframe an artboard. Choose **Draw** to edit shapes inside the active frame. Switching workspaces keeps the same project and artboard. The address bar records the active view. The exported SVG uses that artboard.
 
 Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.
 

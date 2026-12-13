@@ -280,3 +280,40 @@ dialog button{background:#ffffff0d}
 .guide-shell select{min-width:0;max-width:100%;padding:6px 8px;border:1px solid #484951;border-radius:6px;background:#131419;color:inherit;font:inherit}
 .guide-shell select:focus-visible{outline:2px solid #ad9aff;outline-offset:1px}
 #studio-notices{color:#c9b5ff;font-size:12px}
+
+#workspaces li[data-workspace]{padding:4px}
+#workspaces li[data-current]{background:var(--tint)}
+#workspaces li[data-workspace] button{grid-column:1/-1;justify-content:space-between;padding:4px}
+#workspaces li[data-workspace] p{padding:0 4px 4px}
+#workspaces [aria-current="page"] .workspace-status{color:var(--accent);font-weight:600}
+.board-list{display:grid;gap:3px;padding:8px}
+.board-row{width:100%;min-width:0;text-align:left;justify-content:flex-start;padding:7px 8px;gap:9px}
+.board-row[aria-current]{color:var(--accent);background:var(--tint)}
+.board-row>svg:first-child{color:var(--accent)}
+.board-row-info{display:grid;gap:4px;flex:1;min-width:0}
+.board-row-info strong,.board-editor-name strong{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.board-row-info small{color:var(--muted);font:10px var(--mono)}
+.board-editor-name{gap:8px;margin-bottom:12px}
+.board-editor-name>svg{color:var(--accent)}
+.board-editor-name strong{min-width:0}
+.board-editor fieldset{display:grid;gap:7px;border:0;margin:0;padding:0;min-width:0}
+.board-editor .pair{margin-bottom:0}
+.board-editor .field{display:grid;gap:4px;margin:0;font-size:10px}
+.board-editor .field input{width:100%;font-family:inherit}
+.board-editor .cta{justify-self:start;margin-top:3px;padding:7px 10px}
+.board-editor p,.board-order p{line-height:1.5;margin-top:9px}
+.board-order h3{margin-bottom:4px}
+.board-order .remove-board{margin-top:7px;padding:7px 8px}
+.board-order .remove-board:hover:enabled{color:#ff9d96}
+#board-switcher{max-width:min(32vw,235px);min-width:0;flex:0 1 auto;padding:2px 5px;border:1px solid var(--line);border-radius:5px;gap:4px}
+#board-switcher select{color:var(--ink);background:var(--surface);border:0;min-width:0;max-width:100%;font:inherit;text-overflow:ellipsis}
+#board-switcher select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#editor[data-workspace="canvas"] .boardlabel span:first-child{color:var(--ink);font-weight:600}
+@container (max-width:640px){
+  #board-switcher{max-width:35vw}
+  #board-switcher>.i{display:none}
+}
+#editor.board-scoped #sheet > #point-overlay{overflow:hidden}
+.board-draft .line{gap:5px;flex-wrap:wrap;margin-top:6px}
+.board-draft button{padding:5px 7px;font-size:11px;background:var(--input)}
+.board-draft p{overflow-wrap:anywhere}
