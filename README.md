@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 21c5d43d708ec28fec2158ed83d048324bf777ffaae480820227028fd26cba90 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bf622d6b1f4e9f360bea0030dcd65cee42b7423a64ec472b829ad699feae23f5 -->
 
 # Liris
 
@@ -47,7 +47,7 @@ liris draw points imported.json ridge
 liris draw export imported.json revised.svg
 ```
 
-The importer accepts UTF-8 SVG up to 4 MiB with a whole-pixel viewport. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. Each imported path has a 512 KiB and 32,768 segment limit. It keeps groups with multiple children and applies the transforms of single-child wrappers directly to their contents. It supports affine transforms, solid paint and nonzero or even-odd fill rules. A group may reference a local clip path containing one shape in user space. Each use becomes an independently editable mask. Imported path coordinates remain local to the original SVG frame. Unsupported features such as elliptical arcs, text, external images, gradients and group opacity produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
+The importer accepts UTF-8 SVG up to 4 MiB with a whole-pixel viewport. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. It approximates elliptical arcs with editable cubic Bézier segments of at most a quarter turn each. Each imported path has a 512 KiB and 32,768 segment limit. It keeps groups with multiple children and applies the transforms of single-child wrappers directly to their contents. It supports affine transforms, solid paint and nonzero or even-odd fill rules. A group may reference a local clip path containing one shape in user space. Each use becomes an independently editable mask. Imported path coordinates remain local to the original SVG frame. Unsupported features such as text, external images, gradients and group opacity produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
 
 ## Group, transform and clip
 

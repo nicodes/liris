@@ -1072,8 +1072,8 @@ mod tests {
                 "opacity on SVG groups",
             ),
             (
-                "<svg width='5' height='6'><path d='M1 2 A3 4 5 0 0 6 7'/></svg>",
-                "unsupported SVG elliptical arc",
+                "<svg width='5' height='6'><path d='M1 2 A3 4 5 2 0 6 7'/></svg>",
+                "invalid SVG path data",
             ),
             (
                 "<svg width='5' height='6'><path d='M1 2 L2 3'><animate/></path></svg>",

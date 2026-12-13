@@ -4,6 +4,8 @@ use svgtypes::{PathParser, PathSegment};
 
 use crate::PathData;
 
+mod arc;
+
 const MAX_DATA_BYTES: usize = 512 * 1024;
 const MAX_SEGMENTS: usize = 32_768;
 
@@ -24,10 +26,10 @@ pub(super) fn parse(data: &str) -> Result<PathData, String> {
 }
 
 pub(super) fn line(start: [f64; 2], end: [f64; 2]) -> Result<PathData, String> {
-    let mut output = String::new();
-    write_segment(&mut output, 'M', &[start])?;
-    write_segment(&mut output, 'L', &[end])?;
-    PathData::try_from(output)
+    let mut output = Output::default();
+    output.write('M', &[start])?;
+    output.write('L', &[end])?;
+    PathData::try_from(output.data)
 }
 
 pub(super) fn point_list(points: &str, closed: bool) -> Result<PathData, String> {
@@ -97,7 +99,7 @@ fn normalize(data: &str) -> Result<PathData, String> {
         return Err("trailing comma in SVG path data".into());
     }
 
-    let mut output = String::new();
+    let mut output = Output::default();
     let mut current = [0.0, 0.0];
     let mut subpath_start = current;
     let mut control = Control::None;
@@ -115,22 +117,22 @@ fn normalize(data: &str) -> Result<PathData, String> {
         current = match segment {
             PathSegment::MoveTo { x, y, .. } => {
                 subpath_start = absolute(x, y);
-                write_segment(&mut output, 'M', &[subpath_start])?;
+                output.write('M', &[subpath_start])?;
                 subpath_start
             }
             PathSegment::LineTo { x, y, .. } => {
                 let end = absolute(x, y);
-                write_segment(&mut output, 'L', &[end])?;
+                output.write('L', &[end])?;
                 end
             }
             PathSegment::HorizontalLineTo { x, .. } => {
                 let end = [absolute(x, 0.0)[0], current[1]];
-                write_segment(&mut output, 'L', &[end])?;
+                output.write('L', &[end])?;
                 end
             }
             PathSegment::VerticalLineTo { y, .. } => {
                 let end = [current[0], absolute(0.0, y)[1]];
-                write_segment(&mut output, 'L', &[end])?;
+                output.write('L', &[end])?;
                 end
             }
             PathSegment::CurveTo {
@@ -145,7 +147,7 @@ fn normalize(data: &str) -> Result<PathData, String> {
                 let first = absolute(x1, y1);
                 let second = absolute(x2, y2);
                 let end = absolute(x, y);
-                write_segment(&mut output, 'C', &[first, second, end])?;
+                output.write('C', &[first, second, end])?;
                 control = Control::Cubic(second);
                 end
             }
@@ -156,14 +158,14 @@ fn normalize(data: &str) -> Result<PathData, String> {
                 };
                 let second = absolute(x2, y2);
                 let end = absolute(x, y);
-                write_segment(&mut output, 'C', &[first, second, end])?;
+                output.write('C', &[first, second, end])?;
                 control = Control::Cubic(second);
                 end
             }
             PathSegment::Quadratic { x1, y1, x, y, .. } => {
                 let handle = absolute(x1, y1);
                 let end = absolute(x, y);
-                write_segment(&mut output, 'Q', &[handle, end])?;
+                output.write('Q', &[handle, end])?;
                 control = Control::Quadratic(handle);
                 end
             }
@@ -173,41 +175,72 @@ fn normalize(data: &str) -> Result<PathData, String> {
                     _ => current,
                 };
                 let end = absolute(x, y);
-                write_segment(&mut output, 'Q', &[handle, end])?;
+                output.write('Q', &[handle, end])?;
                 control = Control::Quadratic(handle);
                 end
             }
             PathSegment::ClosePath { .. } => {
-                write_segment(&mut output, 'Z', &[])?;
+                output.write('Z', &[])?;
                 subpath_start
             }
-            PathSegment::EllipticalArc { .. } => {
-                return Err("unsupported SVG elliptical arc command (A or a)".into());
+            PathSegment::EllipticalArc {
+                rx,
+                ry,
+                x_axis_rotation,
+                large_arc,
+                sweep,
+                x,
+                y,
+                ..
+            } => {
+                let end = absolute(x, y);
+                arc::write(
+                    &mut output,
+                    current,
+                    end,
+                    arc::Parameters {
+                        radii: [rx, ry],
+                        rotation: x_axis_rotation,
+                        large: large_arc,
+                        sweep,
+                    },
+                )?;
+                end
             }
         };
     }
 
-    PathData::try_from(output)
+    PathData::try_from(output.data)
 }
 
-fn write_segment(output: &mut String, command: char, points: &[[f64; 2]]) -> Result<(), String> {
-    if !output.is_empty() {
-        output.push(' ');
-    }
-    output.push(command);
-    for coordinate in points.iter().flatten().copied() {
-        if !coordinate.is_finite() {
-            return Err("SVG path normalization produced a non-finite coordinate".into());
+#[derive(Default)]
+struct Output {
+    data: String,
+    segments: usize,
+}
+
+impl Output {
+    fn write(&mut self, command: char, points: &[[f64; 2]]) -> Result<(), String> {
+        self.segments += 1;
+        check_segment_count(self.segments)?;
+        if !self.data.is_empty() {
+            self.data.push(' ');
         }
-        let magnitude = coordinate.abs();
-        // Avoid expanding a short exponent into hundreds of characters.
-        if magnitude >= 1e16 || (magnitude != 0.0 && magnitude < 1e-6) {
-            write!(output, " {coordinate:e}").expect("writing to a String is infallible");
-        } else {
-            write!(output, " {coordinate}").expect("writing to a String is infallible");
+        self.data.push(command);
+        for coordinate in points.iter().flatten().copied() {
+            if !coordinate.is_finite() {
+                return Err("SVG path normalization produced a non-finite coordinate".into());
+            }
+            let magnitude = coordinate.abs();
+            // Avoid expanding a short exponent into hundreds of characters.
+            if magnitude >= 1e16 || (magnitude != 0.0 && magnitude < 1e-6) {
+                write!(self.data, " {coordinate:e}").expect("writing to a String is infallible");
+            } else {
+                write!(self.data, " {coordinate}").expect("writing to a String is infallible");
+            }
         }
+        check_data_size(&self.data)
     }
-    check_data_size(output)
 }
 
 #[cfg(test)]
@@ -266,8 +299,120 @@ mod tests {
         ] {
             assert!(parse(malformed).is_err(), "accepted {malformed:?}");
         }
-        let arc = parse("M0 0 a10 10 0 0 1 20 20").unwrap_err();
-        assert!(arc.contains("unsupported SVG elliptical arc"));
+    }
+
+    fn cubic_points(data: &str) -> Vec<[f64; 2]> {
+        parse(data)
+            .unwrap()
+            .points()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|point| point["command"] == "C")
+            .map(|point| [point["x"].as_f64().unwrap(), point["y"].as_f64().unwrap()])
+            .collect()
+    }
+
+    fn close_to(actual: [f64; 2], expected: [f64; 2]) {
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < 1e-12,
+                "{actual} is not near {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn elliptical_arcs_use_quarter_turn_cubics_and_exact_endpoints() {
+        let points = cubic_points("M10 48 A33 33 0 1 1 76 48 A33 33 0 1 1 10 48");
+        assert_eq!(points.len(), 12);
+        let kappa = 4.0 * (2.0_f64.sqrt() - 1.0) / 3.0;
+        close_to(points[0], [10.0, 48.0 - 33.0 * kappa]);
+        close_to(points[1], [43.0 - 33.0 * kappa, 15.0]);
+        close_to(points[2], [43.0, 15.0]);
+        close_to(points[3], [43.0 + 33.0 * kappa, 15.0]);
+        assert_eq!(points[5], [76.0, 48.0]);
+        assert_eq!(points[11], [10.0, 48.0]);
+        let precise = cubic_points("M0 0 A3 2 28 0 0 1.2345678901234567 0.12345678901234567");
+        assert_eq!(
+            precise.last(),
+            Some(&[1.2345678901234567, 0.12345678901234567])
+        );
+    }
+
+    #[test]
+    fn rotates_ellipses_and_respects_the_large_and_sweep_flags() {
+        let rotated = cubic_points("M0 8 A8 3 450 0 1 -3 0");
+        let kappa = 4.0 * (2.0_f64.sqrt() - 1.0) / 3.0;
+        assert_eq!(rotated.len(), 3);
+        close_to(rotated[0], [-3.0 * kappa, 8.0]);
+        close_to(rotated[1], [-3.0, 8.0 * kappa]);
+        assert_eq!(rotated[2], [-3.0, 0.0]);
+
+        for sweep in ["0", "1"] {
+            let short = cubic_points(&format!("M0 0 A20 20 15 0 {sweep} 10 0"));
+            let long = cubic_points(&format!("M0 0 A20 20 15 1 {sweep} 10 0"));
+            assert_eq!(short.len(), 3);
+            assert_eq!(long.len(), 12);
+            let expected_side = if sweep == "1" { -1.0 } else { 1.0 };
+            assert_eq!(short[0][1].signum(), expected_side);
+            assert_eq!(long[0][1].signum(), expected_side);
+            assert_eq!(long.last(), short.last());
+        }
+    }
+
+    #[test]
+    fn enlarges_undersized_radii_and_handles_compact_repeated_relative_arcs() {
+        let corrected = cubic_points("M0 0 A2 4 0 0 1 10 0");
+        assert_eq!(corrected.len(), 6);
+        close_to(corrected[2], [5.0, -10.0]);
+        assert_eq!(corrected[5], [10.0, 0.0]);
+        assert_eq!(corrected, cubic_points("M0 0 A-2 -4 360 0 1 10 0"));
+        let repeated = cubic_points("m10 48 a33 33 0 1166 0 33 33 0 11-66 0 z");
+        let explicit = cubic_points("M10 48 A33 33 0 1 1 76 48 A33 33 0 1 1 10 48 Z");
+        assert_eq!(repeated, explicit);
+    }
+
+    #[test]
+    fn skips_coincident_arcs_converts_zero_radii_and_resets_smooth_controls() {
+        assert_eq!(
+            parse("M0 0 C1 1 2 2 3 3 a10 10 0 1 0 0 0 s4 5 7 9")
+                .unwrap()
+                .as_str(),
+            "M 0 0 C 1 1 2 2 3 3 C 3 3 7 8 10 12"
+        );
+        assert_eq!(
+            parse("M0 0 Q1 1 3 3 a0 10 0 1 0 4 5 t7 9")
+                .unwrap()
+                .as_str(),
+            "M 0 0 Q 1 1 3 3 L 7 8 Q 7 8 14 17"
+        );
+        let after_arc = cubic_points("M0 0 C1 1 2 2 3 3 A3 3 0 0 1 6 6 S8 8 10 10");
+        assert_eq!(after_arc[6], [6.0, 6.0]);
+        let after_arc = parse("M0 0 Q1 1 3 3 A3 3 0 0 1 6 6 T10 10").unwrap();
+        assert!(after_arc.as_str().ends_with("Q 6 6 10 10"));
+    }
+
+    #[test]
+    fn bounds_arc_expansion_and_rejects_malformed_or_overflowing_arcs() {
+        for malformed in [
+            "M0 0 A3 4 5 2 0 6 7",
+            "M0 0 A3 4 5 1 0 6",
+            "M0 0 A3 4 5 1 .5 6 7",
+            "M0 0 A1e309 4 5 1 0 6 7",
+            "M1e308 0 a1 1 0 0 1 1e308 0",
+            "M1e308 0 A1e308 1e308 0 1 1 1.1e308 0",
+        ] {
+            assert!(parse(malformed).is_err(), "accepted {malformed:?}");
+        }
+        let generated = format!("M0 0{} A1 1 0 1 1 2 2", " L1 1".repeat(MAX_SEGMENTS - 3));
+        let error = parse(&generated).unwrap_err();
+        assert!(error.contains("segment limit"), "{error}");
+        // The uncorrected chord/radius ratio overflows, but the actual
+        // corrected ellipse is a circle of radius five.
+        let scaled = cubic_points("M0 0 A1e-310 1e-310 0 0 1 10 0");
+        close_to(scaled[2], [5.0, -5.0]);
+        assert_eq!(scaled[5], [10.0, 0.0]);
     }
 
     #[test]
