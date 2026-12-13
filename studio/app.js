@@ -29,6 +29,23 @@ const displayedLayer = () => focusedGroup ? null : selected()
 const nodeTitle = node => groups.has(node.id) ? node.id.replace(/^group-(\d+)$/, 'Group $1') : title(node)
 const matrixValues = matrix => [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
 const svgMatrix = matrix => `matrix(${matrix.join(' ')})`
+let selectionFrame
+const handleLabels = {nw: 'Resize top left', ne: 'Resize top right',
+  sw: 'Resize bottom left', se: 'Resize bottom right', rotate: 'Rotate selection'}
+const transformHandles = Object.entries(handleLabels).map(([key, label]) => {
+  const hint = key === 'rotate' ? 'Shift snaps to 15°' : 'Shift keeps aspect ratio · Alt resizes from center'
+  return `<button type="button" class="transform-handle ${key}" data-handle="${key}" tabindex="-1"
+    aria-label="${label}" aria-description="${hint}" title="${label} · ${hint}"></button>`
+}).join('')
+
+function activeWorldMatrix(id) {
+  const world = worldMatrices.get(id), delta = drag?.handle?.worldDelta
+  if (!delta) return world
+  for (let child = id; child; child = parents.get(child)) {
+    if (child === drag.id) return delta.multiply(world)
+  }
+  return world
+}
 
 function indexScene() {
   groups = new Map((doc.groups || []).map(group => [group.id, group]))
@@ -148,7 +165,7 @@ function mount() {
       <div class="boardlabel"><span>${escape(project.name)}</span><span id="dimensions"></span></div>
       <svg id="art" role="img" aria-label="${escape(project.name)} artboard"></svg>
       <svg id="point-overlay" aria-hidden="true"></svg>
-      <div id="box" hidden><i></i><i></i><i></i><i></i><small></small></div>
+      <div id="box" hidden>${transformHandles}<small></small></div>
     </div></div><div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
     <aside id="inspector" aria-label="Inspector"></aside>
   </div>
@@ -363,6 +380,11 @@ function artwork(layer, attributes = {}) {
 }
 
 function scene(art, draft) {
+  const transformFor = node => {
+    const delta = drag?.handle?.delta
+    if (!delta || node.id !== drag.id) return node.transform
+    return matrixValues(delta.multiply(new DOMMatrix(node.transform || undefined)))
+  }
   const defs = svgEl('defs', {})
   const targets = new Map()
   const wraps = (node, transform) => {
@@ -378,9 +400,10 @@ function scene(art, draft) {
       if (!layer.visible) return null
       const shape = artwork(layer)
       targets.set(id, shape)
-      return wraps(shape, layer.transform)
+      return wraps(shape, transformFor(layer))
     }
-    const container = svgEl('g', group.transform ? {transform: svgMatrix(group.transform)} : {})
+    const groupTransform = transformFor(group)
+    const container = svgEl('g', groupTransform ? {transform: svgMatrix(groupTransform)} : {})
     targets.set(id, container)
     const body = svgEl('g', {})
     for (const child of group.members) {
@@ -394,9 +417,10 @@ function scene(art, draft) {
       const clip = svgEl('clipPath', {id: clipId, clipPathUnits: 'userSpaceOnUse'})
       const shape = artwork(mask, {fill: '#000', opacity: 1, stroke: 'none', 'clip-rule': mask.fill_rule || 'nonzero'})
       shape.removeAttribute('data-layer')
-      if (mask.transform) {
+      const maskTransform = transformFor(mask)
+      if (maskTransform) {
         const geometry = shape.transform.baseVal.consolidate()?.matrix
-        const transform = new DOMMatrix(mask.transform)
+        const transform = new DOMMatrix(maskTransform)
         shape.setAttribute('transform', svgMatrix(matrixValues(geometry ? transform.multiply(geometry) : transform)))
       }
       clip.append(shape)
@@ -404,7 +428,7 @@ function scene(art, draft) {
       body.setAttribute('clip-path', `url(#${clipId})`)
       targets.set(mask.id, shape)
       if (mask.visible && mask.fill !== 'none') {
-        container.append(wraps(artwork(mask, {stroke: 'none'}), mask.transform))
+        container.append(wraps(artwork(mask, {stroke: 'none'}), maskTransform))
       }
       container.append(body)
       if (mask.visible && mask.stroke && mask.stroke !== 'none') {
@@ -413,7 +437,7 @@ function scene(art, draft) {
           outline.removeAttribute('data-layer')
           outline.dataset.maskStroke = mask.id
         }
-        container.append(wraps(outline, mask.transform))
+        container.append(wraps(outline, maskTransform))
       }
     } else container.append(body)
     return container
@@ -425,17 +449,16 @@ function scene(art, draft) {
   return targets
 }
 
-function transformedBounds(node, art, matrix) {
+function transformedBounds(node, matrix) {
   const {x, y, width, height} = node.getBBox()
-  const transform = matrix || DOMMatrix.fromMatrix(art.getCTM()).inverse().multiply(node.getCTM())
   const points = [[x, y], [x + width, y], [x, y + height], [x + width, y + height]]
-    .map(([x, y]) => transform.transformPoint({x, y}))
+    .map(([x, y]) => matrix.transformPoint({x, y}))
   const xs = points.map(point => point.x), ys = points.map(point => point.y)
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]
 }
 
-function maskBounds(layer, node, art) {
-  const world = worldMatrices.get(layer.id)
+function geometryBounds(layer, node, art) {
+  const world = activeWorldMatrix(layer.id)
   if (layer.kind === 'ellipse') {
     const rx = layer.width / 2, ry = layer.height / 2
     const center = world.transformPoint({x: layer.x + rx, y: layer.y + ry})
@@ -453,21 +476,21 @@ function maskBounds(layer, node, art) {
       }).join('')).join(' ')
       const path = svgEl('path', {d, visibility: 'hidden', 'pointer-events': 'none'})
       art.append(path)
-      const bounds = transformedBounds(path, art, new DOMMatrix())
+      const {x, y, width, height} = path.getBBox()
       path.remove()
-      return bounds
+      return [x, y, width, height]
     }
-    return transformedBounds(node, art, matrix)
+    return transformedBounds(node, matrix)
   }
-  return transformedBounds(node, art, world)
+  return transformedBounds(node, world)
 }
 
 function selectionBounds(id, targets, art) {
   const target = targets.get(id)
   if (!target) return null
   const group = groups.get(id)
-  if (!group) return transformedBounds(target, art)
-  if (group.clip) return maskBounds(layers.get(group.clip), targets.get(group.clip), art)
+  if (!group) return geometryBounds(layers.get(id), target, art)
+  if (group.clip) return geometryBounds(layers.get(group.clip), targets.get(group.clip), art)
   let union = null
   for (const member of group.members) {
     const bounds = selectionBounds(member, targets, art)
@@ -658,29 +681,35 @@ function draw() {
     const outline = artwork(layer, {fill: 'none', stroke: '#ab8bff', opacity: 1,
       'stroke-width': 1.5, 'stroke-dasharray': '4 3', 'vector-effect': 'non-scaling-stroke'})
     outline.removeAttribute('data-layer')
-    const reveal = svgEl('g', {transform: svgMatrix(matrixValues(worldMatrices.get(layer.id))),
+    const reveal = svgEl('g', {transform: svgMatrix(matrixValues(activeWorldMatrix(layer.id))),
       'pointer-events': 'none', 'aria-hidden': 'true', 'data-mask-outline': ''})
     reveal.append(outline)
     art.append(reveal)
   }
   box.hidden = !bounds || (!focusedGroup && !layer?.visible && !mask) || tool === 'pen'
     || (tool === 'direct' && layer?.kind === 'path') || (!target && !layer)
+  selectionFrame = null
   if (!box.hidden) {
     let geometry = layer ? [layer.x, layer.y, layer.width, layer.height] : [0, 0, 0, 0]
-    const world = layer && worldMatrices.get(layer.id)
+    const world = layer && activeWorldMatrix(layer.id)
     if (focusedGroup) {
       const groupBounds = selectionBounds(focusedGroup, targets, art)
       if (groupBounds) geometry = groupBounds
       else box.hidden = true
-    } else if (mask && target) {
-      geometry = maskBounds(layer, target, art)
-    } else if (target && (world && !world.isIdentity || !project.demo && layer?.kind === 'path')) {
-      geometry = transformedBounds(target, art)
+    } else if (target && (mask || world && !world.isIdentity || !project.demo && layer?.kind === 'path')) {
+      geometry = geometryBounds(layer, target, art)
     }
     const [x, y, boxWidth, boxHeight] = geometry
     Object.assign(box.style, {left: x / width * 100 + '%', top: y / height * 100 + '%',
       width: boxWidth / width * 100 + '%', height: boxHeight / height * 100 + '%'})
-    box.classList.toggle('locked', lockedNodes.has(focusedGroup || layer?.id))
+    const id = focusedGroup || layer?.id
+    const locked = lockedNodes.has(id)
+    box.classList.toggle('locked', locked)
+    const showHandles = id && !box.hidden && !locked && tool === 'select' && !grouping
+      && (!drag || drag.handle) && geometry.every(Number.isFinite)
+    box.classList.toggle('handles', Boolean(showHandles))
+    box.classList.toggle('resizable', boxWidth > 0 && boxHeight > 0)
+    if (showHandles) selectionFrame = {id, x, y, width: boxWidth, height: boxHeight}
     box.querySelector('small').textContent = `${Math.round(boxWidth)} × ${Math.round(boxHeight)}`
   }
   view()
@@ -815,7 +844,7 @@ function connection(label, offline = false) {
 }
 
 async function edit(action, changes, revision = doc.revision) {
-  if (busy) return
+  if (busy || drag?.handle) return
   busy = true
   connection('Saving…')
   let saved = false
@@ -977,6 +1006,7 @@ document.addEventListener('click', async event => {
     grouping = !grouping
     groupPicks.clear()
     panels()
+    draw()
   } else if (action === 'group-pick') {
     if (groupPicks.has(value)) groupPicks.delete(value)
     else groupPicks.add(value)
@@ -1041,16 +1071,24 @@ document.addEventListener('change', event => {
 })
 
 document.addEventListener('keydown', event => {
+  const key = event.key.toLowerCase()
+  if (drag?.handle) {
+    if (key === 'escape') {
+      event.preventDefault()
+      endHandle(false)
+    } else if (key === 'shift' || key === 'alt') updateHandleModifiers(event)
+    return
+  }
   if (!doc || document.querySelector('dialog[open]') || document.querySelector('[popover]:popover-open') || event.target.isContentEditable) return
   if (event.target.matches('input, select, textarea')) {
     if (event.key === 'Enter' && !event.target.closest('form')) event.target.blur()
     return
   }
-  const key = event.key.toLowerCase()
   if (event.key === 'Escape' && grouping) {
     grouping = false
     groupPicks.clear()
     panels()
+    draw()
     return
   }
   if (event.key === 'Escape' && (pen || drag?.pointEdit)) {
@@ -1089,9 +1127,92 @@ function boxBetween(x, y, endX, endY) {
     width: Math.max(1, Math.round(Math.abs(endX - x))), height: Math.max(1, Math.round(Math.abs(endY - y)))}
 }
 
+function startHandle(event, key, stage) {
+  const frame = selectionFrame
+  if (!frame) return
+  const {id, x, y, width, height} = frame
+  const parent = worldMatrices.get(parents.get(id)) || new DOMMatrix()
+  const parentInverse = parent.inverse()
+  const screenInverse = DOMMatrix.fromMatrix($('#art').getScreenCTM()).inverse()
+  if (![parentInverse, screenInverse].every(matrix => matrixValues(matrix).every(Number.isFinite))) {
+    say('This transform is too small or large for pointer editing')
+    return
+  }
+  const origin = screenInverse.transformPoint({x: event.clientX, y: event.clientY})
+  drag = {id, pointer: event.pointerId, revision: doc.revision, handle: {
+    key, frame, parent, parentInverse, screenInverse, origin,
+    center: {x: x + width / 2, y: y + height / 2},
+    start: {x: event.clientX, y: event.clientY},
+    last: null,
+  }}
+  stage.setPointerCapture(event.pointerId)
+  stage.dataset.transforming = key
+  event.preventDefault()
+}
+
+function moveHandle(clientX, clientY, shift, centerResize) {
+  const handle = drag.handle
+  handle.last = {clientX, clientY}
+  if (!handle.started && Math.hypot(clientX - handle.start.x, clientY - handle.start.y) < 2) return
+  handle.started = true
+  const {key, frame, parent, parentInverse, screenInverse, origin, center} = handle
+  const pointer = screenInverse.transformPoint({x: clientX, y: clientY})
+  let change
+  if (key === 'rotate') {
+    const angle = point => Math.atan2(point.y - center.y, point.x - center.x)
+    let turn = (angle(pointer) - angle(origin)) * 180 / Math.PI
+    if (shift) turn = Math.round(turn / 15) * 15
+    change = new DOMMatrix().translate(center.x, center.y).rotate(turn).translate(-center.x, -center.y)
+  } else {
+    const {x, y, width, height} = frame
+    const west = key.endsWith('w'), north = key.startsWith('n')
+    const pin = centerResize ? center : {x: x + (west ? width : 0), y: y + (north ? height : 0)}
+    const dx = (west ? -1 : 1) * width / (centerResize ? 2 : 1)
+    const dy = (north ? -1 : 1) * height / (centerResize ? 2 : 1)
+    const px = pointer.x - origin.x, py = pointer.y - origin.y
+    let sx = 1 + px / dx, sy = 1 + py / dy
+    if (shift) {
+      // Project the pointer movement onto the diagonal for uniform scaling.
+      const length = Math.hypot(dx, dy)
+      sx = sy = 1 + ((dx / length) * px + (dy / length) * py) / length
+    }
+    change = new DOMMatrix().translate(pin.x, pin.y)
+      .scale(Math.max(0.001, sx), Math.max(0.001, sy)).translate(-pin.x, -pin.y)
+  }
+  const delta = parentInverse.multiply(change).multiply(parent)
+  if (![change, delta].every(matrix => matrixValues(matrix).every(Number.isFinite))) return
+  handle.delta = change.isIdentity ? null : delta
+  handle.worldDelta = change.isIdentity ? null : change
+  draw()
+}
+
+function updateHandleModifiers(event) {
+  const last = drag?.handle?.last
+  if (last) moveHandle(last.clientX, last.clientY, event.shiftKey, event.altKey)
+}
+document.addEventListener('keyup', event => {
+  if (event.key === 'Shift' || event.key === 'Alt') updateHandleModifiers(event)
+})
+
+function endHandle(commit) {
+  const stage = $('#stage')
+  const {id, pointer, revision, handle: {delta}} = drag
+  drag = null
+  delete stage.dataset.transforming
+  if (stage.hasPointerCapture(pointer)) stage.releasePointerCapture(pointer)
+  if (commit && delta) {
+    apply([{op: 'transform', id, matrix: matrixValues(delta)}], revision).finally(draw)
+  } else draw()
+}
+
 document.addEventListener('pointerdown', event => {
   const stage = event.target.closest('#stage'), sheet = event.target.closest('#sheet')
   if (!doc || !stage || busy || drag || event.button !== 0 || event.target.closest('.tools')) return
+  const handle = event.target.closest('[data-handle]')
+  if (handle) {
+    if (tool === 'select') startHandle(event, handle.dataset.handle, stage)
+    return
+  }
   if (tool === 'zoom') { changeZoom(event.shiftKey ? .8 : 1.25); return }
   const hit = event.target.closest('.point-hit')
   const shape = event.target.closest('[data-layer], [data-mask-stroke]')
@@ -1134,6 +1255,10 @@ document.addEventListener('pointerdown', event => {
 
 document.addEventListener('pointermove', event => {
   if (drag?.pointer !== event.pointerId) return
+  if (drag.handle) {
+    moveHandle(event.clientX, event.clientY, event.shiftKey, event.altKey)
+    return
+  }
   const dx = event.clientX - drag.sx, dy = event.clientY - drag.sy
   if (drag.hand) { pan = [drag.pan[0] + dx, drag.pan[1] + dy]; view(); return }
   if (drag.penAnchor) {
@@ -1168,6 +1293,13 @@ document.addEventListener('pointermove', event => {
 
 function finish(event) {
   if (drag?.pointer !== event.pointerId) return
+  if (drag.handle) {
+    if (event.type === 'pointerup') {
+      moveHandle(event.clientX, event.clientY, event.shiftKey, event.altKey)
+      endHandle(true)
+    } else endHandle(false)
+    return
+  }
   const {id, creating, revision, hand, penAnchor, closePen, duplicateAnchor, pointEdit} = drag, final = preview
   drag = preview = null
   $('#stage').classList.remove('dragging')
@@ -1203,6 +1335,9 @@ function finish(event) {
 }
 document.addEventListener('pointerup', finish)
 document.addEventListener('pointercancel', finish)
+document.addEventListener('lostpointercapture', event => {
+  if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
+})
 
 async function refresh() {
   if (busy || drag || polling || document.hidden || document.activeElement?.matches('#inspector :is(input, select)')) return

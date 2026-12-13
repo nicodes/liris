@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bf622d6b1f4e9f360bea0030dcd65cee42b7423a64ec472b829ad699feae23f5 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a9c26a4ae85f3d902d174cbd815da309ecf5033ef19cfebcb9c147a2d4f4d845 -->
 
 # Liris
 
@@ -33,6 +33,8 @@ Paths accept absolute M, L, Q, C and Z commands with local coordinates. Segment 
 Run `liris studio lake.json` after creating the example project. Open the URL in the first JSON line on standard output. Keep the process running while working in the browser. Use Ctrl+C in that terminal to stop it. The editor and its assets are built into Liris.
 
 Use **CLI setup** in Studio to copy shell commands for the active file. An external agent can use the same file while Studio is open. Studio polls for saved revisions and checks the revision before writing an edit. If another editor saved first, review the updated file and retry the change.
+
+Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.
 
 The project menu can create drawings, import SVG and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
 

@@ -70,9 +70,22 @@ aside{background:var(--surface);flex:none;overflow:auto;scrollbar-width:thin;scr
 .boardlabel{position:absolute;top:-24px;font-size:11px;left:0;right:0;color:var(--muted);pointer-events:none;display:flex;justify-content:space-between}
 .boardlabel span:last-child{font-family:var(--mono)}
 #box{position:absolute;pointer-events:none;outline:1.5px solid var(--select);outline-offset:0}
-#box i{position:absolute;background:white;width:8px;height:8px;outline:1.4px solid var(--select);transform:translate(-50%,-50%)}
-#box i:nth-child(2),#box i:nth-child(4){left:100%}
-#box i:nth-child(n+3){top:100%}
+#box .transform-handle{display:none;position:absolute;z-index:1;pointer-events:auto;touch-action:none;width:calc(23px / var(--zoom, 1));height:calc(23px / var(--zoom, 1));padding:0;transform:translate(-50%,-50%);background:transparent}
+#box.handles .rotate,#box.handles.resizable .transform-handle{display:grid;place-items:center}
+.transform-handle::after{content:"";display:block;width:calc(8px / var(--zoom, 1));height:calc(8px / var(--zoom, 1));background:white;outline:calc(1.5px / var(--zoom, 1)) solid var(--select)}
+.transform-handle:hover::after,.transform-handle:focus-visible::after{background:var(--select);outline-color:white}
+.transform-handle.nw{left:0;top:0}
+.transform-handle.ne{left:100%;top:0}
+.transform-handle.sw{left:0;top:100%}
+.transform-handle.se{left:100%;top:100%}
+.transform-handle.nw,.transform-handle.se,#stage[data-transforming="nw"],#stage[data-transforming="se"]{cursor:nwse-resize}
+.transform-handle.ne,.transform-handle.sw,#stage[data-transforming="ne"],#stage[data-transforming="sw"]{cursor:nesw-resize}
+.transform-handle.rotate{left:50%;top:calc(-24px / var(--zoom, 1));cursor:grab}
+.transform-handle.rotate::before{content:"";position:absolute;top:50%;left:50%;transform:translateX(-50%);height:calc(24px / var(--zoom, 1));width:calc(1px / var(--zoom, 1));background:var(--select);pointer-events:none}
+.transform-handle.rotate::after{border-radius:50%;z-index:1}
+#stage[data-transforming="rotate"]{cursor:grabbing}
+#stage[data-transforming] #sheet [data-layer],#stage[data-transforming] #sheet .transform-handle{cursor:inherit}
+@media (pointer:coarse){#box .transform-handle{width:calc(29px / var(--zoom, 1));height:calc(29px / var(--zoom, 1))}}
 #box small{position:absolute;top:calc(100% + 8px);left:50%;transform:translate(-50%,0);background:var(--primary);color:var(--button);font:10px var(--mono);white-space:nowrap;padding:3px 6px;border-radius:3px}
 .tools{background:var(--surface);border:1px solid var(--line);padding:5px;gap:3px;border-radius:12px;box-shadow:0 6px 20px #0002;z-index:3}
 .tools button{height:34px;width:34px;padding:0}
@@ -147,7 +160,6 @@ dialog button{background:#ffffff0d}
 #inspector .mobile,.bar .mobile{display:none}
 #inspector .tabs{gap:16px}
 #box.locked{outline-style:dashed}
-#box.locked i{display:none}
 .block .pair:last-child{margin-bottom:0}
 @container (max-width:1020px){
   #layers{width:185px}
