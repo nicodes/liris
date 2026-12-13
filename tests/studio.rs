@@ -2151,3 +2151,129 @@ fn studio_docx_downloads_and_imports_share_saved_paragraphs() {
         studio.authority,
     ), b"").assert_status(403);
 }
+
+#[test]
+fn studio_obj_routes_share_revisioned_meshes_with_cli() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let help = workspace
+        .liris()
+        .args(["studio", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help = serde_json::from_slice::<Value>(&help.stdout).unwrap();
+    assert_eq!(
+        help["sculpt_routes"]["maximum_upload_bytes"],
+        8 * 1024 * 1024
+    );
+    let studio = workspace.serve(&["main.json"]);
+    let request_obj = |path: &str, media: &str, body: &[u8], length: usize| {
+        studio.raw(&format!(
+            "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nX-Liris-Filename: Stone%20peak.OBJ\r\nContent-Length: {length}\r\n\r\n",
+            studio.authority,
+        ), body)
+    };
+    let obj = support::TRIANGLE_OBJ;
+    studio.get("/mesh.json?revision=0").assert_status(422);
+    let imported = request_obj("/import-obj", "text/plain; charset=utf-8", obj, obj.len());
+    imported.assert_status(201);
+    let info = imported.json();
+    assert_eq!(info["name"], "Stone peak");
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let get = |path: &str| studio.get(&format!("{prefix}{path}"));
+    let state = get("/state").json();
+    assert_eq!(state["sculpt"]["summary"]["triangles"], 1);
+    assert!(state["sculpt"].get("positions").is_none());
+    let mesh = get("/mesh.json?revision=0");
+    mesh.assert_status(200);
+    assert_eq!(mesh.json()["triangles"], json!([[0, 1, 2]]));
+    assert!(mesh.json().get("mesh").is_none());
+    assert!(mesh.headers.contains("content-type: application/json"));
+    assert!(mesh.headers.contains("cache-control: no-store"));
+    let exported = get("/export.obj?revision=0");
+    exported.assert_status(200);
+    assert!(exported.headers.contains("content-type: model/obj"));
+    assert!(
+        exported
+            .headers
+            .contains("content-disposition: attachment; filename=\"stone-peak.obj\"")
+    );
+    assert!(exported.headers.contains("x-content-type-options: nosniff"));
+    let project = get("/setup").json()["project"].as_str().unwrap().to_owned();
+    let cli = workspace
+        .liris()
+        .args(["sculpt", "export", &project, "-"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(exported.body, cli.stdout);
+
+    let edited = studio.post(
+        &format!("{prefix}/apply"),
+        json!({"revision":0,"changes":[
+            {"op":"set_mesh","y":4,"rotate_x":90}
+        ]}),
+    );
+    edited.assert_status(200);
+    get("/mesh.json?revision=0").assert_status(409);
+    get("/export.obj?revision=0").assert_status(409);
+    let cli = workspace
+        .liris()
+        .args(["sculpt", "mesh", &project])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(
+        get("/mesh.json?revision=1").json(),
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap()
+    );
+    assert_ne!(get("/export.obj?revision=1").body, exported.body);
+
+    let place = |revision| {
+        request_obj(
+            &format!("/place-obj?revision={revision}"),
+            "text/plain",
+            obj,
+            obj.len(),
+        )
+    };
+    let mut statuses = thread::scope(|scope| {
+        let first = scope.spawn(|| place(0).status);
+        let second = scope.spawn(|| place(0).status);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409]);
+    place(1).assert_status(422);
+    studio.get("/mesh.json?revision=1").assert_status(200);
+    studio.get("/export.obj?revision=1").assert_status(200);
+    assert_eq!(studio.get("/state").json()["sculpt"], state["sculpt"]);
+    assert_eq!(get("/state").json()["sculpt"]["transform"]["y"], 4.0);
+
+    for query in ["", "?revision=-1", "?revision=1&revision=1", "?name=mesh"] {
+        get(&format!("/mesh.json{query}")).assert_status(400);
+        request_obj(&format!("/place-obj{query}"), "text/plain", obj, obj.len()).assert_status(400);
+    }
+    request_obj("/import-obj", "model/obj", obj, obj.len()).assert_status(400);
+    request_obj("/import-obj", "text/plain", b"", 0).assert_status(400);
+    request_obj("/import-obj", "text/plain", b"", 8 * 1024 * 1024 + 1).assert_status(400);
+    request_obj(
+        "/import-obj",
+        "text/plain",
+        b"v 0 0 0\nf 1 2 3\n",
+        b"v 0 0 0\nf 1 2 3\n".len(),
+    )
+    .assert_status(422);
+    request_obj(
+        &format!("{prefix}/import-obj"),
+        "text/plain",
+        obj,
+        obj.len(),
+    )
+    .assert_status(404);
+    studio.raw(
+        &format!("GET /mesh.json?revision=1 HTTP/1.1\r\nHost: {}\r\nOrigin: http://example.org\r\n\r\n", studio.authority),
+        b"",
+    ).assert_status(403);
+}

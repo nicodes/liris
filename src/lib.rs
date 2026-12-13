@@ -16,6 +16,7 @@ mod path;
 mod png_render;
 mod project;
 mod raster;
+mod sculpt;
 mod svg_import;
 mod timeline;
 pub use animation_export::{
@@ -37,6 +38,8 @@ pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_S
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 pub use raster::PNG_IMPORT_MAX_BYTES;
 use raster::{Adjustment, AssetRecord, Assets, Raster};
+use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
+pub use sculpt::{OBJ_IMPORT_MAX_BYTES, ObjPlacement};
 pub use timeline::VideoAudioRange;
 use timeline::{KeyProperty, Keyframe, Timeline};
 
@@ -54,6 +57,8 @@ pub struct Document {
     audio: Option<Audio>,
     audio_assets: WavePool,
     docs: Option<Docs>,
+    sculpt: Option<Sculpt>,
+    mesh_assets: MeshPool,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +82,10 @@ struct DocumentData {
     audio_assets: Vec<WaveRecord>,
     #[serde(default, deserialize_with = "present")]
     docs: Option<Docs>,
+    #[serde(default, deserialize_with = "present")]
+    sculpt: Option<Sculpt>,
+    #[serde(default)]
+    mesh_assets: Vec<MeshRecord>,
 }
 
 impl TryFrom<DocumentData> for Document {
@@ -85,18 +94,27 @@ impl TryFrom<DocumentData> for Document {
     fn try_from(mut data: DocumentData) -> Result<Self, Self::Error> {
         let assets = Assets::from_records(std::mem::take(&mut data.assets))?;
         let audio_assets = WavePool::from_records(std::mem::take(&mut data.audio_assets))?;
-        data.with_assets(&assets, &audio_assets)
+        let mesh_assets = MeshPool::from_records(std::mem::take(&mut data.mesh_assets))?;
+        data.with_assets(&assets, &audio_assets, &mesh_assets)
     }
 }
 
 impl DocumentData {
-    fn with_assets(self, assets: &Assets, audio_assets: &WavePool) -> Result<Document, String> {
-        if !self.assets.is_empty() || !self.audio_assets.is_empty() {
+    fn with_assets(
+        self,
+        assets: &Assets,
+        audio_assets: &WavePool,
+        mesh_assets: &MeshPool,
+    ) -> Result<Document, String> {
+        if !self.assets.is_empty() || !self.audio_assets.is_empty() || !self.mesh_assets.is_empty()
+        {
             return Err("project snapshots must use the shared asset stores".into());
         }
-        let data = self;
+        let mut data = self;
         let assets = assets.referenced_by(&data.layers)?;
         let audio_assets = audio_assets.referenced_by(data.audio.as_ref())?;
+        let mesh_assets = mesh_assets.referenced_by(data.sculpt.as_ref())?;
+        mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
         let document = Document {
             width: data.width,
             height: data.height,
@@ -109,6 +127,8 @@ impl DocumentData {
             audio: data.audio,
             audio_assets,
             docs: data.docs,
+            sculpt: data.sculpt,
+            mesh_assets,
         };
         document.validate()?;
         Ok(document)
@@ -135,6 +155,10 @@ struct DocumentView<'a> {
     audio_assets: Option<&'a WavePool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     docs: Option<&'a Docs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sculpt: Option<&'a Sculpt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mesh_assets: Option<&'a MeshPool>,
 }
 
 impl Serialize for Document {
@@ -358,6 +382,8 @@ enum Change {
         id: String,
         index: usize,
     },
+    SetMesh(MeshPatch),
+    RemoveMesh {},
     SetTimeline {
         fps: f64,
         frames: u32,
@@ -453,6 +479,8 @@ impl Change {
             | Self::SetParagraph { .. }
             | Self::RemoveParagraph { .. }
             | Self::MoveParagraph { .. }
+            | Self::SetMesh(..)
+            | Self::RemoveMesh {}
             | Self::SetTimeline { .. }
             | Self::Boolean { .. }
             | Self::AddBoard { .. }
@@ -508,6 +536,8 @@ impl Document {
             audio: None,
             audio_assets: Vec::new(),
             docs: None,
+            sculpt: None,
+            mesh_assets: Vec::new(),
         })
     }
 
@@ -562,6 +592,9 @@ impl Document {
         candidate.audio_assets = candidate
             .audio_assets
             .referenced_by(candidate.audio.as_ref())?;
+        candidate.mesh_assets = candidate
+            .mesh_assets
+            .referenced_by(candidate.sculpt.as_ref())?;
         if !candidate.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }
@@ -592,6 +625,9 @@ impl Document {
             audio_assets: (include_assets && !self.audio_assets.is_empty())
                 .then_some(&self.audio_assets),
             docs: self.docs.as_ref(),
+            sculpt: self.sculpt.as_ref(),
+            mesh_assets: (include_assets && !self.mesh_assets.is_empty())
+                .then_some(&self.mesh_assets),
         }
     }
 
@@ -840,6 +876,8 @@ impl Document {
             Change::SetParagraph { id, text, style } => self.set_paragraph(&id, text, style)?,
             Change::RemoveParagraph { id } => self.remove_paragraph(&id)?,
             Change::MoveParagraph { id, index } => self.move_paragraph(&id, index)?,
+            Change::SetMesh(patch) => self.set_mesh(patch)?,
+            Change::RemoveMesh {} => self.remove_mesh()?,
             Change::SetTimeline { fps, frames } => self.set_timeline(Timeline { fps, frames })?,
             Change::SetKey {
                 id,
@@ -972,6 +1010,7 @@ impl Document {
             docs.validate()?;
         }
         self.audio_assets.referenced_by(self.audio.as_ref())?;
+        self.mesh_assets.referenced_by(self.sculpt.as_ref())?;
         self.assets.referenced_by(&self.layers)?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());

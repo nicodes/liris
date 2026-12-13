@@ -2,6 +2,7 @@ mod audio_cli;
 mod canvas;
 mod docs_cli;
 mod photo;
+mod sculpt_cli;
 mod studio;
 mod video;
 
@@ -10,9 +11,9 @@ use audio_cli as audio;
 use liris::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
     AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, AnimationOptions, DOCX_IMPORT_MAX_BYTES, Document,
-    EditBatch, MAX_FILE_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS,
-    PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES,
-    WAV_IMPORT_MAX_BYTES,
+    EditBatch, MAX_FILE_BYTES, OBJ_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION,
+    PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile, Snapshot,
+    TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
 };
 use serde_json::{Value, json};
 use std::{
@@ -45,7 +46,7 @@ const WORKSPACES: &[(&str, &str, &str)] = &[
     ),
     (
         "sculpt",
-        "planned",
+        "partial",
         "3D modeling and materials, CAD, and fabrication",
     ),
     (
@@ -96,6 +97,7 @@ enum Workspace {
     Video,
     Audio,
     Docs,
+    Sculpt,
 }
 
 impl Workspace {
@@ -107,6 +109,7 @@ impl Workspace {
             Self::Video => "video",
             Self::Audio => "audio",
             Self::Docs => "docs",
+            Self::Sculpt => "sculpt",
         }
     }
 
@@ -118,6 +121,7 @@ impl Workspace {
             Self::Video => video::VERBS,
             Self::Audio => audio::VERBS,
             Self::Docs => docs_cli::VERBS,
+            Self::Sculpt => sculpt_cli::VERBS,
         }
     }
 
@@ -134,6 +138,7 @@ impl Workspace {
             Self::Video => "Video",
             Self::Audio => "Audio",
             Self::Docs => "Docs",
+            Self::Sculpt => "Sculpt",
         };
         format!("Unknown {title} verb {verb}. Run liris {name} help")
     }
@@ -195,6 +200,40 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     };
     let path_data = || json!({"name":"--d", "type":"svg-path-data", "required":false, "allowed_for":{"kind":"path"}});
     let (arguments, mut options, syntax, example) = match verb {
+        "import" | "place" if workspace == Workspace::Sculpt => (
+            vec![argument("source", "obj-file-or-stdin", true)],
+            vec![],
+            "SOURCE.obj|-",
+            "scene.json fold.obj".into(),
+        ),
+        "inspect" | "mesh" | "remove-mesh" if workspace == Workspace::Sculpt => {
+            (vec![], vec![], "", "scene.json".into())
+        }
+        "set-mesh" => (
+            vec![],
+            sculpt_cli::TRANSFORM_OPTIONS
+                .iter()
+                .map(|(name, _)| {
+                    option(
+                        name,
+                        if *name == "scale" {
+                            "positive-number"
+                        } else {
+                            "number"
+                        },
+                        false,
+                    )
+                })
+                .collect(),
+            "[--x X] [--y Y] [--z Z] [--scale S] [--rotate-x RX] [--rotate-y RY] [--rotate-z RZ]",
+            "scene.json --x 3 --scale 2 --rotate-z 90".into(),
+        ),
+        "export" if workspace == Workspace::Sculpt => (
+            vec![argument("output", "obj-file-or-stdout", true)],
+            vec![],
+            "OUTPUT.obj|-",
+            "scene.json evaluated.obj".into(),
+        ),
         "new" if workspace == Workspace::Docs => (vec![], vec![], "", "story.json".into()),
         "import" if workspace == Workspace::Docs => (
             vec![argument("source", "txt-docx-file-or-stdin", true)],
@@ -609,6 +648,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 Workspace::Video => "set-timeline",
                 Workspace::Audio => "bounce",
                 Workspace::Docs => "add-paragraph",
+                Workspace::Sculpt => "set-mesh",
             }
             .into(),
         ),
@@ -629,6 +669,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "bounds"
             | "points"
             | "export"
+            | "mesh"
             | "render"
             | "sample"
             | "bounce"
@@ -646,7 +687,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "options": options,
         "examples": [example.trim_end()],
     });
-    if matches!(verb, "set" | "set-board" | "set-clip" | "set-paragraph") {
+    if matches!(
+        verb,
+        "set" | "set-board" | "set-clip" | "set-paragraph" | "set-mesh"
+    ) {
         description["minimum_edit_options"] = json!(1);
     }
     match verb {
@@ -734,7 +778,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["targeted_batch_example"] =
                 json!([{"op":"fit_board","id":"main","target":"@selection"}]);
         }
-        "export" if workspace != Workspace::Docs => {
+        "export" if !matches!(workspace, Workspace::Docs | Workspace::Sculpt) => {
             description["mutually_exclusive"] = json!(["--board", "--range"]);
             description["behavior"] = json!(
                 "Default export uses the first artboard. Select one by ID with --board, or export one-based ordinals such as 1-3,5 into a new directory with --range. Range files follow document order and use ordinal-ID.svg filenames."
@@ -762,6 +806,39 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["batch_example"] = json!([
                 {"op":"adjust","id":"@selection","adjustment":{"kind":"exposure","stops":1}}
             ]);
+        }
+        "import" | "place" if workspace == Workspace::Sculpt => {
+            description["behavior"] = if verb == "import" {
+                json!("Imports one OBJ mesh as a new project. Use - for stdin.")
+            } else {
+                json!(
+                    "Places one mesh in the existing project as a single edit. Placement requires a project without a mesh. Use - for stdin."
+                )
+            };
+            description["limits"] = json!({"maximum_input_bytes": OBJ_IMPORT_MAX_BYTES});
+            description["scope"] = json!(sculpt_cli::SCOPE);
+        }
+        "set-mesh" => {
+            description["behavior"] = json!(
+                "Sets absolute transform properties. Uniform scale and rotation pivot about the original bounds center. Rotation uses degrees and applies in X, Y, Z order before translation."
+            );
+            description["batch_example"] =
+                serde_json::from_str::<Value>(sculpt_cli::BATCH_EXAMPLE).unwrap();
+        }
+        "remove-mesh" => {
+            description["batch_example"] = json!([{"op":"remove_mesh"}]);
+        }
+        "mesh" => {
+            description["behavior"] = json!(
+                "Returns evaluated positions, normals, UVs, triangles, material indices, names and bounds. Indices start at zero."
+            );
+        }
+        "export" if workspace == Workspace::Sculpt => {
+            description["behavior"] = json!(
+                "Writes a self-contained OBJ using evaluated geometry. Use - for raw OBJ on stdout. Existing destinations are protected."
+            );
+            description["scope"] = json!(sculpt_cli::SCOPE);
+            description["file_response"] = json!(["revision", "output", "bytes"]);
         }
         "new" if workspace == Workspace::Docs => {
             description["behavior"] = json!(
@@ -1000,7 +1077,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "add_paragraph",
                 "set_paragraph",
                 "move_paragraph",
-                "remove_paragraph"
+                "remove_paragraph",
+                "set_mesh",
+                "remove_mesh"
             ]);
             description["batch_example"] =
                 serde_json::from_str::<Value>(batch_example(workspace)).unwrap();
@@ -1018,6 +1097,7 @@ fn batch_example(workspace: Workspace) -> &'static str {
         Workspace::Video => video::BATCH_EXAMPLE,
         Workspace::Audio => audio::BATCH_EXAMPLE,
         Workspace::Docs => docs_cli::BATCH_EXAMPLE,
+        Workspace::Sculpt => sculpt_cli::BATCH_EXAMPLE,
     }
 }
 
@@ -1063,6 +1143,7 @@ fn help(workspace: Workspace) -> Value {
     if workspace == Workspace::Draw {
         help["video_commands"] = json!(command_help(Workspace::Video));
         help["audio_commands"] = json!(command_help(Workspace::Audio));
+        help["sculpt_commands"] = json!(command_help(Workspace::Sculpt));
         help["docs_commands"] = json!(command_help(Workspace::Docs));
         help["canvas_commands"] = json!(command_help(Workspace::Canvas));
         help["photo_commands"] = json!(command_help(Workspace::Photo));
@@ -1084,6 +1165,9 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Canvas {
         help["coordinates"] =
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
+        help["edit_options"] = json!("--if-revision N rejects stale writes.");
+    } else if workspace == Workspace::Sculpt {
+        help["mesh_scope"] = json!(sculpt_cli::SCOPE);
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Docs {
         help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
@@ -1310,6 +1394,8 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("move-paragraph", [id, flag, index]) if flag == "--index" => {
             json!({"id":id,"index":docs_cli::paragraph_index(index)?})
         }
+        ("set-mesh", flags) => sculpt_cli::set_mesh(flags)?,
+        ("remove-mesh", []) => json!({}),
         ("remove-paragraph", [id]) => json!({"id":id}),
         ("split-clip", [id, new_id, flag, at]) if flag == "--at" => {
             json!({"id":id,"new_id":new_id,"at":audio::sample_frame(at)?})
@@ -1516,6 +1602,10 @@ fn run() -> Result<Option<Value>> {
             input.remove(0);
             Workspace::Audio
         }
+        Some("sculpt") => {
+            input.remove(0);
+            Workspace::Sculpt
+        }
         Some("docs") => {
             input.remove(0);
             Workspace::Docs
@@ -1579,7 +1669,8 @@ fn run() -> Result<Option<Value>> {
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
     } else if op == "place" {
-        (2..input.len())
+        let start = if workspace == Workspace::Sculpt { 1 } else { 2 };
+        (start..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
     } else {
@@ -1603,6 +1694,7 @@ fn run() -> Result<Option<Value>> {
             | "bounds"
             | "points"
             | "export"
+            | "mesh"
             | "render"
             | "sample"
             | "bounce"
@@ -1630,6 +1722,8 @@ fn run() -> Result<Option<Value>> {
             photo::import(&project, args)?
         } else if workspace == Workspace::Audio {
             audio::import(&project, args)?
+        } else if workspace == Workspace::Sculpt {
+            sculpt_cli::import(&project, args)?
         } else if workspace == Workspace::Docs {
             docs_cli::import(&project, args)?
         } else {
@@ -1662,11 +1756,17 @@ fn run() -> Result<Option<Value>> {
                 audio::bounce(&snapshot, args)
             };
         }
+        if op == "mesh" {
+            if !args.is_empty() {
+                return Err("Expected liris sculpt mesh PROJECT".into());
+            }
+            return snapshot.document.mesh_json().map(Some);
+        }
         if op == "export" {
-            return if workspace == Workspace::Docs {
-                docs_cli::export(&snapshot, args)
-            } else {
-                canvas::export(&snapshot, args)
+            return match workspace {
+                Workspace::Sculpt => sculpt_cli::export(&snapshot, args),
+                Workspace::Docs => docs_cli::export(&snapshot, args),
+                _ => canvas::export(&snapshot, args),
             };
         }
         if op == "render" {
@@ -1714,6 +1814,9 @@ fn run() -> Result<Option<Value>> {
                 info["revision"] = json!(revision);
                 Ok(Some(info))
             }
+            ("inspect", [_]) if workspace == Workspace::Sculpt => {
+                Err("Expected liris sculpt inspect PROJECT".into())
+            }
             ("inspect", [id]) if workspace == Workspace::Docs => {
                 let paragraph = find_entry(&document["docs"]["paragraphs"], id)
                     .ok_or_else(|| format!("Unknown paragraph {id}"))?;
@@ -1747,6 +1850,7 @@ fn run() -> Result<Option<Value>> {
     let edit = match (op.as_str(), args) {
         ("undo", []) => ProjectEdit::Undo,
         ("redo", []) => ProjectEdit::Redo,
+        ("place", _) if workspace == Workspace::Sculpt => sculpt_cli::place(args)?,
         ("place", _) if workspace == Workspace::Audio => audio::place(args)?,
         ("place", _) => photo::place(args)?,
         _ => ProjectEdit::Batch(

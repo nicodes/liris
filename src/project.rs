@@ -17,6 +17,7 @@ use crate::{
     animation_export::AnimationPlan,
     audio::{WavPlacement, WavePool, WaveRecord},
     raster::{AssetRecord, Assets, Placement},
+    sculpt::{MeshPool, MeshRecord, ObjPlacement},
 };
 
 /// Maximum input or persisted project size, including undo and redo history.
@@ -37,6 +38,16 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Writes a Sculpt OBJ export without replacing an existing file.
+    pub fn write_obj(&self, path: &Path) -> Result<usize, ProjectError> {
+        let obj = self
+            .document
+            .export_obj()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, obj.as_bytes(), false)?;
+        Ok(obj.len())
+    }
+
     /// Writes a DOCX export without replacing an existing file.
     pub fn write_docx(&self, path: &Path) -> Result<usize, ProjectError> {
         let bytes = self
@@ -188,11 +199,19 @@ pub enum ProjectEdit {
     Batch(EditBatch),
     PlacePng(Placement),
     PlaceWav(WavPlacement),
+    PlaceObj(ObjPlacement),
     Undo,
     Redo,
 }
 
 impl ProjectEdit {
+    /// Prepares a standalone OBJ for placement in a project with no mesh.
+    pub fn place_obj(bytes: &[u8]) -> Result<Self, ProjectError> {
+        ObjPlacement::new(bytes)
+            .map(Self::PlaceObj)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
     /// Prepares a native-size PNG placement for a single revision.
     pub fn place_png(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, ProjectError> {
         Placement::new(bytes, id, x, y)
@@ -291,6 +310,8 @@ struct StoredProjectData {
     assets: Vec<AssetRecord>,
     #[serde(default)]
     audio_assets: Vec<WaveRecord>,
+    #[serde(default)]
+    mesh_assets: Vec<MeshRecord>,
 }
 
 #[derive(Serialize)]
@@ -304,6 +325,8 @@ struct StoredProjectView<'a> {
     assets: &'a Assets,
     #[serde(skip_serializing_if = "WavePool::is_empty")]
     audio_assets: &'a WavePool,
+    #[serde(skip_serializing_if = "MeshPool::is_empty")]
+    mesh_assets: &'a MeshPool,
 }
 
 impl StoredProjectData {
@@ -314,9 +337,11 @@ impl StoredProjectData {
         let assets = Assets::from_records(self.assets).map_err(ProjectError::InvalidDocument)?;
         let audio_assets =
             WavePool::from_records(self.audio_assets).map_err(ProjectError::InvalidDocument)?;
+        let mesh_assets =
+            MeshPool::from_records(self.mesh_assets).map_err(ProjectError::InvalidDocument)?;
         let load_document = |document: DocumentData| {
             document
-                .with_assets(&assets, &audio_assets)
+                .with_assets(&assets, &audio_assets, &mesh_assets)
                 .map_err(ProjectError::InvalidDocument)
         };
         Ok(StoredProject {
@@ -440,6 +465,16 @@ impl ProjectFile {
                     .push_back(std::mem::replace(&mut project.document, edited));
                 project.future.clear();
             }
+            ProjectEdit::PlaceObj(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_obj(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
             ProjectEdit::Undo => {
                 let previous = project.past.pop_back().ok_or(ProjectError::NothingToUndo)?;
                 project
@@ -528,7 +563,20 @@ impl StoredProject {
         assets
     }
 
-    fn view<'a>(&'a self, assets: &'a Assets, audio_assets: &'a WavePool) -> StoredProjectView<'a> {
+    fn collect_mesh_assets(&self) -> MeshPool {
+        let mut assets = self.document.mesh_assets.clone();
+        for snapshot in self.past.iter().chain(&self.future) {
+            assets.merge(&snapshot.mesh_assets);
+        }
+        assets
+    }
+
+    fn view<'a>(
+        &'a self,
+        assets: &'a Assets,
+        audio_assets: &'a WavePool,
+        mesh_assets: &'a MeshPool,
+    ) -> StoredProjectView<'a> {
         StoredProjectView {
             format: self.format,
             revision: self.revision,
@@ -545,6 +593,7 @@ impl StoredProject {
                 .collect(),
             assets,
             audio_assets,
+            mesh_assets,
         }
     }
 
@@ -556,16 +605,25 @@ impl StoredProject {
         let mut size = CountBytes::default();
         serde_json::to_writer(
             &mut size,
-            &self.view(&Assets::default(), &WavePool::default()),
+            &self.view(
+                &Assets::default(),
+                &WavePool::default(),
+                &MeshPool::default(),
+            ),
         )
         .map_err(ProjectError::InvalidProject)?;
         loop {
             let assets = self.collect_assets();
             let audio_assets = self.collect_audio_assets();
+            let mesh_assets = self.collect_mesh_assets();
             if assets.within_limits()
-                && size.0 + assets.field_bytes() + audio_assets.field_bytes() <= limit
+                && size.0
+                    + assets.field_bytes()
+                    + audio_assets.field_bytes()
+                    + mesh_assets.field_bytes()
+                    <= limit
             {
-                return serde_json::to_vec(&self.view(&assets, &audio_assets))
+                return serde_json::to_vec(&self.view(&assets, &audio_assets, &mesh_assets))
                     .map_err(ProjectError::InvalidProject);
             }
 
@@ -586,8 +644,12 @@ impl StoredProject {
 
 impl Serialize for StoredProject {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.view(&self.collect_assets(), &self.collect_audio_assets())
-            .serialize(serializer)
+        self.view(
+            &self.collect_assets(),
+            &self.collect_audio_assets(),
+            &self.collect_mesh_assets(),
+        )
+        .serialize(serializer)
     }
 }
 
@@ -844,6 +906,90 @@ mod tests {
 
     fn raster_png() -> Vec<u8> {
         crate::png_render::encode_png(2, 1, vec![20, 90, 220, 255, 98, 12, 180, 144]).unwrap()
+    }
+
+    #[test]
+    fn sculpt_assets_survive_shared_history_and_prune_discarded_revisions() {
+        let work = TestDirectory::new();
+        let path = work.0.join("shape.json");
+        let file = ProjectFile::new(&path);
+        let obj = b"v 0 0 0\nv 2 0 0\nv 2 2 1\nf 1 2 3\n";
+        let initial = file.create(Document::from_txt(b"Draft").unwrap()).unwrap();
+        let placed = file
+            .update(Some(0), ProjectEdit::place_obj(obj).unwrap())
+            .unwrap();
+        let edited = file
+            .update(
+                Some(1),
+                batch(vec![json!({
+                    "op": "set_mesh", "x": 4.125, "rotate_y": 39.0123456789
+                })]),
+            )
+            .unwrap();
+        assert_ne!(
+            placed.document.mesh_json().unwrap(),
+            edited.document.mesh_json().unwrap()
+        );
+        assert_eq!(edited.document.export_txt().unwrap(), "Draft");
+        assert_eq!(
+            initial.document.inspect()["docs"],
+            edited.document.inspect()["docs"]
+        );
+        let storage: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(storage["mesh_assets"].as_array().unwrap().len(), 1);
+        assert!(storage["document"].get("mesh_assets").is_none());
+        assert!(
+            storage["past"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|snapshot| snapshot.get("mesh_assets").is_none())
+        );
+        assert!(
+            file.update(Some(2), ProjectEdit::place_obj(obj).unwrap())
+                .is_err()
+        );
+        let output = work.0.join("shape.obj");
+        let count = edited.write_obj(&output).unwrap();
+        assert_eq!(fs::read(&output).unwrap().len(), count);
+        assert!(edited.write_obj(&output).is_err());
+        assert_eq!(
+            file.update(Some(2), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .inspect(),
+            placed.document.inspect()
+        );
+        assert_eq!(
+            file.update(Some(3), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .inspect(),
+            initial.document.inspect()
+        );
+        assert_eq!(
+            file.update(Some(4), ProjectEdit::Redo)
+                .unwrap()
+                .document
+                .inspect(),
+            placed.document.inspect()
+        );
+        assert_eq!(
+            file.update(Some(5), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .inspect(),
+            initial.document.inspect()
+        );
+        file.update(
+            Some(6),
+            batch(vec![
+                json!({"op":"set_paragraph","id":"p-1","text":"Revision"}),
+            ]),
+        )
+        .unwrap();
+        let storage: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(storage.get("mesh_assets").is_none());
     }
 
     #[test]
@@ -1310,8 +1456,12 @@ mod tests {
             .unwrap();
         let project = file.load().unwrap();
         let full = serde_json::to_vec(&project).unwrap();
-        let metadata =
-            serde_json::to_vec(&project.view(&Assets::default(), &WavePool::default())).unwrap();
+        let metadata = serde_json::to_vec(&project.view(
+            &Assets::default(),
+            &WavePool::default(),
+            &MeshPool::default(),
+        ))
+        .unwrap();
         assert_eq!(
             full.len(),
             metadata.len() + project.collect_audio_assets().field_bytes()
@@ -1353,8 +1503,12 @@ mod tests {
             .unwrap();
         let current = file.load().unwrap();
         let encoded = serde_json::to_vec(&current).unwrap();
-        let reference =
-            serde_json::to_vec(&current.view(&Assets::default(), &WavePool::default())).unwrap();
+        let reference = serde_json::to_vec(&current.view(
+            &Assets::default(),
+            &WavePool::default(),
+            &MeshPool::default(),
+        ))
+        .unwrap();
         assert_eq!(
             encoded.len(),
             reference.len() + current.collect_assets().field_bytes()

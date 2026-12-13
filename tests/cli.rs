@@ -398,7 +398,7 @@ fn accepts_stroke_properties_on_rectangles_and_ellipses() {
 }
 
 #[test]
-fn discovers_workspaces_and_rejects_planned_edits() {
+fn discovers_workspaces_and_rejects_unscoped_edits() {
     let workspace = Workspace::new();
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_liris"))
@@ -428,21 +428,7 @@ fn discovers_workspaces_and_rejects_planned_edits() {
     let before = fs::read(&project_path).unwrap();
     for (entry, name) in workspaces.iter().zip(names) {
         assert_eq!(entry["name"], name);
-        if matches!(
-            name,
-            "canvas" | "draw" | "photo" | "video" | "audio" | "docs"
-        ) {
-            assert_eq!(entry["status"], "partial");
-            continue;
-        }
-        assert_eq!(entry["status"], "planned");
-        let output = run(&[name, "delete", PROJECT, "dot"]);
-        assert!(!output.status.success());
-        let error = serde_json::from_slice::<Value>(&output.stderr).unwrap();
-        assert_eq!(
-            error["error"],
-            format!("The {name} workspace is planned. Run liris help")
-        );
+        assert_eq!(entry["status"], "partial");
     }
     let output = run(&["delete", PROJECT, "dot"]);
     assert!(!output.status.success());
@@ -4416,5 +4402,171 @@ fn docs_docx_interchange_supports_files_pipes_and_format_override() {
     let huge = fs::File::create(workspace.0.join("huge.docx")).unwrap();
     huge.set_len((16 * 1024 * 1024 + 1) as u64).unwrap();
     fail(&["import", "bad.json", "huge.docx"]);
+    assert!(!workspace.0.join("bad.json").exists());
+}
+
+#[test]
+fn sculpt_cli_round_trips_evaluated_obj_and_shares_guarded_history() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    let input = workspace.0.join("peak.obj");
+    fs::write(&input, support::TRIANGLE_OBJ).unwrap();
+    assert_eq!(
+        sculpt(&["describe", "place"])["options"][0]["name"],
+        "--if-revision"
+    );
+    assert_eq!(
+        sculpt(&["describe", "set-mesh"])["batch_example"][0]["op"],
+        "set_mesh"
+    );
+    assert!(
+        sculpt(&["describe", "export"])
+            .get("range_response")
+            .is_none()
+    );
+    assert_eq!(
+        sculpt(&["import", "imported.json", "peak.obj"])["revision"],
+        0
+    );
+    let untransformed = sculpt(&["mesh", "imported.json"]);
+    assert_eq!(untransformed["triangles"], json!([[0, 1, 2]]));
+    assert_eq!(untransformed["materials"], json!(["Stone"]));
+    assert_eq!(untransformed["material_indices"], json!([0]));
+
+    workspace.create_project();
+    workspace.create_dot();
+    let initial = workspace.inspect();
+    fail(&["mesh", PROJECT]);
+    fail(&["place", PROJECT, "peak.obj", "--if-revision", "0"]);
+    assert_eq!(
+        sculpt(&["place", PROJECT, "peak.obj", "--if-revision", "1"])["revision"],
+        2
+    );
+    let placed = sculpt(&["inspect", PROJECT]);
+    assert_eq!(placed["layers"], initial["layers"]);
+    assert_eq!(placed["sculpt"]["summary"]["vertices"], 3);
+    assert_eq!(placed["sculpt"]["summary"]["triangles"], 1);
+    assert!(placed["sculpt"].get("positions").is_none());
+    let project = workspace.0.join(PROJECT);
+    let before = fs::read(&project).unwrap();
+    fail(&["import", PROJECT, "peak.obj"]);
+    fail(&["place", PROJECT, "peak.obj", "--if-revision", "2"]);
+    fail(&["set-mesh", PROJECT, "--scale", "0"]);
+    fail(&["set-mesh", PROJECT, "--x", "NaN"]);
+    fail(&["set-mesh", PROJECT, "--y", "10", "--y", "20"]);
+    fail(&["set-mesh", PROJECT, "--unknown", "1"]);
+    fail(&["set-mesh", PROJECT]);
+    assert_eq!(fs::read(&project).unwrap(), before);
+
+    sculpt(&[
+        "set-mesh",
+        PROJECT,
+        "--x",
+        "3",
+        "--z",
+        "1",
+        "--scale",
+        "2",
+        "--rotate-z",
+        "90",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(
+        sculpt(&["inspect", PROJECT])["sculpt"]["transform"],
+        json!({
+            "x":3.0,"y":0.0,"z":1.0,"scale":2.0,"rotate_x":0.0,"rotate_y":0.0,"rotate_z":90.0
+        })
+    );
+    let evaluated = sculpt(&["mesh", PROJECT]);
+    for (row, expected) in evaluated["positions"].as_array().unwrap().iter().zip([
+        [6.0, -1.0, 1.0],
+        [6.0, 3.0, 1.0],
+        [2.0, -1.0, 1.0],
+    ]) {
+        for (actual, expected) in row.as_array().unwrap().iter().zip(expected) {
+            assert!((actual.as_f64().unwrap() - expected).abs() < 1e-6);
+        }
+    }
+    assert_eq!(evaluated["normals"], untransformed["normals"]);
+    assert_eq!(evaluated["uvs"], untransformed["uvs"]);
+
+    let exported = sculpt(&["export", PROJECT, "evaluated.obj"]);
+    let path = workspace.0.join("evaluated.obj");
+    let raw = fs::read(&path).unwrap();
+    assert_eq!(
+        exported,
+        json!({"revision":3,"output":"evaluated.obj","bytes":raw.len()})
+    );
+    let stdout = workspace
+        .workspace_command("sculpt", &["export", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(stdout.status.success());
+    assert_eq!(stdout.stdout, raw);
+    fail(&["export", PROJECT, "evaluated.obj"]);
+    assert_eq!(fs::read(&path).unwrap(), raw);
+    assert!(!String::from_utf8_lossy(&raw).contains("mtllib"));
+    sculpt(&["import", "evaluated.json", "evaluated.obj"]);
+    let reimported = sculpt(&["mesh", "evaluated.json"]);
+    assert_eq!(reimported["triangles"], evaluated["triangles"]);
+    for (a, b) in reimported["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(evaluated["positions"].as_array().unwrap())
+    {
+        for (a, b) in a.as_array().unwrap().iter().zip(b.as_array().unwrap()) {
+            assert!((a.as_f64().unwrap() - b.as_f64().unwrap()).abs() < 1e-6);
+        }
+    }
+
+    sculpt(&["remove-mesh", PROJECT, "--if-revision", "3"]);
+    fail(&["mesh", PROJECT]);
+    sculpt(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(sculpt(&["mesh", PROJECT]), evaluated);
+    sculpt(&["redo", PROJECT, "--if-revision", "5"]);
+    fail(&["mesh", PROJECT]);
+    fail(&["remove-mesh", PROJECT, "--if-revision", "5"]);
+
+    let pipe = |revision| {
+        let mut child = workspace
+            .workspace_command(
+                "sculpt",
+                &["place", PROJECT, "-", "--if-revision", revision],
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(support::TRIANGLE_OBJ)
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let stale = pipe("5");
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("revision"));
+    let saved = pipe("6");
+    assert!(
+        saved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    assert_eq!(sculpt(&["mesh", PROJECT]), untransformed);
+    assert_eq!(sculpt(&["inspect", PROJECT])["layers"], initial["layers"]);
+
+    fs::write(&input, b"v 0 0 0\nf 1 2 3\n").unwrap();
+    fail(&["import", "bad.json", "peak.obj"]);
+    fs::File::create(&input)
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    fail(&["import", "bad.json", "peak.obj"]);
     assert!(!workspace.0.join("bad.json").exists());
 }

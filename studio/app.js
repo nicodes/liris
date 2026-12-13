@@ -28,7 +28,7 @@ const artboards = () => doc.artboards || [{
   id: 'main', name: 'Artboard 1', x: 0, y: 0, width: doc.width, height: doc.height, locked: false,
 }]
 const activeBoard = () => artboards().find(board => board.id === boardId) || artboards()[0]
-const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo', video: 'Video', audio: 'Audio', docs: 'Docs'}
+const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo', video: 'Video', audio: 'Audio', docs: 'Docs', sculpt: 'Sculpt'}
 const workspaceTitle = () => workspaceNames[mode]
 let videoFrame = 0, playback = null, videoSettingsDraft = null, videoKeyDraft = null
 let videoMuted = false, videoSoundStatus = '', videoWavDownload = null
@@ -75,6 +75,7 @@ function changeView(nextMode, nextId, method) {
     audioDownload?.abort()
   }
   if (mode === 'docs') docsDownload?.abort()
+  if (mode === 'sculpt') leaveSculpt()
   const nextBoard = artboards().find(board => board.id === nextId) || artboards()[0]
   if (drag) {
     const stage = $('#stage'), pointer = drag.pointer
@@ -202,7 +203,7 @@ function say(message) {
 }
 
 function toolbar() {
-  if (mode === 'docs') return ''
+  if (mode === 'docs' || mode === 'sculpt') return ''
   if (mode === 'photo' || mode === 'video') {
     return button('tool:select', 'mouse-pointer-2', mode === 'video' ? 'Select layer (V)' : 'Select and move (V)', tool === 'select' ? 'active' : '')
       + button('tool:hand', 'hand', 'Pan (H)', tool === 'hand' ? 'active' : '')
@@ -248,7 +249,7 @@ function mount() {
         <li data-workspace="photo"><button type="button" data-action="workspace:photo"><strong>Photo</strong><span class="workspace-status"></span></button><p>PNG images and layered compositions</p></li>
         <li data-workspace="video"><button type="button" data-action="workspace:video"><strong>Video</strong><span class="workspace-status"></span></button><p>Animate layer position and opacity</p></li>
         <li data-workspace="audio"><button type="button" data-action="workspace:audio"><strong>Audio</strong><span class="workspace-status"></span></button><p>Arrange, trim, and mix WAV clips</p></li>
-        <li><strong>Sculpt</strong><span class="workspace-status">Planned</span><p>3D modeling, CAD, and fabrication</p></li>
+        <li data-workspace="sculpt"><button type="button" data-action="workspace:sculpt"><strong>Sculpt</strong><span class="workspace-status"></span></button><p>Inspect, transform and export 3D meshes</p></li>
         <li data-workspace="docs"><button type="button" data-action="workspace:docs"><strong>Docs</strong><span class="workspace-status"></span></button><p>Write and organize styled paragraphs</p></li>
       </ul>
     </section>
@@ -268,6 +269,8 @@ function mount() {
         <button type="button" data-action="audio-place">${icon('plus')}Place WAV…</button>
         <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX as project…</button>
         <small class="muted docs-file-scope">${docxScope}</small>
+        <button type="button" data-action="sculpt-open">${icon('boxes')}Open OBJ as project…</button>
+        <button type="button" data-action="sculpt-place">${icon('plus')}Place OBJ…</button>
         <a data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
       </div>
     </section>
@@ -276,6 +279,8 @@ function mount() {
     <input id="place-png-file" type="file" accept=".png,image/png" hidden>
     <input id="open-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
     <input id="place-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
+    <input id="open-obj-file" type="file" accept=".obj,model/obj" hidden>
+    <input id="place-obj-file" type="file" accept=".obj,model/obj" hidden>
     <input id="open-doc-file" type="file" accept=".txt,.docx,text/plain,${docxMime}" hidden>
     <div class="spacer"></div>
     <div class="chip"><i></i><span id="connection">Saved locally</span></div>${separator}
@@ -284,6 +289,7 @@ function mount() {
     ${button('guide', 'terminal', 'CLI setup')}
     ${progressLink()}
     <div class="export-actions">
+      <button type="button" class="cta" id="sculpt-export" data-action="sculpt-export" aria-label="Export OBJ" hidden>${icon('download')}Export OBJ</button>
       <button type="button" class="cta" id="docs-export" popovertarget="docs-export-menu" aria-label="Export document" hidden>${icon('download')}Export</button>
       <section id="docs-export-menu" popover aria-label="Export saved document">
         <button type="button" data-action="docs-download:txt">Download TXT</button>
@@ -359,6 +365,7 @@ function mount() {
     </div></div><div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
     ${audioStage()}
     ${docsStage()}
+    ${sculptStage()}
     <aside id="inspector" aria-label="Inspector"></aside>
   </div>
   ${videoTransport()}
@@ -381,6 +388,9 @@ function mount() {
   $('#open-wav-file').addEventListener('change', event => loadWav(event, false))
   $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
   $('#open-doc-file').addEventListener('change', importDocs)
+  $('#open-obj-file').addEventListener('change', event => importObj(event, false))
+  $('#place-obj-file').addEventListener('change', event => importObj(event, true))
+  setupSculptViewport()
   let paperWidth
   new ResizeObserver(([entry]) => {
     if (entry.contentRect.width === paperWidth) return
@@ -659,18 +669,19 @@ function syncWorkspace() {
     else control.removeAttribute('aria-current')
     item.querySelector('.workspace-status').textContent = current ? 'Current' : 'Open'
   }
-  const audio = mode === 'audio', video = mode === 'video', docs = mode === 'docs'
-  $('#layers').setAttribute('aria-label', mode === 'canvas' ? 'Artboards' : audio ? 'Audio clips' : docs ? 'Document outline' : 'Layers')
+  const audio = mode === 'audio', video = mode === 'video', docs = mode === 'docs', sculpt = mode === 'sculpt'
+  $('#layers').setAttribute('aria-label', mode === 'canvas' ? 'Artboards' : audio ? 'Audio clips' : docs ? 'Document outline' : sculpt ? 'Mesh geometry' : 'Layers')
   $('#audio-stage').hidden = !audio
   $('#audio-bounce').hidden = !audio
   $('#docs-stage').hidden = $('#docs-export').hidden = !docs
-  $('#stage').hidden = audio || docs
-  $('#artwork-zoom').hidden = audio || docs
+  $('#sculpt-stage').hidden = $('#sculpt-export').hidden = !sculpt
+  $('#stage').hidden = audio || docs || sculpt
+  $('#artwork-zoom').hidden = audio || docs || sculpt
   $('#video-transport').hidden = !video
   $('#video-export').hidden = !video
-  $('#png-settings').hidden = video || audio || docs
-  $('.export-actions [data-board-export]').hidden = video || audio || docs
-  $('#project-menu [data-action="place-png"]').hidden = video || audio || docs
+  $('#png-settings').hidden = video || audio || docs || sculpt
+  $('.export-actions [data-board-export]').hidden = video || audio || docs || sculpt
+  $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   document.title = `Liris ${name} · ${project.name}`
   $('#sheet').dataset.tool = tool
   $('.tools').innerHTML = toolbar()
@@ -762,7 +773,7 @@ function syncBoard() {
     return option.value !== item.id || option.text !== item.name
   })) select.replaceChildren(...boards.map(item => new Option(item.name, item.id)))
   select.value = board.id
-  $('#board-switcher').hidden = mode === 'docs' || mode === 'audio' || mode === 'draw' && !doc.artboards
+  $('#board-switcher').hidden = mode === 'sculpt' || mode === 'docs' || mode === 'audio' || mode === 'draw' && !doc.artboards
   $('#editor').classList.toggle('board-scoped', Boolean(doc.artboards))
   const suffix = doc.artboards ? '?board=' + encodeURIComponent(board.id) : ''
   const filename = doc.artboards ? project.filename.replace(/\.svg$/i, '') + '-' + board.id + '.svg' : project.filename
@@ -2251,6 +2262,688 @@ function docsStage() {
   </section>`
 }
 
+const meshFields = ['x', 'y', 'z', 'rotate_x', 'rotate_y', 'rotate_z', 'scale']
+const meshLabels = {x: 'Position X', y: 'Position Y', z: 'Position Z', rotate_x: 'Rotation X', rotate_y: 'Rotation Y', rotate_z: 'Rotation Z', scale: 'Uniform scale'}
+const meshMaxBytes = 8 * 1024 * 1024
+const meshColors = [[.58,.77,.86], [.85,.64,.44], [.66,.67,.86], [.44,.78,.71], [.85,.55,.62]]
+const meshNumber = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 5})
+const meshCount = new Intl.NumberFormat()
+const meshPercent = new Intl.NumberFormat(undefined, {style: 'percent', maximumFractionDigits: 2})
+let sculptGeometry, sculptLoad, sculptDownload, sculptPlace, sculptDraft, sculptError = '', sculptReadError = ''
+let sculptView = 'shaded', sculptFrame, sculptFrameAsset, sculptRaf = 0, sculptGpu
+const sculptCamera = {azimuth: .63, elevation: .38, zoom: 1, uvZoom: 1}
+const sculptPointers = new Map()
+
+window.addEventListener('beforeunload', event => {
+  if (!sculptDraft) return
+  event.preventDefault()
+  event.returnValue = true
+})
+
+function sculptStage() {
+  return `<section id="sculpt-stage" aria-label="Sculpt workspace" hidden>
+    <header class="sculpt-bar">
+      <div class="sculpt-modes" role="group" aria-label="Viewport display">
+        <button type="button" data-action="sculpt-view:shaded" aria-pressed="true">Shaded</button>
+        <button type="button" data-action="sculpt-view:wire" aria-pressed="false">Wireframe</button>
+        <button type="button" data-action="sculpt-view:uv" aria-pressed="false">UV</button>
+      </div>
+      <div class="ctrl" role="group" aria-label="Viewport controls">
+        ${button('sculpt-zoom:out', 'zoom-out', 'Zoom out')}
+        ${button('sculpt-zoom:in', 'zoom-in', 'Zoom in')}
+        ${button('sculpt-fit', 'maximize-2', 'Fit mesh')}
+      </div>
+    </header>
+    <div class="sculpt-display">
+      <div id="sculpt-viewport" tabindex="0" role="group" aria-label="Mesh viewport" aria-describedby="sculpt-hint" hidden>
+        <canvas id="sculpt-gl" aria-hidden="true"></canvas>
+        <canvas id="sculpt-cpu" aria-hidden="true" hidden></canvas>
+        <svg id="sculpt-axis" aria-hidden="true" viewBox="0 0 72 72">
+          ${['X', 'Y', 'Z'].map((axis, i) => `<g class="sculpt-axis-${i}"><line x1="36" y1="36"></line><text>${axis}</text></g>`).join('')}
+        </svg>
+      </div>
+      <div class="sculpt-empty" id="sculpt-empty" hidden>
+        ${icon('boxes')}<h2>No mesh in this project</h2>
+        <p>Open an OBJ as a new project or place one in this project.</p>
+        <div class="sculpt-empty-actions">
+          <button type="button" data-action="sculpt-open">${icon('folder-open')}Open OBJ…</button>
+          <button type="button" class="cta" data-action="sculpt-place">${icon('plus')}Place OBJ…</button>
+        </div>
+      </div>
+      <div class="sculpt-empty" id="sculpt-loading" hidden>
+        <p id="sculpt-load-message" role="status">Loading mesh…</p>
+        <button type="button" data-action="sculpt-retry" id="sculpt-retry" hidden>Retry preview</button>
+      </div>
+      <p id="sculpt-hint" hidden></p>
+    </div>
+    <p class="sculpt-error" id="sculpt-error" role="alert" hidden></p>
+  </section>`
+}
+
+function sculptSummary() {
+  const mesh = doc.sculpt, summary = mesh?.summary
+  if (!summary) return '<div class="block"><p class="muted">Open or place a Wavefront OBJ to inspect its geometry.</p></div>'
+  const {vertices, triangles, materials, bounds, uv_tiles: tiles, overlap_ratio: overlap} = summary
+  const dimensions = bounds.max.map((value, index) => meshNumber.format(value - bounds.min[index])).join(' × ')
+  return `<div class="sculpt-summary block"><div class="sculpt-mesh-title">${icon('boxes')}<strong>Mesh</strong></div>
+    <dl><div><dt>Vertices</dt><dd>${meshCount.format(vertices)}</dd></div><div><dt>Triangles</dt><dd>${meshCount.format(triangles)}</dd></div>
+      <div class="sculpt-dimensions"><dt>Bounds</dt><dd>${escape(dimensions)}</dd></div><div><dt>Materials</dt><dd>${meshCount.format(materials.length)}</dd></div></dl>
+    ${materials.length ? `<details ${materials.length <= 5 ? 'open' : ''}><summary>Material names</summary><ul>${materials.map((name, index) => {
+      const rgb = meshColors[index % meshColors.length].map(value => Math.round(255 * value)).join(',')
+      return `<li><i style="--material:rgb(${rgb})"></i>${escape(name)}</li>`
+    }).join('')}</ul></details>` : ''}
+  </div>
+  <div class="sculpt-summary block"><h3>UV layout</h3>
+    <dl><div><dt>Mapping</dt><dd>${summary.uv_generated ? 'Generated' : 'From OBJ'}</dd></div>
+      <div><dt>Outside base tile</dt><dd>${meshCount.format(summary.uv_out_of_range)}</dd></div>
+      <div><dt>Zero-area triangles</dt><dd>${meshCount.format(summary.zero_area_uv_triangles)}</dd></div>
+      <div><dt>Overlap</dt><dd>${overlap == null ? 'Unavailable' : escape(meshPercent.format(overlap))}</dd></div></dl>
+    <p class="sculpt-tiles"><strong>Tiles</strong> ${tiles.length ? escape(tiles.join(', ')) : 'None'}</p>
+  </div>`
+}
+
+function sculptInspector() {
+  const draft = sculptDraft, mesh = doc.sculpt
+  if (!mesh && !draft) return '<div class="block"><p class="muted">Mesh transforms appear after you add an OBJ.</p></div>'
+  const stale = draft && (draft.revision !== doc.revision || draft.asset !== mesh?.asset)
+  const differentMesh = draft && draft.asset !== mesh?.asset
+  const field = id => `<label for="sculpt-${id}"><span>${id.split('_').at(-1).toUpperCase()}</span>
+    <input type="number" id="sculpt-${id}" name="${id}" step="any" required inputmode="decimal"
+      aria-label="${meshLabels[id]}" value="${escape(draft?.fields[id] ?? mesh?.transform[id] ?? '')}"></label>`
+  return `<form id="sculpt-transform" class="block">
+    <fieldset ${differentMesh ? 'disabled' : ''}><legend>Position</legend><div class="sculpt-triple">${meshFields.slice(0,3).map(field).join('')}</div></fieldset>
+    <fieldset ${differentMesh ? 'disabled' : ''}><legend>Rotation (degrees)</legend><div class="sculpt-triple">${meshFields.slice(3,6).map(field).join('')}</div></fieldset>
+    <label class="sculpt-scale" for="sculpt-scale">Uniform scale<input type="number" id="sculpt-scale" name="scale"
+      step="any" required inputmode="decimal" value="${escape(draft?.fields.scale ?? mesh?.transform.scale ?? '')}" ${differentMesh ? 'disabled' : ''}></label>
+    ${stale ? `<div class="sculpt-conflict" role="status">
+      <strong>${differentMesh ? 'The mesh changed' : 'A newer revision was saved'}</strong>
+      ${differentMesh ? '<p>Discard this draft to edit the current mesh.</p>' :
+        `<dl>${Object.keys(draft.fields).map(id => `<div><dt>${meshLabels[id]}</dt><dd>${escape(mesh.transform[id])}</dd></div>`).join('')}</dl>
+         <p>These are the saved values for your edited fields.</p><button type="button" data-action="sculpt-review">Review and keep draft</button>`}
+    </div>` : ''}
+    <div class="sculpt-form-actions"><button type="submit" class="cta" aria-label="Apply mesh transform" ${!draft || stale || busy ? 'disabled' : ''}>Apply</button>
+      <button type="button" data-action="sculpt-discard" ${draft ? '' : 'hidden'}>Discard</button></div>
+  </form>
+  ${mesh ? `<div class="block"><button type="button" class="sculpt-remove" data-action="sculpt-remove" ${draft ? 'disabled' : ''}>${icon('trash-2')}Remove mesh</button></div>` : ''}`
+}
+
+function sculptPanels(left, right, focused) {
+  const input = focused?.closest('#sculpt-transform') && focused.name
+  left.innerHTML = `<div class="panelhead"><h3>Geometry</h3></div>${sculptSummary()}`
+  right.innerHTML = `<div class="tabs"><button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Transform</button>
+    <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Geometry</button></div>
+    ${tab === 'layers' ? sculptSummary() : sculptInspector()}`
+  if (input) right.querySelector(`[name="${CSS.escape(input)}"]`)?.focus({preventScroll: true})
+  syncSculptStage()
+}
+
+function syncSculptStage() {
+  const mesh = doc.sculpt
+  $('#sculpt-export').disabled = !mesh || Boolean(sculptDownload)
+  $('#sculpt-export').title = sculptDraft ? 'Export saved mesh. Unapplied transforms are excluded.' : 'Download Wavefront OBJ'
+  const place = $('#project-menu [data-action="sculpt-place"]')
+  place.disabled = Boolean(mesh) || importing
+  const ready = Boolean(mesh && sculptGeometry)
+  $('#sculpt-empty').hidden = Boolean(mesh)
+  $('#sculpt-loading').hidden = !mesh || ready
+  $('#sculpt-load-message').textContent = sculptReadError || 'Loading mesh…'
+  $('#sculpt-retry').hidden = !sculptReadError
+  $('#sculpt-viewport').hidden = !ready
+  $('#sculpt-hint').hidden = !ready
+  for (const control of document.querySelectorAll('.sculpt-bar [data-action]')) {
+    control.disabled = !ready
+    if (control.dataset.action.startsWith('sculpt-view:')) control.setAttribute('aria-pressed', String(control.dataset.action === 'sculpt-view:' + sculptView))
+  }
+  $('#sculpt-error').hidden = !sculptError
+  $('#sculpt-error').textContent = sculptError
+  if (ready) scheduleSculptRender()
+}
+
+const meshKey = mesh => mesh && JSON.stringify([mesh.asset, mesh.transform])
+
+async function loadSculptGeometry(retry = false) {
+  if (mode !== 'sculpt') return
+  const mesh = doc.sculpt, key = meshKey(mesh), revision = doc.revision
+  if (sculptLoad && !retry && sculptLoad.key === key && sculptLoad.revision === revision) return
+  if (sculptGeometry?.key === key && !retry) return
+  sculptLoad?.controller.abort()
+  sculptLoad = null
+  sculptGeometry = null
+  sculptReadError = ''
+  if (!mesh) { syncSculptStage(); return }
+  const controller = new AbortController()
+  sculptLoad = {controller, key, revision}
+  syncSculptStage()
+  try {
+    const data = await request(`${projectPrefix}/mesh.json?revision=${revision}`, {signal: controller.signal})
+    if (controller.signal.aborted || mode !== 'sculpt' || key !== meshKey(doc.sculpt)) return
+    sculptGeometry = {data, key, asset: mesh.asset}
+    if (mesh.asset !== sculptFrameAsset || !sculptFrame) fitSculpt(true)
+    syncSculptStage()
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      sculptReadError = error.message || 'Could not load the mesh preview.'
+      syncSculptStage()
+    }
+  } finally {
+    if (sculptLoad?.controller === controller) sculptLoad = null
+  }
+}
+
+function leaveSculpt() {
+  sculptLoad?.controller.abort()
+  sculptLoad = null
+  sculptDownload?.abort()
+  sculptPointers.clear()
+  $('#sculpt-viewport').classList.remove('orbiting')
+}
+
+function rememberSculptEdit(input) {
+  if (!input.closest('#sculpt-transform')) return false
+  if (!doc.sculpt || !meshFields.includes(input.name)) return true
+  sculptDraft ||= {revision: doc.revision, asset: doc.sculpt.asset, fields: {}}
+  if (sculptDraft.revision === doc.revision && input.value !== '' && Number(input.value) === doc.sculpt.transform[input.name]) {
+    delete sculptDraft.fields[input.name]
+  } else {
+    sculptDraft.fields[input.name] = input.value
+  }
+  if (!Object.keys(sculptDraft.fields).length) sculptDraft = null
+  const apply = $('#sculpt-transform button[type="submit"]')
+  apply.disabled = !sculptDraft || sculptDraft.revision !== doc.revision
+  $('[data-action="sculpt-discard"]').hidden = !sculptDraft
+  const remove = $('#inspector [data-action="sculpt-remove"]')
+  if (remove) remove.disabled = Boolean(sculptDraft)
+  sculptError = ''
+  syncSculptStage()
+  return true
+}
+
+async function applySculptTransform(form) {
+  const draft = sculptDraft
+  if (!draft || busy || draft.revision !== doc.revision || draft.asset !== doc.sculpt?.asset) return
+  const fields = Object.fromEntries(Object.entries(draft.fields).map(([id, value]) => [id, value === '' ? NaN : Number(value)]))
+  if (Object.values(fields).some(value => !Number.isFinite(value)) || fields.scale <= 0) {
+    setSculptError('Enter finite values and a scale greater than zero.')
+    return
+  }
+  for (const control of form.elements) control.disabled = true
+  if (await apply([{op: 'set_mesh', ...fields}], draft.revision, setSculptError) && sculptDraft === draft) sculptDraft = null
+  if (mode === 'sculpt') panels()
+}
+
+function setSculptError(message) {
+  say(message)
+  if (mode === 'sculpt') {
+    sculptError = message
+    syncSculptStage()
+  }
+}
+
+function chooseObj(action) {
+  if (busy || importing || drag) return
+  const place = action === 'sculpt-place'
+  if (place && doc.sculpt) return
+  if (place) sculptPlace = {revision: doc.revision}
+  const menu = $('#project-menu')
+  if (menu.matches(':popover-open')) menu.hidePopover()
+  $(place ? '#place-obj-file' : '#open-obj-file').click()
+}
+
+async function importObj(event, place) {
+  const input = event.currentTarget, file = input.files[0], placement = sculptPlace
+  input.value = ''
+  if (place) sculptPlace = null
+  if (!file || importing || busy || place && !placement) return
+  if (!/\.obj$/i.test(file.name) || !file.size || file.size > meshMaxBytes) {
+    setSculptError('Choose a nonempty OBJ file of at most 8 MiB.')
+    return
+  }
+  importing = true
+  sculptError = ''
+  const options = {method: 'POST', headers: {'Content-Type': 'text/plain', 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file}
+  try {
+    if (!place) {
+      const created = await request('/import-obj', options)
+      if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
+      location.assign(created.url + boardHash('sculpt'))
+    } else {
+      busy = true
+      connection('Placing mesh…')
+      let placed = false
+      try {
+        await request(projectPrefix + '/place-obj?' + new URLSearchParams(placement), options)
+        placed = true
+      } catch (error) {
+        setSculptError(error.message)
+      }
+      await reloadState()
+      if (placed && mode !== 'sculpt') changeView('sculpt', activeBoard().id, 'pushState')
+      connection('Saved locally')
+    }
+  } catch (error) {
+    setSculptError(error.message)
+    if (place) connection('Disconnected', true)
+  } finally {
+    importing = false
+    if (place) busy = false
+    if (mode === 'sculpt') syncSculptStage()
+  }
+}
+
+async function exportObj() {
+  if (!doc.sculpt || sculptDownload || mode !== 'sculpt') return
+  const controller = new AbortController()
+  sculptDownload = controller
+  sculptError = ''
+  syncSculptStage()
+  try {
+    const response = await fetch(`${projectPrefix}/export.obj?revision=${doc.revision}`, {signal: controller.signal})
+    if (!response.ok) await jsonReply(response)
+    const blob = await response.blob()
+    if (!controller.signal.aborted) saveDownload(blob, project.filename.replace(/\.svg$/i, '') + '.obj')
+  } catch (error) {
+    if (!controller.signal.aborted) setSculptError(error.message)
+  } finally {
+    if (sculptDownload === controller) sculptDownload = null
+    if (mode === 'sculpt') syncSculptStage()
+  }
+}
+
+async function sculptAction(action, value) {
+  if (action === 'sculpt-open' || action === 'sculpt-place') { chooseObj(action); return }
+  if (mode !== 'sculpt') return
+  if (action === 'sculpt-view' && ['shaded', 'wire', 'uv'].includes(value)) {
+    sculptView = value
+    syncSculptStage()
+  } else if (action === 'sculpt-fit') fitSculpt()
+  else if (action === 'sculpt-zoom') zoomSculpt(value === 'in' ? 1.2 : 1 / 1.2)
+  else if (action === 'sculpt-retry') loadSculptGeometry(true)
+  else if (action === 'sculpt-export') exportObj()
+  else if (action === 'sculpt-discard') {
+    sculptDraft = null
+    sculptError = ''
+    panels()
+  } else if (action === 'sculpt-review' && sculptDraft?.asset === doc.sculpt?.asset) {
+    sculptDraft.revision = doc.revision
+    panels()
+    $('#sculpt-transform [type=submit]')?.focus()
+  } else if (action === 'sculpt-remove' && doc.sculpt && !sculptDraft && !busy) {
+    sculptError = ''
+    await apply([{op: 'remove_mesh'}], doc.revision, setSculptError)
+  }
+}
+
+const dotMesh = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+const meshAxes = () => {
+  const {azimuth, elevation} = sculptCamera, cy = Math.cos(azimuth), sy = Math.sin(azimuth)
+  const cp = Math.cos(elevation), sp = Math.sin(elevation)
+  return [[cy, 0, -sy], [-sy * sp, cp, -cy * sp], [sy * cp, sp, cy * cp]]
+}
+const meshLights = [[.436, .873, .218], [-.845, .507, .169], [.183, .365, -.913]]
+
+function fitSculpt(resetOrbit = false) {
+  if (!sculptGeometry) return
+  if (resetOrbit || sculptView !== 'uv') {
+    const {min, max} = sculptGeometry.data.bounds
+    const center = max.map((value, i) => value / 2 + min[i] / 2)
+    const radius = Math.hypot(...max.map((value, i) => value / 2 - min[i] / 2)) || 1
+    sculptFrame = {center, radius, floor: (min[1] - center[1]) / radius}
+    sculptFrameAsset = sculptGeometry.asset
+  }
+  if (resetOrbit) {
+    sculptCamera.azimuth = .63
+    sculptCamera.elevation = .38
+  }
+  if (resetOrbit || sculptView !== 'uv') sculptCamera.zoom = 1
+  if (resetOrbit || sculptView === 'uv') sculptCamera.uvZoom = 1
+  scheduleSculptRender()
+}
+
+function zoomSculpt(factor) {
+  if (!sculptGeometry) return
+  const field = sculptView === 'uv' ? 'uvZoom' : 'zoom'
+  sculptCamera[field] = Math.min(12, Math.max(.25, sculptCamera[field] * factor))
+  scheduleSculptRender()
+}
+
+function orbitSculpt(dx, dy) {
+  if (!sculptGeometry || sculptView === 'uv') return
+  sculptCamera.azimuth = (sculptCamera.azimuth - dx) % (2 * Math.PI)
+  sculptCamera.elevation = Math.min(1.54, Math.max(-1.54, sculptCamera.elevation + dy))
+  scheduleSculptRender()
+}
+
+function setupSculptViewport() {
+  const view = $('#sculpt-viewport')
+  new ResizeObserver(scheduleSculptRender).observe(view)
+  view.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    const arrows = {ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, .12], ArrowDown: [0, -.12]}
+    if (Object.hasOwn(arrows, event.key)) orbitSculpt(...arrows[event.key])
+    else if (event.key === '+' || event.key === '=') zoomSculpt(1.2)
+    else if (event.key === '-') zoomSculpt(1 / 1.2)
+    else if (event.key === 'Home') fitSculpt()
+    else return
+    event.preventDefault()
+    event.stopPropagation()
+  })
+  view.addEventListener('wheel', event => {
+    if (!sculptGeometry || event.ctrlKey) return
+    event.preventDefault()
+    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1)
+    zoomSculpt(Math.exp(-Math.max(-180, Math.min(180, delta)) * .002))
+  }, {passive: false})
+  view.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || sculptPointers.size >= 2 || !sculptGeometry) return
+    view.focus({preventScroll: true})
+    sculptPointers.set(event.pointerId, [event.clientX, event.clientY])
+    view.setPointerCapture(event.pointerId)
+    view.classList.add('orbiting')
+  })
+  view.addEventListener('pointermove', event => {
+    const previous = sculptPointers.get(event.pointerId)
+    if (!previous) return
+    const next = [event.clientX, event.clientY]
+    sculptPointers.set(event.pointerId, next)
+    if (sculptPointers.size === 2) {
+      const other = [...sculptPointers.entries()].find(([id]) => id !== event.pointerId)[1]
+      const distance = point => Math.hypot(point[0] - other[0], point[1] - other[1])
+      if (distance(previous) > 1) zoomSculpt(distance(next) / distance(previous))
+    } else orbitSculpt((next[0] - previous[0]) * .008, (next[1] - previous[1]) * .008)
+  })
+  const release = event => {
+    sculptPointers.delete(event.pointerId)
+    view.classList.toggle('orbiting', sculptPointers.size > 0)
+  }
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) view.addEventListener(event, release)
+  $('#sculpt-gl').addEventListener('webglcontextlost', event => {
+    event.preventDefault()
+    sculptGpu = false
+    scheduleSculptRender()
+  })
+  $('#sculpt-gl').addEventListener('webglcontextrestored', () => {
+    sculptGpu = undefined
+    scheduleSculptRender()
+  })
+}
+
+function scheduleSculptRender() {
+  if (mode !== 'sculpt' || !sculptGeometry || sculptRaf) return
+  sculptRaf = requestAnimationFrame(() => {
+    sculptRaf = 0
+    if (mode === 'sculpt' && sculptGeometry) renderSculpt()
+  })
+}
+
+function sculptGL(canvas) {
+  const gl = canvas.getContext('webgl2', {alpha: true, antialias: true, premultipliedAlpha: false})
+  if (!gl) return false
+  const program = gl.createProgram()
+  function addShader(type, source) {
+    const shader = gl.createShader(type)
+    gl.shaderSource(shader, source)
+    gl.compileShader(shader)
+    const ok = gl.getShaderParameter(shader, gl.COMPILE_STATUS)
+    if (ok) gl.attachShader(program, shader)
+    gl.deleteShader(shader)
+    return ok
+  }
+  const vertex = `#version 300 es
+    layout(location=0) in vec3 point;
+    layout(location=1) in vec3 normal;
+    layout(location=2) in vec3 color;
+    uniform vec3 rightAxis, upAxis, depthAxis;
+    uniform vec2 fit;
+    out vec3 baseColor, lightingNormal, edges;
+    void main() {
+      gl_Position = vec4(dot(point,rightAxis)*fit.x, dot(point,upAxis)*fit.y, -dot(point,depthAxis)*.07, 1.);
+      baseColor = color;
+      lightingNormal = normal;
+      int i = gl_VertexID % 3;
+      edges = vec3(i == 0, i == 1, i == 2);
+    }`
+  const fragment = `#version 300 es
+    precision highp float;
+    in vec3 baseColor, lightingNormal, edges;
+    uniform int pass;
+    out vec4 pixel;
+    void main() {
+      if (pass == 0) {
+        pixel = vec4(baseColor, .48);
+      } else if (pass == 2) {
+        vec3 aa = smoothstep(vec3(0.), fwidth(edges) * 1.35, edges);
+        float strength = 1. - min(min(aa.x,aa.y),aa.z);
+        if (strength < .05) discard;
+        pixel = vec4(.62,.85,.94,strength);
+      } else {
+        vec3 n = normalize(lightingNormal) * (gl_FrontFacing ? 1. : -1.);
+        float key = max(0., dot(n, vec3(.436,.873,.218)));
+        float fill = max(0., dot(n, vec3(-.845,.507,.169)));
+        float rim = max(0., dot(n, vec3(.183,.365,-.913)));
+        pixel = vec4(baseColor * (.32 + .54*key + .19*fill + .17*rim), 1.);
+      }
+    }`
+  if (!addShader(gl.VERTEX_SHADER, vertex) || !addShader(gl.FRAGMENT_SHADER, fragment)) { gl.deleteProgram(program); return false }
+  gl.linkProgram(program)
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { gl.deleteProgram(program); return false }
+  return {gl, program, mesh: gl.createBuffer(), grid: gl.createBuffer(),
+    loc: Object.fromEntries(['rightAxis', 'upAxis', 'depthAxis', 'fit', 'pass'].map(name => [name, gl.getUniformLocation(program, name)]))}
+}
+
+function sculptGrid(frame) {
+  const grid = []
+  for (let step = -10; step <= 10; step++) {
+    const p = step / 5, color = step === 0 ? [.47,.59,.66] : [.32,.39,.46]
+    for (const point of [[p,frame.floor,-2], [p,frame.floor,2], [-2,frame.floor,p], [2,frame.floor,p]]) {
+      grid.push(...point, 0, 1, 0, ...color)
+    }
+  }
+  return grid
+}
+
+function sculptPosition(point) {
+  return point.map((value, axis) => (value - sculptFrame.center[axis]) / sculptFrame.radius)
+}
+
+function drawSculptGL(gpu, width, height, axes, scale) {
+  const {gl, program, loc} = gpu
+  const data = sculptGeometry.data
+  if (gpu.data !== data || gpu.frame !== sculptFrame) {
+    const vertices = new Float32Array(data.triangles.length * 27)
+    const positions = data.positions.map(sculptPosition)
+    let offset = 0
+    for (let i = 0; i < data.triangles.length; i++) {
+      const color = meshColors[(data.material_indices[i] || 0) % meshColors.length]
+      for (const index of data.triangles[i]) {
+        vertices.set(positions[index], offset)
+        vertices.set(data.normals[index], offset + 3)
+        vertices.set(color, offset + 6)
+        offset += 9
+      }
+    }
+    const grid = sculptGrid(sculptFrame)
+    gl.bindBuffer(gl.ARRAY_BUFFER, gpu.mesh)
+    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW)
+    gl.bindBuffer(gl.ARRAY_BUFFER, gpu.grid)
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(grid), gl.STATIC_DRAW)
+    gpu.data = data
+    gpu.frame = sculptFrame
+    gpu.gridCount = grid.length / 9
+  }
+  gl.viewport(0, 0, width, height)
+  gl.clearColor(0, 0, 0, 0)
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+  gl.useProgram(program)
+  gl.uniform3fv(loc.rightAxis, axes[0])
+  gl.uniform3fv(loc.upAxis, axes[1])
+  gl.uniform3fv(loc.depthAxis, axes[2])
+  gl.uniform2f(loc.fit, scale * 2 / width, scale * 2 / height)
+  gl.enable(gl.BLEND)
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+  gl.enable(gl.DEPTH_TEST)
+  gl.depthFunc(gl.LEQUAL)
+  const draw = (buffer, pass, mode, count) => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
+    for (let i = 0; i < 3; i++) {
+      gl.enableVertexAttribArray(i)
+      gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, i * 12)
+    }
+    gl.uniform1i(loc.pass, pass)
+    gl.drawArrays(mode, 0, count)
+  }
+  draw(gpu.grid, 0, gl.LINES, gpu.gridCount)
+  const count = data.triangles.length * 3
+  if (sculptView === 'wire') {
+    gl.colorMask(false, false, false, false)
+    draw(gpu.mesh, 1, gl.TRIANGLES, count)
+    gl.colorMask(true, true, true, true)
+    draw(gpu.mesh, 2, gl.TRIANGLES, count)
+  } else draw(gpu.mesh, 1, gl.TRIANGLES, count)
+}
+
+function drawSculptCPU(ctx, width, height, axes, scale) {
+  const {triangles, positions, normals, material_indices: materials} = sculptGeometry.data
+  const project = point => [width / 2 + dotMesh(point, axes[0]) * scale, height / 2 - dotMesh(point, axes[1]) * scale, dotMesh(point, axes[2])]
+  const grid = sculptGrid(sculptFrame)
+  ctx.lineWidth = 1
+  ctx.strokeStyle = '#63778460'
+  ctx.beginPath()
+  for (let i = 0; i < grid.length; i += 18) {
+    const [x, y] = project(grid.slice(i, i + 3)), [a, b] = project(grid.slice(i + 9, i + 12))
+    ctx.moveTo(x, y)
+    ctx.lineTo(a, b)
+  }
+  ctx.stroke()
+  const points = positions.map(point => project(sculptPosition(point)))
+  const faces = []
+  const step = Math.max(1, Math.ceil(triangles.length / 20000))
+  for (let i = 0; i < triangles.length; i += step) {
+    const face = triangles[i]
+    faces.push({face, material: materials[i] || 0, depth: face.reduce((sum, index) => sum + points[index][2], 0)})
+  }
+  faces.sort((a, b) => a.depth - b.depth)
+  for (const {face, material} of faces) {
+    const [a, b, c] = face.map(index => points[index])
+    const normal = [0, 1, 2].map(axis => face.reduce((sum, index) => sum + normals[index][axis], 0))
+    const length = Math.hypot(...normal) || 1
+    const sign = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0 ? -1 : 1
+    const n = normal.map(value => value * sign / length)
+    const light = .32 + meshLights.reduce((sum, vector, i) => sum + [.54,.19,.17][i] * Math.max(0, dotMesh(n, vector)), 0)
+    const color = meshColors[material % meshColors.length].map(value => Math.round(value * light * 255))
+    ctx.fillStyle = 'rgb(' + color.join(',') + ')'
+    ctx.strokeStyle = sculptView === 'wire' ? '#9acfe3' : ctx.fillStyle
+    ctx.beginPath()
+    ctx.moveTo(...a.slice(0, 2))
+    ctx.lineTo(...b.slice(0, 2))
+    ctx.lineTo(...c.slice(0, 2))
+    ctx.closePath()
+    if (sculptView !== 'wire') ctx.fill()
+    ctx.stroke()
+  }
+  return step > 1
+}
+
+function drawSculptUV(ctx, width, height, dpr) {
+  const {uvs, triangles} = sculptGeometry.data
+  let box = sculptGeometry.uvBox
+  if (!box) {
+    box = [0, 0, 1, 1]
+    for (const [u, v] of uvs) {
+      box[0] = Math.min(box[0], u)
+      box[1] = Math.min(box[1], v)
+      box[2] = Math.max(box[2], u)
+      box[3] = Math.max(box[3], v)
+    }
+    sculptGeometry.uvBox = box
+  }
+  const center = [box[0] / 2 + box[2] / 2, box[1] / 2 + box[3] / 2]
+  const scale = .83 * Math.min(width / (box[2] - box[0]), height / (box[3] - box[1])) * sculptCamera.uvZoom
+  const x = u => width / 2 + (u - center[0]) * scale
+  const y = v => height / 2 - (v - center[1]) * scale
+  const bounds = [center[0] - width / (2 * scale), center[1] - height / (2 * scale),
+    center[0] + width / (2 * scale), center[1] + height / (2 * scale)]
+  const step = Math.max(1, Math.ceil(36 * dpr / scale))
+  ctx.fillStyle = '#4a80a128'
+  ctx.fillRect(x(0), y(1), scale, scale)
+  ctx.lineWidth = dpr
+  ctx.strokeStyle = '#6377847d'
+  ctx.fillStyle = '#b9cdd7'
+  ctx.font = `${11 * dpr}px monospace`
+  ctx.beginPath()
+  for (let i = Math.ceil(bounds[0] / step) * step, count = 0; i <= bounds[2] && count < 300; i += step, count++) {
+    ctx.moveTo(x(i), 0)
+    ctx.lineTo(x(i), height)
+    ctx.fillText(String(i), x(i) + 4 * dpr, height - 9 * dpr)
+  }
+  for (let i = Math.ceil(bounds[1] / step) * step, count = 0; i <= bounds[3] && count < 300; i += step, count++) {
+    ctx.moveTo(0, y(i))
+    ctx.lineTo(width, y(i))
+    ctx.fillText(String(i), 6 * dpr, y(i) - 4 * dpr)
+  }
+  ctx.stroke()
+  ctx.strokeStyle = '#8bd8eecb'
+  ctx.lineWidth = Math.max(1, dpr * .8)
+  ctx.beginPath()
+  for (const [a, b, c] of triangles) {
+    ctx.moveTo(x(uvs[a][0]), y(uvs[a][1]))
+    ctx.lineTo(x(uvs[b][0]), y(uvs[b][1]))
+    ctx.lineTo(x(uvs[c][0]), y(uvs[c][1]))
+    ctx.closePath()
+  }
+  ctx.stroke()
+  if (scale >= 64 * dpr) {
+    for (let u = Math.max(0, Math.floor(bounds[0])); u <= Math.min(9, bounds[2]); u++) {
+      for (let v = Math.max(0, Math.floor(bounds[1])), count = 0; v <= bounds[3] && count < 300; v++, count++) {
+        const label = String(1001 + u + v * 10), left = x(u) + 6 * dpr, top = y(v + 1) + 5 * dpr
+        ctx.fillStyle = '#151e2ae8'
+        ctx.fillRect(left, top, ctx.measureText(label).width + 8 * dpr, 16 * dpr)
+        ctx.fillStyle = '#cfe2eb'
+        ctx.fillText(label, left + 4 * dpr, top + 12 * dpr)
+      }
+    }
+  }
+}
+
+function renderSculpt() {
+  const view = $('#sculpt-viewport'), axis = $('#sculpt-axis')
+  if (view.hidden || !sculptFrame) return
+  const uv = sculptView === 'uv', glCanvas = $('#sculpt-gl'), cpuCanvas = $('#sculpt-cpu')
+  if (!uv && sculptGpu === undefined) sculptGpu = sculptGL(glCanvas)
+  const gpu = !uv && sculptGpu
+  glCanvas.hidden = !gpu
+  cpuCanvas.hidden = Boolean(gpu)
+  axis.toggleAttribute('hidden', uv)
+  const canvas = gpu ? glCanvas : cpuCanvas
+  const dpr = Math.min(2, devicePixelRatio || 1)
+  const width = Math.max(1, Math.round(view.clientWidth * dpr)), height = Math.max(1, Math.round(view.clientHeight * dpr))
+  if (canvas.width !== width) canvas.width = width
+  if (canvas.height !== height) canvas.height = height
+  const axes = meshAxes()
+  const scale = Math.min(width, height) * .40 * sculptCamera.zoom
+  let sampled = false
+  if (gpu) drawSculptGL(gpu, width, height, axes, scale)
+  else {
+    const ctx = canvas.getContext('2d')
+    if (ctx) {
+      ctx.clearRect(0, 0, width, height)
+      if (uv) drawSculptUV(ctx, width, height, dpr)
+      else sampled = drawSculptCPU(ctx, width, height, axes, scale)
+    }
+  }
+  for (let i = 0; !uv && i < 3; i++) {
+    const group = axis.children[i], line = group.firstElementChild, text = line.nextElementSibling
+    const x = 36 + axes[0][i] * 21, y = 36 - axes[1][i] * 21
+    line.setAttribute('x2', x)
+    line.setAttribute('y2', y)
+    text.setAttribute('x', 36 + axes[0][i] * 28)
+    text.setAttribute('y', 36 - axes[1][i] * 28)
+  }
+  const hint = $('#sculpt-hint')
+  const message = uv ? 'UV coordinates · Scroll or pinch to zoom' : 'Drag to orbit · Scroll or pinch to zoom'
+  const fallback = !uv && !gpu ? (sampled ? ' · Simplified preview' : ' · Software preview') : ''
+  if (hint.textContent !== message + fallback) hint.textContent = message + fallback
+}
+
 function panels() {
   const left = $('#layers'), right = $('#inspector')
   const focused = document.activeElement
@@ -2268,7 +2961,9 @@ function panels() {
   const videoForm = focused?.closest('[data-video-settings], [data-video-key]')
   const videoField = videoForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
   const scroll = [left.scrollTop, right.scrollTop]
-  if (mode === 'docs') {
+  if (mode === 'sculpt') {
+    sculptPanels(left, right, focused)
+  } else if (mode === 'docs') {
     renderDocs()
   } else if (mode === 'audio') {
     left.innerHTML = audioList()
@@ -2339,9 +3034,9 @@ function panels() {
       || (focused.closest('.layer-controls') ? controls?.querySelector('button:enabled') || controls : null)
     replacement?.focus({preventScroll: true})
   }
-  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? audioClips().length : mode === 'docs' ? paragraphs().length : doc.layers.length
-  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? 'clip' : mode === 'docs' ? 'paragraph' : 'layer'
-  $('#count').textContent = `${count} ${item}${count === 1 ? '' : 's'}`
+  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? audioClips().length : mode === 'docs' ? paragraphs().length : mode === 'sculpt' ? Number(Boolean(doc.sculpt)) : doc.layers.length
+  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? 'clip' : mode === 'docs' ? 'paragraph' : mode === 'sculpt' ? 'mesh' : 'layer'
+  $('#count').textContent = `${count} ${item}${count === 1 ? '' : item === 'mesh' ? 'es' : 's'}`
   syncBoard()
   $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
 }
@@ -2682,6 +3377,7 @@ function view() {
 }
 
 function draw() {
+  if (mode === 'sculpt') { loadSculptGeometry(); return }
   if (mode === 'audio' || mode === 'docs') return
   const board = activeBoard()
   const {width, height} = board
@@ -3182,6 +3878,9 @@ function update(next) {
     audioMix = null
   }
   doc = next
+  if (!doc.sculpt && !sculptDraft) sculptFrameAsset = null
+  const meshPlace = $('#project-menu [data-action="sculpt-place"]')
+  meshPlace.disabled = Boolean(doc.sculpt)
   audioHead = Math.min(audioHead, audioLength())
   audioClipId = currentAudioClip()?.id
   for (const key of audioDrafts.keys()) {
@@ -3398,6 +4097,7 @@ async function applyRasterAdjustment(form, reset) {
 
 document.addEventListener('input', event => {
   if (event.target.id === 'docs-text') { writeDocsDraft('text', event.target.value); return }
+  if (rememberSculptEdit(event.target)) return
   const input = event.target
   if (rememberAudioEdit(input)) return
   if (rememberVideoEdit(input)) return
@@ -3423,6 +4123,11 @@ document.addEventListener('input', event => {
 
 document.addEventListener('submit', async event => {
   const form = event.target
+  if (form.id === 'sculpt-transform') {
+    event.preventDefault()
+    await applySculptTransform(form)
+    return
+  }
   if (form.dataset.audioEdit) {
     event.preventDefault()
     editAudioClip(form)
@@ -3489,6 +4194,15 @@ function cliCommands(cli, filePath, shell) {
   const command = (verb, ...args) => commandFor(mode, verb, filePath, ...args)
   const render = command('render', pngFilename(), ...(doc.artboards ? ['--board', activeBoard().id] : []),
     '--scale', '1', ...(mode === 'video' && doc.timeline ? ['--frame', String(videoFrame)] : []))
+  if (mode === 'sculpt') return [
+    commandFor('sculpt', 'import', 'new-mesh.json', 'source.obj'),
+    command('inspect'),
+    ...(doc.sculpt ? [
+      command('mesh'),
+      command('set-mesh', '--rotate-y', '30', '--if-revision', String(doc.revision)),
+      command('export', 'mesh.obj'),
+    ] : [command('place', 'source.obj', '--if-revision', String(doc.revision))]),
+  ].join('\n')
   if (mode === 'docs') return [
     commandFor('docs', 'new', 'new-document.json'),
     commandFor('docs', 'import', 'imported-document.json', 'source.txt'),
@@ -3574,7 +4288,8 @@ async function setup() {
       ${mode === 'video' && doc.timeline ? '<p>Animated PNG and numbered sequence examples use an inclusive zero-based range. The sequence writes to a new directory.</p>' : ''}
       ${mode === 'audio' ? '<p>Replace <code>source.wav</code> with your PCM16 WAV. Positions use zero-based sample frames. Bounce writes the stereo mix to a new WAV.</p>' : ''}
       ${mode === 'photo' ? '<p>Replace <code>source.png</code> with your PNG. Import creates a new project. Place adds an image to this project at the active artboard origin.</p>' : ''}
-      <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown. Render saves a PNG to a new file.</p>
+      ${mode === 'sculpt' ? '<p>Import opens an OBJ in a new project. Place adds one mesh to this project. Export writes a triangulated OBJ to a new file.</p>' : ''}
+      <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown.${['canvas', 'draw', 'photo', 'video'].includes(mode) ? ' Render saves a PNG to a new file.' : ''}</p>
       <label class="guide-shell">Shell <select id="guide-shell">
         <option value="posix">POSIX shell (bash, zsh, or WSL)</option>
         <option value="powershell">PowerShell</option>
@@ -3628,6 +4343,7 @@ document.addEventListener('click', async event => {
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'open-png' || action === 'place-png') choosePng(action)
+  else if (action.startsWith('sculpt-')) sculptAction(action, value)
   else if (action.startsWith('docs-')) docsAction(action, value, control)
   else if (action.startsWith('audio-')) audioAction(action, value)
   else if (action.startsWith('video-')) videoAction(action, value)

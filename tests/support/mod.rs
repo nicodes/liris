@@ -102,3 +102,5 @@ pub fn decode_pcm16(wav: &[u8]) -> (u16, u32, Vec<i16>) {
         .collect();
     (u16_at(22), u32_at(24), samples)
 }
+
+pub const TRIANGLE_OBJ: &[u8] = b"o Peak\nv 0 0 0\nv 2 0 0\nv 0 2 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nusemtl Stone\nf 1/1/1 2/2/1 3/3/1\n";

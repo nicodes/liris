@@ -28,8 +28,8 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
     AnimationOptions, Artboard, DOCX_IMPORT_MAX_BYTES, Document, EditBatch, MAX_FILE_BYTES,
-    PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile,
-    TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
+    OBJ_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError,
+    ProjectFile, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -56,6 +56,7 @@ const TXT: &str = "text/plain";
 const TXT_UTF8: &str = "text/plain; charset=utf-8";
 const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const MARKDOWN: &str = "text/markdown; charset=utf-8";
+const OBJ: &str = "model/obj";
 const SVG: &str = "image/svg+xml";
 const PNG: &str = "image/png";
 const APNG: &str = "image/apng";
@@ -87,6 +88,7 @@ struct Studio {
     asset_reads: Arc<Semaphore>,
     wav_bounces: Arc<Semaphore>,
     docx_exports: Arc<Semaphore>,
+    mesh_reads: Arc<Semaphore>,
 }
 
 struct ApiError {
@@ -150,6 +152,16 @@ pub(super) fn help() -> Value {
             "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N[&start=N&end=N]",
             "media_type":"audio/wav",
             "maximum_upload_bytes":WAV_IMPORT_MAX_BYTES
+        },
+        "sculpt_routes":{
+            "import":"POST /import-obj",
+            "place":"POST [PROJECT_PREFIX]/place-obj?revision=N",
+            "mesh":"GET [PROJECT_PREFIX]/mesh.json?revision=N",
+            "export":"GET [PROJECT_PREFIX]/export.obj?revision=N",
+            "upload_media_type":TXT,
+            "export_media_type":OBJ,
+            "maximum_upload_bytes":OBJ_IMPORT_MAX_BYTES,
+            "scope":crate::sculpt_cli::SCOPE
         },
         "docs_routes":{
             "import":"POST /import-txt",
@@ -278,6 +290,7 @@ impl Studio {
                 asset_reads: Arc::new(Semaphore::new(4)),
                 wav_bounces: Arc::new(Semaphore::new(1)),
                 docx_exports: Arc::new(Semaphore::new(1)),
+                mesh_reads: Arc::new(Semaphore::new(1)),
             },
             options.port,
         ))
@@ -327,7 +340,7 @@ impl Studio {
             }
             "state" => self.state(&path, if_none_match),
             "export.txt" | "export.md" | "export.docx" => {
-                let revision = text_revision(query)?;
+                let revision = required_revision(query, "Docs export")?;
                 let snapshot = ProjectFile::new(path)
                     .read()
                     .map_err(ApiError::unavailable)?;
@@ -471,6 +484,45 @@ impl Studio {
         attachment(media, body, &filename)
     }
 
+    fn mesh(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        obj: bool,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = if obj {
+            snapshot
+                .document
+                .export_obj()
+                .map_err(render_error)?
+                .into_bytes()
+        } else {
+            let mesh = snapshot.document.mesh_json().map_err(render_error)?;
+            serde_json::to_vec(&mesh).map_err(|_| {
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not encode the mesh",
+                )
+            })?
+        };
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        if obj {
+            attachment(OBJ, body, &export_filename(&info.filename, None, ".obj"))
+        } else {
+            Ok(response(StatusCode::OK, JSON, body))
+        }
+    }
+
     fn asset(
         &self,
         project: Option<&str>,
@@ -584,6 +636,24 @@ impl Studio {
                 )?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
+            Post::ImportObj => {
+                let document = Document::from_obj(&body).map_err(render_error)?;
+                let info = self
+                    .library
+                    .create(imported_title(filename, ".obj"), document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::PlaceObj(project, revision) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = ProjectEdit::place_obj(&body).map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"place"}),
+                ))
+            }
             Post::ImportWav => {
                 let document =
                     Document::from_wav(&body, crate::audio::DEFAULT_ID).map_err(render_error)?;
@@ -667,6 +737,8 @@ enum Post {
     ImportWav,
     ImportTxt,
     ImportDocx,
+    ImportObj,
+    PlaceObj(Option<String>, u64),
     PlaceWav(Option<String>, WavPlacement),
     Edit(Option<String>, Edit),
 }
@@ -688,10 +760,18 @@ impl Post {
             "/import-txt" => Err(ApiError::invalid("TXT import does not take query options")),
             "/import-docx" if query.is_none() => Ok(Self::ImportDocx),
             "/import-docx" => Err(ApiError::invalid("DOCX import does not take query options")),
+            "/import-obj" if query.is_none() => Ok(Self::ImportObj),
+            "/import-obj" => Err(ApiError::invalid("OBJ import does not take query options")),
             "/import-wav" if query.is_none() => Ok(Self::ImportWav),
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
+                if operation == "place-obj" {
+                    return Ok(Self::PlaceObj(
+                        id.map(str::to_owned),
+                        required_revision(query, "OBJ placement")?,
+                    ));
+                }
                 if operation == "place-png" {
                     return Ok(Self::PlacePng(
                         id.map(str::to_owned),
@@ -941,8 +1021,12 @@ fn asset_request(name: &str) -> ApiResult<(&str, &'static str)> {
         .ok_or_else(|| ApiError::not_found("Project asset not found"))
 }
 
-fn text_revision(query: Option<&str>) -> ApiResult<u64> {
-    let invalid = || ApiError::invalid("Docs export requires exactly one nonnegative revision=N");
+fn required_revision(query: Option<&str>, operation: &str) -> ApiResult<u64> {
+    let invalid = || {
+        ApiError::invalid(format!(
+            "{operation} requires exactly one nonnegative revision=N"
+        ))
+    };
     let (key, value) = query
         .and_then(|query| query.split_once('='))
         .ok_or_else(invalid)?;
@@ -1246,6 +1330,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             TXT_IMPORT_MAX_BYTES,
             "Choose a UTF-8 TXT file of at most 1 MiB",
         ),
+        Post::ImportObj | Post::PlaceObj(..) => (
+            TXT,
+            OBJ_IMPORT_MAX_BYTES,
+            "Choose an OBJ file of at most 8 MiB",
+        ),
         Post::ImportDocx => (
             DOCX,
             DOCX_IMPORT_MAX_BYTES,
@@ -1315,6 +1404,18 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return Ok(response(StatusCode::OK, media, bytes));
             }
             let (project, endpoint) = project_route(path);
+            if matches!(endpoint, "mesh.json" | "export.obj") {
+                let revision = required_revision(parts.uri.query(), "Mesh read")?;
+                let project = project.map(str::to_owned);
+                let obj = endpoint == "export.obj";
+                let slot = Arc::clone(&studio.mesh_reads)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is serving another mesh. Try again.")
+                    })?;
+                return blocking(move || studio.mesh(project.as_deref(), revision, obj, slot))
+                    .await;
+            }
             if matches!(endpoint, "export.png" | "export.apng") {
                 let options = parse_png_query(parts.uri.query(), endpoint == "export.apng")?;
                 let slot = Arc::clone(&studio.png_exports)

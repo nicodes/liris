@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c3b3362e19ac26041eb56f3c5d71a681b72a4c7b8842a0b1842477afd2541ce0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fc55685ec3a6e65228646de0143b2ba67d750c455dbca909b5461c609f173044 -->
 
 # Liris
 
-Edit artwork, animate layers, mix audio and write documents in a local project from the shell or Studio.
+Edit artwork, animate layers, mix audio, inspect 3D geometry and write documents in a local project from the shell or Studio.
 
-Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for PNG layers, `liris video` for animation, `liris audio` for WAV clips and `liris docs` for paragraphs. All six workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for PNG layers, `liris video` for animation, `liris audio` for WAV clips, `liris sculpt` for meshes and `liris docs` for paragraphs. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
 
 ## Getting started
 
@@ -254,6 +254,37 @@ liris video bounce scene.json opening.wav --from 0 --to 2
 ```
 
 Frame ranges include the first and last frame. At 12 fps and 48 kHz, frames 0 through 2 contain 12,000 sample frames. For fractional rates, Liris rounds down the sample position at the start of the first frame and the start of the frame following the last one. The latter boundary is exclusive. The WAV includes silence where no clips play. The Audio bounce limit applies. Use `-` to send the WAV to standard output.
+
+## Inspect a mesh in Sculpt
+
+In Studio choose **Sculpt**. **Open OBJ** creates a separate project. **Place OBJ** attaches a mesh to the current project. Drag to orbit, scroll or pinch to zoom, and use **Fit mesh** to bring the mesh back into view. Switch between **Shaded**, **Wireframe** and **UV**. The geometry panel reports counts, bounds, material names and UV coverage.
+
+Try a square panel in an empty directory. The first command creates a plain text Wavefront OBJ. The following commands open it, transform the mesh, inspect its evaluated geometry and export the result.
+
+```sh
+printf '%s\n' 'v -1 0 0' 'v 1 0 0' 'v 1 2 0' 'v -1 2 0' 'f 1 2 3 4' > panel.obj
+liris sculpt import model.json panel.obj
+liris sculpt set-mesh model.json --rotate-y 30 --scale 1.5 --x 2 --if-revision 0
+liris sculpt inspect model.json
+liris sculpt mesh model.json
+liris sculpt export model.json tilted.obj
+liris sculpt undo model.json
+liris sculpt redo model.json
+```
+
+Transform values are absolute. Scale is uniform and positive. Sculpt scales about the center of the original bounds, rotates in degrees around X, Y and Z in order, then translates. `mesh` returns the resulting positions, normals, UV coordinates, zero-based triangle indices, material names and material indices. `inspect` reports the transform and summary without sending the vertex arrays.
+
+To add geometry to the drawing from Getting started, place the same OBJ into that project.
+
+```sh
+liris sculpt place lake.json panel.obj
+liris sculpt remove-mesh lake.json
+liris sculpt undo lake.json
+```
+
+Each project holds one mesh. Remove it before placing another. Use `-` for OBJ input or output on standard streams. Export writes triangles with the saved transform applied. Material names are preserved. Liris does not load external material libraries or texture images. Missing UVs receive a generated projection. The overlap percentage is an estimate and can be unavailable for very complex or degenerate UVs.
+
+OBJ input and output are limited to 8 MiB each. Use triangles or convex polygons with at most 64 corners. The mesh limits are 80,000 vertices after splitting seams, 120,000 triangles and 256 material names. A triangulated export can be larger than its input.
 
 ## Write in Docs
 
