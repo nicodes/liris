@@ -135,6 +135,7 @@ pub(super) fn help() -> Value {
         "startup_output":{"url":"http://127.0.0.1:PORT/","project":"ABSOLUTE_PATH","library":"ABSOLUTE_PATH"},
         "licenses":"/licenses",
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N",
+        "video_audio_export":"GET [PROJECT_PREFIX]/video.wav?revision=N[&from=N&to=N]",
         "animation_export":"GET [PROJECT_PREFIX]/export.apng?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
         "audio_routes":{
             "import":"POST /import-wav",
@@ -451,11 +452,21 @@ impl Studio {
                 current_revision: snapshot.revision,
             }));
         }
+        let (start, end, suffix) = match options.range {
+            BounceRange::Samples { start, end } => (start, end, ".wav"),
+            BounceRange::Frames { from, to } => {
+                let range = snapshot
+                    .document
+                    .video_audio_range(from, to)
+                    .map_err(render_error)?;
+                (Some(range.start), Some(range.end), "-video.wav")
+            }
+        };
         let bytes = snapshot
             .document
-            .bounce_wav(options.start, options.end)
+            .bounce_wav(start, end)
             .map_err(render_error)?;
-        let filename = export_filename(&info.filename, None, ".wav");
+        let filename = export_filename(&info.filename, None, suffix);
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(WAV, body, &filename)
     }
@@ -613,7 +624,7 @@ impl Post {
                     ));
                 }
                 if operation == "place-wav" {
-                    let options = parse_wav_query(query, true)?;
+                    let options = parse_wav_query(query, WavOperation::Place)?;
                     let (Some(clip_id), Some(start)) = (options.id, options.start) else {
                         return Err(ApiError::invalid("WAV placement requires id and start"));
                     };
@@ -645,9 +656,26 @@ struct WavPlacement {
 }
 
 struct WavBounce {
-    start: Option<u32>,
-    end: Option<u32>,
+    range: BounceRange,
     revision: u64,
+}
+
+enum BounceRange {
+    Samples {
+        start: Option<u32>,
+        end: Option<u32>,
+    },
+    Frames {
+        from: Option<u32>,
+        to: Option<u32>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WavOperation {
+    Place,
+    Bounce,
+    Video,
 }
 
 struct WavQuery {
@@ -657,7 +685,13 @@ struct WavQuery {
     revision: u64,
 }
 
-fn parse_wav_query(query: Option<&str>, placing: bool) -> ApiResult<WavQuery> {
+fn parse_wav_query(query: Option<&str>, operation: WavOperation) -> ApiResult<WavQuery> {
+    let placing = operation == WavOperation::Place;
+    let (first, last) = match operation {
+        WavOperation::Place => ("start", None),
+        WavOperation::Bounce => ("start", Some("end")),
+        WavOperation::Video => ("from", Some("to")),
+    };
     let mut id = None;
     let mut start = None;
     let mut end = None;
@@ -679,11 +713,11 @@ fn parse_wav_query(query: Option<&str>, placing: bool) -> ApiResult<WavQuery> {
                 }
                 id = Some(value.into_owned());
             }
-            "start" if start.is_none() => {
-                start = Some(crate::audio::sample_frame(&value).map_err(ApiError::invalid)?);
+            key if key == first && start.is_none() => {
+                start = Some(wav_boundary(&value, operation)?);
             }
-            "end" if !placing && end.is_none() => {
-                end = Some(crate::audio::sample_frame(&value).map_err(ApiError::invalid)?);
+            key if Some(key) == last && end.is_none() => {
+                end = Some(wav_boundary(&value, operation)?);
             }
             "revision" if revision.is_none() => {
                 revision = Some(
@@ -696,11 +730,13 @@ fn parse_wav_query(query: Option<&str>, placing: bool) -> ApiResult<WavQuery> {
                         })?,
                 );
             }
-            "start" | "revision" => {
+            key if key == "revision"
+                || key == first
+                || Some(key) == last
+                || (key == "id" && placing) =>
+            {
                 return Err(ApiError::invalid(format!("Repeated WAV query key {key:?}")));
             }
-            "id" if placing => return Err(ApiError::invalid("Repeated WAV clip ID")),
-            "end" if !placing => return Err(ApiError::invalid("Repeated WAV end")),
             _ => return Err(ApiError::invalid(format!("Unknown WAV query key {key:?}"))),
         }
     }
@@ -710,6 +746,18 @@ fn parse_wav_query(query: Option<&str>, placing: bool) -> ApiResult<WavQuery> {
         end,
         revision: revision.ok_or_else(|| ApiError::invalid("WAV requests require revision"))?,
     })
+}
+
+fn wav_boundary(value: &str, operation: WavOperation) -> ApiResult<u32> {
+    if operation == WavOperation::Video {
+        value
+            .parse::<u32>()
+            .ok()
+            .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| ApiError::invalid("Expected a nonnegative integer frame"))
+    } else {
+        crate::audio::sample_frame(value).map_err(ApiError::invalid)
+    }
 }
 
 struct PlaceOptions {
@@ -1183,8 +1231,13 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 })
                 .await;
             }
-            if endpoint == "bounce.wav" {
-                let options = parse_wav_query(parts.uri.query(), false)?;
+            if matches!(endpoint, "bounce.wav" | "video.wav") {
+                let operation = if endpoint == "video.wav" {
+                    WavOperation::Video
+                } else {
+                    WavOperation::Bounce
+                };
+                let options = parse_wav_query(parts.uri.query(), operation)?;
                 let project = project.map(str::to_owned);
                 let slot = Arc::clone(&studio.wav_bounces)
                     .try_acquire_owned()
@@ -1192,8 +1245,17 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                         ApiError::unavailable("Studio is bouncing another mix. Try again.")
                     })?;
                 let bounce = WavBounce {
-                    start: options.start,
-                    end: options.end,
+                    range: if operation == WavOperation::Video {
+                        BounceRange::Frames {
+                            from: options.start,
+                            to: options.end,
+                        }
+                    } else {
+                        BounceRange::Samples {
+                            start: options.start,
+                            end: options.end,
+                        }
+                    },
                     revision: options.revision,
                 };
                 return blocking(move || studio.bounce_wav(project.as_deref(), bounce, slot)).await;

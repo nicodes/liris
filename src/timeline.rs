@@ -1,6 +1,16 @@
 use serde::{Deserialize, Serialize};
 
-use super::{Document, Layer, Shape, present};
+use super::{AUDIO_MAX_END, Document, Layer, Shape, present};
+
+/// Inclusive timeline frames and their corresponding half-open PCM sample range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct VideoAudioRange {
+    pub from: u32,
+    pub to: u32,
+    pub start: u32,
+    pub end: u32,
+    pub sample_rate: u32,
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +124,41 @@ impl Keyframe {
 }
 
 impl Document {
+    /// Resolves inclusive video frame indices to a PCM sample range for WAV export.
+    pub fn video_audio_range(
+        &self,
+        from: Option<u32>,
+        to: Option<u32>,
+    ) -> Result<VideoAudioRange, String> {
+        let timeline = self.timeline.ok_or("document has no timeline")?;
+        let sample_rate = self
+            .audio
+            .as_ref()
+            .ok_or("document has no audio session")?
+            .sample_rate;
+        let from = from.unwrap_or(0);
+        let to = to.unwrap_or(timeline.frames - 1);
+        timeline.require_frame(from)?;
+        timeline.require_frame(to)?;
+        if from > to {
+            return Err("video audio range must start at or before its last frame".into());
+        }
+        let boundary = |frame| (f64::from(frame) * f64::from(sample_rate) / timeline.fps).floor();
+        let end = boundary(to + 1);
+        if end > f64::from(AUDIO_MAX_END) {
+            return Err(format!(
+                "video audio range exceeds the WAV limit of {AUDIO_MAX_END} samples"
+            ));
+        }
+        Ok(VideoAudioRange {
+            from,
+            to,
+            start: boundary(from) as u32,
+            end: end as u32,
+            sample_rate,
+        })
+    }
+
     pub(super) fn require_timeline(&self) -> Result<Timeline, String> {
         self.timeline
             .ok_or_else(|| "document has no timeline".into())
@@ -260,6 +305,82 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[test]
+    fn video_audio_uses_adjacent_half_open_boundaries_and_stored_fps() {
+        for (rate, fps, boundaries) in [
+            (44_100, 12.0, [3675, 7350, 11025, 14700]),
+            (44_100, 23.976, [1839, 3678, 5518, 7357]),
+            (44_100, 29.97, [1471, 2942, 4414, 5885]),
+            (44_100, 30.0, [1470, 2940, 4410, 5880]),
+            (48_000, 12.0, [4000, 8000, 12000, 16000]),
+            (48_000, 23.976, [2002, 4004, 6006, 8008]),
+            (48_000, 29.97, [1601, 3203, 4804, 6406]),
+            (48_000, 30.0, [1600, 3200, 4800, 6400]),
+        ] {
+            let wav = crate::audio::tests::tone(2, rate, 80);
+            let mut doc = Document::from_wav(&wav, "tone").unwrap();
+            doc.edit(&[json!({"op":"set_timeline","fps":fps,"frames":4})])
+                .unwrap();
+            let mut start = 0;
+            for (i, end) in boundaries.into_iter().enumerate() {
+                let frame = i as u32;
+                assert_eq!(
+                    doc.video_audio_range(Some(frame), Some(frame)).unwrap(),
+                    VideoAudioRange {
+                        from: frame,
+                        to: frame,
+                        start,
+                        end,
+                        sample_rate: rate
+                    }
+                );
+                start = end;
+            }
+            let full = doc.video_audio_range(None, None).unwrap();
+            assert_eq!(
+                (full.from, full.to, full.start, full.end),
+                (0, 3, 0, boundaries[3])
+            );
+        }
+    }
+
+    #[test]
+    fn video_audio_requires_session_and_timeline_and_checks_bounds() {
+        let mut visual = document();
+        visual.edit(&[timeline()]).unwrap();
+        assert!(
+            visual
+                .video_audio_range(None, None)
+                .unwrap_err()
+                .contains("no audio")
+        );
+        let wav = crate::audio::tests::tone(1, 48_000, 80);
+        let mut doc = Document::from_wav(&wav, "tone").unwrap();
+        assert!(
+            doc.video_audio_range(None, None)
+                .unwrap_err()
+                .contains("no timeline")
+        );
+        doc.edit(&[json!({"op":"set_timeline","fps":1,"frames":1_000_000})])
+            .unwrap();
+        for (from, to) in [
+            (Some(3), Some(2)),
+            (None, Some(1_000_000)),
+            (Some(u32::MAX), None),
+            (None, None),
+            (Some(174), Some(174)),
+        ] {
+            assert!(doc.video_audio_range(from, to).is_err());
+        }
+        let last = doc.video_audio_range(Some(173), Some(173)).unwrap();
+        assert_eq!(last.end, 8_352_000);
+        doc.edit(&[json!({"op":"remove_clip","id":"tone"})])
+            .unwrap();
+        let wav = doc.bounce_wav(Some(last.start), Some(last.end)).unwrap();
+        assert_eq!(wav.len(), 44 + 4 * 48_000);
+        assert!(wav[44..].iter().all(|&byte| byte == 0));
+    }
 
     fn rectangle(id: &str) -> Value {
         json!({"op":"create","id":id,"kind":"rectangle","x":2,"y":4,"width":16,"height":12,"fill":"#ff6535"})

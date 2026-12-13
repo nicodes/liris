@@ -1825,3 +1825,80 @@ fn studio_audio_batch_fades_and_splits_are_visible_to_cli_and_bounce() {
     restored.assert_status(200);
     assert_eq!(restored.body, split.body);
 }
+
+#[test]
+fn studio_video_audio_export_matches_sample_bounce_and_validates_scope_and_revision() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let wav = support::pulse_wav(2, 48_000);
+    let imported = studio.post_wav("/import-wav", "Time%20Pulse.wav", &wav);
+    imported.assert_status(201);
+    let info = imported.json();
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    studio
+        .get(&format!("{prefix}/video.wav?revision=0"))
+        .assert_status(422);
+    studio.get("/video.wav?revision=0").assert_status(422);
+    let timeline = |fps, frames| json!({"revision":0,"changes":[{"op":"set_timeline","fps":fps,"frames":frames}]});
+    studio
+        .post(&format!("{prefix}/apply"), timeline(29.97, 24))
+        .assert_status(200);
+    studio.post("/apply", timeline(12.0, 24)).assert_status(200);
+    studio.get("/video.wav?revision=1").assert_status(422);
+
+    let video = studio.get(&format!("{prefix}/video.wav?revision=1&from=1&to=2"));
+    video.assert_status(200);
+    assert!(video.headers.contains("content-type: audio/wav"));
+    assert!(video.headers.contains("cache-control: no-store"));
+    assert!(
+        video
+            .headers
+            .contains("attachment; filename=\"time-pulse-video.wav\"")
+    );
+    let audio = studio.get(&format!(
+        "{prefix}/bounce.wav?revision=1&start=1601&end=4804"
+    ));
+    audio.assert_status(200);
+    assert_eq!(video.body, audio.body);
+    assert_eq!(
+        support::decode_pcm16(&video.body).2.len(),
+        (4804 - 1601) * 2
+    );
+
+    let end = studio.get(&format!("{prefix}/video.wav?revision=1&from=23"));
+    end.assert_status(200);
+    let samples = support::decode_pcm16(&end.body).2;
+    assert_eq!(samples.len(), (38438 - 36836) * 2);
+    assert!(samples.iter().all(|&sample| sample == 0));
+
+    for query in [
+        "revision=1&from=2&to=1",
+        "revision=1&to=24",
+        "revision=1&from=4294967295",
+    ] {
+        studio
+            .get(&format!("{prefix}/video.wav?{query}"))
+            .assert_status(422);
+    }
+    for query in [
+        "",
+        "?from=1",
+        "?revision=1&start=1",
+        "?revision=1&end=2",
+        "?revision=1&from=-1",
+        "?revision=1&to=1.5",
+        "?revision=1&to=4294967296",
+        "?revision=1&to=1&%74o=2",
+        "?revision=1&%72evision=1",
+        "?revision=1&from=%",
+    ] {
+        studio
+            .get(&format!("{prefix}/video.wav{query}"))
+            .assert_status(400);
+    }
+    studio
+        .get(&format!("{prefix}/video.wav?revision=0&to=24"))
+        .assert_status(409);
+    assert_eq!(studio.get(&format!("{prefix}/state")).json()["revision"], 1);
+}

@@ -121,6 +121,15 @@ pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         *field = Some(sample_frame(&pair[1])?);
     }
 
+    bounce_output(snapshot, target, start, end)
+}
+
+pub(super) fn bounce_output(
+    snapshot: &Snapshot,
+    target: &str,
+    start: Option<u32>,
+    end: Option<u32>,
+) -> Result<Option<Value>> {
     if target == "-" {
         let data = snapshot.document.bounce_wav(start, end)?;
         let mut stdout = io::stdout().lock();

@@ -34,6 +34,7 @@ pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_S
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 pub use raster::PNG_IMPORT_MAX_BYTES;
 use raster::{Adjustment, AssetRecord, Assets, Raster};
+pub use timeline::VideoAudioRange;
 use timeline::{KeyProperty, Keyframe, Timeline};
 
 #[derive(Clone, Debug, Deserialize)]

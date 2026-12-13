@@ -3880,3 +3880,258 @@ fn rejects_invalid_or_locked_audio_split_and_fade_edits_atomically() {
         "2400",
     ]);
 }
+
+fn video_sound_wave(sample_rate: u32) -> Vec<u8> {
+    // Reuse the fixture's conventional PCM16 header and replace the data with
+    // the two-second, per-frame sequence used in the video acceptance probe.
+    let mut wav = support::pulse_wav(2, sample_rate);
+    wav.truncate(44);
+    let frames = 2 * sample_rate;
+    let data_bytes = frames * 4;
+    wav[4..8].copy_from_slice(&(data_bytes + 36).to_le_bytes());
+    wav[40..44].copy_from_slice(&data_bytes.to_le_bytes());
+    for n in 0..frames {
+        let left = (n % 30_001) as i16 - 15_000;
+        wav.extend_from_slice(&left.to_le_bytes());
+        wav.extend_from_slice(&(-left).to_le_bytes());
+    }
+    wav
+}
+
+#[test]
+fn video_bounce_matches_reference_frame_ranges_at_both_sample_rates() {
+    let mut decoded_samples = 0;
+    for sample_rate in [44_100, 48_000] {
+        let workspace = Workspace::new();
+        let video = |args: &[&str]| workspace.workspace_ok("video", args);
+        let source = video_sound_wave(sample_rate);
+        let (_, _, original) = support::decode_pcm16(&source);
+        fs::write(workspace.0.join("sound.wav"), source).unwrap();
+        workspace.workspace_ok("audio", &["import", PROJECT, "sound.wav"]);
+
+        for (fps_text, fps) in [
+            ("12", 12.0),
+            ("23.976", 23.976),
+            ("29.97", 29.97),
+            ("30", 30.0),
+        ] {
+            video(&["set-timeline", PROJECT, "--fps", fps_text, "--frames", "65"]);
+            let saved = fs::read(workspace.0.join(PROJECT)).unwrap();
+            let mut ranges = vec![(0, 1), (1, 2), (2, 3), (1, 4), (10, 20)];
+            if fps > 12.0 {
+                ranges.push((20, 30));
+            }
+            if sample_rate == 48_000 && fps == 30.0 {
+                ranges.push((55, 65));
+            }
+
+            for (first, stop) in ranges {
+                let last = stop - 1;
+                let first_arg = first.to_string();
+                let last_arg = last.to_string();
+                let bounce = workspace
+                    .workspace_command(
+                        "video",
+                        &[
+                            "bounce", PROJECT, "-", "--from", &first_arg, "--to", &last_arg,
+                        ],
+                    )
+                    .output()
+                    .unwrap();
+                assert!(
+                    bounce.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&bounce.stderr)
+                );
+                let (channels, rate, samples) = support::decode_pcm16(&bounce.stdout);
+                assert_eq!((channels, rate), (2, sample_rate));
+
+                let start = (f64::from(first) * f64::from(sample_rate) / fps).floor() as usize;
+                let end = (f64::from(stop) * f64::from(sample_rate) / fps).floor() as usize;
+                assert_eq!(
+                    samples.len(),
+                    2 * (end - start),
+                    "{sample_rate} Hz, {fps} fps, {first}–{last}"
+                );
+                decoded_samples += samples.len();
+                for (index, actual) in samples.into_iter().enumerate() {
+                    let expected = original.get(2 * start + index).copied().unwrap_or(0);
+                    assert_eq!(
+                        actual, expected,
+                        "{sample_rate} Hz, {fps} fps, {first}–{last}, sample {index}"
+                    );
+                }
+            }
+            assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), saved);
+        }
+    }
+    assert_eq!(decoded_samples, 796_788);
+}
+
+#[test]
+fn video_bounce_discovers_frame_flags_and_reports_the_actual_wav_range() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let help = video(&["describe", "bounce"]);
+    assert_eq!(help, video(&["bounce", "--help"]));
+    assert_eq!(help["syntax"], video(&["help"])["commands"]["bounce"]);
+    assert_eq!(help["options"][0]["name"], "--from");
+    assert_eq!(help["options"][1]["name"], "--to");
+    assert_eq!(help["options"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        audio(&["describe", "bounce"])["options"][0]["name"],
+        "--start"
+    );
+    assert_eq!(
+        audio(&["describe", "bounce"])["options"][1]["name"],
+        "--end"
+    );
+
+    fs::write(workspace.0.join("sound.wav"), video_sound_wave(48_000)).unwrap();
+    audio(&["import", PROJECT, "sound.wav"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "24"]);
+    let default = video(&["bounce", PROJECT, "full.wav"]);
+    let data = fs::read(workspace.0.join("full.wav")).unwrap();
+    assert_eq!(
+        default,
+        serde_json::json!({"revision":1,"output":"full.wav","bytes":data.len(),"from":0,"to":23,"start":0,"end":96000,"sample_rate":48000})
+    );
+    assert_eq!(data, video_sound_wave(48_000));
+
+    let first = video(&["bounce", PROJECT, "first.wav", "--to", "0"]);
+    assert_eq!(
+        (first["from"].as_u64(), first["to"].as_u64()),
+        (Some(0), Some(0))
+    );
+    assert_eq!(
+        (first["start"].as_u64(), first["end"].as_u64()),
+        (Some(0), Some(4000))
+    );
+    let last = video(&["bounce", PROJECT, "last.wav", "--from", "23"]);
+    assert_eq!(
+        (last["from"].as_u64(), last["to"].as_u64()),
+        (Some(23), Some(23))
+    );
+    assert_eq!(
+        (last["start"].as_u64(), last["end"].as_u64()),
+        (Some(92000), Some(96000))
+    );
+
+    audio(&[
+        "bounce",
+        PROJECT,
+        "audio.wav",
+        "--start",
+        "92000",
+        "--end",
+        "96000",
+    ]);
+    assert_eq!(
+        fs::read(workspace.0.join("last.wav")).unwrap(),
+        fs::read(workspace.0.join("audio.wav")).unwrap()
+    );
+
+    video(&[
+        "set-timeline",
+        PROJECT,
+        "--fps",
+        "29.97",
+        "--frames",
+        "1001",
+    ]);
+    let decimal = video(&[
+        "bounce",
+        PROJECT,
+        "decimal.wav",
+        "--from",
+        "1000",
+        "--to",
+        "1000",
+    ]);
+    // 30000/1001 would start this frame at sample 1601600.
+    assert_eq!(decimal["start"], 1_601_601);
+    assert_eq!(decimal["end"], 1_603_203);
+    let (channels, rate, samples) =
+        support::decode_pcm16(&fs::read(workspace.0.join("decimal.wav")).unwrap());
+    assert_eq!((channels, rate, samples.len()), (2, 48_000, 3204));
+    assert!(samples.iter().all(|sample| *sample == 0));
+}
+
+#[test]
+fn video_bounce_rejects_missing_tracks_invalid_ranges_and_existing_destinations() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("video", args);
+    video(&["new", "silent.json", "--width", "32", "--height", "24"]);
+    video(&[
+        "set-timeline",
+        "silent.json",
+        "--fps",
+        "12",
+        "--frames",
+        "24",
+    ]);
+    fails(&["bounce", "silent.json", "invalid.wav"]);
+    assert!(!workspace.0.join("invalid.wav").exists());
+
+    fs::write(workspace.0.join("sound.wav"), video_sound_wave(48_000)).unwrap();
+    workspace.workspace_ok("audio", &["import", PROJECT, "sound.wav"]);
+    fails(&["bounce", PROJECT, "invalid.wav"]);
+    assert!(!workspace.0.join("invalid.wav").exists());
+
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "24"]);
+    let project = workspace.0.join(PROJECT);
+    let saved = fs::read(&project).unwrap();
+    for flags in [
+        &["--from", "10", "--to", "9"][..],
+        &["--from", "24"][..],
+        &["--to", "24"][..],
+        &["--from", "-1"][..],
+        &["--from", "+1"][..],
+        &["--from", "1.5"][..],
+        &["--to", "4294967296"][..],
+        &["--from", "0", "--from", "1"][..],
+        &["--to"][..],
+        &["--start", "4000", "--end", "8000"][..],
+        &["--if-revision", "1"][..],
+    ] {
+        let mut args = vec!["bounce", PROJECT, "invalid.wav"];
+        args.extend_from_slice(flags);
+        fails(&args);
+        assert!(!workspace.0.join("invalid.wav").exists());
+        assert_eq!(fs::read(&project).unwrap(), saved);
+    }
+
+    let existing = workspace.0.join("existing.wav");
+    fs::write(&existing, b"keep").unwrap();
+    fails(&[
+        "bounce",
+        PROJECT,
+        "existing.wav",
+        "--from",
+        "0",
+        "--to",
+        "0",
+    ]);
+    assert_eq!(fs::read(existing).unwrap(), b"keep");
+    let directory = workspace.0.join("folder.wav");
+    fs::create_dir(&directory).unwrap();
+    fails(&["bounce", PROJECT, "folder.wav", "--from", "0", "--to", "0"]);
+    assert!(directory.is_dir());
+
+    video(&["set-timeline", PROJECT, "--fps", "1", "--frames", "1000000"]);
+    let saved = fs::read(&project).unwrap();
+    fails(&["bounce", PROJECT, "invalid.wav"]);
+    fails(&[
+        "bounce",
+        PROJECT,
+        "invalid.wav",
+        "--from",
+        "174",
+        "--to",
+        "174",
+    ]);
+    assert!(!workspace.0.join("invalid.wav").exists());
+    assert_eq!(fs::read(&project).unwrap(), saved);
+}

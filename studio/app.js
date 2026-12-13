@@ -31,6 +31,8 @@ const activeBoard = () => artboards().find(board => board.id === boardId) || art
 const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo', video: 'Video', audio: 'Audio'}
 const workspaceTitle = () => workspaceNames[mode]
 let videoFrame = 0, playback = null, videoSettingsDraft = null, videoKeyDraft = null
+let videoMuted = false, videoSoundStatus = '', videoWavDownload = null
+const videoWavTouched = {from: false, to: false}
 let videoChannels = new Map()
 const videoProperties = ['x', 'y', 'opacity']
 const videoLayer = () => focusedGroup ? null : layers.get(doc.selection)
@@ -62,6 +64,11 @@ function updateRoute(method = 'replaceState') {
 
 function changeView(nextMode, nextId, method) {
   stopVideo(false)
+  if (mode === 'video') {
+    videoWavDownload?.abort()
+    const exportDialog = $('#video-wav-export')
+    if (exportDialog.matches(':popover-open')) exportDialog.hidePopover()
+  }
   if (mode === 'audio') {
     stopAudio(false)
     audioMix = null
@@ -371,6 +378,7 @@ function mount() {
     view.scrollLeft = audioLength() ? $('#audio-grid').clientWidth * audioPosition() / audioLength() - view.clientWidth / 2 : 0
   })
   setupPngExport()
+  setupVideoWav()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
   $('#video-frame').addEventListener('change', event => seekVideo(event.target.valueAsNumber))
   $('#active-board').addEventListener('change', event => {
@@ -759,6 +767,32 @@ function videoTransport() {
       <span class="spacer"></span><span id="video-key-count" class="muted"></span>
       ${button('video-settings', 'settings-2', 'Timeline settings')}
     </div>
+    <div class="video-sound-row">
+      <button type="button" data-action="video-mute" aria-label="Mute preview audio" aria-pressed="false">${icon('waves')}Sound</button>
+      <span id="video-sound-status" class="muted" role="status"></span>
+      <span class="spacer"></span>
+      <button type="button" id="video-wav-settings" popovertarget="video-wav-export" aria-haspopup="dialog"
+        aria-label="Export Video WAV">${icon('download')}Export WAV</button>
+    </div>
+    <section id="video-wav-export" class="video-wav" popover role="dialog" aria-labelledby="video-wav-title">
+      <h2 id="video-wav-title">Export Video WAV</h2>
+      <p class="muted">Bounce the saved mix over an inclusive frame range.</p>
+      <form id="video-wav-form">
+        <div class="apng-range">
+          <label for="video-wav-from">First frame</label><label for="video-wav-to">Last frame</label>
+          <input id="video-wav-from" type="number" min="0" step="1" value="0" required autofocus>
+          <input id="video-wav-to" type="number" min="0" step="1" value="0" required>
+        </div>
+        <output id="video-wav-info"></output>
+        <p id="video-wav-limit" class="png-warning" role="status" hidden></p>
+        <p id="video-wav-error" class="png-warning" role="alert" hidden></p>
+        <p id="video-wav-status" class="muted" role="status" hidden></p>
+        <div class="png-actions">
+          <button id="video-wav-download" type="submit" class="cta">${icon('download')}Download WAV</button>
+          <button id="video-wav-cancel" type="button" hidden>Cancel export</button>
+        </div>
+      </form>
+    </section>
     <div class="video-rail">
       <input id="video-scrub" aria-label="Scrub timeline" type="range" min="0" max="0" step="1" value="0">
       <div id="video-markers" aria-label="Layer keyframes"></div>
@@ -816,25 +850,141 @@ function updateVideoTransport() {
   const [previous, next] = adjacentVideoKeys(keys)
   const controls = {
     start: videoFrame === 0, previous: previous === undefined,
-    play: end === 0, next: next === undefined, end: videoFrame === end,
+    next: next === undefined, end: videoFrame === end,
   }
   for (const [name, disabled] of Object.entries(controls)) {
     transport.querySelector(`[data-action="video-${name}"]`).disabled = !timeline || disabled
   }
   const play = transport.querySelector('[data-action="video-play"]')
-  const label = playback ? 'Pause' : 'Play'
+  play.disabled = !timeline
+  const label = playback ? playback.controller ? 'Cancel playback' : 'Pause' : 'Play'
   play.setAttribute('aria-label', label)
   play.title = label
-  if (play.dataset.playing !== String(Boolean(playback))) {
-    play.dataset.playing = Boolean(playback)
-    play.innerHTML = playback ? '<span class="pause-bars" aria-hidden="true"></span>' : icon('play')
+  if (play.dataset.playing !== label) {
+    play.dataset.playing = label
+    play.innerHTML = label === 'Pause' ? '<span class="pause-bars" aria-hidden="true"></span>'
+      : icon(label === 'Cancel playback' ? 'x' : 'play')
   }
+  const mute = transport.querySelector('[data-action="video-mute"]')
+  mute.disabled = !audioClips().length
+  mute.setAttribute('aria-pressed', String(videoMuted))
+  if (mute.dataset.muted !== String(videoMuted)) {
+    mute.dataset.muted = videoMuted
+    mute.innerHTML = icon(videoMuted ? 'slash' : 'waves') + (videoMuted ? 'Muted' : 'Sound')
+  }
+  const sound = playback?.controller ? 'Loading saved mix…' : videoSoundStatus || (audioClips().length ? '' : 'No audio clips')
+  const soundStatus = $('#video-sound-status')
+  if (soundStatus.textContent !== sound) soundStatus.textContent = sound
   $('#video-time').textContent = timeline ? `${(videoFrame / timeline.fps).toFixed(3)} s` : 'Set a timeline to start'
   $('#video-key-count').textContent = keys.length ? `${keys.length} ${keys.length === 1 ? 'keyframe' : 'keyframes'}` : ''
   const markers = $('#video-markers')
   markers.querySelector('[aria-current]')?.removeAttribute('aria-current')
   markers.querySelector(`[data-action="video-marker:${videoFrame}"]`)?.setAttribute('aria-current', 'true')
   markers.style.setProperty('--playhead', `${end ? 100 * videoFrame / end : 0}%`)
+}
+
+const hasVideoAudio = () => Boolean(doc.timeline && doc.audio)
+
+function videoWavRange() {
+  const timeline = doc?.timeline
+  const rate = doc?.audio?.sample_rate
+  if (!timeline || !rate) return null
+  const from = $('#video-wav-from').valueAsNumber, to = $('#video-wav-to').valueAsNumber
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to >= timeline.frames) return null
+  const first = Math.floor(from * rate / timeline.fps)
+  const stop = Math.floor((to + 1) * rate / timeline.fps)
+  return {from, to, first, stop}
+}
+
+function updateVideoWav() {
+  const hasAudio = hasVideoAudio(), end = (doc.timeline?.frames || 1) - 1
+  const open = $('#video-wav-export').matches(':popover-open')
+  $('#video-wav-settings').disabled = !hasAudio
+  for (const key of ['from', 'to']) {
+    const input = $('#video-wav-' + key)
+    input.max = end
+    input.disabled = !hasAudio || Boolean(videoWavDownload)
+    if (!videoWavTouched[key] && open) input.value = key === 'from' ? 0 : end
+  }
+  const range = videoWavRange()
+  const exceeds = range && range.stop > AUDIO_MAX_FRAME
+  const notice = $('#video-wav-limit')
+  const text = !hasAudio ? 'Create a timeline and add audio to export a mix.'
+    : !range ? `Enter an inclusive range from 0 to ${end}.`
+      : exceeds ? `The range ends past sample ${AUDIO_MAX_FRAME.toLocaleString()}. Choose an earlier last frame.` : ''
+  notice.hidden = !text
+  if (notice.textContent !== text) notice.textContent = text
+  $('#video-wav-info').textContent = range && !exceeds
+    ? `${(range.stop - range.first).toLocaleString()} sample frames · ${doc.audio.sample_rate.toLocaleString()} Hz stereo` : ''
+  $('#video-wav-download').disabled = Boolean(text || videoWavDownload)
+}
+
+function setupVideoWav() {
+  const popover = $('#video-wav-export')
+  popover.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open' && mode === 'video' && doc) {
+      stopVideo()
+      for (const key of ['from', 'to']) {
+        if (!videoWavTouched[key]) $('#video-wav-' + key).value = key === 'from' ? 0 : (doc.timeline?.frames || 1) - 1
+      }
+      updateVideoWav()
+    } else if (event.newState === 'closed') videoWavDownload?.abort()
+  })
+  for (const key of ['from', 'to']) $('#video-wav-' + key).addEventListener('input', () => {
+    videoWavTouched[key] = true
+    $('#video-wav-error').hidden = true
+    $('#video-wav-status').hidden = true
+    updateVideoWav()
+  })
+  $('#video-wav-form').addEventListener('submit', downloadVideoWav)
+  $('#video-wav-cancel').addEventListener('click', () => videoWavDownload?.abort())
+}
+
+async function downloadVideoWav(event) {
+  event.preventDefault()
+  const range = videoWavRange()
+  if (mode !== 'video' || videoWavDownload || !range || range.stop > AUDIO_MAX_FRAME) return
+  const controller = new AbortController()
+  videoWavDownload = controller
+  const query = new URLSearchParams({revision: doc.revision, from: range.from, to: range.to})
+  const filename = project.filename.replace(/\.(svg|wav)$/i, '') + '-video.wav'
+  const popover = $('#video-wav-export')
+  const form = event.currentTarget
+  const status = $('#video-wav-status'), error = $('#video-wav-error')
+  const cancel = $('#video-wav-cancel'), control = $('#video-wav-download')
+  status.hidden = error.hidden = true
+  form.setAttribute('aria-busy', 'true')
+  control.textContent = 'Rendering WAV…'
+  cancel.hidden = false
+  updateVideoWav()
+  cancel.focus()
+  try {
+    const blob = await readWav('/video.wav?' + query, controller.signal)
+    controller.signal.throwIfAborted()
+    saveWav(blob, filename)
+    videoWavDownload = null
+    if (popover.matches(':popover-open')) {
+      popover.hidePopover()
+      $('#video-wav-settings').focus()
+    }
+  } catch (failure) {
+    if (controller.signal.aborted) {
+      if (popover.matches(':popover-open')) {
+        status.textContent = 'WAV export canceled.'
+        status.hidden = false
+      }
+    } else {
+      error.textContent = failure.message || 'WAV export failed'
+      error.hidden = false
+    }
+  } finally {
+    if (videoWavDownload === controller) videoWavDownload = null
+    form.removeAttribute('aria-busy')
+    cancel.hidden = true
+    control.innerHTML = icon('download') + 'Download WAV'
+    updateVideoWav()
+    if (popover.matches(':popover-open') && !control.disabled) control.focus()
+  }
 }
 
 function renderVideoMarkers() {
@@ -874,36 +1024,91 @@ function seekVideo(frame) {
 
 function stopVideo(updateControls = true) {
   if (!playback) return
-  cancelAnimationFrame(playback.request)
+  const session = playback
   playback = null
+  videoSoundStatus = ''
+  session.controller?.abort()
+  cancelAnimationFrame(session.request)
+  if (session.source) {
+    session.source.stop()
+    session.source.disconnect()
+    session.gain.disconnect()
+  }
   $('#editor')?.removeAttribute('data-playing')
   if (updateControls && mode === 'video') { updateVideoTransport(); renderVideoKeys() }
 }
 
-function toggleVideo() {
-  if (mode !== 'video' || !doc.timeline || doc.timeline.frames < 2 || busy || drag) return
+async function toggleVideo() {
+  if (mode !== 'video' || !doc.timeline || busy || drag) return
   if (playback) { stopVideo(); return }
-  const {fps, frames} = doc.timeline
-  const end = frames - 1
+  const {fps, frames} = doc.timeline, revision = doc.revision, end = frames - 1
   if (videoFrame === end) videoFrame = 0
-  const startFrame = videoFrame, start = performance.now()
-  playback = {request: 0}
+  const startFrame = videoFrame, duration = (frames - startFrame) / fps
+  const sample = Math.floor(startFrame * audioRate() / fps)
+  const withMix = audioClips().length && sample < audioLength()
+  const controller = withMix ? new AbortController() : null
+  const session = {request: 0, controller, source: null, gain: null}
+  const current = () => playback === session && mode === 'video' && doc.revision === revision
+  playback = session
+  videoSoundStatus = ''
   $('#editor').setAttribute('data-playing', '')
   updateVideoTransport()
   renderVideoKeys()
   draw()
-  const tick = now => {
-    if (!playback || mode !== 'video') return
-    const frame = Math.min(end, startFrame + Math.floor(Math.max(0, now - start) * fps / 1000))
+
+  let clock = () => performance.now() / 1000, origin
+  if (withMix) {
+    try {
+      audioContext ||= new AudioContext()
+      await audioContext.resume()
+      if (!current()) return
+      if (!audioMix || audioMix.revision !== revision) {
+        const wave = await readBounce(revision, controller.signal)
+        const buffer = await audioContext.decodeAudioData(await wave.arrayBuffer())
+        if (!current()) return
+        audioMix = {revision, buffer}
+      }
+      const offset = sample / audioRate()
+      if (offset < audioMix.buffer.duration) {
+        const source = audioContext.createBufferSource()
+        source.buffer = audioMix.buffer
+        const gain = audioContext.createGain()
+        gain.gain.value = videoMuted ? 0 : 1
+        source.connect(gain).connect(audioContext.destination)
+        origin = audioContext.currentTime
+        source.start(origin, offset, duration)
+        session.source = source
+        session.gain = gain
+        clock = () => audioContext.currentTime
+      }
+    } catch (error) {
+      if (!current()) return
+      if (error.status === 409) {
+        stopVideo()
+        say(error.message)
+        return
+      }
+      videoSoundStatus = 'Audio unavailable. Playing silently.'
+      say(videoSoundStatus)
+    }
+  }
+  if (!current()) return
+  session.controller = null
+  origin ??= clock()
+  updateVideoTransport()
+  const tick = () => {
+    if (!current()) return
+    const elapsed = Math.max(0, clock() - origin)
+    const frame = Math.min(end, startFrame + Math.floor(elapsed * fps))
     if (frame !== videoFrame) {
       videoFrame = frame
       updateVideoTransport()
       draw()
     }
-    if (frame === end) stopVideo()
-    else playback.request = requestAnimationFrame(tick)
+    if (elapsed >= duration) stopVideo()
+    else session.request = requestAnimationFrame(tick)
   }
-  playback.request = requestAnimationFrame(tick)
+  session.request = requestAnimationFrame(tick)
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -919,7 +1124,11 @@ function videoAction(action, value) {
     panels()
     $('[data-video-settings] input[name="fps"]')?.focus()
   } else if (action === 'video-play') toggleVideo()
-  else if (action === 'video-start') seekVideo(0)
+  else if (action === 'video-mute') {
+    videoMuted = !videoMuted
+    if (playback?.gain) playback.gain.gain.value = videoMuted ? 0 : 1
+    updateVideoTransport()
+  } else if (action === 'video-start') seekVideo(0)
   else if (action === 'video-end') seekVideo((doc.timeline?.frames || 1) - 1)
   else if (action === 'video-marker') seekVideo(Number(value))
   else if (action === 'video-next') seekVideo(adjacentVideoKeys()[1])
@@ -1406,11 +1615,11 @@ function seekAudio(position) {
   syncAudioTransport()
 }
 
-async function readBounce(revision, signal) {
-  const response = await fetch(`${projectPrefix}/bounce.wav?revision=${revision}`, {signal})
+async function readWav(path, signal) {
+  const response = await fetch(projectPrefix + path, {signal})
   if (!response.ok) {
     const error = await response.json().catch(() => null)
-    throw new Error(error?.error || `WAV bounce failed (HTTP ${response.status})`)
+    throw Object.assign(new Error(error?.error || `WAV bounce failed (HTTP ${response.status})`), {status: response.status})
   }
   const blob = await response.blob()
   const signature = new DataView(await blob.slice(0, 12).arrayBuffer())
@@ -1419,6 +1628,21 @@ async function readBounce(revision, signal) {
     throw new Error('Studio did not receive a valid WAV mix')
   }
   return blob
+}
+
+function readBounce(revision, signal) {
+  return readWav('/bounce.wav?revision=' + revision, signal)
+}
+
+function saveWav(blob, filename) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
 async function toggleAudio() {
@@ -1474,14 +1698,7 @@ async function downloadBounce() {
   try {
     const blob = await readBounce(doc.revision, controller.signal)
     if (controller.signal.aborted || mode !== 'audio') return
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = project.filename.replace(/\.(svg|wav)$/i, '') + '.wav'
-    document.body.append(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    saveWav(blob, project.filename.replace(/\.(svg|wav)$/i, '') + '.wav')
   } catch (error) {
     if (!controller.signal.aborted) say(error.message || 'WAV bounce failed')
   } finally {
@@ -1700,6 +1917,7 @@ function panels() {
     </div>${tab === 'layers' ? list() : videoInspector()}`
     renderVideoMarkers()
     updateVideoTransport()
+    updateVideoWav()
   } else {
     left.innerHTML = `<div class="panelhead"><h3>Layers</h3>${layerControls()}</div>
     <div class="boardname">${icon('chevron-down')}${icon('frame')}<span>${escape(project.name)}</span></div>${mode === 'photo' ? photoTools() : groupTools()}${list()}`
@@ -2918,6 +3136,7 @@ function cliCommands(cli, filePath, shell) {
       ...(layer ? [command('set-key', layer.id, '--frame', String(videoFrame), '--x', String(sampleVideoLayer(layer).x),
         '--if-revision', revision)] : []),
       command('sample', '--frame', String(videoFrame)),
+      ...(doc.audio ? [command('bounce', project.filename.replace(/\.(svg|wav)$/i, '') + '-video.wav', ...batchRange)] : []),
       render,
       command('render', pngFilename().replace(/\.png$/i, '-animation.png'), '--format', 'apng', ...batchRange, ...board, '--loop', '0'),
       command('render', 'frames', '--format', 'sequence', ...batchRange, ...board),

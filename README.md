@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 694b6ca9926615c8ab3e8c114919e595eb33c1af07aa6db5305049dfefa3ca88 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fffc5ef41305be10efb5983d162507e42fac1d61a7ec3029c62ae7db57cba06d -->
 
 # Liris
 
@@ -226,7 +226,7 @@ liris audio bounce sound.json mix.wav --start 3600 --end 12000
 liris audio place scene.json voice source.wav --start 0
 ```
 
-Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the last clip, including silence. Use `-` for WAV input on standard input or bounce output on standard output. Video playback and animated PNG export are silent.
+Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the last clip, including silence. Use `-` for WAV input on standard input or bounce output on standard output. Animated PNGs are silent.
 
 Use mono or stereo PCM16 WAV files up to 16 MiB, all at the same rate of 44.1 or 48 kHz. Projects embed audio and accept up to 128 clips within the 32 MiB project limit. The last clip or bounce must end by sample frame 8,388,597.
 
@@ -243,6 +243,17 @@ liris audio bounce sound.json faded.wav
 ```
 
 In Studio select a clip, set the fade lengths and curves, and choose **Apply fades**. To split, set the playhead inside the clip and choose **Split**. The original keeps its fade-in and the new clip keeps the fade-out. A cut through a fade shortens it to fit. Overlapping fades multiply. Use **Clear** or set a length of zero to remove a fade. Curve names are `linear` (default), `equal-power`, `s-curve`, `exponential` and `logarithmic`.
+
+### Export audio by video frame
+
+In the animation example, `scene.json` now has both a timeline and an audio clip. Play the timeline in Video to hear the mix. Choose **Export WAV** in the timeline, set the first and last frames and choose **Download WAV**. Preview mute leaves the exported mix unchanged.
+
+```sh
+liris video bounce scene.json scene.wav
+liris video bounce scene.json opening.wav --from 0 --to 2
+```
+
+Frame ranges include the first and last frame. At 12 fps and 48 kHz, frames 0 through 2 contain 12,000 sample frames. For fractional rates, Liris rounds down the sample position at the start of the first frame and the start of the frame following the last one. The latter boundary is exclusive. The WAV includes silence where no clips play. The Audio bounce limit applies. Use `-` to send the WAV to standard output.
 
 ## Batch edits
 

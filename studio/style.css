@@ -516,3 +516,24 @@ dialog button{background:#ffffff0d}
 @container (max-width:360px){
   .audio-transport [data-action="audio-split"] .i{display:none}
 }
+
+.video-sound-row{display:flex;align-items:center;gap:6px;margin-top:4px;min-width:0}
+.video-sound-row button{padding:4px 7px;gap:4px;background:var(--input);font-size:11px}
+.video-sound-row button .i{width:13px;height:13px}
+.video-sound-row button[aria-pressed="true"]{color:var(--accent)}
+#video-sound-status{font-size:11px;min-width:0;overflow-wrap:anywhere}
+#video-wav-export{inset:auto 12px 91px auto;margin:0;width:min(288px,calc(100vw - 24px));max-height:calc(100dvh - 99px);
+  overflow:auto;padding:12px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px #0007}
+#video-wav-export h2{font-size:14px;margin-bottom:4px}
+#video-wav-export p{font-size:11px;line-height:1.5;margin-bottom:6px}
+#video-wav-form{display:grid;gap:6px}
+#video-wav-form input{min-width:0;width:100%;padding:5px 6px;border:1px solid var(--line);border-radius:5px;
+  background:var(--input);color:var(--ink);font:12px var(--mono);appearance:textfield}
+#video-wav-form input::-webkit-inner-spin-button{display:none}
+#video-wav-info{font:11px var(--mono);color:var(--muted)}
+#video-wav-form .png-actions button{padding:6px 8px}
+#video-wav-cancel{background:var(--input)}
+@container (max-width:640px){
+  #video-wav-export{right:8px;width:min(288px,calc(100vw - 16px))}
+  .video-sound-row button{padding:3px 6px}
+}

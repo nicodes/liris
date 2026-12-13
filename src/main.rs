@@ -251,6 +251,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "sound.json voice --gain-db -6 --muted false".into(),
         ),
         "remove-clip" => (vec![clip()], vec![], "ID", "sound.json voice".into()),
+        "bounce" if workspace == Workspace::Video => (
+            vec![argument("output", "wav-file-or-stdout", true)],
+            vec![
+                option("from", "zero-based-frame", false),
+                option("to", "zero-based-frame", false),
+            ],
+            "OUTPUT.wav|- [--from FIRST] [--to LAST]",
+            "scene.json sound.wav --from 6 --to 9".into(),
+        ),
         "bounce" => (
             vec![argument("output", "wav-file-or-stdout", true)],
             vec![sample("start", false), sample("end", false)],
@@ -752,6 +761,24 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "remove-clip" => {
             description["batch_example"] = json!([{"op":"remove_clip","id":"voice"}]);
         }
+        "bounce" if workspace == Workspace::Video => {
+            description["behavior"] = json!(
+                "Mixes project audio into stereo PCM16 WAV for an inclusive zero-based video frame range. Omitted bounds use the full timeline. Requires a saved timeline and audio session. Uses the stored frame rate, with silence outside clips. Use - for WAV bytes on stdout."
+            );
+            description["file_response"] = json!([
+                "revision",
+                "output",
+                "bytes",
+                "from",
+                "to",
+                "start",
+                "end",
+                "sample_rate"
+            ]);
+            description["sample_range"] =
+                json!("The reported sample start is inclusive and end is exclusive.");
+            description["limits"] = json!({"maximum_sample_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES});
+        }
         "bounce" => {
             description["behavior"] = json!(
                 "Mixes clips into stereo PCM16 WAV. Range boundaries are integer sample frames with an inclusive start and exclusive end. Defaults are zero and the last clip end. Explicit ranges may include tail silence. Use - for WAV bytes on stdout."
@@ -921,6 +948,11 @@ fn help(workspace: Workspace) -> Value {
     if workspace.supports_timeline() {
         help["timeline_options"] = json!(
             "Set the frame rate and count with set-timeline. Set or remove layer keys, then sample or render --frame N. Use render --format apng or sequence for a frame range. Default inspect and exports use the base artwork."
+        );
+    }
+    if workspace == Workspace::Video {
+        help["sound_options"] = json!(
+            "Use bounce to export the project's audio mix for an inclusive video frame range."
         );
     }
     if workspace == Workspace::Draw {
@@ -1492,7 +1524,11 @@ fn run() -> Result<Option<Value>> {
         let snapshot = project.read().map_err(|e| e.to_string())?;
         let revision = snapshot.revision;
         if op == "bounce" {
-            return audio::bounce(&snapshot, args);
+            return if workspace == Workspace::Video {
+                video::bounce(&snapshot, args)
+            } else {
+                audio::bounce(&snapshot, args)
+            };
         }
         if op == "export" {
             return canvas::export(&snapshot, args);
