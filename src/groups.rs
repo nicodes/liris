@@ -5,7 +5,11 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Blend, Document, Layer, Shape, presentation, raster::RasterIds, valid_layer_id};
+use super::{
+    Blend, Document, Layer, Shape,
+    gradient::{GradientIds, SvgPaintIds},
+    presentation, valid_layer_id,
+};
 
 const MAX_GROUP_DEPTH: usize = 64;
 
@@ -485,6 +489,7 @@ impl Document {
                 };
                 let mut layer = self.layers.remove(layer_index);
                 layer.fill = "none".into();
+                layer.gradient = None;
                 layer.stroke = "none".into();
                 self.layers.insert(back, layer);
                 let group = &mut self.groups[index];
@@ -615,19 +620,19 @@ impl Document {
     pub(super) fn write_svg_layers(
         &self,
         output: &mut String,
-        rasters: &RasterIds,
+        paints: &SvgPaintIds,
         visible: &HashSet<&str>,
     ) -> Result<(), String> {
         if self.groups.is_empty() {
             for layer in self.layers.iter().filter(|layer| layer.visible) {
-                layer.write_svg(output, false, rasters);
+                layer.write_svg(output, false, paints);
             }
             return Ok(());
         }
         let hierarchy = Hierarchy::new(self)?;
         let mut clip_index = 1;
         for root in hierarchy.roots(self)? {
-            self.write_svg_node(output, &hierarchy, root, &mut clip_index, rasters, visible);
+            self.write_svg_node(output, &hierarchy, root, &mut clip_index, paints, visible);
         }
         Ok(())
     }
@@ -638,7 +643,7 @@ impl Document {
         hierarchy: &Hierarchy<'_>,
         id: &str,
         clip_index: &mut usize,
-        rasters: &RasterIds,
+        paints: &SvgPaintIds,
         visible: &HashSet<&str>,
     ) {
         if !visible.contains(id) {
@@ -648,7 +653,7 @@ impl Document {
             Node::Layer(index) => {
                 let layer = &self.layers[index];
                 if layer.visible {
-                    layer.write_svg(output, false, rasters);
+                    layer.write_svg(output, false, paints);
                 }
             }
             Node::Group(index) => {
@@ -688,10 +693,10 @@ impl Document {
                         ">\n  <defs><clipPath id=\"{clip_id}\" clipPathUnits=\"userSpaceOnUse\">"
                     )
                     .expect("writing to a String is infallible");
-                    mask.write_svg(output, true, rasters);
+                    mask.write_svg(output, true, paints);
                     output.push_str("  </clipPath></defs>\n");
                     if painted_mask.is_some() {
-                        mask.write_mask_paint(output, false);
+                        mask.write_mask_paint(output, false, &paints.gradients);
                         writeln!(output, "  <g clip-path=\"url(#{clip_id})\">")
                             .expect("writing to a String is infallible");
                     }
@@ -700,14 +705,12 @@ impl Document {
                 }
                 for member in &group.members {
                     if Some(member) != group.clip.as_ref() {
-                        self.write_svg_node(
-                            output, hierarchy, member, clip_index, rasters, visible,
-                        );
+                        self.write_svg_node(output, hierarchy, member, clip_index, paints, visible);
                     }
                 }
                 if let Some(mask) = painted_mask {
                     output.push_str("  </g>\n");
-                    mask.write_mask_paint(output, true);
+                    mask.write_mask_paint(output, true, &paints.gradients);
                 }
                 output.push_str("  </g>\n");
             }
@@ -736,7 +739,7 @@ impl Layer {
         result().map_err(|error| format!("layer {:?}: {error}", self.id))
     }
 
-    fn write_mask_paint(&self, output: &mut String, stroke: bool) {
+    fn write_mask_paint(&self, output: &mut String, stroke: bool, gradients: &GradientIds) {
         if stroke && self.stroke != "none" {
             write!(
                 output,
@@ -751,12 +754,9 @@ impl Layer {
             } else {
                 ""
             };
-            write!(
-                output,
-                "  <use href=\"#{}\" fill=\"{}\"{rule} opacity=\"{}\"",
-                self.id, self.fill, self.opacity
-            )
-            .expect("writing to a String is infallible");
+            let _ = write!(output, "  <use href=\"#{}\"", self.id);
+            self.write_svg_fill(output, gradients);
+            let _ = write!(output, "{rule} opacity=\"{}\"", self.opacity);
             self.blend.write_layer(output);
             output.push_str("/>\n");
         }

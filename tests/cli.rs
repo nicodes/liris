@@ -5559,3 +5559,138 @@ fn photo_openraster_round_trips_edited_layers_and_preserves_png_svg_defaults() {
     fail(&["export", "vector.json", "vector.ora"]);
     assert!(!workspace.0.join("vector.ora").exists());
 }
+
+#[test]
+fn draw_gradient_flags_round_trip_editable_fills_and_preserve_solid_edits() {
+    let workspace = Workspace::new();
+    workspace.ok(&["new", PROJECT, "--width", "32", "--height", "20"]);
+    for verb in ["create", "set"] {
+        let describe = workspace.ok(&["describe", verb]);
+        assert_eq!(
+            describe["mutually_exclusive"],
+            json!(["--fill", "--gradient"])
+        );
+        assert_eq!(describe["gradient"]["linear"]["kind"], "linear");
+        assert_eq!(describe["gradient"]["radial"]["kind"], "radial");
+        assert_eq!(describe["gradient"]["stops"]["maximum_count"], 64);
+    }
+    let linear = r##"{"kind":"linear","x1":0,"y1":0,"x2":1,"y2":0,"stops":[{"offset":0,"color":"#f02132"},{"offset":1,"color":"#1645ed","opacity":0.75}]}"##;
+    let radial = r##"{"kind":"radial","cx":0.5,"cy":0.5,"r":0.5,"fx":0.5,"fy":0.5,"spread":"reflect","units":"objectBoundingBox","transform":[1,0,0,1,0,0],"stops":[{"offset":0,"color":"#eeee00"},{"offset":0.5,"color":"#33ffaa"},{"offset":0.5,"color":"#112233"},{"offset":1,"color":"#4511f2"}]}"##;
+    let create_flags = [
+        "create",
+        PROJECT,
+        "rectangle",
+        "field",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "32",
+        "--height",
+        "20",
+    ];
+    let mut invalid = create_flags.to_vec();
+    invalid.extend(["--fill", "#000", "--gradient", linear]);
+    workspace.fails(&invalid);
+    let mut create = create_flags.to_vec();
+    create.extend(["--gradient", linear, "--if-revision", "0"]);
+    assert_eq!(workspace.ok(&create)["revision"], 1);
+    let shape = || workspace.ok(&["inspect", PROJECT, "field"]);
+    assert_eq!(shape()["fill"], "#f02132");
+    assert_eq!(shape()["gradient"]["kind"], "linear");
+    assert_eq!(shape()["gradient"]["stops"][1]["opacity"], 0.75);
+    let render = |project: &str| {
+        let output = workspace.run(&["render", project, "-"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let first = render(PROJECT);
+    let (_, _, rgba) = decode_rgba_png(&first);
+    let left = &rgba[32 * 10 * 4 + 4..][..4];
+    let right = &rgba[32 * 10 * 4 + 29 * 4..][..4];
+    assert!(left[0] > left[2] && right[2] > right[0] && right[3] < left[3]);
+
+    let file = workspace.0.join(PROJECT);
+    let before = fs::read(&file).unwrap();
+    for flags in [
+        &["--gradient", "[}"][..],
+        &["--gradient", "null"],
+        &["--gradient", "[]"],
+        &["--gradient", "{}"],
+        &["--gradient", linear, "--fill", "none"],
+        &["--gradient", linear, "--gradient", radial],
+        &["--gradient", radial, "--if-revision", "0"],
+    ] {
+        let mut args = vec!["set", PROJECT, "field"];
+        args.extend_from_slice(flags);
+        workspace.fails(&args);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+    let mut descending: Value = serde_json::from_str(linear).unwrap();
+    descending["stops"][0]["offset"] = json!(0.9);
+    descending["stops"][1]["offset"] = json!(0.5);
+    let batch = json!([
+        {"op":"set","id":"field","name":"would be changed"},
+        {"op":"set","id":"field","gradient":descending},
+    ])
+    .to_string();
+    workspace.fails(&["apply", PROJECT, &batch]);
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    workspace.workspace_ok(
+        "photo",
+        &[
+            "set",
+            PROJECT,
+            "field",
+            "--gradient",
+            radial,
+            "--if-revision",
+            "1",
+        ],
+    );
+    assert_eq!(shape()["fill"], "#eeee00");
+    assert_eq!(shape()["gradient"]["kind"], "radial");
+    assert_eq!(shape()["gradient"]["spread"], "reflect");
+    assert_ne!(render(PROJECT), first);
+    workspace.ok(&["export", PROJECT, "gradient.svg"]);
+    let svg = fs::read_to_string(workspace.0.join("gradient.svg")).unwrap();
+    let xml = roxmltree::Document::parse(&svg).unwrap();
+    let gradient = xml
+        .descendants()
+        .find(|node| node.has_tag_name("radialGradient"))
+        .unwrap();
+    assert_eq!(gradient.attribute("spreadMethod"), Some("reflect"));
+    assert_eq!(
+        gradient
+            .children()
+            .filter(|node| node.has_tag_name("stop"))
+            .count(),
+        4
+    );
+    workspace.ok(&["import", "reopened.json", "gradient.svg"]);
+    let reopened = workspace.ok(&["inspect", "reopened.json"]);
+    assert_eq!(reopened["layers"][0]["gradient"]["kind"], "radial");
+    assert_eq!(render("reopened.json"), render(PROJECT));
+
+    workspace.ok(&[
+        "set",
+        PROJECT,
+        "field",
+        "--fill",
+        "#102030",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(shape()["fill"], "#102030");
+    assert!(shape().get("gradient").is_none());
+    workspace.ok(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(shape()["gradient"]["kind"], "radial");
+    workspace.ok(&["redo", PROJECT, "--if-revision", "4"]);
+    assert!(shape().get("gradient").is_none());
+}

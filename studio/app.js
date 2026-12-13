@@ -497,6 +497,7 @@ function booleanOperands() {
   if (members.some(layer => layer.kind === 'raster')) return {problem: 'Choose vector shapes or paths to combine them.'}
   if (members.some(layer => layer.locked)) return {problem: 'Unlock both layers before combining them.'}
   if (members.some(layer => !layer.visible || !layer.opacity)) return {problem: 'Both layers must be visible to combine them.'}
+  if (members.some(layer => layer.gradient)) return {problem: 'Both shapes need a solid fill or no fill before combining.'}
   if (members.some(layer => layer.kind === 'path' && layer.fill === 'none' && !closedPath(layer.d))) {
     return {problem: 'Close each unfilled path before combining it.'}
   }
@@ -775,6 +776,367 @@ function rasterAdjustments(layer) {
   </section>`
 }
 
+const gradientDrafts = new Map()
+const gradientSelectedStops = new Map()
+const gradientGeometry = {
+  linear: [['x1', 'Start X', 0], ['y1', 'Start Y', 0], ['x2', 'End X', 1], ['y2', 'End Y', 0]],
+  radial: [['cx', 'Center X', .5], ['cy', 'Center Y', .5], ['r', 'Radius', .5], ['fx', 'Focus X'], ['fy', 'Focus Y']],
+}
+const gradientKinds = {solid: 'Solid', linear: 'Linear', radial: 'Radial'}
+const gradientColor = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i
+const gradientUnits = ['objectBoundingBox', 'userSpaceOnUse']
+const gradientSpreads = ['pad', 'repeat', 'reflect']
+const colorForPicker = color => gradientColor.test(color)
+  ? (color.length === 4 ? '#' + [...color.slice(1)].map(character => character.repeat(2)).join('') : color)
+  : '#000000'
+const gradientPercent = value => Number((100 * value).toPrecision(14))
+const gradientStatus = draft => draft && draft.revision !== doc.revision
+  ? 'Review the latest fill before applying this draft.' : gradientProblem(draft)
+
+function gradientStopOffset(gradient, id) {
+  return Math.max(0, Math.min(gradient.stops.length - 1, gradientSelectedStops.get(id) || 0))
+}
+
+function gradientValue(gradient, key, fallback) {
+  return gradient[key] !== undefined ? gradient[key] : key === 'fx' ? (gradient.cx ?? .5)
+    : key === 'fy' ? (gradient.cy ?? .5) : fallback
+}
+
+function gradientProblem(draft) {
+  if (!draft) return ''
+  if (draft.kind === 'solid') return gradientColor.test(draft.solid) || draft.solid === 'none'
+    ? '' : 'Use a hex color or none.'
+  const gradient = draft.gradient
+  for (const [key, label, fallback] of gradientGeometry[gradient.kind]) {
+    const value = gradientValue(gradient, key, fallback)
+    if (!Number.isFinite(value) || key === 'r' && value <= 0) return key === 'r' ? 'Enter a radius greater than zero.' : `Enter a finite value for ${label}.`
+  }
+  if (gradient.stops.some((stop, index) => !Number.isFinite(stop.offset) || stop.offset < 0 || stop.offset > 1
+    || index > 0 && stop.offset < gradient.stops[index - 1].offset)) return 'Use nondecreasing stop positions from 0 to 100%.'
+  if (gradient.stops.some(stop => !gradientColor.test(stop.color))) return 'Use a hex color at each stop.'
+  if (gradient.stops.some(stop => stop.opacity !== undefined && (!Number.isFinite(stop.opacity) || stop.opacity < 0 || stop.opacity > 1))) {
+    return 'Use stop opacity from 0 to 100%.'
+  }
+  return ''
+}
+
+function gradientCss(gradient) {
+  const stops = gradient.stops.map(stop => {
+    const color = colorForPicker(stop.color)
+    const alpha = Math.round(255 * Math.max(0, Math.min(stop.opacity ?? 1, 1))).toString(16).padStart(2, '0')
+    const position = Number.isFinite(stop.offset) ? gradientPercent(Math.max(0, Math.min(stop.offset, 1))) : 0
+    return color + alpha + ' ' + position + '%'
+  })
+  return 'linear-gradient(90deg, ' + stops.join(', ') + ')'
+}
+
+function gradientControl(name, current, options) {
+  return `<select name="${name}">${options.map(([value, label]) =>
+    `<option value="${value}" ${value === current ? 'selected' : ''}>${label}</option>`).join('')}</select>`
+}
+
+function gradientStops(gradient, id) {
+  const selected = gradientStopOffset(gradient, id), stop = gradient.stops[selected]
+  const percentInput = (id, key, label, value) => `<label for="${id}">${label}<input id="${id}" name="${key}" type="number" min="0" max="100"
+    step="any" value="${Number.isFinite(value) ? gradientPercent(value) : ''}" required></label>`
+  return `<div class="gradient-strip" aria-hidden="true">
+    <div class="gradient-strip-color" data-gradient-strip style="background-image:${gradientCss(gradient)}"></div>
+    <div class="gradient-stop-markers">${gradient.stops.map((item, i) =>
+      `<button type="button" tabindex="-1" data-action="gradient-pick:${i}" class="${i === selected ? 'current' : ''}"
+        style="--offset:${Number.isFinite(item.offset) ? gradientPercent(Math.min(1, Math.max(0, item.offset))) : 0}%;--stop-color:${colorForPicker(item.color)}"></button>`).join('')}</div>
+  </div>
+  <label class="gradient-field" for="gradient-stop">Stop<select id="gradient-stop" name="stop">
+    ${gradient.stops.map((item, i) => `<option value="${i}" ${i === selected ? 'selected' : ''}>${i + 1} · ${Number.isFinite(item.offset) ? gradientPercent(item.offset) + '%' : 'Invalid'}</option>`).join('')}
+  </select></label>
+  <div class="gradient-color-field"><label for="gradient-color">Color</label>
+    <div class="gradient-color-inputs">
+      <input id="gradient-picker" name="picker" type="color" aria-label="Pick stop color" value="${colorForPicker(stop.color)}">
+      <input id="gradient-color" name="color" type="text" maxlength="7" value="${escape(stop.color)}" autocomplete="off" spellcheck="false">
+    </div>
+  </div>
+  <div class="gradient-numbers">
+    ${percentInput('gradient-offset', 'offset', 'Position %', stop.offset)}
+    ${percentInput('gradient-opacity', 'stop-opacity', 'Opacity %', stop.opacity === undefined ? 1 : stop.opacity)}
+  </div>
+  <div class="gradient-actions">
+    <button type="button" data-action="gradient-add" ${gradient.stops.length >= 64 ? 'disabled' : ''}>${icon('plus')}Add stop</button>
+    <button type="button" data-action="gradient-remove" class="icon" aria-label="Remove selected stop" title="Remove selected stop" ${gradient.stops.length <= 2 ? 'disabled' : ''}>${icon('trash-2')}</button>
+    <button type="button" data-action="gradient-reverse">Reverse</button>
+  </div>`
+}
+
+function gradientGeometryFields(gradient) {
+  return `<details class="gradient-geometry">
+    <summary>Geometry</summary>
+    <label class="gradient-field">Coordinates
+      ${gradientControl('units', gradient.units ?? 'objectBoundingBox', [['objectBoundingBox', 'Object bounds'], ['userSpaceOnUse', 'Artwork coordinates']])}
+    </label>
+    <label class="gradient-field">Spread
+      ${gradientControl('spread', gradient.spread ?? 'pad', [['pad', 'Pad'], ['repeat', 'Repeat'], ['reflect', 'Reflect']])}
+    </label>
+    ${gradient.kind === 'linear' && (gradient.units ?? 'objectBoundingBox') === 'objectBoundingBox' ? `<div class="gradient-actions gradient-directions" aria-label="Gradient direction" role="group">
+      <button type="button" data-action="gradient-direction:right">Right</button>
+      <button type="button" data-action="gradient-direction:down">Down</button>
+      <button type="button" data-action="gradient-direction:diagonal">Diagonal</button>
+    </div>` : ''}
+    <div class="gradient-numbers">${gradientGeometry[gradient.kind].map(([key, label, fallback]) => {
+      const value = gradientValue(gradient, key, fallback)
+      const optional = key === 'fx' || key === 'fy'
+      const input = optional && gradient[key] === undefined ? '' : Number.isFinite(value) ? value : ''
+      return `<label>${label}<input type="number" name="${key}" step="any" value="${input}"
+        ${optional ? 'placeholder="Center"' : 'required'}></label>`
+    }).join('')}</div>
+    ${gradient.transform ? `<div class="gradient-matrix">
+      <small>Gradient transform</small><output>${gradient.transform.join(', ')}</output>
+      <button type="button" data-action="gradient-reset-transform">Reset transform</button>
+    </div>` : ''}
+  </details>`
+}
+
+function fillEditor(layer) {
+  const draft = gradientDrafts.get(layer.id), kind = draft?.kind ?? layer.gradient?.kind ?? 'solid'
+  const gradient = draft?.gradient ?? layer.gradient
+  const stale = draft && draft.revision !== doc.revision
+  const validation = gradientStatus(draft)
+  return `<section class="block fill-editor" aria-label="Fill"><h3>Fill</h3>
+    <form data-gradient-form="${layer.id}" data-revision="${draft?.revision ?? doc.revision}">
+      <fieldset ${layer.locked ? 'disabled' : ''}>
+        <label class="gradient-field" for="fill-kind">Type<select id="fill-kind" name="kind">
+          ${Object.entries(gradientKinds).map(([value, label]) =>
+            `<option value="${value}" ${value === kind ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        ${kind === 'solid'
+          ? draft
+            ? `<label class="gradient-field">Color<input type="text" name="solid" value="${escape(draft.solid)}" maxlength="7" autocomplete="off" spellcheck="false"></label>`
+            : `${paint(layer, 'fill', 'Fill')}
+              <div class="swatches">${colors.map(color => `<button type="button" data-action="fill:${color}" title="${color}"
+                aria-label="Set fill ${color}" class="${layer.fill.toUpperCase() === color ? 'on' : ''}" style="--col:${color}" ${layer.locked ? 'disabled' : ''}></button>`).join('')}</div>`
+          : gradientStops(gradient, layer.id) + gradientGeometryFields(gradient)}
+      </fieldset>
+      ${stale ? `<div class="gradient-conflict" role="status">The saved fill may have changed. Current fill: ${layer.gradient ? gradientKinds[layer.gradient.kind] : escape(layer.fill)}.
+        <button type="button" data-action="gradient-review" ${layer.locked ? 'disabled' : ''}>Review latest</button></div>` : ''}
+      <p class="gradient-validation" data-gradient-error role="alert" ${validation ? '' : 'hidden'}>${escape(validation)}</p>
+      <div class="gradient-actions gradient-commit" ${draft ? '' : 'hidden'}>
+        <button type="submit" class="cta" ${!draft || validation || layer.locked ? 'disabled' : ''}>Apply fill</button>
+        <button type="button" data-action="gradient-discard">Discard</button>
+      </div>
+    </form>
+    ${layer.kind === 'path' ? `<label class="field fill-rule">Fill rule
+      <select data-key="fill_rule" ${layer.locked ? 'disabled' : ''}>
+        <option value="nonzero" ${layer.fill_rule === 'evenodd' ? '' : 'selected'}>Nonzero</option>
+        <option value="evenodd" ${layer.fill_rule === 'evenodd' ? 'selected' : ''}>Even–odd</option>
+      </select></label>` : ''}
+  </section>`
+}
+
+function beginGradientDraft(layer) {
+  const existing = gradientDrafts.get(layer.id)
+  if (existing) return existing
+  const draft = {revision: doc.revision, kind: layer.gradient?.kind ?? 'solid', solid: layer.fill, base: layer.gradient}
+  if (layer.gradient) draft.gradient = structuredClone(layer.gradient)
+  gradientDrafts.set(layer.id, draft)
+  return draft
+}
+
+function changeGradientKind(draft, kind) {
+  if (!Object.hasOwn(gradientKinds, kind) || draft.kind === kind) return
+  const old = draft.gradient
+  draft.kind = kind
+  if (kind === 'solid') {
+    draft.solid = old?.stops[0]?.color ?? draft.solid
+    return
+  }
+  if (old?.kind === kind) return
+  const common = {}
+  for (const key of ['units', 'spread', 'transform']) if (old?.[key] !== undefined) common[key] = old[key]
+  const first = gradientColor.test(draft.solid) ? draft.solid : '#000000'
+  const stops = old?.stops ?? [{offset: 0, color: first}, {offset: 1, color: first.toLowerCase() === '#ffffff' ? '#000000' : '#ffffff'}]
+  draft.variantGeometry ??= {}
+  if (old) draft.variantGeometry[old.kind] = Object.fromEntries(gradientGeometry[old.kind]
+    .filter(([key]) => old[key] !== undefined).map(([key]) => [key, old[key]]))
+  const previous = draft.variantGeometry[kind]
+  const geometry = previous ?? Object.fromEntries(gradientGeometry[kind].filter(([, , fallback]) => fallback !== undefined)
+    .map(([key,, fallback]) => [key, fallback]))
+  if (!previous && old?.units === 'userSpaceOnUse') {
+    if (kind === 'linear') Object.assign(geometry, {x1: old.cx - old.r, y1: old.cy, x2: old.cx + old.r, y2: old.cy})
+    else Object.assign(geometry, {cx: (old.x1 + old.x2) / 2, cy: (old.y1 + old.y2) / 2, r: Math.hypot(old.x2 - old.x1, old.y2 - old.y1) / 2 || .5})
+  }
+  draft.gradient = {kind, ...geometry, ...common, stops}
+}
+
+function gradientFormLayer(form) {
+  if (mode !== 'draw' || busy || drag || pen) return null
+  const layer = displayedLayer()
+  return layer?.id === form?.dataset.gradientForm && !layer.locked ? layer : null
+}
+
+function refreshGradientForm(form, draft, layer) {
+  const status = gradientStatus(draft)
+  const message = form.querySelector('[data-gradient-error]')
+  message.textContent = status
+  message.hidden = !status
+  form.querySelector('.gradient-commit').hidden = !draft
+  form.querySelector('[type=submit]').disabled = !draft || Boolean(status)
+  const strip = form.querySelector('[data-gradient-strip]')
+  if (strip && draft?.gradient) {
+    strip.style.backgroundImage = gradientCss(draft.gradient)
+    const option = form.querySelector('#gradient-stop option:checked')
+    const selected = gradientStopOffset(draft.gradient, layer.id), stop = draft.gradient.stops[selected]
+    option.textContent = `${selected + 1} · ${Number.isFinite(stop.offset) ? gradientPercent(stop.offset) + '%' : 'Invalid'}`
+    const marker = form.querySelector('.gradient-stop-markers button.current')
+    marker.style.setProperty('--stop-color', colorForPicker(stop.color))
+    if (Number.isFinite(stop.offset)) marker.style.setProperty('--offset', gradientPercent(Math.min(1, Math.max(0, stop.offset))) + '%')
+  }
+  draw()
+}
+
+function rememberGradientInput(input) {
+  const form = input.closest('[data-gradient-form]')
+  if (!form || !input.name || input.tagName === 'SELECT') return false
+  const layer = gradientFormLayer(form)
+  if (!layer) return true
+  const draft = beginGradientDraft(layer)
+  const gradient = draft.gradient
+  if (input.name === 'solid') draft.solid = input.value
+  else if (input.name === 'color' || input.name === 'picker') {
+    gradient.stops[gradientStopOffset(gradient, layer.id)].color = input.value
+    if (input.name === 'picker') form.querySelector('#gradient-color').value = input.value
+    else if (gradientColor.test(input.value)) form.querySelector('#gradient-picker').value = colorForPicker(input.value)
+  } else if (input.name === 'offset' || input.name === 'stop-opacity') {
+    const value = input.valueAsNumber
+    gradient.stops[gradientStopOffset(gradient, layer.id)][input.name === 'offset' ? 'offset' : 'opacity'] = Number.isFinite(value) ? value / 100 : null
+  } else if (gradientGeometry[gradient?.kind]?.some(([key]) => key === input.name)) {
+    if ((input.name === 'fx' || input.name === 'fy') && input.value === '' && !input.validity.badInput) delete gradient[input.name]
+    else gradient[input.name] = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : null
+  }
+  refreshGradientForm(form, draft, layer)
+  return true
+}
+
+function changeGradientControl(input) {
+  const form = input.closest('[data-gradient-form]')
+  if (!form || (input.tagName !== 'SELECT' && input.name !== 'offset')) return false
+  const layer = gradientFormLayer(form)
+  if (!layer) return true
+  if (input.name === 'offset') {
+    const draft = gradientDrafts.get(layer.id)
+    const stops = draft?.gradient.stops
+    if (stops?.every(stop => Number.isFinite(stop.offset) && stop.offset >= 0 && stop.offset <= 1)) {
+      const stop = stops[gradientStopOffset(draft.gradient, layer.id)]
+      if (stops.some((item, index) => index > 0 && item.offset < stops[index - 1].offset)) {
+        stops.sort((a, b) => a.offset - b.offset)
+        draft.reordered = true
+        gradientSelectedStops.set(layer.id, stops.indexOf(stop))
+        panels()
+        draw()
+      }
+    }
+    return true
+  }
+  if (input.name === 'stop') {
+    gradientSelectedStops.set(layer.id, Number(input.value))
+    panels()
+    return true
+  }
+  const draft = beginGradientDraft(layer)
+  if (input.name === 'kind') changeGradientKind(draft, input.value)
+  if (input.name === 'units' && gradientUnits.includes(input.value)) draft.gradient.units = input.value
+  if (input.name === 'spread' && gradientSpreads.includes(input.value)) draft.gradient.spread = input.value
+  panels()
+  draw()
+  return true
+}
+
+function addGradientStop(stops, index) {
+  const left = Math.min(index, stops.length - 2), a = stops[left], b = stops[left + 1]
+  const rgb = [1, 3, 5].map(i => Math.round((parseInt(colorForPicker(a.color).slice(i, i + 2), 16)
+    + parseInt(colorForPicker(b.color).slice(i, i + 2), 16)) / 2).toString(16).padStart(2, '0')).join('')
+  const opacity = ((a.opacity ?? 1) + (b.opacity ?? 1)) / 2
+  stops.splice(left + 1, 0, {offset: (a.offset + b.offset) / 2, color: '#' + rgb, ...(opacity === 1 ? {} : {opacity})})
+  return left + 1
+}
+
+function rebaseGradient(draft, layer) {
+  const latest = layer.gradient, base = draft.base
+  if (draft.kind === latest?.kind && draft.kind === base?.kind) {
+    const current = draft.gradient
+    const merged = structuredClone(latest)
+    for (const key of Object.keys({...base, ...current})) {
+      if (JSON.stringify(current[key]) === JSON.stringify(base[key])) continue
+      if (current[key] === undefined) delete merged[key]
+      else merged[key] = current[key]
+    }
+    const aligned = !draft.reordered && current.stops.length === base.stops.length &&
+      latest.stops.length === base.stops.length && latest.stops.every((stop, i) => stop.offset === base.stops[i].offset)
+    if (aligned) {
+      merged.stops = latest.stops.map((stop, index) => {
+        const next = {...stop}
+        for (const key of ['offset', 'color', 'opacity']) {
+          if (current.stops[index][key] !== base.stops[index][key]) next[key] = current.stops[index][key]
+        }
+        return next
+      })
+    }
+    draft.gradient = merged
+  }
+  draft.base = latest
+  draft.revision = doc.revision
+}
+
+function gradientAction(action, value, control) {
+  const form = control.closest('[data-gradient-form]'), layer = gradientFormLayer(form)
+  if (!layer) return
+  if (action === 'gradient-discard') gradientDrafts.delete(layer.id)
+  else if (action === 'gradient-review') {
+    const existing = gradientDrafts.get(layer.id)
+    if (existing) rebaseGradient(existing, layer)
+  } else if (action === 'gradient-pick') gradientSelectedStops.set(layer.id, Number(value))
+  else {
+    const draft = beginGradientDraft(layer), gradient = draft.gradient
+    const index = gradientStopOffset(gradient, layer.id)
+    const stops = gradient.stops
+    if (action === 'gradient-add' && stops.length < 64 && !gradientProblem(draft)) {
+      gradientSelectedStops.set(layer.id, addGradientStop(stops, index))
+      draft.reordered = true
+    } else if (action === 'gradient-remove' && stops.length > 2) {
+      stops.splice(index, 1)
+      draft.reordered = true
+      gradientSelectedStops.set(layer.id, Math.min(index, stops.length - 1))
+    } else if (action === 'gradient-reverse' && !gradientProblem(draft)) {
+      gradient.stops = stops.slice().reverse().map(stop => ({...stop, offset: 1 - stop.offset}))
+      draft.reordered = true
+      gradientSelectedStops.set(layer.id, stops.length - 1 - index)
+    } else if (action === 'gradient-direction' && gradient.kind === 'linear') {
+      Object.assign(gradient, {x1: 0, y1: 0, x2: value === 'down' ? 0 : 1, y2: value === 'right' ? 0 : 1})
+    } else if (action === 'gradient-reset-transform') delete gradient.transform
+  }
+  panels()
+  draw()
+  const activeForm = $('#inspector [data-gradient-form]')
+  const nextFocus = action === 'gradient-review' ? '[type=submit]:enabled'
+    : action === 'gradient-discard' ? '#fill-kind'
+      : ['gradient-add', 'gradient-remove', 'gradient-pick'].includes(action) ? '#gradient-stop'
+        : `[data-action="${CSS.escape(control.dataset.action)}"]:enabled`
+  activeForm?.querySelector(nextFocus)?.focus({preventScroll: true})
+}
+
+async function applyGradientDraft(form) {
+  const layer = gradientFormLayer(form)
+  const draft = layer && gradientDrafts.get(layer.id)
+  if (!draft) return
+  const error = gradientStatus(draft)
+  if (error) { say(error); return }
+  const patch = draft.kind === 'solid' ? {fill: draft.solid} : {gradient: draft.gradient}
+  for (const control of form.elements) control.disabled = true
+  if (await apply([{op: 'set', id: layer.id, ...patch}], draft.revision) && gradientDrafts.get(layer.id) === draft) {
+    gradientDrafts.delete(layer.id)
+  }
+  if (mode === 'draw') {
+    panels()
+    draw()
+    if (displayedLayer()?.id === layer.id && !gradientDrafts.has(layer.id)) $('#fill-kind')?.focus({preventScroll: true})
+  }
+}
+
 function properties(layer) {
   if (!layer) return '<div class="block muted">Select a layer to edit its properties.</div>'
   const raster = layer.kind === 'raster'
@@ -784,21 +1146,13 @@ function properties(layer) {
     ${mode === 'photo' && raster ? rasterAdjustments(layer) : ''}
     ${parents.has(layer.id) ? `<div class="block relationship"><button type="button" data-action="focus-group:${parents.get(layer.id)}">Open parent group</button>
       ${groups.get(parents.get(layer.id))?.clip === layer.id ? '<small>Mask outline shown on the artboard.</small>' : ''}</div>` : ''}
+    ${raster || mode === 'photo' ? '' : fillEditor(layer)}
     <div class="block"><h3>Geometry</h3>
     <div class="pair">${field(layer, 'x', 'X')}${field(layer, 'y', 'Y')}</div>
     <div class="pair">${field(layer, 'width', 'W', 'min="0.001"')}${field(layer, 'height', 'H', 'min="0.001"')}</div></div>
     ${affineEditor(layer)}
-    ${raster || mode === 'photo' ? '' : `
-    <div class="block"><h3>Fill</h3>${paint(layer, 'fill', 'Fill')}
-    <div class="swatches">${colors.map(color => `<button data-action="fill:${color}" title="${color}" aria-label="Set fill ${color}" class="${layer.fill.toUpperCase() === color ? 'on' : ''}" style="--col:${color}" ${layer.locked ? 'disabled' : ''}></button>`).join('')}</div>
-    ${layer.kind === 'path' ? `<label class="field fill-rule">Fill rule
-      <select data-key="fill_rule" ${layer.locked ? 'disabled' : ''}>
-        <option value="nonzero" ${layer.fill_rule === 'evenodd' ? '' : 'selected'}>Nonzero</option>
-        <option value="evenodd" ${layer.fill_rule === 'evenodd' ? 'selected' : ''}>Even–odd</option>
-      </select></label>` : ''}
-    </div>
     ${layer.stroke === undefined ? '' : `<div class="block"><h3>Stroke</h3>${paint(layer, 'stroke', 'Stroke')}
-    <div class="pair">${field(layer, 'stroke_width', 'Width', 'min="0.001"')}</div></div>`}`}`
+    <div class="pair">${field(layer, 'stroke_width', 'Width', 'min="0.001"')}</div></div>`}`
 }
 
 function syncWorkspace() {
@@ -3667,6 +4021,9 @@ function renderSculpt() {
 function panels() {
   const left = $('#layers'), right = $('#inspector')
   const focused = document.activeElement
+  const previousFill = right.querySelector('[data-gradient-form]')
+  const openGradientGeometry = previousFill?.querySelector('.gradient-geometry')?.open
+  const gradientFocus = focused?.closest('[data-gradient-form]') && focused.name
   const appearanceForm = focused?.closest('[data-node-appearance]')
   const appearanceField = appearanceForm && focused.name
   const audioForm = focused?.closest('[data-audio-edit]')
@@ -3724,6 +4081,12 @@ function panels() {
   </div>` + (tab === 'layers' ? layerControls() + (mode === 'photo' ? photoTools() : '') + groupTools() + list()
     : (mode === 'photo' ? `<div class="mobile photo-mobile">${photoTools()}</div>` : '')
       + (focusedGroup ? groupProperties(groups.get(focusedGroup)) : properties(displayedLayer())))
+  }
+  const nextFill = right.querySelector('[data-gradient-form]')
+  if (nextFill && nextFill.dataset.gradientForm === previousFill?.dataset.gradientForm) {
+    const geometry = nextFill.querySelector('.gradient-geometry')
+    if (geometry && openGradientGeometry) geometry.open = true
+    if (gradientFocus) nextFill.querySelector(`[name="${CSS.escape(gradientFocus)}"]:enabled`)?.focus({preventScroll: true})
   }
   if (appearanceField) {
     const next = right.querySelector('[data-node-appearance]')
@@ -3825,9 +4188,32 @@ function scene(art, draft) {
     }
     return node
   }
+  const paintId = mode === 'draw' ? displayedLayer()?.id : null
+  const paintDraft = gradientDrafts.get(paintId)
+  const showPaintDraft = paintDraft && !gradientStatus(paintDraft)
   const layerAtFrame = id => {
     const layer = draft?.id === id ? draft : layers.get(id)
+    if (id === paintId && showPaintDraft) {
+      return paintDraft.kind === 'solid' ? {...layer, fill: paintDraft.solid, gradient: undefined}
+        : {...layer, gradient: paintDraft.gradient, fill: paintDraft.gradient.stops[0].color}
+    }
     return mode === 'video' ? sampleVideoLayer(layer) : layer
+  }
+  const filled = (layer, attrs = {}) => {
+    const gradient = layer.gradient
+    if (!gradient) return artwork(layer, attrs)
+    const id = 'studio-fill-' + defs.childElementCount
+    const options = {id}
+    for (const [key,, fallback] of gradientGeometry[gradient.kind]) options[key] = gradientValue(gradient, key, fallback)
+    if (gradient.units) options.gradientUnits = gradient.units
+    if (gradient.spread) options.spreadMethod = gradient.spread
+    if (gradient.transform) options.gradientTransform = svgMatrix(gradient.transform)
+    const definition = svgEl(gradient.kind === 'linear' ? 'linearGradient' : 'radialGradient', options)
+    for (const stop of gradient.stops) {
+      definition.append(svgEl('stop', {offset: stop.offset, 'stop-color': stop.color, 'stop-opacity': stop.opacity ?? 1}))
+    }
+    defs.append(definition)
+    return artwork(layer, {...attrs, fill: `url(#${id})`})
   }
   const composite = (element, node, group = false) => {
     const blend = node.blend ?? (group ? 'pass-through' : 'normal')
@@ -3840,7 +4226,7 @@ function scene(art, draft) {
     if (!group) {
       const layer = layerAtFrame(id)
       if (!layer.visible) return null
-      const shape = artwork(layer)
+      const shape = filled(layer)
       targets.set(id, shape)
       return composite(place(shape, transformFor(layer)), layer)
     }
@@ -3874,7 +4260,7 @@ function scene(art, draft) {
       clippedContent.setAttribute('clip-path', `url(#${clipId})`)
       targets.set(mask.id, shape)
       if (paintedMask && mask.fill !== 'none') {
-        container.append(composite(place(artwork(mask, {stroke: 'none'}), maskTransform), mask))
+        container.append(composite(place(filled(mask, {stroke: 'none'}), maskTransform), mask))
       }
       container.append(body)
       if (paintedMask && mask.stroke && mask.stroke !== 'none') {
@@ -4691,6 +5077,13 @@ function update(next) {
   if (prior && prior !== boardId) { zoom = 1; pan = [0, 0]; pen = null }
   updateRoute()
   indexScene()
+  for (const id of gradientDrafts.keys()) {
+    if (!layers.has(id)) {
+      gradientDrafts.delete(id)
+      gradientSelectedStops.delete(id)
+      say('A layer with unapplied fill edits was removed')
+    }
+  }
   for (const id of nodeAppearanceDrafts.keys()) {
     if (!layers.has(id) && !groups.has(id)) {
       nodeAppearanceDrafts.delete(id)
@@ -4905,7 +5298,7 @@ document.addEventListener('paste', event => {
 })
 
 document.addEventListener('input', event => {
-  if (rememberNodeAppearance(event.target)) return
+  if (rememberGradientInput(event.target) || rememberNodeAppearance(event.target)) return
   if (event.target.id === 'docs-text') { writeDocsDraft('text', event.target.value); return }
   if (rememberSculptEdit(event.target)) return
   const input = event.target
@@ -4933,6 +5326,11 @@ document.addEventListener('input', event => {
 
 document.addEventListener('submit', async event => {
   const form = event.target
+  if (form.hasAttribute('data-gradient-form')) {
+    event.preventDefault()
+    await applyGradientDraft(form)
+    return
+  }
   if (form.hasAttribute('data-node-appearance')) {
     event.preventDefault()
     await applyNodeAppearance(form)
@@ -5183,6 +5581,7 @@ document.addEventListener('click', async event => {
   }
   else if (action.startsWith('sculpt-')) sculptAction(action, value)
   else if (action.startsWith('docs-')) docsAction(action, value, control)
+  else if (action.startsWith('gradient-')) gradientAction(action, value, control)
   else if (action.startsWith('audio-')) audioAction(action, value)
   else if (action.startsWith('video-')) videoAction(action, value)
   else if (action === 'fit-board') fitBoard(value)
@@ -5242,6 +5641,7 @@ document.addEventListener('click', async event => {
 })
 
 document.addEventListener('change', event => {
+  if (changeGradientControl(event.target)) return
   if (mode === 'sculpt' && sculptTextureChange(event.target)) return
   if (event.target.id === 'docs-style') { writeDocsDraft('style', event.target.value); return }
   const input = event.target

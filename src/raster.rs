@@ -271,6 +271,7 @@ impl Raster {
             width: f64::from(self.width),
             height: f64::from(self.height),
             fill: "none".into(),
+            gradient: None,
             fill_rule: FillRule::Nonzero,
             stroke: "none".into(),
             stroke_width: 1.0,

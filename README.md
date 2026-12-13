@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c9fb7c21608de537e1b7e5f45a6fce9bf25c030e582a4d5e452f269d79e598df -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8c236b5147d8cc313b2775c9e403376ccfb716205b3752a82c6a123e67e5a06c -->
 
 # Liris
 
@@ -38,7 +38,7 @@ Open the workspace menu in the top left and choose **Canvas** to add or reframe 
 
 Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.
 
-The project menu can create drawings, import SVG, PNG or WAV and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
+The project menu can create drawings, import SVG, PNG, ORA or WAV and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
 
 ## Import an SVG
 
@@ -51,7 +51,25 @@ liris draw points imported.json ridge
 liris draw export imported.json revised.svg
 ```
 
-The importer accepts UTF-8 SVG up to 4 MiB with whole or fractional viewport dimensions. When the viewBox and viewport have the same size, the artboard retains the viewBox origin and artwork keeps its original coordinates. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. It approximates elliptical arcs with editable cubic Bézier segments of at most a quarter turn each. Each imported path has a 512 KiB and 32,768 segment limit. It keeps groups with multiple children and groups that carry clipping or appearance settings. It applies the transforms of plain single-child wrappers directly to their contents. It supports affine transforms, solid paint and nonzero or even-odd fill rules. A group may reference a local clip path containing one shape in user space. Each use becomes an independently editable mask. Imported path coordinates remain local to the original SVG frame. Unsupported features such as text, external images and gradients produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
+The importer accepts UTF-8 SVG up to 4 MiB with whole or fractional viewport dimensions. When the viewBox and viewport have the same size, the artboard retains the viewBox origin and artwork keeps its original coordinates. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. It approximates elliptical arcs with editable cubic Bézier segments of at most a quarter turn each. Each imported path has a 512 KiB and 32,768 segment limit. It keeps groups with multiple children and groups that carry clipping or appearance settings. It applies the transforms of plain single-child wrappers directly to their contents. It supports affine transforms, solid paint, linear and radial gradient fills and nonzero or even-odd fill rules. A group may reference a local clip path containing one shape in user space. Each use becomes an independently editable mask. Imported path coordinates remain local to the original SVG frame. Unsupported features such as text, external images and gradient strokes produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
+
+## Edit gradient fills
+
+In Draw, select a shape and choose **Linear gradient** or **Radial gradient** under **Fill**. Select a stop to edit its color, position and opacity. Use **Geometry** for direction, coordinates and spread. Choose **Apply fill** to save the edits together or **Discard** to revert the preview.
+
+```sh
+liris draw set imported.json ridge --gradient '{"kind":"linear","x1":0,"y1":0,"x2":0,"y2":1,"stops":[{"offset":0,"color":"#77977c"},{"offset":0.55,"color":"#2b6963"},{"offset":1,"color":"#123643"}]}'
+liris draw set imported.json sun --gradient '{"kind":"radial","cx":0.5,"cy":0.5,"r":0.5,"fx":0.35,"fy":0.28,"stops":[{"offset":0,"color":"#fff6bf"},{"offset":1,"color":"#fa5737","opacity":0.9}]}'
+liris draw export imported.json sunset.svg
+liris draw import sunset.json sunset.svg
+liris draw inspect sunset.json sun
+```
+
+Use `--gradient` on `create` or `set`. Each fill accepts 2 to 64 stops in ascending order of offset. Equal offsets create a hard transition. Offsets and optional stop opacity range from 0 to 1. Colors accept `#RGB` or `#RRGGBB`. Inspection exposes the full `gradient` and its first color in `fill`. Setting `--fill` replaces the gradient. Use only one of these flags per command.
+
+By default, coordinates are fractions of the shape bounds. Use `"units":"userSpaceOnUse"` for local artwork coordinates. Linear fills default to a horizontal transition from left to right. A radial fill defaults to a centered circle of radius 0.5 in object coordinates. Its focus follows its center unless you set `fx` or `fy`. Use `spread` to choose `pad`, `repeat` or `reflect` outside the stops. An optional `transform` takes six numbers in SVG matrix order.
+
+SVG import resolves local gradient references in `defs`. Each layer gets its own editable copy. Gradients apply to fills only. Give both shapes solid or empty fills before combining them with a boolean operation.
 
 ## Group, transform and clip
 

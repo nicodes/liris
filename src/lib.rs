@@ -11,7 +11,10 @@ mod audio;
 mod boolean;
 mod bounds;
 mod docs;
+mod gradient;
 mod groups;
+pub use gradient::MAX_GRADIENT_STOPS;
+use gradient::{Gradient, SvgPaintIds};
 mod openraster;
 pub use openraster::ORA_MAX_BYTES;
 use openraster::OpenRasterInfo;
@@ -203,6 +206,12 @@ struct Layer {
     width: f64,
     height: f64,
     fill: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    gradient: Option<Gradient>,
     #[serde(default)]
     fill_rule: FillRule,
     #[serde(default = "default_stroke")]
@@ -269,8 +278,10 @@ enum Change {
         y: f64,
         width: f64,
         height: f64,
-        #[serde(default = "default_fill")]
-        fill: String,
+        #[serde(default, deserialize_with = "present")]
+        fill: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        gradient: Option<Gradient>,
         #[serde(default)]
         fill_rule: FillRule,
         #[serde(default = "default_stroke")]
@@ -306,6 +317,8 @@ enum Change {
         blend: Option<Blend>,
         #[serde(default, deserialize_with = "present")]
         fill: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        gradient: Option<Gradient>,
         #[serde(default, deserialize_with = "present")]
         fill_rule: Option<FillRule>,
         #[serde(default, deserialize_with = "present")]
@@ -727,8 +740,11 @@ impl Document {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"{x} {y} {width} {height}\">\n",
         );
         let visible = self.svg_visible_nodes()?;
-        let rasters = self.write_raster_defs(&mut output, embed_assets, &visible);
-        self.write_svg_layers(&mut output, &rasters, &visible)?;
+        let paints = SvgPaintIds {
+            rasters: self.write_raster_defs(&mut output, embed_assets, &visible),
+            gradients: self.write_gradient_defs(&mut output, &visible),
+        };
+        self.write_svg_layers(&mut output, &paints, &visible)?;
         output.push_str("</svg>\n");
         Ok(output)
     }
@@ -743,6 +759,7 @@ impl Document {
                 width,
                 height,
                 fill,
+                gradient,
                 fill_rule,
                 stroke,
                 stroke_width,
@@ -754,6 +771,16 @@ impl Document {
                 if matches!(kind, Shape::Raster) {
                     return Err("create raster layers by importing or placing PNG".into());
                 }
+                let fill = match gradient.as_ref() {
+                    Some(gradient) => {
+                        if fill.is_some() {
+                            return Err("fill and gradient are mutually exclusive".into());
+                        }
+                        gradient.validate()?;
+                        gradient.stops()[0].color.clone()
+                    }
+                    None => fill.unwrap_or_else(default_fill),
+                };
                 self.append(Layer {
                     kind,
                     id,
@@ -764,6 +791,7 @@ impl Document {
                     width,
                     height,
                     fill,
+                    gradient,
                     fill_rule,
                     stroke,
                     stroke_width,
@@ -805,6 +833,7 @@ impl Document {
                 name,
                 blend,
                 fill,
+                gradient,
                 fill_rule,
                 stroke,
                 stroke_width,
@@ -815,8 +844,12 @@ impl Document {
                 width,
                 height,
             } => {
+                if fill.is_some() && gradient.is_some() {
+                    return Err("fill and gradient are mutually exclusive".into());
+                }
                 if let Some(index) = self.groups.iter().position(|group| group.id == id) {
                     if fill.is_some()
+                        || gradient.is_some()
                         || fill_rule.is_some()
                         || stroke.is_some()
                         || stroke_width.is_some()
@@ -836,6 +869,7 @@ impl Document {
                 let layer = &mut self.layers[index];
                 if matches!(layer.kind, Shape::Raster)
                     && (fill.is_some()
+                        || gradient.is_some()
                         || fill_rule.is_some()
                         || stroke.is_some()
                         || stroke_width.is_some()
@@ -846,6 +880,7 @@ impl Document {
                 let modifies_layer = name.is_some()
                     || blend.is_some()
                     || fill.is_some()
+                    || gradient.is_some()
                     || fill_rule.is_some()
                     || stroke.is_some()
                     || stroke_width.is_some()
@@ -865,6 +900,12 @@ impl Document {
                 }
                 if let Some(fill) = fill {
                     layer.fill = fill;
+                    layer.gradient = None;
+                }
+                if let Some(gradient) = gradient {
+                    gradient.validate()?;
+                    layer.fill = gradient.stops()[0].color.clone();
+                    layer.gradient = Some(gradient);
                 }
                 if let Some(fill_rule) = fill_rule {
                     layer.fill_rule = fill_rule;
@@ -1122,6 +1163,12 @@ fn serialize_dimension<S: serde::Serializer>(
     }
 }
 
+fn valid_hex_paint(paint: &str) -> bool {
+    paint.strip_prefix('#').is_some_and(|hex| {
+        matches!(hex.len(), 3 | 6) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
 fn valid_layer_id(id: &str) -> bool {
     let mut chars = id.bytes();
     chars
@@ -1152,12 +1199,17 @@ impl Layer {
                 self.id
             ));
         }
+        if let Some(gradient) = &self.gradient {
+            if matches!(self.kind, Shape::Raster) {
+                return Err("raster layers cannot have gradient fills".into());
+            }
+            gradient.validate()?;
+            if self.fill != gradient.stops()[0].color {
+                return Err("layer fill must match the gradient's first stop color".into());
+            }
+        }
         for (property, paint) in [("fill", &self.fill), ("stroke", &self.stroke)] {
-            if paint != "none"
-                && !paint.strip_prefix('#').is_some_and(|hex| {
-                    matches!(hex.len(), 3 | 6) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })
-            {
+            if paint != "none" && !valid_hex_paint(paint) {
                 return Err(format!(
                     "layer {:?} {property} must be #RGB, #RRGGBB or none",
                     self.id
@@ -1252,9 +1304,9 @@ impl Layer {
         Ok(())
     }
 
-    fn write_svg(&self, output: &mut String, clip: bool, rasters: &raster::RasterIds) {
+    fn write_svg(&self, output: &mut String, clip: bool, paints: &SvgPaintIds) {
         if matches!(self.kind, Shape::Raster) {
-            self.write_raster_svg(output, rasters);
+            self.write_raster_svg(output, &paints.rasters);
             return;
         }
         let geometry = match self.kind {
@@ -1310,12 +1362,8 @@ impl Layer {
             return;
         }
         self.blend.write_layer(output);
-        write!(
-            output,
-            " fill=\"{}\" opacity=\"{}\"",
-            self.fill, self.opacity
-        )
-        .expect("writing to a String is infallible");
+        self.write_svg_fill(output, &paints.gradients);
+        write!(output, " opacity=\"{}\"", self.opacity).expect("writing to a String is infallible");
         if matches!(self.fill_rule, FillRule::Evenodd) {
             output.push_str(" fill-rule=\"evenodd\"");
         }

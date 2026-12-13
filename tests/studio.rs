@@ -2832,3 +2832,88 @@ fn studio_openraster_import_export_is_project_scoped_and_revision_guarded() {
     upload("/import-ora?mode=other", ORA, &bytes, bytes.len()).assert_status(400);
     upload(&format!("{prefix}/import-ora"), ORA, &bytes, bytes.len()).assert_status(404);
 }
+
+#[test]
+fn studio_applies_and_exports_gradient_fills_with_shared_history() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let linear = json!({"kind":"linear","x1":2,"y1":0,"x2":18,"y2":0,"units":"userSpaceOnUse","spread":"repeat",
+        "transform":[1,0,0,1,1,0],
+        "stops":[{"offset":0,"color":"#cc2244"},{"offset":1,"color":"#2233ee","opacity":0.75}]});
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","id":"field","kind":"rectangle","x":0,"y":0,"width":32,"height":16,"gradient":linear}
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    let layer = &state["layers"][0];
+    assert_eq!(layer["fill"], "#cc2244");
+    assert_eq!(layer["gradient"]["units"], "userSpaceOnUse");
+    assert_eq!(layer["gradient"]["spread"], "repeat");
+    let svg = studio.get("/export.svg");
+    svg.assert_status(200);
+    let xml = roxmltree::Document::parse(svg.text()).unwrap();
+    let gradient = xml
+        .descendants()
+        .find(|node| node.has_tag_name("linearGradient"))
+        .unwrap();
+    assert_eq!(gradient.attribute("gradientUnits"), Some("userSpaceOnUse"));
+    assert_eq!(gradient.attribute("spreadMethod"), Some("repeat"));
+    assert_eq!(
+        gradient.attribute("gradientTransform"),
+        Some("matrix(1 0 0 1 1 0)")
+    );
+    let png = studio.get("/export.png");
+    png.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args(["draw", "render", "main.json", "-"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(cli.stdout, png.body);
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set","id":"field","fill":"none"}]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set","id":"field","name":"must rollback"},
+                {"op":"set","id":"field","fill":"none","gradient":linear}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), state);
+
+    let output = workspace
+        .liris()
+        .args([
+            "draw",
+            "set",
+            "main.json",
+            "field",
+            "--fill",
+            "none",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let update = studio.get("/state").json();
+    assert_eq!(update["layers"][0]["fill"], "none");
+    assert!(update["layers"][0].get("gradient").is_none());
+    assert_ne!(studio.get("/export.png").body, png.body);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(studio.get("/export.png").body, png.body);
+}

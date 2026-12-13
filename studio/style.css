@@ -739,3 +739,35 @@ dialog button{background:#ffffff0d}
 #photo-export-menu p{padding:5px 8px;font-size:11px;line-height:1.4;overflow-wrap:anywhere}
 #photo-ora-error{color:#ffb7b2}
 @container (max-width:640px){#photo-export-menu{top:49px;right:8px}}
+
+.fill-editor h3{margin-bottom:8px}
+.fill-editor fieldset{display:grid;gap:7px;padding:0;margin:0;border:0;min-width:0}
+.gradient-field,.gradient-color-field{display:grid;grid-template-columns:minmax(0,1fr) minmax(88px,1.35fr);align-items:center;gap:5px;font-size:11px}
+.fill-editor select,.fill-editor input:not([type="color"]){width:100%;min-width:0;padding:5px 6px;border:1px solid var(--line);
+  border-radius:5px;background:var(--input);color:var(--ink);font:inherit}
+.fill-editor select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.gradient-color-inputs{display:flex;align-items:center;gap:4px;min-width:0}
+.gradient-color-inputs [type="color"]{width:25px;height:24px;flex:none;padding:0;cursor:pointer}
+.gradient-numbers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.gradient-numbers label{display:grid;gap:3px;min-width:0;font-size:10px}
+.gradient-actions{display:flex;gap:4px;flex-wrap:wrap}
+.gradient-actions button,.gradient-matrix button,.gradient-conflict button{background:var(--input);padding:5px 7px;font-size:11px}
+.gradient-actions .i{width:13px;height:13px}
+.gradient-actions .cta{background:var(--primary)}
+.gradient-commit{padding-top:7px;border-top:1px solid var(--line);margin-top:8px}
+.gradient-strip{position:relative;height:42px;margin:3px 6px 0}
+.gradient-strip-color{height:25px;border-radius:5px;border:1px solid #ffffff65;overflow:hidden}
+.gradient-strip::before{content:"";position:absolute;inset:0 0 auto;height:25px;border-radius:5px;background:conic-gradient(#3e3f46 25%,#2a2b30 0 50%,#3e3f46 0 75%,#2a2b30 0) 0 0/10px 10px}
+.gradient-strip-color{position:relative}
+.gradient-stop-markers{position:relative}
+.gradient-stop-markers button{position:absolute;left:var(--offset);top:2px;transform:translateX(-50%);width:12px;height:13px;padding:0;
+  border-radius:2px;border:1px solid #b1aaba;background:var(--stop-color);box-shadow:0 1px 4px #0009}
+.gradient-stop-markers button:hover:enabled,.gradient-stop-markers button.current{background:var(--stop-color);outline:2px solid #c7b8ff;z-index:1}
+.gradient-geometry{margin-top:2px;border-top:1px solid var(--line)}
+.gradient-geometry summary{padding:6px 0;cursor:pointer;font-size:11px}
+.gradient-geometry>label,.gradient-directions{margin-bottom:6px}
+.gradient-matrix{display:grid;gap:3px;margin-top:6px}
+.gradient-matrix output{overflow-wrap:anywhere;color:var(--muted);font:10px var(--mono)}
+.gradient-matrix button,.gradient-conflict button{justify-self:start}
+.gradient-conflict{display:grid;gap:4px;margin-top:7px;padding:7px;border-radius:5px;background:var(--tint);font-size:11px;line-height:1.4}
+.gradient-validation{font-size:11px;color:#ffb7b2;margin-top:6px}

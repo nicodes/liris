@@ -10,6 +10,7 @@ use super::{
 use transform::{Transform, parse_transform};
 
 mod clipping;
+mod gradient;
 mod path;
 mod transform;
 
@@ -66,12 +67,15 @@ impl Document {
             *explicit_ids.entry(id).or_default() += 1;
         }
         let definitions = clipping::Definitions::collect(root, (width, height), &explicit_ids)?;
+        let gradient_viewport = view_box.map_or((width, height), |view| (view[2], view[3]));
+        let gradients = gradient::Gradients::collect(root, gradient_viewport, &explicit_ids)?;
         let mut importer = Importer {
             namespace,
             document: &mut document,
             ids: HashSet::new(),
             explicit_ids,
             definitions,
+            gradients,
             next_id: 1,
         };
         validate_attributes(root, "svg", false)?;
@@ -96,6 +100,7 @@ struct Importer<'a, 'input> {
     ids: HashSet<String>,
     explicit_ids: HashMap<&'input str, usize>,
     definitions: clipping::Definitions,
+    gradients: gradient::Gradients,
     next_id: usize,
 }
 
@@ -176,7 +181,14 @@ impl Importer<'_, '_> {
             }
             let id = self.id(node.attribute("id"), fallback_id);
             let viewport = (self.document.width, self.document.height);
-            let (layer, transform) = load_shape(node, id, &paint, viewport, false)?;
+            let (layer, transform) = load_shape(
+                node,
+                id,
+                &paint,
+                viewport,
+                false,
+                self.gradients.paint(&paint.fill)?,
+            )?;
             let target = Target::Layer(self.document.layers.len());
             self.document.layers.push(layer);
             Ok(Some(Imported { target, transform }))
@@ -222,6 +234,7 @@ impl Importer<'_, '_> {
                 &child_paint,
                 &self.definitions,
                 &self.explicit_ids,
+                &mut self.gradients,
             )?
         } else {
             None
@@ -291,10 +304,18 @@ impl Importer<'_, '_> {
     }
 
     fn finish(&mut self, item: Imported, outer: Transform) -> Result<String, String> {
-        let transform = outer.compose(item.transform)?;
+        let mut transform = outer.compose(item.transform)?;
         match item.target {
             Target::Layer(index) => {
                 let layer = &mut self.document.layers[index];
+                if !matches!(layer.kind, Shape::Path)
+                    && layer
+                        .gradient
+                        .as_ref()
+                        .is_some_and(crate::gradient::Gradient::uses_user_space)
+                {
+                    transform.preserve_matrix();
+                }
                 transform.apply_to_layer(layer)?;
                 Ok(layer.id.clone())
             }
@@ -346,6 +367,7 @@ fn load_shape(
     paint: &Paint,
     viewport: (f64, f64),
     mask: bool,
+    gradient: Option<crate::gradient::Gradient>,
 ) -> Result<(Layer, Transform), String> {
     let tag = node.tag_name().name();
     validate_attributes(node, tag, mask)?;
@@ -357,7 +379,7 @@ fn load_shape(
             return Err("nested graphics or animation inside a shape are unsupported".into());
         }
     }
-    let mut layer = to_layer(node, id, paint, viewport)?;
+    let mut layer = to_layer(node, id, paint, viewport, gradient)?;
     let transform = if let Some(value) = node.attribute("transform") {
         if matches!(layer.kind, Shape::Path) {
             let (outer, local) = transform::split_path_transform(value)?;
@@ -574,7 +596,7 @@ impl Paint {
         let paint = Self {
             fill: match fill {
                 None | Some("inherit") => parent.fill.clone(),
-                Some(value) => color(value)?,
+                Some(value) => gradient::paint_value(value)?,
             },
             fill_rule: match fill_rule {
                 None | Some("inherit") => parent.fill_rule,
@@ -666,6 +688,7 @@ fn to_layer(
     id: String,
     paint: &Paint,
     viewport: (f64, f64),
+    gradient: Option<crate::gradient::Gradient>,
 ) -> Result<Layer, String> {
     let get = |name| node.attribute(name).map(length).transpose();
     let required = |name| get(name)?.ok_or_else(|| format!("missing SVG attribute {name:?}"));
@@ -735,7 +758,11 @@ fn to_layer(
         y,
         width,
         height,
-        fill: paint.fill.clone(),
+        fill: gradient.as_ref().map_or_else(
+            || paint.fill.clone(),
+            |gradient| gradient.stops()[0].color.clone(),
+        ),
+        gradient,
         fill_rule: paint.fill_rule,
         stroke: stroke.to_owned(),
         stroke_width,
@@ -1079,7 +1106,7 @@ mod tests {
             ),
             (
                 "<defs><linearGradient id='c'/></defs>",
-                "unsupported SVG element",
+                "gradient requires 2",
             ),
             (
                 "<g><use href='https://example.org/a.svg#clip'/></g>",

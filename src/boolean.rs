@@ -49,6 +49,9 @@ impl Document {
             self.require_root_layer(member, "combine")?;
             *index = self.unlocked_index(member)?;
             let layer = &self.layers[*index];
+            if layer.gradient.is_some() {
+                return Err("gradient fills are unsupported on boolean operands".into());
+            }
             if !layer.keyframes.is_empty() {
                 return Err("animated layers cannot be destructive boolean operands".into());
             }
@@ -78,6 +81,7 @@ impl Document {
             width: path.width,
             height: path.height,
             fill: paint.fill.clone(),
+            gradient: None,
             fill_rule: paint.fill_rule,
             stroke: paint.stroke.clone(),
             stroke_width,

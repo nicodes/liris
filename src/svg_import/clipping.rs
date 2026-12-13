@@ -48,13 +48,17 @@ impl Definitions {
                 for ancestor in ancestors.into_iter().rev() {
                     ancestor_paint = Paint::for_node(ancestor, &ancestor_paint)?;
                 }
-                if !ancestor_paint.visible {
+                if !ancestor_paint.visible
+                    && element_children(defs).any(|node| !super::gradient::is_gradient(node))
+                {
                     return Err(
                         "clip definitions with inherited hidden visibility are unsupported".into(),
                     );
                 }
                 only_attributes(defs, &["id"])?;
-                for clip in element_children(defs) {
+                for clip in
+                    element_children(defs).filter(|node| !super::gradient::is_gradient(*node))
+                {
                     let (id, layer) =
                         super::at_element(clip, || parse_definition(clip, viewport, ids))?;
                     clips.insert(id, layer);
@@ -88,6 +92,7 @@ impl Definitions {
         self.expanded_bytes += bytes;
         if let Some(paint) = paint {
             mask.fill = paint.fill;
+            mask.gradient = paint.gradient;
             mask.stroke = paint.stroke;
             mask.stroke_width = paint.stroke_width;
             mask.opacity = paint.opacity;
@@ -175,7 +180,8 @@ fn parse_definition(
         .transpose()?
         .unwrap_or(Transform::IDENTITY);
     let shape_id = shape.attribute("id").unwrap_or_default();
-    let (mut layer, inner) = load_shape(shape, "_clip_geometry".into(), &paint, viewport, true)?;
+    let (mut layer, inner) =
+        load_shape(shape, "_clip_geometry".into(), &paint, viewport, true, None)?;
     let mut composed = transform.compose(inner)?;
     // A later repaint adds stroke in the silhouette's source coordinates.
     // Keep the matrix even when baking it into an unpainted shape looks equal.
@@ -224,6 +230,7 @@ pub(super) fn reference<'a, 'input>(node: Node<'a, 'input>) -> Result<Option<&'a
 
 pub(super) struct MaskPaint {
     fill: String,
+    gradient: Option<crate::gradient::Gradient>,
     stroke: String,
     stroke_width: f64,
     opacity: f64,
@@ -242,6 +249,7 @@ pub(super) fn native_pattern<'a, 'input>(
     paint: &Paint,
     definitions: &Definitions,
     ids: &HashMap<&str, usize>,
+    gradients: &mut super::gradient::Gradients,
 ) -> Result<Option<Repaint<'a, 'input>>, String> {
     if !graphics.iter().any(|node| node.has_tag_name("use")) {
         return Ok(None);
@@ -321,11 +329,18 @@ pub(super) fn native_pattern<'a, 'input>(
     if mask.blend != super::Blend::Normal && mask.blend != common.blend {
         return Err("clip mask metadata and paint blend modes differ".into());
     }
+    let fill = behind.as_ref().map_or("none", |paint| paint.fill.as_str());
+    let gradient = gradients.paint(fill)?;
+    let fill = gradient.as_ref().map_or_else(
+        || fill.to_owned(),
+        |gradient| gradient.stops()[0].color.clone(),
+    );
     let mask_paint = MaskPaint {
         blend: common.blend,
         opacity: common.opacity,
         visible: common.visible && common.displayed,
-        fill: behind.map_or_else(|| "none".into(), |paint| paint.fill),
+        fill,
+        gradient,
         stroke_width: above.as_ref().map_or(1.0, |paint| paint.stroke_width),
         stroke: above.map_or_else(
             || "none".into(),

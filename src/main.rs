@@ -163,6 +163,22 @@ fn option(name: &str, kind: &str, required: bool) -> Value {
     argument(&format!("--{name}"), kind, required)
 }
 
+fn gradient_help() -> Value {
+    json!({
+        "linear":{"kind":"linear","x1":0,"y1":0,"x2":1,"y2":0,
+            "stops":[{"offset":0,"color":"#012345"},{"offset":1,"color":"#ffffff","opacity":0.75}]},
+        "radial":{"kind":"radial","cx":0.5,"cy":0.5,"r":0.5,"fx":0.5,"fy":0.5,
+            "stops":[{"offset":0,"color":"#ffffff"},{"offset":1,"color":"#012345"}]},
+        "units":{"values":["objectBoundingBox","userSpaceOnUse"],"default":"objectBoundingBox"},
+        "spread":{"values":["pad","repeat","reflect"],"default":"pad"},
+        "transform":{"type":"svg-matrix","length":6},
+        "radial_focal_point":"Omitted fx and fy default to cx and cy.",
+        "stops":{"minimum_count":2,"maximum_count":liris::MAX_GRADIENT_STOPS,"offset_interval":[0,1],
+            "order":"nondecreasing with equal offsets allowed","color":"#RGB or #RRGGBB",
+            "opacity_interval":[0,1],"default_opacity":1},
+    })
+}
+
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if !workspace.verbs().contains(&verb) {
         return Err(workspace.unknown_verb(verb));
@@ -182,6 +198,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     let appearance = || {
         vec![
             option("fill", "paint", false),
+            option("gradient", "gradient-json-object", false),
             json!({"name":"--fill-rule","type":"enum","values":["nonzero","evenodd"],"required":false}),
             option("stroke", "paint", false),
             option("stroke-width", "positive-number", false),
@@ -439,7 +456,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     argument("id", "new-layer-id", true),
                 ],
                 options,
-                "rectangle|ellipse|path ID --x X --y Y --width W --height H [--d SVG_PATH] [paint options]",
+                "rectangle|ellipse|path ID --x X --y Y --width W --height H [--d SVG_PATH] [--fill PAINT | --gradient JSON] [other paint options]",
                 "drawing.json path mark --x 4 --y 6 --width 12 --height 10 --d 'M 0 0 L 12 0 Q 10 8 0 10 Z' --fill none --stroke '#aa2244' --stroke-width 2".into(),
             )
         }
@@ -493,7 +510,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             (
                 vec![argument("id", "layer-or-group-id", true)],
                 options,
-                "ID [--name TEXT] [--blend MODE] [--width W] [--height H] [--d SVG_PATH] [paint options]",
+                "ID [--name TEXT] [--blend MODE] [--width W] [--height H] [--d SVG_PATH] [--fill PAINT | --gradient JSON] [other paint options]",
                 "drawing.json mark --name 'Foreground wash' --blend multiply".into(),
             )
         }
@@ -744,6 +761,25 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     ) {
         description["minimum_edit_options"] = json!(1);
     }
+    if matches!(verb, "create" | "set") {
+        description["mutually_exclusive"] = json!(["--fill", "--gradient"]);
+        description["gradient"] = gradient_help();
+        description["gradient_behavior"] = json!(
+            "Set --gradient to an editable linear or radial fill. Inspection retains the first stop as fill while a gradient is present. Setting --fill replaces the gradient with solid paint or none."
+        );
+        let gradient = description["gradient"]["linear"].clone();
+        let example = if verb == "create" {
+            format!(
+                "liris {namespace} create drawing.json rectangle mark --x 4 --y 6 --width 12 --height 10 --gradient '{gradient}'"
+            )
+        } else {
+            format!("liris {namespace} set drawing.json mark --gradient '{gradient}'")
+        };
+        description["examples"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(example));
+    }
     match verb {
         "points" | "move-point" => {
             description["coordinates"] = json!(
@@ -771,7 +807,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
             description["batch_example"] = json!([
                 {"op":"set","id":"mark","name":"Foreground wash","blend":"multiply"},
-                {"op":"set","id":"logo","name":"Logo","blend":"normal","opacity":0.8}
+                {"op":"set","id":"logo","name":"Logo","blend":"normal","opacity":0.8},
+                {"op":"set","id":"mark","gradient":description["gradient"]["linear"]}
             ]);
         }
         "group" => {
@@ -1254,6 +1291,9 @@ fn help(workspace: Workspace) -> Value {
         "example_batch":serde_json::from_str::<Value>(batch_example(workspace)).unwrap()
     });
     if workspace.verbs().contains(&"set") {
+        help["gradient_options"] = json!(
+            "Use create or set --gradient JSON for editable fills. See describe create or describe set for linear and radial examples. Use set --fill to replace a gradient."
+        );
         help["layer_options"] = json!(
             "Use set --name to rename a layer or group and set --blend to change its compositing mode. See set --help for modes and group settings."
         );
@@ -1277,7 +1317,7 @@ fn help(workspace: Workspace) -> Value {
         help["photo_commands"] = json!(command_help(Workspace::Photo));
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
         help["paint_options"] = json!(
-            "--fill PAINT --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none."
+            "--fill PAINT or --gradient JSON, plus --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none."
         );
         help["path_options"] = json!(
             "Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use liris draw points to inspect path points, liris draw move-point to edit a local coordinate pair, and liris draw set --d to replace path geometry."
@@ -1358,6 +1398,14 @@ fn props(args: &[String]) -> Result<Value> {
         }
         p[key] = match k {
             "fill" | "fill-rule" | "stroke" | "d" | "name" | "blend" | "property" => json!(v),
+            "gradient" => {
+                let gradient = serde_json::from_str::<Value>(v)
+                    .map_err(|error| format!("Invalid --gradient JSON: {error}"))?;
+                if !gradient.is_object() {
+                    return Err("--gradient requires a JSON object".into());
+                }
+                gradient
+            }
             "visible" | "locked" | "muted" => json!(
                 v.parse::<bool>()
                     .map_err(|_| format!("Expected true or false for {k}"))?
@@ -1371,6 +1419,9 @@ fn props(args: &[String]) -> Result<Value> {
             }
             _ => return Err(format!("Unknown option --{k}")),
         }
+    }
+    if p.get("fill").is_some() && p.get("gradient").is_some() {
+        return Err("--fill and --gradient are mutually exclusive".into());
     }
     Ok(p)
 }
