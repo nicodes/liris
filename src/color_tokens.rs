@@ -4,6 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{Document, Layer, Shape, presentation, valid_hex_paint, valid_layer_id};
 
+mod modes;
+
+use modes::BASE;
+pub(super) use modes::ColorMode;
+pub use modes::{MAX_COLOR_MODE_VALUES, MAX_COLOR_MODES};
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ColorToken {
@@ -68,6 +74,10 @@ impl Document {
             .flatten()
             .unwrap_or_else(|| id.clone());
         presentation::validate_name(&name)?;
+        self.check_mode_budget(self.color_modes.len(), Some(&id))?;
+        for mode in &mut self.color_modes {
+            mode.values.insert(id.clone(), value.clone());
+        }
         self.color_tokens.push(ColorToken { id, name, value });
         Ok(())
     }
@@ -77,27 +87,48 @@ impl Document {
         id: &str,
         name: Option<String>,
         value: Option<String>,
+        mode: Option<String>,
     ) -> Result<(), String> {
         let index = self.color_index(id)?;
         if name.is_none() && value.is_none() {
             return Err("set_color requires name or value".into());
         }
+        if mode.is_some() && value.is_none() {
+            return Err("set_color with mode requires value".into());
+        }
+        let name = name.as_deref().map(presentation::parse_name).transpose()?;
         if let Some(name) = name {
-            let name = presentation::parse_name(&name)?.unwrap_or_else(|| id.to_owned());
+            let name = name.unwrap_or_else(|| id.to_owned());
             presentation::validate_name(&name)?;
             self.color_tokens[index].name = name;
         }
         if let Some(value) = value {
             validate_value(&value)?;
-            for layer in &mut self.layers {
-                if layer.fill_token.as_deref() == Some(id) {
-                    layer.fill.clone_from(&value);
-                }
-                if layer.stroke_token.as_deref() == Some(id) {
-                    layer.stroke.clone_from(&value);
+            let target = mode.as_deref().unwrap_or_else(|| self.active_mode());
+            let updates_active = target == self.active_mode();
+            let mode_index = if target == BASE {
+                None
+            } else {
+                Some(self.color_mode_index(target)?)
+            };
+            if updates_active {
+                for layer in &mut self.layers {
+                    if layer.fill_token.as_deref() == Some(id) {
+                        layer.fill.clone_from(&value);
+                    }
+                    if layer.stroke_token.as_deref() == Some(id) {
+                        layer.stroke.clone_from(&value);
+                    }
                 }
             }
-            self.color_tokens[index].value = value;
+            if let Some(mode) = mode_index {
+                *self.color_modes[mode]
+                    .values
+                    .get_mut(id)
+                    .ok_or_else(|| format!("mode missing value for color token {id:?}"))? = value;
+            } else {
+                self.color_tokens[index].value = value;
+            }
         }
         Ok(())
     }
@@ -105,6 +136,9 @@ impl Document {
     pub(super) fn remove_color(&mut self, id: &str) -> Result<(), String> {
         let index = self.color_index(id)?;
         self.color_tokens.remove(index);
+        for mode in &mut self.color_modes {
+            mode.values.remove(id);
+        }
         for layer in &mut self.layers {
             for binding in [&mut layer.fill_token, &mut layer.stroke_token] {
                 if binding.as_deref() == Some(id) {
@@ -123,6 +157,14 @@ impl Document {
     ) -> Result<(), String> {
         let index = self.unlocked_index(id)?;
         let color = &self.color_tokens[self.color_index(&token)?];
+        let value = if self.active_mode() == BASE {
+            &color.value
+        } else {
+            self.color_modes[self.color_mode_index(self.active_mode())?]
+                .values
+                .get(&token)
+                .ok_or_else(|| format!("mode missing value for color token {token:?}"))?
+        };
         let layer = &mut self.layers[index];
         if matches!(layer.kind, Shape::Raster) {
             return Err("raster layers cannot bind color tokens".into());
@@ -131,7 +173,7 @@ impl Document {
             layer.gradient = None;
         }
         let (paint, binding) = field.fields(layer);
-        paint.clone_from(&color.value);
+        paint.clone_from(value);
         *binding = Some(token);
         Ok(())
     }
@@ -164,6 +206,14 @@ impl Document {
             }
             presentation::validate_name(&token.name)?;
             validate_value(&token.value)?;
+        }
+        self.validate_color_modes(&colors)?;
+        if self.active_mode() != BASE {
+            colors = self.color_modes[self.color_mode_index(self.active_mode())?]
+                .values
+                .iter()
+                .map(|(id, value)| (id.as_str(), value.as_str()))
+                .collect();
         }
         for layer in &self.layers {
             for (binding, paint) in [
@@ -218,6 +268,130 @@ mod tests {
             json!({"op":"select","id":"accent"}),
         ]).unwrap();
         document
+    }
+
+    #[test]
+    fn color_modes_copy_complete_palettes_and_resolve_active_paints() {
+        let mut doc = scene();
+        doc.edit(&[
+            json!({"op":"add_color_mode","id":"dark","name":"Dark"}),
+            json!({"op":"set_color","id":"accent","mode":"dark","value":"#135"}),
+            json!({"op":"add_color_mode","id":"dusk","from":"dark"}),
+            json!({"op":"add_color","id":"border","value":"#111"}),
+            json!({"op":"bind_color","id":"top","field":"fill","token":"accent"}),
+            json!({"op":"set","id":"top","locked":true,"visible":false}),
+            json!({"op":"use_color_mode","id":"dark"}),
+            json!({"op":"bind_color","id":"accent","field":"stroke","token":"accent"}),
+            json!({"op":"set_color","id":"accent","value":"#246"}),
+            json!({"op":"set_color","id":"accent","mode":"base","value":"#f11","name":"Brand"}),
+            json!({"op":"rename_color_mode","id":"dusk","name":"Evening"}),
+        ])
+        .unwrap();
+        let inspect = doc.inspect();
+        assert_eq!(inspect["active_color_mode"], "dark");
+        assert_eq!(inspect["layers"][0]["stroke"], "#246");
+        assert_eq!(inspect["layers"][1]["fill"], "#246");
+        assert_eq!(inspect["color_tokens"][0]["value"], "#f11");
+        assert_eq!(inspect["color_tokens"][0]["name"], "Brand");
+        assert_eq!(inspect["color_modes"][1]["name"], "Evening");
+        assert_eq!(
+            inspect["color_modes"][1]["values"],
+            json!({"accent":"#135","border":"#111"})
+        );
+
+        let restored: Document =
+            serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+        assert_eq!(restored.inspect(), inspect);
+        doc.edit(&[json!({"op":"remove_color_mode","id":"dark"})])
+            .unwrap();
+        assert!(doc.inspect().get("active_color_mode").is_none());
+        assert_eq!(doc.layers[1].fill, "#f11");
+
+        doc.edit(&[
+            json!({"op":"use_color_mode","id":"dusk"}),
+            json!({"op":"set","id":"accent","stroke":"#113355"}),
+            json!({"op":"remove_color","id":"accent"}),
+        ])
+        .unwrap();
+        assert_eq!(doc.layers[0].stroke, "#135");
+        assert_eq!(doc.layers[1].fill, "#135");
+        assert!(doc.layers[1].fill_token.is_none());
+        assert_eq!(
+            doc.inspect()["color_modes"][0]["values"],
+            json!({"border":"#111"})
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_color_modes_in_edits_and_saved_documents() {
+        let mut doc = scene();
+        doc.edit(&[
+            json!({"op":"add_color_mode","id":"dark"}),
+            json!({"op":"bind_color","id":"top","field":"fill","token":"accent"}),
+            json!({"op":"use_color_mode","id":"dark"}),
+        ])
+        .unwrap();
+        let before = doc.inspect();
+        for edit in [
+            json!({"op":"add_color_mode","id":"base"}),
+            json!({"op":"add_color_mode","id":"other","from":"unknown"}),
+            json!({"op":"rename_color_mode","id":"base","name":"Not Base"}),
+            json!({"op":"remove_color_mode","id":"base"}),
+            json!({"op":"use_color_mode","id":"unknown"}),
+            json!({"op":"set_color","id":"accent","name":"No color","mode":"dark"}),
+        ] {
+            assert!(
+                doc.edit(&[json!({"op":"set_color","id":"accent","value":"#f00"}), edit])
+                    .is_err()
+            );
+            assert_eq!(doc.inspect(), before);
+        }
+        let saved = serde_json::to_value(&doc).unwrap();
+        for (path, value) in [
+            ("/color_modes/0/values", json!({})),
+            ("/color_modes/0/values", json!({"accent":"none"})),
+            (
+                "/color_modes/0/values",
+                json!({"accent":"#123","extra":"#fff"}),
+            ),
+            ("/color_modes/0/id", json!("base")),
+            ("/active_color_mode", json!("unknown")),
+            ("/layers/1/fill", json!("#012")),
+        ] {
+            let mut invalid = saved.clone();
+            *invalid.pointer_mut(path).unwrap() = value;
+            assert!(
+                serde_json::from_value::<Document>(invalid).is_err(),
+                "{path}"
+            );
+        }
+        let duplicated = serde_json::to_string(&doc).unwrap().replace(
+            r##""values":{"accent":"#AbC"}"##,
+            r##""values":{"accent":"#123","accent":"#AbC"}"##,
+        );
+        assert!(serde_json::from_str::<Document>(&duplicated).is_err());
+    }
+
+    #[test]
+    fn preflights_color_mode_count_and_value_budgets() {
+        let mut doc = scene();
+        let modes: Vec<_> = (0..MAX_COLOR_MODES)
+            .map(|index| json!({"op":"add_color_mode","id":format!("mode{index}")}))
+            .collect();
+        doc.edit(&modes).unwrap();
+        assert!(
+            doc.edit(&[json!({"op":"add_color_mode","id":"excess"})])
+                .is_err()
+        );
+        assert!(
+            doc.check_mode_budget(MAX_COLOR_MODE_VALUES + 1, None)
+                .is_err()
+        );
+
+        let mut loaded = scene();
+        let base = loaded.color_tokens[0].clone();
+        loaded.color_tokens.resize(MAX_COLOR_MODE_VALUES / 2, base);
+        assert!(loaded.check_mode_budget(2, Some("extra")).is_err());
     }
 
     #[test]

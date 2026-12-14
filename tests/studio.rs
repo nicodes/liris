@@ -7981,3 +7981,63 @@ fn studio_canvas_color_tokens_share_guarded_cli_and_native_edits() {
     assert!(removed["layers"][0].get("stroke_token").is_none());
     assert_eq!(removed["layers"][0]["stroke"], after["layers"][0]["stroke"]);
 }
+
+#[test]
+fn studio_canvas_color_modes_apply_project_wide_and_roll_back_invalid_batch() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"create","id":"box","kind":"rectangle","x":5,"y":5,"width":10,"height":10},
+                {"op":"add_color","id":"accent","value":"#abc"},
+                {"op":"bind_color","id":"box","field":"fill","token":"accent"},
+                {"op":"add_color_mode","id":"dark"},
+                {"op":"set_color","id":"accent","value":"#246","mode":"dark"},
+                {"op":"set","id":"box","locked":true}
+            ]}),
+        )
+        .assert_status(200);
+    let before = studio.get("/state").json();
+    assert_eq!(before["layers"][0]["fill"], "#abc");
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"use_color_mode","id":"dark"},
+                {"op":"set_color","id":"accent","value":"#000","mode":"missing"}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), before);
+    let cli = workspace
+        .liris()
+        .args([
+            "canvas",
+            "use-color-mode",
+            "main.json",
+            "dark",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let after = studio.get("/state").json();
+    assert_eq!(after["active_color_mode"], "dark");
+    assert_eq!(after["layers"][0]["fill"], "#246");
+    assert_eq!(after["color_tokens"][0]["value"], "#abc");
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"use_color_mode","id":"base"}]}),
+        )
+        .assert_status(409);
+    assert_eq!(studio.get("/state").json(), after);
+}

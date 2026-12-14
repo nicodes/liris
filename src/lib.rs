@@ -13,7 +13,8 @@ mod boolean;
 mod bounded_output;
 mod bounds;
 mod color_tokens;
-use color_tokens::{ColorToken, PaintField};
+use color_tokens::{ColorMode, ColorToken, PaintField};
+pub use color_tokens::{MAX_COLOR_MODE_VALUES, MAX_COLOR_MODES};
 mod docs;
 mod gradient;
 mod groups;
@@ -117,6 +118,8 @@ pub struct Document {
     artboards: Option<Vec<Artboard>>,
     interactions: Vec<Interaction>,
     color_tokens: Vec<ColorToken>,
+    color_modes: Vec<ColorMode>,
+    active_color_mode: Option<String>,
     openraster: Option<OpenRasterInfo>,
     timeline: Option<Timeline>,
     selection: Option<String>,
@@ -143,6 +146,10 @@ struct DocumentData {
     interactions: Vec<Interaction>,
     #[serde(default)]
     color_tokens: Vec<ColorToken>,
+    #[serde(default)]
+    color_modes: Vec<ColorMode>,
+    #[serde(default, deserialize_with = "present")]
+    active_color_mode: Option<String>,
     #[serde(default, deserialize_with = "present")]
     openraster: Option<OpenRasterInfo>,
     #[serde(default, deserialize_with = "present")]
@@ -213,6 +220,8 @@ impl DocumentData {
             artboards: data.artboards,
             interactions: data.interactions,
             color_tokens: data.color_tokens,
+            color_modes: data.color_modes,
+            active_color_mode: data.active_color_mode.filter(|id| id != "base"),
             openraster: data.openraster,
             timeline: data.timeline,
             selection: data.selection,
@@ -246,6 +255,10 @@ struct DocumentView<'a> {
     interactions: &'a [Interaction],
     #[serde(skip_serializing_if = "<[ColorToken]>::is_empty")]
     color_tokens: &'a [ColorToken],
+    #[serde(skip_serializing_if = "<[ColorMode]>::is_empty")]
+    color_modes: &'a [ColorMode],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_color_mode: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     openraster: Option<&'a OpenRasterInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -823,6 +836,25 @@ enum Change {
         name: Option<String>,
         #[serde(default, deserialize_with = "present")]
         value: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        mode: Option<String>,
+    },
+    AddColorMode {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        from: Option<String>,
+    },
+    RenameColorMode {
+        id: String,
+        name: String,
+    },
+    RemoveColorMode {
+        id: String,
+    },
+    UseColorMode {
+        id: String,
     },
     RemoveColor {
         id: String,
@@ -953,7 +985,11 @@ impl Change {
             | Self::ReorderBoard { .. }
             | Self::AddColor { .. }
             | Self::SetColor { .. }
-            | Self::RemoveColor { .. } => None,
+            | Self::RemoveColor { .. }
+            | Self::AddColorMode { .. }
+            | Self::RenameColorMode { .. }
+            | Self::RemoveColorMode { .. }
+            | Self::UseColorMode { .. } => None,
         }
     }
 }
@@ -1003,6 +1039,8 @@ impl Document {
             artboards: None,
             interactions: Vec::new(),
             color_tokens: Vec::new(),
+            color_modes: Vec::new(),
+            active_color_mode: None,
             openraster: None,
             timeline: None,
             selection: None,
@@ -1145,6 +1183,8 @@ impl Document {
             artboards: self.artboards.as_deref(),
             interactions: &self.interactions,
             color_tokens: &self.color_tokens,
+            color_modes: &self.color_modes,
+            active_color_mode: self.active_color_mode.as_deref(),
             openraster: self.openraster.as_ref(),
             timeline: self.timeline,
             selection: self.selection.as_deref(),
@@ -1748,7 +1788,16 @@ impl Document {
             Change::ClearInteraction { board, id } => self.clear_interaction(&board, &id)?,
             Change::ReorderBoard { id, index } => self.reorder_board(&id, index)?,
             Change::AddColor { id, name, value } => self.add_color(id, name, value)?,
-            Change::SetColor { id, name, value } => self.set_color(&id, name, value)?,
+            Change::SetColor {
+                id,
+                name,
+                value,
+                mode,
+            } => self.set_color(&id, name, value, mode)?,
+            Change::AddColorMode { id, name, from } => self.add_color_mode(id, name, from)?,
+            Change::RenameColorMode { id, name } => self.rename_color_mode(&id, name)?,
+            Change::RemoveColorMode { id } => self.remove_color_mode(&id)?,
+            Change::UseColorMode { id } => self.use_color_mode(&id)?,
             Change::RemoveColor { id } => self.remove_color(&id)?,
             Change::BindColor { id, field, token } => self.bind_color(&id, field, token)?,
             Change::UnbindColor { id, field } => self.unbind_color(&id, field)?,

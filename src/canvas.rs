@@ -30,6 +30,10 @@ pub(super) const VERBS: &[&str] = &[
     "remove-color",
     "bind-color",
     "unbind-color",
+    "add-color-mode",
+    "rename-color-mode",
+    "remove-color-mode",
+    "use-color-mode",
     "align",
     "distribute",
     "add-text",
@@ -627,11 +631,19 @@ pub(super) fn export_prototype(snapshot: &Snapshot, args: &[String]) -> Result<O
 
 pub(super) fn color_help() -> Value {
     json!({
-        "state":"color_tokens, layers[].fill_token, layers[].stroke_token",
-        "list_response":{"revision":"integer","color_tokens":"array","usage":"token ID mapped to [{id,field}]"},
+        "state":"color_tokens, color_modes, active_color_mode, layers[].fill_token, layers[].stroke_token",
+        "list_response":{"revision":"integer","color_tokens":"array of Base tokens","color_modes":"array of extra modes","active_color_mode":"mode id","resolved":"token ID mapped to active literal color","usage":"token ID mapped to [{id,field}]"},
         "fields":["fill","stroke"],
         "value":"#RGB or #RRGGBB",
         "behavior":"Editing a token updates bound paint, including on hidden or locked layers. Binding and unbinding require an unlocked layer. Different direct paint detaches the binding. Removing a token or unbinding retains the displayed paint.",
+        "modes":"Base is an implicit immutable mode. New modes copy Base unless from specifies an existing mode. set-color edits the active mode unless --mode is supplied with --value. Removing the active mode switches to Base. Mode choice applies project-wide.",
+        "maximum_extra_modes":liris::MAX_COLOR_MODES,
+        "maximum_mode_values":liris::MAX_COLOR_MODE_VALUES,
+        "mode_examples":[
+            {"op":"add_color_mode","id":"dark","name":"Dark","from":"base"},
+            {"op":"set_color","id":"accent","value":"#abcdef","mode":"dark"},
+            {"op":"use_color_mode","id":"dark"}
+        ],
         "examples":[
             {"op":"add_color","id":"accent","name":"Accent","value":"#3167ab"},
             {"op":"bind_color","id":"button","field":"fill","token":"accent"}
@@ -642,12 +654,29 @@ pub(super) fn color_help() -> Value {
 pub(super) fn colors(snapshot: &Snapshot) -> Value {
     use std::collections::BTreeMap;
 
-    let mut state = snapshot.document.inspect();
+    let state = snapshot.document.inspect();
     let tokens = state["color_tokens"]
-        .take()
         .as_array()
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
+    let modes = state["color_modes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let active = state["active_color_mode"].as_str().unwrap_or("base");
+    let resolved = if active == "base" {
+        json!(
+            tokens
+                .iter()
+                .filter_map(|token| token["id"].as_str().map(|id| (id, &token["value"])))
+                .collect::<BTreeMap<_, _>>()
+        )
+    } else {
+        modes
+            .iter()
+            .find(|mode| mode["id"] == active)
+            .map_or_else(|| json!({}), |mode| mode["values"].clone())
+    };
     let mut usage: BTreeMap<&str, Vec<Value>> = tokens
         .iter()
         .filter_map(|token| token["id"].as_str().map(|id| (id, Vec::new())))
@@ -659,7 +688,7 @@ pub(super) fn colors(snapshot: &Snapshot) -> Value {
             }
         }
     }
-    json!({"revision":snapshot.revision,"color_tokens":tokens,"usage":usage})
+    json!({"revision":snapshot.revision,"color_tokens":tokens,"color_modes":modes,"active_color_mode":active,"resolved":resolved,"usage":usage})
 }
 
 pub(super) fn color_change(verb: &str, args: &[String]) -> Result<Value> {
@@ -674,7 +703,11 @@ pub(super) fn color_change(verb: &str, args: &[String]) -> Result<Value> {
         let flag = pair[0].as_str();
         let value = pair[1].as_str();
         let key = match (verb, flag) {
-            ("add-color" | "set-color", "--name") => "name",
+            ("add-color" | "set-color" | "add-color-mode" | "rename-color-mode", "--name") => {
+                "name"
+            }
+            ("add-color-mode", "--from") => "from",
+            ("set-color", "--mode") => "mode",
             ("add-color" | "set-color", "--value")
                 if matches!(value.len(), 4 | 7)
                     && value.starts_with('#')
@@ -701,6 +734,12 @@ pub(super) fn color_change(verb: &str, args: &[String]) -> Result<Value> {
     }
     match verb {
         "add-color" if data.get("value").is_none() => Err("add-color requires --value".into()),
+        "set-color" if data.get("mode").is_some() && data.get("value").is_none() => {
+            Err("--mode requires --value".into())
+        }
+        "rename-color-mode" if data.get("name").is_none() => {
+            Err("rename-color-mode requires --name".into())
+        }
         "set-color" if flags.is_empty() => Err("set-color requires --name or --value".into()),
         "bind-color" if data.get("token").is_none() => Err("bind-color requires --token".into()),
         "bind-color" | "unbind-color" if data.get("field").is_none() => {

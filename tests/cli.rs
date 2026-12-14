@@ -14192,3 +14192,78 @@ fn canvas_color_tokens_report_usage_and_keep_native_paint() {
     );
     assert_eq!(canvas(&["colors", PROJECT])["color_tokens"], json!([]));
 }
+
+#[test]
+fn canvas_color_modes_list_and_apply_active_palette_with_guarded_history() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "50", "--height", "50"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"button","kind":"rectangle","x":0,"y":0,"width":20,"height":10},
+        {"op":"add_color","id":"accent","value":"#123"},
+        {"op":"bind_color","id":"button","field":"fill","token":"accent"}
+    ]"##,
+    ]);
+    let colors = || canvas(&["colors", PROJECT]);
+    assert_eq!(colors()["active_color_mode"], "base");
+    assert_eq!(colors()["resolved"]["accent"], "#123");
+    canvas(&["add-color-mode", PROJECT, "dark", "--name", "Dark"]);
+    canvas(&[
+        "set-color",
+        PROJECT,
+        "accent",
+        "--value",
+        "#abc",
+        "--mode",
+        "dark",
+    ]);
+    canvas(&["add-color-mode", PROJECT, "copy", "--from", "dark"]);
+    canvas(&["rename-color-mode", PROJECT, "copy", "--name", "Copy Theme"]);
+    assert_eq!(colors()["resolved"]["accent"], "#123");
+    canvas(&["use-color-mode", PROJECT, "dark", "--if-revision", "5"]);
+    canvas(&["set-color", PROJECT, "accent", "--value", "#234"]);
+    canvas(&["add-color", PROJECT, "label", "--value", "#fef"]);
+    let active = colors();
+    assert_eq!(active["color_tokens"][0]["value"], "#123");
+    assert_eq!(active["active_color_mode"], "dark");
+    assert_eq!(active["resolved"], json!({"accent":"#234","label":"#fef"}));
+    let copy = active["color_modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["id"] == "copy")
+        .unwrap();
+    assert_eq!(copy["name"], "Copy Theme");
+    assert_eq!(copy["values"], json!({"accent":"#abc","label":"#fef"}));
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "button"])["fill"],
+        "#234"
+    );
+    for args in [
+        vec![
+            "set-color",
+            PROJECT,
+            "accent",
+            "--name",
+            "Renamed",
+            "--mode",
+            "dark",
+        ],
+        vec!["remove-color-mode", PROJECT, "base"],
+        vec!["use-color-mode", PROJECT, "base", "--if-revision", "5"],
+    ] {
+        workspace.workspace_fails("canvas", &args);
+    }
+    assert_eq!(colors(), active);
+    canvas(&["remove-color-mode", PROJECT, "dark"]);
+    assert_eq!(colors()["active_color_mode"], "base");
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "button"])["fill"],
+        "#123"
+    );
+    canvas(&["undo", PROJECT]);
+    assert_eq!(colors()["resolved"], active["resolved"]);
+}

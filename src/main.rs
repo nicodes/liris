@@ -954,8 +954,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "set-color" => (
             vec![argument("id","color-token-id",true)],
-            vec![option("value","#RGB|#RRGGBB",false),option("name","string",false)],
-            "ID [--name NAME] [--value HEX]","drawing.json accent --value '#369'".into(),
+            vec![option("value","#RGB|#RRGGBB",false),option("name","string",false),option("mode","color-mode-id",false)],
+            "ID [--name NAME] [--value HEX [--mode ID]]","drawing.json accent --value '#369'".into(),
         ),
         "remove-color" => (
             vec![argument("id","color-token-id",true)],vec![],"ID","drawing.json accent".into(),
@@ -968,6 +968,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "unbind-color" => (
             vec![layer()],vec![option("field","fill|stroke",true)],
             "LAYER --field fill|stroke","drawing.json button --field fill".into(),
+        ),
+        "add-color-mode" => (
+            vec![argument("id","new-color-mode-id",true)],
+            vec![option("name","string",false),option("from","color-mode-id",false)],
+            "ID [--name NAME] [--from ID]", "drawing.json dark --name Dark --from base".into(),
+        ),
+        "rename-color-mode" => (
+            vec![argument("id","color-mode-id",true)],vec![option("name","string",true)],
+            "ID --name NAME","drawing.json dark --name Night".into(),
+        ),
+        "remove-color-mode" | "use-color-mode" => (
+            vec![argument("id","color-mode-id",true)],vec![],"ID","drawing.json dark".into(),
         ),
         "set-keep-area" => (
             vec![layer()],
@@ -1528,7 +1540,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             };
             description["frame_item"] = help;
         }
-        "colors" | "add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color" => {
+        "colors" | "add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color"
+        | "add-color-mode" | "rename-color-mode" | "remove-color-mode" | "use-color-mode" => {
             description["color_tokens"] = canvas::color_help();
         }
         "export-prototype" => {
@@ -2319,6 +2332,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_color",
                 "bind_color",
                 "unbind_color",
+                "add_color_mode",
+                "rename_color_mode",
+                "remove_color_mode",
+                "use_color_mode",
                 "align",
                 "distribute",
                 "set_timeline",
@@ -2869,9 +2886,11 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("align" | "distribute", _) => arrange_cli::parse(op, a)?,
         ("set-interaction" | "clear-interaction", _) => canvas::interaction(op, a)?,
-        ("add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color", _) => {
-            canvas::color_change(op, a)?
-        }
+        (
+            "add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color"
+            | "add-color-mode" | "rename-color-mode" | "remove-color-mode" | "use-color-mode",
+            _,
+        ) => canvas::color_change(op, a)?,
         ("fit-board", [id]) => json!({"id":id}),
         ("fit-board", [id, flag, target]) if flag == "--target" => json!({"id":id,"target":target}),
         ("fit-board", _) => {
@@ -3272,6 +3291,8 @@ fn run() -> Result<Option<Value>> {
             | "set-frame-item"
             | "add-color"
             | "set-color"
+            | "add-color-mode"
+            | "rename-color-mode"
             | "bind-color"
             | "unbind-color"
             | "add-paragraph"

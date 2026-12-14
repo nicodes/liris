@@ -1513,6 +1513,43 @@ mod tests {
     }
 
     #[test]
+    fn color_mode_versions_reopen_and_undo_without_rewriting_base() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("color-modes.json"));
+        let mut doc = Document::new(80, 60).unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"a","kind":"rectangle","x":2,"y":9,"width":4,"height":6}),
+            json!({"op":"add_color","id":"accent","value":"#f80"}),
+            json!({"op":"bind_color","id":"a","field":"fill","token":"accent"}),
+            json!({"op":"add_color_mode","id":"dark"}),
+            json!({"op":"set_color","mode":"dark","id":"accent","value":"#167"}),
+        ])
+        .unwrap();
+        file.create(doc).unwrap();
+        file.update(
+            Some(0),
+            batch(vec![json!({"op":"use_color_mode","id":"dark"})]),
+        )
+        .unwrap();
+        let active = file.read().unwrap().document.inspect();
+        assert_eq!(active["layers"][0]["fill"], "#167");
+        assert_eq!(active["color_tokens"][0]["value"], "#f80");
+        let restored = file
+            .update(Some(1), ProjectEdit::Undo)
+            .unwrap()
+            .document
+            .inspect();
+        assert!(restored.get("active_color_mode").is_none());
+        assert_eq!(restored["layers"][0]["fill"], "#f80");
+        let redone = file
+            .update(Some(2), ProjectEdit::Redo)
+            .unwrap()
+            .document
+            .inspect();
+        assert_eq!(redone, active);
+    }
+
+    #[test]
     fn removed_prototype_board_restores_routes_on_undo_after_reopening() {
         let workspace = TestDirectory::new();
         let file = ProjectFile::new(workspace.0.join("prototype.json"));

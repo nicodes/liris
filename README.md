@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 15a5079f9e663f38ba5680b7dbc07acc42bfcdf2a407c3399cff01fe0824005a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 43c060ff9e02be331cad9624ccb9a5440a27f3c921220c38502627f03c66381d -->
 
 # Liris
 
@@ -387,6 +387,29 @@ liris canvas remove-color tour.json accent
 Use `--field stroke` for an outline. Colors accept `#RGB` or `#RRGGBB`. Name and value can change independently. To change a link, unlock the layer first. Replacing a linked paint with a different color detaches that paint. Unlinking or removing a color keeps the displayed value.
 
 A linked fill replaces a gradient. Applying a gradient detaches the fill. Duplicated layers inherit links. Shape keys still provide their own animated fills. SVG and PNG use the resolved paints. The native project retains the bindings.
+
+### Switch color modes
+
+A mode gives every project color a value. Start with **Base**, copy a palette, then edit the copy. The active mode applies across all workspaces and artboards. You can also set values in another mode without changing the art you see.
+
+```sh
+liris canvas add-color tour.json button --value '#3167ab'
+liris canvas bind-color tour.json open --field fill --token button
+liris canvas bind-color tour.json home --field fill --token button
+liris canvas add-color-mode tour.json night --name Night
+liris canvas set-color tour.json button --mode night --value '#fbc71b'
+liris canvas use-color-mode tour.json night
+liris canvas colors tour.json
+liris canvas export-prototype tour.json night.html
+liris canvas add-color-mode tour.json muted --from night
+liris canvas rename-color-mode tour.json muted --name Dusk
+liris canvas use-color-mode tour.json base
+liris canvas remove-color-mode tour.json muted
+```
+
+A new mode copies Base unless you choose a source with `--from`. The copy is independent. New colors start with the same value in every mode. In `canvas colors`, `color_tokens` lists Base values, `color_modes` holds the extra palettes, `active_color_mode` identifies the current one, and `resolved` shows the active values by color ID.
+
+Without `--mode`, `set-color` edits the current value. Renaming a color affects all modes. Removing the active mode selects Base. Base keeps its name and cannot be removed. A project supports 32 extra modes and up to 32,768 values across them.
 
 ## Render a PNG
 
