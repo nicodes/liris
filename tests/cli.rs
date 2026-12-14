@@ -12197,3 +12197,230 @@ fn shape_hints_cli_snap_activate_reindex_and_update_animated_exports() {
     workspace.workspace_fails("draw", &["clear-hints", PROJECT, "mark", "--frame", "0"]);
     assert_eq!(fs::read(path).unwrap(), locked);
 }
+
+#[test]
+fn motion_path_cli_sets_pinned_pivot_range_and_shared_animated_exports() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "24", "--height", "20"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"mark","kind":"rectangle","width":2,"height":2,"x":15,"y":3,"fill":"#224466"},
+        {"op":"create","id":"other","kind":"ellipse","width":2,"height":2,"x":18,"y":4,"fill":"#f30"},
+        {"op":"set_timeline","fps":12,"frames":14},
+        {"op":"set_key","id":"mark","frame":0,"x":15,"y":3,"rotation":10},
+        {"op":"set_key","id":"mark","frame":13,"x":15,"y":3},
+        {"op":"select","id":"mark"}
+    ]"##,
+    ]);
+    let help = draw(&["describe", "set-motion-path"]);
+    assert_eq!(help["batch_example"][0]["op"], "set_motion_path");
+    assert!(
+        draw(&["describe", "apply"])["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("clear_motion_path"))
+    );
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    for args in [
+        &[
+            "set-motion-path",
+            PROJECT,
+            "mark",
+            "--from",
+            "2",
+            "--to",
+            "2",
+            "--d",
+            "M2 4 L10 4",
+        ][..],
+        &[
+            "set-motion-path",
+            PROJECT,
+            "mark",
+            "--from",
+            "2",
+            "--to",
+            "10",
+            "--d",
+            "m2 4 l10 4",
+        ],
+        &[
+            "set-motion-path",
+            PROJECT,
+            "mark",
+            "--from",
+            "2",
+            "--to",
+            "10",
+            "--d",
+            "M2 4 L10 4",
+            "--orient",
+            "1",
+        ],
+        &[
+            "set-motion-path",
+            PROJECT,
+            "mark",
+            "--from",
+            "2",
+            "--to",
+            "10",
+            "--d",
+            "M2 4 L10 4",
+            "--pins",
+            "{}",
+        ],
+        &[
+            "set-motion-path",
+            PROJECT,
+            "mark",
+            "--from",
+            "2",
+            "--to",
+            "10",
+            "--d",
+            "M2 4 L10 4",
+            "--if-revision",
+            "0",
+        ],
+    ] {
+        workspace.workspace_fails("draw", args);
+        assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    }
+    draw(&[
+        "set-motion-path",
+        PROJECT,
+        "@selection",
+        "--from",
+        "2",
+        "--to",
+        "10",
+        "--d",
+        "M2 4 L10 4 L10 12",
+        "--orient",
+        "true",
+        "--ease",
+        "linear",
+        "--pins",
+        r#"[{"anchor":1,"frame":6}]"#,
+        "--if-revision",
+        "1",
+    ]);
+    workspace.workspace_ok(
+        "video",
+        &[
+            "set-motion-path",
+            PROJECT,
+            "other",
+            "--from",
+            "4",
+            "--to",
+            "7",
+            "--d",
+            "M17 10 L20 10",
+        ],
+    );
+    let layer = draw(&["inspect", PROJECT, "mark"]);
+    let paths = &layer["motion_paths"][0];
+    assert_eq!(paths["from"], 2);
+    assert_eq!(paths["to"], 10);
+    let coords = paths["samples"].as_array().unwrap();
+    assert_eq!(coords.len(), 9);
+    for (index, expected) in [
+        (0, [2.0, 4.0, 0.0]),
+        (4, [10.0, 4.0, 0.0]),
+        (8, [10.0, 12.0, 90.0]),
+    ] {
+        for (actual, expected) in coords[index].as_array().unwrap().iter().zip(expected) {
+            assert!((actual.as_f64().unwrap() - expected).abs() < 1e-8);
+        }
+    }
+    let motion = layer["keyframes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|key| key["frame"] == 2)
+        .unwrap();
+    assert_eq!(motion["motion_path"]["duration"], 8);
+    assert_eq!(
+        motion["motion_path"]["pins"],
+        json!([{"anchor":1,"offset":4}])
+    );
+    let end = draw(&["sample", PROJECT, "--frame", "10"]);
+    assert_eq!(end["layers"][0]["motion"]["rotation"].as_f64(), Some(100.0));
+    let exterior = draw(&["sample", PROJECT, "--frame", "11"]);
+    assert_eq!(exterior["layers"][0]["x"].as_f64(), Some(15.0));
+
+    let animated = |format| {
+        let output = workspace
+            .workspace_command(
+                "video",
+                &[
+                    "render", PROJECT, "-", "--format", format, "--from", "2", "--to", "10",
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let apng = animated("apng");
+    let (_, frames) = support::read_apng(&apng);
+    assert!(!frames.is_empty());
+    let lottie = animated("lottie");
+    let document: Value = serde_json::from_slice(&lottie).unwrap();
+    let layers = document["layers"].as_array().unwrap();
+    for id in ["mark", "other"] {
+        let rendered = layers.iter().find(|layer| layer["nm"] == id).unwrap();
+        assert_eq!(rendered["ks"]["p"]["a"], 1);
+    }
+    let unchanged = fs::read(workspace.0.join(PROJECT)).unwrap();
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "set-motion-path",
+            PROJECT,
+            "mark",
+            "--from",
+            "9",
+            "--to",
+            "12",
+            "--d",
+            "M2 4 L8 4",
+        ],
+    );
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "clear-motion-path",
+            PROJECT,
+            "mark",
+            "--from",
+            "2",
+            "--if-revision",
+            "2",
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), unchanged);
+    draw(&[
+        "clear-motion-path",
+        PROJECT,
+        "@selection",
+        "--from",
+        "2",
+        "--if-revision",
+        "3",
+    ]);
+    assert_ne!(animated("apng"), apng);
+    assert_ne!(animated("lottie"), lottie);
+    draw(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(animated("apng"), apng);
+    assert_eq!(animated("lottie"), lottie);
+}

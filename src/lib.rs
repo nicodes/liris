@@ -597,6 +597,11 @@ enum Change {
         #[serde(default, deserialize_with = "present")]
         property: Option<KeyProperty>,
     },
+    SetMotionPath(timeline::MotionPathEdit),
+    ClearMotionPath {
+        id: String,
+        from: u32,
+    },
     AddHint {
         id: String,
         frame: u32,
@@ -772,6 +777,8 @@ impl Change {
             | Self::Adjust { id, .. }
             | Self::SetKey { id, .. }
             | Self::RemoveKey { id, .. }
+            | Self::SetMotionPath(timeline::MotionPathEdit { id, .. })
+            | Self::ClearMotionPath { id, .. }
             | Self::AddHint { id, .. }
             | Self::MoveHint { id, .. }
             | Self::RemoveHint { id, .. }
@@ -1014,6 +1021,11 @@ impl Document {
             if !segments.is_empty() {
                 state["layers"][index]["shape_segments"] = serde_json::to_value(segments)
                     .expect("shape tween segments are JSON serializable");
+            }
+            let paths = layer.motion_paths();
+            if !paths.is_empty() {
+                state["layers"][index]["motion_paths"] =
+                    serde_json::to_value(paths).expect("motion path samples are JSON serializable");
             }
             state["layers"][index]["onion"] = Value::Bool(layer.onion);
             if let Some(raster) = &layer.raster
@@ -1430,6 +1442,7 @@ impl Document {
                         anchor_y,
                         shape,
                         hints: Vec::new(),
+                        motion_path: None,
                         easing,
                     },
                 )?;
@@ -1439,6 +1452,8 @@ impl Document {
                 frame,
                 property,
             } => self.remove_key(&id, frame, property)?,
+            Change::SetMotionPath(edit) => self.set_motion_path(edit)?,
+            Change::ClearMotionPath { id, from } => self.clear_motion_path(&id, from)?,
             Change::AddHint {
                 id,
                 frame,

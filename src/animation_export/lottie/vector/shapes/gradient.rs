@@ -82,7 +82,7 @@ pub(super) fn fill(
         && layer
             .keyframes
             .iter()
-            .any(|key| key.x.is_some() || key.y.is_some());
+            .any(|key| key.x.is_some() || key.y.is_some() || key.motion_path.is_some());
     let (start, end) = if fixed_user_space {
         let offset = frames.start - origin;
         let mut starts = Vec::with_capacity(frames.len());

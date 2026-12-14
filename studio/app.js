@@ -2252,6 +2252,7 @@ function properties(layer) {
   const raster = layer.kind === 'raster'
   return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? 'Image · ' + layer.raster.width + ' × ' + layer.raster.height : layer.typography ? 'Editable text' : layer.kind}</small></div><span class="spacer"></span>
     ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
+    ${mode === 'draw' && doc.timeline ? `<div class="block"><button type="button" id="draw-open-motion-path" data-action="open-motion-path">${icon('spline')}Edit motion path in Video</button></div>` : ''}
     ${mode === 'draw' && videoHintSpan(layer) ? `<div class="block"><button type="button" class="draw-shape-hints"
       id="draw-open-shape-hints" data-action="open-shape-hints">${icon('spline')}Edit shape hints in Video</button></div>` : ''}
     ${mode === 'draw' && typePanelLayer(layer) ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : ''}
@@ -3357,7 +3358,7 @@ function chooseTimelineZip(opener) {
 
 function hasMediaImportDrafts() {
   return [boardDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
-    videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoEaseDrafts, audioDrafts, docsDrafts, sheetDrafts].some(drafts => drafts.size > 0)
+    videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, docsDrafts, sheetDrafts].some(drafts => drafts.size > 0)
     || Boolean(adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft)
 }
 
@@ -4270,10 +4271,12 @@ function setupVideoCut() {
   form.addEventListener('submit', applyVideoCut)
 }
 
-function sampleVideoLayer(layer, draft, previewEasing = false) {
+function sampleVideoLayer(layer, draft, previewEasing = false, motionPath = true) {
   const channels = videoChannels.get(layer.id)
   if (!doc.timeline) return layer
-  if (!channels && !draft && !(previewEasing && currentVideoShapeDraft(layer))) return layer
+  const track = motionPath && layer.motion_paths?.find(path => path.from <= videoFrame && videoFrame <= path.to)
+  const point = track?.samples?.[videoFrame - track.from]
+  if (!channels && !draft && !point && !(previewEasing && currentVideoShapeDraft(layer))) return layer
   const result = {...layer}
   for (const [index, points] of (channels || []).entries()) {
     if (!points.length) continue
@@ -4320,6 +4323,11 @@ function sampleVideoLayer(layer, draft, previewEasing = false) {
     result.d = shape.d
     result.view_width = shape.kind === 'path' ? shape.width : undefined
     result.view_height = shape.kind === 'path' ? shape.height : undefined
+  }
+  if (point) {
+    result.x = point[0] - videoChannelValue(result, 'anchor_x')
+    result.y = point[1] - videoChannelValue(result, 'anchor_y')
+    result.rotation = videoChannelValue(result, 'rotation') + point[2]
   }
   return result
 }
@@ -4562,6 +4570,10 @@ function rememberVideoDetails() {
   if (easing) videoEaseOpen = easing.open
   if (shape) videoShapeOpen = shape.open
   if (hints) videoHintsOpen = hints.open
+  const pathPanel = $('.video-path-panel')
+  if (pathPanel) videoPathOpen = pathPanel.open
+  const advanced = $('.video-path-advanced')
+  if (advanced) videoPathAdvancedOpen = advanced.open
 }
 
 function renderVideoKeys() {
@@ -4569,7 +4581,7 @@ function renderVideoKeys() {
   const panel = $('#video-key-panel')
   if (!panel) return
   const focused = document.activeElement
-  const hintFocus = focused?.closest('[data-video-hints]') && focused.id
+  const hintFocus = focused?.closest('[data-video-hints], [data-video-path]') && focused.id
   const previous = focused?.closest('[data-video-key], [data-video-shape]')
   const field = previous && (focused.name || (focused.type === 'submit' ? 'submit' : ''))
   panel.innerHTML = videoKeyInspector()
@@ -4712,6 +4724,7 @@ function videoAction(action, value, control, event) {
   }
   else if (action.startsWith('video-link-')) videoLinkAction(action)
   else if (action.startsWith('video-shape-')) videoShapeAction(action, control)
+  else if (action.startsWith('video-path-')) videoPathAction(action, control)
   else if (action.startsWith('video-hint-')) videoHintAction(action, control, event)
   else if (action === 'video-settings') {
     stopVideo()
@@ -4919,7 +4932,7 @@ function videoSpanInspector() {
 }
 
 function videoSpanHasKeyDraft(layer) {
-  for (const drafts of [videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoEaseDrafts]) {
+  for (const drafts of [videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts]) {
     for (const draft of drafts.values()) if (draft.id === layer.id) return true
   }
   return false
@@ -5902,13 +5915,410 @@ async function applyVideoEase(form) {
   if (mode === 'video') { renderVideoKeys(); draw() }
 }
 
+const videoPathDrafts = new Map(), videoPathSelection = new Map()
+let videoPathOpen = false, videoPathAdvancedOpen = false
+
+const savedVideoPaths = layer => (layer.keyframes || []).filter(key => key.motion_path)
+
+function videoPathState(layer) {
+  const paths = savedVideoPaths(layer)
+  const draft = videoPathDrafts.get(layer.id)
+  const preferred = draft?.choice ?? videoPathSelection.get(layer.id) ?? paths.find(key =>
+    key.frame <= videoFrame && videoFrame <= key.frame + key.motion_path.duration)?.frame ?? paths[0]?.frame ?? 'new'
+  const key = paths.find(key => key.frame === preferred), path = key?.motion_path
+  const choice = draft ? preferred : key?.frame ?? 'new'
+  const frames = doc.timeline.frames
+  const gaps = []
+  let next = 0
+  for (const item of [...paths].sort((a, b) => a.frame - b.frame)) {
+    if (item.frame - next >= 2) gaps.push([next, item.frame - 1])
+    next = item.frame + item.motion_path.duration + 1
+  }
+  if (frames - next >= 2) gaps.push([next, frames - 1])
+  const available = gaps.find(([start, end]) => videoFrame >= start && videoFrame <= end)
+    ?? gaps.find(([start]) => start > videoFrame) ?? gaps.at(-1)
+  const from = key?.frame ?? (available ? Math.min(available[1] - 1, Math.max(available[0], videoFrame)) : 0)
+  const to = path ? from + path.duration : Math.min(from + 12, available?.[1] ?? frames - 1)
+  const values = draft?.values ?? {from, to, d: path?.d ?? '', orient: path?.orient ?? false,
+    ease: Array.isArray(path?.ease) ? path.ease.join(', ') : path?.ease ?? 'linear',
+    pins: (path?.pins || []).map(pin => `${pin.anchor}: ${from + pin.offset}`).join('\n')}
+  return {paths, choice, key, draft, values, available}
+}
+
+const videoPathSnapshot = paths => JSON.stringify(paths.map(({frame, motion_path}) => [frame, motion_path]))
+
+function motionPathGeometry(d) {
+  if (!d || d.length > 16384 || /[^MLQCZ\dEe+.,\s-]/.test(d)) return ''
+  const tokens = d.match(pathTokens) || [], points = [], anchors = [], handles = []
+  for (let i = 0; i < tokens.length;) {
+    const command = tokens[i++], arity = pathArity[command]
+    if (arity === undefined || i + arity * 2 > tokens.length || (!points.length && command !== 'M')) return ''
+    if (command === 'M' && points.length || command === 'Z' && i !== tokens.length) return ''
+    const segment = [], previous = anchors.at(-1)
+    for (let j = 0; j < arity; j++) {
+      const index = i, x = Number(tokens[i++]), y = Number(tokens[i++])
+      if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 4294967295 || Math.abs(y) > 4294967295) return null
+      const point = {x, y, index}
+      segment.push(point)
+      points.push(point)
+    }
+    if (arity) {
+      const endpoint = segment.at(-1)
+      anchors.push(endpoint)
+      if (arity > 1) handles.push({...segment[0], anchor: previous})
+      if (arity === 3) handles.push({...segment[1], anchor: endpoint})
+    }
+  }
+  return anchors.length < 2 ? null : {tokens, points, anchors, handles, closed: tokens.at(-1) === 'Z'}
+}
+
+const videoPathPointSelection = new Map()
+let videoPathDrag = null
+
+function motionPathPreview(d, selected, pins, enabled, frame) {
+  const geometry = motionPathGeometry(d)
+  if (!geometry) return '<span>Choose a preset or enter an absolute path to preview it.</span>'
+  const {points, anchors, handles, closed} = geometry
+  const xs = points.map(point => point.x), ys = points.map(point => point.y)
+  const minX = Math.min(...xs), minY = Math.min(...ys)
+  const width = Math.max(...xs) - minX, height = Math.max(...ys) - minY
+  const unit = Math.min(244 / Math.max(width, 1e-10), 62 / Math.max(height, 1e-10))
+  const x = (280 - width * unit) / 2, y = (94 - height * unit) / 2
+  const tx = x - minX * unit, ty = y - minY * unit
+  return motionPathDrawing(geometry, {unit, tx, ty}, selected, pins, enabled, frame)
+}
+
+function motionPathDrawing({tokens, anchors, handles}, {unit, tx, ty}, selected, pins, enabled, frame) {
+  const position = point => [point.x * unit + tx, point.y * unit + ty]
+  const pinned = new Set(pins.split('\n').filter(line => line.trim()).map(line => Number(line.split(':')[0])))
+  const renderPoint = (point, label, anchor) => {
+    const [x, y] = position(point)
+    return `<g transform="translate(${x} ${y})" data-path-point="${point.index}"
+      class="${point.index === selected ? 'selected' : ''} ${anchor && pinned.has(Number(label)) ? 'pinned' : ''}"
+      ${enabled ? `tabindex="0" role="button" aria-label="${anchor ? 'Anchor' : 'Curve handle'} ${label}"` : ''}>
+      <circle r="${anchor ? 9 : 6}"/>${anchor ? `<text y="3" text-anchor="middle">${label}</text>` : ''}</g>`
+  }
+  return `<svg viewBox="0 0 280 94" aria-label="Motion path preview" data-unit="${unit}" data-tx="${tx}" data-ty="${ty}">
+    <path d="${escape(tokens.join(' '))}" transform="matrix(${unit} 0 0 ${unit} ${tx} ${ty})" vector-effect="non-scaling-stroke"/>
+    ${handles.map(handle => {
+      const [x, y] = position(handle), [ax, ay] = position(handle.anchor)
+      return `<line x1="${x}" y1="${y}" x2="${ax}" y2="${ay}" vector-effect="non-scaling-stroke"/>`
+    }).join('')}
+    ${handles.map((point, index) => renderPoint(point, index + 1, false)).join('')}
+    ${anchors.map((point, index) => renderPoint(point, index, true)).join('')}
+    ${frame ? `<circle class="video-path-frame-point" cx="${position({x: frame[0], y: frame[1]})[0]}" cy="${position({x: frame[0], y: frame[1]})[1]}" r="3"/>` : ''}
+  </svg>`
+}
+
+function videoPathPointFields(layer, state) {
+  const geometry = motionPathGeometry(state.values.d)
+  if (!geometry) return ''
+  const selected = videoPathPointSelection.get(layer.id)
+  const point = geometry.points.find(point => point.index === selected) ?? geometry.anchors[0]
+  const anchor = geometry.anchors.indexOf(point)
+  const pin = state.values.pins.split('\n').find(line => Number(line.split(':')[0]) === anchor)?.split(':')[1]?.trim()
+  const canPin = anchor > 0 && (geometry.closed || anchor < geometry.anchors.length - 1)
+  return `<div class="video-path-point-fields">
+    <label class="field">Point<select id="video-path-point" name="point">
+      ${geometry.anchors.map(({index}, i) => `<option value="${index}" ${index === point.index ? 'selected' : ''}>Anchor ${i}</option>`).join('')}
+      ${geometry.handles.map(({index}, i) => `<option value="${index}" ${index === point.index ? 'selected' : ''}>Handle ${i + 1}</option>`).join('')}
+    </select></label>
+    <div class="pair">
+      ${['x','y'].map(axis => `<label class="field">${axis.toUpperCase()}<input id="video-path-point-${axis}" name="point-${axis}" type="number" step="any" value="${point[axis]}"></label>`).join('')}
+    </div>
+    ${canPin ? `<div class="video-path-pin">
+      <label class="field">Pinned frame<input id="video-path-pin-frame" name="pin-frame" type="number" step="1" min="${Number(state.values.from) + 1}" max="${Number(state.values.to) - 1}" value="${pin ?? ''}"></label>
+      <button type="button" id="video-path-pin" data-action="video-path-pin">Set pin</button>
+      ${pin === undefined ? '' : '<button type="button" data-action="video-path-unpin">Remove pin</button>'}
+    </div>` : ''}
+  </div>`
+}
+
+function videoPathInspector(layer) {
+  const state = videoPathState(layer)
+  const {choice, key, draft, values, paths, available} = state
+  const stale = draft && draft.revision !== doc.revision
+  const changed = stale && draft.snapshot !== videoPathSnapshot(paths)
+  const frames = doc.timeline.frames
+  return `<details class="video-path-panel" ${videoPathOpen ? 'open' : ''}>
+    <summary>Motion path ${paths.length ? `<span>${paths.length} saved</span>` : ''}</summary>
+    <form data-video-path="${escape(layer.id)}" data-revision="${draft?.revision ?? doc.revision}">
+      <p class="muted">Move the layer’s pivot along a path. X and Y keys still apply outside the span.</p>
+      <fieldset ${layer.locked || playback ? 'disabled' : ''}>
+        <label class="field">Span<select id="video-path-span" name="choice" ${draft ? 'disabled' : ''}>
+          <option value="new" ${choice === 'new' ? 'selected' : ''}>New motion path</option>
+          ${paths.map(({frame, motion_path: path}) => `<option value="${frame}" ${choice === frame ? 'selected' : ''}>Frames ${frame}–${frame + path.duration}</option>`).join('')}
+        </select></label>
+        <div class="pair">
+          <label class="field">Start frame<input id="video-path-from" name="from" type="number" min="0" max="${frames - 1}" step="1" required value="${escape(values.from)}" ${key ? 'readonly' : ''}></label>
+          <label class="field">End frame <span class="muted">(inclusive)</span><input id="video-path-to" name="to" type="number" min="0" max="${frames - 1}" step="1" required value="${escape(values.to)}"></label>
+        </div>
+        <div class="video-path-preview" id="video-path-preview">${motionPathPreview(values.d, videoPathPointSelection.get(layer.id), values.pins, !layer.locked && !playback,
+          !draft && key && layer.motion_paths?.find(path => path.from === key.frame)?.samples?.[videoFrame - key.frame])}</div>
+        <div class="video-path-buttons">
+          <button type="button" id="video-path-line" data-action="video-path-line">Line preset</button>
+          <button type="button" id="video-path-arc" data-action="video-path-arc">Arc preset</button>
+        </div>
+        ${videoPathPointFields(layer, state)}
+        <details class="video-path-advanced" ${videoPathAdvancedOpen ? 'open' : ''}><summary>Path data and pin list</summary>
+        <label class="field">Path (absolute SVG)
+          <textarea id="video-path-d" name="d" maxlength="16384" rows="2" required>${escape(values.d)}</textarea></label>
+        <label class="field">Anchor timing <span class="muted">(optional)</span>
+          <textarea id="video-path-pins" name="pins" rows="2" placeholder="1: 12">${escape(values.pins)}</textarea></label>
+        <p class="muted">Enter one interior anchor per line. <code>1: 12</code> reaches anchor 1 on frame 12.</p>
+        </details>
+        <label class="video-path-orient"><input id="video-path-orient" name="orient" type="checkbox" ${values.orient ? 'checked' : ''}> Turn with the path</label>
+        <label class="field">Easing<select id="video-path-preset" name="preset">
+          ${Object.entries(videoEasePresets).map(([value, [label]]) =>
+            `<option value="${value}" ${value === (Object.hasOwn(videoEasePresets, values.ease) ? values.ease : 'custom') ? 'selected' : ''}>${label}</option>`).join('')}
+        </select></label>
+        ${Object.hasOwn(videoEasePresets, values.ease) && values.ease !== 'custom' ? '' : `
+          <label class="field">Cubic Bézier <span class="muted">(x1, y1, x2, y2)</span>
+            <input id="video-path-ease" name="ease" value="${escape(values.ease === 'custom' ? '0.33, 0, 0.67, 1' : values.ease)}"></label>`}
+        ${!key && !available ? '<p class="muted">No free interval of at least two frames. Extend the timeline or clear a saved span.</p>' : ''}
+        ${changed ? '<p role="status">Saved paths changed. Discard this draft before editing the latest path.</p>' :
+          stale ? '<p role="status">The project changed. Review the draft before saving.</p>' : ''}
+        <p class="muted" id="video-path-error" role="status"></p>
+        <div class="video-path-buttons">
+          <button type="submit" id="video-path-save" class="cta" ${stale || (!key && !available) ? 'disabled' : ''}>Save path</button>
+          ${key && !draft ? '<button type="button" id="video-path-clear" data-action="video-path-clear">Clear path</button>' : ''}
+          ${stale && !changed ? '<button type="button" id="video-path-review" data-action="video-path-review">Review latest</button>' : ''}
+          <button type="button" id="video-path-discard" data-action="video-path-discard" ${draft ? '' : 'hidden'}>Discard draft</button>
+        </div>
+      </fieldset>
+    </form>
+  </details>`
+}
+
+function videoPathFormLayer(form) {
+  const layer = mode === 'video' && doc.timeline && videoLayer()
+  return layer && !layer.locked && !busy && !drag && !playback && form?.dataset.videoPath === layer.id ? layer : null
+}
+
+function writeVideoPathDraft(form, layer) {
+  const state = videoPathState(layer)
+  if (!state.draft) videoPathDrafts.set(layer.id, {id: layer.id, revision: Number(form.dataset.revision),
+    choice: state.choice, snapshot: videoPathSnapshot(state.paths), values: {...state.values}})
+  const draft = videoPathDrafts.get(layer.id)
+  for (const name of ['from', 'to', 'd', 'pins']) draft.values[name] = form.elements[name].value
+  draft.values.orient = form.elements.orient.checked
+  draft.values.ease = form.elements.preset.value === 'custom' ? form.elements.ease?.value ?? 'custom' : form.elements.preset.value
+  form.elements.choice.disabled = true
+  $('#video-path-clear')?.remove()
+  $('#video-path-discard').hidden = false
+  $('#video-path-error').textContent = ''
+  return draft
+}
+
+function rememberVideoPath(input) {
+  const form = input.closest('[data-video-path]')
+  if (!form) return false
+  const layer = videoPathFormLayer(form)
+  if (!layer) return true
+  if (input.name === 'point') {
+    videoPathPointSelection.set(layer.id, Number(input.value))
+    renderVideoKeys()
+  } else if (input.name === 'pin-frame') {
+    return true
+  } else if (input.name === 'point-x' || input.name === 'point-y') {
+    const point = Number(form.elements.point.value)
+    const axis = input.name.at(-1), value = input.valueAsNumber
+    if (Number.isFinite(value) && Math.abs(value) <= 4294967295) {
+      const geometry = motionPathGeometry(form.elements.d.value)
+      geometry.tokens[point + (axis === 'x' ? 0 : 1)] = String(value)
+      form.elements.d.value = geometry.tokens.join(' ')
+      const draft = writeVideoPathDraft(form, layer)
+      $('#video-path-preview').innerHTML = motionPathPreview(draft.values.d, point, draft.values.pins, true)
+    }
+  } else if (input.name === 'choice') {
+    videoPathSelection.set(layer.id, input.value === 'new' ? 'new' : Number(input.value))
+    if (input.value === 'new') renderVideoKeys()
+    else seekVideo(Number(input.value))
+  } else {
+    const draft = writeVideoPathDraft(form, layer)
+    if (input.name === 'd') {
+      $('#video-path-preview').innerHTML = motionPathPreview(draft.values.d, videoPathPointSelection.get(layer.id), draft.values.pins, true)
+      const fields = form.querySelector('.video-path-point-fields')
+      if (fields) fields.outerHTML = videoPathPointFields(layer, videoPathState(layer))
+      else form.querySelector('.video-path-advanced').insertAdjacentHTML('beforebegin', videoPathPointFields(layer, videoPathState(layer)))
+    }
+    if (input.name === 'from' || input.name === 'to') {
+      const frame = form.elements['pin-frame']
+      if (frame) { frame.min = Number(draft.values.from) + 1; frame.max = Number(draft.values.to) - 1 }
+    }
+    if (input.name === 'preset') renderVideoKeys()
+  }
+  return true
+}
+
+function parseVideoPathEase(value) {
+  if (Object.hasOwn(videoEasePresets, value) && value !== 'custom') return value
+  const parts = value.split(',').map(part => part.trim())
+  const values = parts.map(Number)
+  if (parts.length !== 4 || parts.some(part => !part) || values.some(n => !(n >= 0 && n <= 1)))
+    throw Error('Enter four easing coordinates from 0 to 1.')
+  return values
+}
+
+async function commitVideoPath(form, layer, change) {
+  const revision = Number(form.dataset.revision)
+  if (revision !== doc.revision) { $('#video-path-error').textContent = 'Review the latest revision before saving.'; return }
+  let error = ''
+  const saved = await apply([change], revision, message => { error = message })
+  if (saved) {
+    videoPathDrafts.delete(layer.id)
+    videoPathSelection.set(layer.id, change.op === 'clear_motion_path' ? 'new' : change.from)
+  }
+  if (mode !== 'video' || videoLayer()?.id !== layer.id) return
+  renderVideoKeys()
+  if (error) $('#video-path-error').textContent = error
+  if (saved) $('#video-path-span')?.focus({preventScroll: true})
+}
+
+function saveVideoPath(form) {
+  const layer = videoPathFormLayer(form)
+  if (!layer || Number(form.dataset.revision) !== doc.revision) return
+  const {key, paths} = videoPathState(layer), draft = writeVideoPathDraft(form, layer)
+  const {d, orient, ease} = draft.values
+  const from = form.elements.from.valueAsNumber, to = form.elements.to.valueAsNumber
+  try {
+    if (!(from < to)) throw Error('End frame must follow start frame.')
+    if (paths.some(item => item !== key && from <= item.frame + item.motion_path.duration && to >= item.frame))
+      throw Error('Choose a span that does not overlap another motion path.')
+    const pins = draft.values.pins.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+      const match = line.match(/^(\d+)\s*:\s*(\d+)$/)
+      if (!match) throw Error('Enter each anchor as anchor: frame.')
+      const pin = {anchor: Number(match[1]), frame: Number(match[2])}
+      return pin
+    })
+    if (pins.some((pin, i) => pin.anchor < 1 || pin.frame <= from || pin.frame >= to ||
+      i && (pin.anchor <= pins[i - 1].anchor || pin.frame <= pins[i - 1].frame))) {
+      throw Error('Pins must be interior and in ascending anchor and frame order.')
+    }
+    commitVideoPath(form, layer, {op: 'set_motion_path', id: layer.id, from, to, d, orient, ease: parseVideoPathEase(ease), pins})
+  } catch (error) {
+    $('#video-path-error').textContent = error.message
+  }
+}
+
+function videoPathAction(action, control) {
+  const form = control.closest('[data-video-path]'), layer = videoPathFormLayer(form)
+  if (!layer) return
+  const {key, paths, draft} = videoPathState(layer)
+  if (action === 'video-path-clear' && key && !draft) {
+    commitVideoPath(form, layer, {op: 'clear_motion_path', id: layer.id, from: key.frame})
+    return
+  }
+  if (action === 'video-path-pin' || action === 'video-path-unpin') {
+    const pin = form.elements['pin-frame']
+    if (!pin) return
+    const geometry = motionPathGeometry(form.elements.d.value)
+    const anchor = geometry.anchors.findIndex(point => point.index === Number(form.elements.point.value))
+    if (action === 'video-path-pin' && (!pin.value || !pin.reportValidity())) return
+    const lines = form.elements.pins.value.split('\n').filter(line => line.trim() && Number(line.split(':')[0]) !== anchor)
+    if (action === 'video-path-pin') lines.push(`${anchor}: ${pin.value}`)
+    form.elements.pins.value = lines.sort((a,b) => Number(a.split(':')[0]) - Number(b.split(':')[0])).join('\n')
+    writeVideoPathDraft(form, layer)
+  }
+  if (action === 'video-path-discard') videoPathDrafts.delete(layer.id)
+  if (action === 'video-path-review' && draft?.snapshot === videoPathSnapshot(paths)) draft.revision = doc.revision
+  if (action === 'video-path-line' || action === 'video-path-arc') {
+    const pose = sampleVideoLayer(layer, null, false, false)
+    const x = roundCoordinate(pose.x + videoChannelValue(pose, 'anchor_x'))
+    const y = roundCoordinate(pose.y + videoChannelValue(pose, 'anchor_y'))
+    const width = Math.max(24, Math.min(200, Math.round(activeBoard().width / 4)))
+    form.elements.d.value = action === 'video-path-line' ? `M ${x} ${y} L ${x + width / 2} ${y} L ${x + width} ${y}` :
+      `M ${x} ${y} Q ${x + width / 4} ${y - width / 4} ${x + width / 2} ${y - width / 4} Q ${x + 3 * width / 4} ${y - width / 4} ${x + width} ${y}`
+    writeVideoPathDraft(form, layer)
+  }
+  renderVideoKeys()
+  if (action === 'video-path-discard') $('#video-path-span')?.focus({preventScroll: true})
+}
+
+function finishVideoPathDrag(save) {
+  const gesture = videoPathDrag
+  if (!gesture) return
+  videoPathDrag = null
+  const {preview, form, layer, pointer, moved, d, revision, index} = gesture
+  if (preview.hasPointerCapture(pointer)) preview.releasePointerCapture(pointer)
+  if (!preview.isConnected || videoPathFormLayer(form)?.id !== layer.id) return
+  if (save && moved && revision === doc.revision) {
+    form.elements.d.value = d
+    writeVideoPathDraft(form, layer)
+  }
+  videoPathPointSelection.set(layer.id, index)
+  renderVideoKeys()
+  document.querySelector(`#video-path-preview [data-path-point="${index}"]`)?.focus({preventScroll: true})
+}
+
+document.addEventListener('pointerdown', event => {
+  const point = event.target.closest('#video-path-preview [data-path-point]')
+  const form = point?.closest('[data-video-path]'), layer = videoPathFormLayer(form)
+  if (!layer || event.button !== 0 || videoPathDrag || !event.isPrimary) return
+  const preview = point.closest('#video-path-preview'), svg = preview.querySelector('svg')
+  const matrix = svg.getScreenCTM()
+  if (!matrix) return
+  const {unit, tx, ty} = Object.fromEntries(Object.entries(svg.dataset).map(([key, value]) => [key, Number(value)]))
+  const index = Number(point.dataset.pathPoint)
+  const geometry = motionPathGeometry(form.elements.d.value)
+  videoPathDrag = {preview, form, layer, index, geometry, unit, tx, ty, inverse: matrix.inverse(),
+    revision: Number(form.dataset.revision), pointer: event.pointerId, x: event.clientX, y: event.clientY}
+  preview.setPointerCapture(event.pointerId)
+  event.preventDefault()
+})
+
+document.addEventListener('pointermove', event => {
+  const gesture = videoPathDrag
+  if (!gesture || event.pointerId !== gesture.pointer) return
+  if (!gesture.preview.isConnected || doc.revision !== gesture.revision) {
+    finishVideoPathDrag(false)
+    return
+  }
+  if (!gesture.moved && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) < 3) return
+  const {unit, tx, ty, geometry, index} = gesture
+  const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(gesture.inverse)
+  const limit = value => Math.max(-4294967295, Math.min(4294967295, roundCoordinate(value)))
+  geometry.tokens[index] = String(limit((point.x - tx) / unit))
+  geometry.tokens[index + 1] = String(limit((point.y - ty) / unit))
+  gesture.moved = true
+  gesture.d = geometry.tokens.join(' ')
+  const updated = motionPathGeometry(gesture.d)
+  if (updated) gesture.preview.innerHTML = motionPathDrawing(updated, gesture, index, gesture.form.elements.pins.value, true)
+})
+
+document.addEventListener('pointerup', event => {
+  if (videoPathDrag?.pointer === event.pointerId) finishVideoPathDrag(true)
+})
+document.addEventListener('pointercancel', event => {
+  if (videoPathDrag?.pointer === event.pointerId) finishVideoPathDrag(false)
+})
+document.addEventListener('lostpointercapture', event => {
+  if (videoPathDrag?.pointer === event.pointerId) finishVideoPathDrag(false)
+})
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && videoPathDrag) {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    finishVideoPathDrag(false)
+    return
+  }
+  const point = event.target.closest?.('#video-path-preview [data-path-point]')
+  if (!point || !['Enter', ' '].includes(event.key)) return
+  const layer = videoPathFormLayer(point.closest('[data-video-path]'))
+  if (!layer) return
+  event.preventDefault()
+  videoPathPointSelection.set(layer.id, Number(point.dataset.pathPoint))
+  renderVideoKeys()
+  $('#video-path-point-x')?.focus()
+}, true)
+
 function videoKeyInspector() {
   const layer = videoLayer()
   if (!doc.timeline || !layer) {
     return `<section class="block video-keys"><h3>Keyframes</h3><p class="muted">${doc.timeline
       ? 'Select a layer to animate its position, opacity, or transform.' : 'Create a timeline to add keyframes.'}</p></section>`
   }
-  const sample = sampleVideoLayer(layer, null, !playback)
+  const sample = sampleVideoLayer(layer, null, !playback, false)
   const keyframe = layer.keyframes?.find(item => item.frame === videoFrame)
   const draft = currentVideoKeyDraft()
   const revision = draft?.revision ?? doc.revision, stale = revision !== doc.revision
@@ -5925,6 +6335,7 @@ function videoKeyInspector() {
     ${layer.locked ? '<p class="muted">Unlock this layer in Draw or Photo to edit keys.</p>' : ''}
     ${videoShapeInspector(layer, keyframe)}
     ${videoHintsInspector(layer)}
+    ${videoPathInspector(layer)}
     <form data-video-key="${layer.id}" data-frame="${videoFrame}" data-revision="${revision}" novalidate>
       <fieldset ${playback || layer.locked ? 'disabled' : ''}>
         ${videoProperties.slice(0, 3).map(channel).join('')}
@@ -10886,7 +11297,7 @@ function panels() {
   const maskFocusLayer = displayedLayer()?.id
   const adjustmentForm = focused?.closest('[data-raster-adjust]')
   const adjustmentFocus = adjustmentForm ? focused.id || focused.value : null
-  const hintFocus = focused?.closest('[data-video-hints]') && focused.id
+  const hintFocus = focused?.closest('[data-video-hints], [data-video-path]') && focused.id
   const videoForm = focused?.closest('[data-video-settings], [data-video-key], [data-video-span], [data-video-shape]')
   const videoField = videoForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
   const linkPickerLayer = focused?.id === 'video-link-clip' ? focused.closest('#video-link')?.dataset.layerId : null
@@ -12397,6 +12808,13 @@ function update(next) {
     const points = videoChannels.get(draft.id)?.[videoProperties.indexOf(draft.property)]
     if (!points?.some(([frame]) => frame === draft.from)) videoEaseDrafts.delete(key)
   }
+  for (const [id] of videoPathDrafts) {
+    if (!layers.has(id)) {
+      videoPathDrafts.delete(id)
+      say('A layer with an unapplied motion path was removed')
+    }
+  }
+  for (const id of videoPathSelection.keys()) if (!layers.has(id)) videoPathSelection.delete(id)
   for (const id of videoEaseChannels.keys()) if (!layers.has(id)) videoEaseChannels.delete(id)
   for (const drafts of [videoKeyDrafts, videoShapeDrafts, videoHintDrafts]) {
     for (const [key, draft] of drafts) {
@@ -12644,7 +13062,7 @@ document.addEventListener('input', event => {
   const input = event.target
   if (rememberAudioEdit(input)) return
   if (rememberVideoLink(input) || rememberVideoSpan(input)) return
-  if (rememberVideoHints(input) || rememberVideoShape(input)) return
+  if (rememberVideoPath(input) || rememberVideoHints(input) || rememberVideoShape(input)) return
   if (rememberVideoEase(input) || rememberVideoEdit(input)) {
     if (mode === 'video') updateVideoTransport()
     return
@@ -12699,6 +13117,11 @@ document.addEventListener('submit', async event => {
   if (form.matches('[data-video-span]')) {
     event.preventDefault()
     await editVideoSpan('apply')
+    return
+  }
+  if (form.matches('[data-video-path]')) {
+    event.preventDefault()
+    saveVideoPath(form)
     return
   }
   if (form.matches('[data-video-hints]')) {
@@ -12912,6 +13335,9 @@ function cliCommands(cli, filePath, shell) {
       ...(canVideoShape(layer) ? [command('set-key', layer.id, '--frame', String(videoFrame),
         '--shape', JSON.stringify({kind: 'ellipse', width: layer.width, height: layer.height, fill: videoShapeBase(layer).fill}),
         '--if-revision', revision)] : []),
+      ...(layer && doc.timeline.frames > 1 ? [command('set-motion-path', layer.id,
+        '--from', '0', '--to', String(Math.min(doc.timeline.frames - 1, 12)), '--d', 'M 20 20 Q 70 0 120 20',
+        '--orient', 'true', '--if-revision', revision)] : []),
       command('lanes', '--if-revision', revision),
       command('export-otio', timelinePackageFilename('otio'), '--if-revision', revision),
       command('export-fcpxml', timelinePackageFilename('fcpxml'), '--if-revision', revision),
@@ -13081,6 +13507,13 @@ document.addEventListener('click', async event => {
     changeView('video', activeBoard().id, 'pushState')
     $('#inspector').classList.add('show')
     $('.video-shape-hints > summary')?.focus()
+  }
+  else if (action === 'open-motion-path' && mode === 'draw' && doc.timeline && !busy && !drag) {
+    videoPathOpen = true
+    tab = 'design'
+    changeView('video', activeBoard().id, 'pushState')
+    $('#inspector').classList.add('show')
+    $('.video-path-panel > summary')?.focus()
   }
   else if (action === 'onion-toggle') toggleOnion()
   else if (action === 'onion-layer') editOnionLayer(value, event.altKey)
@@ -13628,10 +14061,10 @@ document.addEventListener('lostpointercapture', event => {
 const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input, textarea, select:not(#video-link-clip)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button')
 
 async function refresh() {
-  if (busy || drag || polling || document.hidden || editingField()) return
+  if (busy || drag || videoPathDrag || polling || document.hidden || editingField()) return
   polling = true
   const epoch = stateReadEpoch
-  const stillCurrent = () => epoch === stateReadEpoch && !busy && !drag && !editingField()
+  const stillCurrent = () => epoch === stateReadEpoch && !busy && !drag && !videoPathDrag && !editingField()
   try {
     const snapshot = await readState(stateTag)
     if (!stillCurrent()) return

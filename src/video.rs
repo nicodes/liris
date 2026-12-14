@@ -47,6 +47,8 @@ pub(super) const VERBS: &[&str] = &[
     "move-hint",
     "remove-hint",
     "clear-hints",
+    "set-motion-path",
+    "clear-motion-path",
     "sample",
     "apply",
     "undo",
@@ -247,6 +249,65 @@ pub(super) fn hint_edit(verb: &str, id: &str, flags: &[String]) -> Result<Value>
     Ok(change)
 }
 
+pub(crate) fn motion_path_help() -> Value {
+    json!({
+        "range":"Use an inclusive zero-based frame range with from less than to. Setting a path with the same start replaces it. Multiple disjoint paths can coexist. Outside the path range the original X and Y keys are used.",
+        "coordinates":"Use one absolute SVG contour in parent coordinates, before the layer base transform. The evaluated layer pivot follows the contour. Supported commands are M, L, Q and C, optionally closed with Z.",
+        "orientation":"With orient enabled, the tangent change relative to the first sample is added to keyed rotation.",
+        "pins":"Pins attach interior anchors to specific absolute frames. Anchor numbering starts at 1 after M. Pin anchors and frame positions must be strictly increasing. Easing applies separately between pins.",
+        "inspection":{"keyframe":"motion_path contains duration, d, orient, ease and pin offsets relative to from","layer":"motion_paths reports each from/to range and its frame samples [pivotX,pivotY,rotationDelta]"},
+        "set_motion_path":{"op":"set_motion_path","id":"badge","from":2,"to":10,"d":"M2 4 L10 4 L10 12","orient":true,"ease":"ease-in-out","pins":[{"anchor":1,"frame":6}]},
+        "clear_motion_path":{"op":"clear_motion_path","id":"badge","from":2}
+    })
+}
+
+pub(super) fn motion_path_edit(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err(format!("Expected a value for each {verb} option"));
+    }
+    let setting = verb == "set-motion-path";
+    let mut change = json!({"id":id});
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let text = pair[1].as_str();
+        let value = match flag {
+            "--from" => json!(frame_number(text)?),
+            "--to" if setting => json!(frame_number(text)?),
+            "--d" if setting => json!(text),
+            "--orient" if setting => json!(
+                text.parse::<bool>()
+                    .map_err(|_| "Expected --orient true or false")?
+            ),
+            "--ease" if setting => timing_curve(text)?,
+            "--pins" if setting => {
+                let pins = serde_json::from_str::<Value>(text)
+                    .map_err(|error| format!("Invalid --pins JSON: {error}"))?;
+                if !pins.is_array() {
+                    return Err("--pins requires a JSON array".into());
+                }
+                pins
+            }
+            _ => return Err(format!("Unknown {verb} option {flag}")),
+        };
+        let key = &flag[2..];
+        if change.get(key).is_some() {
+            return Err(format!("Repeated {flag}"));
+        }
+        change[key] = value;
+    }
+    let required = if setting {
+        &["from", "to", "d"][..]
+    } else {
+        &["from"][..]
+    };
+    for key in required {
+        if change.get(key).is_none() {
+            return Err(format!("{verb} requires --{key}"));
+        }
+    }
+    Ok(change)
+}
+
 pub(super) fn easing_help() -> Value {
     json!({
         "presets": EASING_PRESETS,
@@ -279,8 +340,18 @@ pub(super) fn apply_ease_shorthand(properties: &mut Value) -> Result<()> {
     }
 
     let value = ease.as_str().expect("parsed --ease is a string");
-    let easing = if EASING_PRESETS.contains(&value) {
-        ease
+    let easing = timing_curve(value)?;
+    let per_channel = channels
+        .into_iter()
+        .map(|name| (name.to_owned(), easing.clone()))
+        .collect();
+    fields.insert("easing".into(), Value::Object(per_channel));
+    Ok(())
+}
+
+fn timing_curve(value: &str) -> Result<Value> {
+    if EASING_PRESETS.contains(&value) {
+        Ok(json!(value))
     } else {
         let curve: [f64; 4] = serde_json::from_str(value).map_err(|_| {
             format!(
@@ -288,14 +359,8 @@ pub(super) fn apply_ease_shorthand(properties: &mut Value) -> Result<()> {
                 EASING_PRESETS.join("|")
             )
         })?;
-        json!(curve)
-    };
-    let per_channel = channels
-        .into_iter()
-        .map(|name| (name.to_owned(), easing.clone()))
-        .collect();
-    fields.insert("easing".into(), Value::Object(per_channel));
-    Ok(())
+        Ok(json!(curve))
+    }
 }
 
 pub(super) fn link_help() -> Value {

@@ -100,6 +100,8 @@ const DRAW_VERBS: &[&str] = &[
     "move-hint",
     "remove-hint",
     "clear-hints",
+    "set-motion-path",
+    "clear-motion-path",
     "sample",
     "apply",
     "undo",
@@ -982,6 +984,22 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             ],
             "ID --frame N [--property x|y|opacity|rotation|scale-x|scale-y|anchor-x|anchor-y|shape]",
             "scene.json badge --frame 15 --property scale-x".into(),
+        ),
+        "set-motion-path" => (
+            vec![layer()],
+            vec![
+                option("from","zero-based-frame",true),option("to","inclusive-end-frame",true),
+                option("d","absolute-svg-contour",true),option("orient","boolean",false),
+                option("ease","preset-or-cubic-bezier",false),option("pins","motion-path-pin-array",false),
+            ],
+            "ID --from N --to N --d PATH [--orient true|false] [--ease CURVE] [--pins JSON]",
+            "scene.json badge --from 2 --to 10 --d 'M2 4 L10 4 L10 12' --orient true".into(),
+        ),
+        "clear-motion-path" => (
+            vec![layer()],
+            vec![option("from","zero-based-frame",true)],
+            "ID --from N",
+            "scene.json badge --from 2".into(),
         ),
         "add-hint" => (
             vec![layer()],
@@ -1923,6 +1941,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 video::shape_key_help()["remove_example"]
             ]);
         }
+        "set-motion-path" | "clear-motion-path" => {
+            let help = video::motion_path_help();
+            let operation = verb.replace('-', "_");
+            description["batch_example"] = json!([help[operation]]);
+            description["motion_path"] = help;
+            description["selection_alias"] = json!("@selection");
+        }
         "add-hint" | "move-hint" | "remove-hint" | "clear-hints" => {
             let help = video::hint_help();
             let operation = verb.replace('-', "_");
@@ -1931,6 +1956,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["selection_alias"] = json!("@selection");
         }
         "sample" => {
+            description["motion_path"] = video::motion_path_help();
             description["sequence_assets"] = video::sequence::asset_help();
             description["behavior"] = json!(
                 "Returns the evaluated layer properties along with timeline metadata, frame, and revision. A layer with transform keys also reports its sampled rotation, scale_x, scale_y, anchor_x, and anchor_y in motion. Requires an existing timeline and a frame below its frame count."
@@ -2075,6 +2101,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "move_hint",
                 "remove_hint",
                 "clear_hints",
+                "set_motion_path",
+                "clear_motion_path",
                 "move_clip",
                 "trim_clip",
                 "split_clip",
@@ -2191,6 +2219,7 @@ fn help(workspace: Workspace) -> Value {
         help["layer_timing"] = video::span_help();
         help["onion"] = video::onion::help();
         help["shape_hints"] = video::hint_help();
+        help["motion_path"] = video::motion_path_help();
         help["timeline_options"] = json!(
             "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale, anchor and shape. Add --ease or --easing to change interpolation independently by channel. Use sample or render --frame N to evaluate the result. Use render --format apng, gif, or sequence for a frame range. Default inspect and exports use the base artwork."
         );
@@ -2541,6 +2570,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("slip" | "roll" | "slide", _) => video::cut_edit(op, a)?,
         ("ripple", _) => video::ripple_edit(a)?,
         ("link" | "unlink", _) => video::link_edit(op, a)?,
+        ("set-motion-path" | "clear-motion-path", [id, flags @ ..]) => {
+            video::motion_path_edit(op, id, flags)?
+        }
         ("add-hint" | "move-hint" | "remove-hint" | "clear-hints", [id, flags @ ..]) => {
             video::hint_edit(op, id, flags)?
         }
@@ -2958,6 +2990,8 @@ fn run() -> Result<Option<Value>> {
             | "add-text"
             | "text-on-path"
             | "set-text"
+            | "set-motion-path"
+            | "clear-motion-path"
             | "set-texture"
             | "export-texture"
     ) {

@@ -84,9 +84,9 @@ impl Document {
                 let moved = LayerSpan { start, end };
                 moved.validate(timeline)?;
                 let delta = i64::from(start) - i64::from(before.start);
-                if let (Some(first), Some(last)) = (layer.keyframes.first(), layer.keyframes.last())
-                    && (i64::from(first.frame) + delta < 0
-                        || i64::from(last.frame) + delta >= i64::from(timeline.frames))
+                if let Some((first, last)) = layer.keyframe_extent()
+                    && (i64::from(first) + delta < 0
+                        || i64::from(last) + delta >= i64::from(timeline.frames))
                 {
                     return Err(format!(
                         "moving span would exclude a keyframe on layer {id:?}"

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 50a074d90dc5b521ea492ba4bae59a4b8c2d19163f58591fa835cb9a0d557b42 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f9b9b515bdced30edbfc25fce523c29b9afe71bbad47d8f1694bd393afb3114d -->
 
 # Liris
 
@@ -519,6 +519,27 @@ Select a layer with at least two shape keys. In Draw choose **Edit shape hints i
 Use the starting key's frame for all four hint commands. Both coordinate pairs on `add-hint` are optional. Liris snaps each point to its outline in the shape's own pixels, before position or transforms. A pair becomes active once both points are placed. Inspect `layers[].keyframes[].hints` for the saved positions. The first entry is `a`, the next `b`, up to `z`. Removing a hint changes the letters of later hints. Read the current revision before editing them.
 
 Use distinct points in matching order around both contours. Liris accounts for reversed path direction and rejects conflicting placements. It matches the portions between points by approximate distance along each curve. The original key poses stay intact. Before changing an endpoint's geometry, deleting a shape key or inserting another one inside a guided span, remove its hints with `clear-hints PROJECT ID --frame N`. You can still edit the fill, easing or position. Across the document, the number of hints multiplied by the combined segment count of each pair of outlines, summed over all spans, cannot exceed 32,768. Each outline counts for at least eight segments.
+
+### Move a layer along a path
+
+With a timeline and a layer selected, choose **Edit motion path in Video** from Draw or open **Motion path** in Video. Pick a frame range and choose **Line preset** or **Arc preset**. Drag numbered anchors or curve handles in the preview. For exact coordinates, choose a point or focus it and press Enter, then edit X and Y. Select an interior anchor and use **Set pin** to reach it at a specific frame. Choose **Save path** and scrub the timeline. Use **Clear path** to restore the original X and Y keys.
+
+```sh
+liris draw new flight.json --width 160 --height 112
+liris draw create flight.json rectangle wing --x 8 --y 72 --width 24 --height 12 --fill '#f98528'
+liris video set-timeline flight.json --frames 9 --fps 12
+liris draw set-motion-path flight.json wing --from 0 --to 8 --d 'M20 78 Q58 -40 138 70' --orient true
+liris video sample flight.json --frame 4
+liris video set-motion-path flight.json wing --from 0 --to 8 --d 'M20 78 L60 78 L120 18' --pins '[{"anchor":1,"frame":6}]' --ease ease-in-out
+liris draw render flight.json flight.png --format apng
+liris video clear-motion-path flight.json wing --from 0
+```
+
+The pivot follows the path before the layer's base transform. It defaults to the center of the sampled shape. The path takes precedence over X and Y within the inclusive range. Setting a path with the same first frame replaces the previous path. Different paths on one layer cannot share frames. Clearing a path leaves the underlying keys alone.
+
+Use one continuous contour with absolute M, L, Q and C commands and an optional final Z. Motion follows approximate distance along the curve. **Turn with the path** adds the change in tangent angle to the layer's rotation. At corners the incoming direction applies. The first interior anchor is 1. Pin anchors and frame numbers must both increase. Easing applies between successive pins and endpoints. Inspect `motion_paths` on the layer for the pivot X, pivot Y and added angle in degrees at every frame. Stored pin offsets move with the key.
+
+Each path allows 128 segments and 16 KiB of path data. Each segment needs positive length. A document allows 8,192 motion segments and 65,536 path samples, counting both endpoints of each span.
 
 ### Trim, move and split artwork
 

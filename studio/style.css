@@ -1513,3 +1513,32 @@ dialog button{background:#ffffff0d}
 #video-lanes-gesture-status.error{color:#ffc1cb}
 #video-lanes-scroll[hidden]+#video-lanes-gesture-status:empty{display:none}
 @media(hover:none){[data-video-span-grip]{opacity:.48}}
+
+.video-path-panel{margin:0 0 9px;border-bottom:1px solid var(--line);padding-bottom:5px}
+.video-path-panel summary{cursor:pointer;padding:6px 0;font-size:11px;font-weight:650}
+.video-path-panel summary span{float:right;color:var(--accent);font-size:10px;font-weight:500}
+.video-path-panel textarea,.video-path-panel select{width:100%;min-width:0;padding:6px;border:1px solid var(--line);border-radius:5px;background:var(--input);color:var(--ink);font:inherit}
+.video-path-panel textarea{resize:vertical}
+.video-path-preview{display:grid;place-items:center;min-height:78px;border:1px solid var(--line);border-radius:6px;background:var(--input);color:var(--muted);font-size:10px;text-align:center}
+.video-path-preview svg{width:100%;height:88px}
+.video-path-preview path{fill:none;stroke:#ac92fa;stroke-width:1.5}
+.video-path-preview circle{fill:#342653;stroke:#cbb7ff}
+.video-path-preview text{fill:#fff;font-size:8px;font-weight:650}
+.video-path-buttons{display:flex;flex-wrap:wrap;gap:4px;margin:5px 0}
+.video-path-buttons button{padding:5px 8px}
+.video-path-orient{display:flex;align-items:center;gap:5px;margin:9px 0;font-size:11px}
+#video-path-error:empty{display:none}
+.video-path-preview svg line{stroke:#8f81bb;stroke-dasharray:3 2;pointer-events:none}
+.video-path-preview [data-path-point]{cursor:grab;touch-action:none;outline:none}
+.video-path-preview [data-path-point] text{pointer-events:none}
+.video-path-preview [data-path-point]:focus-visible circle,.video-path-preview .selected circle{stroke:#fff;stroke-width:2}
+.video-path-preview .pinned circle{fill:#2d6660;stroke:#89e9cf}
+.video-path-preview .video-path-frame-point{fill:#fff;pointer-events:none}
+.video-path-pin{display:flex;align-items:end;flex-wrap:wrap;gap:5px;margin-bottom:5px}
+.video-path-pin .field{flex:1;min-width:68px}
+.video-path-pin button{padding:4px 7px;margin-bottom:5px}
+.video-path-advanced summary{font-weight:500;color:var(--muted)}
+.video-path-panel .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.video-path-panel .field{display:block;min-width:0}
+.video-path-panel .field :is(input,select,textarea){display:block;width:100%;min-width:0;margin-top:3px}
+.video-path-panel .field > span{display:inline;font-size:9px}

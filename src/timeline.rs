@@ -7,6 +7,8 @@ use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
 
 mod cuts;
 mod lanes;
+mod motion_path;
+pub(crate) use motion_path::MotionPathEdit;
 mod shape;
 pub(crate) use lanes::VideoLane;
 pub(crate) use shape::{HintEdit, HintSide};
@@ -218,7 +220,7 @@ fn omit_easing(easing: &Option<Box<KeyEasing>>) -> bool {
     })
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Keyframe {
     pub(super) frame: u32,
@@ -278,6 +280,12 @@ pub(super) struct Keyframe {
     pub(super) shape: Option<ShapeKey>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) hints: Vec<shape::Hint>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) motion_path: Option<motion_path::MotionPath>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -398,6 +406,7 @@ impl KeyProperty {
 impl Keyframe {
     fn is_empty(&self) -> bool {
         self.shape.is_none()
+            && self.motion_path.is_none()
             && KeyProperty::ALL
                 .iter()
                 .all(|property| property.get(self).is_none())
@@ -766,6 +775,9 @@ impl Document {
                 previous = Some(key.frame);
             }
         }
+        if let Some(timeline) = self.timeline {
+            motion_path::validate(&self.layers, timeline)?;
+        }
         shape::validate_hints(&self.layers)?;
         self.validate_audio_links()
     }
@@ -905,11 +917,29 @@ impl Layer {
         let split = self.keyframes.partition_point(|key| key.frame <= frame);
         let (before, after) = self.keyframes.split_at(split);
         let value = |property: KeyProperty| sample(before, after, frame, property);
+        let opacity = value(KeyProperty::Opacity).unwrap_or(self.opacity);
+        let motion = Motion::sampled(value, self.width, self.height);
+        if let Some([pivot_x, pivot_y, turn]) = Self::motion_path_sample(before, frame) {
+            let mut motion = motion.unwrap_or(Motion {
+                rotation: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                anchor_x: self.width * 0.5,
+                anchor_y: self.height * 0.5,
+            });
+            motion.rotation += turn;
+            return AnimationSample {
+                x: pivot_x - motion.anchor_x,
+                y: pivot_y - motion.anchor_y,
+                opacity,
+                motion: Some(motion),
+            };
+        }
         AnimationSample {
             x: value(KeyProperty::X).unwrap_or(self.x),
             y: value(KeyProperty::Y).unwrap_or(self.y),
-            opacity: value(KeyProperty::Opacity).unwrap_or(self.opacity),
-            motion: Motion::sampled(value, self.width, self.height),
+            opacity,
+            motion,
         }
     }
 }

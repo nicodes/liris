@@ -6817,3 +6817,95 @@ fn studio_shape_hints_share_guarded_edits_with_cli_and_update_normal_exports() {
         .assert_status(200);
     assert_eq!(studio.get("/export.png?frame=2").body, original.body);
 }
+
+#[test]
+fn studio_motion_path_batches_match_cli_and_preserve_guarded_preview() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"mark","kind":"rectangle","width":2,"height":2,"x":15,"y":3,"fill":"#224466"},
+        {"op":"set_timeline","fps":12,"frames":12},
+        {"op":"select","id":"mark"}
+    ]})).assert_status(200);
+    let path = json!({"op":"set_motion_path","id":"@selection","from":2,"to":10,
+        "d":"M2 4 L10 4 L10 12","orient":true,"pins":[{"anchor":1,"frame":6}]});
+    let original = fs::read(&studio.project).unwrap();
+    studio
+        .post("/apply", json!({"revision":0,"changes":[path]}))
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[path,
+                {"op":"set_motion_path","id":"mark","from":8,"to":10,"d":"M2 4 L10 4"}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), original);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[path]}))
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    let path = &state["layers"][0]["motion_paths"][0];
+    assert_eq!(path["samples"][4], json!([10.0, 4.0, 0.0]));
+    let preview = studio.get("/export.png?frame=6");
+    preview.assert_status(200);
+    let pixmap = resvg::tiny_skia::Pixmap::decode_png(&preview.body).unwrap();
+    assert_eq!(
+        &pixmap.data()[(4 * 64 + 10) * 4..(4 * 64 + 10) * 4 + 4],
+        &[34, 68, 102, 255]
+    );
+    let apng = studio.get("/export.apng?revision=2&from=2&to=10");
+    apng.assert_status(200);
+    let lottie = studio.get("/export.lottie.json?revision=2&from=2&to=10");
+    lottie.assert_status(200);
+    for (format, body) in [("apng", apng.body), ("lottie", lottie.body)] {
+        let cli = workspace
+            .liris()
+            .args([
+                "draw",
+                "render",
+                "main.json",
+                "-",
+                "--format",
+                format,
+                "--from",
+                "2",
+                "--to",
+                "10",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(cli.stdout, body);
+    }
+    let clear = workspace
+        .liris()
+        .args([
+            "video",
+            "clear-motion-path",
+            "main.json",
+            "mark",
+            "--from",
+            "2",
+            "--if-revision",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        clear.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clear.stderr)
+    );
+    assert_ne!(studio.get("/export.png?frame=6").body, preview.body);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(studio.get("/export.png?frame=6").body, preview.body);
+}

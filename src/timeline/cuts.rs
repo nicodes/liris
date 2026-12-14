@@ -263,10 +263,9 @@ impl Document {
             [left, middle, right] => {
                 let mut min = (left.start + 1 - middle.start).max(right.origin - middle.end);
                 let mut max = (left.source_end - middle.start).min(right.end - 1 - middle.end);
-                let keys = &self.layers[middle.index].keyframes;
-                if let (Some(first), Some(last)) = (keys.first(), keys.last()) {
-                    min = min.max(-i64::from(first.frame));
-                    max = max.min(i64::from(timeline.frames) - 1 - i64::from(last.frame));
+                if let Some((first, last)) = self.layers[middle.index].keyframe_extent() {
+                    min = min.max(-i64::from(first));
+                    max = max.min(i64::from(timeline.frames) - 1 - i64::from(last));
                 }
                 // The unchanged outer neighbors bound the middle to the timeline.
                 self.plan_paired_cut(requested, min, max, |delta| {

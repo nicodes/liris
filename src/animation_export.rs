@@ -242,6 +242,21 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
                 }
             }
         }
+        for key in &layer.keyframes {
+            if let Some(path) = &key.motion_path {
+                let start = key.frame;
+                let exit = start + path.duration() + 1;
+                mark_change(
+                    &mut changes,
+                    layer,
+                    from,
+                    to,
+                    start.saturating_sub(1),
+                    exit,
+                    false,
+                );
+            }
+        }
         let mut previous_shape = None;
         for key in layer.keyframes.iter().filter(|key| key.shape.is_some()) {
             if let Some(prior) = previous_shape {

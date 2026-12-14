@@ -153,9 +153,8 @@ fn shift_layer(
 }
 
 fn validate_shifted_keys(layer: &Layer, delta: i64, timeline: Timeline) -> Result<(), String> {
-    if let (Some(first), Some(last)) = (layer.keyframes.first(), layer.keyframes.last())
-        && (i64::from(first.frame) + delta < 0
-            || i64::from(last.frame) + delta >= i64::from(timeline.frames))
+    if let Some((first, last)) = layer.keyframe_extent()
+        && (i64::from(first) + delta < 0 || i64::from(last) + delta >= i64::from(timeline.frames))
     {
         return Err(format!(
             "ripple would move a keyframe on layer {:?} outside timeline bounds",
