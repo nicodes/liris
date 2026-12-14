@@ -393,6 +393,7 @@ function mount() {
         <button type="button" id="photo-export-png" data-action="photo-export-png" aria-haspopup="dialog">${icon('image')}Export PNG…</button>
         <button type="button" id="photo-export-jpeg" data-action="photo-export-jpeg" aria-haspopup="dialog">${icon('image')}Export JPEG…</button>
         <button type="button" id="photo-export-ora" data-action="photo-export-ora">${icon('layers')}Download ORA</button>
+        <p id="photo-mask-export-note" class="muted" hidden>SVG and the project retain hidden pixels. ORA export requires applying or removing editable masks.</p>
         <a id="photo-export-svg" data-action="photo-export-svg" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
         <p class="muted">ORA exports the saved raster layers.</p>
         <p id="photo-ora-status" class="muted" role="status" hidden></p>
@@ -517,6 +518,7 @@ function mount() {
     </div></div><span class="visually-hidden" id="brush-keyboard-help">Move the brush with arrow keys. Shift moves ten pixels. Space applies a dab. Undo reverses the last stroke.</span>
     <span class="visually-hidden" id="clone-keyboard-help">Use the arrow keys to move the sample point. Press Space to set it, or Escape to cancel.</span>
     <div id="clone-tools" hidden><button type="button" id="clone-set-source" data-action="clone-source" aria-pressed="false">Set source</button>
+      <button type="button" id="photo-mask-pixels" data-action="photo-mask-target:pixels" hidden>Edit pixels</button>
       <span id="clone-status" role="status"></span></div>
     <div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
     ${audioStage()}
@@ -531,7 +533,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${newRasterDialog()}${typeDialogs()}
+  </footer>${arrangeDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${newRasterDialog()}${typeDialogs()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -1110,6 +1112,133 @@ function rasterAdjustments(layer) {
     </div>` : ''}
     <p class="muted">${layer.locked ? 'Unlock this layer to adjust it.' : 'Undo reverses the last edit. Reset restores the original pixels and clears strokes and adjustments.'}</p>
   </section>`
+}
+
+let photoMaskTarget, photoMaskDecision, photoMaskBrushColor = '#000000'
+
+function photoMaskInspector(layer) {
+  const {mask, sequence} = layer.raster
+  if (sequence) return ''
+  const locked = lockedNodes.has(layer.id)
+  const id = escape(layer.id)
+  const selected = photoMaskTarget === layer.id
+  return `<section class="block photo-layer-mask" aria-labelledby="photo-mask-heading">
+    <h3 id="photo-mask-heading">Layer mask</h3>
+    ${!mask ? `<form id="photo-mask-add" data-layer-id="${id}" data-revision="${doc.revision}">
+      <label class="visually-hidden" for="photo-mask-from">Initial mask</label>
+      <select id="photo-mask-from" name="from" ${locked ? 'disabled' : ''}>
+        <option value="reveal">Reveal all</option><option value="hide">Hide all</option><option value="alpha" title="Move image transparency into the mask and start a new Reset to original baseline">From image alpha</option>
+      </select>
+      <button type="submit" ${locked ? 'disabled' : ''}>Add mask</button>
+    </form>
+    <p id="photo-mask-add-help" class="muted">${locked ? 'Unlock this layer to add a mask.' : 'Hide parts of the image with an editable mask.'}</p>`
+    : `<div id="photo-mask-target" role="group" aria-label="Brush and eraser target">
+      <button data-action="photo-mask-target:pixels" type="button" aria-pressed="${!selected}">Image pixels</button>
+      <button data-action="photo-mask-target:mask" type="button" aria-pressed="${selected}" ${locked ? 'disabled' : ''}>Mask</button>
+    </div>
+    <div class="photo-mask-values" data-layer-id="${id}" data-revision="${doc.revision}">
+      <label><input id="photo-mask-enabled" type="checkbox" ${mask.enabled ? 'checked' : ''} ${locked ? 'disabled' : ''}> Enabled</label>
+      <label class="photo-mask-density" for="photo-mask-density">Density
+        <input id="photo-mask-density" type="number" min="0" max="100" step="any" inputmode="decimal"
+          value="${Number((mask.density * 100).toPrecision(12))}" ${locked ? 'disabled' : ''}>%
+      </label>
+    </div>
+    <div class="photo-mask-actions">
+      <button data-action="photo-mask-resolve:remove" type="button" ${locked ? 'disabled' : ''}>Remove mask…</button>
+      <button data-action="photo-mask-resolve:apply" type="button" ${locked ? 'disabled' : ''}>Apply mask…</button>
+    </div>
+    <p class="muted">Brush and Eraser can edit the mask. White reveals, black hides. Eraser reveals. Other retouch tools edit image pixels.</p>`}
+  </section>`
+}
+
+function photoMaskDialog() {
+  return `<dialog id="photo-mask-dialog" aria-labelledby="photo-mask-dialog-title">
+    <h2 id="photo-mask-dialog-title"></h2>
+    <p id="photo-mask-dialog-copy"></p>
+    <p id="photo-mask-error" role="status" hidden></p>
+    <form class="line between" id="photo-mask-confirm">
+      <button type="button" id="photo-mask-cancel">Cancel</button>
+      <button type="submit" class="cta" id="photo-mask-confirm-button"></button>
+    </form>
+  </dialog>`
+}
+
+function canEditPhotoMask(layer) {
+  return mode === 'photo' && !busy && !drag && layer?.kind === 'raster' && !layer.raster.sequence && !lockedNodes.has(layer.id)
+}
+
+function selectPhotoMaskTarget(value) {
+  const layer = displayedLayer()
+  if (mode !== 'photo' || drag || busy || value === 'mask' && (!layer?.raster?.mask || !canEditPhotoMask(layer))) return
+  photoMaskTarget = value === 'mask' ? layer.id : null
+  panels()
+  if (value === 'mask' && !['brush', 'eraser'].includes(tool)) setTool('brush')
+  else draw()
+  const selected = $('#photo-mask-target [aria-pressed="true"]')
+  if (selected?.getClientRects().length) selected.focus({preventScroll: true})
+  else if (isPhotoBrush()) $('#stage').focus({preventScroll: true})
+}
+
+function showPhotoMaskDecision(intent) {
+  const layer = displayedLayer()
+  if (!canEditPhotoMask(layer) || !layer.raster.mask || !['apply', 'remove'].includes(intent)) return
+  const applyMask = intent === 'apply'
+  const wording = applyMask ? 'Apply mask' : 'Remove mask'
+  photoMaskDecision = {id: layer.id, revision: doc.revision, intent, opener: document.activeElement}
+  $('#photo-mask-dialog-title').textContent = wording
+  $('#photo-mask-confirm-button').textContent = wording
+  $('#photo-mask-dialog-copy').textContent = applyMask && layer.raster.mask.enabled
+    ? 'Bake the mask into the image and use the result as the new Reset to original baseline. Undo restores the editable mask.'
+    : applyMask ? 'The mask is disabled. Applying it will discard it and keep the image pixels. Undo restores the mask.'
+      : 'Discard the editable mask and reveal the underlying image. Undo restores the mask.'
+  $('#photo-mask-error').hidden = true
+  $('#photo-mask-confirm-button').disabled = false
+  $('#photo-mask-dialog').showModal()
+  $('#photo-mask-cancel').focus()
+}
+
+function setupPhotoMask() {
+  const dialog = $('#photo-mask-dialog')
+  $('#photo-mask-cancel').addEventListener('click', () => dialog.close())
+  dialog.addEventListener('cancel', event => { if (photoMaskDecision?.working) event.preventDefault() })
+  dialog.addEventListener('close', () => {
+    const decision = photoMaskDecision
+    const opener = decision?.opener
+    photoMaskDecision = null
+    if (decision?.saved) {
+      const stage = $('#stage')
+      const focus = stage.hasAttribute('tabindex') ? stage : $('.tools button.active') || $('.tools button')
+      focus?.focus({preventScroll: true})
+      return
+    }
+    const replacement = opener?.isConnected ? opener
+      : opener?.dataset.action && `[data-action="${CSS.escape(opener.dataset.action)}"]`
+    const focus = typeof replacement === 'string' ? $(replacement) : replacement
+    const fallback = $('#photo-mask-from') || $('#stage')
+    const destination = focus ?? fallback
+    destination.focus({preventScroll: true})
+  })
+  $('#photo-mask-confirm').addEventListener('submit', async event => {
+    event.preventDefault()
+    const target = photoMaskDecision
+    if (!target || target.working || busy) return
+    const status = $('#photo-mask-error'), confirm = $('#photo-mask-confirm-button'), cancel = $('#photo-mask-cancel')
+    const layer = layers.get(target.id)
+    if (target.revision !== doc.revision || !canEditPhotoMask(layer) || !layer.raster.mask) {
+      status.textContent = 'The saved layer changed. Close this dialog and review the current mask.'
+      status.hidden = false
+      confirm.disabled = true
+      return
+    }
+    target.working = confirm.disabled = cancel.disabled = true
+    const saved = await apply([{op: target.intent === 'apply' ? 'apply_mask' : 'remove_mask', id: target.id}],
+      target.revision, message => { status.textContent = message; status.hidden = false })
+    target.working = cancel.disabled = false
+    if (saved) {
+      target.saved = true
+      dialog.close()
+    } else confirm.disabled = target.revision !== doc.revision
+  })
 }
 
 const gradientDrafts = new Map()
@@ -2093,6 +2222,7 @@ function properties(layer) {
   return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? 'Image · ' + layer.raster.width + ' × ' + layer.raster.height : layer.typography ? 'Editable text' : layer.kind}</small></div><span class="spacer"></span>
     ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
     ${mode === 'draw' && typePanelLayer(layer) ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : ''}
+    ${mode === 'photo' && raster ? photoMaskInspector(layer) : ''}
     ${nodeAppearance(layer)}
     ${mode === 'photo' && raster ? rasterAdjustments(layer) : ''}
     ${parents.has(layer.id) ? `<div class="block relationship"><button type="button" data-action="focus-group:${parents.get(layer.id)}">Open parent group</button>
@@ -2247,6 +2377,9 @@ function syncBoard() {
     link.download = filename
     link.title = doc.artboards ? `Download ${board.name} as SVG` : 'Download SVG'
   }
+  const masked = doc.layers.some(layer => Boolean(layer.raster?.mask))
+  $('#photo-mask-export-note').hidden = !masked
+  $('#photo-export-ora').disabled = masked || Boolean(oraDownload)
   const label = doc.artboards || mode === 'canvas' ? board.name : project.name
   $('.boardlabel span:first-child').textContent = label
   $('#art').setAttribute('aria-label', `${label} artboard`)
@@ -5818,12 +5951,16 @@ function setRetouchStatus(message) {
 function syncRetouchSource(layer) {
   const state = activeRetouchSource()
   const repairing = mode === 'photo' && tool === 'repair'
+  const maskPainting = editsPhotoMask(doc && displayedLayer())
   const set = $('#clone-set-source')
   $('#clone-settings').hidden = !state
-  $('#clone-tools').hidden = !state && !repairing
-  set.hidden = repairing
+  $('#clone-tools').hidden = !state && !repairing && !maskPainting
+  set.hidden = !state
+  $('#photo-mask-pixels').hidden = !maskPainting
   if (!state) {
-    if (repairing) setRetouchStatus(layer ? 'Spot repair · Paint over a blemish.' : 'Select an unlocked, visible image layer.')
+    if (maskPainting) setRetouchStatus(!layer ? 'Mask selected · Unlock and show the image to edit.'
+      : layer.raster.mask.enabled ? 'Editing mask · White reveals, black hides.' : 'Editing mask · Mask disabled.')
+    else if (repairing) setRetouchStatus(layer ? 'Spot repair · Paint over a blemish.' : 'Select an unlocked, visible image layer.')
     return
   }
   const sourceList = $('#clone-source-layer')
@@ -5907,7 +6044,7 @@ let pendingPhotoStroke
 
 function photoStrokeSnapshot(layer) {
   const {asset, width, height} = layer.raster
-  return {id: layer.id, name: title(layer), asset, width, height}
+  return {id: layer.id, name: title(layer), asset, width, height, mask: layer.raster.mask}
 }
 
 function photoStrokeLabel(payload) {
@@ -5957,7 +6094,7 @@ function photoStrokeReviewDialog() {
       <p id="photo-stroke-review-changes" role="status"></p>
       <figure id="photo-stroke-review-preview" hidden>
         <svg id="photo-stroke-review-thumbnail" role="img" aria-label="Saved target with pending stroke footprint"></svg>
-        <figcaption>Saved target · shaded stroke area</figcaption>
+        <figcaption id="photo-stroke-review-caption">Saved target · shaded stroke area</figcaption>
       </figure>
     </div>
     <div class="photo-stroke-review-actions">
@@ -5972,6 +6109,7 @@ function photoStrokeRetryProblem(candidate) {
   const target = layers.get(candidate.target.id)
   if (target?.kind !== 'raster') return 'The original target image is missing.'
   if (target.raster.sequence) return 'The target is now an image sequence.'
+  if (candidate.payload.target === 'mask' && !target.raster.mask) return 'The target layer mask is missing.'
   if (lockedNodes.has(target.id)) return 'The target or its group is locked.'
   let visible = target.visible
   for (let parent = parents.get(target.id); parent; parent = parents.get(parent)) {
@@ -5997,13 +6135,15 @@ function syncPhotoStrokeReview() {
   const fresh = reviewed === doc.revision
   const thumbnail = $('#photo-stroke-review-thumbnail')
   const current = layers.get(target.id)
-  const currentAsset = current?.raster?.asset
+  const maskStroke = payload.target === 'mask'
+  const currentMask = current?.raster?.mask
+  const currentAsset = maskStroke ? currentMask?.asset : current?.raster?.asset
   const targetCompatible = current?.raster?.width === target.width && current?.raster?.height === target.height && !current.raster.sequence
   const canShow = fresh && targetCompatible && pngAssetPath(currentAsset)
   const previewKey = canShow ? currentAsset : ''
   const targetName = current ? title(current) : target.name
   const currentSample = source && layers.get(source.id)
-  $('#photo-stroke-review-tool').textContent = photoStrokeLabel(payload)
+  $('#photo-stroke-review-tool').textContent = photoStrokeLabel(payload) + (maskStroke ? ' · Layer mask' : '')
   $('#photo-stroke-review-target').textContent = targetName === target.id ? target.id : `${targetName} (${target.id})`
   $('#photo-stroke-review-source-row').hidden = !source
   if (source) {
@@ -6012,11 +6152,15 @@ function syncPhotoStrokeReview() {
   }
   const comparison = fresh ? [
     `Revision ${candidate.revision} → ${reviewed}.`,
-    currentAsset ? `Target pixels ${currentAsset === target.asset ? 'unchanged' : 'changed'}.` : '',
+    currentAsset ? `${maskStroke ? 'Mask' : 'Target'} pixels ${currentAsset === (maskStroke ? target.mask?.asset : target.asset) ? 'unchanged' : 'changed'}.` : '',
+    maskStroke && currentMask && (currentMask.enabled !== target.mask?.enabled || currentMask.density !== target.mask?.density)
+      ? 'Mask settings changed.' : '',
     currentSample?.raster?.asset ? `Sample pixels ${currentSample.raster.asset === source.asset ? 'unchanged' : 'changed'}.` : '',
   ].filter(Boolean).join(' ') : reviewed == null ? '' : 'The saved revision changed again. Review the latest version before applying.'
   $('#photo-stroke-review-changes').textContent = comparison
   $('#photo-stroke-review-preview').hidden = !canShow
+  $('#photo-stroke-review-caption').textContent = maskStroke ? 'Saved mask · shaded stroke area' : 'Saved target · shaded stroke area'
+  thumbnail.setAttribute('aria-label', maskStroke ? 'Saved mask with pending stroke footprint' : 'Saved target with pending stroke footprint')
   if (thumbnail.dataset.asset !== previewKey) {
     thumbnail.dataset.asset = previewKey
     thumbnail.replaceChildren()
@@ -6100,6 +6244,10 @@ function photoBrushSettings() {
   return `<section id="brush-options" popover role="dialog" aria-labelledby="brush-heading">
     <h2 id="brush-heading">Brush settings</h2>
     <p id="retouch-purpose" class="muted" hidden></p>
+    <div id="mask-color-presets" role="group" aria-label="Mask brush color" hidden>
+      <button type="button" id="mask-paint-hide">Black · Hide</button>
+      <button type="button" id="mask-paint-reveal">White · Reveal</button>
+    </div>
     <div class="brush-settings-grid">
       <label id="brush-color-field" for="brush-color">Color</label>
       <input id="brush-color" aria-label="Brush color" type="color" value="${photoBrush.color}">
@@ -6139,14 +6287,20 @@ function brushSettingsProblem() {
   return ''
 }
 
+function editsPhotoMask(layer) {
+  return mode === 'photo' && ['brush', 'eraser'].includes(tool) && Boolean(layer?.raster?.mask) && photoMaskTarget === layer.id
+}
+
 function brushPayload(layer, points, retouch) {
   const settings = {id: layer.id, points, size: photoBrush.size, hardness: photoBrush.hardness / 100,
     opacity: photoBrush.opacity / 100, flow: photoBrush.flow / 100, spacing: photoBrush.spacing / 100,
     pressure: photoBrush.pressure}
   if (tool === 'repair') return {op: 'repair', ...settings}
+  const mask = editsPhotoMask(layer)
+  const target = mask ? {target: 'mask'} : {}
   return retouch
     ? {op: retouchAction(), ...settings, offset: retouch.offset, ...(retouch.source.id === layer.id ? {} : {source_layer: retouch.source.id})}
-    : {op: 'paint', ...settings, color: photoBrush.color, mode: tool === 'eraser' ? 'erase' : 'normal'}
+    : {op: 'paint', ...settings, ...target, color: mask ? photoMaskBrushColor : photoBrush.color, mode: tool === 'eraser' ? 'erase' : 'normal'}
 }
 
 function sourceToWorld(layer) {
@@ -6180,8 +6334,7 @@ function smallBrushCanvas(layer) {
   return canvas
 }
 
-function prepareBrushSource(layer) {
-  const asset = layer.raster.asset
+function prepareBrushSource(layer, asset = layer.raster.asset) {
   if (!photoBrushSources.has(asset)) {
     const source = {asset}
     source.promise = (async () => {
@@ -6272,10 +6425,11 @@ function showPhotoBrushCursor() {
 function updatePhotoBrushUI() {
   const painting = isPhotoBrush(), layer = painting && brushTarget(), stage = $('#stage')
   const retouch = activeRetouchSource(), repairing = mode === 'photo' && tool === 'repair'
+  const maskPainting = editsPhotoMask(doc && displayedLayer())
   stage.toggleAttribute('data-brush', Boolean(layer))
   if (painting) {
     stage.tabIndex = 0
-    stage.setAttribute('aria-label', repairing ? 'Photo spot repair canvas' : retouch ? `Photo ${retouchAction()} canvas` : 'Photo brush canvas')
+    stage.setAttribute('aria-label', repairing ? 'Photo spot repair canvas' : retouch ? `Photo ${retouchAction()} canvas` : maskPainting ? 'Photo layer mask canvas' : 'Photo brush canvas')
     stage.setAttribute('aria-describedby', 'brush-keyboard-help')
   } else {
     stage.removeAttribute('tabindex')
@@ -6283,10 +6437,13 @@ function updatePhotoBrushUI() {
     stage.removeAttribute('aria-describedby')
   }
   $('#brush-color-field').hidden = $('#brush-color').hidden = tool === 'eraser' || Boolean(retouch) || repairing
-  $('#brush-heading').textContent = repairing ? 'Spot repair settings' : tool === 'heal' ? 'Heal settings' : tool === 'clone' ? 'Clone settings' : 'Brush settings'
+  $('#brush-color').setAttribute('aria-label', maskPainting ? 'Mask brush color' : 'Brush color')
+  $('#brush-color').value = maskPainting ? photoMaskBrushColor : photoBrush.color
+  $('#mask-color-presets').hidden = !maskPainting || tool === 'eraser'
+  $('#brush-heading').textContent = maskPainting ? 'Mask brush settings' : repairing ? 'Spot repair settings' : tool === 'heal' ? 'Heal settings' : tool === 'clone' ? 'Clone settings' : 'Brush settings'
   const purpose = $('#retouch-purpose')
-  purpose.hidden = !retouch && !repairing
-  purpose.textContent = repairing ? 'Click or drag over the blemish. Spot repair uses nearby texture and edges. The result appears after the stroke.' : tool === 'heal' ? 'Use sampled texture to repair a blemish while blending with nearby color and tone. The result appears after the stroke.'
+  purpose.hidden = !retouch && !repairing && !maskPainting
+  purpose.textContent = maskPainting ? 'White reveals, black hides and grays partially reveal. Eraser reveals.' : repairing ? 'Click or drag over the blemish. Spot repair uses nearby texture and edges. The result appears after the stroke.' : tool === 'heal' ? 'Use sampled texture to repair a blemish while blending with nearby color and tone. The result appears after the stroke.'
     : 'Copy pixels directly from the sampled area.'
   syncRetouchSource(layer)
   const sequence = doc && mode === 'photo' && displayedLayer()?.raster?.sequence
@@ -6305,6 +6462,7 @@ function updatePhotoBrushUI() {
   $('#brush-problem').hidden = !problem
   if (layer && tool !== 'heal' && !repairing) {
     prepareBrushSource(layer).catch(() => {})
+    if (maskPainting && layer.raster.mask.enabled) prepareBrushSource(layer, layer.raster.mask.asset).catch(() => {})
     const source = retouch && retouchSourceLayer(retouch, layer)
     if (source && source.id !== layer.id) prepareBrushSource(source).catch(() => {})
   }
@@ -6313,9 +6471,17 @@ function updatePhotoBrushUI() {
 
 function setupPhotoBrush() {
   setupPhotoStrokeReview()
+  setupPhotoMask()
+  for (const [id, color] of [['mask-paint-hide', '#000000'], ['mask-paint-reveal', '#ffffff']]) {
+    $('#' + id).addEventListener('click', () => {
+      photoMaskBrushColor = color
+      updatePhotoBrushUI()
+    })
+  }
   for (const key of [...Object.keys(photoBrushFields), 'pressure', 'color']) {
     $('#brush-' + key).addEventListener('input', event => {
-      photoBrush[key] = key === 'pressure' || key === 'color' ? event.target.value : event.target.valueAsNumber
+      if (key === 'color' && editsPhotoMask(displayedLayer())) photoMaskBrushColor = event.target.value
+      else photoBrush[key] = key === 'pressure' || key === 'color' ? event.target.value : event.target.valueAsNumber
       updatePhotoBrushUI()
     })
   }
@@ -6436,6 +6602,25 @@ function brushPreviewDab(stroke, x, y, pressure) {
   return kernel.work + (right - left) * (bottom - top)
 }
 
+function composeMaskPreview(stroke, [left, top, right, bottom]) {
+  const {visibility, originalMask, strength, gray, density} = stroke.layerMask
+  const {coverage, output, base, payload} = stroke
+  const {width} = strength
+  for (let y = top; y < bottom; y++) {
+    for (let x = left; x < right; x++) {
+      const index = y * width + x, at = 4 * index
+      const alpha = originalMask.data[at + 3]
+      const repaired = alpha + (gray - alpha) * coverage[index] * payload.opacity
+      strength.data[at + 3] = 255 - (255 - repaired) * density
+    }
+  }
+  visibility.putImageData(strength, 0, 0, left, top, right - left, bottom - top)
+  output.globalCompositeOperation = 'copy'
+  output.drawImage(base, 0, 0)
+  output.globalCompositeOperation = 'destination-in'
+  output.drawImage(visibility.canvas, 0, 0)
+}
+
 function drawBrushPreview(stroke) {
   if (!stroke.context || stroke.raf || drag?.brush !== stroke || stroke.work >= 30_000_000 || stroke.dabs >= 16_384) return
   stroke.raf = requestAnimationFrame(() => {
@@ -6475,15 +6660,18 @@ function drawBrushPreview(stroke) {
     stroke.dabs += dabs
     if (stroke.dirty) {
       const [left, top, right, bottom] = stroke.dirty
-      stroke.context.putImageData(stroke.maskImage, 0, 0, left, top, right - left, bottom - top)
+      if (stroke.layerMask) composeMaskPreview(stroke, stroke.dirty)
+      else {
+        stroke.context.putImageData(stroke.maskImage, 0, 0, left, top, right - left, bottom - top)
+        const output = stroke.output
+        output.globalCompositeOperation = 'copy'
+        output.globalAlpha = 1
+        output.drawImage(stroke.base, 0, 0)
+        output.globalCompositeOperation = stroke.payload.mode === 'erase' ? 'destination-out' : 'source-over'
+        output.globalAlpha = stroke.payload.opacity
+        output.drawImage(stroke.mask, 0, 0)
+      }
       stroke.dirty = null
-      const output = stroke.output
-      output.globalCompositeOperation = 'copy'
-      output.globalAlpha = 1
-      output.drawImage(stroke.base, 0, 0)
-      output.globalCompositeOperation = stroke.payload.mode === 'erase' ? 'destination-out' : 'source-over'
-      output.globalAlpha = stroke.payload.opacity
-      output.drawImage(stroke.mask, 0, 0)
     }
     if (stroke.previewIndex < points.length) drawBrushPreview(stroke)
   })
@@ -6515,16 +6703,26 @@ function startPhotoStroke(event, stage) {
   photoBrushCursor = {id: layer.id, point}
   showPhotoBrushCursor()
   if (stroke.payload.op === 'heal' || stroke.payload.op === 'repair') return
-  Promise.all([prepareBrushSource(layer), retouch && prepareBrushSource(retouch.source)]).then(([base, source]) => {
+  const layerMask = stroke.payload.target === 'mask' ? layer.raster.mask : null
+  if (layerMask && !layerMask.enabled) return
+  Promise.all([prepareBrushSource(layer), retouch && prepareBrushSource(retouch.source),
+    layerMask && prepareBrushSource(layer, layerMask.asset)]).then(([base, source, maskBase]) => {
     if (drag?.brush !== stroke) return
     const canvas = smallBrushCanvas(layer), mask = smallBrushCanvas(layer)
     const output = canvas.getContext('2d'), context = mask.getContext('2d')
-    output.drawImage(base, 0, 0)
     const color = stroke.payload.color?.slice(1).match(/../g).map(pair => parseInt(pair, 16)) ?? [0, 0, 0]
     const sampled = source?.getContext('2d').getImageData(0, 0, source.width, source.height)
     const maskImage = context.createImageData(mask.width, mask.height)
     const coverage = new Float32Array(mask.width * mask.height)
     Object.assign(stroke, {canvas, context, output, mask, base, color, sampled, maskImage, coverage})
+    if (maskBase) {
+      const visibility = smallBrushCanvas(layer).getContext('2d')
+      const originalMask = maskBase.getContext('2d').getImageData(0, 0, maskBase.width, maskBase.height)
+      const maskGray = stroke.payload.mode === 'erase' ? 255 : Math.round((30 * color[0] + 59 * color[1] + 11 * color[2]) / 100)
+      stroke.layerMask = {visibility, originalMask, strength: visibility.createImageData(maskBase.width, maskBase.height),
+        gray: maskGray, density: layerMask.density}
+      composeMaskPreview(stroke, [0, 0, maskBase.width, maskBase.height])
+    } else output.drawImage(base, 0, 0)
     draw()
     drawBrushPreview(stroke)
   }).catch(() => {})
@@ -9845,6 +10043,8 @@ function panels() {
   const layerPanel = layerAction ? focused.closest('aside') : null
   const previousEditor = right.querySelector('.affine-editor[open] form')?.dataset.transform
   const transformFocus = focused?.closest('form[data-transform]') && (focused.name || 'submit')
+  const maskFocus = focused?.closest('.photo-layer-mask') ? focused.id : ''
+  const maskFocusLayer = displayedLayer()?.id
   const adjustmentForm = focused?.closest('[data-raster-adjust]')
   const adjustmentFocus = adjustmentForm ? focused.id || focused.value : null
   const videoForm = focused?.closest('[data-video-settings], [data-video-key], [data-video-span]')
@@ -9928,6 +10128,9 @@ function panels() {
     }
   }
   if (clipFocus) right.querySelector(`[data-clip="${CSS.escape(clipFocus)}"]:enabled`)?.focus({preventScroll: true})
+  if (maskFocus && maskFocusLayer === displayedLayer()?.id) {
+    right.querySelector(`#${CSS.escape(maskFocus)}:enabled`)?.focus({preventScroll: true})
+  }
   const nextAdjustment = right.querySelector('[data-raster-adjust]')
   if (adjustmentFocus && nextAdjustment?.dataset.rasterAdjust === adjustmentForm.dataset.rasterAdjust) {
     const exact = nextAdjustment.querySelector(`[id="${CSS.escape(adjustmentFocus)}"]:enabled, [value="${CSS.escape(adjustmentFocus)}"]:enabled`)
@@ -10006,6 +10209,7 @@ function artwork(layer, attributes = {}, dashBudget) {
     cached.sequenced = Boolean(layer.sequenceAsset)
     const {node} = cached
     node.removeAttribute('transform')
+    node.removeAttribute('mask')
     for (const [key, value] of Object.entries({x, y, width, height, opacity: layer.opacity, 'data-layer': layer.id})) {
       node.setAttribute(key, value)
     }
@@ -10076,6 +10280,23 @@ function scene(art, draft) {
     return videoLayerPose(sampleVideoLayer(sequenceRasterFrame(layer), poseDraft?.id === id ? poseDraft : null, !playback && videoLayer()?.id === id))
   }
   const filled = (layer, attrs = {}) => {
+    const layerMask = layer.raster?.mask
+    if (layerMask?.enabled && layerMask.density > 0) {
+      const shape = artwork(layer, attrs, dashBudget)
+      const brush = drag?.brush
+      if (brush?.canvas && brush.layer.id === layer.id && brush.layerMask) return shape
+      const {x, y, width, height} = layer
+      const id = 'studio-layer-mask-' + defs.childElementCount
+      const box = {x, y, width, height}
+      const definition = svgEl('mask', {id, ...box, maskUnits: 'userSpaceOnUse',
+        maskContentUnits: 'userSpaceOnUse', 'mask-type': 'alpha'})
+      if (layerMask.density < 1) definition.append(svgEl('rect', {...box, fill: 'white', opacity: 1 - layerMask.density}))
+      const asset = pngAssetPath(layerMask.asset)
+      if (asset) definition.append(svgEl('image', {...box, href: asset, preserveAspectRatio: 'none'}))
+      defs.append(definition)
+      shape.setAttribute('mask', `url(#${id})`)
+      return shape
+    }
     const gradient = layer.gradient
     if (!gradient) return artwork(layer, attrs, dashBudget)
     const id = 'studio-fill-' + defs.childElementCount
@@ -11102,7 +11323,7 @@ async function importPhoto(event) {
 }
 
 async function downloadOra() {
-  if (mode !== 'photo' || oraDownload || busy) return
+  if (mode !== 'photo' || oraDownload || busy || doc.layers.some(layer => layer.raster?.mask)) return
   const controller = new AbortController(), revision = doc.revision
   oraDownload = controller
   const button = $('#photo-export-ora'), status = $('#photo-ora-status'), alert = $('#photo-ora-error')
@@ -11133,7 +11354,7 @@ async function downloadOra() {
   } finally {
     if (oraDownload === controller) oraDownload = null
     status.hidden = true
-    button.disabled = false
+    button.disabled = doc.layers.some(layer => layer.raster?.mask)
   }
 }
 
@@ -11236,6 +11457,7 @@ function update(next) {
   if (prior && prior !== boardId) { zoom = 1; pan = [0, 0]; pen = null }
   updateRoute()
   indexScene()
+  if (photoMaskTarget && !layers.get(photoMaskTarget)?.raster?.mask) photoMaskTarget = null
   syncPhotoStrokeReview()
   for (const [key, draft] of videoEaseDrafts) {
     const points = videoChannels.get(draft.id)?.[videoProperties.indexOf(draft.property)]
@@ -11590,6 +11812,18 @@ document.addEventListener('submit', async event => {
     }
     return
   }
+  if (form.id === 'photo-mask-add') {
+    event.preventDefault()
+    const layer = layers.get(form.dataset.layerId)
+    if (!canEditPhotoMask(layer) || layer.raster.mask) return
+    const revision = Number(form.dataset.revision)
+    if (revision !== doc.revision) { say('Review the saved image before adding a mask.'); panels(); return }
+    const from = form.elements.from.value
+    if (await apply([{op: 'add_mask', id: layer.id, from}], revision) && displayedLayer()?.id === layer.id) {
+      selectPhotoMaskTarget('mask')
+    }
+    return
+  }
   const id = form.dataset.transform
   if (!id) return
   event.preventDefault()
@@ -11774,6 +12008,13 @@ function cliCommands(cli, filePath, shell) {
       command('place', uniqueLayerId('image'), 'source.jpg', '--x', String(x), '--y', String(y),
         '--if-revision', String(doc.revision)),
       ...(displayedLayer()?.kind === 'raster' ? [
+        ...(displayedLayer().raster.mask ? [
+          command('paint', displayedLayer().id, '--target', 'mask', '--color', '#000000',
+            '--points', '[[32.5,30.5]]', '--if-revision', String(doc.revision)),
+          command('set-mask', displayedLayer().id, '--density', '0.75', '--if-revision', String(doc.revision)),
+        ] : displayedLayer().raster.sequence ? [] : [
+          command('add-mask', displayedLayer().id, '--from', 'reveal', '--if-revision', String(doc.revision)),
+        ]),
         command('clone', displayedLayer().id, '--points', '[[32.5,30.5],[44.5,30.5]]', '--source', '12.5,30.5',
           '--size', '16', '--if-revision', String(doc.revision)),
         command('heal', displayedLayer().id, '--points', '[[32.5,30.5],[44.5,30.5]]', '--source', '12.5,30.5',
@@ -11888,6 +12129,8 @@ document.addEventListener('click', async event => {
   else if (action === 'clone-source') toggleRetouchSampling()
   else if (control.id === 'photo-export-svg') $('#photo-export-menu').hidePopover()
   else if (action === 'photo-export-ora') downloadOra()
+  else if (action === 'photo-mask-target') selectPhotoMaskTarget(value)
+  else if (action === 'photo-mask-resolve') showPhotoMaskDecision(value)
   else if (action === 'photo-export-png' || action === 'photo-export-jpeg') {
     $('#photo-export-menu').hidePopover()
     $('#png-format').value = action === 'photo-export-jpeg' ? 'jpeg' : 'still'
@@ -11980,6 +12223,27 @@ document.addEventListener('change', event => {
   if (mode === 'sculpt' && sculptTextureChange(event.target)) return
   if (event.target.id === 'docs-style') { writeDocsDraft('style', event.target.value); return }
   const input = event.target
+  if (input.id === 'photo-mask-from') {
+    $('#photo-mask-add-help').textContent = input.value === 'alpha'
+      ? 'Move existing transparency into the mask and start a new Reset to original baseline.'
+      : 'Hide parts of the image with an editable mask.'
+    return
+  }
+  const maskValues = input.closest('.photo-mask-values')
+  if (maskValues) {
+    const layer = layers.get(maskValues.dataset.layerId)
+    const mask = layer?.raster?.mask, revision = Number(maskValues.dataset.revision)
+    if (!mask || !canEditPhotoMask(layer)) return
+    if (revision !== doc.revision) { say('The mask changed. Review its latest settings.'); panels(); return }
+    if (input.id === 'photo-mask-enabled' && input.checked !== mask.enabled) {
+      apply([{op: 'set_mask', id: layer.id, enabled: input.checked}], revision)
+    } else if (input.id === 'photo-mask-density') {
+      if (!input.value || !input.checkValidity()) { say('Enter a mask density from 0% to 100%.'); panels(); return }
+      const density = input.valueAsNumber / 100
+      if (density !== mask.density) apply([{op: 'set_mask', id: layer.id, density}], revision)
+    }
+    return
+  }
   const form = input.closest('[data-raster-adjust]')
   if (form && input.name === 'kind') {
     chooseAdjustment(form, input.value)

@@ -64,6 +64,14 @@ impl Default for DabSettings {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PaintTarget {
+    #[default]
+    Pixels,
+    Mask,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stroke {
@@ -73,6 +81,8 @@ pub(crate) struct Stroke {
     color: String,
     #[serde(default)]
     mode: Mode,
+    #[serde(default)]
+    target: PaintTarget,
     #[serde(flatten)]
     settings: DabSettings,
 }
@@ -505,6 +515,32 @@ impl DabSettings {
     }
 }
 
+fn composite_mask(
+    rgba: &mut [u8],
+    coverage: &[f32],
+    color: [u8; 3],
+    opacity: f64,
+    mode: Mode,
+) -> bool {
+    let gray = match mode {
+        Mode::Normal => {
+            let [r, g, b] = color.map(u32::from);
+            f64::from((30 * r + 59 * g + 11 * b + 50) / 100)
+        }
+        Mode::Erase => 255.0,
+    };
+    let mut changed = false;
+    for (pixel, &amount) in rgba.chunks_exact_mut(4).zip(coverage) {
+        let before = pixel[3];
+        let previous = f64::from(before);
+        pixel[3] = (gray - previous)
+            .mul_add(f64::from(amount) * opacity, previous)
+            .round() as u8;
+        changed |= pixel[3] != before;
+    }
+    changed
+}
+
 impl Document {
     pub(crate) fn paint_raster(
         &mut self,
@@ -517,6 +553,16 @@ impl Document {
             .as_ref()
             .ok_or_else(|| format!("layer {:?} is not a raster", stroke.id))?;
         raster.require_editable_pixels()?;
+        let asset = match stroke.target {
+            PaintTarget::Pixels => &raster.asset,
+            PaintTarget::Mask => {
+                &raster
+                    .mask
+                    .as_ref()
+                    .ok_or("raster layer has no mask")?
+                    .asset
+            }
+        };
         let settings = &stroke.settings;
         settings.validate()?;
         let color = paint_color(&stroke.color)?;
@@ -528,15 +574,27 @@ impl Document {
         let source = self
             .assets
             .0
-            .get(&raster.asset)
-            .ok_or_else(|| format!("missing raster asset {:?}", raster.asset))?;
+            .get(asset)
+            .ok_or_else(|| format!("missing raster asset {asset:?}"))?;
         let (image_width, image_height, mut rgba) = decode_rgba(&source.png, true)?;
-        let changed = composite(&mut rgba, &mask, color, settings.opacity, stroke.mode);
+        let changed = match stroke.target {
+            PaintTarget::Pixels => {
+                composite(&mut rgba, &mask, color, settings.opacity, stroke.mode)
+            }
+            PaintTarget::Mask => {
+                composite_mask(&mut rgba, &mask, color, settings.opacity, stroke.mode)
+            }
+        };
         drop(mask);
         if changed {
             let image = encode_image(image_width, image_height, rgba)?;
-            let previous = self.install_raster_image(index, image);
-            self.prune_raster_asset(&previous);
+            match stroke.target {
+                PaintTarget::Pixels => {
+                    let previous = self.install_raster_image(index, image);
+                    self.prune_raster_asset(&previous);
+                }
+                PaintTarget::Mask => self.install_mask_image(index, image),
+            }
         }
         Ok(())
     }

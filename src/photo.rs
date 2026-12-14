@@ -17,6 +17,10 @@ pub(super) const VERBS: &[&str] = &[
     "import",
     "place",
     "add-layer",
+    "add-mask",
+    "set-mask",
+    "remove-mask",
+    "apply-mask",
     "adjust",
     "paint",
     "clone",
@@ -321,6 +325,63 @@ pub(super) fn add_layer(id: &str, flags: &[String]) -> Result<Value> {
     Ok(options)
 }
 
+pub(super) const MASK_FROM: &[&str] = &["reveal", "hide", "alpha"];
+
+pub(super) fn mask_help() -> Value {
+    json!({
+        "layer":"An unlocked still raster can have one mask. The raster.mask object reports the asset digest, enabled flag and density.",
+        "paint":"Use paint --target mask to modify the mask in source-image pixels. Erase reveals with white. Paint and other raster tools edit underlying pixels by default.",
+        "add_mask":{"op":"add_mask","id":"@selection","from":"alpha"},
+        "set_mask":{"op":"set_mask","id":"@selection","enabled":true,"density":0.5},
+        "paint_mask":{"op":"paint","id":"@selection","target":"mask","points":[[18.5,20.5,0.7]],"size":12,"pressure":"opacity"},
+        "remove_mask":{"op":"remove_mask","id":"@selection"},
+        "apply_mask":{"op":"apply_mask","id":"@selection"},
+        "alpha":"Alpha initializes the mask from the underlying alpha, sets underlying alpha to opaque, and preserves original RGB including hidden colors.",
+        "export":"SVG and native projects retain hidden pixel data. OpenRaster export requires masks to be applied or removed first.",
+        "reset":"Alpha extraction and applying an enabled mask set a new baseline for Reset to original. Editing, removing or applying a disabled mask keeps the previous baseline. Undo restores the earlier state."
+    })
+}
+
+pub(super) fn mask_edit(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
+    let mut change = json!({"id":id});
+    match (verb, flags) {
+        ("add-mask", []) | ("remove-mask" | "apply-mask", []) => (),
+        ("add-mask", [flag, value]) if flag == "--from" && MASK_FROM.contains(&value.as_str()) => {
+            change["from"] = json!(value);
+        }
+        ("add-mask", _) => return Err("Expected add-mask ID [--from reveal|hide|alpha]".into()),
+        ("set-mask", flags) if !flags.is_empty() && flags.len().is_multiple_of(2) => {
+            for pair in flags.chunks_exact(2) {
+                let flag = pair[0].as_str();
+                let value = &pair[1];
+                match flag {
+                    "--enabled" if change.get("enabled").is_none() => {
+                        change["enabled"] = json!(
+                            value
+                                .parse::<bool>()
+                                .map_err(|_| "Mask enabled must be true or false")?
+                        );
+                    }
+                    "--density" if change.get("density").is_none() => {
+                        let density = finite_number(value, flag)?;
+                        if !(0.0..=1.0).contains(&density) {
+                            return Err("Mask density must be between 0 and 1".into());
+                        }
+                        change["density"] = json!(density);
+                    }
+                    "--enabled" | "--density" => {
+                        return Err(format!("Repeated mask option {flag}"));
+                    }
+                    _ => return Err(format!("Unknown mask option {flag}")),
+                }
+            }
+        }
+        ("set-mask", _) => return Err("Specify --enabled true|false or --density N".into()),
+        _ => return Err(format!("Expected {verb} ID")),
+    }
+    Ok(change)
+}
+
 pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
     let mut options = vec![
         json!({"name":"--points","type":"json-array","required":true,"minimum_items":1,"maximum_items":8192,
@@ -339,6 +400,7 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
         ]);
     } else if verb == "paint" {
         options.extend([
+            json!({"name":"--target","type":"enum","values":["pixels","mask"],"default":"pixels"}),
             json!({"name":"--color","type":"hex-rgb","default":"#000000"}),
             json!({"name":"--mode","type":"enum","values":["normal","erase"],"default":"normal"}),
         ]);
@@ -390,6 +452,12 @@ pub(super) fn stamp(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
             }
             "--pressure" => json!(value),
             "--color" | "--mode" if verb == "paint" => json!(value),
+            "--target" if verb == "paint" => {
+                if !matches!(value.as_str(), "pixels" | "mask") {
+                    return Err("Paint target must be pixels or mask".into());
+                }
+                json!(value)
+            }
             "--source" | "--offset" if sampled => json!(numbers::<2>(value, flag)?),
             "--source-layer" if sampled => json!(value),
             _ => return Err(format!("Unknown {verb} option {flag}")),

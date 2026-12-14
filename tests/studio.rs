@@ -6144,3 +6144,117 @@ fn studio_repair_import_and_edit_match_cli_and_reject_invalid_batches() {
     apply(4, json!([edit])).assert_status(422);
     assert_eq!(fs::read(project).unwrap(), locked);
 }
+
+#[test]
+fn studio_layer_mask_exposes_alpha_assets_and_shares_revision_history() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let row = [[51, 92, 101, 0], [130, 62, 22, 128], [42, 84, 126, 255]];
+    studio
+        .post_png(
+            "/place-png?id=target&revision=0&x=0&y=0",
+            "scan.png",
+            &support::clone_png_row(&row),
+        )
+        .assert_status(200);
+    let initial = studio.get("/state").json();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"add_mask","id":"@selection","from":"alpha"}]}),
+        )
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    let layer = &state["layers"][0]["raster"];
+    let get_asset = |digest: &Value| {
+        let reply = studio.get(&format!("/assets/{}.png", digest.as_str().unwrap()));
+        reply.assert_status(200);
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(&reply.body))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
+        let output = decoder.next_frame(&mut pixels).unwrap();
+        assert_eq!(output.color_type, png::ColorType::Rgba);
+        pixels.truncate(output.buffer_size());
+        pixels
+    };
+    assert_eq!(
+        get_asset(&layer["mask"]["asset"]),
+        [
+            [255, 255, 255, 0],
+            [255, 255, 255, 128],
+            [255, 255, 255, 255]
+        ]
+        .as_flattened()
+    );
+    assert_eq!(
+        get_asset(&layer["asset"]),
+        [[51, 92, 101, 255], [130, 62, 22, 255], [42, 84, 126, 255]].as_flattened()
+    );
+    let before = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"remove_mask","id":"target"}]}),
+        )
+        .assert_status(409);
+    studio.post("/apply",json!({"revision":2,"changes":[
+        {"op":"set_mask","id":"target","density":0.5},{"op":"set_mask","id":"target","density":-1}
+    ]})).assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    let cli = workspace
+        .liris()
+        .args([
+            "photo",
+            "set-mask",
+            "main.json",
+            "target",
+            "--enabled",
+            "false",
+            "--if-revision",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let disabled = studio.get("/state").json();
+    assert_eq!(disabled["layers"][0]["raster"]["mask"]["enabled"], false);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[{"op":"apply_mask","id":"target"}]}),
+        )
+        .assert_status(200);
+    let applied = studio.get("/state").json();
+    assert_eq!(applied["layers"][0]["raster"]["asset"], layer["asset"]);
+    assert!(applied["layers"][0]["raster"].get("mask").is_none());
+    studio
+        .post("/undo", json!({"revision":4}))
+        .assert_status(200);
+    studio
+        .post("/undo", json!({"revision":5}))
+        .assert_status(200);
+    studio
+        .post("/undo", json!({"revision":6}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["layers"], initial["layers"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":7,"changes":[{"op":"set","id":"target","locked":true}]}),
+        )
+        .assert_status(200);
+    let locked = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":8,"changes":[{"op":"add_mask","id":"target","from":"reveal"}]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), locked);
+}

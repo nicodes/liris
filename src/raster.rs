@@ -1,3 +1,6 @@
+mod mask;
+pub(crate) use mask::MaskOrigin;
+use mask::RasterMask;
 mod repair;
 pub(crate) use repair::RepairStroke;
 
@@ -40,7 +43,11 @@ const MAX_RASTER_EDIT_PIXELS: u64 = 36_000_000;
 const MAX_ASSETS: usize = 128;
 const MAX_ASSET_PIXELS: u64 = 72_000_000;
 pub(super) const RENDER_ASSET_PREFIX: &str = "liris-raster:";
-pub(super) type RasterIds = BTreeMap<String, String>;
+#[derive(Default)]
+pub(super) struct RasterIds {
+    images: BTreeMap<String, String>,
+    masks: BTreeMap<String, String>,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +67,12 @@ pub(super) struct Raster {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) sequence: Option<Sequence>,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) mask: Option<RasterMask>,
     #[serde(skip)]
     pub(super) sampled_frame: Option<usize>,
 }
@@ -67,6 +80,7 @@ pub(super) struct Raster {
 #[derive(Clone, Debug)]
 pub(super) struct Image {
     pub(super) png: Arc<Vec<u8>>,
+    white_rgb: bool,
     pub(super) width: u32,
     pub(super) height: u32,
 }
@@ -136,8 +150,10 @@ impl Assets {
             // Native stored PNGs are non-interlaced. Read one row at a time to
             // verify the entire compressed stream without a decoded canvas.
             let mut rows = 0;
-            while reader.next_row().map_err(decode_error)?.is_some() {
+            let mut white_rgb = true;
+            while let Some(row) = reader.next_row().map_err(decode_error)? {
                 rows += 1;
+                white_rgb &= is_white_rgb(row.data());
             }
             if rows != height {
                 return Err("embedded PNG did not contain all rows".into());
@@ -147,6 +163,7 @@ impl Assets {
                 asset,
                 Image {
                     png: Arc::new(png),
+                    white_rgb,
                     width,
                     height,
                 },
@@ -169,6 +186,12 @@ impl Assets {
                     .ok_or_else(|| format!("missing raster asset {asset:?}"))?;
                 if (raster.width, raster.height) != (image.width, image.height) {
                     return Err(format!("raster dimensions do not match asset {asset:?}"));
+                }
+                if raster.mask.as_ref().is_some_and(|mask| mask.asset == asset) && !image.white_rgb
+                {
+                    return Err(format!(
+                        "raster mask asset {asset:?} must have white RGB samples"
+                    ));
                 }
                 if !referenced.contains_key(asset) {
                     referenced.insert(asset.to_owned(), image.clone());
@@ -198,6 +221,7 @@ impl Assets {
         let raster = Raster {
             asset: digest(&image.png),
             original: None,
+            mask: None,
             sequence: None,
             sampled_frame: None,
             width: image.width,
@@ -283,10 +307,14 @@ impl Raster {
         if self.references().any(|asset| !valid_digest(asset)) {
             return Err("invalid raster asset digest".into());
         }
+        if let Some(mask) = &self.mask {
+            mask.validate()?;
+        }
         if let Some(sequence) = &self.sequence {
             if !(SEQUENCE_MIN_FRAMES..=SEQUENCE_MAX_FRAMES).contains(&sequence.frames.len())
                 || sequence.frames.first() != Some(&self.asset)
                 || self.original.is_some()
+                || self.mask.is_some()
                 || self.pixels() * sequence.frames.len() as u64 > SEQUENCE_MAX_PIXELS
             {
                 return Err("invalid PNG sequence raster metadata".into());
@@ -329,6 +357,7 @@ impl Raster {
     fn references(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.asset.as_str())
             .chain(self.original.as_deref())
+            .chain(self.mask.as_ref().map(|mask| mask.asset.as_str()))
             .chain(
                 self.sequence
                     .iter()
@@ -508,13 +537,19 @@ fn normalized_png(bytes: &[u8]) -> Result<Image, String> {
     encode_image(width, height, rgba)
 }
 
+fn is_white_rgb(rgba: &[u8]) -> bool {
+    rgba.chunks_exact(4).all(|pixel| pixel[..3] == [255; 3])
+}
+
 fn encode_image(width: u32, height: u32, rgba: Vec<u8>) -> Result<Image, String> {
+    let white_rgb = is_white_rgb(&rgba);
     let png = encode_png(width, height, rgba)?;
     if png.len() > PNG_IMPORT_MAX_BYTES {
         return Err("normalized PNG exceeds the 16 MiB asset byte limit".into());
     }
     Ok(Image {
         png: Arc::new(png),
+        white_rgb,
         width,
         height,
     })
@@ -592,6 +627,7 @@ impl Placement {
         let raster = Raster {
             asset: digest(&image.png),
             original: None,
+            mask: None,
             sequence: None,
             sampled_frame: None,
             width: image.width,
@@ -728,6 +764,11 @@ impl Document {
             .iter()
             .filter_map(|layer| layer.raster.as_ref())
             .any(|raster| raster.references().any(|asset| asset == previous))
+            && !self
+                .sculpt
+                .iter()
+                .flat_map(Sculpt::texture_references)
+                .any(|texture| texture.asset == previous)
         {
             self.assets.0.remove(previous);
         }
@@ -745,29 +786,46 @@ impl Document {
             .map(|layer| layer.id.as_str())
             .chain(self.groups.iter().map(|group| group.id.as_str()))
             .collect();
-        let mut bindings = RasterIds::new();
-        for (index, raster) in self
+        let mut bindings = RasterIds::default();
+        let mut masks = Vec::new();
+        for (index, (layer, raster)) in self
             .layers
             .iter()
             .filter(|layer| visible.contains(layer.id.as_str()))
-            .filter_map(|layer| layer.raster.as_ref())
+            .filter_map(|layer| Some((layer, layer.raster.as_ref()?)))
             .enumerate()
         {
-            let asset = raster.display_asset();
-            if bindings.contains_key(asset) {
-                continue;
+            let bind_image =
+                |images: &mut BTreeMap<String, String>, asset: &str, mut id: String| {
+                    while ids.contains(id.as_str()) {
+                        id.push('_');
+                    }
+                    images.entry(asset.to_owned()).or_insert(id);
+                };
+            bind_image(
+                &mut bindings.images,
+                raster.display_asset(),
+                format!("_liris_raster_{index}"),
+            );
+            if let Some(mask) = raster.mask.as_ref().filter(|mask| mask.active()) {
+                bind_image(
+                    &mut bindings.images,
+                    &mask.asset,
+                    format!("_liris_mask_image_{index}"),
+                );
+                let mut id = format!("_liris_alpha_mask_{index}");
+                while ids.contains(id.as_str()) {
+                    id.push('_');
+                }
+                bindings.masks.insert(layer.id.clone(), id);
+                masks.push((layer.id.as_str(), raster, mask));
             }
-            let mut id = format!("_liris_raster_{index}");
-            while ids.contains(id.as_str()) {
-                id.push('_');
-            }
-            bindings.insert(asset.to_owned(), id);
         }
-        if bindings.is_empty() {
+        if bindings.images.is_empty() {
             return bindings;
         }
         output.push_str("  <defs>\n");
-        for (digest, id) in &bindings {
+        for (digest, id) in &bindings.images {
             let image = &self.assets.0[digest];
             write!(
                 output,
@@ -788,6 +846,15 @@ impl Document {
             }
             output.push_str("\"/>\n");
         }
+        for (layer, raster, mask) in masks {
+            mask.write_svg(
+                output,
+                &bindings.masks[layer],
+                &bindings.images[&mask.asset],
+                raster.width,
+                raster.height,
+            );
+        }
         output.push_str("  </defs>\n");
         bindings
     }
@@ -796,7 +863,7 @@ impl Document {
 impl Layer {
     pub(super) fn write_raster_svg(&self, output: &mut String, ids: &RasterIds) {
         let raster = self.raster.as_ref().expect("validated raster layer");
-        let image_id = &ids[raster.display_asset()];
+        let image_id = &ids.images[raster.display_asset()];
         write!(
             output,
             "  <use id=\"{}\" href=\"#{image_id}\" opacity=\"{}\" transform=\"",
@@ -817,6 +884,9 @@ impl Layer {
             self.x, self.y
         )
         .expect("writing to a String is infallible");
+        if let Some(mask_id) = ids.masks.get(&self.id) {
+            write!(output, " mask=\"url(#{mask_id})\"").expect("writing to a String is infallible");
+        }
         super::presentation::write_name(self.name.as_deref(), output);
         self.blend.write_layer(output);
         output.push_str("/>\n");

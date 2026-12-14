@@ -393,6 +393,11 @@ pub(super) fn help() -> Value {
         "filename_header":"X-Liris-Filename",
         "scope":crate::video::movie_import::timeline_import_help()
     });
+    help["layer_mask"] = json!({
+        "route":"POST [PROJECT_PREFIX]/apply",
+        "asset_route":"GET [PROJECT_PREFIX]/assets/SHA256.png",
+        "scope":crate::photo::mask_help()
+    });
     help["repair_edits"] = json!({
         "route":"POST [PROJECT_PREFIX]/apply",
         "behavior":crate::photo::REPAIR_BEHAVIOR,

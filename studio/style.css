@@ -375,6 +375,22 @@ dialog button{background:#ffffff0d}
 .adjustment-field select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .adjustment-actions{display:flex;gap:4px;flex-wrap:wrap}
 .adjustment-actions button,.adjustment-stale button{padding:6px 7px;font-size:11px}
+.photo-layer-mask{display:grid;gap:7px;font-size:11px}
+.photo-layer-mask h3,.photo-layer-mask p{margin:0}
+#photo-mask-add,.photo-mask-values,#photo-mask-target,.photo-mask-actions,#mask-color-presets{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.photo-layer-mask button,#mask-color-presets button{min-height:28px;padding:4px 7px;background:var(--input);font-size:11px}
+#photo-mask-target [aria-pressed="true"]{color:var(--button);background:var(--primary)}
+#photo-mask-from,#photo-mask-density{background:var(--input);color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:4px 5px;font:inherit}
+#photo-mask-from{min-width:0;flex:1}
+.photo-mask-values label{display:flex;gap:4px;align-items:center}
+.photo-mask-values input[type="checkbox"]{margin:0;accent-color:var(--primary)}
+#photo-mask-density{width:57px}
+#photo-mask-dialog{width:min(385px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:16px}
+#photo-mask-dialog button{min-height:40px;padding:6px 12px}
+#photo-mask-confirm-button{background:var(--primary);color:var(--button)}
+#photo-mask-error{color:#ffc1cd}
+#photo-mask-export-note{font-size:11px;padding:3px 7px;line-height:1.4}
+#mask-color-presets{margin:5px 0 8px}
 .adjustment-actions button:not(.cta),.adjustment-stale button{background:var(--input)}
 .raster-adjustments p{font-size:11px;line-height:1.4;margin-top:7px}
 .adjustment-stale button{margin-top:5px}

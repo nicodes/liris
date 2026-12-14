@@ -11113,3 +11113,132 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
     workspace.workspace_fails("photo", &["repair", PROJECT, "target", "--points", points]);
     assert_eq!(fs::read(&path).unwrap(), locked);
 }
+
+#[test]
+fn photo_layer_mask_commands_share_render_history_and_guards() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let color = [48, 96, 144, 255];
+    let input = support::clone_png_row(&[color; 8]);
+    fs::write(workspace.0.join("source.png"), &input).unwrap();
+    photo(&["import", PROJECT, "source.png", "--id", "target"]);
+    let help = photo(&["describe", "set-mask"]);
+    assert_eq!(help["minimum_edit_options"], 1);
+    assert_eq!(help["batch_example"][0]["op"], "set_mask");
+    assert!(
+        help["layer_mask"]["reset"]
+            .as_str()
+            .unwrap()
+            .contains("new baseline")
+    );
+    let paint = photo(&["describe", "paint"]);
+    assert!(
+        paint["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg["name"] == "--target")
+    );
+    let original = photo(&["inspect", PROJECT]);
+    let rendered = || {
+        let output = workspace
+            .workspace_command("photo", &["render", PROJECT, "-"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        decode_rgba_png(&output.stdout).2
+    };
+    photo(&[
+        "add-mask",
+        PROJECT,
+        "@selection",
+        "--from",
+        "hide",
+        "--if-revision",
+        "0",
+    ]);
+    assert!(rendered().chunks_exact(4).all(|pixel| pixel[3] == 0));
+    let mask = photo(&["inspect", PROJECT])["layers"][0]["raster"]["mask"].clone();
+    assert_eq!(mask["enabled"], true);
+    assert_eq!(mask["density"], 1.0);
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for args in [
+        &["add-mask", PROJECT, "target"][..],
+        &["set-mask", PROJECT, "target", "--density", "1.1"],
+        &["set-mask", PROJECT, "target", "--enabled", "1"],
+        &["set-mask", PROJECT, "target"],
+        &["remove-mask", PROJECT, "target", "--if-revision", "0"],
+        &[
+            "paint", PROJECT, "target", "--points", "[[1,1]]", "--target", "other",
+        ],
+        &["export", PROJECT, "unbaked.ora"],
+    ] {
+        workspace.workspace_fails("photo", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    assert!(!workspace.0.join("unbaked.ora").exists());
+    photo(&[
+        "paint",
+        PROJECT,
+        "@selection",
+        "--target",
+        "mask",
+        "--points",
+        "[[2.5,0.5,1]]",
+        "--size",
+        "4",
+        "--mode",
+        "erase",
+        "--pressure",
+        "opacity",
+        "--if-revision",
+        "1",
+    ]);
+    let painted = photo(&["inspect", PROJECT]);
+    assert_ne!(
+        painted["layers"][0]["raster"]["mask"]["asset"],
+        mask["asset"]
+    );
+    assert_eq!(
+        painted["layers"][0]["raster"]["asset"],
+        original["layers"][0]["raster"]["asset"]
+    );
+    assert_eq!(&rendered()[8..12], &color);
+    assert_eq!(rendered()[31], 0);
+    photo(&[
+        "set-mask",
+        PROJECT,
+        "target",
+        "--density",
+        "0.5",
+        "--enabled",
+        "true",
+        "--if-revision",
+        "2",
+    ]);
+    let mixed = rendered();
+    assert!(mixed[31].abs_diff(128) <= 1);
+    photo(&["apply-mask", PROJECT, "target", "--if-revision", "3"]);
+    let baked = photo(&["inspect", PROJECT]);
+    assert!(baked["layers"][0]["raster"].get("mask").is_none());
+    for (baked, masked) in rendered().chunks_exact(4).zip(mixed.chunks_exact(4)) {
+        assert_eq!(baked[3], masked[3]);
+        assert!(
+            baked[..3]
+                .iter()
+                .zip(&masked[..3])
+                .all(|(a, b)| a.abs_diff(*b) <= 2)
+        );
+    }
+    photo(&["export", PROJECT, "baked.ora"]);
+    photo(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(rendered(), mixed);
+    photo(&["remove-mask", PROJECT, "target", "--if-revision", "5"]);
+    assert_eq!(rendered(), [color; 8].as_flattened());
+    assert_eq!(fs::read(workspace.0.join("source.png")).unwrap(), input);
+}

@@ -467,6 +467,11 @@ impl<'a> Exporter<'a> {
             }
         };
         let (x, y) = (offset(layer.x + tx)?, offset(layer.y + ty)?);
+        if raster.mask.is_some() {
+            return Err(
+                "OpenRaster cannot preserve a raster layer mask; apply or remove it first".into(),
+            );
+        }
         if raster.sequence.is_some() {
             return Err("OpenRaster cannot preserve a PNG sequence layer".into());
         }

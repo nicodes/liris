@@ -214,6 +214,7 @@ impl SequencePlacement {
         let raster = Raster {
             asset: digests[0].clone(),
             original: None,
+            mask: None,
             width,
             height,
             sequence: (digests.len() > 1).then(|| Sequence {

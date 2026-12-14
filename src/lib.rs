@@ -68,8 +68,8 @@ use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 use raster::{
-    Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, Raster, RepairStroke, SampleMode,
-    Stroke,
+    Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, MaskOrigin, Raster, RepairStroke,
+    SampleMode, Stroke,
 };
 pub use raster::{
     JPEG_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES,
@@ -636,6 +636,24 @@ enum Change {
     Heal(CloneStroke),
     Repair(RepairStroke),
     AddRaster(BlankRaster),
+    AddMask {
+        id: String,
+        #[serde(default)]
+        from: MaskOrigin,
+    },
+    SetMask {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        enabled: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        density: Option<f64>,
+    },
+    RemoveMask {
+        id: String,
+    },
+    ApplyMask {
+        id: String,
+    },
     Adjust {
         id: String,
         adjustment: Adjustment,
@@ -705,6 +723,10 @@ impl Change {
             | Self::Clone(CloneStroke { id, .. })
             | Self::Heal(CloneStroke { id, .. })
             | Self::Repair(RepairStroke { id, .. })
+            | Self::AddMask { id, .. }
+            | Self::SetMask { id, .. }
+            | Self::RemoveMask { id }
+            | Self::ApplyMask { id }
             | Self::Adjust { id, .. }
             | Self::SetKey { id, .. }
             | Self::RemoveKey { id, .. }
@@ -1368,6 +1390,14 @@ impl Document {
                 self.sample_raster(stroke, SampleMode::Heal, processed_pixels)?
             }
             Change::Repair(stroke) => self.repair_raster(stroke, processed_pixels)?,
+            Change::AddMask { id, from } => self.add_raster_mask(&id, from, processed_pixels)?,
+            Change::SetMask {
+                id,
+                enabled,
+                density,
+            } => self.set_raster_mask(&id, enabled, density)?,
+            Change::RemoveMask { id } => self.remove_raster_mask(&id)?,
+            Change::ApplyMask { id } => self.apply_raster_mask(&id, processed_pixels)?,
             Change::AddRaster(options) => self.add_blank_raster(options, processed_pixels)?,
             Change::Adjust { id, adjustment } => {
                 self.adjust_raster(&id, adjustment, processed_pixels)?

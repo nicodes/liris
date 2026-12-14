@@ -65,7 +65,12 @@ impl<'a> PngPlan<'a> {
             .filter(|layer| layer.visible && !hidden.contains(layer.id.as_str()))
             .filter_map(|layer| layer.raster.as_ref())
         {
-            source_pixels += raster.pixels();
+            source_pixels += raster.pixels()
+                * if raster.mask.as_ref().is_some_and(|mask| mask.active()) {
+                    2
+                } else {
+                    1
+                };
             source_peak = source_peak.max(raster.pixels());
             if source_pixels > 36_000_000 {
                 return Err("PNG render exceeds the source image pixel budget".into());
@@ -199,7 +204,12 @@ fn scratch_bytes_per_pixel(group: &usvg::Group) -> u64 {
         })
         .max()
         .unwrap_or(0);
-    surface + child_scratch.max(clip_scratch)
+    let mask_scratch = group.mask().map_or(0, scratch_mask);
+    surface + child_scratch.max(clip_scratch).max(mask_scratch)
+}
+
+fn scratch_mask(mask: &usvg::Mask) -> u64 {
+    4 + (1 + scratch_bytes_per_pixel(mask.root())).max(mask.mask().map_or(0, scratch_mask))
 }
 
 pub(super) fn encode_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>, String> {

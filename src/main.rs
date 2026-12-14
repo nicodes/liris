@@ -593,10 +593,28 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID",
             "drawing.json heading".into(),
         ),
+        "add-mask" => (
+            vec![argument("id", "raster-layer-id", true)],
+            vec![json!({"name":"--from","type":"enum","values":photo::MASK_FROM,"required":false,"default":"reveal"})],
+            "ID [--from reveal|hide|alpha]",
+            "drawing.json image-1 --from alpha".into(),
+        ),
+        "set-mask" => (
+            vec![argument("id", "raster-layer-id", true)],
+            vec![option("enabled","boolean",false),json!({"name":"--density","type":"number","minimum":0,"maximum":1,"required":false})],
+            "ID [--enabled true|false] [--density N]",
+            "drawing.json image-1 --density 0.5".into(),
+        ),
+        "remove-mask" | "apply-mask" => (
+            vec![argument("id", "raster-layer-id", true)],
+            vec![],
+            "ID",
+            "drawing.json image-1".into(),
+        ),
         "paint" => (
             vec![argument("id", "raster-layer-id", true)],
             photo::stamp_options(verb),
-            "ID --points JSON [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--color #RRGGBB] [--mode normal|erase] [--pressure none|size|opacity|both]",
+            "ID --points JSON [--target pixels|mask] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--color #RRGGBB] [--mode normal|erase] [--pressure none|size|opacity|both]",
             "drawing.json image-1 --points '[[10.5,12.5],[24.5,20.5,0.6]]' --size 12 --color '#224477' --pressure both".into(),
         ),
         "repair" => (
@@ -1358,12 +1376,32 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 }
             }
         }
+        "add-mask" | "set-mask" | "remove-mask" | "apply-mask" => {
+            let help = photo::mask_help();
+            let operation = verb.replace('-', "_");
+            description["batch_example"] = json!([help[operation]]);
+            description["layer_mask"] = help;
+            description["behavior"] = json!(match verb {
+                "add-mask" =>
+                    "Adds one mask. The default reveals all pixels. Hide starts fully masked. Alpha copies the original transparency into the mask.",
+                "set-mask" =>
+                    "Changes mask density, enabled state, or both. Density 0 reveals the underlying layer completely.",
+                "remove-mask" => "Removes the mask and keeps the underlying pixels.",
+                _ =>
+                    "Bakes the enabled mask and its density into pixel alpha and removes the mask. A disabled mask is removed without changing the pixels.",
+            });
+            description["selection_alias"] = json!("@selection");
+            if verb == "set-mask" {
+                description["minimum_edit_options"] = json!(1);
+            }
+        }
         "paint" => {
             description["behavior"] = json!(
                 "Paints or erases an unlocked raster layer in one undoable edit per stroke. Use @selection for the active raster layer. For long point lists, pass a batch on stdin with liris photo apply PROJECT -."
             );
             description["coordinates"] = json!(photo::PAINT_COORDINATES);
             description["batch_example"] = json!([photo::paint_example()]);
+            description["layer_mask"] = photo::mask_help();
         }
         "repair" => {
             description["behavior"] = json!(photo::REPAIR_BEHAVIOR);
@@ -1921,6 +1959,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "unclip",
                 "adjust",
                 "paint",
+                "add_mask",
+                "set_mask",
+                "remove_mask",
+                "apply_mask",
                 "clone",
                 "heal",
                 "repair",
@@ -2143,6 +2185,7 @@ fn help(workspace: Workspace) -> Value {
             help["image_options"] = json!(
                 "Import opens a new project from PNG, JPEG or OpenRaster. Place adds an embedded PNG or JPEG. Export writes SVG or layered OpenRaster. Use describe import and describe export for formats and scope."
             );
+            help["layer_mask"] = photo::mask_help();
             help["paint_options"] = json!(
                 "Use new --background transparent or add-layer to create a blank raster layer. Use paint for round brush or eraser strokes in source-image pixels. Use clone to copy sampled pixels, heal to blend sampled detail toward nearby target tones, or repair for automatic spot correction. See each command’s --help for brush settings."
             );
@@ -2350,6 +2393,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("outline-text", [id]) => json!({"id":id}),
         ("add-layer", [id, flags @ ..]) => return Ok(vec![photo::add_layer(id, flags)?]),
+        ("add-mask" | "set-mask" | "remove-mask" | "apply-mask", [id, flags @ ..]) => {
+            photo::mask_edit(op, id, flags)?
+        }
         ("paint" | "clone" | "heal" | "repair", [id, flags @ ..]) => photo::stamp(op, id, flags)?,
         ("adjust", [id, flags @ ..]) => {
             json!({"id":id,"adjustment":photo::adjustment(flags)?})
@@ -2762,6 +2808,10 @@ fn run() -> Result<Option<Value>> {
             | "heal"
             | "repair"
             | "add-layer"
+            | "add-mask"
+            | "set-mask"
+            | "remove-mask"
+            | "apply-mask"
             | "add-text"
             | "text-on-path"
             | "set-text"

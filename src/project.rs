@@ -2020,6 +2020,58 @@ mod tests {
     }
 
     #[test]
+    fn raster_mask_undo_redo_retains_shared_assets_across_disk_reopens() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("masks.json");
+        let file = ProjectFile::new(&path);
+        let seed = file
+            .create(Document::from_png(&raster_png(), "swatch").unwrap())
+            .unwrap();
+        let masked = file
+            .update(
+                Some(0),
+                batch(vec![
+                    json!({"op":"add_mask","id":"@selection","from":"hide"}),
+                    json!({"op":"duplicate","id":"swatch","new_id":"copy"}),
+                    json!({"op":"set_mask","id":"copy","density":0.2}),
+                ]),
+            )
+            .unwrap();
+        let state = masked.document.inspect();
+        let mask = state["layers"][0]["raster"]["mask"]["asset"]
+            .as_str()
+            .unwrap();
+        assert_eq!(state["layers"][1]["raster"]["mask"]["asset"], mask);
+        let frozen: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(frozen["assets"].as_array().unwrap().len(), 2);
+        let undo = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undo.document.inspect(), seed.document.inspect());
+        assert!(undo.document.asset_png(mask).is_none());
+
+        let file = ProjectFile::new(&path);
+        let redo = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), state);
+        assert!(redo.document.asset_png(mask).is_some());
+        let removed = file
+            .update(
+                Some(3),
+                batch(vec![
+                    json!({"op":"remove_mask","id":"swatch"}),
+                    json!({"op":"remove_mask","id":"copy"}),
+                ]),
+            )
+            .unwrap();
+        assert!(removed.document.asset_png(mask).is_none());
+        assert!(
+            file.update(Some(4), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .asset_png(mask)
+                .is_some()
+        );
+    }
+
+    #[test]
     fn place_mov_revision_is_atomic_and_undoable_with_same_id_soundtrack() {
         let workspace = TestDirectory::new();
         let path = workspace.0.join("placed-movie.json");

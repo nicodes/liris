@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 498a0d021a592bb01a6b3135f9ced2aca66c184ec46ba9b199209a872a920b0f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1916996a3a123d5f112f27f78eb074e0d047b8085f36893939f4034d23e22851 -->
 
 # Liris
 
@@ -332,7 +332,7 @@ liris photo export retouch.json retouch.ora
 
 Pass 1 to 8,192 points as `[x,y]` or `[x,y,pressure]` in the original image's pixels, independent of its position, scaling or rotation. The upper-left pixel center is `[0.5,0.5]`. Pressure ranges from 0 to 1 and defaults to 1. Choose `--pressure size`, `opacity`, `both` or `none` (default). The brush starts black with a 20 px diameter. Set `--size` from 0.5 to 5,000 and `--spacing` from 0 to 10 diameters (default 0.1, minimum step 0.25 px). Hardness, flow per dab and opacity per stroke each range from 0 to 1 and default to 1. Studio shows these settings and spacing as percentages.
 
-A stroke may place up to 65,536 dabs. Paint counts the image, each clipped dab rectangle and any additional sampling for tiny brushes toward the shared limit of 36 million pixels for layer creation, painting and color adjustments per batch. In `photo apply`, use `add_raster` and `paint` with explicit layer IDs when creating and painting in a single batch. `@selection` refers to the selection before the batch. **Reset to original** clears all paint, erasures, clone strokes, repairs and color adjustments on the image.
+A stroke may place up to 65,536 dabs. Paint counts the image, each clipped dab rectangle and any additional sampling for tiny brushes toward the shared limit of 36 million pixels for layer creation, painting and color adjustments per batch. In `photo apply`, use `add_raster` and `paint` with explicit layer IDs when creating and painting in a single batch. `@selection` refers to the selection before the batch. **Reset to original** clears paint, erasures, clone strokes, repairs and color adjustments made since the image’s starting point.
 
 ### Review a stroke after another edit
 
@@ -385,9 +385,35 @@ liris photo render surface.json restored.png
 
 Use the same coordinates, source options and brush settings as Clone. A locked layer can supply the sample. The target must be editable. The repair area, including its border, must fit 524,288 pixels. Computing the blend also counts toward the 36 million pixel work limit per batch. Use shorter strokes or a smaller brush if a repair exceeds either limit. Each stroke can be undone.
 
+## Hide or reveal parts of an image
+
+In Photo select an unlocked still image. Under **Layer mask**, choose **Reveal all** and click **Add mask**. Use the brush to paint black over the areas to hide. Paint white or use Eraser to reveal them again. Select **Image pixels** to go back to editing the picture. Clone, Heal, Spot repair and color adjustments always work on the underlying image.
+
+```sh
+liris photo new masked.json --width 160 --height 96 --background '#238489'
+liris photo add-mask masked.json image
+liris photo paint masked.json image --target mask --color '#000000' --size 24 --points '[[36,48],[124,48]]' --if-revision 1
+liris photo set-mask masked.json image --enabled true --density 0.75
+liris photo render masked.json preview-mask.png
+liris photo apply-mask masked.json image
+liris photo export masked.json applied.ora
+liris photo undo masked.json
+liris photo remove-mask masked.json image
+```
+
+Each image can have one mask. Use `--from hide` for a fully hidden image or `--from alpha` to move transparency into the mask. The latter makes the underlying image opaque, so disabling or removing the mask can expose colors that were invisible. The mask follows the image as it moves, scales or rotates.
+
+Use `--target mask` for mask strokes. Omitting the target paints the image pixels. On a mask, grays reveal the image partially and colors are converted to brightness. Use `set-mask` with `--enabled false` to bypass the mask, or lower `--density` to weaken it. The CLI uses 0 to 1 and Studio uses 0% to 100%.
+
+**Remove mask** discards the mask and keeps the image. **Apply mask** combines the enabled mask with the image alpha and removes the mask. Applying a disabled mask just discards it. Applying an enabled mask or creating one from alpha gives **Reset to original** a new starting image. Use **Undo** to restore the previous state.
+
+For an atomic batch use `add_mask`, `paint` with `"target":"mask"`, `set_mask`, `remove_mask` and `apply_mask`. Use `liris photo describe add-mask` for examples. Inspect the layer’s `raster.mask` for the mask asset, enabled state and density.
+
+The project and SVG can include hidden pixels. Render a PNG to share the visible result. OpenRaster export requires applying or removing every layer mask first.
+
 ## Adjust image colors
 
-Select an unlocked image in Photo. In **Adjustments**, choose an effect and apply it to the current pixels. Each adjustment keeps the alpha channel, layer position and opacity intact. **Undo** reverses the last edit. **Reset to original** restores the pixels from when the image was created, imported or placed. The original stays in the project even when earlier undo steps expire.
+Select an unlocked image in Photo. In **Adjustments**, choose an effect and apply it to the current pixels. Each adjustment keeps the alpha channel, layer position and opacity intact. **Undo** reverses the last edit. **Reset to original** restores the starting pixels and leaves any current mask intact. The starting image comes from creation, import or placement until you extract alpha into a mask or apply an enabled mask.
 
 ```sh
 liris photo adjust montage.json lake --exposure 0.5
