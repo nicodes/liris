@@ -7,7 +7,9 @@ use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
 
 mod cuts;
 mod lanes;
+mod shape;
 pub(crate) use lanes::VideoLane;
+pub(super) use shape::{ShapeCache, ShapeKey};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -198,6 +200,12 @@ pub(super) struct KeyEasing {
         skip_serializing_if = "omit_curve"
     )]
     anchor_y: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    shape: Option<TimingCurve>,
 }
 
 fn omit_easing(easing: &Option<Box<KeyEasing>>) -> bool {
@@ -205,6 +213,7 @@ fn omit_easing(easing: &Option<Box<KeyEasing>>) -> bool {
         KeyProperty::ALL
             .into_iter()
             .all(|property| omit_curve(property.curve(easing)))
+            && omit_curve(&easing.shape)
     })
 }
 
@@ -263,6 +272,12 @@ pub(super) struct Keyframe {
     #[serde(
         default,
         deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) shape: Option<ShapeKey>,
+    #[serde(
+        default,
+        deserialize_with = "present",
         skip_serializing_if = "omit_easing"
     )]
     pub(super) easing: Option<Box<KeyEasing>>,
@@ -279,6 +294,7 @@ pub(super) enum KeyProperty {
     ScaleY,
     AnchorX,
     AnchorY,
+    Shape,
 }
 
 impl KeyProperty {
@@ -311,6 +327,7 @@ impl KeyProperty {
             Self::ScaleY => key.scale_y,
             Self::AnchorX => key.anchor_x,
             Self::AnchorY => key.anchor_y,
+            Self::Shape => None,
         }
     }
 
@@ -324,6 +341,7 @@ impl KeyProperty {
             Self::ScaleY => &easing.scale_y,
             Self::AnchorX => &easing.anchor_x,
             Self::AnchorY => &easing.anchor_y,
+            Self::Shape => &easing.shape,
         }
     }
 
@@ -337,6 +355,7 @@ impl KeyProperty {
             Self::ScaleY => &mut easing.scale_y,
             Self::AnchorX => &mut easing.anchor_x,
             Self::AnchorY => &mut easing.anchor_y,
+            Self::Shape => &mut easing.shape,
         }
     }
 
@@ -354,6 +373,7 @@ impl KeyProperty {
             Self::ScaleY => "scale_y",
             Self::AnchorX => "anchor_x",
             Self::AnchorY => "anchor_y",
+            Self::Shape => "shape",
         }
     }
 
@@ -367,25 +387,42 @@ impl KeyProperty {
             Self::ScaleY => &mut key.scale_y,
             Self::AnchorX => &mut key.anchor_x,
             Self::AnchorY => &mut key.anchor_y,
+            Self::Shape => unreachable!("shape is not a numeric channel"),
         }
     }
 }
 
 impl Keyframe {
     fn is_empty(&self) -> bool {
-        KeyProperty::ALL
-            .iter()
-            .all(|property| property.get(self).is_none())
+        self.shape.is_none()
+            && KeyProperty::ALL
+                .iter()
+                .all(|property| property.get(self).is_none())
     }
 
     fn validate(&self, layer: &Layer) -> Result<(), String> {
         if self.is_empty() {
             return Err("a keyframe must set at least one supported property".into());
         }
-        for property in KeyProperty::ALL {
+        if self.shape.is_some()
+            && (matches!(layer.kind, Shape::Raster)
+                || layer.typography.is_some()
+                || layer.gradient.is_some())
+        {
+            return Err(
+                "shape keys require an ordinary vector layer without gradient or editable text"
+                    .into(),
+            );
+        }
+        for property in KeyProperty::ALL.into_iter().chain([KeyProperty::Shape]) {
             if let Some(curve) = property.easing(self) {
                 let name = property.name();
-                if property.get(self).is_none() {
+                let missing = if matches!(property, KeyProperty::Shape) {
+                    self.shape.is_none()
+                } else {
+                    property.get(self).is_none()
+                };
+                if missing {
                     return Err(format!("keyframe easing requires an existing {name} key"));
                 }
                 if curve.controls().is_some_and(|controls| {
@@ -442,11 +479,17 @@ impl Keyframe {
                 *property.curve_mut(easing) = Some(curve);
             }
         }
+        if let Some(curve) = KeyProperty::Shape.easing(&incoming) {
+            self.easing.get_or_insert_with(Default::default).shape = Some(curve);
+        }
+        if incoming.shape.is_some() {
+            self.shape = incoming.shape;
+        }
     }
 
     fn clear_linear_easing(&mut self) {
         if let Some(easing) = &mut self.easing {
-            for property in KeyProperty::ALL {
+            for property in KeyProperty::ALL.into_iter().chain([KeyProperty::Shape]) {
                 let curve = property.curve_mut(easing);
                 if omit_curve(curve) {
                     *curve = None;
@@ -460,8 +503,12 @@ impl Keyframe {
 
     fn remove(&mut self, property: KeyProperty) -> Result<(), String> {
         let name = property.name();
-        let value = property.target(self);
-        if value.take().is_none() {
+        let missing = if matches!(property, KeyProperty::Shape) {
+            self.shape.take().is_none()
+        } else {
+            property.target(self).take().is_none()
+        };
+        if missing {
             return Err(format!("keyframe {} has no {name} key", self.frame));
         }
         if let Some(easing) = &mut self.easing {
@@ -609,6 +656,7 @@ impl Document {
         if key.is_empty()
             && KeyProperty::ALL
                 .into_iter()
+                .chain([KeyProperty::Shape])
                 .all(|property| property.easing(&key).is_none())
         {
             return Err(
@@ -633,6 +681,7 @@ impl Document {
                 layer.keyframes.insert(index, key);
             }
         }
+        layer.shape_cache.clear();
         Ok(())
     }
 
@@ -644,7 +693,9 @@ impl Document {
     ) -> Result<(), String> {
         let index = self.unlocked_index(id)?;
         self.require_timeline()?.require_frame(frame)?;
-        let keys = &mut self.layers[index].keyframes;
+        let layer = &mut self.layers[index];
+        layer.shape_cache.clear();
+        let keys = &mut layer.keyframes;
         let index = keys
             .binary_search_by_key(&frame, |key| key.frame)
             .map_err(|_| format!("layer {id:?} has no keyframe at {frame}"))?;
@@ -662,6 +713,7 @@ impl Document {
         if let Some(timeline) = self.timeline {
             timeline.validate()?;
         }
+        let (mut shape_keys, mut contour_cost) = (0, 0);
         for layer in self.layers.iter().filter(|layer| {
             layer.span.is_some() || !layer.keyframes.is_empty() || layer_sequence(layer).is_some()
         }) {
@@ -693,6 +745,15 @@ impl Document {
                 key.validate(layer).map_err(|error| {
                     format!("keyframe {} on layer {:?}: {error}", key.frame, layer.id)
                 })?;
+                if let Some(shape) = &key.shape {
+                    shape_keys += 1;
+                    contour_cost += shape.cost();
+                    if shape_keys > shape::MAX_SHAPE_KEYS
+                        || contour_cost > shape::MAX_SHAPE_SEGMENTS
+                    {
+                        return Err("document exceeds the total shape tween geometry budget".into());
+                    }
+                }
                 previous = Some(key.frame);
             }
         }
@@ -725,6 +786,14 @@ impl Document {
         report_motion: bool,
     ) -> Result<(Self, Vec<(usize, Motion)>), String> {
         self.require_timeline()?.require_frame(frame)?;
+        for layer in &self.layers {
+            layer.prepare_shape_keys();
+        }
+        let clips = self
+            .groups
+            .iter()
+            .filter_map(|group| group.clip.as_deref())
+            .collect::<HashSet<_>>();
         let mut evaluated = self.clone();
         let mut absent = HashSet::new();
         let mut motions = Vec::new();
@@ -749,6 +818,11 @@ impl Document {
             }
             if layer.keyframes.is_empty() {
                 continue;
+            }
+            let clip_only = layer.fill == "none" && clips.contains(layer.id.as_str());
+            layer.apply_shape_key(frame)?;
+            if clip_only && layer.fill != "none" {
+                layer.fill = "none".into();
             }
             let sample = layer.animation_sample(frame);
             layer.x = sample.x;

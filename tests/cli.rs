@@ -11821,3 +11821,149 @@ fn onion_cli_renders_neighbors_and_persists_guarded_toggle_and_solo() {
     draw(&["undo", PROJECT, "--if-revision", "4"]);
     assert_eq!(draw(&["inspect", PROJECT, "other"])["onion"], false);
 }
+
+#[test]
+fn shape_tween_cli_interpolates_shape_independently_and_preserves_history() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "24", "--height", "16"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"mark","kind":"rectangle","x":6,"y":2,"width":4,"height":2,"fill":"#123456"},
+        {"op":"set_timeline","fps":12,"frames":5},
+        {"op":"select","id":"mark"}
+    ]"##,
+    ]);
+    let help = draw(&["describe", "set-key"]);
+    assert!(
+        help["key_properties"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--shape"))
+    );
+    assert!(
+        help["easing"]["channels"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("shape"))
+    );
+    assert_eq!(
+        help["shape_key"]["set_example"]["shape"]["kind"],
+        "rectangle"
+    );
+    let start = r##"{"kind":"rectangle","width":4,"height":2,"fill":"#000000"}"##;
+    let end = r##"{"kind":"ellipse","width":8,"height":6,"fill":"#c86432"}"##;
+    draw(&[
+        "set-key",
+        PROJECT,
+        "@selection",
+        "--frame",
+        "0",
+        "--shape",
+        start,
+        "--ease",
+        "hold",
+        "--if-revision",
+        "1",
+    ]);
+    draw(&["set-key", PROJECT, "mark", "--frame", "0", "--x", "6"]);
+    workspace.workspace_ok(
+        "video",
+        &[
+            "set-key",
+            PROJECT,
+            "mark",
+            "--frame",
+            "4",
+            "--shape",
+            end,
+            "--x",
+            "8",
+            "--if-revision",
+            "3",
+        ],
+    );
+    let sample = |frame| draw(&["sample", PROJECT, "--frame", frame])["layers"][0].clone();
+    assert_eq!(sample("0")["kind"], "rectangle");
+    assert_eq!(sample("4")["kind"], "ellipse");
+    assert_eq!(sample("2")["fill"], "#000000");
+    assert_eq!(sample("2")["x"].as_f64(), Some(7.0));
+    let stored = draw(&["inspect", PROJECT, "mark"]);
+    assert_eq!(stored["keyframes"][0]["easing"]["shape"], "hold");
+    assert_eq!(stored["keyframes"][1]["shape"]["kind"], "ellipse");
+
+    draw(&[
+        "set-key",
+        PROJECT,
+        "mark",
+        "--frame",
+        "0",
+        "--easing",
+        r#"{"shape":"linear"}"#,
+        "--if-revision",
+        "4",
+    ]);
+    let mid = sample("2");
+    assert_eq!(mid["width"].as_f64(), Some(6.0));
+    assert_eq!(mid["height"].as_f64(), Some(4.0));
+    assert_eq!(mid["fill"], "#643219");
+    assert_eq!(mid["x"].as_f64(), Some(7.0));
+    draw(&["render", PROJECT, "mid.png", "--frame", "2"]);
+    let png = fs::read(workspace.0.join("mid.png")).unwrap();
+    let (_, _, pixels) = decode_rgba_png(&png);
+    assert!(
+        pixels
+            .chunks_exact(4)
+            .any(|pixel| pixel == [100, 50, 25, 255])
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for args in [
+        &[
+            "set-key",
+            PROJECT,
+            "mark",
+            "--frame",
+            "0",
+            "--shape",
+            end,
+            "--if-revision",
+            "4",
+        ][..],
+        &["set-key", PROJECT, "mark", "--frame", "0", "--shape", "[]"],
+        &[
+            "set-key",
+            PROJECT,
+            "mark",
+            "--frame",
+            "0",
+            "--shape",
+            r##"{"kind":"path","width":4,"height":2,"fill":"#ff0000","d":"M0 0 L4 0 L4 2"}"##,
+        ],
+        &["render", PROJECT, "mid.png", "--frame", "2"],
+        &["render", PROJECT, "shape.json", "--format", "lottie"],
+    ] {
+        workspace.workspace_fails("draw", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    assert_eq!(fs::read(workspace.0.join("mid.png")).unwrap(), png);
+    assert!(!workspace.0.join("shape.json").exists());
+    draw(&[
+        "remove-key",
+        PROJECT,
+        "mark",
+        "--frame",
+        "4",
+        "--property",
+        "shape",
+        "--if-revision",
+        "5",
+    ]);
+    assert_eq!(sample("4")["kind"], "rectangle");
+    assert_eq!(sample("4")["x"].as_f64(), Some(8.0));
+    draw(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(sample("4")["kind"], "ellipse");
+}

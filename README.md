@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f008b9e1f45635663cba21a85d3cdf9e80751620af1db8ba9dd09fbb779b36ff -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 011b36f36b5dc8e890e969cc8939faf4a131520042986a86d52499bc9b515c86 -->
 
 # Liris
 
@@ -483,6 +483,30 @@ Use `--ease` for all values supplied by the same command. Use `--easing` instead
 
 Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]` between 0 and 1. The horizontal axis represents elapsed time and the vertical axis represents progress toward the next value.
 
+### Tween between shapes
+
+In Video, select a solid vector layer, choose a frame and open **Shape tween**. Save the first shape key, move to a later frame and save a different shape, size or fill. Scrub to compare intermediate poses. **Use original shape** starts from Draw's base artwork. **Use sampled shape** captures the current interpolated pose. To change a transition, use **Tween easing** on its starting key. An unsaved draft previews while paused. Playback and exports use the saved keys.
+
+This nine-frame example changes an orange rectangle to a blue ellipse. The center frame has a curved outline and a fill of `#84787d`.
+
+```sh
+liris draw new morph.json --width 160 --height 112
+liris draw create morph.json rectangle badge --x 12 --y 16 --width 40 --height 32 --fill '#ed6a2c'
+liris video set-timeline morph.json --frames 9 --fps 12
+liris draw set-key morph.json badge --frame 0 --x 12 --y 16 --shape '{"kind":"rectangle","width":40,"height":32,"fill":"#ed6a2c"}'
+liris video set-key morph.json badge --frame 8 --x 76 --y 48 --shape '{"kind":"ellipse","width":64,"height":40,"fill":"#1b86ce"}'
+liris video sample morph.json --frame 4
+liris video render morph.json tween.png --format apng
+liris video set-key morph.json badge --frame 0 --easing '{"shape":"hold"}'
+liris draw remove-key morph.json badge --frame 8 --property shape
+```
+
+A shape key sets `kind`, positive `width` and `height`, and a six-digit solid `fill`. Position, opacity, stroke and transforms remain independent. The default motion pivot follows the sampled size. Before the first shape key and after the last, the nearest shape holds. Removing the shape channel keeps other values on that frame.
+
+For `"kind":"path"`, include `"d":"M32 0 L64 20 L32 40 L0 20 Z"` or another single closed contour in local pixels. Use absolute M, L, Q, C and Z commands, up to 128 segments and 16 KiB. Supply coordinates at the desired size in CLI and batch edits. Studio scales the coordinates when you resize a path in the shape inspector. Mixed outlines use cubic curves. The engine pairs their starting points and subdivides curves to match the segment counts. Inspect `shape_segments` for the derived pairs. A complex outline can fold during a transition.
+
+Raster layers, gradients and editable text cannot receive shape keys. A clip with no base fill stays unpainted. Set its fill explicitly in Draw to show the keyed colors behind its contents. Use rendered frames to include shape tweens in a Lottie export.
+
 ### Trim, move and split artwork
 
 Select a layer in Video and open **Layer timing**. **Start here** and **End here** keep the frame under the playhead. For a precise range, enter its first frame and the first frame to exclude. For example, start 5 and end 9 show frames 5 through 8. The end can equal the timeline length.
@@ -567,7 +591,7 @@ Use a `.json` destination or `-` for JSON on standard output. Frame numbers are 
 
 Vector mode keeps rectangles, ellipses and paths editable, including solid fills, linear gradients and circular radial gradients. It preserves nested groups, group opacity and animated clips made from one unpainted rectangle, ellipse or single-contour path with a nonzero fill rule. Motion includes position, opacity, rotation, scale and pivot. Liris samples animated properties at the original frame rate. Playback between frames can differ from the original curves.
 
-Convert editable text to outlines first. Use rendered frames for raster layers, painted or compound clips, even-odd path clips, repeated or reflected gradients, elliptical radial gradients, unsupported transforms and non-normal blending. Liris reports unsupported artwork instead of automatically changing modes.
+Convert editable text to outlines first. Use rendered frames for shape tweens, raster layers, painted or compound clips, even-odd path clips, repeated or reflected gradients, elliptical radial gradients, unsupported transforms and non-normal blending. Liris reports unsupported artwork instead of automatically changing modes.
 
 Rendered frames preserve the visible composite at the chosen scale. Identical images share one embedded PNG. This mode loses shape editability and can produce large files. Both modes use the animation range and pixel limits above, with a 32 MiB JSON limit. For complex artwork, shorten the range or reduce the scale.
 

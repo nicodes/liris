@@ -99,6 +99,7 @@ impl Document {
             transform: None,
             raster: None,
             typography: None,
+            shape_cache: Default::default(),
             keyframes: Vec::new(),
             span: None,
             opacity: paint.opacity,

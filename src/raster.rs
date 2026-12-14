@@ -345,6 +345,7 @@ impl Raster {
             view_height: None,
             raster: Some(self),
             typography: None,
+            shape_cache: Default::default(),
             keyframes: Vec::new(),
             span: None,
             transform: None,

@@ -847,6 +847,19 @@ dialog button{background:#ffffff0d}
 .stroke-validation,.stroke-density{font-size:11px;line-height:1.4;margin-top:6px}
 .stroke-validation{color:#ffb7b2}
 
+.video-shape{margin:7px 0 9px;border-block:1px solid var(--line)}
+.video-shape summary{cursor:pointer;padding:7px 0;font-size:11px;font-weight:650;color:var(--ink)}
+.video-shape summary span{float:right;color:var(--accent);font-weight:500;font-size:10px}
+.video-shape-paint{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
+.video-shape-paint label,.video-shape-path,.video-shape-dimensions .field{display:grid;gap:4px;min-width:0;font-size:11px;color:var(--muted)}
+.video-shape-paint select,.video-shape textarea{width:100%;min-width:0;padding:6px;border:1px solid var(--line);border-radius:5px;background:var(--input);color:var(--ink);font:inherit}
+.video-shape-paint input[type=color]{width:30px;height:27px;padding:2px;border:0;background:var(--input)}
+.video-shape-dimensions .field{flex:1;padding:6px}
+.video-shape-dimensions input{width:100%;min-width:0}
+.video-shape textarea{resize:vertical;font:11px var(--mono)}
+.video-shape-source{display:flex;flex-wrap:wrap;gap:5px;margin:7px 0}
+.video-shape button:not(.cta){padding:5px 7px;background:var(--input);font-size:11px}
+.video-shape fieldset>.video-key-actions{margin-bottom:6px}
 .video-motion{margin:8px 0 5px;border-block:1px solid var(--line)}
 .video-motion summary{cursor:pointer;padding:7px 0;font-size:11px;font-weight:600}
 .video-motion summary span{float:right;font-size:10px;font-weight:500;color:var(--accent)}

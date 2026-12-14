@@ -371,6 +371,7 @@ pub(super) fn help() -> Value {
         "inspection":"GET [PROJECT_PREFIX]/state",
         "scope":crate::video::link_help()
     });
+    help["timeline_edits"]["shape_key"] = crate::video::shape_key_help();
     help["onion"] = json!({
         "route":"GET [PROJECT_PREFIX]/onion.png?revision=N&frame=N[&board=ID][&scale=N][&before=N][&after=N][&opacity=A][&tint=BOOL][&fade=BOOL][&outlines=BOOL][&keys_only=BOOL][&before_color=%23RRGGBB][&after_color=%23RRGGBB][&overlay_only=BOOL]",
         "edits":"POST [PROJECT_PREFIX]/apply",

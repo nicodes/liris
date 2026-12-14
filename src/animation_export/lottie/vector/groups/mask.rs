@@ -37,6 +37,9 @@ pub(super) fn check_paint(layer: &Layer) -> Result<(), String> {
 
 impl ClipGeometry {
     pub(super) fn new(layer: &Layer) -> Result<Self, String> {
+        if layer.has_shape_keys() {
+            return Err(unsupported(layer, "animated shape keys on a clipping mask"));
+        }
         if layer.typography.is_some() || matches!(layer.kind, Shape::Raster) {
             return Err(unsupported(layer, "non-ordinary clip geometry"));
         }

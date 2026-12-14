@@ -6614,3 +6614,66 @@ fn studio_onion_preview_matches_cli_and_guards_persisted_layer_switch() {
         .get("/onion.png?revision=0&frame=1")
         .assert_status(422);
 }
+
+#[test]
+fn studio_shape_tween_batches_match_render_and_reject_invalid_shape_edits() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let start = json!({"kind":"rectangle","width":8.0,"height":6.0,"fill":"#000000"});
+    let end = json!({"kind":"path","width":12.0,"height":10.0,"fill":"#c86432","d":"M0 0 L12 0 L12 10 L0 10 Z"});
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"mark","kind":"rectangle","x":3,"y":3,"width":8,"height":6,"fill":"#123456"},
+        {"op":"set_timeline","fps":12,"frames":5},
+        {"op":"set_key","id":"mark","frame":0,"shape":start,"easing":{"shape":"linear"}},
+        {"op":"set_key","id":"mark","frame":4,"shape":end}
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(state["layers"][0]["keyframes"][0]["shape"], start);
+    assert_eq!(state["layers"][0]["keyframes"][1]["shape"], end);
+    let preview = studio.get("/export.png?frame=2");
+    preview.assert_status(200);
+    let pixmap = resvg::tiny_skia::Pixmap::decode_png(&preview.body).unwrap();
+    assert!(
+        pixmap
+            .data()
+            .chunks_exact(4)
+            .any(|pixel| pixel == [100, 50, 25, 255])
+    );
+    let cli = workspace
+        .liris()
+        .args(["video", "render", "main.json", "-", "--frame", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, preview.body);
+
+    let before = fs::read(&studio.project).unwrap();
+    let remove = json!({"op":"remove_key","id":"mark","frame":4,"property":"shape"});
+    studio
+        .post("/apply", json!({"revision":0,"changes":[remove]}))
+        .assert_status(409);
+    studio.post("/apply",json!({"revision":1,"changes":[remove,{
+        "op":"set_key","id":"mark","frame":4,
+        "shape":{"kind":"path","width":12,"height":10,"fill":"#c86432","d":"M0 0 L2 2 Z M3 4 L5 6 Z"}
+    }]})).assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    studio
+        .get("/export.lottie.json?revision=1")
+        .assert_status(422);
+    studio
+        .get("/export.lottie.json?revision=1&lottie_mode=frames")
+        .assert_status(200);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[remove]}))
+        .assert_status(200);
+    assert_ne!(studio.get("/export.png?frame=2").body, preview.body);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(studio.get("/export.png?frame=2").body, preview.body);
+}

@@ -584,6 +584,7 @@ impl Document {
             visible: true,
             onion: true,
             locked: false,
+            shape_cache: Default::default(),
             keyframes: Vec::new(),
             span: None,
         })?;

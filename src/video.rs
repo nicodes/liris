@@ -150,7 +150,7 @@ impl InterchangeFormat {
 pub(super) const MAX_FPS: u32 = 240;
 pub(super) const MAX_FRAMES: u32 = 1_000_000;
 pub(super) const KEY_PROPERTIES: &[&str] = &[
-    "x", "y", "opacity", "rotation", "scale-x", "scale-y", "anchor-x", "anchor-y",
+    "x", "y", "opacity", "rotation", "scale-x", "scale-y", "anchor-x", "anchor-y", "shape",
 ];
 pub(super) const KEY_PROPERTY_ALIASES: &[(&str, &str)] = &[
     ("scale-x", "scale_x"),
@@ -168,6 +168,19 @@ pub(super) fn key_field(property: &str) -> &str {
 
 pub(super) const EASING_PRESETS: &[&str] =
     &["linear", "hold", "ease-in", "ease-out", "ease-in-out"];
+
+pub(crate) fn shape_key_help() -> Value {
+    let size = json!({"type":"number","exclusive_minimum":0,"maximum":u32::MAX,"required":true});
+    json!({
+        "shape":{"kind":{"values":["rectangle","ellipse","path"],"required":true},
+            "width":size,"height":size,"fill":{"type":"hex-rgb","required":true},
+            "d":{"type":"closed-local-svg-contour","required_for":"path","maximum_segments":128,"maximum_bytes":16*1024}},
+        "behavior":"Shape keys interpolate geometry, size and fill on solid vector layers. Raster layers, gradients and editable text are unsupported. Shape easing is independent from position and the other channels. The exact keyed shape is used at a key and held outside the shape key range.",
+        "lottie":"Use Lottie frames mode for shape keys.",
+        "set_example":{"op":"set_key","id":"badge","frame":3,"shape":{"kind":"rectangle","width":24,"height":12,"fill":"#336699"},"easing":{"shape":"ease-in-out"}},
+        "remove_example":{"op":"remove_key","id":"badge","frame":3,"property":"shape"}
+    })
+}
 
 pub(super) fn easing_help() -> Value {
     json!({

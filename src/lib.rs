@@ -314,6 +314,8 @@ struct Layer {
     #[serde(default = "default_visibility", skip_serializing_if = "onion::enabled")]
     onion: bool,
     locked: bool,
+    #[serde(skip)]
+    shape_cache: timeline::ShapeCache,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keyframes: Vec<Keyframe>,
     #[serde(
@@ -584,6 +586,8 @@ enum Change {
         anchor_x: Option<f64>,
         #[serde(default, deserialize_with = "present")]
         anchor_y: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        shape: Option<timeline::ShapeKey>,
         #[serde(default, deserialize_with = "present")]
         easing: Option<Box<KeyEasing>>,
     },
@@ -977,6 +981,11 @@ impl Document {
             state["docs"]["sheets"] = sheets;
         }
         for (index, layer) in self.layers.iter().enumerate() {
+            let segments = layer.shape_segments();
+            if !segments.is_empty() {
+                state["layers"][index]["shape_segments"] = serde_json::to_value(segments)
+                    .expect("shape tween segments are JSON serializable");
+            }
             state["layers"][index]["onion"] = Value::Bool(layer.onion);
             if let Some(raster) = &layer.raster
                 && raster.sampled_frame.is_some()
@@ -1105,6 +1114,7 @@ impl Document {
                     transform: None,
                     raster: None,
                     typography: None,
+                    shape_cache: Default::default(),
                     keyframes: Vec::new(),
                     span: None,
                     opacity,
@@ -1374,6 +1384,7 @@ impl Document {
                 scale_y,
                 anchor_x,
                 anchor_y,
+                shape,
                 easing,
             } => {
                 self.set_key(
@@ -1388,6 +1399,7 @@ impl Document {
                         scale_y,
                         anchor_x,
                         anchor_y,
+                        shape,
                         easing,
                     },
                 )?;

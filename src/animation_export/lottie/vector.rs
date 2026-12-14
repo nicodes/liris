@@ -160,6 +160,9 @@ fn write_shape(
     {
         return Ok(());
     }
+    if layer.has_shape_keys() {
+        return Err(unsupported(layer, "animated shape keys"));
+    }
     if matches!(layer.kind, Shape::Raster) {
         return Err(unsupported(layer, "raster artwork or layer masks"));
     }

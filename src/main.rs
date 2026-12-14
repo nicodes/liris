@@ -951,10 +951,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             options.extend(video::KEY_PROPERTIES.iter().map(|&property| {
                 option(
                     property,
-                    if property == "opacity" {
-                        "unit-interval"
-                    } else {
-                        "number"
+                    match property {
+                        "opacity" => "unit-interval",
+                        "shape" => "tween-shape-json-object",
+                        _ => "number",
                     },
                     false,
                 )
@@ -964,7 +964,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             (
                 vec![layer()],
                 options,
-                "ID --frame N [--x X] [--y Y] [--opacity 0..1] [--rotation DEGREES] [--scale-x RATIO] [--scale-y RATIO] [--anchor-x X] [--anchor-y Y] [--ease CURVE | --easing JSON]",
+                "ID --frame N [--x X] [--y Y] [--opacity 0..1] [--rotation DEGREES] [--scale-x RATIO] [--scale-y RATIO] [--anchor-x X] [--anchor-y Y] [--shape JSON] [--ease CURVE | --easing JSON]",
                 "scene.json badge --frame 3 --x 8 --y 12 --rotation 90 --scale-x -1 --ease ease-out".into(),
             )
         }
@@ -976,7 +976,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     "values":video::KEY_PROPERTIES.iter().copied().chain(video::KEY_PROPERTY_ALIASES.iter().map(|&(_, field)| field)).collect::<Vec<_>>(),
                     "canonical_json_names":video::KEY_PROPERTY_ALIASES.iter().copied().collect::<std::collections::BTreeMap<_,_>>() }),
             ],
-            "ID --frame N [--property x|y|opacity|rotation|scale-x|scale-y|anchor-x|anchor-y]",
+            "ID --frame N [--property x|y|opacity|rotation|scale-x|scale-y|anchor-x|anchor-y|shape]",
             "scene.json badge --frame 15 --property scale-x".into(),
         ),
         "sample" => (
@@ -1861,6 +1861,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["minimum_edit_options"] = json!(1);
             description["mutually_exclusive"] = json!(["--ease", "--easing"]);
             description["easing"] = video::easing_help();
+            description["shape_key"] = video::shape_key_help();
             description["key_properties"] = json!(
                 video::KEY_PROPERTIES
                     .iter()
@@ -1878,15 +1879,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             });
             description["batch_example"] = json!([
                 {"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1,"easing":{"x":"ease-in","y":"hold"}},
-                {"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6}
+                {"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6},
+                video::shape_key_help()["set_example"]
             ]);
         }
         "remove-key" => {
+            description["shape_key"] = video::shape_key_help();
             description["behavior"] = json!(
                 "Removes the whole key at the frame unless --property names one channel. Scale and anchor property names accept hyphens or underscores. Removing a channel also removes its easing."
             );
             description["batch_example"] = json!([
-                {"op":"remove_key","id":"badge","frame":15,"property":"scale_x"}
+                {"op":"remove_key","id":"badge","frame":15,"property":"scale_x"},
+                video::shape_key_help()["remove_example"]
             ]);
         }
         "sample" => {
@@ -2146,7 +2150,7 @@ fn help(workspace: Workspace) -> Value {
         help["layer_timing"] = video::span_help();
         help["onion"] = video::onion::help();
         help["timeline_options"] = json!(
-            "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale and anchor. Add --ease or --easing to change interpolation independently by channel. Use sample or render --frame N to evaluate the result. Use render --format apng, gif, or sequence for a frame range. Default inspect and exports use the base artwork."
+            "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale, anchor and shape. Add --ease or --easing to change interpolation independently by channel. Use sample or render --frame N to evaluate the result. Use render --format apng, gif, or sequence for a frame range. Default inspect and exports use the base artwork."
         );
     }
     if workspace == Workspace::Video {
@@ -2280,7 +2284,7 @@ fn props(args: &[String]) -> Result<Value> {
             "fill" | "fill-rule" | "stroke" | "d" | "name" | "blend" | "property" | "ease" => {
                 json!(v)
             }
-            "gradient" | "stroke-style" | "easing" => {
+            "gradient" | "stroke-style" | "easing" | "shape" => {
                 let object = serde_json::from_str::<Value>(v)
                     .map_err(|error| format!("Invalid --{k} JSON: {error}"))?;
                 if !object.is_object() {

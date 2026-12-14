@@ -242,6 +242,29 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
                 }
             }
         }
+        let mut previous_shape = None;
+        for key in layer.keyframes.iter().filter(|key| key.shape.is_some()) {
+            if let Some(prior) = previous_shape {
+                let prior: &crate::timeline::Keyframe = prior;
+                if prior.shape != key.shape {
+                    mark_change(
+                        &mut changes,
+                        layer,
+                        from,
+                        to,
+                        prior.frame,
+                        key.frame,
+                        KeyProperty::Shape
+                            .easing(prior)
+                            .is_some_and(|curve| curve.is_hold()),
+                    );
+                }
+            }
+            if key.frame >= to {
+                break;
+            }
+            previous_shape = Some(key);
+        }
         for channel in KeyProperty::ALL {
             let mut previous: Option<(u32, f64, bool)> = None;
             for key in &layer.keyframes {
@@ -251,15 +274,7 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
                 if let Some((start, prior, held)) = previous
                     && prior != value
                 {
-                    let mut begin = (if held { key.frame } else { start + 1 }).max(from + 1);
-                    let mut end = key.frame.min(to);
-                    if let Some(span) = layer.span {
-                        begin = begin.max(span.start);
-                        end = end.min(span.end - 1);
-                    }
-                    if begin <= end {
-                        changes[(begin - from) as usize..=(end - from) as usize].fill(true);
-                    }
+                    mark_change(&mut changes, layer, from, to, start, key.frame, held);
                 }
                 if key.frame >= to {
                     break;
@@ -286,6 +301,26 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
         }
     }
     holds
+}
+
+fn mark_change(
+    changes: &mut [bool],
+    layer: &crate::Layer,
+    from: u32,
+    to: u32,
+    start: u32,
+    stop: u32,
+    held: bool,
+) {
+    let mut begin = (if held { stop } else { start + 1 }).max(from + 1);
+    let mut end = stop.min(to);
+    if let Some(span) = layer.span {
+        begin = begin.max(span.start);
+        end = end.min(span.end - 1);
+    }
+    if begin <= end {
+        changes[(begin - from) as usize..=(end - from) as usize].fill(true);
+    }
 }
 
 fn hold_delays(mut frames: u32, (numerator, denominator): (u16, u16)) -> Vec<(u16, u16)> {
