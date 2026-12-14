@@ -18,7 +18,7 @@ use crate::{
     animation_export::AnimationPlan,
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     docs::SheetImport,
-    raster::{AssetRecord, Assets, Placement},
+    raster::{AssetRecord, Assets, Placement, SequencePlacement},
     sculpt::{MeshPool, MeshRecord, ObjPlacement, SculptRenderOptions, TexturePlacement},
     typography::{FontPool, FontRecord, LayoutValidation, MAX_LAYOUT_WORK},
 };
@@ -346,6 +346,7 @@ impl TryFrom<Vec<Value>> for EditBatch {
 pub enum ProjectEdit {
     Batch(EditBatch),
     PlacePng(Placement),
+    PlaceSequence(SequencePlacement),
     PlaceWav(WavPlacement),
     PlaceObj(ObjPlacement),
     SetTexture(TexturePlacement),
@@ -386,6 +387,19 @@ impl ProjectEdit {
     pub fn place_png(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, ProjectError> {
         Placement::new(bytes, id, x, y)
             .map(Self::PlacePng)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares numbered PNGs for an embedded video sequence on the existing timeline.
+    pub fn place_sequence(
+        frames: &[(String, Vec<u8>)],
+        id: &str,
+        start: u32,
+        x: f64,
+        y: f64,
+    ) -> Result<Self, ProjectError> {
+        SequencePlacement::new(frames, id, start, x, y)
+            .map(Self::PlaceSequence)
             .map_err(ProjectError::InvalidEdit)
     }
 
@@ -639,6 +653,16 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_raster(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlaceSequence(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_sequence(placement)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past
@@ -1391,6 +1415,56 @@ mod tests {
         assert_eq!(undone.document.inspect(), initial.document.inspect());
         let redone = file.update(Some(2), ProjectEdit::Redo).unwrap();
         assert_eq!(redone.document.inspect(), view);
+    }
+
+    #[test]
+    fn placed_sequence_embeds_all_frames_and_survives_undo_redo() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("sequence.json");
+        let file = ProjectFile::new(&path);
+        let doc = Document::new(8, 4).unwrap();
+        file.create(doc).unwrap();
+        let red = crate::png_render::encode_png(1, 1, vec![255, 0, 0, 255]).unwrap();
+        let green = crate::png_render::encode_png(1, 1, vec![0, 255, 0, 255]).unwrap();
+        let inputs = vec![
+            ("f03.png".into(), red.clone()),
+            ("f01.png".into(), red),
+            ("f02.png".into(), green),
+        ];
+        let edit = || ProjectEdit::place_sequence(&inputs, "take", 4, 1.0, 1.0).unwrap();
+        assert!(matches!(
+            file.update(Some(0), edit()),
+            Err(ProjectError::InvalidEdit(_))
+        ));
+        assert_eq!(file.read().unwrap().revision, 0);
+        file.update(
+            Some(0),
+            batch(vec![
+                serde_json::json!({"op":"set_timeline","fps":12,"frames":7}),
+            ]),
+        )
+        .unwrap();
+        let placed = file.update(Some(1), edit()).unwrap();
+        assert_eq!(placed.revision, 2);
+        drop(inputs);
+        let reopened = file.read().unwrap();
+        assert_eq!(reopened.document.inspect(), placed.document.inspect());
+        let value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(value["assets"].as_array().unwrap().len(), 2);
+        let sample = reopened.document.sample_frame(5).unwrap();
+        let asset = sample["layers"][0]["raster"]["frame_asset"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            sample["layers"][0]["span"],
+            serde_json::json!({"start":4,"end":7})
+        );
+        assert!(reopened.document.asset_png(asset).is_some());
+        let undo = file.update(Some(2), ProjectEdit::Undo).unwrap();
+        assert!(undo.document.asset_png(asset).is_none());
+        let redo = file.update(Some(3), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), placed.document.inspect());
+        assert_eq!(redo.document.sample_frame(5).unwrap(), sample);
     }
 
     fn raster_png() -> Vec<u8> {

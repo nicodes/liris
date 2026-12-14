@@ -120,6 +120,7 @@ impl Document {
             .raster
             .as_ref()
             .ok_or_else(|| format!("layer {:?} is not a raster", stroke.id))?;
+        destination.require_editable_pixels()?;
         let source = if let Some(id) = &stroke.source_layer {
             self.layers[self.layer_index(id)?]
                 .raster

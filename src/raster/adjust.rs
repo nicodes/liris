@@ -84,6 +84,7 @@ impl Document {
             .as_mut()
             .ok_or_else(|| format!("layer {id:?} is not a raster"))?;
 
+        raster.require_editable_pixels()?;
         let previous = if matches!(adjustment, Adjustment::Reset {}) {
             let Some(original) = raster.original.take() else {
                 return Ok(());

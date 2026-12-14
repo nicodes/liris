@@ -9142,3 +9142,173 @@ fn video_span_verbs_resample_keys_and_split_shared_layer_history() {
     );
     assert_eq!(fs::read(&path).unwrap(), grouped);
 }
+
+#[test]
+fn video_places_numbered_png_sequence_and_keeps_source_mapping_through_span_edits() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let scene = workspace.0.join("frames");
+    fs::create_dir_all(scene.join("ignored")).unwrap();
+    fs::write(scene.join("ignored/shot_004.png"), b"ignored subdirectory").unwrap();
+    fs::write(scene.join("readme.txt"), b"ignored extension").unwrap();
+    for (name, color) in [
+        ("shot_003.png", [0, 0, 255, 255]),
+        ("shot_001.png", [255, 0, 0, 255]),
+        ("shot_002.PNG", [0, 255, 0, 255]),
+    ] {
+        fs::write(scene.join(name), support::photo_png(color)).unwrap();
+    }
+    video(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    workspace.workspace_fails("video", &["place-sequence", PROJECT, "motion", "frames"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "6"]);
+    let help = video(&["describe", "place-sequence"]);
+    assert!(
+        help["sequence"]["behavior"]
+            .as_str()
+            .unwrap()
+            .contains("case-sensitive prefix")
+    );
+    let sample_help = video(&["describe", "sample"]);
+    assert_eq!(
+        sample_help["sequence_assets"],
+        help["sequence"]["sample_assets"]
+    );
+    assert!(sample_help["sequence_assets"].get("raster.asset").is_some());
+    assert!(
+        sample_help["sequence_assets"]
+            .get("raster.frame_asset")
+            .is_some()
+    );
+    let clear_help = video(&["describe", "clear-span"]);
+    assert!(
+        clear_help["behavior"]
+            .as_str()
+            .unwrap()
+            .contains("footage within the timeline")
+    );
+    assert_eq!(help["sequence"]["maximum_frames"], 128);
+    assert_eq!(
+        help["sequence"]["maximum_total_png_bytes"],
+        16 * 1024 * 1024
+    );
+    assert_eq!(
+        video(&["help"])["commands"]["place-sequence"],
+        help["syntax"]
+    );
+    assert_eq!(
+        video(&[
+            "place-sequence",
+            PROJECT,
+            "motion",
+            "frames",
+            "--start",
+            "2",
+            "--x",
+            "4",
+            "--y",
+            "3",
+            "--if-revision",
+            "1"
+        ]),
+        json!({"revision":2,"action":"place-sequence"})
+    );
+    let state = video(&["inspect", PROJECT]);
+    assert_eq!(state["selection"], "motion");
+    assert_eq!(state["layers"][0]["span"], json!({"start":2,"end":5}));
+    let sequence = &state["layers"][0]["raster"]["sequence"];
+    assert_eq!(sequence["start"], 2);
+    assert_eq!(sequence["frames"].as_array().unwrap().len(), 3);
+    assert_eq!(state["layers"][0]["raster"]["asset"], sequence["frames"][0]);
+
+    let pixel = |frame| {
+        let output = workspace
+            .workspace_command("video", &["render", PROJECT, "-", "--frame", frame])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let (width, _, rgba) = decode_rgba_png(&output.stdout);
+        let start = (3 * width as usize + 4) * 4;
+        rgba[start..start + 4].to_vec()
+    };
+    assert_eq!(pixel("1"), [0, 0, 0, 0]);
+    assert_eq!(pixel("2"), [255, 0, 0, 255]);
+    assert_eq!(pixel("3"), [0, 255, 0, 255]);
+    assert_eq!(pixel("4"), [0, 0, 255, 255]);
+    assert_eq!(pixel("5"), [0, 0, 0, 0]);
+    let sampled = video(&["sample", PROJECT, "--frame", "4"]);
+    assert_eq!(
+        sampled["layers"][0]["raster"]["frame_asset"],
+        sequence["frames"][2]
+    );
+    assert_eq!(
+        sampled["layers"][0]["raster"]["asset"],
+        sequence["frames"][0]
+    );
+    video(&["set-span", PROJECT, "motion", "--start", "3", "--end", "4"]);
+    assert_eq!(pixel("2"), [0, 0, 0, 0]);
+    assert_eq!(pixel("3"), [0, 255, 0, 255]);
+    video(&["move-span", PROJECT, "motion", "--start", "1"]);
+    assert_eq!(pixel("1"), [0, 255, 0, 255]);
+    assert_eq!(
+        video(&["inspect", PROJECT, "motion"])["raster"]["sequence"]["start"],
+        0
+    );
+    video(&["clear-span", PROJECT, "motion"]);
+    assert_eq!(pixel("0"), [255, 0, 0, 255]);
+    assert_eq!(pixel("2"), [0, 0, 255, 255]);
+    assert_eq!(pixel("3"), [0, 0, 0, 0]);
+
+    let path = workspace.0.join(PROJECT);
+    let persisted = fs::read(&path).unwrap();
+    let invalid: &[&[&str]] = &[
+        &["place-sequence", PROJECT, "late", "frames", "--start", "4"],
+        &[
+            "place-sequence",
+            PROJECT,
+            "late",
+            "frames",
+            "--if-revision",
+            "1",
+        ],
+        &["place-sequence", PROJECT, "motion", "frames"],
+        &["place-sequence", PROJECT, "bad", "frames", "--x", "NaN"],
+        &[
+            "place-sequence",
+            PROJECT,
+            "bad",
+            "frames",
+            "--start",
+            "3",
+            "--start",
+            "2",
+        ],
+    ];
+    for args in invalid {
+        workspace.workspace_fails("video", args);
+        assert_eq!(fs::read(&path).unwrap(), persisted);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(scene.join("shot_003.png"), scene.join("shot_004.png")).unwrap();
+        workspace.workspace_fails("video", &["place-sequence", PROJECT, "linked", "frames"]);
+        fs::remove_file(scene.join("shot_004.png")).unwrap();
+        std::os::unix::fs::symlink(&scene, workspace.0.join("linked-frames")).unwrap();
+        workspace.workspace_fails(
+            "video",
+            &["place-sequence", PROJECT, "linked", "linked-frames"],
+        );
+        assert_eq!(fs::read(&path).unwrap(), persisted);
+    }
+    let oversized = fs::File::create(scene.join("shot_004.png")).unwrap();
+    oversized.set_len(16 * 1024 * 1024 + 1).unwrap();
+    workspace.workspace_fails("video", &["place-sequence", PROJECT, "too-big", "frames"]);
+    assert_eq!(fs::read(&path).unwrap(), persisted);
+    video(&["undo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(pixel("0"), [0, 0, 0, 0]);
+    video(&["redo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(pixel("0"), [255, 0, 0, 255]);
+}

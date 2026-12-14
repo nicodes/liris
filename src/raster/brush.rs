@@ -439,6 +439,7 @@ impl Document {
             .raster
             .as_ref()
             .ok_or_else(|| format!("layer {:?} is not a raster", stroke.id))?;
+        raster.require_editable_pixels()?;
         let settings = &stroke.settings;
         settings.validate()?;
         let color = paint_color(&stroke.color)?;

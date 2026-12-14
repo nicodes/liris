@@ -23,8 +23,13 @@ mod clone_stamp;
 pub(crate) use brush::Stroke;
 pub(crate) use clone_stamp::CloneStroke;
 mod jpeg;
+mod sequence;
 pub(crate) use adjust::Adjustment;
 pub use jpeg::JPEG_IMPORT_MAX_BYTES;
+pub use sequence::{
+    SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
+};
+pub(crate) use sequence::{Sequence, SequencePlacement};
 
 /// Maximum compressed size for a PNG accepted by Photo.
 pub const PNG_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -46,6 +51,14 @@ pub(super) struct Raster {
     original: Option<String>,
     pub(super) width: u32,
     pub(super) height: u32,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) sequence: Option<Sequence>,
+    #[serde(skip)]
+    pub(super) sampled_frame: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -182,6 +195,8 @@ impl Assets {
         let raster = Raster {
             asset: digest(&image.png),
             original: None,
+            sequence: None,
+            sampled_frame: None,
             width: image.width,
             height: image.height,
         };
@@ -261,10 +276,21 @@ fn validate_dimensions(width: u32, height: u32) -> Result<(), String> {
 
 impl Raster {
     pub(super) fn validate(&self) -> Result<(), String> {
+        validate_dimensions(self.width, self.height)?;
         if self.references().any(|asset| !valid_digest(asset)) {
             return Err("invalid raster asset digest".into());
         }
-        validate_dimensions(self.width, self.height)
+        if let Some(sequence) = &self.sequence {
+            if !(SEQUENCE_MIN_FRAMES..=SEQUENCE_MAX_FRAMES).contains(&sequence.frames.len())
+                || sequence.frames.first() != Some(&self.asset)
+                || self.original.is_some()
+                || self.pixels() * sequence.frames.len() as u64 > SEQUENCE_MAX_PIXELS
+            {
+                return Err("invalid PNG sequence raster metadata".into());
+            }
+            sequence.bounds()?;
+        }
+        Ok(())
     }
 
     pub(super) fn into_layer(self, id: String, x: f64, y: f64) -> Layer {
@@ -298,7 +324,26 @@ impl Raster {
     }
 
     fn references(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.asset.as_str()).chain(self.original.as_deref())
+        std::iter::once(self.asset.as_str())
+            .chain(self.original.as_deref())
+            .chain(
+                self.sequence
+                    .iter()
+                    .flat_map(|sequence| sequence.frames.iter().map(String::as_str)),
+            )
+    }
+
+    pub(super) fn display_asset(&self) -> &str {
+        self.sampled_frame
+            .and_then(|index| self.sequence.as_ref()?.frames.get(index))
+            .map_or(self.asset.as_str(), String::as_str)
+    }
+
+    fn require_editable_pixels(&self) -> Result<(), String> {
+        if self.sequence.is_some() {
+            return Err("PNG sequence frames cannot be edited as individual raster pixels".into());
+        }
+        Ok(())
     }
 
     pub(super) fn pixels(&self) -> u64 {
@@ -533,6 +578,8 @@ impl Placement {
         let raster = Raster {
             asset: digest(&image.png),
             original: None,
+            sequence: None,
+            sampled_frame: None,
             width: image.width,
             height: image.height,
         };
@@ -692,14 +739,15 @@ impl Document {
             .filter_map(|layer| layer.raster.as_ref())
             .enumerate()
         {
-            if bindings.contains_key(&raster.asset) {
+            let asset = raster.display_asset();
+            if bindings.contains_key(asset) {
                 continue;
             }
             let mut id = format!("_liris_raster_{index}");
             while ids.contains(id.as_str()) {
                 id.push('_');
             }
-            bindings.insert(raster.asset.clone(), id);
+            bindings.insert(asset.to_owned(), id);
         }
         if bindings.is_empty() {
             return bindings;
@@ -734,7 +782,7 @@ impl Document {
 impl Layer {
     pub(super) fn write_raster_svg(&self, output: &mut String, ids: &RasterIds) {
         let raster = self.raster.as_ref().expect("validated raster layer");
-        let image_id = &ids[&raster.asset];
+        let image_id = &ids[raster.display_asset()];
         write!(
             output,
             "  <use id=\"{}\" href=\"#{image_id}\" opacity=\"{}\" transform=\"",

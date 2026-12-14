@@ -61,7 +61,10 @@ use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 use raster::{Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, Raster, Stroke};
-pub use raster::{JPEG_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES};
+pub use raster::{
+    JPEG_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES,
+    SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
+};
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use sculpt::{
     OBJ_IMPORT_MAX_BYTES, ObjPlacement, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS,
@@ -878,6 +881,12 @@ impl Document {
             state["docs"]["sheets"] = sheets;
         }
         for (index, layer) in self.layers.iter().enumerate() {
+            if let Some(raster) = &layer.raster
+                && raster.sampled_frame.is_some()
+            {
+                state["layers"][index]["raster"]["frame_asset"] =
+                    Value::String(raster.display_asset().to_owned());
+            }
             if layer.empty_path_text() {
                 state["layers"][index]["typography"]["empty"] = Value::Bool(true);
             }

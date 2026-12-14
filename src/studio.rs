@@ -173,6 +173,17 @@ fn merge_routes_help() -> Value {
     })
 }
 
+fn sequence_upload_help() -> Value {
+    json!({
+        "route":"POST [PROJECT_PREFIX]/place-sequence",
+        "maximum_json_bytes":crate::video::sequence::UPLOAD_MAX_BYTES,
+        "media_type":JSON,
+        "request":{"revision":"integer","id":"new-layer-id","start":0,"x":0,"y":0,
+                   "frames":[{"name":"frame_00001.png","png":"standard padded base64 PNG"}]},
+        "scope":crate::video::sequence::help()
+    })
+}
+
 fn docs_routes_help() -> Value {
     json!({
         "import":"POST /import-txt",
@@ -256,6 +267,7 @@ pub(super) fn help() -> Value {
             "default_background":"#ffffff",
             "maximum_bytes":liris::JPEG_MAX_BYTES
         },
+        "sequence_upload":sequence_upload_help(),
         "timeline_edits":{
             "route":"POST [PROJECT_PREFIX]/apply",
             "set_key_example":{"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6},
@@ -953,6 +965,20 @@ impl Studio {
                     self.library.create(name, document)?,
                 ))
             }
+            Post::PlaceSequence(project) => {
+                let upload: crate::video::sequence::Upload =
+                    decode(&body, "Expected PNG sequence placement details")?;
+                let revision = upload.revision;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = upload.edit().map_err(render_error)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"place-sequence"}),
+                ))
+            }
             Post::PlaceRaster(format, project, options) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let edit = format
@@ -1130,6 +1156,7 @@ enum Post {
     ImportOra,
     ImportRaster(RasterInput),
     PlaceRaster(RasterInput, Option<String>, PlaceOptions),
+    PlaceSequence(Option<String>),
     ImportWav,
     ImportTxt,
     ImportDocx,
@@ -1212,6 +1239,12 @@ impl Post {
                         id.map(str::to_owned),
                         parse_import_sheet_query(query)?,
                     ));
+                }
+                if operation == "place-sequence" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Sequence placement takes JSON options"));
+                    }
+                    return Ok(Self::PlaceSequence(id.map(str::to_owned)));
                 }
                 if operation == "place-wav" {
                     let options = parse_wav_query(query, WavOperation::Place)?;
@@ -2049,7 +2082,7 @@ fn response(status: StatusCode, media: &'static str, bytes: impl Into<Bytes>) ->
         HeaderValue::from_static("same-origin"),
     );
     headers.insert("content-security-policy", HeaderValue::from_static(
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     ));
     reply
 }
@@ -2147,6 +2180,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             WAV,
             WAV_IMPORT_MAX_BYTES,
             "Choose a valid WAV upload within the input byte limit",
+        ),
+        Post::PlaceSequence(..) => (
+            JSON,
+            crate::video::sequence::UPLOAD_MAX_BYTES,
+            "Expected PNG sequence JSON of at most 24 MiB",
         ),
         Post::Edit(..) => (JSON, EDIT_LIMIT, "Expected a JSON body of at most 32 MiB"),
     };

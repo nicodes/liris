@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ac59a8fe29d95642b2c2ab05bf4ff670ece7684a3b3c34eeeee5eea9ac72bc43 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 798248c6ac721a356a4e9bb2d9178f8f190dbc94336591ebb0eb9f70a28c52a4 -->
 
 # Liris
 
@@ -457,6 +457,27 @@ GIF stores one image per frame with a palette of up to 256 colors. A transparent
 GIF delays use hundredths of a second. Liris rounds the accumulated time at each frame boundary. Above 50 fps, GIF keeps every frame and plays at 50 fps, so the animation lasts longer. Use APNG for the original speed. GIF accepts a play count of 0 for continuous playback or 1 through 65,536 for a finite number of plays.
 
 A single animated export accepts up to 600 frames, 240 million output pixels and 240 million input image pixels across the range. The usual per-frame PNG limits apply. GIF and APNG files are limited to 32 MiB each. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data and blend processing. Each additional pixel processed for hue, saturation, color or luminosity counts as one byte toward that budget. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo accepts JPEGs, static PNGs and layered OpenRaster files.
+
+### Place a PNG sequence in Video
+
+Add a run of numbered images to an existing timeline as one layer. In Studio choose **Place PNGs**, select the files together and choose where the first frame should appear. The dialog starts at the playhead. The CLI reads PNG files directly inside a directory. Position defaults to the top left and the CLI start frame defaults to zero.
+
+This example uses the four numbered frames exported above. It places them on frames 2 through 5 and cuts before frame 4.
+
+```sh
+liris video new edit.json --width 144 --height 96
+liris video set-timeline edit.json --fps 12 --frames 12
+liris video place-sequence edit.json shot sequence --start 2 --if-revision 1
+liris video split-layer edit.json shot closeup --frame 4
+liris video move-span edit.json closeup --start 7
+liris video sample edit.json --frame 7
+```
+
+Use 2 to 128 same-size PNGs. Names must share a prefix and finish with consecutive numbers before the PNG extension. Frame numbers can start anywhere. The order is numeric, so `shot9.png` precedes `shot10.png`. The whole run must fit the timeline at one image per frame. The input files together and the unique normalized images each have a 16 MiB limit. The combined decoded area can be at most 72 million pixels, subject to the shared project asset limits.
+
+The project embeds its frames, so moving the source directory is safe after placement. Inspect `raster.sequence.frames` for the ordered image IDs and `raster.sequence.start` for the timeline position of the first source image. A trimmed sequence can move far enough left that its source starts before zero. Use `sample` to read the displayed image ID in `raster.frame_asset` at an active frame. The base artwork uses the first image.
+
+Trimming keeps the hidden source frames. Clearing a range restores the available footage within the timeline. A split shares the source and keeps two independent ranges. To edit a single image in Photo, render the frame and import that PNG. Painting directly on a sequence, adjusting its pixels and exporting it as OpenRaster are unsupported.
 
 ## Edit and mix WAV clips
 

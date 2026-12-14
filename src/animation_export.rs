@@ -215,6 +215,22 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
                     changes[(boundary - from) as usize] = true;
                 }
             }
+            if let Some(sequence) = layer
+                .raster
+                .as_ref()
+                .and_then(|raster| raster.sequence.as_ref())
+            {
+                let first = (from + 1).max(span.start + 1);
+                let last = to.min(span.end - 1);
+                for frame in first..=last {
+                    if let Some(index) = sequence.index_at(frame)
+                        && index > 0
+                        && sequence.frames[index] != sequence.frames[index - 1]
+                    {
+                        changes[(frame - from) as usize] = true;
+                    }
+                }
+            }
         }
         for channel in KeyProperty::ALL {
             let mut previous: Option<(u32, f64, bool)> = None;

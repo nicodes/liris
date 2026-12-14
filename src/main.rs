@@ -808,6 +808,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "--fps FPS --frames N",
             "scene.json --fps 12 --frames 24".into(),
         ),
+        "place-sequence" => (
+            vec![argument("id","new-layer-id",true),argument("directory","png-sequence-directory",true)],
+            vec![
+                json!({"name":"--start","type":"zero-based-frame","required":false,"default":0}),
+                json!({"name":"--x","type":"number","required":false,"default":0}),
+                json!({"name":"--y","type":"number","required":false,"default":0}),
+            ],
+            "ID DIRECTORY [--start N] [--x X] [--y Y]",
+            "scene.json walk walk-frames --start 12 --x 16 --y 24".into(),
+        ),
         "set-span" => (
             vec![layer()],
             vec![option("start","zero-based-frame",true),option("end","exclusive-end-frame",true)],
@@ -1587,6 +1597,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["behavior"] = json!("Sets the project frame rate and total frame count.");
             description["batch_example"] = json!([{"op":"set_timeline","fps":12,"frames":24}]);
         }
+        "place-sequence" => {
+            description["sequence"] = video::sequence::help();
+            description["directory_scope"] = json!(
+                "Reads only regular PNG files directly in the directory. Does not traverse subdirectories or follow symbolic links."
+            );
+            description["revision_behavior"] =
+                json!("Places and selects one layer in one undoable edit.");
+        }
         "set-span" | "clear-span" | "move-span" | "split-layer" => {
             let (example, behavior) = match verb {
                 "set-span" => (
@@ -1595,7 +1613,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ),
                 "clear-span" => (
                     "clear_example",
-                    "Restores an unlocked layer to the full timeline and preserves its keys.",
+                    "Clears a span and preserves keys. Ordinary layers become active throughout the timeline. Sequences restore their available footage within the timeline.",
                 ),
                 "move-span" => (
                     "move_example",
@@ -1646,6 +1664,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             ]);
         }
         "sample" => {
+            description["sequence_assets"] = video::sequence::asset_help();
             description["behavior"] = json!(
                 "Returns the evaluated layer properties along with timeline metadata, frame, and revision. A layer with transform keys also reports its sampled rotation, scale_x, scale_y, anchor_x, and anchor_y in motion. Requires an existing timeline and a frame below its frame count."
             );
@@ -1855,6 +1874,7 @@ fn help(workspace: Workspace) -> Value {
         );
     }
     if workspace == Workspace::Video {
+        help["image_sequence"] = video::sequence::help();
         help["sound_options"] = json!(
             "Use bounce to export the project's audio mix for an inclusive video frame range. Choose 16-bit PCM, 24-bit PCM, or 32-bit float with --bit-depth."
         );
@@ -2503,7 +2523,7 @@ fn run() -> Result<Option<Value>> {
         (0..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
-    } else if op == "place" {
+    } else if matches!(op.as_str(), "place" | "place-sequence") {
         let start = if workspace == Workspace::Sculpt { 1 } else { 2 };
         (start..input.len())
             .step_by(2)
@@ -2716,6 +2736,7 @@ fn run() -> Result<Option<Value>> {
         ("undo", []) => ProjectEdit::Undo,
         ("redo", []) => ProjectEdit::Redo,
         ("set-texture", _) => sculpt_cli::set_texture(args)?,
+        ("place-sequence", _) => video::sequence::place(args)?,
         ("place", _) if workspace == Workspace::Sculpt => sculpt_cli::place(args)?,
         ("place", _) if workspace == Workspace::Audio => audio::place(args)?,
         ("place", _) => photo::place(args)?,

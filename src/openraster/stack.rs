@@ -467,6 +467,9 @@ impl<'a> Exporter<'a> {
             }
         };
         let (x, y) = (offset(layer.x + tx)?, offset(layer.y + ty)?);
+        if raster.sequence.is_some() {
+            return Err("OpenRaster cannot preserve a PNG sequence layer".into());
+        }
         let asset = raster.asset.as_str();
         let index = if let Some(&index) = self.sources.get(asset) {
             index

@@ -239,6 +239,7 @@ fn boots_on_loopback_and_serves_assets_and_compatible_project_metadata() {
     ] {
         assert!(headers.contains(&format!("{name}: {value}")), "{headers}");
     }
+    assert!(headers.contains("; img-src 'self' data: blob:; object-src 'none';"));
     for path in [
         "/app.js",
         "/style.css",
@@ -4809,4 +4810,129 @@ fn studio_timed_layer_operations_share_cli_visibility_and_atomicity() {
     assert_eq!(studio.get("/state").json()["layers"], state["layers"]);
     assert_eq!(timed(3), 255);
     assert_eq!(timed(5), 0);
+}
+
+#[test]
+fn studio_places_png_sequence_from_base64_and_shares_cli_frame_output() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"set_timeline","fps":12,"frames":4}
+            ]}),
+        )
+        .assert_status(200);
+    let frames = json!([
+        {"name":"tile002.PNG","png":STANDARD.encode(support::photo_png([220,30,0,255]))},
+        {"name":"tile001.png","png":STANDARD.encode(support::photo_png([15,70,230,255]))}
+    ]);
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":1,"id":"motion","frames":frames}),
+        )
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    let layer = &state["layers"][0];
+    assert_eq!(state["selection"], "motion");
+    assert_eq!(layer["span"], json!({"start":0,"end":2}));
+    let digest = layer["raster"]["sequence"]["frames"][1].as_str().unwrap();
+    studio
+        .get(&format!("/assets/{digest}.png"))
+        .assert_status(200);
+
+    for (frame, rgba) in [
+        (0, [15, 70, 230, 255]),
+        (1, [220, 30, 0, 255]),
+        (2, [0, 0, 0, 0]),
+    ] {
+        let response = studio.get(&format!("/export.png?frame={frame}"));
+        response.assert_status(200);
+        let decoded = resvg::tiny_skia::Pixmap::decode_png(&response.body).unwrap();
+        assert_eq!(&decoded.data()[..4], &rgba);
+        let cli = workspace
+            .liris()
+            .args([
+                "video",
+                "render",
+                "main.json",
+                "-",
+                "--frame",
+                &frame.to_string(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(cli.stdout, response.body);
+    }
+
+    let persisted = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":1,"id":"late","frames":frames}),
+        )
+        .assert_status(409);
+    studio
+        .post("/place-sequence", json!({"id":"late","frames":frames}))
+        .assert_status(400);
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":2,"id":"late","frames":frames,"x":null}),
+        )
+        .assert_status(400);
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":2,"id":"late","frames":frames,"unknown":false}),
+        )
+        .assert_status(400);
+    studio
+        .post(
+            "/place-sequence?revision=2",
+            json!({"revision":2,"id":"late","frames":frames}),
+        )
+        .assert_status(400);
+    let mut bad = frames.clone();
+    bad[0]["name"] = json!("tile003.png");
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":2,"id":"gap","frames":bad}),
+        )
+        .assert_status(422);
+    bad = frames.clone();
+    bad[0]["png"] = json!("not padded base64!");
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":2,"id":"invalid","frames":bad}),
+        )
+        .assert_status(422);
+    bad = frames.clone();
+    bad[0]["name"] = json!("../tile002.png");
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":2,"id":"traversal","frames":bad}),
+        )
+        .assert_status(422);
+    studio.raw(&format!(
+        "POST /place-sequence HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/json\r\nContent-Length: 25165825\r\n\r\n",
+        studio.authority
+    ),b"").assert_status(400);
+    assert_eq!(fs::read(&studio.project).unwrap(), persisted);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["layers"], json!([]));
 }

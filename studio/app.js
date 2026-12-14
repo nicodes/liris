@@ -544,6 +544,7 @@ function mount() {
     view.scrollLeft = audioLength() ? $('#audio-grid').clientWidth * audioPosition() / audioLength() - view.clientWidth / 2 : 0
   })
   setupPngExport()
+  setupVideoSequence()
   setupVideoWav()
   setupAudioBounce()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
@@ -1015,6 +1016,10 @@ function rasterAdjustments(layer) {
   const pending = adjustmentDraft?.id === layer.id ? adjustmentDraft : null
   const revision = pending?.revision ?? doc.revision
   const stale = revision !== doc.revision
+  if (layer.raster.sequence) return `<section class="block raster-adjustments" aria-label="PNG sequence">
+    <h3>PNG sequence</h3>
+    <p class="muted">${layer.raster.sequence.frames.length} frames. Edit timing in Video. Painting, erasing, cloning onto this layer, and pixel adjustments are unavailable.</p>
+  </section>`
   return `<section class="block raster-adjustments" aria-label="Image adjustments">
     <h3>Adjustments</h3>
     <form data-raster-adjust="${layer.id}" data-revision="${revision}">
@@ -2205,6 +2210,7 @@ function videoTransport() {
       <button type="button" data-action="video-mute" aria-label="Mute preview audio" aria-pressed="false">${icon('waves')}Sound</button>
       <span id="video-sound-status" class="muted" role="status"></span>
       <span class="spacer"></span>
+      <button type="button" data-action="video-sequence-open" aria-label="Place PNG sequence">${icon('file-image')}Place PNGs</button>
       <button type="button" id="video-wav-settings" popovertarget="video-wav-export" aria-haspopup="dialog"
         aria-label="Export Video WAV">${icon('download')}Export WAV</button>
     </div>
@@ -2228,6 +2234,7 @@ function videoTransport() {
         </div>
       </form>
     </section>
+    ${videoSequenceDialog()}
     <div id="video-span-row" hidden>
       <button type="button" id="video-span-shortcut" data-action="video-span-controls" aria-label="Edit selected layer timing">
         ${icon('clock-3')}Layer timing <strong id="video-span-details"></strong>
@@ -2239,6 +2246,235 @@ function videoTransport() {
       <div id="video-markers" aria-label="Layer keyframes"></div>
     </div>
   </section>`
+}
+
+const sequenceMaxFiles = 128, sequenceMaxBytes = 16 * 1024 * 1024
+let sequencePlacement, sequencePlacing = false
+
+function videoSequenceDialog() {
+  return `<dialog id="video-sequence-dialog" aria-labelledby="video-sequence-heading">
+    <form id="video-sequence-form">
+      <h2 id="video-sequence-heading">Place PNG sequence</h2>
+      <p class="muted">Select consecutive numbered PNGs with matching dimensions. Studio places one image per frame.</p>
+      <label for="video-sequence-files">PNG frames</label>
+      <input type="file" id="video-sequence-files" accept=".png,image/png" multiple required>
+      <div class="video-sequence-position">
+        <label for="video-sequence-start">Start frame<input id="video-sequence-start" type="number" min="0" step="1" required></label>
+        <label for="video-sequence-x">X position<input id="video-sequence-x" type="number" step="any" required value="0"></label>
+        <label for="video-sequence-y">Y position<input id="video-sequence-y" type="number" step="any" required value="0"></label>
+      </div>
+      <output id="video-sequence-summary"></output>
+      <p id="video-sequence-error" role="alert" hidden></p>
+      <div class="video-sequence-actions">
+        <button type="button" data-action="video-sequence-cancel">Cancel</button>
+        <button type="button" data-action="video-sequence-review" hidden>Use current revision</button>
+        <button class="cta" type="submit" id="video-sequence-submit">Place sequence</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function sequencePlacementInput() {
+  const files = [...$('#video-sequence-files').files]
+  const bytes = files.reduce((total, file) => total + file.size, 0)
+  const start = $('#video-sequence-start').valueAsNumber
+  const x = $('#video-sequence-x').valueAsNumber, y = $('#video-sequence-y').valueAsNumber
+  let problem = ''
+  if (!doc.timeline) problem = 'Create a timeline before placing a sequence.'
+  else if (files.length < 2 || files.length > sequenceMaxFiles) problem = 'Choose 2–128 numbered PNG frames.'
+  else if (files.some(file => !/\.png$/i.test(file.name) || !file.size)) problem = 'Each frame must be a nonempty PNG file.'
+  else if (bytes > sequenceMaxBytes) problem = 'Choose frames totaling at most 16 MiB.'
+  else if (!Number.isInteger(start) || start < 0 || start + files.length > doc.timeline.frames) {
+    problem = `Choose a start that fits all ${files.length} frames in the timeline.`
+  } else if (!Number.isFinite(x) || !Number.isFinite(y)) problem = 'Enter finite X and Y positions.'
+  return {files, bytes, start, x, y, problem}
+}
+
+function sequencePlacementError(message) {
+  const error = $('#video-sequence-error')
+  error.textContent = message
+  error.hidden = !message
+}
+
+function syncSequencePlacement() {
+  const open = $('[data-action="video-sequence-open"]')
+  open.disabled = !doc.timeline || doc.timeline.frames < 2 || busy || sequencePlacing
+  open.title = open.disabled && !sequencePlacing && !busy ? 'Create a timeline with at least two frames' : 'Place PNG sequence'
+  if (!sequencePlacement) return
+  const {files, bytes, start, problem} = sequencePlacementInput()
+  const stale = sequencePlacement.conflict || sequencePlacement.revision !== doc.revision
+  const summary = $('#video-sequence-summary')
+  const size = bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KiB` : `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
+  summary.textContent = sequencePlacing ? 'Preparing and placing frames…' : !files.length
+    ? '2–128 frames, up to 16 MiB total.' : problem ||
+      `${files.length} frames · ${size} · Frames ${start}–${start + files.length - 1}`
+  $('#video-sequence-start').max = Math.max(0, (doc.timeline?.frames ?? 0) - Math.max(2, files.length))
+  $('#video-sequence-submit').disabled = Boolean(stale || problem || sequencePlacing || busy)
+  $('[data-action="video-sequence-cancel"]').disabled = sequencePlacing
+  $('[data-action="video-sequence-review"]').hidden = !stale || sequencePlacing
+  for (const input of $('#video-sequence-form').querySelectorAll('input')) input.disabled = sequencePlacing
+  if (stale && !sequencePlacing) sequencePlacementError('The project changed. Review the current revision to keep your selected frames and placement.')
+}
+
+function openVideoSequence() {
+  if (mode !== 'video' || !doc.timeline || doc.timeline.frames < 2 || busy || drag || sequencePlacing) return
+  stopVideo()
+  $('#video-sequence-form').reset()
+  $('#video-sequence-start').value = videoFrame
+  sequencePlacement = {revision: doc.revision}
+  sequencePlacementError('')
+  syncSequencePlacement()
+  $('#video-sequence-dialog').showModal()
+  $('#video-sequence-files').focus()
+}
+
+function sequenceFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}.`))
+    reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',') + 1))
+    reader.readAsDataURL(file)
+  })
+}
+
+async function placeVideoSequence(event) {
+  event.preventDefault()
+  const target = sequencePlacement
+  if (mode !== 'video' || !target || sequencePlacing || busy || target.conflict || target.revision !== doc.revision) return
+  const {files, start, x, y, problem} = sequencePlacementInput()
+  if (problem) { sequencePlacementError(problem); return }
+  const id = uniqueLayerId('sequence')
+  sequencePlacing = true
+  sequencePlacementError('')
+  syncSequencePlacement()
+  let placed = false
+  try {
+    const frames = []
+    for (const file of files) frames.push({name: file.name, png: await sequenceFileBase64(file)})
+    if (doc.revision !== target.revision) return
+    const response = await fetch(projectPrefix + '/place-sequence', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({revision: target.revision, id, start, x, y, frames})})
+    if (response.status === 409) target.conflict = true
+    await jsonReply(response)
+    placed = true
+    await reloadState()
+    $('#video-sequence-dialog').close()
+    if (mode === 'video') seekVideo(start)
+    say(`Placed ${frames.length} PNG frames.`)
+  } catch (error) {
+    if (placed) {
+      $('#video-sequence-dialog').close()
+      say('The sequence was placed. Refresh Studio to see the saved layer.')
+    } else sequencePlacementError(error.message || 'Could not place this sequence.')
+  } finally {
+    sequencePlacing = false
+    syncSequencePlacement()
+  }
+}
+
+async function reviewVideoSequence() {
+  const target = sequencePlacement
+  if (!target || sequencePlacing) return
+  try {
+    await reloadState()
+    if (target !== sequencePlacement) return
+    target.revision = doc.revision
+    target.conflict = false
+    sequencePlacementError('')
+    syncSequencePlacement()
+    $('#video-sequence-submit').focus()
+  } catch (error) {
+    sequencePlacementError(error.message)
+  }
+}
+
+function setupVideoSequence() {
+  const dialog = $('#video-sequence-dialog')
+  const form = $('#video-sequence-form')
+  dialog.addEventListener('cancel', event => { if (sequencePlacing) event.preventDefault() })
+  dialog.addEventListener('close', () => { sequencePlacement = null })
+  form.addEventListener('input', () => {
+    if (!sequencePlacement?.conflict && sequencePlacement?.revision === doc.revision) sequencePlacementError('')
+    syncSequencePlacement()
+  })
+  form.addEventListener('submit', placeVideoSequence)
+}
+
+// Preload nearby frames and hold the last displayed image only while a requested frame is loading.
+const sequenceCache = new Map(), sequencePending = new Set(), sequenceAttempts = new Map()
+const sequenceWanted = new Set(), sequenceAwaiting = new Set()
+const sequenceCacheMaxBytes = 24 * 1024 * 1024
+let sequenceCacheBytes = 0, sequenceDrawRequest = 0
+
+function makeRoomForSequenceFrame(size) {
+  const fits = () => sequenceCache.size < 24 && sequenceCacheBytes + size <= sequenceCacheMaxBytes
+  if (fits()) return true
+  const visible = new Set([...rasterNodes.values()].filter(item => item.node.isConnected).map(item => item.href))
+  for (const [asset, frame] of sequenceCache) {
+    if (visible.has(frame.url) || sequenceWanted.has(asset)) continue
+    URL.revokeObjectURL(frame.url)
+    sequenceCache.delete(asset)
+    sequenceCacheBytes -= frame.size
+    if (fits()) return true
+  }
+  return false
+}
+
+function prefetchSequenceAsset(asset) {
+  const path = pngAssetPath(asset)
+  if (!path || sequencePending.size >= 4 || sequenceCache.has(asset) || sequencePending.has(asset)
+    || sequenceAttempts.get(asset) === videoFrame) return
+  if (sequenceAttempts.size >= 256) sequenceAttempts.delete(sequenceAttempts.keys().next().value)
+  sequenceAttempts.set(asset, videoFrame)
+  sequencePending.add(asset)
+  void (async () => {
+    let url, retained = false
+    try {
+      const response = await fetch(path)
+      if (!response.ok) return
+      const blob = await response.blob()
+      if (blob.type !== 'image/png' || blob.size > sequenceMaxBytes || !makeRoomForSequenceFrame(blob.size)) return
+      url = URL.createObjectURL(blob)
+      const image = new Image()
+      image.src = url
+      await image.decode()
+      if (!makeRoomForSequenceFrame(blob.size)) return
+      sequenceCache.set(asset, {url, size: blob.size})
+      sequenceCacheBytes += blob.size
+      retained = true
+    } catch {
+      // A native asset URL remains available if preloading fails or memory is full.
+    } finally {
+      if (url && !retained) URL.revokeObjectURL(url)
+      sequencePending.delete(asset)
+      if (mode === 'video' && playback && !drag && sequenceAwaiting.has(asset) && !sequenceDrawRequest) {
+        sequenceDrawRequest = requestAnimationFrame(() => {
+          sequenceDrawRequest = 0
+          if (mode === 'video' && playback && !drag) draw()
+        })
+      }
+    }
+  })()
+}
+
+function sequenceRasterFrame(layer) {
+  const sequence = layer.raster?.sequence
+  if (!sequence || !layer.visible) return layer
+  const index = videoFrame - sequence.start
+  const asset = sequence.frames[index]
+  if (!asset) return {...layer, visible: false}
+  sequenceWanted.add(asset)
+  prefetchSequenceAsset(asset)
+  prefetchSequenceAsset(sequence.frames[index + 1])
+  prefetchSequenceAsset(sequence.frames[index + 2])
+  return {...layer, sequenceAsset: asset}
+}
+
+function sequencePlacementRange(layer) {
+  const source = layer.raster?.sequence
+  return source ? {start: Math.max(0, source.start), end: Math.min(doc.timeline.frames, source.start + source.frames.length)}
+    : {start: 0, end: doc.timeline.frames}
 }
 
 function sampleVideoLayer(layer, draft, previewEasing = false) {
@@ -2363,6 +2599,7 @@ function updateVideoTransport() {
   markers.style.setProperty('--playhead', `${end ? 100 * videoFrame / end : 0}%`)
   const layer = videoLayer()
   syncVideoSpan(layer, timeline && layer ? videoLayerSpan(layer) : null)
+  syncSequencePlacement()
 }
 
 const hasVideoAudio = () => Boolean(doc.timeline && doc.audio)
@@ -2633,7 +2870,10 @@ document.addEventListener('visibilitychange', () => {
 
 function videoAction(action, value, control) {
   if (mode !== 'video') return
-  if (action === 'video-span-controls') {
+  if (action === 'video-sequence-open') openVideoSequence()
+  else if (action === 'video-sequence-cancel' && !sequencePlacing) $('#video-sequence-dialog').close()
+  else if (action === 'video-sequence-review') reviewVideoSequence()
+  else if (action === 'video-span-controls') {
     stopVideo()
     tab = 'design'
     $('#inspector').classList.add('show')
@@ -2700,14 +2940,16 @@ function videoSpanInspector() {
   const layer = videoLayer()
   if (!layer || !doc.timeline) return ''
   const span = videoLayerSpan(layer), draft = videoSpanDrafts.get(layer.id)
+  const source = layer.raster?.sequence, limit = sequencePlacementRange(layer)
   return `<section class="block video-span-panel" id="video-span-panel" aria-label="Layer timing">
     <h3>Layer timing</h3>
+    ${source ? `<p id="video-sequence-info" class="muted">PNG sequence · ${source.frames.length} source frames · ${layer.raster.width} × ${layer.raster.height} px</p>` : ''}
     <p id="video-span-summary" class="muted"></p>
     <form data-video-span="${escape(layer.id)}" data-revision="${draft?.revision ?? doc.revision}" novalidate>
       <fieldset>
         <div class="pair">
-          <label class="field">Start frame<input id="video-span-start" name="start" type="number" min="0" max="${doc.timeline.frames - 1}" step="1" required value="${escape(draft?.fields.start ?? span.start)}"></label>
-          <label class="field">End frame<input id="video-span-end" aria-label="End frame (exclusive)" name="end" type="number" min="1" max="${doc.timeline.frames}" step="1" required value="${escape(draft?.fields.end ?? span.end)}"></label>
+          <label class="field">Start frame<input id="video-span-start" name="start" type="number" min="${limit.start}" max="${limit.end - 1}" step="1" required value="${escape(draft?.fields.start ?? span.start)}"></label>
+          <label class="field">End frame<input id="video-span-end" aria-label="End frame (exclusive)" name="end" type="number" min="${limit.start + 1}" max="${limit.end}" step="1" required value="${escape(draft?.fields.end ?? span.end)}"></label>
         </div>
         <p class="muted">The end frame is exclusive.</p>
         <button type="submit" class="cta" id="video-span-apply">Apply range</button>
@@ -2721,7 +2963,7 @@ function videoSpanInspector() {
           <button type="button" data-action="video-span-move" title="Move the range and all its keys">Move</button>
         </div>
           <p class="muted">Move shifts the range and its keyframes together.</p>
-        <button type="button" data-action="video-span-clear">Reset to full timeline</button>
+        <button type="button" data-action="video-span-clear">${source ? 'Restore source range' : 'Reset to full timeline'}</button>
       </fieldset>
       <p id="video-span-review" role="status" hidden></p>
       <div class="video-span-draft">
@@ -2773,7 +3015,9 @@ function syncVideoSpan(layer, span) {
   form.querySelector('[data-action="video-span-trim-start"]').disabled = !canQuick || !active || videoFrame === span.start
   form.querySelector('[data-action="video-span-trim-end"]').disabled = !canQuick || !active || videoFrame + 1 === span.end
   form.querySelector('[data-action="video-span-split"]').disabled = !canQuick || !active || videoFrame === span.start || grouped || keyDraft
-  form.querySelector('[data-action="video-span-clear"]').disabled = !canQuick || !layer.span
+  const sourceRange = sequencePlacementRange(layer)
+  const fullSource = layer.raster?.sequence && span.start === sourceRange.start && span.end === sourceRange.end
+  form.querySelector('[data-action="video-span-clear"]').disabled = !canQuick || !layer.span || fullSource
   form.querySelector('[data-action="video-span-move"]').disabled = stale || !hasMove || keyDraft
   form.querySelector('[data-action="video-span-review"]').hidden = !stale
   form.querySelector('[data-action="video-span-discard"]').hidden = !draft
@@ -2832,8 +3076,9 @@ async function editVideoSpan(action) {
   }
   if (action === 'apply') {
     const start = form.elements.start.valueAsNumber, end = form.elements.end.valueAsNumber
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > timeline.frames) {
-      error(`Enter whole frame boundaries with 0 ≤ start < end ≤ ${timeline.frames}.`)
+    const limit = sequencePlacementRange(layer)
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < limit.start || end <= start || end > limit.end) {
+      error(`Enter whole frame boundaries with ${limit.start} ≤ start < end ≤ ${limit.end}.`)
       return
     }
     change = set(start, end)
@@ -4105,7 +4350,7 @@ function photoBrushSettings() {
 
 function brushTarget() {
   const layer = displayedLayer()
-  if (layer?.kind !== 'raster' || grouping || lockedNodes.has(layer.id) || !layer.visible) return null
+  if (layer?.kind !== 'raster' || layer.raster.sequence || grouping || lockedNodes.has(layer.id) || !layer.visible) return null
   for (let parent = parents.get(layer.id); parent; parent = parents.get(parent)) {
     if (groups.get(parent)?.visible === false) return null
   }
@@ -4224,7 +4469,15 @@ function updatePhotoBrushUI() {
   }
   $('#brush-color-field').hidden = $('#brush-color').hidden = tool === 'eraser' || isClone()
   syncCloneSource(layer)
-  const problem = painting ? brushSettingsProblem() || (!layer ? 'Select an unlocked, visible image layer to paint.' : '') : ''
+  const sequence = doc && mode === 'photo' && displayedLayer()?.raster?.sequence
+  if (mode === 'photo') {
+    for (const key of ['brush', 'eraser', 'clone']) {
+      const control = $(`[data-action="tool:${key}"]`)
+      if (control) control.disabled = Boolean(sequence)
+    }
+  }
+  const problem = painting ? (sequence ? 'PNG sequences are read-only for pixel edits. Select a still image to paint.' :
+    brushSettingsProblem() || (!layer ? 'Select an unlocked, visible image layer to paint.' : '')) : ''
   $('#brush-problem').textContent = problem
   $('#brush-problem').hidden = !problem
   if (layer) {
@@ -7893,24 +8146,38 @@ function artwork(layer, attributes = {}, dashBudget) {
       surface.append(brush.canvas)
       return surface
     }
-    const asset = layer.raster.asset
     let cached = rasterNodes.get(layer.id)
-    if (!cached || cached.asset !== asset) {
-      const href = pngAssetPath(asset)
+    const requested = layer.sequenceAsset ?? layer.raster.asset
+    const prefetched = layer.sequenceAsset && sequenceCache.get(requested)
+    if (prefetched) {
+      sequenceCache.delete(requested)
+      sequenceCache.set(requested, prefetched)
+    }
+    const hold = playback && layer.sequenceAsset && !prefetched && sequencePending.has(requested)
+      && cached?.sequenced && cached.node.isConnected
+    if (hold) sequenceAwaiting.add(requested)
+    const asset = hold ? cached.asset : requested
+    const nativeHref = pngAssetPath(asset)
+    const reuse = cached?.asset === asset && (cached.href === nativeHref || cached.href === prefetched?.url)
+    const href = hold || reuse ? cached.href : prefetched?.url || nativeHref
+    if (!cached || cached.asset !== asset || cached.href !== href) {
       const node = svgEl('image', {preserveAspectRatio: 'none'})
       if (href) node.setAttribute('href', href)
       node.addEventListener('error', () => {
         if (node.isConnected) say(`Could not load ${title(layer)}`)
       })
-      cached = {asset, node}
+      cached = {asset, href, node, sequenced: Boolean(layer.sequenceAsset)}
       rasterNodes.set(layer.id, cached)
     }
+    cached.sequenced = Boolean(layer.sequenceAsset)
     const {node} = cached
     node.removeAttribute('transform')
     for (const [key, value] of Object.entries({x, y, width, height, opacity: layer.opacity, 'data-layer': layer.id})) {
       node.setAttribute(key, value)
     }
     node.toggleAttribute('data-locked', layer.locked)
+    if (layer.sequenceAsset) node.dataset.sequenceAsset = asset
+    else delete node.dataset.sequenceAsset
     return node
   }
   const common = {fill: layer.fill, opacity: layer.opacity, 'data-layer': layer.id}
@@ -7931,6 +8198,8 @@ function artwork(layer, attributes = {}, dashBudget) {
 }
 
 function scene(art, draft) {
+  sequenceWanted.clear()
+  sequenceAwaiting.clear()
   const transformFor = node => {
     const delta = drag?.handle?.delta
     if (!delta || node.id !== drag.id) return node.transform
@@ -7961,8 +8230,16 @@ function scene(art, draft) {
       if (draftStroke) layer = {...layer, stroke_style: draftStroke}
     }
     if (mode !== 'video') return layer
-    if (!videoSpanContains(layer, videoFrame)) return {...layer, visible: false, videoInactive: true}
-    return videoLayerPose(sampleVideoLayer(layer, poseDraft?.id === id ? poseDraft : null, !playback && videoLayer()?.id === id))
+    if (!videoSpanContains(layer, videoFrame)) {
+      const sequence = layer.raster?.sequence
+      if (sequence && layer.visible && layer.span.start - videoFrame <= 2 && videoFrame < layer.span.start) {
+        const index = layer.span.start - sequence.start
+        prefetchSequenceAsset(sequence.frames[index])
+        prefetchSequenceAsset(sequence.frames[index + 1])
+      }
+      return {...layer, visible: false, videoInactive: true}
+    }
+    return videoLayerPose(sampleVideoLayer(sequenceRasterFrame(layer), poseDraft?.id === id ? poseDraft : null, !playback && videoLayer()?.id === id))
   }
   const filled = (layer, attrs = {}) => {
     const gradient = layer.gradient
@@ -9239,7 +9516,7 @@ function chooseAdjustment(form, kind) {
 
 async function applyRasterAdjustment(form, reset) {
   const id = form.dataset.rasterAdjust, layer = displayedLayer()
-  if (mode !== 'photo' || busy || drag || layer?.id !== id || layer.kind !== 'raster' || layer.locked) return
+  if (mode !== 'photo' || busy || drag || layer?.id !== id || layer.kind !== 'raster' || layer.raster.sequence || layer.locked) return
   if (reset && !layer.raster.original) return
   const revision = Number(form.dataset.revision)
   if (revision !== doc.revision) {
@@ -9496,6 +9773,8 @@ function cliCommands(cli, filePath, shell) {
     const board = doc.artboards ? ['--board', activeBoard().id] : []
     const span = layer && videoLayerSpan(layer)
     return [
+      ...(doc.timeline.frames >= 2 ? [command('place-sequence', uniqueLayerId('sequence'), 'frames', '--start',
+        String(Math.min(videoFrame, doc.timeline.frames - 2)), '--x', '0', '--y', '0', '--if-revision', revision)] : []),
       ...(layer ? [
         command('set-span', layer.id, '--start', String(span.start), '--end', String(span.end), '--if-revision', revision),
         ...(layer.span ? [command('move-span', layer.id, '--start', String(span.start), '--if-revision', revision),
@@ -10157,7 +10436,11 @@ async function refresh() {
   } catch (error) {
     if (!stillCurrent()) return
     if (doc) connection('Disconnected', true)
-    else $('.loading').textContent = error.message
+    else {
+      const loading = $('.loading')
+      if (loading) loading.textContent = error.message
+      else say(error.message)
+    }
   } finally {
     polling = false
   }

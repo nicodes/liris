@@ -52,7 +52,7 @@ pub(super) struct LayerSpan {
 }
 
 impl LayerSpan {
-    fn validate(self, timeline: Timeline) -> Result<(), String> {
+    pub(crate) fn validate(self, timeline: Timeline) -> Result<(), String> {
         if self.start >= self.end || self.end > timeline.frames {
             return Err(format!(
                 "layer span must have start < end within 0..={}",
@@ -529,14 +529,29 @@ impl Document {
     pub(super) fn set_span(&mut self, id: &str, span: LayerSpan) -> Result<(), String> {
         let index = self.unlocked_index(id)?;
         span.validate(self.require_timeline()?)?;
+        if let Some(sequence) = layer_sequence(&self.layers[index]) {
+            sequence.contains(span)?;
+        }
         self.layers[index].span = Some(span);
         Ok(())
     }
 
     pub(super) fn clear_span(&mut self, id: &str) -> Result<(), String> {
         let index = self.unlocked_index(id)?;
-        self.require_timeline()?;
-        self.layers[index].span = None;
+        let timeline = self.require_timeline()?;
+        let span = if let Some(sequence) = layer_sequence(&self.layers[index]) {
+            let (start, end) = sequence.bounds()?;
+            let clip = |frame: i64| frame.clamp(0, i64::from(timeline.frames)) as u32;
+            let span = LayerSpan {
+                start: clip(start),
+                end: clip(end),
+            };
+            span.validate(timeline)?;
+            Some(span)
+        } else {
+            None
+        };
+        self.layers[index].span = span;
         Ok(())
     }
 
@@ -562,6 +577,16 @@ impl Document {
             }
         }
         if delta != 0 {
+            if let Some(sequence) = layer
+                .raster
+                .as_mut()
+                .and_then(|raster| raster.sequence.as_mut())
+            {
+                sequence.start = sequence
+                    .start
+                    .checked_add(delta)
+                    .ok_or("sequence source start overflows")?;
+            }
             for key in &mut layer.keyframes {
                 key.frame = (i64::from(key.frame) + delta) as u32;
             }
@@ -662,12 +687,21 @@ impl Document {
         if let Some(timeline) = self.timeline {
             timeline.validate()?;
         }
-        for layer in self
-            .layers
-            .iter()
-            .filter(|layer| layer.span.is_some() || !layer.keyframes.is_empty())
-        {
+        for layer in self.layers.iter().filter(|layer| {
+            layer.span.is_some() || !layer.keyframes.is_empty() || layer_sequence(layer).is_some()
+        }) {
             let timeline = self.require_timeline()?;
+            if let Some(sequence) = layer_sequence(layer) {
+                let span = layer.span.ok_or_else(|| {
+                    format!(
+                        "PNG sequence layer {:?} requires an explicit span",
+                        layer.id
+                    )
+                })?;
+                sequence
+                    .contains(span)
+                    .map_err(|error| format!("span on layer {:?}: {error}", layer.id))?;
+            }
             if let Some(span) = layer.span {
                 span.validate(timeline)
                     .map_err(|error| format!("span on layer {:?}: {error}", layer.id))?;
@@ -720,10 +754,23 @@ impl Document {
         let mut absent = HashSet::new();
         let mut motions = Vec::new();
         for (index, layer) in evaluated.layers.iter_mut().enumerate() {
+            if let Some(raster) = &mut layer.raster {
+                raster.sampled_frame = None;
+            }
             if layer.span.is_some_and(|span| !span.contains(frame)) {
                 layer.visible = false;
                 absent.insert(index);
                 continue;
+            }
+            if let Some(raster) = &mut layer.raster
+                && let Some(sequence) = &raster.sequence
+            {
+                raster.sampled_frame = Some(sequence.index_at(frame).ok_or_else(|| {
+                    format!(
+                        "frame {frame} exceeds the PNG sequence source on layer {:?}",
+                        layer.id
+                    )
+                })?);
             }
             if layer.keyframes.is_empty() {
                 continue;
@@ -763,6 +810,10 @@ impl Document {
         evaluated.validate()?;
         Ok((evaluated, motions))
     }
+}
+
+fn layer_sequence(layer: &Layer) -> Option<&crate::raster::Sequence> {
+    layer.raster.as_ref()?.sequence.as_ref()
 }
 
 fn effective_span(layer: &Layer, timeline: Timeline) -> LayerSpan {

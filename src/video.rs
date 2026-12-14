@@ -1,3 +1,5 @@
+pub(crate) mod sequence;
+
 use liris::Snapshot;
 use serde_json::{Value, json};
 
@@ -19,6 +21,7 @@ pub(super) const VERBS: &[&str] = &[
     "reorder",
     "set-timeline",
     "set-key",
+    "place-sequence",
     "set-span",
     "clear-span",
     "move-span",
@@ -111,7 +114,7 @@ pub(super) fn apply_ease_shorthand(properties: &mut Value) -> Result<()> {
 pub(super) fn span_help() -> Value {
     json!({
         "frames":"Frames are zero-based. A span includes start and excludes end, which may equal the timeline frame count. Requires a timeline.",
-        "visibility":"Layers without a span are active throughout the timeline. Timed samples and frame exports hide inactive artwork. Untimed exports use the base artwork.",
+        "visibility":"Ordinary layers without a span are active throughout the timeline. A sequence without a trim is active where its source frames fall within the timeline. Timed samples and frame exports hide inactive artwork. Untimed exports use the base artwork.",
         "set_example":{"op":"set_span","id":"badge","start":2,"end":9},
         "clear_example":{"op":"clear_span","id":"badge"},
         "move_example":{"op":"move_span","id":"badge","start":4},
