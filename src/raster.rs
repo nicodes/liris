@@ -27,7 +27,7 @@ use crate::{
 mod adjust;
 mod brush;
 mod clone_stamp;
-pub(crate) use brush::Stroke;
+pub(crate) use brush::{Stroke, TextureStroke};
 pub(crate) use clone_stamp::{CloneStroke, SampleMode};
 mod jpeg;
 mod sequence;
@@ -40,7 +40,7 @@ pub(crate) use sequence::{Sequence, SequencePlacement};
 
 /// Maximum compressed size for a PNG accepted by Photo.
 pub const PNG_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
-const MAX_RASTER_EDIT_PIXELS: u64 = 36_000_000;
+pub(crate) const MAX_RASTER_EDIT_PIXELS: u64 = 36_000_000;
 const MAX_ASSETS: usize = 128;
 const MAX_ASSET_PIXELS: u64 = 72_000_000;
 pub(super) const RENDER_ASSET_PREFIX: &str = "liris-raster:";
@@ -288,6 +288,10 @@ impl Assets {
             return Err("OpenRaster exceeds the embedded PNG asset budget".into());
         }
         Ok(raster)
+    }
+
+    pub(super) fn image(&self, asset: &str) -> Option<&Image> {
+        self.0.get(asset)
     }
 
     pub(super) fn insert(&mut self, id: String, image: Image) {
@@ -600,7 +604,7 @@ fn is_white_rgb(rgba: &[u8]) -> bool {
     rgba.chunks_exact(4).all(|pixel| pixel[..3] == [255; 3])
 }
 
-fn encode_image(width: u32, height: u32, rgba: Vec<u8>) -> Result<Image, String> {
+pub(super) fn encode_image(width: u32, height: u32, rgba: Vec<u8>) -> Result<Image, String> {
     let white_rgb = is_white_rgb(&rgba);
     let png = encode_png(width, height, rgba)?;
     if png.len() > PNG_IMPORT_MAX_BYTES {
@@ -632,7 +636,7 @@ pub(super) struct BlankRaster {
     y: Option<f64>,
 }
 
-fn blank_fill(background: &str) -> Result<[u8; 4], String> {
+pub(super) fn blank_fill(background: &str) -> Result<[u8; 4], String> {
     if background == "transparent" {
         return Ok([0; 4]);
     }

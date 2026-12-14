@@ -562,6 +562,8 @@ enum Change {
     },
     SetMesh(MeshPatch),
     RemoveMesh {},
+    CreateTexture(sculpt::texture::CreateTexture),
+    PaintTexture(raster::TextureStroke),
     RemoveTexture {
         material: String,
         tile: u32,
@@ -826,6 +828,8 @@ impl Change {
             | Self::MoveParagraph { .. }
             | Self::SetMesh(..)
             | Self::RemoveMesh {}
+            | Self::CreateTexture(_)
+            | Self::PaintTexture(_)
             | Self::RemoveTexture { .. }
             | Self::Roll { .. }
             | Self::SetTimeline { .. }
@@ -1439,6 +1443,8 @@ impl Document {
             Change::MoveParagraph { id, index } => self.move_paragraph(&id, index)?,
             Change::SetMesh(patch) => self.set_mesh(patch)?,
             Change::RemoveMesh {} => self.remove_mesh()?,
+            Change::CreateTexture(args) => self.create_texture(args, processed_pixels)?,
+            Change::PaintTexture(stroke) => self.paint_texture(stroke, processed_pixels)?,
             Change::RemoveTexture { material, tile } => self.remove_texture(&material, tile)?,
             Change::SetTimeline { fps, frames } => self.set_timeline(Timeline { fps, frames })?,
             Change::SetKey {

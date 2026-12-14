@@ -1446,6 +1446,42 @@ mod tests {
     }
 
     #[test]
+    fn sculpt_texture_brush_undo_restores_just_the_prior_tile() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("painted-texture.json"));
+        file.create(Document::from_obj(crate::sculpt::texture::tests::CROSS).unwrap())
+            .unwrap();
+        let blank = file
+            .update(
+                Some(0),
+                batch(vec![
+                    json!({"op":"create_texture","material":"A","tile":1001,"width":7,"height":3}),
+                    json!({"op":"create_texture","material":"A","tile":1002,"width":7,"height":3}),
+                ]),
+            )
+            .unwrap();
+        let painted = file.update(Some(1),batch(vec![
+            json!({"op":"paint_texture","material":"A","tile":1002,"size":1,"points":[[6.5,0.5]],"color":"#773366"}),
+        ])).unwrap();
+        assert_ne!(
+            painted.document.texture_png("A", 1002).unwrap(),
+            blank.document.texture_png("A", 1002).unwrap()
+        );
+        assert_eq!(
+            painted.document.texture_png("A", 1001).unwrap(),
+            blank.document.texture_png("A", 1001).unwrap()
+        );
+        assert_eq!(
+            file.read().unwrap().document.inspect(),
+            painted.document.inspect()
+        );
+        let undone = file.update(Some(2), ProjectEdit::Undo).unwrap();
+        assert_eq!(undone.document.inspect(), blank.document.inspect());
+        let redone = file.update(Some(3), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), painted.document.inspect());
+    }
+
+    #[test]
     fn attaches_delimited_sheet_as_one_persisted_revision_and_recalculates_dependents() {
         let workspace = TestDirectory::new();
         let project = ProjectFile::new(workspace.0.join("attach.json"));

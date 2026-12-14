@@ -7210,3 +7210,95 @@ fn studio_aiff_routes_validate_magic_and_match_cli_bounce() {
     );
     assert_eq!(fs::read(&studio.project).unwrap(), root);
 }
+
+#[test]
+fn studio_sculpt_texture_paint_matches_cli_assets_and_rolls_back_batches() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let imported=studio.raw(&format!(
+        "POST /import-obj HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: text/plain\r\nContent-Length: {1}\r\n\r\n",
+        studio.authority,support::TRIANGLE_OBJ.len()
+    ),support::TRIANGLE_OBJ);
+    imported.assert_status(201);
+    let info = imported.json();
+    let url = info["url"].as_str().unwrap();
+    let setup = studio.get(&format!("{url}setup")).json();
+    let project = setup["project"].as_str().unwrap();
+    let apply = |revision, changes: Value| {
+        studio.post(
+            &format!("{url}apply"),
+            json!({"revision":revision,"changes":changes}),
+        )
+    };
+    let create = json!({"op":"create_texture","material":"Stone","tile":1001,"width":8,"height":8,"background":"#000000"});
+    let paint = json!({"op":"paint_texture","material":"Stone","tile":1001,"points":[[4.5,4.5]],"size":4,"opacity":0.5,"color":"#ffffff"});
+    apply(0, json!([create])).assert_status(200);
+    let initial = fs::read(project).unwrap();
+    apply(0, json!([paint])).assert_status(409);
+    apply(1, json!([paint, create])).assert_status(422);
+    assert_eq!(fs::read(project).unwrap(), initial);
+    apply(1, json!([paint])).assert_status(200);
+    let state = studio.get(&format!("{url}state")).json();
+    let digest = state["sculpt"]["textures"][0]["asset"].as_str().unwrap();
+    let asset = studio.get(&format!("{url}assets/{digest}.png"));
+    asset.assert_status(200);
+    let pixels = resvg::tiny_skia::Pixmap::decode_png(&asset.body).unwrap();
+    let spot = (4 * 8 + 4) * 4;
+    assert_eq!(&pixels.data()[spot..spot + 4], &[188, 188, 188, 255]);
+    let cli = workspace
+        .liris()
+        .args([
+            "sculpt",
+            "export-texture",
+            project,
+            "-",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, asset.body);
+    studio
+        .post(&format!("{url}undo"), json!({"revision":2}))
+        .assert_status(200);
+    let paint = workspace
+        .liris()
+        .args([
+            "sculpt",
+            "paint-texture",
+            project,
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--points",
+            "[[4.5,4.5]]",
+            "--size",
+            "4",
+            "--opacity",
+            "0.5",
+            "--color",
+            "#ffffff",
+            "--if-revision",
+            "3",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        paint.status.success(),
+        "{}",
+        String::from_utf8_lossy(&paint.stderr)
+    );
+    assert_eq!(
+        studio.get(&format!("{url}state")).json()["sculpt"]["textures"][0]["asset"],
+        digest
+    );
+}

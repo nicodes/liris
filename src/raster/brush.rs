@@ -87,6 +87,54 @@ pub(crate) struct Stroke {
     settings: DabSettings,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TextureStroke {
+    pub(crate) material: String,
+    pub(crate) tile: u32,
+    points: Vec<BrushPoint>,
+    #[serde(default = "default_color")]
+    color: String,
+    #[serde(default)]
+    mode: Mode,
+    #[serde(flatten)]
+    settings: DabSettings,
+}
+
+impl TextureStroke {
+    pub(crate) fn painted_image(
+        &self,
+        image: &super::Image,
+        processed_pixels: &mut u64,
+    ) -> Result<Option<super::Image>, String> {
+        let Some(paint) = prepare_paint(
+            &self.points,
+            &self.settings,
+            &self.color,
+            (image.width, image.height),
+            BrushProfile::Sculpt,
+            processed_pixels,
+        )?
+        else {
+            return Ok(None);
+        };
+        let mut rgba = super::decode_texture_png(&image.png)?;
+        let changed = composite(
+            &mut rgba,
+            &paint.coverage,
+            paint.color,
+            self.settings.opacity,
+            self.mode,
+            BrushProfile::Sculpt,
+        );
+        drop(paint);
+        if changed {
+            return encode_image(image.width, image.height, rgba).map(Some);
+        }
+        Ok(None)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Dab {
     x: f64,
@@ -143,6 +191,14 @@ impl DabSettings {
 
 impl DabSettings {
     pub(super) fn dabs(&self, points: &[BrushPoint]) -> Result<Vec<Dab>, String> {
+        self.dabs_with_profile(points, BrushProfile::Photo)
+    }
+
+    fn dabs_with_profile(
+        &self,
+        points: &[BrushPoint],
+        profile: BrushProfile,
+    ) -> Result<Vec<Dab>, String> {
         if points.is_empty() || points.len() > MAX_BRUSH_POINTS {
             return Err(format!(
                 "a brush stroke requires 1 to {MAX_BRUSH_POINTS} points"
@@ -167,7 +223,14 @@ impl DabSettings {
         let mut dabs = Vec::with_capacity(((length / step).ceil() as usize).max(1));
         let initial = self.dab(points[0]);
         dabs.push(initial);
-        let mut remaining = self.step(initial.radius);
+        let advance = |along: f64, radius: f64| match profile {
+            BrushProfile::Photo => along + self.step(radius),
+            BrushProfile::Sculpt => {
+                let step = (2.0 * radius as f32 * self.spacing as f32).max(MIN_STEP as f32);
+                f64::from(along as f32 + step)
+            }
+        };
+        let mut remaining = advance(0.0, initial.radius);
         for pair in points.windows(2) {
             let [a, b] = [pair[0], pair[1]];
             let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
@@ -188,16 +251,31 @@ impl DabSettings {
                     (b[2] - a[2]).mul_add(t, a[2]).clamp(0.0, 1.0),
                 ]);
                 dabs.push(dab);
-                along += self.step(dab.radius);
+                let next = advance(along, dab.radius);
+                if next <= along {
+                    return Err("brush spacing is below the stroke's coordinate precision".into());
+                }
+                along = next;
             }
-            remaining = (along - length).max(0.0);
+            let carry = (along - length).max(0.0);
+            remaining = match profile {
+                BrushProfile::Photo => carry,
+                BrushProfile::Sculpt => f64::from(carry as f32),
+            };
         }
         Ok(dabs)
     }
 }
 
 #[derive(Clone, Copy)]
+enum BrushProfile {
+    Photo,
+    Sculpt,
+}
+
+#[derive(Clone, Copy)]
 struct Kernel {
+    profile: BrushProfile,
     core: f64,
     inverse_sigma: f64,
     reach: f64,
@@ -251,6 +329,7 @@ impl Kernel {
             (core, peak)
         };
         Self {
+            profile: BrushProfile::Photo,
             core,
             inverse_sigma: sigma.recip(),
             reach: core + 3.1 * sigma,
@@ -258,7 +337,28 @@ impl Kernel {
         }
     }
 
+    fn sculpt(radius: f64, hardness: f64) -> Self {
+        let core = radius * hardness.min(0.999);
+        Self {
+            profile: BrushProfile::Sculpt,
+            core,
+            inverse_sigma: (radius - core).recip(),
+            reach: radius,
+            peak: 1.0,
+        }
+    }
+
     fn alpha(self, distance: f64) -> f64 {
+        if matches!(self.profile, BrushProfile::Sculpt) {
+            if distance >= self.reach {
+                return 0.0;
+            }
+            if distance <= self.core {
+                return 1.0;
+            }
+            let t = ((distance - self.core) * self.inverse_sigma).clamp(0.0, 1.0);
+            return 1.0 - t * t * (3.0 - 2.0 * t);
+        }
         if distance <= self.core {
             return self.peak.min(1.0);
         }
@@ -272,7 +372,7 @@ impl Kernel {
 
     fn stabilize_subpixel(self, dab: Dab, hardness: f64) -> Self {
         let correction = ((1.5 - dab.radius) * 2.0).clamp(0.0, 1.0);
-        if correction == 0.0 || self.peak == 0.0 {
+        if matches!(self.profile, BrushProfile::Sculpt) || correction == 0.0 || self.peak == 0.0 {
             return self;
         }
         let t = hardness * 8.0;
@@ -304,7 +404,7 @@ impl Kernel {
     }
 
     fn scan_work(self, dab: Dab) -> u64 {
-        if dab.radius >= 1.5 || self.peak == 0.0 {
+        if matches!(self.profile, BrushProfile::Sculpt) || dab.radius >= 1.5 || self.peak == 0.0 {
             0
         } else {
             (2 * (self.reach.ceil() as u64 + 1) + 1).pow(2)
@@ -375,7 +475,51 @@ pub(super) fn source_over(pixel: &mut [u8], color: &[u8], deposit: f64) {
     pixel[3] = encoded;
 }
 
-fn composite(rgba: &mut [u8], mask: &[f32], color: [u8; 3], opacity: f64, mode: Mode) -> bool {
+fn linear_source_over(pixel: &mut [u8], color: [u8; 3], deposit: f64) {
+    let underlying = (f64::from(pixel[3]) / 255.0) * (1.0 - deposit);
+    let alpha = underlying + deposit;
+    let encoded = (alpha * 255.0).round() as u8;
+    if encoded > 0 {
+        if underlying == 0.0 {
+            pixel[..3].copy_from_slice(&color);
+        } else {
+            static LINEAR: std::sync::OnceLock<[f64; 256]> = std::sync::OnceLock::new();
+            let linear = LINEAR.get_or_init(|| {
+                std::array::from_fn(|component| {
+                    let c = component as f64 / 255.0;
+                    if c <= 0.04045 {
+                        c / 12.92
+                    } else {
+                        ((c + 0.055) / 1.055).powf(2.4)
+                    }
+                })
+            });
+            for (channel, source) in pixel[..3].iter_mut().zip(color) {
+                if *channel != source {
+                    let value = (linear[*channel as usize] * underlying
+                        + linear[source as usize] * deposit)
+                        / alpha;
+                    let srgb = if value <= 0.0031308 {
+                        12.92 * value
+                    } else {
+                        1.055 * value.powf(1.0 / 2.4) - 0.055
+                    };
+                    *channel = (srgb * 255.0).round() as u8;
+                }
+            }
+        }
+    }
+    pixel[3] = encoded;
+}
+
+fn composite(
+    rgba: &mut [u8],
+    mask: &[f32],
+    color: [u8; 3],
+    opacity: f64,
+    mode: Mode,
+    profile: BrushProfile,
+) -> bool {
     let mut changed = false;
     for (pixel, &amount) in rgba.chunks_exact_mut(4).zip(mask) {
         let deposit = f64::from(amount) * opacity;
@@ -387,7 +531,10 @@ fn composite(rgba: &mut [u8], mask: &[f32], color: [u8; 3], opacity: f64, mode: 
             Mode::Erase => {
                 pixel[3] = ((f64::from(pixel[3]) / 255.0) * (1.0 - deposit) * 255.0).round() as u8
             }
-            Mode::Normal => source_over(pixel, &color, deposit),
+            Mode::Normal => match profile {
+                BrushProfile::Photo => source_over(pixel, &color, deposit),
+                BrushProfile::Sculpt => linear_source_over(pixel, color, deposit),
+            },
         }
         changed |= pixel != before;
     }
@@ -480,6 +627,25 @@ impl DabSettings {
         extra_work: u64,
         processed_pixels: &mut u64,
     ) -> Result<Option<Vec<f32>>, String> {
+        self.mask_with_profile(
+            dabs,
+            width,
+            height,
+            extra_work,
+            BrushProfile::Photo,
+            processed_pixels,
+        )
+    }
+
+    fn mask_with_profile(
+        &self,
+        dabs: Vec<Dab>,
+        width: usize,
+        height: usize,
+        extra_work: u64,
+        profile: BrushProfile,
+        processed_pixels: &mut u64,
+    ) -> Result<Option<Vec<f32>>, String> {
         if self.flow == 0.0 || self.opacity == 0.0 {
             return Ok(None);
         }
@@ -489,7 +655,10 @@ impl DabSettings {
             .into_iter()
             .filter(|dab| dab.radius > 0.0 && dab.opacity > 0.0)
         {
-            let kernel = Kernel::new(dab.radius, self.hardness);
+            let kernel = match profile {
+                BrushProfile::Photo => Kernel::new(dab.radius, self.hardness),
+                BrushProfile::Sculpt => Kernel::sculpt(dab.radius, self.hardness),
+            };
             let rect = clip_dab(dab, kernel, width, height);
             let [left, top, right, bottom] = rect;
             if right > left && bottom > top {
@@ -541,6 +710,33 @@ fn composite_mask(
     changed
 }
 
+struct PreparedPaint {
+    coverage: Vec<f32>,
+    color: [u8; 3],
+}
+
+fn prepare_paint(
+    points: &[BrushPoint],
+    settings: &DabSettings,
+    color: &str,
+    (width, height): (u32, u32),
+    profile: BrushProfile,
+    processed_pixels: &mut u64,
+) -> Result<Option<PreparedPaint>, String> {
+    settings.validate()?;
+    let color = paint_color(color)?;
+    let dabs = settings.dabs_with_profile(points, profile)?;
+    let coverage = settings.mask_with_profile(
+        dabs,
+        width as usize,
+        height as usize,
+        0,
+        profile,
+        processed_pixels,
+    )?;
+    Ok(coverage.map(|coverage| PreparedPaint { coverage, color }))
+}
+
 impl Document {
     pub(crate) fn paint_raster(
         &mut self,
@@ -564,11 +760,15 @@ impl Document {
             }
         };
         let settings = &stroke.settings;
-        settings.validate()?;
-        let color = paint_color(&stroke.color)?;
-        let dabs = settings.dabs(&stroke.points)?;
-        let (width, height) = (raster.width as usize, raster.height as usize);
-        let Some(mask) = settings.mask(dabs, width, height, 0, processed_pixels)? else {
+        let Some(paint) = prepare_paint(
+            &stroke.points,
+            settings,
+            &stroke.color,
+            (raster.width, raster.height),
+            BrushProfile::Photo,
+            processed_pixels,
+        )?
+        else {
             return Ok(());
         };
         let source = self
@@ -578,14 +778,23 @@ impl Document {
             .ok_or_else(|| format!("missing raster asset {asset:?}"))?;
         let (image_width, image_height, mut rgba) = decode_rgba(&source.png, true)?;
         let changed = match stroke.target {
-            PaintTarget::Pixels => {
-                composite(&mut rgba, &mask, color, settings.opacity, stroke.mode)
-            }
-            PaintTarget::Mask => {
-                composite_mask(&mut rgba, &mask, color, settings.opacity, stroke.mode)
-            }
+            PaintTarget::Pixels => composite(
+                &mut rgba,
+                &paint.coverage,
+                paint.color,
+                settings.opacity,
+                stroke.mode,
+                BrushProfile::Photo,
+            ),
+            PaintTarget::Mask => composite_mask(
+                &mut rgba,
+                &paint.coverage,
+                paint.color,
+                settings.opacity,
+                stroke.mode,
+            ),
         };
-        drop(mask);
+        drop(paint);
         if changed {
             let image = encode_image(image_width, image_height, rgba)?;
             match stroke.target {
@@ -733,5 +942,41 @@ mod tests {
                 .is_err()
         );
         assert_eq!(doc.inspect(), initial);
+    }
+
+    #[test]
+    fn sculpt_hardness_keeps_a_thin_smooth_edge() {
+        let radius = 25.6;
+        let hard = Kernel::sculpt(radius, 1.0);
+        assert_eq!(hard.alpha(radius * 0.998), 1.0);
+        assert!((hard.alpha(radius * 0.9995) - 0.5).abs() < 1e-10);
+        assert_eq!(hard.alpha(radius), 0.0);
+        for distance in [0.0, radius * 0.9995, radius] {
+            assert_eq!(
+                hard.alpha(distance),
+                Kernel::sculpt(radius, 0.999).alpha(distance)
+            );
+        }
+    }
+
+    #[test]
+    fn sculpt_single_precision_spacing_matches_terminal_dab_counts() {
+        let points = [
+            BrushPoint::Position([64.0, 64.0]),
+            BrushPoint::Position([192.0, 64.0]),
+        ];
+        for (size, sculpt, photo) in [(12.8, 101, 100), (25.6, 51, 50), (51.2, 25, 25)] {
+            let settings = DabSettings {
+                size,
+                ..Default::default()
+            };
+            let result = settings
+                .dabs_with_profile(&points, BrushProfile::Sculpt)
+                .unwrap();
+            assert_eq!(result.len(), sculpt);
+            assert!(result.windows(2).all(|pair| pair[0].x < pair[1].x));
+            assert!(result.last().unwrap().x < 192.0);
+            assert_eq!(settings.dabs(&points).unwrap().len(), photo);
+        }
     }
 }

@@ -566,7 +566,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${newRasterDialog()}${typeDialogs()}
+  </footer>${arrangeDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${newRasterDialog()}${typeDialogs()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -608,6 +608,7 @@ function mount() {
   setupSheetAttachment()
   setupSheetExport()
   $('#sculpt-texture-file').addEventListener('change', uploadSculptTexture)
+  setupSculptTextureEditor()
   $('#open-obj-file').addEventListener('change', event => importObj(event, false))
   $('#place-obj-file').addEventListener('change', event => importObj(event, true))
   setupSculptViewport()
@@ -10292,7 +10293,7 @@ function sculptPngPopover() {
     <form id="sculpt-png-form">
       <div class="sculpt-png-dimensions">
         <label for="sculpt-png-width">Width (px)<input type="number" id="sculpt-png-width" min="1" max="4096" step="1" required autofocus></label>
-        <label for="sculpt-png-height">Height (px)<input type="number" id="sculpt-png-height" min="1" max="4096" step="1" required></label>
+        <label for="sculpt-png-height">Height (px)<input type="number" id="sculpt-png-height" min="1" max="${sculptTextureDimensions.side}" step="1" required></label>
       </div>
       <div class="sculpt-png-field">
         <label for="sculpt-png-background">Background</label>
@@ -10519,13 +10520,543 @@ function sculptTextureInspector() {
           <strong>Default material color</strong>`}
     </div>` : '<p class="muted">This material needs UV area in a standard tile to use a PNG.</p>'}
     <div class="sculpt-texture-actions">
-      <button type="button" class="cta" data-action="sculpt-texture-set" ${blocked || !tile ? 'disabled' : ''}>${icon('image')}${texture ? 'Replace PNG…' : 'Set PNG…'}</button>
+      ${tile != null ? texture
+        ? `<button type="button" class="cta" id="sculpt-texture-paint" data-action="sculpt-texture-paint" ${blocked ? 'disabled' : ''}>${icon('brush')}Paint texture</button>`
+        : `<button type="button" class="cta" id="sculpt-texture-create" data-action="sculpt-texture-create" ${blocked ? 'disabled' : ''}>${icon('plus')}Create texture</button>` : ''}
+      <button type="button" class="cta sculpt-texture-file-button" data-action="sculpt-texture-set" ${blocked || !tile ? 'disabled' : ''}>${icon('image')}${texture ? 'Replace PNG…' : 'Set PNG…'}</button>
       ${texture ? `<button type="button" class="icon" data-action="sculpt-texture-download" aria-label="Download texture PNG" title="Download texture PNG" ${blocked ? 'disabled' : ''}>${icon('download')}</button>
       <button type="button" class="icon" data-action="sculpt-texture-remove" aria-label="Remove texture" title="Remove texture" ${blocked ? 'disabled' : ''}>${icon('trash-2')}</button>` : ''}
     </div>
     <p class="muted">PNG textures appear in Shaded and Color.</p>
     <p id="sculpt-texture-note" role="status" class="muted"${sculptTextureNote ? '' : ' hidden'}>${escape(sculptTextureNote)}</p>
   </section>`
+}
+
+let textureEditor
+const sculptTextureDimensions = {side: 4096, pixels: 16_777_216, slots: 16}
+
+function sculptTextureEditorDialog() {
+  return `<dialog id="sculpt-texture-editor" aria-labelledby="sculpt-paint-heading">
+    <div class="sculpt-paint-header"><div><h2 id="sculpt-paint-heading">Texture editor</h2>
+      <p id="sculpt-paint-slot"></p></div>
+      <button type="button" id="sculpt-paint-done" class="cta">Done</button>
+    </div>
+    <form id="sculpt-texture-create-form" hidden>
+      <div class="pair">
+        <label>Width <input id="sculpt-create-width" name="width" type="number" value="512" min="1" max="${sculptTextureDimensions.side}" step="1" required></label>
+        <label>Height <input id="sculpt-create-height" name="height" type="number" value="512" min="1" max="${sculptTextureDimensions.side}" step="1" required></label>
+      </div>
+      <label>Background <select id="sculpt-create-background" name="background"><option value="transparent">Transparent</option><option value="color">Solid color</option></select></label>
+      <label id="sculpt-create-color-label" hidden>Color <input id="sculpt-create-color" name="color" type="color" value="#808080"></label>
+      <button type="submit" id="sculpt-create-submit" class="cta">Create texture</button>
+    </form>
+    <section id="sculpt-paint-main" aria-label="Paint texture" hidden>
+      <div class="sculpt-paint-tools">
+        <div class="sculpt-paint-brushes" role="group" aria-label="Texture tool">
+          <button type="button" id="sculpt-paint-brush" aria-pressed="true">${icon('brush')}Brush</button>
+          <button type="button" id="sculpt-paint-eraser" aria-pressed="false">${icon('eraser')}Eraser</button>
+        </div>
+        <label id="sculpt-paint-color-label" class="sculpt-paint-color-label">Color<input id="sculpt-paint-color" type="color" value="#6547ec"></label>
+        <label class="sculpt-paint-wire"><input type="checkbox" id="sculpt-paint-wire" checked> UV wire</label>
+        <div class="sculpt-paint-history" role="group" aria-label="Texture edit history">
+          <button type="button" id="sculpt-paint-undo" aria-label="Undo texture edit" title="Undo texture edit">${icon('undo-2')}</button>
+          <button type="button" id="sculpt-paint-redo" aria-label="Redo texture edit" title="Redo texture edit">${icon('redo-2')}</button>
+        </div>
+      </div>
+      <div class="sculpt-paint-settings">
+        <label>Diameter (px)<input id="sculpt-paint-size" type="number" min="0.5" max="5000" step="any" value="20"></label>
+        <label>Opacity (%)<input id="sculpt-paint-opacity" type="number" min="0" max="100" step="any" value="100"></label>
+        <label>Hardness (%)<input id="sculpt-paint-hardness" type="number" min="0" max="100" step="any" value="100"></label>
+      </div>
+      <div id="sculpt-paint-viewport">
+        <div id="sculpt-paint-surface">
+          <canvas id="sculpt-paint-canvas" tabindex="0" aria-label="Texture painting surface" aria-describedby="sculpt-paint-help"></canvas>
+          <canvas id="sculpt-paint-overlay" aria-hidden="true"></canvas>
+          <span id="sculpt-paint-cursor" hidden></span>
+        </div>
+      </div>
+      <p class="muted" id="sculpt-paint-help">Drag to paint. With the canvas focused, use arrows to move and Space to stamp.</p>
+    </section>
+    <p id="sculpt-paint-status" role="status" hidden></p>
+  </dialog>`
+}
+
+function currentEditorSlot(editor = textureEditor) {
+  if (mode !== 'sculpt' || !editor || doc.sculpt?.asset !== editor.mesh) return null
+  const index = doc.sculpt.summary.materials.indexOf(editor.material)
+  if (!doc.sculpt.material_tiles?.[index]?.includes(editor.tile)) return null
+  const texture = sculptTextures().find(item => item.material === editor.material && item.tile === editor.tile)
+  return {index, texture}
+}
+
+function sculptPaintStatus(message) {
+  const status = $('#sculpt-paint-status')
+  status.textContent = message
+  status.hidden = !message
+}
+
+function openSculptTextureEditor(create) {
+  if (busy || importing || sculptTextureBusy || textureEditor) return
+  const {material, tile, texture} = sculptTextureSlot()
+  if (material == null || !Number.isInteger(tile) || create === Boolean(texture)) return
+  textureEditor = {mesh: doc.sculpt.asset, material, tile, create, revision: doc.revision, tool: 'normal', undo: 0, redo: 0}
+  const dialog = $('#sculpt-texture-editor')
+  $('#sculpt-texture-create-form').reset()
+  $('#sculpt-create-color-label').hidden = true
+  sculptPaintStatus('')
+  dialog.showModal()
+  syncSculptTextureEditor()
+  $(create ? '#sculpt-create-width' : '#sculpt-paint-brush').focus()
+}
+
+function syncSculptTextureEditor() {
+  const editor = textureEditor
+  if (!editor) return
+  const slot = currentEditorSlot(editor), {texture} = slot || {}
+  $('#sculpt-paint-heading').textContent = editor.create ? 'Create texture' : 'Paint texture'
+  $('#sculpt-paint-slot').textContent = `${editor.material} · Tile ${editor.tile}${texture ? ` · ${texture.width} × ${texture.height} px` : ''}`
+  $('#sculpt-texture-create-form').hidden = !editor.create
+  $('#sculpt-paint-main').hidden = editor.create
+  const blocked = editor.working || Boolean(editor.stroke) || !slot
+  $('#sculpt-paint-done').disabled = Boolean(editor.working)
+  $('#sculpt-create-submit').disabled = blocked || Boolean(texture) || editor.revision !== doc.revision
+  $('#sculpt-paint-undo').disabled = blocked || !editor.undo || editor.revision !== doc.revision
+  $('#sculpt-paint-redo').disabled = blocked || !editor.redo || editor.revision !== doc.revision
+  $('#sculpt-paint-brush').setAttribute('aria-pressed', String(editor.tool === 'normal'))
+  $('#sculpt-paint-eraser').setAttribute('aria-pressed', String(editor.tool === 'erase'))
+  $('#sculpt-paint-color-label').hidden = editor.tool === 'erase'
+  if (!slot) {
+    clearSculptPaintImage(editor)
+    sculptPaintStatus('The mesh or tile changed. Close the editor and choose a texture again.')
+    return
+  }
+  if (editor.create) {
+    if (texture || !editor.working && editor.revision !== doc.revision)
+      sculptPaintStatus('The project changed. Close and reopen Create texture to review this slot.')
+    return
+  }
+  if (!texture) {
+    clearSculptPaintImage(editor)
+    sculptPaintStatus('This texture was removed. Close the editor to choose another slot.')
+    return
+  }
+  if (!editor.working && editor.revision !== doc.revision) {
+    if (editor.stroke) finishSculptPaint(false)
+    editor.undo = editor.redo = 0
+    editor.revision = doc.revision
+    sculptPaintStatus('The project changed. The editor is using the latest saved texture.')
+  }
+  if (editor.asset !== texture.asset) loadSculptPaintImage(editor, texture)
+  fitSculptPaint()
+  drawSculptPaintWire()
+}
+
+function clearSculptPaintImage(editor) {
+  editor.load?.abort()
+  editor.asset = editor.loadedAsset = editor.savedCanvas = null
+  const canvas = $('#sculpt-paint-canvas')
+  canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height)
+  $('#sculpt-paint-surface').hidden = true
+}
+
+async function loadSculptPaintImage(editor, texture) {
+  editor.load?.abort()
+  const asset = pngAssetPath(texture.asset), controller = new AbortController()
+  if (!asset) return
+  editor.asset = texture.asset
+  editor.texture = texture
+  editor.load = controller
+  try {
+    const response = await fetch(asset, {signal: controller.signal})
+    if (!response.ok) throw Error('Could not load the saved texture.')
+    const bitmap = await createImageBitmap(await response.blob())
+    try {
+      if (textureEditor !== editor || controller.signal.aborted || currentEditorSlot(editor)?.texture?.asset !== texture.asset) return
+      const canvas = $('#sculpt-paint-canvas'), ratio = Math.min(1, 768 / Math.max(texture.width, texture.height))
+      canvas.width = Math.max(1, Math.round(texture.width * ratio))
+      canvas.height = Math.max(1, Math.round(texture.height * ratio))
+      const saved = document.createElement('canvas')
+      saved.width = canvas.width
+      saved.height = canvas.height
+      saved.getContext('2d').drawImage(bitmap, 0, 0, saved.width, saved.height)
+      editor.savedCanvas = saved
+      editor.loadedAsset = texture.asset
+      editor.wireKey = null
+      editor.point = null
+      $('#sculpt-paint-cursor').hidden = true
+      $('#sculpt-paint-surface').hidden = false
+      paintSculptSurface(editor)
+      fitSculptPaint()
+      drawSculptPaintWire()
+    } finally { bitmap.close() }
+  } catch (error) {
+    if (!controller.signal.aborted && textureEditor === editor) sculptPaintStatus(error.message)
+  }
+}
+
+function fitSculptPaint() {
+  if (!textureEditor?.savedCanvas) return
+  const viewport = $('#sculpt-paint-viewport'), surface = $('#sculpt-paint-surface')
+  const {width, height} = textureEditor.texture
+  const style = getComputedStyle(viewport)
+  const availableWidth = viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+  const availableHeight = viewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+  const scale = Math.min(availableWidth / width, availableHeight / height)
+  surface.style.width = `${Math.max(1, width * scale)}px`
+  surface.style.height = `${Math.max(1, height * scale)}px`
+}
+
+function drawSculptPaintWire() {
+  const editor = textureEditor, canvas = $('#sculpt-paint-overlay')
+  const enabled = $('#sculpt-paint-wire').checked, slot = currentEditorSlot(editor)
+  const geometry = sculptGeometry?.key === meshKey(doc.sculpt) ? sculptGeometry.data : null
+  canvas.hidden = !enabled || !editor?.savedCanvas || !slot || !geometry
+  if (canvas.hidden) return
+  const source = $('#sculpt-paint-canvas')
+  if (editor.wireKey?.geometry === geometry && editor.wireKey.width === source.width && editor.wireKey.height === source.height) return
+  editor.wireKey = {geometry, width: source.width, height: source.height}
+  canvas.width = source.width
+  canvas.height = source.height
+  const context = canvas.getContext('2d'), outline = new Path2D()
+  const u = (editor.tile - 1001) % 10, v = Math.floor((editor.tile - 1001) / 10)
+  const {uvs, triangles, material_indices: materials} = geometry
+  let count = 0
+  for (const [i, triangle] of triangles.entries()) {
+    if ((materials[i] ?? 0) !== slot.index) continue
+    const [a, b, c] = triangle.map(id => uvs[id])
+    if (!a || !b || !c || [0, 1].some(axis => {
+      const min = axis ? v : u
+      return Math.max(a[axis], b[axis], c[axis]) < min || Math.min(a[axis], b[axis], c[axis]) > min + 1
+    })) continue
+    const coord = point => [(point[0] - u) * canvas.width, (v + 1 - point[1]) * canvas.height]
+    outline.moveTo(...coord(a))
+    outline.lineTo(...coord(b))
+    outline.lineTo(...coord(c))
+    outline.closePath()
+    if (++count >= 65_536) break
+  }
+  const weight = Math.max(.5, Math.max(canvas.width, canvas.height) / 700)
+  context.strokeStyle = '#171529bb'
+  context.lineWidth = 2.5 * weight
+  context.stroke(outline)
+  context.strokeStyle = '#8de9fdcc'
+  context.lineWidth = weight
+  context.stroke(outline)
+}
+
+function sculptPaintSettings(editor) {
+  const fields = ['size', 'opacity', 'hardness'].map(name => $('#sculpt-paint-' + name))
+  if (fields.some(field => !field.value || !field.checkValidity())) {
+    fields.find(field => !field.value || !field.checkValidity())?.reportValidity()
+    return null
+  }
+  const [size, opacity, hardness] = fields.map(field => field.valueAsNumber)
+  return {op:'paint_texture', material: editor.material, tile: editor.tile, size, opacity: opacity / 100,
+    hardness: hardness / 100, spacing: .1, flow: 1, color: $('#sculpt-paint-color').value, mode: editor.tool, points: []}
+}
+
+function paintSculptSurface(editor) {
+  if (!editor?.savedCanvas) return
+  const output = $('#sculpt-paint-canvas').getContext('2d')
+  output.globalCompositeOperation = 'copy'
+  output.drawImage(editor.savedCanvas, 0, 0)
+  output.globalCompositeOperation = 'source-over'
+}
+
+const sculptPaintLinear = Float64Array.from({length: 256}, (_, byte) => {
+  const value = byte / 255
+  return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4
+})
+
+function sculptPaintSrgb(value) {
+  return Math.round(255 * (value <= .0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - .055))
+}
+
+function sculptPreviewDab(stroke, x, y) {
+  const {coverage, preview, radius, core} = stroke
+  const {dx, dy} = stroke
+  const left = Math.max(0, Math.floor((x - radius) / dx))
+  const right = Math.min(preview.width, Math.ceil((x + radius) / dx))
+  const top = Math.max(0, Math.floor((y - radius) / dy))
+  const bottom = Math.min(preview.height, Math.ceil((y + radius) / dy))
+  if (right <= left || bottom <= top) return 0
+  const radius2 = radius * radius, core2 = core * core
+  for (let row = top; row < bottom; row++) {
+    const y2 = ((row + .5) * dy - y) ** 2
+    for (let col = left; col < right; col++) {
+      const index = row * preview.width + col
+      if (coverage[index] >= 1) continue
+      const distance2 = ((col + .5) * dx - x) ** 2 + y2
+      if (distance2 >= radius2) continue
+      if (distance2 <= core2) coverage[index] = 1
+      else {
+        const t = (Math.sqrt(distance2) - core) / (radius - core)
+        const strength = 1 - t * t * (3 - 2 * t)
+        coverage[index] += (1 - coverage[index]) * strength
+      }
+    }
+  }
+  stroke.dirty = stroke.dirty
+    ? [Math.min(stroke.dirty[0], left), Math.min(stroke.dirty[1], top),
+      Math.max(stroke.dirty[2], right), Math.max(stroke.dirty[3], bottom)]
+    : [left, top, right, bottom]
+  return (right - left) * (bottom - top)
+}
+
+function compositeSculptPaintPreview(stroke) {
+  const {preview, base, coverage, color, linearColor, payload, dirty} = stroke
+  const [left, top, right, bottom] = dirty
+  const pixels = preview.data, saved = base.data
+  for (let y = top; y < bottom; y++) {
+    for (let x = left; x < right; x++) {
+      const i = y * preview.width + x, at = i * 4
+      const deposit = coverage[i] * payload.opacity
+      if (deposit === 0) continue
+      const underneath = saved[at + 3] / 255 * (1 - deposit)
+      if (payload.mode === 'erase') {
+        pixels[at + 3] = Math.round(underneath * 255)
+        continue
+      }
+      const alpha = underneath + deposit
+      pixels[at + 3] = Math.round(alpha * 255)
+      if (pixels[at + 3] === 0) continue
+      for (let channel = 0; channel < 3; channel++) {
+        const original = saved[at + channel]
+        pixels[at + channel] = underneath === 0 || original === color[channel] ? color[channel]
+          : sculptPaintSrgb((sculptPaintLinear[original] * underneath + linearColor[channel] * deposit) / alpha)
+      }
+    }
+  }
+  $('#sculpt-paint-canvas').getContext('2d').putImageData(preview, 0, 0, left, top, right - left, bottom - top)
+  stroke.dirty = null
+}
+
+function showSculptPaintCursor(editor) {
+  const cursor = $('#sculpt-paint-cursor')
+  const {point, texture} = editor
+  cursor.hidden = !point || !texture
+  if (cursor.hidden) return
+  const size = Number($('#sculpt-paint-size').value)
+  Object.assign(cursor.style, {left: `${100 * point[0] / texture.width}%`, top: `${100 * point[1] / texture.height}%`,
+    width: `max(5px, ${100 * size / texture.width}%)`, height: `max(5px, ${100 * size / texture.height}%)`})
+}
+
+function sculptPaintPoint(editor, event) {
+  const box = $('#sculpt-paint-canvas').getBoundingClientRect(), {width, height} = editor.texture
+  return [
+    Math.min(width, Math.max(0, (event.clientX - box.left) * width / box.width)),
+    Math.min(height, Math.max(0, (event.clientY - box.top) * height / box.height)),
+  ]
+}
+
+function appendSculptPaint(editor, point) {
+  const stroke = editor.stroke, points = stroke.payload.points, last = points.at(-1)
+  if (last && last[0] === point[0] && last[1] === point[1]) return
+  if (points.length >= photoBrushMaxPoints) {
+    finishSculptPaint(false)
+    sculptPaintStatus('This stroke is too long. Paint a shorter stroke.')
+    return
+  }
+  points.push(point)
+  if (!stroke.raf) stroke.raf = requestAnimationFrame(() => previewSculptPaint(editor, stroke))
+}
+
+function previewSculptPaint(editor, stroke) {
+  stroke.raf = 0
+  if (editor.stroke !== stroke) return
+  const points = stroke.payload.points, round = Math.fround
+  const step = Math.max(.25, round(round(2 * round(stroke.radius)) * round(stroke.payload.spacing)))
+  let dabs = 0, work = 0
+  const dab = (x, y) => {
+    work += sculptPreviewDab(stroke, x, y)
+    dabs++
+  }
+  if (!stroke.index && points.length) {
+    dab(...points[0]); stroke.index = 1; stroke.remaining = step
+  }
+  while (stroke.index < points.length && dabs < 128 && work < 300_000 && stroke.work + work < 15_000_000) {
+    const [ax, ay] = points[stroke.index - 1], [bx, by] = points[stroke.index]
+    const length = Math.hypot(bx - ax, by - ay)
+    if (stroke.remaining < length - Math.max(1e-12, length * 1e-12)) {
+      const t = stroke.remaining / length
+      dab(ax + (bx - ax) * t, ay + (by - ay) * t)
+      stroke.remaining = round(round(stroke.remaining) + step)
+    } else {
+      stroke.remaining = round(Math.max(0, stroke.remaining - length))
+      stroke.index++
+    }
+  }
+  stroke.work += work
+  if (stroke.dirty) compositeSculptPaintPreview(stroke)
+  if (stroke.index < points.length && stroke.work < 15_000_000)
+    stroke.raf = requestAnimationFrame(() => previewSculptPaint(editor, stroke))
+}
+
+function beginSculptPaint(editor, point, pointer) {
+  if (!editor?.savedCanvas || busy || editor.working || editor.stroke || editor.revision !== doc.revision ||
+    currentEditorSlot(editor)?.texture?.asset !== editor.loadedAsset) return false
+  const payload = sculptPaintSettings(editor)
+  if (!payload) return false
+  const {savedCanvas} = editor, {width, height} = savedCanvas, context = savedCanvas.getContext('2d')
+  const base = context.getImageData(0, 0, width, height), preview = context.createImageData(width, height)
+  preview.data.set(base.data)
+  const color = payload.color.slice(1).match(/../g).map(pair => parseInt(pair, 16)), radius = payload.size / 2
+  editor.stroke = {pointer, revision: doc.revision, payload, base, preview, color, radius,
+    core: radius * Math.min(.999, payload.hardness), dx: editor.texture.width / width, dy: editor.texture.height / height,
+    linearColor: color.map(value => sculptPaintLinear[value]), coverage: new Float32Array(width * height), work: 0, index: 0}
+  appendSculptPaint(editor, point)
+  return true
+}
+
+function finishSculptPaint(commit) {
+  const editor = textureEditor, stroke = editor?.stroke
+  if (!stroke) return
+  editor.stroke = null
+  cancelAnimationFrame(stroke.raf)
+  const canvas = $('#sculpt-paint-canvas')
+  if (stroke.pointer != null && canvas.hasPointerCapture(stroke.pointer)) canvas.releasePointerCapture(stroke.pointer)
+  if (commit && stroke.revision === doc.revision && currentEditorSlot(editor)?.texture?.asset === editor.asset) {
+    saveSculptPaint(editor, stroke.payload, stroke.revision)
+  } else {
+    paintSculptSurface(editor)
+    if (commit) sculptPaintStatus('The texture changed. This stroke was discarded.')
+  }
+}
+
+async function saveSculptPaint(editor, change, revision, history) {
+  if (editor.working || busy || revision !== doc.revision || !currentEditorSlot(editor)) return
+  editor.working = true
+  sculptPaintStatus('Saving…')
+  syncSculptTextureEditor()
+  let error = ''
+  const report = message => { error = message }
+  const saved = history ? await edit(history, null, revision, report) : await apply([change], revision, report)
+  if (textureEditor !== editor) return
+  const changed = revision !== doc.revision
+  if (saved && doc.revision === revision + 1) {
+    if (history === 'undo') { editor.undo--; editor.redo++ }
+    else if (history === 'redo') { editor.redo--; editor.undo++ }
+    else if (editor.create) {
+      editor.create = false
+      editor.undo = editor.redo = 0
+    } else { editor.undo++; editor.redo = 0 }
+  } else if (changed) {
+    editor.undo = editor.redo = 0
+    if (saved && editor.create && currentEditorSlot(editor)?.texture) editor.create = false
+  }
+  editor.working = false
+  editor.revision = doc.revision
+  syncSculptTextureEditor()
+  if (editor.loadedAsset === currentEditorSlot(editor)?.texture?.asset) paintSculptSurface(editor)
+  if (!saved) {
+    sculptPaintStatus(/^revision conflict/i.test(error) ? 'Revision conflict. The project changed before this edit could be saved.' :
+      error || 'The texture could not be saved.')
+  } else if (doc.revision > revision + 1) {
+    sculptPaintStatus('More changes were saved. The editor is using the latest texture.')
+  } else sculptPaintStatus(history === 'undo' ? 'Texture edit undone.' : history === 'redo' ? 'Texture edit redone.' : changed ? 'Texture saved.' : 'No pixels changed.')
+  if (change?.op === 'create_texture' && saved) $('#sculpt-paint-brush').focus()
+}
+
+function setupSculptTextureEditor() {
+  const dialog = $('#sculpt-texture-editor'), canvas = $('#sculpt-paint-canvas')
+  $('#sculpt-paint-done').addEventListener('click', () => dialog.close())
+  dialog.addEventListener('cancel', event => {
+    if (textureEditor?.working || textureEditor?.stroke) {
+      event.preventDefault()
+      finishSculptPaint(false)
+    }
+  })
+  dialog.addEventListener('close', () => {
+    const editor = textureEditor
+    if (!editor) return
+    finishSculptPaint(false)
+    clearSculptPaintImage(editor)
+    textureEditor = null
+    const opener = $('#sculpt-texture-paint') || $('#sculpt-texture-create')
+    if (opener?.getClientRects().length) opener.focus({preventScroll:true})
+    else $('[popovertarget="project-menu"]')?.focus({preventScroll:true})
+  })
+  $('#sculpt-create-background').addEventListener('change', event => {
+    $('#sculpt-create-color-label').hidden = event.target.value !== 'color'
+  })
+  $('#sculpt-texture-create-form').addEventListener('submit', event => {
+    event.preventDefault()
+    const editor = textureEditor, slot = currentEditorSlot(editor)
+    if (!editor?.create || !slot || slot.texture || editor.revision !== doc.revision) return
+    const {width, height, background, color} = event.target.elements
+    const total = sculptTextures().reduce((sum, texture) => sum + texture.width * texture.height, width.valueAsNumber * height.valueAsNumber)
+    if (sculptTextures().length >= sculptTextureDimensions.slots || total > sculptTextureDimensions.pixels) {
+      sculptPaintStatus('This exceeds the project texture budget. Choose smaller dimensions or remove an unused texture.')
+      return
+    }
+    saveSculptPaint(editor, {op: 'create_texture', material: editor.material, tile: editor.tile,
+      width: width.valueAsNumber, height: height.valueAsNumber,
+      background: background.value === 'color' ? color.value : 'transparent'}, editor.revision)
+  })
+  for (const [id, tool] of [['brush','normal'],['eraser','erase']])
+    $('#sculpt-paint-' + id).addEventListener('click', () => {
+      textureEditor.tool = tool
+      syncSculptTextureEditor()
+    })
+  for (const action of ['undo','redo']) $('#sculpt-paint-' + action).addEventListener('click', () => {
+    const editor = textureEditor
+    if (editor?.[action] && !editor.stroke) saveSculptPaint(editor, null, editor.revision, action)
+  })
+  $('#sculpt-paint-wire').addEventListener('change', drawSculptPaintWire)
+  $('#sculpt-paint-size').addEventListener('input', () => showSculptPaintCursor(textureEditor))
+  new ResizeObserver(fitSculptPaint).observe($('#sculpt-paint-viewport'))
+  canvas.addEventListener('pointerdown', event => {
+    const editor = textureEditor
+    if (!event.isPrimary || event.button !== 0 || !editor?.savedCanvas) return
+    if (beginSculptPaint(editor, sculptPaintPoint(editor, event), event.pointerId)) {
+      canvas.setPointerCapture(event.pointerId)
+      canvas.focus()
+      event.preventDefault()
+    }
+  })
+  canvas.addEventListener('pointermove', event => {
+    const editor = textureEditor
+    if (!editor?.savedCanvas) return
+    editor.point = sculptPaintPoint(editor, event)
+    showSculptPaintCursor(editor)
+    if (editor.stroke?.pointer === event.pointerId) appendSculptPaint(editor, editor.point)
+  })
+  canvas.addEventListener('pointerleave', () => {
+    if (!textureEditor?.stroke && textureEditor) { textureEditor.point = null; showSculptPaintCursor(textureEditor) }
+  })
+  canvas.addEventListener('pointerup', event => {
+    const editor = textureEditor
+    if (editor?.stroke?.pointer !== event.pointerId) return
+    appendSculptPaint(editor, sculptPaintPoint(editor, event))
+    finishSculptPaint(true)
+  })
+  for (const type of ['pointercancel', 'lostpointercapture']) canvas.addEventListener(type, event => {
+    if (textureEditor?.stroke?.pointer === event.pointerId) finishSculptPaint(false)
+  })
+  dialog.addEventListener('keydown', event => {
+    event.stopPropagation()
+    const editor = textureEditor
+    if (event.key === 'Escape' && editor?.stroke) {
+      event.preventDefault()
+      finishSculptPaint(false)
+    } else if ((event.ctrlKey || event.metaKey) && ['z', 'y'].includes(event.key.toLowerCase()) &&
+      !event.target.matches('input,textarea')) {
+      event.preventDefault()
+      const redo = event.shiftKey || event.key.toLowerCase() === 'y'
+      $(redo ? '#sculpt-paint-redo' : '#sculpt-paint-undo').click()
+    } else if (event.target === canvas && editor?.savedCanvas) {
+      const arrows = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}
+      const direction = arrows[event.key], {width, height} = editor.texture
+      if (!direction && event.key !== ' ') return
+      event.preventDefault()
+      editor.point ??= [width / 2, height / 2]
+      if (direction) {
+        const step = event.shiftKey ? 10 : 1
+        editor.point = direction.map((delta, axis) => Math.max(.5, Math.min((axis ? height : width) - .5, editor.point[axis] + delta * step)))
+        showSculptPaintCursor(editor)
+      } else if (beginSculptPaint(editor, editor.point)) finishSculptPaint(true)
+    }
+  })
 }
 
 function sculptTextureChange(field) {
@@ -10631,6 +11162,7 @@ function sculptPanels(left, right, focused) {
 }
 
 function syncSculptStage() {
+  syncSculptTextureEditor()
   const mesh = doc.sculpt
   $('#sculpt-export').disabled = !mesh || Boolean(sculptDownload)
   $('#sculpt-png-settings').disabled = !mesh || !sculptGeometry || Boolean(sculptDownload)
@@ -10822,7 +11354,8 @@ async function sculptAction(action, value) {
     sculptInspectorTab = value
     panels()
     $(`[data-action="sculpt-tab:${value}"]`)?.focus({preventScroll: true})
-  } else if (action === 'sculpt-texture-set') chooseSculptTexture()
+  } else if (action === 'sculpt-texture-create' || action === 'sculpt-texture-paint') openSculptTextureEditor(action === 'sculpt-texture-create')
+  else if (action === 'sculpt-texture-set') chooseSculptTexture()
   else if (action === 'sculpt-texture-remove') removeSculptTexture()
   else if (action === 'sculpt-texture-download') downloadSculptTexture()
   else if (action === 'sculpt-view' && ['shaded', 'color', 'wire', 'uv'].includes(value)) {
@@ -13446,6 +13979,9 @@ function cliCommands(cli, filePath, shell) {
         const slot = ['--material', material, '--tile', String(tile)]
         return [
           command('set-texture', 'source.png', ...slot, '--if-revision', String(doc.revision)),
+          ...(texture ? [command('paint-texture', ...slot, '--points',
+            JSON.stringify([[texture.width / 2, texture.height / 2]]), '--size', '20', '--if-revision', String(doc.revision))]
+            : [command('create-texture', ...slot, '--width', '512', '--height', '512', '--background', 'transparent', '--if-revision', String(doc.revision))]),
           ...(texture ? [command('export-texture', 'texture.png', ...slot),
             command('remove-texture', ...slot, '--if-revision', String(doc.revision))] : []),
         ]

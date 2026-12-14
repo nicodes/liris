@@ -260,6 +260,22 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SOURCE.obj|-",
             "scene.json fold.obj".into(),
         ),
+        "create-texture" | "paint-texture" => {
+            let mut options = vec![option("material","exact-material-name",true),option("tile","udim-integer",true)];
+            if verb == "create-texture" {
+                options.extend([
+                    json!({"name":"--width","type":"integer","minimum":1,"maximum":liris::SCULPT_TEXTURE_MAX_DIMENSION,"required":true}),
+                    json!({"name":"--height","type":"integer","minimum":1,"maximum":liris::SCULPT_TEXTURE_MAX_DIMENSION,"required":true}),
+                    json!({"name":"--background","type":"transparent-or-hex-rgb","default":"transparent","required":false}),
+                ]);
+                (vec![], options, "--material NAME --tile UDIM --width W --height H [--background #RRGGBB|transparent]",
+                    "scene.json --material Stone --tile 1001 --width 64 --height 64".into())
+            } else {
+                options.extend(photo::stamp_options(verb));
+                (vec![], options, "--material NAME --tile UDIM --points JSON [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--color #RRGGBB] [--mode normal|erase] [--pressure none|size|opacity|both]",
+                    "scene.json --material Stone --tile 1001 --points '[[12.5,20.5]]' --size 8".into())
+            }
+        }
         "set-texture" | "remove-texture" | "export-texture" => {
             let (arguments, syntax, example) = match verb {
                 "set-texture" => (
@@ -1530,6 +1546,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["limits"] = json!({"maximum_input_bytes": OBJ_IMPORT_MAX_BYTES});
             description["scope"] = json!(sculpt_cli::SCOPE);
         }
+        "create-texture" | "paint-texture" => {
+            let help = sculpt_cli::texture_edit_help();
+            let op = verb.replace('-', "_");
+            description["batch_example"] = json!([help[op]]);
+            description["texture_edit"] = help;
+            description["limits"] = sculpt_cli::texture_limits();
+        }
         "set-texture" => {
             description["behavior"] = json!(
                 "Embeds a PNG as the base color for an exact material name and a UDIM tile covered by that material. Replaces only the selected slot. Use - for PNG stdin."
@@ -2145,6 +2168,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "clear_range",
                 "set_mesh",
                 "remove_mesh",
+                "create_texture",
+                "paint_texture",
                 "remove_texture"
             ]);
             description["batch_example"] =
@@ -2294,7 +2319,7 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Sculpt {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
         help["texture_options"] = json!(
-            "Use set-texture, remove-texture, and export-texture for PNG base colors. Inspect the material names and their eligible UDIM tiles."
+            "Use create-texture and paint-texture for embedded UDIM base colors, or set-texture, remove-texture and export-texture to manage PNGs. Inspect the material names and their eligible UDIM tiles."
         );
         help["raster_options"] = json!(
             "Use render to export shaded, color, wireframe or UV views of the saved mesh as PNG. See render --help for camera options and image size limits."
@@ -2579,6 +2604,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("set-mesh", flags) => sculpt_cli::set_mesh(flags)?,
         ("remove-mesh", []) => json!({}),
         ("remove-texture", flags) => sculpt_cli::remove_texture(flags)?,
+        ("create-texture" | "paint-texture", flags) => sculpt_cli::edit_texture(op, flags)?,
         ("remove-paragraph", [id]) => json!({"id":id}),
         ("split-clip", [id, new_id, flag, at]) if flag == "--at" => {
             json!({"id":id,"new_id":new_id,"at":audio::sample_frame(at)?})
@@ -3024,7 +3050,10 @@ fn run() -> Result<Option<Value>> {
         (1..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
-    } else if matches!(op.as_str(), "remove-texture" | "preview-merge") {
+    } else if matches!(
+        op.as_str(),
+        "create-texture" | "paint-texture" | "remove-texture" | "preview-merge"
+    ) {
         (0..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")

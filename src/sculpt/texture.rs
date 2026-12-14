@@ -3,7 +3,10 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use super::{Document, Sculpt, obj};
-use crate::raster::{Image, digest, normalize_texture_png, pixel_count, valid_digest};
+use crate::raster::{
+    Image, MAX_RASTER_EDIT_PIXELS, TextureStroke, blank_fill, digest, encode_image,
+    normalize_texture_png, pixel_count, valid_digest,
+};
 
 /// Maximum width or height of a Sculpt texture.
 pub const SCULPT_TEXTURE_MAX_DIMENSION: u32 = 4096;
@@ -39,14 +42,18 @@ impl TexturePlacement {
     pub(crate) fn new(bytes: &[u8], material: &str, tile: u32) -> Result<Self, String> {
         validate_slot_name(material, tile)?;
         let image = normalize_texture_png(bytes)?;
+        Ok(Self::from_image(image, material.to_owned(), tile))
+    }
+
+    fn from_image(image: Image, material: String, tile: u32) -> Self {
         let texture = Texture {
-            material: material.to_owned(),
+            material,
             tile,
             asset: digest(&image.png),
             width: image.width,
             height: image.height,
         };
-        Ok(Self { texture, image })
+        Self { texture, image }
     }
 }
 
@@ -132,6 +139,17 @@ pub(crate) fn validate_texture_dimensions(width: u32, height: u32) -> Result<(),
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateTexture {
+    material: String,
+    tile: u32,
+    width: u32,
+    height: u32,
+    #[serde(default, deserialize_with = "crate::present")]
+    background: Option<String>,
+}
+
 impl Document {
     /// Returns the normalized PNG for one assigned Sculpt material and tile.
     pub fn texture_png(&self, material: &str, tile: u32) -> Result<&[u8], String> {
@@ -165,6 +183,83 @@ impl Document {
             .referenced_by(&self.layers, self.sculpt.as_ref())?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn create_texture(
+        &mut self,
+        args: CreateTexture,
+        work: &mut u64,
+    ) -> Result<(), String> {
+        let sculpt = self.sculpt.as_ref().ok_or("document has no Sculpt mesh")?;
+        sculpt.require_slot(&args.material, args.tile)?;
+        if sculpt.texture_index(&args.material, args.tile).is_some() {
+            return Err(format!(
+                "Sculpt texture slot for material {:?} tile {} is already occupied",
+                args.material, args.tile,
+            ));
+        }
+        validate_texture_dimensions(args.width, args.height)?;
+        let pixels = pixel_count(args.width, args.height);
+        if sculpt.textures.len() >= SCULPT_TEXTURE_MAX_COUNT {
+            return Err(format!(
+                "Sculpt supports at most {SCULPT_TEXTURE_MAX_COUNT} textures"
+            ));
+        }
+        if pixels
+            + sculpt
+                .textures
+                .iter()
+                .map(|texture| pixel_count(texture.width, texture.height))
+                .sum::<u64>()
+            > SCULPT_TEXTURE_MAX_PIXELS
+        {
+            return Err(format!(
+                "Sculpt textures exceed the {SCULPT_TEXTURE_MAX_PIXELS} decoded pixel budget"
+            ));
+        }
+        let color = blank_fill(args.background.as_deref().unwrap_or("transparent"))
+            .map_err(|_| "texture background must be transparent or #RRGGBB")?;
+        if *work + pixels > MAX_RASTER_EDIT_PIXELS {
+            return Err("Sculpt texture creation exceeds the raster pixel work limit".into());
+        }
+        *work += pixels;
+        let rgba = color.repeat(pixels as usize);
+        let image = encode_image(args.width, args.height, rgba)?;
+        self.apply_texture(TexturePlacement::from_image(
+            image,
+            args.material,
+            args.tile,
+        ))
+    }
+
+    pub(crate) fn paint_texture(
+        &mut self,
+        stroke: TextureStroke,
+        work: &mut u64,
+    ) -> Result<(), String> {
+        let sculpt = self.sculpt.as_ref().ok_or("document has no Sculpt mesh")?;
+        sculpt.require_slot(&stroke.material, stroke.tile)?;
+        let source = sculpt
+            .texture_index(&stroke.material, stroke.tile)
+            .map(|index| &sculpt.textures[index])
+            .ok_or_else(|| {
+                format!(
+                    "no Sculpt texture for material {:?} tile {}",
+                    stroke.material, stroke.tile
+                )
+            })?;
+        let image = self
+            .assets
+            .image(&source.asset)
+            .ok_or("missing Sculpt texture asset")?;
+        if let Some(painted) = stroke.painted_image(image, work)? {
+            self.apply_texture(TexturePlacement::from_image(
+                painted,
+                stroke.material,
+                stroke.tile,
+            ))?;
         }
         Ok(())
     }
@@ -300,5 +395,110 @@ pub(crate) mod tests {
                 .contains("at most 16")
         );
         assert!(validate_texture_dimensions(4097, 1).is_err());
+    }
+
+    #[test]
+    fn texture_brush_matches_linear_light_and_smoothstep_profiles() {
+        let mut doc = Document::from_obj(CROSS).unwrap();
+        doc.edit(&[
+            json!({"op":"create_texture","material":"A","tile":1001,"width":256,"height":256,"background":"#000000"}),
+            json!({"op":"paint_texture","material":"A","tile":1001,"points":[[128,128]],"size":25.6,"hardness":0.5,"color":"#ffffff"}),
+        ]).unwrap();
+        let png = doc.texture_png("A", 1001).unwrap();
+        let bytes = crate::raster::decode_texture_png(png).unwrap();
+        let row = (128 * 256 + 128) * 4;
+        let observed = (0..14).map(|i| bytes[row + i * 4]).collect::<Vec<_>>();
+        assert_eq!(
+            observed,
+            [
+                255, 255, 255, 255, 255, 255, 255, 246, 224, 191, 147, 91, 18, 0
+            ]
+        );
+        doc.edit(&[
+            json!({"op":"create_texture","material":"A","tile":1002,"width":8,"height":5,"background":"#000000"}),
+            json!({"op":"paint_texture","material":"A","tile":1002,"points":[[2.5,1.5,0.5]],"size":1,"pressure":"opacity","color":"#ffffff"}),
+        ]).unwrap();
+        let bytes = crate::raster::decode_texture_png(doc.texture_png("A", 1002).unwrap()).unwrap();
+        assert_eq!(&bytes[40..44], &[188, 188, 188, 255]);
+        assert_eq!(&bytes[8..12], &[0, 0, 0, 255]);
+        assert_eq!(&bytes[104..108], &[0, 0, 0, 255]);
+        doc.edit(&[json!({"op":"paint_texture","material":"A","tile":1002,"points":[[2.5,1.5]],"size":1,"mode":"erase","flow":0.5})]).unwrap();
+        let bytes = crate::raster::decode_texture_png(doc.texture_png("A", 1002).unwrap()).unwrap();
+        assert_eq!(&bytes[40..44], &[188, 188, 188, 128]);
+    }
+
+    #[test]
+    fn texture_brush_changes_only_the_target_slot_and_transactions_roll_back() {
+        let mut doc = Document::from_obj(CROSS).unwrap();
+        let create =
+            |tile| json!({"op":"create_texture","material":"A","tile":tile,"width":7,"height":3});
+        doc.edit(&[create(1001), create(1002)]).unwrap();
+        let blank = doc.texture_png("A", 1002).unwrap().to_owned();
+        assert_eq!(doc.texture_png("A", 1001).unwrap(), blank);
+        assert_eq!(
+            doc.inspect()["sculpt"]["textures"][0]["asset"],
+            doc.inspect()["sculpt"]["textures"][1]["asset"]
+        );
+        let before = doc.inspect();
+        let paint = json!({"op":"paint_texture","material":"A","tile":1001,"points":[[1.5,0.5]],"color":"#348cf4","size":1});
+        for invalid in [
+            create(1002),
+            create(1003),
+            json!({"op":"paint_texture","material":"A","tile":1002,"points":[]}),
+            json!({"op":"paint_texture","material":"A","tile":1002,"points":[[1,1,2]]}),
+            json!({"op":"paint_texture","material":"A","tile":1002,"points":[[1,1]],"target":"mask"}),
+            json!({"op":"paint_texture","material":"A","tile":1002,"points":[[1,1],[1000000,1]],"size":1}),
+        ] {
+            assert!(
+                doc.edit(&[paint.clone(), invalid.clone()]).is_err(),
+                "{invalid}"
+            );
+            assert_eq!(doc.inspect(), before);
+        }
+        doc.edit(std::slice::from_ref(&paint)).unwrap();
+        assert_eq!(doc.texture_png("A", 1002).unwrap(), blank);
+        let rgba = crate::raster::decode_texture_png(doc.texture_png("A", 1001).unwrap()).unwrap();
+        assert_eq!(&rgba[4..8], &[52, 140, 244, 255]);
+        assert!(rgba[8..].iter().all(|value| *value == 0));
+        let snapshot = doc.inspect();
+        doc.edit(&[
+            json!({"op":"paint_texture","material":"A","tile":1001,"points":[[-20,-20]],"size":1}),
+            json!({"op":"paint_texture","material":"A","tile":1001,"points":[[1.5,0.5]],"size":1,"opacity":0}),
+        ]).unwrap();
+        assert_eq!(doc.inspect(), snapshot);
+        let saved = serde_json::to_value(&doc).unwrap();
+        let reopened: Document = serde_json::from_value(saved).unwrap();
+        assert_eq!(reopened.inspect(), snapshot);
+    }
+
+    #[test]
+    fn creation_checks_the_texture_budget_before_allocating() {
+        let mut doc = Document::from_obj(CROSS).unwrap();
+        assert!(
+            doc.edit(&[json!({"op":"paint_texture","material":"A","tile":1001,"points":[[1,1]]}),])
+                .unwrap_err()
+                .contains("no Sculpt texture")
+        );
+        for invalid in [
+            json!({"op":"create_texture","material":"A","tile":1001,"width":4097,"height":1}),
+            json!({"op":"create_texture","material":"A","tile":1001,"width":1,"height":0}),
+            json!({"op":"create_texture","material":"A","tile":1001,"width":1,"height":1,"background":"#fef"}),
+        ] {
+            assert!(doc.edit(std::slice::from_ref(&invalid)).is_err());
+        }
+        // A wide texture with more than Photo's 9M pixels remains paintable.
+        doc.edit(&[
+            json!({"op":"create_texture","material":"A","tile":1001,"width":4096,"height":2200}),
+        ])
+        .unwrap();
+        doc.edit(&[json!({"op":"paint_texture","material":"A","tile":1001,"points":[[4095.5,2199.5]],"size":1,"color":"#ff0000"})]).unwrap();
+        let painted =
+            crate::raster::decode_texture_png(doc.texture_png("A", 1001).unwrap()).unwrap();
+        assert_eq!(&painted[painted.len() - 4..], &[255, 0, 0, 255]);
+        let before = doc.inspect();
+        assert!(doc.edit(&[
+            json!({"op":"create_texture","material":"A","tile":1002,"width":4096,"height":2200}),
+        ]).unwrap_err().contains("decoded pixel budget"));
+        assert_eq!(doc.inspect(), before);
     }
 }

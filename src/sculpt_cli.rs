@@ -25,6 +25,8 @@ pub(super) const VERBS: &[&str] = &[
     "export",
     "render",
     "set-texture",
+    "create-texture",
+    "paint-texture",
     "remove-texture",
     "export-texture",
     "apply",
@@ -251,10 +253,85 @@ fn texture_slot(flags: &[String]) -> Result<(&str, u32)> {
         ("--tile", "--material") => (second_value, first_value),
         _ => return Err(format!("Expected {TEXTURE_SLOT}")),
     };
+    validated_texture_slot(material, tile)
+}
+
+fn validated_texture_slot<'a>(material: &'a str, tile: &str) -> Result<(&'a str, u32)> {
     if !is_valid_sculpt_material_name(material) {
         return Err("Invalid Sculpt material name".into());
     }
     Ok((material, texture_tile(tile)?))
+}
+
+pub(super) fn texture_edit_help() -> Value {
+    json!({
+        "create_texture":{"op":"create_texture","material":"Stone","tile":1001,"width":64,"height":64,"background":"transparent"},
+        "paint_texture":{"op":"paint_texture","material":"Stone","tile":1001,"points":[[12.5,20.5],[16.5,20.5,0.6]],"size":8,"color":"#cb8255","pressure":"both"},
+        "coordinates":"Use source texture pixels with the origin at the top-left. Pixel centers are at half coordinates. Size is brush diameter in pixels, spacing is a fraction of diameter, and point pressure defaults to 1.",
+        "behavior":"Create an unoccupied texture on an eligible UDIM tile. The default background is transparent. Paint or erase on the embedded base-color texture with linear-light sRGB blending and smooth brush edges. Other slots retain their textures."
+    })
+}
+
+pub(super) fn edit_texture(verb: &str, args: &[String]) -> Result<Value> {
+    if !args.len().is_multiple_of(2) {
+        return Err(format!("Expected a value for each {verb} option"));
+    }
+    let mut material = None;
+    let mut tile = None;
+    let mut fields = Vec::new();
+    for pair in args.chunks_exact(2) {
+        let (flag, value) = (pair[0].as_str(), pair[1].as_str());
+        match flag {
+            "--material" if material.is_none() => material = Some(value),
+            "--tile" if tile.is_none() => tile = Some(value),
+            "--material" | "--tile" => return Err(format!("Repeated {verb} option {flag}")),
+            _ => fields.push((flag, value)),
+        }
+    }
+    let (material, tile) = validated_texture_slot(
+        material.ok_or("Expected --material NAME")?,
+        tile.ok_or("Expected --tile UDIM")?,
+    )?;
+    let mut change = if verb == "paint-texture" {
+        crate::photo::stamp_fields(verb, fields)?
+    } else {
+        create_texture_fields(fields)?
+    };
+    change["material"] = json!(material);
+    change["tile"] = json!(tile);
+    Ok(change)
+}
+
+fn create_texture_fields(fields: Vec<(&str, &str)>) -> Result<Value> {
+    let mut change = json!({});
+    for (flag, value) in fields {
+        let parsed = match flag {
+            "--width" | "--height" => {
+                let side = value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|side| {
+                        value.bytes().all(|byte| byte.is_ascii_digit())
+                            && (1..=SCULPT_TEXTURE_MAX_DIMENSION).contains(side)
+                    })
+                    .ok_or_else(|| {
+                        format!("Expected {flag} from 1 to {SCULPT_TEXTURE_MAX_DIMENSION}")
+                    })?;
+                json!(side)
+            }
+            "--background" => json!(value),
+            _ => return Err(format!("Unknown create-texture option {flag}")),
+        };
+        let key = &flag[2..];
+        if change.get(key).is_some() {
+            return Err(format!("Repeated create-texture option {flag}"));
+        }
+        change[key] = parsed;
+    }
+    if change.get("width").is_none() || change.get("height").is_none() {
+        return Err("Create texture requires --width and --height".into());
+    }
+    Ok(change)
 }
 
 pub(super) fn set_texture(args: &[String]) -> Result<ProjectEdit> {

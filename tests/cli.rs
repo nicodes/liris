@@ -12779,3 +12779,181 @@ fn audio_aiff_bounce_and_input_autodetection_roundtrip_pcm_and_float() {
     assert_eq!(tail["start"], 3);
     assert_eq!(tail["bit_depth"], "32f");
 }
+
+#[test]
+fn sculpt_create_and_paint_texture_support_guarded_linear_light_strokes() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "mesh.obj"]);
+    let help = sculpt(&["describe", "paint-texture"]);
+    assert_eq!(help["batch_example"][0]["op"], "paint_texture");
+    assert!(
+        help["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|o| o["name"] != "--target")
+    );
+    let slot = ["--material", "Stone", "--tile", "1001"];
+    let command = |verb: &str, tail: &[&str]| {
+        let mut args = vec![verb, PROJECT];
+        args.extend(slot);
+        args.extend(tail);
+        sculpt(&args)
+    };
+    command(
+        "create-texture",
+        &[
+            "--width",
+            "8",
+            "--height",
+            "8",
+            "--background",
+            "#000000",
+            "--if-revision",
+            "0",
+        ],
+    );
+    let path = workspace.0.join(PROJECT);
+    let initial = fs::read(&path).unwrap();
+    for args in [
+        &[
+            "create-texture",
+            PROJECT,
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--width",
+            "8",
+            "--height",
+            "8",
+        ][..],
+        &[
+            "create-texture",
+            PROJECT,
+            "--material",
+            "Stone",
+            "--tile",
+            "1002",
+            "--width",
+            "8",
+            "--height",
+            "8",
+        ],
+        &[
+            "paint-texture",
+            PROJECT,
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--points",
+            "[]",
+        ],
+        &[
+            "paint-texture",
+            PROJECT,
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--points",
+            "[[4.5,4.5]]",
+            "--target",
+            "pixels",
+        ],
+        &[
+            "paint-texture",
+            PROJECT,
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--points",
+            "[[4.5,4.5]]",
+            "--if-revision",
+            "0",
+        ],
+    ] {
+        workspace.workspace_fails("sculpt", args);
+        assert_eq!(fs::read(&path).unwrap(), initial);
+    }
+    let exported = || {
+        let mut args = vec!["export-texture", PROJECT, "-"];
+        args.extend(slot);
+        let output = workspace
+            .workspace_command("sculpt", &args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        decode_rgba_png(&output.stdout)
+    };
+    let spot = (4 * 8 + 4) * 4;
+    command(
+        "paint-texture",
+        &[
+            "--points",
+            "[[4.5,4.5,0.5]]",
+            "--size",
+            "4",
+            "--hardness",
+            "0",
+            "--color",
+            "#ffffff",
+            "--pressure",
+            "opacity",
+            "--if-revision",
+            "1",
+        ],
+    );
+    let (width, height, painted) = exported();
+    assert_eq!((width, height), (8, 8));
+    assert_eq!(&painted[spot..spot + 4], &[188, 188, 188, 255]);
+    assert_eq!(&painted[spot + 4..spot + 8], &[137, 137, 137, 255]);
+    assert_eq!(&painted[..4], &[0, 0, 0, 255]);
+    command(
+        "paint-texture",
+        &[
+            "--points",
+            "[[4.5,4.5]]",
+            "--size",
+            "4",
+            "--mode",
+            "erase",
+            "--if-revision",
+            "2",
+        ],
+    );
+    assert_eq!(exported().2[spot + 3], 0);
+    sculpt(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(exported().2, painted);
+    sculpt(&[
+        "export-texture",
+        PROJECT,
+        "saved.png",
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+    ]);
+    let saved = fs::read(workspace.0.join("saved.png")).unwrap();
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "export-texture",
+            PROJECT,
+            "saved.png",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join("saved.png")).unwrap(), saved);
+}

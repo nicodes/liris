@@ -373,6 +373,10 @@ pub(super) fn help() -> Value {
         "scope":crate::video::link_help()
     });
     help["timeline_edits"]["shape_key"] = crate::video::shape_key_help();
+    help["sculpt_routes"]["texture_edits"] = json!({
+        "route":"POST [PROJECT_PREFIX]/apply",
+        "scope":crate::sculpt_cli::texture_edit_help()
+    });
     help["aiff_routes"] = json!({
         "import":"POST /import-aiff",
         "place":"POST [PROJECT_PREFIX]/place-aiff?id=ID&start=N&revision=N",

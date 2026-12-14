@@ -412,9 +412,11 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
             json!({"name":"--offset","type":"comma-separated-number-pair","required":false}),
             json!({"name":"--source-layer","type":"raster-layer-id","required":false,"default":"target layer"}),
         ]);
-    } else if verb == "paint" {
+    } else if matches!(verb, "paint" | "paint-texture") {
+        if verb == "paint" {
+            options.push(json!({"name":"--target","type":"enum","values":["pixels","mask"],"default":"pixels"}));
+        }
         options.extend([
-            json!({"name":"--target","type":"enum","values":["pixels","mask"],"default":"pixels"}),
             json!({"name":"--color","type":"hex-rgb","default":"#000000"}),
             json!({"name":"--mode","type":"enum","values":["normal","erase"],"default":"normal"}),
         ]);
@@ -444,14 +446,26 @@ pub(super) const HEAL_BEHAVIOR: &str = "Samples a source raster and blends sampl
 pub(super) const PAINT_COORDINATES: &str = "Use continuous source-image pixel coordinates, independent of the layer position, scale and rotation. Pixel centers are at half coordinates. Brush size is a diameter in source pixels, and spacing is a fraction of the diameter. Point pressure defaults to 1.";
 
 pub(super) fn stamp(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
-    let sampled = matches!(verb, "clone" | "heal");
     if !flags.len().is_multiple_of(2) {
         return Err(format!("Expected a value for each {verb} option"));
     }
-    let mut change = json!({"id":id});
-    for pair in flags.chunks_exact(2) {
-        let flag = pair[0].as_str();
-        let value = &pair[1];
+    let mut change = stamp_fields(
+        verb,
+        flags
+            .chunks_exact(2)
+            .map(|pair| (pair[0].as_str(), pair[1].as_str())),
+    )?;
+    change["id"] = json!(id);
+    Ok(change)
+}
+
+pub(super) fn stamp_fields<'a>(
+    verb: &str,
+    flags: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<Value> {
+    let sampled = matches!(verb, "clone" | "heal");
+    let mut change = json!({});
+    for (flag, value) in flags {
         let parsed = match flag {
             "--points" => {
                 let points: Value = serde_json::from_str(value)
@@ -465,9 +479,9 @@ pub(super) fn stamp(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
                 json!(finite_number(value, flag)?)
             }
             "--pressure" => json!(value),
-            "--color" | "--mode" if verb == "paint" => json!(value),
+            "--color" | "--mode" if matches!(verb, "paint" | "paint-texture") => json!(value),
             "--target" if verb == "paint" => {
-                if !matches!(value.as_str(), "pixels" | "mask") {
+                if !matches!(value, "pixels" | "mask") {
                     return Err("Paint target must be pixels or mask".into());
                 }
                 json!(value)
