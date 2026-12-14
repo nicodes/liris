@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a9b98702bb73402ed985a623d6ffbc9a8b3ff3410c15dc072d6a1f06347f747e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d24a187af5c92f584e8d59baecc2cb68acbc0511709e89caddec92241553005b -->
 
 # Liris
 
@@ -329,6 +329,31 @@ liris canvas undo lake.json
 ```
 
 Omit `--target` for overlapping artwork. Give a layer ID, group ID or `@selection` to fit a specific object. The fit includes strokes and transforms and uses the mask bounds for clipped groups. Images include transparent margins. The fit preserves fractional origins and dimensions. Each fitted dimension is at least one pixel. Fitting changes the frame and leaves layer coordinates untouched.
+
+## Link artboards and preview a prototype
+
+In Canvas, open **Artboard → Prototype**. Choose the layer to click, then choose **Go to artboard** and a destination, or **Go back**. Save the link. Open **Preview artboard** to test clicks without changing the editor’s artboard or selection. Hotspots can also receive keyboard focus. Restart after another client edits the project.
+
+Create two screens with a button in the same place on each. Their artboards use different document origins.
+
+```sh
+liris canvas new tour.json --width 240 --height 160
+liris canvas set-board tour.json main --name Home
+liris canvas add-board tour.json detail --name Detail --x 300 --y 0 --width 240 --height 160
+liris draw create tour.json rectangle open --x 12 --y 20 --width 80 --height 46 --fill '#3060ab'
+liris draw create tour.json rectangle home --x 312 --y 20 --width 80 --height 46 --fill '#ea6a37'
+liris canvas set-interaction tour.json open --board main --trigger click --target detail
+liris canvas set-interaction tour.json home --board detail --back
+liris canvas preview tour.json --start main
+liris canvas preview tour.json --start main --click open
+liris canvas preview tour.json --start main --click open --click home
+```
+
+Each preview starts fresh on the specified artboard or the first artboard. It returns the revision, current board, history and active hotspots in paint order, back to front. Replay up to 128 clicks by layer ID. Back with empty history stays on the same artboard. A click on an inactive layer fails. Preview leaves the project unchanged.
+
+Use `liris canvas clear-interaction tour.json open --board main` to remove one link. Each layer can have one click action per artboard, up to 4,096 links in a project. Removing a layer or artboard removes its links. Undo restores them.
+
+Hotspots use rectangular geometry bounds clipped to the artboard and enclosing mask bounds. Coordinates in preview are local to the displayed artboard. Hidden layers and clip masks are inactive. Transparent artwork can still act as a button. A shape’s unpainted corners inside its bounding box can respond to clicks. SVG and PNG exports show the artwork alone. The native project preserves the links.
 
 ## Render a PNG
 

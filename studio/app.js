@@ -592,7 +592,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${newRasterDialog()}${typeDialogs()}
+  </footer>${arrangeDialog()}${prototypeDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${newRasterDialog()}${typeDialogs()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -611,6 +611,7 @@ function mount() {
     <input id="open-timeline-file" type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden>
   </dialog></section>`
   setupArrange()
+  setupPrototypePreview()
   setupPhotoBrush()
   setupNewRaster()
   setupType()
@@ -3025,6 +3026,306 @@ function boardFitTools(board, dirty) {
   </section>`
 }
 
+const prototypePicks = new Map(), prototypeDrafts = new Map(), prototypeSections = new Map()
+const prototypeKey = (board,id) => JSON.stringify([board,id])
+const prototypeSaved = (board,id) => (doc.interactions ?? []).find(link=>link.board===board && link.id===id)
+let prototypeError = '', prototypeSession
+window.addEventListener('beforeunload',event=>{
+  if (!prototypeDrafts.size) return
+  event.preventDefault()
+  event.returnValue = ''
+})
+
+function missingPrototypeDrafts() {
+  const boards = new Set(artboards().map(board=>board.id))
+  return [...prototypeDrafts.keys()].filter(key=>{
+    const [board,id] = JSON.parse(key)
+    return !boards.has(board) || !layers.has(id)
+  })
+}
+
+function prototypeEditor(board) {
+  const layers = doc.layers, picked = prototypePicks.get(board.id) ?? doc.selection
+  const layer = layers.find(item=>item.id===picked) ?? layers[0]
+  const key = prototypeKey(board.id,layer?.id), saved = prototypeSaved(board.id,layer?.id)
+  const draft = prototypeDrafts.get(key), stale = draft && draft.revision !== doc.revision
+  const values = {...(saved ?? {action:'navigate',target:''}),...draft?.fields}
+  const targets = artboards()
+  const status = prototypeError || (stale ? 'The project changed. Review the latest saved link before applying.' : '')
+  return `<details class="block canvas-prototype" data-prototype-board="${escape(board.id)}" ${prototypeSections.get(board.id)?'open':''}>
+    <summary id="prototype-summary">Prototype ${(doc.interactions ?? []).filter(link=>link.board===board.id).length || ''}</summary>
+    <button type="button" id="prototype-preview" data-action="prototype-preview" class="cta" aria-haspopup="dialog">${icon('play')}Preview artboard</button>
+    ${missingPrototypeDrafts().length ? '<p class="muted">Some draft hotspots were removed. <button type="button" data-action="prototype-discard-missing">Discard unavailable drafts</button></p>' : ''}
+    ${layer ? `<label class="prototype-field">Hotspot layer<select id="prototype-layer">
+      ${layers.map(item=>`<option value="${escape(item.id)}" ${item.id===layer.id?'selected':''}>${escape(title(item))}${item.visible?'':' (hidden)'}</option>`).join('')}
+    </select></label>
+    <form id="prototype-form" data-board="${escape(board.id)}" data-id="${escape(layer.id)}" data-revision="${draft?.revision ?? doc.revision}">
+      <fieldset>
+        <label class="prototype-field">On click<select id="prototype-action" name="action">
+          <option value="navigate" ${values.action==='navigate'?'selected':''}>Go to artboard</option>
+          <option value="back" ${values.action==='back'?'selected':''}>Go back</option>
+        </select></label>
+        <label class="prototype-field" id="prototype-target-field" ${values.action === 'navigate'?'':'hidden'}>Destination<select id="prototype-target" name="target"
+          ${values.action === 'navigate'?'required':'disabled'}>
+          <option value="">Choose an artboard</option>
+          ${targets.map(item=>`<option value="${escape(item.id)}" ${item.id===values.target?'selected':''}>${escape(item.name)}${item.id===board.id?' (current)':''}</option>`).join('')}
+        </select></label>
+        <div class="prototype-actions">
+          <button type="submit" id="prototype-save" ${!draft || stale ? 'disabled' : ''}>Save link</button>
+          ${saved ? `<button type="button" id="prototype-clear" data-action="prototype-clear" ${draft?'disabled':''}>Clear link</button>` : ''}
+          <button type="button" id="prototype-discard" data-action="prototype-discard" ${draft?'':'hidden'}>Discard</button>
+          ${stale ? '<button type="button" id="prototype-review" data-action="prototype-review">Review latest</button>' : ''}
+        </div>
+      </fieldset>
+      <p class="muted" id="prototype-status" role="status" ${status?'':'hidden'}>${escape(status)}
+        ${stale ? escape(saved?.action === 'back' ? ' Saved link goes back.' : saved ? ` Saved destination ${artboards().find(item=>item.id===saved.target)?.name ?? saved.target}.` : ' No link is saved.') : ''}</p>
+    </form>` : '<p class="muted">Add a layer to create a clickable hotspot.</p>'}
+  </details>`
+}
+
+function prototypeDialog() {
+  return `<dialog id="prototype-dialog" aria-labelledby="prototype-preview-heading">
+    <header class="prototype-dialog-header">
+      <div><h2 id="prototype-preview-heading" tabindex="-1">Prototype preview</h2><p id="prototype-preview-board" class="muted"></p></div>
+      <div class="prototype-dialog-controls">
+        <label><input type="checkbox" id="prototype-show-hotspots" checked> Hotspots</label>
+        <button type="button" id="prototype-restart">Restart</button>
+        <button type="button" id="prototype-close" class="cta">Close</button>
+      </div>
+    </header>
+    <div id="prototype-preview-viewport">
+      <div id="prototype-preview-sheet" hidden>
+        <img id="prototype-board-image" alt="">
+        <div id="prototype-hotspots" role="group" aria-label="Artboard hotspots"></div>
+      </div>
+    </div>
+    <p id="prototype-preview-status" role="status" class="muted"></p>
+  </dialog>`
+}
+
+function editPrototypeField(input) {
+  if (input.id === 'prototype-layer') {
+    if (mode === 'canvas' && !busy) {
+      prototypePicks.set(activeBoard().id,input.value)
+      prototypeError = ''
+      panels()
+    }
+    return true
+  }
+  const form = input.closest('#prototype-form')
+  if (!form || !input.name || busy) return Boolean(form)
+  const {board,id,revision} = form.dataset, key = prototypeKey(board,id)
+  const draft = prototypeDrafts.get(key) ?? {revision:Number(revision),fields:{}}
+  draft.fields = {action:form.elements.action.value,target:form.elements.target.value}
+  prototypeDrafts.set(key,draft)
+  prototypeError = ''
+  if (input.name === 'action') {
+    const navigate = draft.fields.action === 'navigate'
+    $('#prototype-target-field').hidden = !navigate
+    form.elements.target.disabled = !navigate
+    form.elements.target.required = navigate
+  }
+  if (draft.revision === doc.revision) {
+    $('#prototype-save').disabled = false
+    $('#prototype-status').hidden = true
+  }
+  if ($('#prototype-clear')) $('#prototype-clear').disabled = true
+  $('#prototype-discard').hidden = false
+  return true
+}
+
+async function applyPrototypeLink(form,clear = false) {
+  if (mode !== 'canvas' || busy || drag || !form) return
+  const {board,id,revision} = form.dataset, key = prototypeKey(board,id)
+  const draft = prototypeDrafts.get(key), saved = prototypeSaved(board,id)
+  if (Number(revision)!==doc.revision || board!==activeBoard().id || !layers.has(id)) return
+  if (clear ? !saved || draft : !draft) return
+  const change = {op:clear?'clear_interaction':'set_interaction',board,id}
+  if (!clear) {
+    const {action,target} = {action:'navigate',...saved,...draft.fields}
+    if (action === 'navigate' && !artboards().some(item=>item.id===target)) return
+    Object.assign(change,{trigger:'click',action},action==='navigate'?{target}:{})
+  }
+  prototypeError = ''
+  if (await apply([change],Number(revision),error=>{prototypeError=error})) prototypeDrafts.delete(key)
+  if (mode === 'canvas') panels()
+}
+
+function prototypeAuthorAction(action) {
+  if (action === 'prototype-discard-missing') {
+    for (const key of missingPrototypeDrafts()) prototypeDrafts.delete(key)
+    panels()
+    return
+  }
+  const form = $('#prototype-form')
+  if (!form || busy) return
+  const key = prototypeKey(form.dataset.board,form.dataset.id), draft = prototypeDrafts.get(key)
+  if (action === 'prototype-clear') { applyPrototypeLink(form,true); return }
+  if (!draft) return
+  if (action === 'prototype-discard') prototypeDrafts.delete(key)
+  if (action === 'prototype-review') draft.revision = doc.revision
+  prototypeError = ''
+  panels()
+  const focus = $('#prototype-save:enabled') ?? $('#prototype-layer')
+  focus?.focus()
+}
+
+async function prototypeResponse(url, options) {
+  const response = await fetch(projectPrefix + url,options)
+  if (!response.ok) {
+    const data = await response.json().catch(()=>null)
+    throw Object.assign(new Error(data?.error || `Could not load the preview (HTTP ${response.status}).`),{status:response.status})
+  }
+  return response
+}
+
+function fitPrototypePreview() {
+  const viewport = $('#prototype-preview-viewport'), sheet = $('#prototype-preview-sheet')
+  const board = prototypeSession?.boards.get(prototypeSession.board)
+  if (!board || sheet.hidden) return
+  const scale = Math.min((viewport.clientWidth-16)/board.width,(viewport.clientHeight-16)/board.height)
+  if (scale > 0) { sheet.style.width = board.width*scale+'px'; sheet.style.height = board.height*scale+'px' }
+}
+
+function prototypePreviewStatus(message) {
+  const status = $('#prototype-preview-status')
+  if (status.textContent !== message) status.textContent = message
+}
+
+function syncPrototypePreview() {
+  const session = prototypeSession
+  if (!session) return
+  const stale = session.revision !== doc.revision || session.stale
+  const capped = session.clicks.length >= 128
+  for (const button of $('#prototype-hotspots').children) {
+    const disabled = Boolean(session.read || stale || capped || button.dataset.unavailable)
+    if (button.disabled !== disabled) button.disabled = disabled
+  }
+  if (stale) prototypePreviewStatus('The project changed. Restart to preview the latest revision.')
+  else if (capped) prototypePreviewStatus('128 clicks reached. Restart to continue.')
+}
+
+function paintPrototypeHotspots(session, result) {
+  const board = session.boards.get(result.board), parent = $('#prototype-hotspots')
+  parent.replaceChildren()
+  for (const hit of result.hotspots) {
+    if (typeof hit.id !== 'string' || ![hit.x,hit.y,hit.width,hit.height].every(Number.isFinite)
+      || hit.width<=0 || hit.height<=0) continue
+    const item = document.createElement('button')
+    item.type = 'button'
+    item.dataset.hotspot = hit.id
+    if (hit.action === 'back' && !result.history.length) item.dataset.unavailable = 'Back has no previous artboard'
+    const target = session.boards.get(hit.target)?.name ?? hit.target
+    const label = hit.action === 'back' ? 'Go back' : `Go to ${target}`
+    item.setAttribute('aria-label',`${session.names.get(hit.id) ?? hit.id}. ${label}`)
+    item.title = item.dataset.unavailable || label
+    Object.assign(item.style,{left:100*hit.x/board.width+'%',top:100*hit.y/board.height+'%',
+      width:100*hit.width/board.width+'%',height:100*hit.height/board.height+'%'})
+    parent.append(item)
+  }
+  $('#prototype-preview-board').textContent = board.name
+  const count = parent.querySelectorAll(':not([data-unavailable])').length
+  prototypePreviewStatus(count ? `${count} clickable ${count===1?'layer':'layers'}`
+    : parent.childElementCount ? 'Back is available after visiting another artboard.' : 'No clickable layers on this artboard.')
+  fitPrototypePreview()
+}
+
+async function runPrototypePreview(session, clicks) {
+  session.read?.abort()
+  const controller = new AbortController()
+  session.read = controller
+  const current = () => prototypeSession===session && !controller.signal.aborted
+  const sheet = $('#prototype-preview-sheet')
+  prototypePreviewStatus('Loading preview…')
+  syncPrototypePreview()
+  try {
+    const response = await prototypeResponse('/prototype',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({revision:session.revision,start:session.start,clicks}),signal:controller.signal})
+    const result = await response.json()
+    if (!current()) return
+    if (result.revision!==session.revision || !session.boards.has(result.board) || !Array.isArray(result.hotspots) || !Array.isArray(result.history))
+      throw Error('Studio did not return an artboard preview.')
+    if (session.board !== result.board || !session.imageUrl) {
+      const query = new URLSearchParams({revision:session.revision,board:result.board})
+      const image = await prototypeResponse('/export.png?'+query,{signal:controller.signal})
+      const blob = await image.blob()
+      if (blob.type.split(';')[0] !== 'image/png' || !blob.size) throw Error('Studio did not return an artboard image.')
+      if (!current()) return
+      const url = URL.createObjectURL(blob)
+      const decoded = new Image()
+      decoded.src = url
+      try { await decoded.decode() }
+      catch(error) { URL.revokeObjectURL(url); throw error }
+      if (!current()) { URL.revokeObjectURL(url); return }
+      $('#prototype-board-image').src = url
+      if (session.imageUrl) URL.revokeObjectURL(session.imageUrl)
+      session.imageUrl = url
+    }
+    session.board = result.board
+    session.clicks = clicks
+    sheet.hidden = false
+    paintPrototypeHotspots(session,result)
+    $('#prototype-preview-heading').focus({preventScroll:true})
+  } catch (error) {
+    if (current()) {
+      if (error.status===409) {
+        session.stale = true
+        await reloadState().catch(()=>{})
+      } else prototypePreviewStatus(error.message || 'Could not load artboard preview.')
+    }
+  } finally {
+    if (current()) {
+      session.read = null
+      syncPrototypePreview()
+    }
+  }
+}
+
+function startPrototypePreview(opener, start = activeBoard().id) {
+  if (mode!=='canvas' || busy || drag) return
+  const dialog = $('#prototype-dialog')
+  const prior = prototypeSession
+  prior?.read?.abort()
+  if (prior?.imageUrl) URL.revokeObjectURL(prior.imageUrl)
+  if (!artboards().some(board=>board.id===start)) start = activeBoard().id
+  const session = {start,revision:doc.revision,clicks:[],opener:opener ?? prior?.opener,
+    boards:new Map(artboards().map(board=>[board.id,board])),
+    names:new Map(doc.layers.map(layer=>[layer.id,title(layer)]))}
+  prototypeSession = session
+  $('#prototype-preview-sheet').hidden = true
+  $('#prototype-preview-board').textContent = ''
+  $('#prototype-board-image').removeAttribute('src')
+  $('#prototype-hotspots').replaceChildren()
+  if (!dialog.open) dialog.showModal()
+  runPrototypePreview(session,[])
+}
+
+function setupPrototypePreview() {
+  const dialog = $('#prototype-dialog'), hotspots = $('#prototype-hotspots')
+  $('#prototype-close').addEventListener('click',()=>dialog.close())
+  $('#prototype-restart').addEventListener('click',()=>startPrototypePreview(null,prototypeSession?.start))
+  $('#prototype-show-hotspots').addEventListener('input',event=>{
+    hotspots.classList.toggle('prototype-outlines-off',!event.target.checked)
+  })
+  hotspots.addEventListener('click',event=>{
+    const button = event.target.closest('[data-hotspot]'), session = prototypeSession
+    if (!button || !session || session.read || session.stale || session.revision!==doc.revision || session.clicks.length>=128) return
+    runPrototypePreview(session,[...session.clicks,button.dataset.hotspot])
+  })
+  dialog.addEventListener('close',()=>{
+    const session = prototypeSession
+    prototypeSession = null
+    session?.read?.abort()
+    if (session?.imageUrl) URL.revokeObjectURL(session.imageUrl)
+    $('#prototype-board-image').removeAttribute('src')
+    const opener = session?.opener?.getClientRects().length ? session.opener : $('#prototype-preview')
+    const focus = opener?.getClientRects().length ? opener : $('[data-action=panel]')
+    focus?.focus({preventScroll:true})
+  })
+  dialog.addEventListener('keydown',event=>event.stopPropagation())
+  new ResizeObserver(fitPrototypePreview).observe($('#prototype-preview-viewport'))
+}
+
 function boardInspector(board) {
   const boards = artboards(), index = boards.findIndex(item => item.id === board.id), last = boards.length - 1
   const draft = boardDrafts.get(board.id)
@@ -3036,6 +3337,7 @@ function boardInspector(board) {
   const ordinal = (key, glyph, label, disabled) =>
     button(key, glyph, label).replace('<button ', disabled ? '<button disabled ' : '<button ')
   return `<div class="panelhead"><h3>Artboard</h3>${button('add-board', 'plus', 'Add artboard')}</div>
+    ${prototypeEditor(board)}
     <section class="block board-editor">
       <div class="line board-editor-name">${icon('frame')}<strong>${escape(board.name)}</strong><span class="spacer"></span>
         ${button('lock-board', board.locked ? 'lock' : 'lock-open', board.locked ? 'Unlock artboard' : 'Lock artboard')}</div>
@@ -4033,7 +4335,7 @@ function chooseTimelineZip(opener) {
 }
 
 function hasMediaImportDrafts() {
-  return [boardDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
+  return [boardDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts].some(drafts => drafts.size > 0)
     || Boolean(adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft)
 }
@@ -13767,6 +14069,9 @@ function panels() {
   const adjustmentForm = focused?.closest('[data-raster-adjust]')
   const adjustmentFocus = adjustmentForm ? focused.id || focused.value : null
   const hintFocus = focused?.id === 'video-keep-area' ? focused.id : focused?.closest('[data-video-hints], [data-video-path]') && focused.id
+  const prototypeDetails = right.querySelector('.canvas-prototype')
+  if (prototypeDetails) prototypeSections.set(prototypeDetails.dataset.prototypeBoard,prototypeDetails.open)
+  const prototypeFocus = focused?.closest('.canvas-prototype') && focused.id
   const frameItemDetails = right.querySelector('.canvas-frame-items')
   if (frameItemDetails) {
     if (frameItemDetails.open) canvasFrameItemsOpen.add(frameItemDetails.dataset.frameItems)
@@ -13879,6 +14184,7 @@ function panels() {
     }
   }
   if (frameFocus) $('#' + frameFocus)?.focus({preventScroll:true})
+  if (prototypeFocus) $('#' + prototypeFocus)?.focus({preventScroll:true})
   if (hintFocus) $('#' + hintFocus)?.focus({preventScroll: true})
   if (linkPickerLayer && $('#video-link')?.dataset.layerId === linkPickerLayer) {
     $('#video-link-clip')?.focus({preventScroll: true})
@@ -15268,6 +15574,7 @@ function update(next) {
     audioMix = null
   }
   doc = next
+  syncPrototypePreview()
   if (midiImport) syncMidiImport()
   if (!doc.sculpt && !sculptDraft) sculptFrameAsset = null
   const meshPlace = $('#project-menu [data-action="sculpt-place"]')
@@ -15543,7 +15850,7 @@ document.addEventListener('paste', event => {
 })
 
 document.addEventListener('input', event => {
-  if (rememberCanvasFrameItem(event.target) || rememberCanvasFrame(event.target)) return
+  if (editPrototypeField(event.target) || rememberCanvasFrameItem(event.target) || rememberCanvasFrame(event.target)) return
   if (event.target.id === 'photo-mask-feather-slider') {
     const slider = event.target
     $('#photo-mask-feather').value = slider.value
@@ -15674,6 +15981,11 @@ document.addEventListener('submit', async event => {
       boardDrafts.delete(board.id)
       panels()
     }
+    return
+  }
+  if (form.id === 'prototype-form') {
+    event.preventDefault()
+    applyPrototypeLink(form)
     return
   }
   if (form.id === 'canvas-frame-item-form') {
@@ -16116,6 +16428,8 @@ document.addEventListener('click', async event => {
     syncArrange()
     $('#arrange-apply:not(:disabled), #arrange-operation')?.focus({preventScroll: true})
   } else if (action === 'canvas-frame-create') createCanvasFrame()
+  else if (action === 'prototype-preview') startPrototypePreview(control)
+  else if (['prototype-clear','prototype-discard','prototype-review','prototype-discard-missing'].includes(action)) prototypeAuthorAction(action)
   else if (action === 'canvas-frame-resize') showCanvasFrameSizing()
   else if (action === 'canvas-frame-discard-missing') {
     for (const [id] of missingCanvasFrameDrafts()) canvasFrameDrafts.delete(id)
@@ -16604,7 +16918,7 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
-const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input:not(#canvas-frame-wrap), textarea, select:not(#video-link-clip,#canvas-frame-item-member,#canvas-frame-lines)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
+const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input:not(#canvas-frame-wrap), textarea, select:not(#video-link-clip,#canvas-frame-item-member,#canvas-frame-lines,#prototype-layer,#prototype-action,#prototype-target)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
 
 async function refresh() {
   if (busy || drag || videoPathDrag || polling || document.hidden || editingField()) return

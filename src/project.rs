@@ -1496,6 +1496,42 @@ mod tests {
     }
 
     #[test]
+    fn removed_prototype_board_restores_routes_on_undo_after_reopening() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("prototype.json"));
+        let mut doc = Document::new(80, 60).unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"a","kind":"rectangle","x":2,"y":9,"width":4,"height":6}),
+            json!({"op":"add_board","id":"detail","name":"Detail","x":0,"y":0,"width":80,"height":60}),
+            json!({"op":"set_interaction","board":"main","id":"a","trigger":"click","action":"navigate","target":"detail"}),
+        ]).unwrap();
+        file.create(doc).unwrap();
+        file.update(
+            Some(0),
+            batch(vec![json!({"op":"remove_board","id":"detail"})]),
+        )
+        .unwrap();
+        assert!(
+            file.read()
+                .unwrap()
+                .document
+                .inspect()
+                .get("interactions")
+                .is_none()
+        );
+        let restored = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(
+            restored
+                .document
+                .preview_prototype(None, &["a".into()])
+                .unwrap()["board"],
+            "detail"
+        );
+        let removed = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert!(removed.document.inspect().get("interactions").is_none());
+    }
+
+    #[test]
     fn nested_frames_reopen_in_undo_and_redo_history() {
         let workspace = TestDirectory::new();
         let file = ProjectFile::new(workspace.0.join("canvas-frame.json"));

@@ -924,6 +924,22 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![argument("child", "frame-child-id-or-selection", true)],
             vec![], "CHILD_ID", "drawing.json card".into(),
         ),
+        "set-interaction" => (
+            vec![layer()],
+            vec![option("board","board-id",true),option("trigger","click",false),option("target","board-id",false),json!({"name":"--back","type":"switch","required":false})],
+            "ID --board BOARD [--trigger click] (--target BOARD | --back)",
+            "drawing.json open --board main --target detail".into(),
+        ),
+        "clear-interaction" => (
+            vec![layer()], vec![option("board","board-id",true)],
+            "ID --board BOARD", "drawing.json open --board main".into(),
+        ),
+        "preview" => (
+            vec![],
+            vec![option("start","board-id",false),json!({"name":"--click","type":"layer-id","required":false,"repeatable":true,"maximum_count":liris::PROTOTYPE_MAX_CLICKS})],
+            "[--start BOARD] [--click ID]...",
+            "drawing.json --start main --click open --click home".into(),
+        ),
         "set-keep-area" => (
             vec![layer()],
             vec![option("enabled","boolean",true)],
@@ -1480,6 +1496,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 json!([{"op":"clear_frame_item","id":"card"}])
             };
             description["frame_item"] = help;
+        }
+        "set-interaction" | "clear-interaction" | "preview" => {
+            let help = canvas::prototype_help();
+            if verb == "set-interaction" {
+                description["batch_example"] =
+                    json!([help["navigate_example"], help["back_example"]]);
+                description["mutually_exclusive"] = json!(["--target", "--back"]);
+            } else if verb == "clear-interaction" {
+                description["batch_example"] =
+                    json!([{"op":"clear_interaction","id":"open","board":"main"}]);
+            }
+            description["prototype"] = help;
         }
         "fit-board" => {
             description["behavior"] = json!(
@@ -2247,6 +2275,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "clear_frame",
                 "set_frame_item",
                 "clear_frame_item",
+                "set_interaction",
+                "clear_interaction",
                 "align",
                 "distribute",
                 "set_timeline",
@@ -2461,6 +2491,7 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Canvas {
         help["frames"] = canvas::frame_help();
         help["frame_items"] = canvas::frame_item_help();
+        help["prototype"] = canvas::prototype_help();
         help["coordinates"] =
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
@@ -2793,6 +2824,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             properties
         }
         ("align" | "distribute", _) => arrange_cli::parse(op, a)?,
+        ("set-interaction" | "clear-interaction", _) => canvas::interaction(op, a)?,
         ("fit-board", [id]) => json!({"id":id}),
         ("fit-board", [id, flag, target]) if flag == "--target" => json!({"id":id,"target":target}),
         ("fit-board", _) => {
@@ -3222,7 +3254,7 @@ fn run() -> Result<Option<Value>> {
             .find(|&i| input[i] == "--if-revision")
     } else if matches!(
         op.as_str(),
-        "create-texture" | "paint-texture" | "remove-texture" | "preview-merge"
+        "create-texture" | "paint-texture" | "remove-texture" | "preview-merge" | "preview"
     ) {
         (0..input.len())
             .step_by(2)
@@ -3252,7 +3284,8 @@ fn run() -> Result<Option<Value>> {
     let revisioned_read = merge_read
         || matches!(
             op.as_str(),
-            "preview-edit"
+            "preview"
+                | "preview-edit"
                 | "lanes"
                 | "export-otio"
                 | "export-fcpxml"
@@ -3333,6 +3366,7 @@ fn run() -> Result<Option<Value>> {
             }
             return match op.as_str() {
                 "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
+                "preview" => canvas::prototype_args(&snapshot, args).map(Some),
                 "export-otio" => video::InterchangeFormat::Otio.export(&snapshot, args),
                 "export-fcpxml" => video::InterchangeFormat::Fcpxml.export(&snapshot, args),
                 "export-midi" => BeatExport::Midi.export(&snapshot, args),

@@ -1778,3 +1778,28 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .canvas-frame-item-grid h4{font-size:11px;margin:0 0 5px}
 .canvas-frame-item-grid-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-bottom:5px}
 #canvas-frame-item-grid-help{font-size:10px;line-height:1.35;margin:6px 0}
+
+.canvas-prototype summary{cursor:pointer;font-size:12px;font-weight:650}
+#prototype-preview{display:flex;margin:8px 0;width:100%;font-size:11px;justify-content:center}
+.prototype-field{display:grid;gap:3px;margin:5px 0;color:var(--muted);font-size:11px}
+.prototype-field[hidden]{display:none}
+.prototype-field select{width:100%;min-width:0;padding:5px;border:1px solid var(--line);border-radius:5px;color:var(--ink);background:var(--input);font:inherit}
+#prototype-form fieldset{border:0;padding:0;margin:0;min-width:0}
+.prototype-actions{display:flex;gap:4px;flex-wrap:wrap}
+.prototype-actions button{font-size:11px;padding:5px 7px}
+#prototype-status{margin:6px 0 0}
+#prototype-dialog{width:min(830px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:12px;overflow:auto}
+.prototype-dialog-header{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:7px}
+.prototype-dialog-header h2{font-size:16px;margin:0}
+#prototype-preview-board{margin:3px 0 0;font-size:11px}
+.prototype-dialog-controls{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.prototype-dialog-controls label{font-size:11px;display:flex;align-items:center;gap:3px}
+.prototype-dialog-controls button{padding:5px 7px;font-size:11px}
+#prototype-preview-viewport{display:grid;place-items:center;height:clamp(130px,61dvh,600px);background:#15171e;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+#prototype-preview-sheet{position:relative;background:#fff}
+#prototype-board-image{display:block;width:100%;height:100%;position:absolute;inset:0}
+#prototype-hotspots{position:absolute;inset:0}
+#prototype-hotspots button{position:absolute;padding:0;border-radius:0;border:1px solid #7754d5;background:#8965ff2d}
+#prototype-hotspots.prototype-outlines-off button{background:transparent;border-color:transparent}
+#prototype-hotspots button:is(:hover,:focus-visible){outline:2px solid #b598ff;outline-offset:-2px;background:#8965ff47}
+#prototype-preview-status{margin:6px 0 0;min-height:1.3em;font-size:11px}

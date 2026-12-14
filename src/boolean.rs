@@ -109,6 +109,9 @@ impl Document {
             locked: false,
         };
         layer.validate()?;
+        self.interactions.retain(|interaction| {
+            interaction.id != self.layers[front].id && interaction.id != self.layers[back].id
+        });
         self.layers.remove(front);
         self.layers.remove(back);
         self.layers.insert(front - 1, layer);

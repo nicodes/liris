@@ -202,6 +202,7 @@ impl Document {
             return Err("cannot remove the last artboard".into());
         }
         boards.remove(index);
+        self.remove_board_interactions(id);
         Ok(())
     }
 

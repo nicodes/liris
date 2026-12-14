@@ -20,6 +20,9 @@ pub(super) const VERBS: &[&str] = &[
     "clear-frame",
     "set-frame-item",
     "clear-frame-item",
+    "set-interaction",
+    "clear-interaction",
+    "preview",
     "align",
     "distribute",
     "add-text",
@@ -485,4 +488,89 @@ pub(super) fn set_frame_item(snapshot: &Snapshot, args: &[String]) -> Result<Vec
     item.insert("op".into(), json!("set_frame_item"));
     item.insert("id".into(), json!(id));
     Ok(vec![Value::Object(item)])
+}
+
+pub(super) fn prototype_help() -> Value {
+    json!({
+        "state":"interactions",
+        "trigger":"click",
+        "actions":["navigate","back"],
+        "scope":"Each board and layer pair may have one interaction. Preview starts on the first board by default. Back with empty history stays on the current board.",
+        "hotspots":"Visible hotspots are clipped to the board and returned in bottom-to-top paint order using board-local coordinates.",
+        "maximum_clicks":liris::PROTOTYPE_MAX_CLICKS,
+        "maximum_interactions":liris::PROTOTYPE_MAX_INTERACTIONS,
+        "route":"POST [PROJECT_PREFIX]/prototype",
+        "request":{"revision":0,"start":"main","clicks":["open"]},
+        "response":["revision","board","history","hotspots"],
+        "navigate_example":{"op":"set_interaction","id":"open","board":"main","trigger":"click","action":"navigate","target":"detail"},
+        "back_example":{"op":"set_interaction","id":"home","board":"detail","trigger":"click","action":"back"}
+    })
+}
+
+pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
+    let [id, flags @ ..] = args else {
+        return Err("Provide a layer ID and --board BOARD".into());
+    };
+    let mut board = None;
+    let mut trigger = None;
+    let mut target = None;
+    let mut back = false;
+    let mut flags = flags.iter();
+    let setting = verb == "set-interaction";
+    while let Some(flag) = flags.next() {
+        match flag.as_str() {
+            "--board" if board.is_none() => {
+                board = Some(flags.next().ok_or("Missing --board value")?)
+            }
+            "--trigger" if setting && trigger.is_none() => {
+                let value = flags.next().ok_or("Missing --trigger value")?;
+                if value != "click" {
+                    return Err("Interaction trigger must be click".into());
+                }
+                trigger = Some(value);
+            }
+            "--target" if setting && target.is_none() => {
+                target = Some(flags.next().ok_or("Missing --target value")?)
+            }
+            "--back" if setting && !back => back = true,
+            _ => return Err(format!("Unknown or repeated interaction flag {flag}")),
+        }
+    }
+    let board = board.ok_or("Interaction requires --board BOARD")?;
+    if !setting {
+        return Ok(json!({"id":id,"board":board}));
+    }
+    match (target, back) {
+        (Some(target), false) => {
+            Ok(json!({"id":id,"board":board,"trigger":"click","action":"navigate","target":target}))
+        }
+        (None, true) => Ok(json!({"id":id,"board":board,"trigger":"click","action":"back"})),
+        _ => Err("Provide exactly one of --target BOARD and --back".into()),
+    }
+}
+
+pub(crate) fn preview_prototype(
+    snapshot: &Snapshot,
+    start: Option<&str>,
+    clicks: &[String],
+) -> Result<Value> {
+    let mut preview = snapshot.document.preview_prototype(start, clicks)?;
+    preview["revision"] = json!(snapshot.revision);
+    Ok(preview)
+}
+
+pub(super) fn prototype_args(snapshot: &Snapshot, flags: &[String]) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Provide a value for each preview option".into());
+    }
+    let mut start = None;
+    let mut clicks = Vec::new();
+    for pair in flags.chunks_exact(2) {
+        match pair[0].as_str() {
+            "--start" if start.is_none() => start = Some(pair[1].as_str()),
+            "--click" => clicks.push(pair[1].clone()),
+            flag => return Err(format!("Unknown or repeated preview option {flag}")),
+        }
+    }
+    preview_prototype(snapshot, start, &clicks)
 }

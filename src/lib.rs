@@ -35,6 +35,9 @@ mod path;
 mod png_render;
 mod presentation;
 mod project;
+mod prototype;
+use prototype::Interaction;
+pub use prototype::{PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_INTERACTIONS};
 mod raster;
 pub use raster::MASK_FEATHER_MAX;
 mod sculpt;
@@ -107,6 +110,7 @@ pub struct Document {
     layers: Vec<Layer>,
     groups: Vec<Group>,
     artboards: Option<Vec<Artboard>>,
+    interactions: Vec<Interaction>,
     openraster: Option<OpenRasterInfo>,
     timeline: Option<Timeline>,
     selection: Option<String>,
@@ -129,6 +133,8 @@ struct DocumentData {
     groups: Vec<Group>,
     #[serde(default, deserialize_with = "present")]
     artboards: Option<Vec<Artboard>>,
+    #[serde(default)]
+    interactions: Vec<Interaction>,
     #[serde(default, deserialize_with = "present")]
     openraster: Option<OpenRasterInfo>,
     #[serde(default, deserialize_with = "present")]
@@ -197,6 +203,7 @@ impl DocumentData {
             layers: data.layers,
             groups: data.groups,
             artboards: data.artboards,
+            interactions: data.interactions,
             openraster: data.openraster,
             timeline: data.timeline,
             selection: data.selection,
@@ -226,6 +233,8 @@ struct DocumentView<'a> {
     groups: &'a [Group],
     #[serde(skip_serializing_if = "Option::is_none")]
     artboards: Option<&'a [Artboard]>,
+    #[serde(skip_serializing_if = "<[Interaction]>::is_empty")]
+    interactions: &'a [Interaction],
     #[serde(skip_serializing_if = "Option::is_none")]
     openraster: Option<&'a OpenRasterInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -770,6 +779,11 @@ enum Change {
     RemoveBoard {
         id: String,
     },
+    SetInteraction(Interaction),
+    ClearInteraction {
+        board: String,
+        id: String,
+    },
     ReorderBoard {
         id: String,
         index: usize,
@@ -846,7 +860,9 @@ impl Change {
             | Self::Unlink { id }
             | Self::Slip { id, .. }
             | Self::Slide { id, .. }
-            | Self::Ripple { id, .. } => Some(id),
+            | Self::Ripple { id, .. }
+            | Self::SetInteraction(Interaction { id, .. })
+            | Self::ClearInteraction { id, .. } => Some(id),
             Self::AddText(_)
             | Self::AddRaster(_)
             | Self::SetFrame(_)
@@ -932,6 +948,7 @@ impl Document {
             layers: Vec::new(),
             groups: Vec::new(),
             artboards: None,
+            interactions: Vec::new(),
             openraster: None,
             timeline: None,
             selection: None,
@@ -1072,6 +1089,7 @@ impl Document {
             layers: &self.layers,
             groups: &self.groups,
             artboards: self.artboards.as_deref(),
+            interactions: &self.interactions,
             openraster: self.openraster.as_ref(),
             timeline: self.timeline,
             selection: self.selection.as_deref(),
@@ -1414,6 +1432,7 @@ impl Document {
                 }
                 let index = self.unlocked_index(&id)?;
                 self.layers.remove(index);
+                self.interactions.retain(|interaction| interaction.id != id);
                 if self.selection.as_deref() == Some(&id) {
                     self.selection = None;
                 }
@@ -1667,6 +1686,8 @@ impl Document {
             }
             Change::FitBoard { id, target } => self.fit_board(&id, target.as_deref())?,
             Change::RemoveBoard { id } => self.remove_board(&id)?,
+            Change::SetInteraction(interaction) => self.set_interaction(interaction)?,
+            Change::ClearInteraction { board, id } => self.clear_interaction(&board, &id)?,
             Change::ReorderBoard { id, index } => self.reorder_board(&id, index)?,
         }
         Ok(())
@@ -1727,6 +1748,7 @@ impl Document {
         }
         self.validate_dash_work()?;
         self.validate_artboards()?;
+        self.validate_interactions(&ids)?;
         if let Some(info) = &self.openraster {
             info.validate()?;
         }

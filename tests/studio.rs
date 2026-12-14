@@ -7798,3 +7798,61 @@ fn studio_canvas_grid_spans_align_and_bad_batch_does_not_clear_overrides() {
         )
         .assert_status(409);
 }
+
+#[test]
+fn studio_canvas_prototype_preview_is_revision_guarded_and_read_only() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"add_board","id":"detail","name":"Detail","x":2000,"y":100,"width":200,"height":100},
+        {"op":"create","id":"open","kind":"rectangle","x":15,"y":10,"width":20,"height":10},
+        {"op":"create","id":"home","kind":"rectangle","x":2015,"y":105,"width":12,"height":6},
+        {"op":"set_interaction","id":"open","board":"main","trigger":"click","action":"navigate","target":"detail"},
+        {"op":"set_interaction","id":"home","board":"detail","trigger":"click","action":"back"}
+    ]})).assert_status(200);
+    let pinned_png = studio.get("/export.png?board=detail&revision=1");
+    pinned_png.assert_status(200);
+    assert!(pinned_png.headers.contains("content-type: image/png"));
+    assert_eq!(pinned_png.body, studio.get("/export.png?board=detail").body);
+    studio
+        .get("/export.png?board=detail&revision=0")
+        .assert_status(409);
+    studio
+        .get("/export.png?revision=1&revision=1")
+        .assert_status(400);
+    let state = studio.get("/state").json();
+    let response = studio.post("/prototype", json!({"revision":1,"clicks":["open"]}));
+    response.assert_status(200);
+    let preview = response.json();
+    assert_eq!(preview["board"], "detail");
+    assert_eq!(preview["revision"], 1);
+    assert_eq!(preview["hotspots"][0]["y"].as_f64(), Some(5.0));
+    let cli = workspace
+        .liris()
+        .args(["canvas", "preview", "main.json", "--click", "open"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap(),
+        preview
+    );
+    studio
+        .post("/prototype", json!({"revision":0,"clicks":[]}))
+        .assert_status(409);
+    studio
+        .post(
+            "/prototype",
+            json!({"revision":1,"start":"missing","clicks":[]}),
+        )
+        .assert_status(422);
+    studio
+        .post("/prototype", json!({"revision":1,"clicks":"open"}))
+        .assert_status(400);
+    assert_eq!(studio.get("/state").json(), state);
+}

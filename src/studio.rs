@@ -282,7 +282,7 @@ pub(super) fn help() -> Value {
             "distribute_example":{"op":"distribute","ids":["one","two","three"],"vertical":"gap"},
             "cli_describe":["liris draw describe align","liris canvas describe distribute"]
         },
-        "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N",
+        "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N]",
         "jpeg_export":{
             "route":"GET [PROJECT_PREFIX]/export.jpg?revision=N[&quality=N&board=ID&scale=N&background=%23RRGGBB&frame=N]",
             "media_type":JPEG,
@@ -369,6 +369,10 @@ pub(super) fn help() -> Value {
         },
         "examples":["liris studio drawing.json", "liris studio drawing.json --port 4391 --title Drawing"]
     });
+    help["png_export"] = json!(
+        "GET [PROJECT_PREFIX]/export.png with optional revision, board, frame, scale and background query options. A supplied revision must match the current project revision."
+    );
+    help["prototype"] = crate::canvas::prototype_help();
     help["linked_clips"] = json!({
         "route":"POST [PROJECT_PREFIX]/apply",
         "inspection":"GET [PROJECT_PREFIX]/state",
@@ -811,7 +815,7 @@ impl Studio {
             .read()
             .map_err(ApiError::unavailable)?;
         let expected_revision = match options.source {
-            ImageSource::Frame { jpeg, .. } => jpeg.map(|(revision, _)| revision),
+            ImageSource::Frame { revision, .. } => revision,
             ImageSource::Animation { revision, .. } => Some(revision),
         };
         if expected_revision.is_some_and(|revision| revision != snapshot.revision) {
@@ -825,12 +829,16 @@ impl Studio {
         }
         let background = options.background.as_deref();
         let (media, extension, bytes) = match options.source {
-            ImageSource::Frame { frame, jpeg } => {
+            ImageSource::Frame {
+                frame,
+                jpeg_quality,
+                ..
+            } => {
                 let document = match frame {
                     Some(frame) => snapshot.document.at_frame(frame).map_err(render_error)?,
                     None => snapshot.document,
                 };
-                if let Some((_, quality)) = jpeg {
+                if let Some(quality) = jpeg_quality {
                     (
                         JPEG,
                         ".jpg",
@@ -1455,6 +1463,25 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
+            Post::Prototype(project) => {
+                let request: PrototypeRequest = decode(&body, "Invalid prototype request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let output = crate::canvas::preview_prototype(
+                    &snapshot,
+                    request.start.as_deref(),
+                    &request.clicks,
+                )
+                .map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, output))
+            }
             Post::PreviewEdit(project) => {
                 let request: PreviewEdit = decode(&body, "Invalid cut preview body")?;
                 let (_, path) = self.map_project(project.as_deref())?;
@@ -1539,6 +1566,14 @@ struct PreviewEdit {
     change: Value,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrototypeRequest {
+    revision: u64,
+    start: Option<String>,
+    clicks: Vec<String>,
+}
+
 fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResult<T> {
     serde_json::from_slice(body).map_err(|error| ApiError::invalid(format!("{message}: {error}")))
 }
@@ -1552,6 +1587,7 @@ enum Post {
     PlaceSequence(Option<String>),
     PlaceMov(Option<String>, MovPlacement),
     PreviewEdit(Option<String>),
+    Prototype(Option<String>),
     ImportAudio(AudioFormat),
     ImportMidi(liris::MidiSplitMode),
     MidiInfo(liris::MidiSplitMode),
@@ -1658,6 +1694,12 @@ impl Post {
                         id.map(str::to_owned),
                         parse_import_sheet_query(query)?,
                     ));
+                }
+                if operation == "prototype" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Prototype preview takes JSON options"));
+                    }
+                    return Ok(Self::Prototype(id.map(str::to_owned)));
                 }
                 if operation == "preview-edit" {
                     if query.is_some() {
@@ -2290,7 +2332,8 @@ enum AnimationRender {
 enum ImageSource {
     Frame {
         frame: Option<u32>,
-        jpeg: Option<(u64, u8)>,
+        revision: Option<u64>,
+        jpeg_quality: Option<u8>,
     },
     Animation {
         render: AnimationRender,
@@ -2536,7 +2579,7 @@ fn parse_image_query(
                 "frame" if !animated && frame.is_none() => {
                     frame = Some(crate::video::frame_number(&value).map_err(ApiError::invalid)?);
                 }
-                "revision" if (animated || jpeg) && revision.is_none() => {
+                "revision" if revision.is_none() => {
                     revision = Some(
                         value
                             .parse::<u64>()
@@ -2581,7 +2624,7 @@ fn parse_image_query(
                         "Repeated {media} query key {key:?}"
                     )));
                 }
-                "revision" | "quality" if jpeg || mov => {
+                "revision" | "quality" if key == "revision" || jpeg || mov => {
                     return Err(ApiError::invalid(format!(
                         "Repeated {media} query key {key:?}"
                     )));
@@ -2621,7 +2664,7 @@ fn parse_image_query(
             }
         }
     }
-    let revision =
+    let require_revision =
         || revision.ok_or_else(|| ApiError::invalid(format!("{media} export requires revision")));
     let source = if let Some(format) = animation {
         let render = match format {
@@ -2641,18 +2684,19 @@ fn parse_image_query(
         };
         ImageSource::Animation {
             render,
-            revision: revision()?,
+            revision: require_revision()?,
             from,
             to,
         }
     } else {
         ImageSource::Frame {
             frame,
-            jpeg: if jpeg {
-                Some((revision()?, quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY)))
+            revision: if jpeg {
+                Some(require_revision()?)
             } else {
-                None
+                revision
             },
+            jpeg_quality: jpeg.then(|| quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY)),
         }
     };
     Ok(ImageOptions {
@@ -2873,7 +2917,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             crate::video::sequence::UPLOAD_MAX_BYTES,
             "Expected PNG sequence JSON of at most 24 MiB",
         ),
-        Post::PreviewEdit(..) | Post::Edit(..) => {
+        Post::Prototype(..) | Post::PreviewEdit(..) | Post::Edit(..) => {
             (JSON, EDIT_LIMIT, "Expected a JSON body of at most 32 MiB")
         }
     };

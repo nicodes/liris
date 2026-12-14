@@ -13917,3 +13917,91 @@ fn canvas_grid_spans_reserve_cells_and_cli_auto_clears_overrides() {
     canvas(&["undo", PROJECT]);
     assert_eq!(inspect(), aligned);
 }
+
+#[test]
+fn canvas_prototype_navigates_read_only_with_board_local_hotspots() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "100", "--height", "100"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"add_board","id":"detail","name":"Detail","x":100,"y":0,"width":100,"height":100},
+        {"op":"create","id":"open","kind":"rectangle","x":95,"y":5,"width":20,"height":10},
+        {"op":"create","id":"home","kind":"rectangle","x":115,"y":5,"width":10,"height":10}
+    ]"#,
+    ]);
+    canvas(&[
+        "set-interaction",
+        PROJECT,
+        "open",
+        "--board",
+        "main",
+        "--trigger",
+        "click",
+        "--target",
+        "detail",
+    ]);
+    canvas(&[
+        "set-interaction",
+        PROJECT,
+        "home",
+        "--board",
+        "detail",
+        "--back",
+        "--if-revision",
+        "2",
+    ]);
+    let help = canvas(&["describe", "preview"]);
+    assert_eq!(help["prototype"]["maximum_clicks"], 128);
+    let first = canvas(&["preview", PROJECT]);
+    assert_eq!(first["board"], "main");
+    assert_eq!(first["hotspots"][0]["target"], "detail");
+    assert_eq!(first["hotspots"][0]["width"].as_f64(), Some(5.0));
+    let detail = canvas(&["preview", PROJECT, "--click", "open", "--if-revision", "3"]);
+    assert_eq!(detail["revision"], 3);
+    assert_eq!(detail["board"], "detail");
+    assert_eq!(detail["history"], json!(["main"]));
+    assert_eq!(detail["hotspots"][0]["x"].as_f64(), Some(15.0));
+    let back = canvas(&["preview", PROJECT, "--click", "open", "--click", "home"]);
+    assert_eq!(back["board"], "main");
+    assert_eq!(back["history"], json!([]));
+    let state = canvas(&["inspect", PROJECT]);
+    for args in [
+        vec!["preview", PROJECT, "--click", "home"],
+        vec![
+            "preview",
+            PROJECT,
+            "--start",
+            "detail",
+            "--if-revision",
+            "2",
+        ],
+        vec![
+            "set-interaction",
+            PROJECT,
+            "open",
+            "--board",
+            "main",
+            "--target",
+            "detail",
+            "--back",
+        ],
+    ] {
+        workspace.workspace_fails("canvas", &args);
+    }
+    assert_eq!(canvas(&["inspect", PROJECT]), state);
+    canvas(&[
+        "clear-interaction",
+        PROJECT,
+        "open",
+        "--board",
+        "main",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(canvas(&["preview", PROJECT])["hotspots"], json!([]));
+    canvas(&["undo", PROJECT]);
+    assert_eq!(canvas(&["preview", PROJECT])["hotspots"], first["hotspots"]);
+}
