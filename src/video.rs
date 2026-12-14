@@ -1,6 +1,7 @@
 pub(crate) mod movie_import;
 pub(crate) mod quicktime;
 pub(crate) mod sequence;
+pub(crate) mod sprite_sheet;
 
 use liris::Snapshot;
 use serde_json::{Value, json};

@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::{
     AnimationExport, AnimationOptions, Change, Delimiter, Document, DocumentData, DocumentView,
-    MergeFormat,
+    MergeFormat, SPRITE_SHEET_MAX_ZIP_BYTES, SpriteSheetExport, SpriteSheetOptions,
     animation_export::AnimationPlan,
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     docs::SheetImport,
@@ -335,6 +335,62 @@ impl Snapshot {
         }
         directory.completed = true;
         Ok(summary)
+    }
+
+    /// Writes a PNG and its JSON sidecar beside it without replacing existing files.
+    pub fn write_sprite_sheet(
+        &self,
+        path: &Path,
+        options: SpriteSheetOptions<'_>,
+    ) -> Result<SpriteSheetExport, ProjectError> {
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            return Err(ProjectError::InvalidPath(
+                "Sprite sheet filename must end in .png",
+            ));
+        }
+        let stem =
+            path.file_stem()
+                .and_then(|name| name.to_str())
+                .ok_or(ProjectError::InvalidPath(
+                    "Invalid sprite sheet filename stem",
+                ))?;
+        let filename = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(ProjectError::InvalidPath("Invalid sprite sheet filename"))?;
+        let json = path.with_extension("json");
+        for entry in [path, json.as_path()] {
+            if optional_metadata(entry)?.is_some() {
+                return Err(ProjectError::AlreadyExists(entry.to_owned()));
+            }
+        }
+        let sheet = self
+            .document
+            .render_named_sprite_sheet(options, stem, filename)
+            .map_err(ProjectError::InvalidDocument)?;
+        store_sprite_pair(path, &sheet.png, &json, &sheet.json)?;
+        Ok(sheet.summary)
+    }
+
+    /// Writes a portable sprite sheet ZIP without replacing an existing file.
+    pub fn write_sprite_sheet_zip(
+        &self,
+        path: &Path,
+        options: SpriteSheetOptions<'_>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .render_sprite_sheet_zip(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store_tracked_limit(path, &bytes, false, SPRITE_SHEET_MAX_ZIP_BYTES as u64)?;
+        Ok(bytes.len())
     }
 
     /// Writes a stereo PCM16 bounce without replacing an existing file.
@@ -1082,11 +1138,63 @@ fn store(path: &Path, bytes: &[u8], replace: bool) -> Result<(), ProjectError> {
     store_tracked(path, bytes, replace).map(|_| ())
 }
 
+fn store_sprite_pair(
+    png: &Path,
+    image: &[u8],
+    json: &Path,
+    metadata: &[u8],
+) -> Result<(), ProjectError> {
+    let first = store_tracked(png, image, false)?;
+    let second = match store_tracked(json, metadata, false) {
+        Ok(identity) => identity,
+        Err(error) => {
+            remove_tracked_output(png, &first);
+            return Err(error);
+        }
+    };
+    if !output_matches(png, &first) || !output_matches(json, &second) {
+        remove_tracked_output(png, &first);
+        remove_tracked_output(json, &second);
+        return Err(ProjectError::InvalidPath(
+            "Sprite sheet outputs changed during export",
+        ));
+    }
+    Ok(())
+}
+
+fn remove_tracked_output(path: &Path, identity: &Metadata) {
+    if output_matches(path, identity) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn output_matches(path: &Path, identity: &Metadata) -> bool {
+    path.symlink_metadata().is_ok_and(|metadata| {
+        metadata.is_file()
+            && same_sequence_entry(identity, &metadata)
+            && metadata.len() == identity.len()
+            && metadata.modified().ok() == identity.modified().ok()
+    })
+}
+
 fn store_tracked(path: &Path, bytes: &[u8], replace: bool) -> Result<Metadata, ProjectError> {
+    store_tracked_limit(path, bytes, replace, MAX_FILE_BYTES)
+}
+
+fn store_tracked_limit(
+    path: &Path,
+    bytes: &[u8],
+    replace: bool,
+    limit: u64,
+) -> Result<Metadata, ProjectError> {
     static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(ProjectError::OutputTooLarge);
+    if bytes.len() as u64 > limit {
+        return Err(if limit == MAX_FILE_BYTES {
+            ProjectError::OutputTooLarge
+        } else {
+            ProjectError::InvalidDocument(format!("Output exceeds {} MiB", limit / (1024 * 1024)))
+        });
     }
     let temp = sibling(
         path,
@@ -2254,6 +2362,60 @@ mod tests {
         let invalid = workspace.0.join("error.gif");
         assert!(snapshot.write_gif(&invalid, options, 65537).is_err());
         assert!(!invalid.exists());
+    }
+
+    #[test]
+    fn sprite_sheet_siblings_use_original_filename_and_protect_existing_paths() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("project.json"));
+        let mut doc = Document::new(4, 3).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":2})])
+            .unwrap();
+        let saved = file.create(doc).unwrap();
+        let png = workspace.0.join("Lake walk 木.2.PNG");
+        let json = png.with_extension("json");
+        let zip = png.with_extension("zip");
+        fs::write(&json, b"existing").unwrap();
+        assert!(
+            matches!(saved.write_sprite_sheet(&png,SpriteSheetOptions::default()),
+            Err(ProjectError::AlreadyExists(path)) if path==json)
+        );
+        assert!(!png.exists());
+        assert_eq!(fs::read(&json).unwrap(), b"existing");
+        fs::remove_file(&json).unwrap();
+        let summary = saved
+            .write_sprite_sheet(&png, SpriteSheetOptions::default())
+            .unwrap();
+        assert_eq!((summary.width, summary.height), (8, 3));
+        let bytes = fs::read(&json).unwrap();
+        assert_eq!(summary.json_bytes, bytes.len() as u64);
+        assert_eq!(summary.png_bytes, fs::metadata(&png).unwrap().len());
+        let metadata: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(metadata["meta"]["image"], "Lake walk 木.2.PNG");
+        assert!(metadata["frames"].get("Lake walk 木.2_0001").is_some());
+        assert!(matches!(
+            saved.write_sprite_sheet(&png, SpriteSheetOptions::default()),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        let len = saved
+            .write_sprite_sheet_zip(&zip, SpriteSheetOptions::default())
+            .unwrap();
+        assert_eq!(fs::read(&zip).unwrap().len(), len);
+        assert!(matches!(
+            saved.write_sprite_sheet_zip(&zip, SpriteSheetOptions::default()),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+    }
+
+    #[test]
+    fn sprite_sheet_pair_rolls_back_its_own_first_write_on_sidecar_conflict() {
+        let workspace = TestDirectory::new();
+        let png = workspace.0.join("share.png");
+        let json = workspace.0.join("share.json");
+        fs::write(&json, b"concurrent output").unwrap();
+        assert!(store_sprite_pair(&png, b"Our PNG", &json, b"Our JSON").is_err());
+        assert!(!png.exists());
+        assert_eq!(fs::read(&json).unwrap(), b"concurrent output");
     }
 
     #[test]

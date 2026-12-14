@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1916996a3a123d5f112f27f78eb074e0d047b8085f36893939f4034d23e22851 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e95c994d296b376df6e7a93c235bac709214a3fa022d3bdd52212b377bf304b9 -->
 
 # Liris
 
@@ -502,7 +502,7 @@ Split a top-level layer strictly inside its range. The original ends just before
 
 ### Export an animation
 
-In Video choose **Export video** to download a still PNG or JPEG, animated PNG (APNG) or animated GIF. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
+Choose **Export video** in Video or the arrow beside **Export SVG** in Draw to download a still PNG or JPEG, animated PNG (APNG) or animated GIF. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
 
 ```sh
 liris video render scene.json frame-9.jpg --frame 9 --quality 95
@@ -519,6 +519,21 @@ GIF stores one image per frame with a palette of up to 256 colors. A transparent
 GIF delays use hundredths of a second. Liris rounds the accumulated time at each frame boundary. Above 50 fps, GIF keeps every frame and plays at 50 fps, so the animation lasts longer. Use APNG for the original speed. GIF accepts a play count of 0 for continuous playback or 1 through 65,536 for a finite number of plays.
 
 A single animated export accepts up to 600 frames, 240 million output pixels and 240 million input image pixels across the range. The usual per-frame PNG limits apply. GIF and APNG files are limited to 32 MiB each. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data and blend processing. Each additional pixel processed for hue, saturation, color or luminosity counts as one byte toward that budget. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo accepts JPEGs, static PNGs and layered OpenRaster files.
+
+### Export a sprite sheet and frame map
+
+In Draw use the arrow beside **Export SVG** or in Video open **Export video**. With a timeline, choose **Sprite sheet (ZIP)**. Set the frame range and scale. Leave **Columns** blank for automatic layout or set it yourself. **Padding** adds transparent space between cells in output pixels. Check the sheet size before downloading.
+
+```sh
+liris draw render scene.json badge-run.png --format sprite-sheet --from 3 --to 9 --columns 3 --padding 2
+liris video render scene.json badge-run.zip --format sprite-sheet --from 6 --to 9 --scale 2 --columns 3 --padding 3 --background '#ffffff'
+```
+
+The first command creates `badge-run.png` and `badge-run.json` together. Choose a filename stem of up to 128 UTF-8 bytes without path separators, control characters or reserved filename punctuation. Both paths must be free. A process interruption can leave a partial pair. Studio, a ZIP destination and standard output (`-`) provide a single archive with `sheet.png` and `sheet.json`.
+
+The sheet includes a full cell for every frame, including holds. Cells run left to right, then top to bottom. Automatic layout rounds the square root of the frame count up to a whole column. Set 1 to 600 columns, up to the number of frames. Unused cells and gaps stay transparent even with a solid background. The whole sheet must fit 9 million pixels with at most 16,384 pixels per side.
+
+The TexturePacker JSON frame map uses the filename stem with the original one-based frame number. Timeline frame 3 is `badge-run_0004` in the first example. Each entry includes an untrimmed rectangle and a duration in milliseconds. Durations use the same rounding and 50 fps playback limit as GIF. The metadata records the original frame rate.
 
 ### Place a PNG sequence in Video
 

@@ -1026,7 +1026,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 option("background", "hex-rgb", false),
             ];
             let syntax = if workspace.supports_timeline() {
-                let mut formats = vec!["apng", "gif", "sequence", "jpeg", "jpg"];
+                let mut formats = vec!["apng", "gif", "sequence", "sprite-sheet", "jpeg", "jpg"];
                 if workspace == Workspace::Video {
                     formats.push("mov");
                 }
@@ -1039,9 +1039,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ]);
                 if workspace == Workspace::Video {
                     options.push(json!({"name":"--audio","type":"enum","values":video::quicktime::AUDIO_MODES,"required":false,"default":"auto","requires_format":"mov"}));
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|mov] [--quality N] [--from N] [--to N] [--loop N] [--audio auto|none]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.zip|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet|mov] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--loop N] [--audio auto|none]"
                 } else {
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence] [--quality N] [--from N] [--to N] [--loop N]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.zip|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--loop N]"
                 }
             } else {
                 options.push(json!({"name":"--format","type":"enum","required":false,"values":["jpeg","jpg"]}));
@@ -1051,6 +1051,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             quality["name"] = json!("--quality");
             quality["required"] = json!(false);
             options.push(quality);
+            if workspace.supports_timeline() {
+                options.extend([
+                    json!({"name":"--columns","type":"integer","minimum":1,"maximum":ANIMATION_MAX_FRAMES,"requires_format":"sprite-sheet","required":false}),
+                    json!({"name":"--padding","type":"integer","minimum":0,"maximum":liris::SPRITE_SHEET_MAX_PADDING,"default":0,"requires_format":"sprite-sheet","required":false}),
+                ]);
+            }
             (
                 vec![argument(
                     "output",
@@ -1917,6 +1923,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ));
             }
             if workspace.supports_timeline() {
+                description["sprite_sheet"] = video::sprite_sheet::help();
                 description["frame_behavior"] = json!(
                     "The default renders the base artwork. Supply --frame N to evaluate an existing timeline at a zero-based frame below the frame count."
                 );
@@ -1939,6 +1946,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     json!(format!("liris {namespace} render scene.json animation.png --format apng --loop 0")),
                     json!(format!("liris {namespace} render scene.json animation.gif --format gif --from 6 --to 9 --loop 2")),
                     json!(format!("liris {namespace} render scene.json frames --format sequence --from 6 --to 9")),
+                    json!(format!("liris {namespace} render scene.json sprites.png --format sprite-sheet --columns 4 --padding 2")),
                 ]);
             }
         }
@@ -2527,6 +2535,9 @@ fn render_image(
     let mut include_audio = None;
     let mut quality = None;
     let mut loops = None;
+    let mut sheet_columns = None;
+    let mut sheet_padding = None;
+    let mut sprite_sheet = false;
     let mut options = AnimationOptions::default();
     let animated = workspace.supports_timeline();
     for pair in flags.chunks_exact(2) {
@@ -2547,24 +2558,31 @@ fn render_image(
                 options.to = Some(video::frame_number(value)?)
             }
             "--loop" if animated && loops.is_none() => loops = Some(video::loop_count(value)?),
+            "--columns" if animated && sheet_columns.is_none() => {
+                sheet_columns = Some(video::sprite_sheet::columns(value)?)
+            }
+            "--padding" if animated && sheet_padding.is_none() => {
+                sheet_padding = Some(video::sprite_sheet::padding(value)?)
+            }
             "--format" if !explicit_format => {
                 explicit_format = true;
                 jpeg = matches!(value, "jpeg" | "jpg");
                 mov = value == "mov" && workspace == Workspace::Video;
-                if !jpeg && !mov {
+                sprite_sheet = animated && value == "sprite-sheet";
+                if !jpeg && !mov && !sprite_sheet {
                     animation = Some(match value {
                         "apng" if animated => AnimationFormat::Apng,
                         "gif" if animated => AnimationFormat::Gif,
                         "sequence" if animated => AnimationFormat::Sequence,
                         _ if workspace == Workspace::Video => {
                             return Err(
-                                "Render format must be jpeg, jpg, apng, gif, sequence, or mov"
+                                "Render format must be jpeg, jpg, apng, gif, sequence, sprite-sheet, or mov"
                                     .into(),
                             );
                         }
                         _ if animated => {
                             return Err(
-                                "Render format must be jpeg, jpg, apng, gif, or sequence".into()
+                                "Render format must be jpeg, jpg, apng, gif, sequence, or sprite-sheet".into()
                             );
                         }
                         _ => return Err("Render format must be jpeg or jpg".into()),
@@ -2581,13 +2599,35 @@ fn render_image(
             flag @ ("--board" | "--scale" | "--background" | "--quality" | "--format") => {
                 return Err(format!("Repeated render option {flag}"));
             }
-            flag @ ("--frame" | "--from" | "--to" | "--loop") if animated => {
+            flag @ ("--frame" | "--from" | "--to" | "--loop" | "--columns" | "--padding")
+                if animated =>
+            {
                 return Err(format!("Repeated render option {flag}"));
             }
             flag => return Err(format!("Unknown render option {flag}")),
         }
     }
     options.scale = scale.unwrap_or(1);
+    if sprite_sheet {
+        if frame.is_some() || loops.is_some() || quality.is_some() || include_audio.is_some() {
+            return Err(
+                "Sprite sheet export accepts neither --frame, --loop, --quality, nor --audio"
+                    .into(),
+            );
+        }
+        return video::sprite_sheet::render(
+            &snapshot,
+            target,
+            liris::SpriteSheetOptions {
+                animation: options,
+                columns: sheet_columns,
+                padding: sheet_padding.unwrap_or(0),
+            },
+        );
+    }
+    if sheet_columns.is_some() || sheet_padding.is_some() {
+        return Err("--columns and --padding require --format sprite-sheet".into());
+    }
     if mov {
         if workspace != Workspace::Video {
             return Err("QuickTime rendering is available in the Video workspace".into());

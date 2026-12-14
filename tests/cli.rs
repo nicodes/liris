@@ -2947,7 +2947,15 @@ fn renders_an_animated_range_and_one_based_png_sequence_from_the_same_snapshot()
     let help = video(&["describe", "render"]);
     assert_eq!(
         help["options"][4]["values"],
-        serde_json::json!(["apng", "gif", "sequence", "jpeg", "jpg", "mov"])
+        serde_json::json!([
+            "apng",
+            "gif",
+            "sequence",
+            "sprite-sheet",
+            "jpeg",
+            "jpg",
+            "mov"
+        ])
     );
     assert_eq!(help["animation_limits"]["maximum_frames"], 600);
     assert_eq!(
@@ -11241,4 +11249,169 @@ fn photo_layer_mask_commands_share_render_history_and_guards() {
     photo(&["remove-mask", PROJECT, "target", "--if-revision", "5"]);
     assert_eq!(rendered(), [color; 8].as_flattened());
     assert_eq!(fs::read(workspace.0.join("source.png")).unwrap(), input);
+}
+
+#[test]
+fn sprite_sheet_cli_writes_guarded_png_json_pair_and_deterministic_zip() {
+    use std::io::Read;
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "8", "--height", "6"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"mark","kind":"rectangle","x":0,"y":0,"width":2,"height":2,"fill":"#2299cc"},
+        {"op":"set_timeline","fps":60,"frames":4},
+        {"op":"set_key","id":"mark","frame":0,"x":0},
+        {"op":"set_key","id":"mark","frame":3,"x":6}
+    ]"##,
+    ]);
+    let options = [
+        "--format",
+        "sprite-sheet",
+        "--from",
+        "1",
+        "--to",
+        "3",
+        "--columns",
+        "2",
+        "--padding",
+        "1",
+    ];
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let emit = |target| {
+        let mut args = vec!["render", PROJECT, target];
+        args.extend(options);
+        draw(&args)
+    };
+    assert_eq!(
+        draw(&["describe", "render"])["sprite_sheet"]["maximum_pixels"],
+        9_000_000
+    );
+    let report = emit("Lake walk.2 雪.PNG");
+    assert_eq!(report["revision"], 1);
+    assert_eq!(report["format"], "sprite-sheet");
+    assert_eq!(report["output"], "Lake walk.2 雪.PNG");
+    assert_eq!(report["sidecar"], "Lake walk.2 雪.json");
+    assert_eq!(report["width"], 17);
+    assert_eq!(report["height"], 13);
+    assert_eq!(report["columns"], 2);
+    let png = fs::read(workspace.0.join("Lake walk.2 雪.PNG")).unwrap();
+    let sidecar = fs::read(workspace.0.join("Lake walk.2 雪.json")).unwrap();
+    let (width, height, pixels) = decode_rgba_png(&png);
+    assert_eq!((width, height), (17, 13));
+    let index = |x: usize, y: usize| (y * 17 + x) * 4 + 3;
+    assert_eq!(pixels[index(2, 0)], 255);
+    assert_eq!(pixels[index(13, 0)], 255);
+    assert_eq!(pixels[index(6, 7)], 255);
+    assert_eq!(pixels[index(8, 0)], 0);
+    assert_eq!(pixels[index(15, 12)], 0);
+    let manifest: Value = serde_json::from_slice(&sidecar).unwrap();
+    assert_eq!(manifest["meta"]["image"], "Lake walk.2 雪.PNG");
+    assert_eq!(manifest["frames"].as_object().unwrap().len(), 3);
+    assert_eq!(manifest["frames"]["Lake walk.2 雪_0002"]["duration"], 20);
+    assert_eq!(
+        manifest["frames"]["Lake walk.2 雪_0004"]["frame"],
+        json!({"x":0,"y":7,"w":8,"h":6})
+    );
+
+    let zip_report = emit("sprites.zip");
+    let archive = fs::read(workspace.0.join("sprites.zip")).unwrap();
+    assert_eq!(zip_report["bytes"], archive.len());
+    let mut args = vec!["render", PROJECT, "-"];
+    args.extend(options);
+    let stdout = workspace
+        .workspace_command("video", &args)
+        .output()
+        .unwrap();
+    assert!(
+        stdout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout.stderr)
+    );
+    assert_eq!(stdout.stdout, archive);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&archive)).unwrap();
+    assert_eq!(zip.len(), 2);
+    let mut png_in_zip = Vec::new();
+    zip.by_name("sheet.png")
+        .unwrap()
+        .read_to_end(&mut png_in_zip)
+        .unwrap();
+    assert_eq!(png_in_zip, png);
+    let zipped_manifest: Value =
+        serde_json::from_reader(zip.by_name("sheet.json").unwrap()).unwrap();
+    assert_eq!(zipped_manifest["meta"]["image"], "sheet.png");
+    assert_eq!(
+        zipped_manifest["frames"]["sheet_0002"],
+        manifest["frames"]["Lake walk.2 雪_0002"]
+    );
+
+    fs::write(workspace.0.join("only-sidecar.json"), b"keep json").unwrap();
+    fs::write(workspace.0.join("only-image.png"), b"keep image").unwrap();
+    for target in [
+        "Lake walk.2 雪.PNG",
+        "sprites.zip",
+        "only-sidecar.png",
+        "only-image.png",
+        "drawing.png",
+    ] {
+        workspace.workspace_fails(
+            "draw",
+            &["render", PROJECT, target, "--format", "sprite-sheet"],
+        );
+    }
+    assert!(!workspace.0.join("only-sidecar.png").exists());
+    assert!(!workspace.0.join("only-image.json").exists());
+    assert!(!workspace.0.join("drawing.png").exists());
+    assert_eq!(
+        fs::read(workspace.0.join("only-sidecar.json")).unwrap(),
+        b"keep json"
+    );
+    assert_eq!(
+        fs::read(workspace.0.join("only-image.png")).unwrap(),
+        b"keep image"
+    );
+    assert_eq!(
+        fs::read(workspace.0.join("Lake walk.2 雪.PNG")).unwrap(),
+        png
+    );
+    assert_eq!(
+        fs::read(workspace.0.join("Lake walk.2 雪.json")).unwrap(),
+        sidecar
+    );
+    assert_eq!(fs::read(workspace.0.join("sprites.zip")).unwrap(), archive);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    for (flag, value) in [
+        ("--columns", "0"),
+        ("--columns", "601"),
+        ("--padding", "16385"),
+        ("--padding", "16384"),
+        ("--frame", "0"),
+        ("--loop", "0"),
+        ("--quality", "90"),
+        ("--columns", "+2"),
+    ] {
+        workspace.workspace_fails(
+            "draw",
+            &[
+                "render",
+                PROJECT,
+                "failed.png",
+                "--format",
+                "sprite-sheet",
+                flag,
+                value,
+            ],
+        );
+        assert!(!workspace.0.join("failed.png").exists());
+        assert!(!workspace.0.join("failed.json").exists());
+    }
+    workspace.workspace_fails("draw", &["render", PROJECT, "failed.png", "--padding", "1"]);
+    workspace.workspace_fails(
+        "canvas",
+        &["render", PROJECT, "failed.png", "--format", "sprite-sheet"],
+    );
 }

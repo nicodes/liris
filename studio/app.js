@@ -406,7 +406,7 @@ function mount() {
       <form id="png-form">
         <div class="png-field" id="png-format-field" hidden>
           <label for="png-format">Output</label>
-          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="mov">QuickTime (MOV)</option><option value="otio">OpenTimelineIO (ZIP)</option><option value="fcpxml">Final Cut Pro XML (ZIP)</option></select>
+          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="sprite-sheet">Sprite sheet (ZIP)</option><option value="mov">QuickTime (MOV)</option><option value="otio">OpenTimelineIO (ZIP)</option><option value="fcpxml">Final Cut Pro XML (ZIP)</option></select>
         </div>
         <fieldset id="apng-options" hidden disabled>
           <div class="apng-range">
@@ -414,6 +414,15 @@ function mount() {
             <input id="apng-from" type="number" min="0" step="1" value="0" required>
             <input id="apng-to" type="number" min="0" step="1" value="0" required>
           </div>
+          <fieldset id="sprite-options" hidden disabled aria-label="Sprite sheet grid">
+            <div class="apng-range">
+              <label for="sprite-columns">Columns</label><label for="sprite-padding">Padding (px)</label>
+              <input id="sprite-columns" type="number" min="1" max="600" step="1" inputmode="numeric" placeholder="Auto" aria-describedby="sprite-note">
+              <input id="sprite-padding" type="number" min="0" max="16384" step="1" inputmode="numeric" value="0" required aria-describedby="sprite-note">
+            </div>
+            <p class="muted" id="sprite-note">Includes a PNG and TexturePacker JSON. Padding and empty cells stay transparent.</p>
+            <p class="muted" id="sprite-speed" hidden>JSON frame timing is capped at 50 fps.</p>
+          </fieldset>
           <div class="png-field" id="apng-loop-field">
             <label for="apng-loop">Play count</label>
             <input id="apng-loop" aria-describedby="apng-loop-hint" type="number" min="0" max="4294967295" step="1" value="0" required>
@@ -496,6 +505,7 @@ function mount() {
           <p>For straight cuts on image sequences. Transforms, effects and mix edits may prevent export. Up to 64 MiB.</p>
         </div>
         <output id="png-size" for="png-scale" aria-label="Output dimensions"></output>
+        <output id="sprite-size" for="sprite-columns sprite-padding png-scale apng-from apng-to" aria-label="Sprite sheet dimensions" hidden></output>
         <p id="png-limit" class="png-warning" role="status" hidden></p>
         <p id="png-error" class="png-warning" role="alert" hidden></p>
         <p id="png-status" class="muted" role="status" hidden></p>
@@ -10762,6 +10772,7 @@ const ANIMATION_MAX_FRAMES = 600
 const ANIMATION_MAX_PIXELS = 240_000_000
 const GUARDED_IMAGE_MAX_BYTES = 32 * 1024 * 1024
 const OTIO_MAX_BYTES = 64 * 1024 * 1024
+const SPRITE_ZIP_MAX_BYTES = 34 * 1024 * 1024
 const timelinePackageFilename = format => project.filename.replace(/\.svg$/i, '') + '.' + format + '.zip'
 const timelinePackageFormats = {
   otio: {label: 'OpenTimelineIO', manifest: 'timeline.otio', audio: 'Sound is packaged as normalized WAV.'},
@@ -10770,7 +10781,8 @@ const timelinePackageFormats = {
 }
 const GIF_PLAYBACK_FPS = 50
 const gifMaxPlays = 65_536
-const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', mov: 'QuickTime'}
+const spriteExport = 'sprite-sheet'
+const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', mov: 'QuickTime', [spriteExport]: 'Sprite sheet'}
 const apngRangeTouched = {from: false, to: false}
 let imageExportController = null
 
@@ -10781,6 +10793,27 @@ function timedExportOptions(maxPlays) {
   const valid = Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to >= from
     && to < doc.timeline.frames
   return {from, to, loop, frames: valid ? to - from + 1 : 0, validLoop: Number.isInteger(loop) && loop >= 0 && loop <= maxPlays}
+}
+
+function spriteSheetOptions(count, width, height) {
+  const columnsInput = $('#sprite-columns'), paddingInput = $('#sprite-padding')
+  const automatic = Math.ceil(Math.sqrt(count))
+  const explicit = columnsInput.valueAsNumber
+  const padding = paddingInput.valueAsNumber
+  const auto = !columnsInput.value && !columnsInput.validity.badInput
+  columnsInput.placeholder = automatic ? `Auto (${automatic})` : 'Auto'
+  if (!auto && (!Number.isInteger(explicit) || explicit < 1 || explicit > ANIMATION_MAX_FRAMES)) {
+    return {problem: 'Enter 1 to 600 columns, or leave Columns blank for Auto.'}
+  }
+  if (!Number.isInteger(padding) || padding < 0 || padding > PNG_MAX_SIDE) {
+    return {problem: 'Enter a whole padding value from 0 to 16,384 px.'}
+  }
+  if (count === 0) return {problem: ''}
+  const columns = Math.min(count, auto ? automatic : explicit)
+  const rows = Math.ceil(count / columns)
+  return {explicit: auto ? null : explicit, columns, rows, padding,
+    width: columns * width + (columns - 1) * padding,
+    height: rows * height + (rows - 1) * padding}
 }
 
 function jpegSettings() {
@@ -10836,26 +10869,39 @@ function syncImageEncodingControls(output, busy) {
 function updatePngSize() {
   const form = $('#png-form'), busy = form.getAttribute('aria-busy') === 'true'
   const video = mode === 'video' && Boolean(doc.timeline)
+  const animation = Boolean(doc.timeline) && (mode === 'draw' || mode === 'video')
+  if (mode === 'draw') {
+    const opener = $('#png-settings')
+    opener.title = animation ? 'Export PNG, JPEG, animation or sprite sheet' : 'Export PNG or JPEG'
+    opener.setAttribute('aria-label', animation ? 'Image and animation export settings' : 'Image export settings')
+  }
   const format = $('#png-format')
   const imageWorkspace = ['draw', 'canvas', 'photo', 'video'].includes(mode)
-  $('#png-heading').textContent = mode === 'video' ? 'Export video' : 'Export image'
+  $('#png-heading').textContent = mode === 'video' ? 'Export video' : animation ? 'Export image or animation' : 'Export image'
   $('#png-format-field').hidden = !imageWorkspace
   format.disabled = !imageWorkspace || busy
   for (const option of format.options) {
-    if (Object.hasOwn(timelinePackageFormats, option.value) || Object.hasOwn(timedExportLabels, option.value)) option.hidden = option.disabled = !video
+    if ([spriteExport, 'apng', 'gif'].includes(option.value)) option.hidden = option.disabled = !animation
+    else if (Object.hasOwn(timelinePackageFormats, option.value) || Object.hasOwn(timedExportLabels, option.value)) {
+      option.hidden = option.disabled = !video
+    }
   }
-  if (!video && (Object.hasOwn(timelinePackageFormats, format.value) || Object.hasOwn(timedExportLabels, format.value))) format.value = 'still'
-  format.options[0].text = video ? 'Still PNG' : 'PNG'
-  format.options[1].text = video ? 'Still JPEG' : 'JPEG'
+  if (format.selectedOptions[0]?.disabled) format.value = 'still'
+  format.options[0].text = animation ? 'Still PNG' : 'PNG'
+  format.options[1].text = animation ? 'Still JPEG' : 'JPEG'
   const output = format.value
   const timed = Object.hasOwn(timedExportLabels, output)
-  const jpeg = output === 'jpeg', gif = output === 'gif', movie = output === 'mov'
+  const jpeg = output === 'jpeg', gif = output === 'gif', movie = output === 'mov', sprite = output === spriteExport
+  const hasLoop = timed && !movie && !sprite
   const label = jpeg ? 'JPEG' : timedExportLabels[output] ?? 'PNG'
   syncImageEncodingControls(output, busy)
   const packageFormat = timelinePackageFormats[output]
   const interchange = Boolean(packageFormat)
   for (const id of ['png-artboard', 'png-scale-field', 'png-size']) $('#' + id).hidden = interchange
   $('#otio-scope').hidden = !interchange
+  $('#sprite-options').hidden = !sprite
+  $('#sprite-options').disabled = !sprite || busy
+  $('#sprite-size').hidden = true
   if (interchange) {
     $('#timeline-package-manifest').textContent = packageFormat.manifest
     $('#timeline-package-audio').textContent = packageFormat.audio
@@ -10882,8 +10928,9 @@ function updatePngSize() {
   if (!speedNote.hidden) speedNote.textContent = 'GIF plays at 50 fps. Choose Animated PNG to keep the original speed.'
   $('#apng-options').hidden = !timed
   $('#apng-options').disabled = !timed || busy
-  $('#apng-loop-field').hidden = $('#apng-loop-hint').hidden = movie
-  $('#apng-loop').disabled = movie
+  $('#apng-loop-field').hidden = $('#apng-loop-hint').hidden = !hasLoop
+  $('#apng-loop').disabled = !hasLoop
+  $('#sprite-speed').hidden = !sprite || doc.timeline.fps <= GIF_PLAYBACK_FPS
   let options = null
   if (timed) {
     for (const name of ['from', 'to']) {
@@ -10900,33 +10947,45 @@ function updatePngSize() {
   }
   $('#png-artboard').textContent = video && !timed ? `${board.name} · Frame ${videoFrame}` : board.name
   const count = options?.frames
-  $('#png-size').textContent = `${width} × ${height} px${count ? ` · ${count} ${count === 1 ? 'frame' : 'frames'}` : ''}`
+  $('#png-size').textContent = `${sprite ? 'Cell ' : ''}${width} × ${height} px${count ? ` · ${count} ${count === 1 ? 'frame' : 'frames'}` : ''}`
+  const sheet = sprite ? spriteSheetOptions(count, width, height) : null
+  const sheetHasSize = sheet?.width != null
+  const sheetSizeExceeded = sheetHasSize &&
+    (sheet.width > PNG_MAX_SIDE || sheet.height > PNG_MAX_SIDE || sheet.width * sheet.height > PNG_MAX_PIXELS)
+  if (sheetHasSize) {
+    $('#sprite-size').hidden = false
+    $('#sprite-size').textContent = `Sheet ${sheet.width} × ${sheet.height} px · ${sheet.columns} ${sheet.columns === 1 ? 'col' : 'cols'} × ${sheet.rows} ${sheet.rows === 1 ? 'row' : 'rows'}`
+  }
   const limit = $('#png-limit')
   const rangesInvalid = timed && !count
   const framesExceeded = timed && count > ANIMATION_MAX_FRAMES
   const pixelsExceeded = timed && count * pixels > ANIMATION_MAX_PIXELS
   const qualityInvalid = settings && (!Number.isInteger(settings.quality) || settings.quality < 1 || settings.quality > 100)
   const opaqueColorInvalid = settings?.background != null && !pngHex.test(settings.background)
-  const problem = canvasSizeExceeded ? 'Use a smaller scale or artboard. Limits are 16,384 px per side and 9,000,000 pixels per frame.'
-      : qualityInvalid ? 'Enter a whole quality from 1 to 100.'
-      : opaqueColorInvalid ? 'Enter a background color in #RRGGBB format.'
-      : rangesInvalid ? `Enter an inclusive range from 0 to ${doc.timeline.frames - 1}.`
-        : timed && !movie && !options.validLoop ? `Enter a whole play count from 0 to ${gif ? '65,536' : '4,294,967,295'}.`
-          : framesExceeded ? `${label} supports up to 600 frames. Shorten the range.`
-            : pixelsExceeded ? `${label} supports up to 240 million pixels across frames. Shorten the range or lower the scale.` : ''
+  const badSolid = sprite && $('#png-background').value === 'solid' && !pngHex.test($('#png-hex').value)
+  let problem = ''
+  if (qualityInvalid) problem = 'Enter a whole quality from 1 to 100.'
+  else if (opaqueColorInvalid || badSolid) problem = 'Enter a background color in #RRGGBB format.'
+  else if (rangesInvalid) problem = `Enter an inclusive range from 0 to ${doc.timeline.frames - 1}.`
+  else if (hasLoop && !options.validLoop) problem = `Enter a whole play count from 0 to ${gif ? '65,536' : '4,294,967,295'}.`
+  else if (framesExceeded) problem = `${label} supports up to 600 frames. Shorten the range.`
+  else if (sheet?.problem) problem = sheet.problem
+  else if (sheetSizeExceeded) problem = 'The sheet exceeds 16,384 px per side or 9,000,000 pixels. Use fewer frames, less padding or a smaller scale.'
+  else if (canvasSizeExceeded) problem = 'Use a smaller scale or artboard. Limits are 16,384 px per side and 9,000,000 pixels per frame.'
+  else if (pixelsExceeded) problem = `${label} supports up to 240 million pixels across frames. Shorten the range or lower the scale.`
   limit.textContent = problem
   limit.hidden = !problem
   const control = $('#png-download')
   control.disabled = Boolean(problem) || busy
   if (!busy && control.dataset.format !== output) {
     control.dataset.format = output
-    control.innerHTML = icon('download') + 'Download ' + (movie ? 'MOV' : gif ? 'GIF' : timed ? 'APNG' : label)
+    control.innerHTML = icon('download') + 'Download ' + (sprite ? 'ZIP' : movie ? 'MOV' : gif ? 'GIF' : timed ? 'APNG' : label)
   }
-  return problem ? null : {output, label, timed, options, encoding: settings, board}
+  return problem ? null : {output, label, timed, options, encoding: settings, board, sheet}
 }
 
 async function validImageExport(blob, output) {
-  if (Object.hasOwn(timelinePackageFormats, output)) {
+  if (output === spriteExport || Object.hasOwn(timelinePackageFormats, output)) {
     if (blob.size < 30 || blob.type.split(';')[0] !== 'application/zip') return false
     const header = new DataView(await blob.slice(0, 4).arrayBuffer())
     return header.getUint32(0) === 0x504b0304
@@ -11001,6 +11060,9 @@ function setupPngExport() {
       updatePngSize()
     })
   }
+  for (const id of ['sprite-columns', 'sprite-padding']) {
+    $('#' + id).addEventListener('input', () => { clearError(); updatePngSize() })
+  }
   $('#apng-cancel').addEventListener('click', () => imageExportController?.abort())
   $('#png-scale').addEventListener('change', () => { clearError(); updatePngSize() })
   background.addEventListener('change', () => { clearError(); updatePngSize() })
@@ -11018,10 +11080,12 @@ function setupPngExport() {
   picker.addEventListener('input', () => {
     clearError()
     hex.value = picker.value.toUpperCase()
+    if ($('#png-format').value === spriteExport) updatePngSize()
   })
   hex.addEventListener('input', () => {
     clearError()
     if (pngHex.test(hex.value)) picker.value = hex.value
+    if ($('#png-format').value === spriteExport) updatePngSize()
   })
   form.addEventListener('submit', downloadPng)
 }
@@ -11032,12 +11096,12 @@ async function downloadPng(event) {
   if (form.getAttribute('aria-busy') === 'true') return
   const settings = updatePngSize()
   if (!settings) return
-  const {output, label, timed, options, encoding, board, interchange} = settings
+  const {output, label, timed, options, encoding, board, interchange, sheet} = settings
   const movie = output === 'mov'
   const controller = timed || encoding || interchange ? new AbortController() : null
   const cancel = $('#apng-cancel'), status = $('#png-status')
   const error = $('#png-error'), control = $('#png-download')
-  const extension = movie ? 'mov' : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
+  const extension = sheet ? 'sprite-sheet.zip' : movie ? 'mov' : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
   const filename = interchange ? timelinePackageFilename(output) : imageFilename(extension, board)
   const params = new URLSearchParams()
   if (controller) params.set('revision', String(doc.revision))
@@ -11055,7 +11119,10 @@ async function downloadPng(event) {
       params.set('from', String(options.from))
       params.set('to', String(options.to))
       if (movie) params.set('audio', encoding.audio)
-      else params.set('loop', String(options.loop))
+      else if (sheet) {
+        if (sheet.explicit != null) params.set('columns', String(sheet.explicit))
+        if (sheet.padding) params.set('padding', String(sheet.padding))
+      } else params.set('loop', String(options.loop))
     } else if (mode === 'video' && doc.timeline) params.set('frame', String(videoFrame))
     if (solid) params.set('background', hex)
   }
@@ -11063,7 +11130,7 @@ async function downloadPng(event) {
   error.hidden = status.hidden = true
   form.setAttribute('aria-busy', 'true')
   control.disabled = true
-  control.textContent = interchange ? 'Packaging timeline…' : movie ? 'Rendering movie…' : timed ? 'Rendering animation…' : 'Rendering…'
+  control.textContent = interchange ? 'Packaging timeline…' : sheet ? 'Rendering sprite sheet…' : movie ? 'Rendering movie…' : timed ? 'Rendering animation…' : 'Rendering…'
   imageExportController = controller
   cancel.hidden = !controller
   if (controller) {
@@ -11076,14 +11143,15 @@ async function downloadPng(event) {
     cancel.focus()
   }
   try {
-    const endpoint = '/export.' + (interchange ? output + '.zip' : timed ? output : extension) + '?'
+    const endpoint = '/export.' + (interchange ? output + '.zip' : timed && !sheet ? output : extension) + '?'
     const response = await fetch(projectPrefix + endpoint + params, controller ? {signal: controller.signal} : undefined)
     if (!response.ok) {
       const problem = await response.json().catch(() => null)
       throw new Error(problem?.error || `${label} export failed (HTTP ${response.status})`)
     }
-    const maxBytes = interchange ? OTIO_MAX_BYTES : GUARDED_IMAGE_MAX_BYTES
-    const encodedTooLarge = interchange ? `The ${label} package exceeds 64 MiB.` : `${label} exceeds 32 MiB. ${movie ? 'Shorten the range or lower the scale or quality.'
+    const maxBytes = interchange ? OTIO_MAX_BYTES : sheet ? SPRITE_ZIP_MAX_BYTES : GUARDED_IMAGE_MAX_BYTES
+    const encodedTooLarge = interchange ? `The ${label} package exceeds 64 MiB.`
+      : sheet ? 'The sprite sheet ZIP exceeds 34 MiB. Use fewer frames or a smaller scale.' : `${label} exceeds 32 MiB. ${movie ? 'Shorten the range or lower the scale or quality.'
       : encoding ? 'Lower the scale or quality.' : 'Shorten the range or lower the scale.'}`
     if (controller && Number(response.headers.get('Content-Length')) > maxBytes) throw new Error(encodedTooLarge)
     const blob = await response.blob()
@@ -11108,7 +11176,7 @@ async function downloadPng(event) {
   } catch (failure) {
     if (controller?.signal.aborted) {
       if (popover.matches(':popover-open')) {
-        status.textContent = interchange ? 'Timeline export canceled.' : movie ? 'Movie export canceled.' : timed ? 'Animation export canceled.' : 'JPEG export canceled.'
+        status.textContent = interchange ? 'Timeline export canceled.' : sheet ? 'Sprite sheet export canceled.' : movie ? 'Movie export canceled.' : timed ? 'Animation export canceled.' : 'JPEG export canceled.'
         status.hidden = false
       }
     } else {
@@ -11858,6 +11926,11 @@ function cliCommands(cli, filePath, shell) {
     ...(doc.artboards ? ['--board', jpeg.board.id] : []), '--scale', $('#png-scale').value,
     ...(jpeg.background && pngHex.test(jpeg.background) ? ['--background', jpeg.background] : []),
     ...(mode === 'video' && doc.timeline ? ['--frame', String(videoFrame)] : []))
+  const spriteExample = doc.timeline && (mode === 'draw' || mode === 'video') ? [
+    command('render', imageFilename('sprite-sheet.zip', board), '--format', spriteExport,
+      '--from', '0', '--to', String(Math.min(doc.timeline.frames - 1, 3)),
+      ...(doc.artboards ? ['--board', board.id] : [])),
+  ] : []
   if (mode === 'sculpt') return [
     commandFor('sculpt', 'import', 'new-mesh.json', 'source.obj'),
     command('inspect'),
@@ -11985,6 +12058,7 @@ function cliCommands(cli, filePath, shell) {
         '--background', pngHex.test(movie.background) ? movie.background : '#000000',
         '--quality', String(movieQuality), '--audio', movie.audio),
       command('render', 'frames', '--format', 'sequence', ...batchRange, ...board),
+      ...spriteExample,
     ].join('\n')
   }
   if (mode === 'canvas') {
@@ -12041,6 +12115,7 @@ function cliCommands(cli, filePath, shell) {
     ] : [command('export', '-')]),
     render,
     renderJpeg,
+    ...spriteExample,
   ].join('\n')
 }
 

@@ -84,8 +84,7 @@ impl Document {
             check_cancelled()?;
             let (palette, indices) = palette::indexed(&rgba, transparent);
             check_cancelled()?;
-            let boundary =
-                (f64::from(frame - summary.from + 1) * 100.0 / summary.fps).round() as u32;
+            let boundary = gif_boundary(frame - summary.from + 1, summary.fps);
             let delay = (boundary - previous_boundary) as u16;
             previous_boundary = boundary;
             encoder
@@ -105,6 +104,10 @@ impl Document {
         summary.bytes = writer.bytes.len() as u64;
         Ok((writer.bytes, summary))
     }
+}
+
+pub(super) fn gif_boundary(step: u32, fps: f64) -> u32 {
+    (f64::from(step) * 100.0 / fps.min(GIF_MAX_FPS)).round() as u32
 }
 
 fn encode_error(error: EncodingError) -> String {

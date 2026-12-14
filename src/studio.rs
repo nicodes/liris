@@ -371,6 +371,11 @@ pub(super) fn help() -> Value {
         "inspection":"GET [PROJECT_PREFIX]/state",
         "scope":crate::video::link_help()
     });
+    help["sprite_sheet_export"] = json!({
+        "route":"GET [PROJECT_PREFIX]/export.sprite-sheet.zip?revision=N[&board=ID][&scale=N][&background=%23RRGGBB][&from=N][&to=N][&columns=N][&padding=N]",
+        "media_type":crate::video::INTERCHANGE_MEDIA_TYPE,
+        "scope":crate::video::sprite_sheet::help()
+    });
     help["timeline_lanes"] = json!({
         "route":"GET [PROJECT_PREFIX]/video-lanes[?revision=N]",
         "scope":crate::video::lanes_help()
@@ -763,6 +768,20 @@ impl Studio {
                         ".gif",
                         document
                             .render_gif_cancellable(animation, loops, cancelled)
+                            .map_err(render_error)?,
+                    ),
+                    AnimationRender::SpriteSheet { columns, padding } => (
+                        crate::video::INTERCHANGE_MEDIA_TYPE,
+                        ".sprite-sheet.zip",
+                        document
+                            .render_sprite_sheet_zip_cancellable(
+                                liris::SpriteSheetOptions {
+                                    animation,
+                                    columns,
+                                    padding,
+                                },
+                                cancelled,
+                            )
                             .map_err(render_error)?,
                     ),
                     AnimationRender::Mov {
@@ -1933,6 +1952,7 @@ enum AnimatedImage {
     Apng,
     Gif,
     Mov,
+    SpriteSheet,
 }
 
 impl AnimatedImage {
@@ -1941,6 +1961,7 @@ impl AnimatedImage {
             Self::Apng => "APNG",
             Self::Gif => "GIF",
             Self::Mov => "QuickTime",
+            Self::SpriteSheet => "Sprite sheet",
         }
     }
 }
@@ -1948,6 +1969,7 @@ impl AnimatedImage {
 enum AnimationRender {
     Apng(u32),
     Gif(u32),
+    SpriteSheet { columns: Option<u32>, padding: u32 },
     Mov { quality: u8, include_audio: bool },
 }
 
@@ -2138,6 +2160,7 @@ fn parse_image_query(
 ) -> ApiResult<ImageOptions> {
     let animated = animation.is_some();
     let mov = animation == Some(AnimatedImage::Mov);
+    let sprite_sheet = animation == Some(AnimatedImage::SpriteSheet);
     let media = if jpeg {
         "JPEG"
     } else {
@@ -2153,6 +2176,8 @@ fn parse_image_query(
     let mut loops = None;
     let mut quality = None;
     let mut include_audio = None;
+    let mut columns = None;
+    let mut padding = None;
     if let Some(query) = query {
         for pair in query.split('&') {
             let (key, value) = pair.split_once('=').ok_or_else(|| {
@@ -2213,8 +2238,25 @@ fn parse_image_query(
                     include_audio =
                         Some(crate::video::quicktime::audio(&value).map_err(ApiError::invalid)?);
                 }
-                "loop" if mov => {
-                    return Err(ApiError::invalid("QuickTime export does not accept loop"));
+                "loop" if mov || sprite_sheet => {
+                    return Err(ApiError::invalid(format!(
+                        "{media} export does not accept loop"
+                    )));
+                }
+                "columns" if sprite_sheet && columns.is_none() => {
+                    columns = Some(
+                        crate::video::sprite_sheet::columns(&value).map_err(ApiError::invalid)?,
+                    );
+                }
+                "padding" if sprite_sheet && padding.is_none() => {
+                    padding = Some(
+                        crate::video::sprite_sheet::padding(&value).map_err(ApiError::invalid)?,
+                    );
+                }
+                "columns" | "padding" if sprite_sheet => {
+                    return Err(ApiError::invalid(format!(
+                        "Repeated {media} query key {key:?}"
+                    )));
                 }
                 "revision" | "quality" if jpeg || mov => {
                     return Err(ApiError::invalid(format!(
@@ -2264,6 +2306,10 @@ fn parse_image_query(
             AnimatedImage::Gif => AnimationRender::Gif(
                 crate::video::gif_loop_count(loops.unwrap_or(0)).map_err(ApiError::invalid)?,
             ),
+            AnimatedImage::SpriteSheet => AnimationRender::SpriteSheet {
+                columns,
+                padding: padding.unwrap_or(0),
+            },
             AnimatedImage::Mov => AnimationRender::Mov {
                 quality: quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY),
                 include_audio: include_audio.unwrap_or(true),
@@ -2620,12 +2666,18 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
             }
             if matches!(
                 endpoint,
-                "export.png" | "export.apng" | "export.gif" | "export.jpg" | "export.mov"
+                "export.png"
+                    | "export.apng"
+                    | "export.gif"
+                    | "export.jpg"
+                    | "export.mov"
+                    | "export.sprite-sheet.zip"
             ) {
                 let animation = match endpoint {
                     "export.apng" => Some(AnimatedImage::Apng),
                     "export.gif" => Some(AnimatedImage::Gif),
                     "export.mov" => Some(AnimatedImage::Mov),
+                    "export.sprite-sheet.zip" => Some(AnimatedImage::SpriteSheet),
                     _ => None,
                 };
                 let options =

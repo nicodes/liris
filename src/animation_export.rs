@@ -7,9 +7,14 @@ use super::{
 
 mod gif_export;
 mod mov_export;
+mod sprite_sheet;
 pub use gif_export::{GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS};
 pub(crate) use mov_export::frame_rate;
 pub use mov_export::{MOV_MAX_BYTES, MovAudioTrack};
+pub use sprite_sheet::{
+    SPRITE_SHEET_MAX_PADDING, SPRITE_SHEET_MAX_ZIP_BYTES, SpriteSheet, SpriteSheetExport,
+    SpriteSheetOptions,
+};
 
 /// Maximum number of frames in one animated export.
 pub const ANIMATION_MAX_FRAMES: u32 = 600;

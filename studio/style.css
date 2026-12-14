@@ -351,7 +351,7 @@ dialog button{background:#ffffff0d}
 #otio-scope{display:grid;gap:6px;padding:9px 10px;border:1px solid var(--line);
   border-radius:6px;background:var(--input);color:var(--muted);font-size:11px;line-height:1.45}
 #otio-scope strong{color:var(--ink);font-weight:650}
-#png-size{color:var(--muted);font:12px var(--mono)}
+#png-size,#sprite-size{color:var(--muted);font:12px var(--mono)}
 .png-warning{font-size:11px;line-height:1.4;color:#ffb7b2;overflow-wrap:anywhere}
 #png-download{justify-self:start;padding:7px 10px}
 @container (max-width:640px){
@@ -449,6 +449,9 @@ dialog button{background:#ffffff0d}
 
 #apng-options{display:grid;gap:6px;min-width:0;margin:0;padding:0 0 5px;border:0;border-bottom:1px solid var(--line)}
 .apng-range{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 7px}
+#sprite-options{border:0;padding:0;margin:2px 0 0;min-width:0}
+#sprite-options p{margin:6px 0 0;font-size:11px;line-height:1.4}
+#sprite-size{overflow-wrap:anywhere}
 .apng-range label,#apng-loop-hint,#png-status{font-size:11px}
 #apng-options input{min-width:0;width:100%;padding:5px 6px;border:1px solid var(--line);
   border-radius:5px;background:var(--input);color:var(--ink);font:11px var(--mono);appearance:textfield}

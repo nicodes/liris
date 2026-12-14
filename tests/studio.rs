@@ -1471,14 +1471,19 @@ fn disconnecting_an_animated_export_client_releases_the_shared_render_slot() {
             thread::sleep(Duration::from_millis(5));
         }
     };
-    for format in ["apng", "gif", "mov"] {
+    for format in ["apng", "gif", "mov", "sprite-sheet.zip"] {
+        let query = if format == "sprite-sheet.zip" {
+            "&to=23&columns=5"
+        } else {
+            ""
+        };
         let until = Instant::now() + IO_TIMEOUT;
         let client = loop {
             wait_for_free();
             let mut client = TcpStream::connect(&studio.authority).unwrap();
             write!(
                 client,
-                "GET /export.{format}?revision=1 HTTP/1.1\r\nHost: {}\r\n\r\n",
+                "GET /export.{format}?revision=1{query} HTTP/1.1\r\nHost: {}\r\n\r\n",
                 studio.authority,
             )
             .unwrap();
@@ -6257,4 +6262,88 @@ fn studio_layer_mask_exposes_alpha_assets_and_shares_revision_history() {
         )
         .assert_status(422);
     assert_eq!(fs::read(&studio.project).unwrap(), locked);
+}
+
+#[test]
+fn studio_sprite_sheet_download_matches_cli_and_checks_revision_and_options() {
+    let workspace = Workspace::new();
+    workspace.draw(&["new", "main.json", "--width", "8", "--height", "6"]);
+    let studio = workspace.serve(&["main.json", "--title", "Character Sheet"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"mark","kind":"rectangle","x":0,"y":0,"width":2,"height":2,"fill":"#2299cc"},
+        {"op":"set_timeline","fps":60,"frames":4},
+        {"op":"set_key","id":"mark","frame":0,"x":0},
+        {"op":"set_key","id":"mark","frame":3,"x":6}
+    ]})).assert_status(200);
+    let saved = fs::read(&studio.project).unwrap();
+    let response = studio.get("/export.sprite-sheet.zip?revision=1&board=main&scale=2&background=%23123456&from=1&to=3&columns=9&padding=1");
+    response.assert_status(200);
+    assert!(response.headers.contains("content-type: application/zip"));
+    assert!(
+        response
+            .headers
+            .contains("character-sheet-main.sprite-sheet.zip")
+    );
+    let output = workspace
+        .liris()
+        .args([
+            "draw",
+            "render",
+            "main.json",
+            "-",
+            "--format",
+            "sprite-sheet",
+            "--board",
+            "main",
+            "--scale",
+            "2",
+            "--background",
+            "#123456",
+            "--from",
+            "1",
+            "--to",
+            "3",
+            "--columns",
+            "9",
+            "--padding",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(response.body, output.stdout);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&response.body)).unwrap();
+    let manifest: Value = serde_json::from_reader(zip.by_name("sheet.json").unwrap()).unwrap();
+    assert_eq!(manifest["meta"]["size"], json!({"w":50,"h":12}));
+    assert_eq!(manifest["frames"]["sheet_0004"]["duration"], 20);
+    for query in [
+        "",
+        "?revision=1&columns=0",
+        "?revision=1&columns=601",
+        "?revision=1&padding=16385",
+        "?revision=1&padding=2&%70adding=1",
+        "?revision=1&frame=0",
+        "?revision=1&loop=0",
+        "?revision=1&quality=90",
+        "?revision=1&scale=0",
+        "?revision=1&background=%2312",
+    ] {
+        studio
+            .get(&format!("/export.sprite-sheet.zip{query}"))
+            .assert_status(400);
+    }
+    studio
+        .get("/export.sprite-sheet.zip?revision=0")
+        .assert_status(409);
+    studio
+        .get("/export.sprite-sheet.zip?revision=1&board=missing")
+        .assert_status(404);
+    studio
+        .get("/export.sprite-sheet.zip?revision=1&padding=16384")
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), saved);
 }
