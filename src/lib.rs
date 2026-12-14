@@ -55,7 +55,7 @@ pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_S
 use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
-use raster::{Adjustment, AssetRecord, Assets, BlankRaster, Raster, Stroke};
+use raster::{Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, Raster, Stroke};
 pub use raster::{JPEG_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES};
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use sculpt::{
@@ -501,6 +501,7 @@ enum Change {
         property: Option<KeyProperty>,
     },
     Paint(Stroke),
+    Clone(CloneStroke),
     AddRaster(BlankRaster),
     Adjust {
         id: String,
@@ -565,6 +566,7 @@ impl Change {
             | Self::Clip { id, .. }
             | Self::Unclip { id, .. }
             | Self::Paint(Stroke { id, .. })
+            | Self::Clone(CloneStroke { id, .. })
             | Self::Adjust { id, .. }
             | Self::SetKey { id, .. }
             | Self::RemoveKey { id, .. } => Some(id),
@@ -678,6 +680,12 @@ impl Document {
                 match &mut change {
                     Change::Align(options) | Change::Distribute(options) => {
                         options.resolve_selection(self)?
+                    }
+                    Change::Clone(CloneStroke {
+                        source_layer: Some(id),
+                        ..
+                    }) if id == "@selection" => {
+                        *id = self.resolve_selection(id)?.to_owned();
                     }
                     Change::Group { members, .. } => self.resolve_member_selections(members)?,
                     Change::Boolean { members, .. } => self.resolve_member_selections(members)?,
@@ -1135,6 +1143,7 @@ impl Document {
             } => self.remove_key(&id, frame, property)?,
             Change::Boolean { id, mode, members } => self.combine(id, mode, members)?,
             Change::Paint(stroke) => self.paint_raster(stroke, processed_pixels)?,
+            Change::Clone(stroke) => self.clone_raster(stroke, processed_pixels)?,
             Change::AddRaster(options) => self.add_blank_raster(options, processed_pixels)?,
             Change::Adjust { id, adjustment } => {
                 self.adjust_raster(&id, adjustment, processed_pixels)?

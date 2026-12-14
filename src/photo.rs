@@ -10,7 +10,7 @@ use liris::{
 };
 use serde_json::{Value, json};
 
-use crate::{Result, finite_number, props};
+use crate::{Result, finite_number, numbers, props};
 
 pub(super) const VERBS: &[&str] = &[
     "new",
@@ -19,6 +19,7 @@ pub(super) const VERBS: &[&str] = &[
     "add-layer",
     "adjust",
     "paint",
+    "clone",
     "inspect",
     "bounds",
     "select",
@@ -318,8 +319,8 @@ pub(super) fn add_layer(id: &str, flags: &[String]) -> Result<Value> {
     Ok(options)
 }
 
-pub(super) fn paint_options() -> Vec<Value> {
-    vec![
+pub(super) fn stamp_options(clone: bool) -> Vec<Value> {
+    let mut options = vec![
         json!({"name":"--points","type":"json-array","required":true,"minimum_items":1,"maximum_items":8192,
          "item":"[x,y] or [x,y,pressure]","pressure_minimum":0,"pressure_maximum":1,"pressure_default":1}),
         json!({"name":"--size","type":"number","minimum":0.5,"maximum":5000,"default":20}),
@@ -327,10 +328,21 @@ pub(super) fn paint_options() -> Vec<Value> {
         json!({"name":"--opacity","type":"number","minimum":0,"maximum":1,"default":1}),
         json!({"name":"--flow","type":"number","minimum":0,"maximum":1,"default":1}),
         json!({"name":"--spacing","type":"number","minimum":0,"maximum":10,"default":0.1}),
-        json!({"name":"--color","type":"hex-rgb","default":"#000000"}),
-        json!({"name":"--mode","type":"enum","values":["normal","erase"],"default":"normal"}),
-        json!({"name":"--pressure","type":"enum","values":["none","size","opacity","both"],"default":"none"}),
-    ]
+    ];
+    if clone {
+        options.extend([
+            json!({"name":"--source","type":"comma-separated-number-pair","required":false}),
+            json!({"name":"--offset","type":"comma-separated-number-pair","required":false}),
+            json!({"name":"--source-layer","type":"raster-layer-id","required":false,"default":"target layer"}),
+        ]);
+    } else {
+        options.extend([
+            json!({"name":"--color","type":"hex-rgb","default":"#000000"}),
+            json!({"name":"--mode","type":"enum","values":["normal","erase"],"default":"normal"}),
+        ]);
+    }
+    options.push(json!({"name":"--pressure","type":"enum","values":["none","size","opacity","both"],"default":"none"}));
+    options
 }
 
 pub(super) fn paint_example() -> Value {
@@ -340,9 +352,10 @@ pub(super) fn paint_example() -> Value {
 
 pub(super) const PAINT_COORDINATES: &str = "Use continuous source-image pixel coordinates, independent of the layer position, scale and rotation. Pixel centers are at half coordinates. Brush size is a diameter in source pixels, and spacing is a fraction of the diameter. Point pressure defaults to 1.";
 
-pub(super) fn paint(id: &str, flags: &[String]) -> Result<Value> {
+pub(super) fn stamp(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
+    let clone = verb == "clone";
     if !flags.len().is_multiple_of(2) {
-        return Err("Expected a value for each paint option".into());
+        return Err(format!("Expected a value for each {verb} option"));
     }
     let mut change = json!({"id":id});
     for pair in flags.chunks_exact(2) {
@@ -360,17 +373,27 @@ pub(super) fn paint(id: &str, flags: &[String]) -> Result<Value> {
             "--size" | "--hardness" | "--opacity" | "--flow" | "--spacing" => {
                 json!(finite_number(value, flag)?)
             }
-            "--color" | "--mode" | "--pressure" => json!(value),
-            _ => return Err(format!("Unknown paint option {flag}")),
+            "--pressure" => json!(value),
+            "--color" | "--mode" if !clone => json!(value),
+            "--source" | "--offset" if clone => json!(numbers::<2>(value, flag)?),
+            "--source-layer" if clone => json!(value),
+            _ => return Err(format!("Unknown {verb} option {flag}")),
         };
-        let key = &flag[2..];
+        let key = if flag == "--source-layer" {
+            "source_layer"
+        } else {
+            &flag[2..]
+        };
         if change.get(key).is_some() {
-            return Err(format!("Repeated paint option {flag}"));
+            return Err(format!("Repeated {verb} option {flag}"));
         }
         change[key] = parsed;
     }
     if change.get("points").is_none() {
         return Err("Specify --points with a JSON array of [x,y] or [x,y,pressure]".into());
+    }
+    if clone && (change.get("source").is_some() == change.get("offset").is_some()) {
+        return Err("Specify exactly one of --source X,Y or --offset DX,DY".into());
     }
     Ok(change)
 }

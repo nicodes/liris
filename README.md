@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4e09c85ff593bfe7222a431e25c8538e3712f959dab038bfb745756aa1c09331 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6face00804b914976c02ba289a1d8aa965169f1c6561209cf3c8e3d826a6e4c9 -->
 
 # Liris
 
@@ -195,13 +195,13 @@ liris draw render lake.json lake.png --scale 2
 liris canvas render lake.json print.png --board main --background '#ffffff'
 ```
 
-In Studio open the arrow next to **Export SVG** to set PNG scale and background, check the dimensions and download the active artboard. In the CLI use `-` as the destination to write PNG bytes to standard output. A file destination must be new. Omit `--board` to render the first artboard.
+In Draw and Canvas, open the arrow next to **Export SVG**. In Photo, choose **Export image** and then **Export PNG**. Set the scale and background, check the dimensions and download the active artboard. In the CLI use `-` as the destination to write PNG bytes to standard output. A file destination must be new. Omit `--board` to render the first artboard.
 
 The scaled raster can have up to 9,000,000 pixels, with neither dimension exceeding 16,384 pixels. The estimated raster surface budget is 128 MiB including isolated groups and masks. For hue, saturation, color and luminosity blends, extra compositing passes can cover up to 36 million pixels per frame, counting clipping separately. Encoded output is limited to 32 MiB. Use `liris draw describe render` to inspect the limits.
 
 ## Render a JPEG
 
-In Draw, Canvas or Photo, open the arrow beside **Export SVG** and choose JPEG. In Video choose **Export image** and select JPEG to save the current frame. Set the quality and choose a solid color for transparent areas.
+In Draw or Canvas, open the arrow beside **Export SVG** and choose JPEG. In Photo, choose **Export image** and then **Export JPEG**. In Video choose **Export image** and select JPEG to save the current frame. Set the quality and choose a solid color for transparent areas.
 
 ```sh
 liris photo render lake.json lake.jpg --quality 90
@@ -239,7 +239,7 @@ Liris embeds each distinct normalized PNG once across the project and its histor
 
 ## Exchange layered images with OpenRaster
 
-In Photo, choose **Open image** to open a layered `.ora` file in a new project. To save the latest project revision as ORA, open the menu next to **Export SVG** and choose **Download ORA**. Use **Export PNG** in the same menu for a flattened image.
+In Photo, choose **Open image** to open a layered `.ora` file in a new project. To save the latest project revision as ORA, choose **Export image** and then **Download ORA**. Use **Export PNG** in the same menu for a flattened image.
 
 ```sh
 liris photo export montage.json layered.ora
@@ -290,7 +290,22 @@ liris photo export retouch.json retouch.ora
 
 Pass 1 to 8,192 points as `[x,y]` or `[x,y,pressure]` in the original image's pixels, independent of its position, scaling or rotation. The upper-left pixel center is `[0.5,0.5]`. Pressure ranges from 0 to 1 and defaults to 1. Choose `--pressure size`, `opacity`, `both` or `none` (default). The brush starts black with a 20 px diameter. Set `--size` from 0.5 to 5,000 and `--spacing` from 0 to 10 diameters (default 0.1, minimum step 0.25 px). Hardness, flow per dab and opacity per stroke each range from 0 to 1 and default to 1. Studio shows these settings and spacing as percentages.
 
-A stroke may place up to 65,536 dabs. Paint counts the image, each clipped dab rectangle and any additional sampling for tiny brushes toward the shared limit of 36 million pixels for layer creation, painting and color adjustments per batch. In `photo apply`, use `add_raster` and `paint` with explicit layer IDs when creating and painting in a single batch. `@selection` refers to the selection before the batch. **Reset to original** clears all paint, erasures and color adjustments on the image.
+A stroke may place up to 65,536 dabs. Paint counts the image, each clipped dab rectangle and any additional sampling for tiny brushes toward the shared limit of 36 million pixels for layer creation, painting and color adjustments per batch. In `photo apply`, use `add_raster` and `paint` with explicit layer IDs when creating and painting in a single batch. `@selection` refers to the selection before the batch. **Reset to original** clears all paint, erasures, clone strokes and color adjustments on the image.
+
+### Retouch with the clone stamp
+
+To work on a separate layer, select **New layer** in Photo and keep the transparent background. Press **S** to choose Clone stamp. In brush settings, choose the image under **Source layer**. To retouch an image directly, leave **Current layer** selected. Alt-click the patch to sample, or choose **Set source** and tap it. Paint over the area to repair. The cross shows where pixels come from. **Keep source aligned** retains the offset across strokes. Clear the checkbox to restart each stroke from the same source point.
+
+```sh
+liris photo add-layer retouch.json repairs
+liris photo clone retouch.json repairs --source-layer ink --source 100,60 --points '[[100,135],[125,145]]' --size 28
+liris photo clone retouch.json repairs --source-layer ink --offset 0,-75 --points '[[140,150],[175,165]]' --size 28
+liris photo render retouch.json repaired.png
+```
+
+Choose exactly one of `--source X,Y` (the source pixel at the first point) or `--offset DX,DY` (source minus destination). Both positions use their own image's original pixel coordinates. Liris rounds the offset to the nearest pixel, with ties away from zero. The stamp reads pixels as they were at the start of the stroke, even when the stroke crosses its source. Layer transforms, layer opacity and blend modes do not change sampled pixels. Transparent or out-of-bounds samples leave the destination unchanged.
+
+Use the same size, pressure, hardness, flow, opacity and spacing as `paint`. The source supplies the color. A clone stroke counts the source and destination images separately toward the raster work limit, even for one layer. For batches use `{"op":"clone","id":"repairs","source_layer":"ink","source":[100,60],"points":[[100,135]],"size":28}`. To repeat a spot correction at a different position, change `points` and keep `source` fixed.
 
 ## Adjust image colors
 

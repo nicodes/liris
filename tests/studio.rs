@@ -3960,3 +3960,80 @@ fn studio_can_create_a_photo_project_with_a_blank_paint_target() {
     assert_eq!(root["revision"], 0);
     assert_eq!(root["layers"], json!([]));
 }
+
+#[test]
+fn studio_clone_samples_locked_layer_in_local_pixels_and_rolls_back_invalid_batches() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let red = [255, 0, 0, 255];
+    let translucent_blue = [0, 0, 255, 128];
+    let clear = [0, 0, 0, 0];
+    studio
+        .post_png(
+            "/place-png?id=source&revision=0&x=25&y=5",
+            "source.png",
+            &support::clone_png_row(&[red, clear, translucent_blue]),
+        )
+        .assert_status(200);
+    studio.post("/apply", json!({"revision":1,"changes":[
+        {"op":"transform","id":"source","matrix":[2,0,0,2,0,0]},
+        {"op":"set","id":"source","locked":true},
+        {"op":"add_raster","id":"target","width":4,"height":1,"x":8,"y":4,"background":"#22aa77"}
+    ]})).assert_status(200);
+    let before = studio.get("/state").json();
+    let source = &before["layers"][0]["raster"]["asset"];
+    let clone = json!({
+        "op":"clone","id":"@selection","source_layer":"source","points":[[0.5,0.5],[3.75,0.5]],
+        "offset":[0,0],"size":4,"spacing":0.25
+    });
+    studio
+        .post("/apply", json!({"revision":2,"changes":[clone]}))
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(state["revision"], 3);
+    assert_eq!(state["selection"], "target");
+    assert_eq!(state["layers"][0]["raster"]["asset"], *source);
+    let asset = state["layers"][1]["raster"]["asset"].as_str().unwrap();
+    let raster = studio.get(&format!("/assets/{asset}.png"));
+    raster.assert_status(200);
+    let pixels = resvg::tiny_skia::Pixmap::decode_png(&raster.body).unwrap();
+    assert_eq!((pixels.width(), pixels.height()), (4, 1));
+    let base = [0x22, 0xaa, 0x77, 255];
+    let expected = [red, base, [17, 85, 187, 255], base];
+    for (actual, expected) in pixels.data().iter().zip(expected.as_flattened()) {
+        assert!(
+            actual.abs_diff(*expected) <= 1,
+            "{actual} differs from {expected}"
+        );
+    }
+
+    let persisted = fs::read(&studio.project).unwrap();
+    studio
+        .post("/apply", json!({"revision":2,"changes":[clone]}))
+        .assert_status(409);
+    studio.post("/apply", json!({"revision":3,"changes":[
+        {"op":"clone","id":"target","source_layer":"source","points":[[1.5,0.5]],"source":[0.5,0.5],"size":2},
+        {"op":"clone","id":"target","source_layer":"missing","points":[[0.5,0.5]],"offset":[0,0],"size":2}
+    ]})).assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[
+                {"op":"clone","id":"target","points":[[0.5,0.5]],"source":[0,0],"offset":[0,0]}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), persisted);
+    let undo = workspace
+        .liris()
+        .args(["photo", "undo", "main.json", "--if-revision", "3"])
+        .output()
+        .unwrap();
+    assert!(
+        undo.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undo.stderr)
+    );
+    assert_eq!(studio.get("/state").json()["layers"], before["layers"]);
+}

@@ -7464,3 +7464,125 @@ fn photo_can_start_with_a_paintable_layer_or_add_one_on_a_fractional_board() {
     photo(&["undo", "empty.json", "--if-revision", "2"]);
     assert_eq!(photo(&["inspect", "empty.json"])["layers"], json!([]));
 }
+
+#[test]
+fn photo_clone_reads_original_pixels_and_rounds_source_offset() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let clear = [0, 0, 0, 0];
+    let original = [red, green, blue, clear];
+    fs::write(
+        workspace.0.join("row.png"),
+        support::clone_png_row(&original),
+    )
+    .unwrap();
+    photo(&["import", PROJECT, "row.png", "--id", "row"]);
+    let help = photo(&["clone", "--help"]);
+    assert_eq!(photo(&["help"])["commands"]["clone"], help["syntax"]);
+    assert_eq!(help["exactly_one_of"], json!(["--source", "--offset"]));
+    assert_eq!(help["batch_example"][0]["source_layer"], "scan");
+    for option in help["options"].as_array().unwrap() {
+        assert_ne!(option["name"], "--color");
+        assert_ne!(option["name"], "--mode");
+    }
+    assert!(
+        photo(&["describe", "apply"])["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("clone"))
+    );
+
+    let points = "[[1.5,0.5],[3.75,0.5,1]]";
+    assert_eq!(
+        photo(&[
+            "clone",
+            PROJECT,
+            "@selection",
+            "--points",
+            points,
+            "--source",
+            "1,0.5",
+            "--size",
+            "4",
+            "--spacing",
+            "0.25",
+            "--if-revision",
+            "0",
+        ]),
+        json!({"revision":1,"action":"clone"})
+    );
+    let pixels = |project| {
+        let output = workspace
+            .workspace_command("photo", &["render", project, "-"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        decode_rgba_png(&output.stdout).2
+    };
+    let expected = [red, red, green, blue].as_flattened().to_vec();
+    assert_eq!(pixels(PROJECT), expected);
+
+    photo(&["import", "offset.json", "row.png", "--id", "row"]);
+    photo(&[
+        "clone",
+        "offset.json",
+        "row",
+        "--points",
+        points,
+        "--offset",
+        "-0.5,0",
+        "--size",
+        "4",
+        "--spacing",
+        "0.25",
+    ]);
+    assert_eq!(pixels("offset.json"), expected);
+    photo(&["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(pixels(PROJECT), original.as_flattened());
+    photo(&["redo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(pixels(PROJECT), expected);
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let invalid: &[&[&str]] = &[
+        &["--points", points],
+        &["--points", points, "--source", "0,0", "--offset", "0,0"],
+        &["--points", points, "--source", "0"],
+        &["--points", points, "--source", "1,2,3"],
+        &["--points", points, "--offset", "0,NaN"],
+        &["--points", points, "--offset", "0,1", "--offset", "1,0"],
+        &[
+            "--points",
+            points,
+            "--offset",
+            "0,0",
+            "--source-layer",
+            "missing",
+        ],
+        &["--points", points, "--offset", "0,0", "--color", "#ff0000"],
+        &["--points", points, "--offset", "0,0", "--mode", "erase"],
+        &["--points", points, "--offset", "0,0", "--if-revision", "0"],
+    ];
+    for flags in invalid {
+        let mut args = vec!["clone", PROJECT, "row"];
+        args.extend_from_slice(flags);
+        workspace.workspace_fails("photo", &args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    photo(&["set", PROJECT, "row", "--locked", "true"]);
+    let locked = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "clone", PROJECT, "row", "--points", points, "--offset", "-1,0",
+        ],
+    );
+    assert_eq!(fs::read(&path).unwrap(), locked);
+}

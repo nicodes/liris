@@ -8,13 +8,13 @@ const MIN_STEP: f64 = 0.25;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(untagged)]
-enum BrushPoint {
+pub(super) enum BrushPoint {
     Position([f64; 2]),
     WithPressure([f64; 3]),
 }
 
 impl BrushPoint {
-    fn coordinates(self) -> [f64; 3] {
+    pub(super) fn coordinates(self) -> [f64; 3] {
         match self {
             Self::Position([x, y]) => [x, y, 1.0],
             Self::WithPressure(point) => point,
@@ -42,18 +42,16 @@ enum Pressure {
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Settings {
+pub(super) struct DabSettings {
     size: f64,
     hardness: f64,
-    opacity: f64,
+    pub(super) opacity: f64,
     flow: f64,
     spacing: f64,
-    color: String,
-    mode: Mode,
     pressure: Pressure,
 }
 
-impl Default for Settings {
+impl Default for DabSettings {
     fn default() -> Self {
         Self {
             size: 20.0,
@@ -61,8 +59,6 @@ impl Default for Settings {
             opacity: 1.0,
             flow: 1.0,
             spacing: 0.1,
-            color: "#000000".into(),
-            mode: Mode::Normal,
             pressure: Pressure::None,
         }
     }
@@ -73,20 +69,24 @@ impl Default for Settings {
 pub(crate) struct Stroke {
     pub(crate) id: String,
     points: Vec<BrushPoint>,
+    #[serde(default = "default_color")]
+    color: String,
+    #[serde(default)]
+    mode: Mode,
     #[serde(flatten)]
-    settings: Settings,
+    settings: DabSettings,
 }
 
 #[derive(Clone, Copy)]
-struct Dab {
+pub(super) struct Dab {
     x: f64,
     y: f64,
     radius: f64,
     opacity: f64,
 }
 
-impl Settings {
-    fn validate(&self) -> Result<[u8; 3], String> {
+impl DabSettings {
+    pub(super) fn validate(&self) -> Result<(), String> {
         if !(0.5..=5000.0).contains(&self.size) {
             return Err("brush size must be between 0.5 and 5000 pixels".into());
         }
@@ -102,14 +102,7 @@ impl Settings {
                 return Err(format!("brush {name} must be between 0 and 1"));
             }
         }
-        let hex = self
-            .color
-            .strip_prefix('#')
-            .filter(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .ok_or("brush color must be #RRGGBB")?;
-        let rgb = u32::from_str_radix(hex, 16).map_err(|_| "brush color must be #RRGGBB")?;
-        let [_, r, g, b] = rgb.to_be_bytes();
-        Ok([r, g, b])
+        Ok(())
     }
 
     fn dab(&self, [x, y, pressure]: [f64; 3]) -> Dab {
@@ -138,18 +131,14 @@ impl Settings {
     }
 }
 
-impl Stroke {
-    fn dabs(&self) -> Result<Vec<Dab>, String> {
-        if self.points.is_empty() || self.points.len() > MAX_BRUSH_POINTS {
+impl DabSettings {
+    pub(super) fn dabs(&self, points: &[BrushPoint]) -> Result<Vec<Dab>, String> {
+        if points.is_empty() || points.len() > MAX_BRUSH_POINTS {
             return Err(format!(
                 "a brush stroke requires 1 to {MAX_BRUSH_POINTS} points"
             ));
         }
-        let points: Vec<_> = self
-            .points
-            .iter()
-            .map(|point| point.coordinates())
-            .collect();
+        let points: Vec<_> = points.iter().map(|point| point.coordinates()).collect();
         for &[x, y, pressure] in &points {
             if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&pressure) {
                 return Err(
@@ -157,7 +146,7 @@ impl Stroke {
                 );
             }
         }
-        let step = self.settings.step(self.settings.size * 0.5);
+        let step = self.step(self.size * 0.5);
         let length: f64 = points
             .windows(2)
             .map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]))
@@ -166,9 +155,9 @@ impl Stroke {
             return Err(format!("brush path exceeds the {MAX_DABS} dab work limit"));
         }
         let mut dabs = Vec::with_capacity(((length / step).ceil() as usize).max(1));
-        let initial = self.settings.dab(points[0]);
+        let initial = self.dab(points[0]);
         dabs.push(initial);
-        let mut remaining = self.settings.step(initial.radius);
+        let mut remaining = self.step(initial.radius);
         for pair in points.windows(2) {
             let [a, b] = [pair[0], pair[1]];
             let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
@@ -183,13 +172,13 @@ impl Stroke {
                     return Err(format!("brush path exceeds the {MAX_DABS} dab work limit"));
                 }
                 let t = along / length;
-                let dab = self.settings.dab([
+                let dab = self.dab([
                     dx.mul_add(t, a[0]),
                     dy.mul_add(t, a[1]),
                     (b[2] - a[2]).mul_add(t, a[2]).clamp(0.0, 1.0),
                 ]);
                 dabs.push(dab);
-                along += self.settings.step(dab.radius);
+                along += self.step(dab.radius);
             }
             remaining = (along - length).max(0.0);
         }
@@ -349,32 +338,94 @@ fn draw_dab(mask: &mut [f32], width: usize, dab: Dab, kernel: Kernel, rect: Rect
     }
 }
 
-fn composite(rgba: &mut [u8], mask: &[f32], color: [u8; 3], settings: &Settings) -> bool {
+fn default_color() -> String {
+    "#000000".into()
+}
+
+fn paint_color(color: &str) -> Result<[u8; 3], String> {
+    let hex = color
+        .strip_prefix('#')
+        .filter(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("brush color must be #RRGGBB")?;
+    let rgb = u32::from_str_radix(hex, 16).map_err(|_| "brush color must be #RRGGBB")?;
+    let [_, r, g, b] = rgb.to_be_bytes();
+    Ok([r, g, b])
+}
+
+pub(super) fn source_over(pixel: &mut [u8], color: &[u8], deposit: f64) {
+    let underlying = (f64::from(pixel[3]) / 255.0) * (1.0 - deposit);
+    let alpha = underlying + deposit;
+    let encoded = (alpha * 255.0).round() as u8;
+    if encoded > 0 {
+        for (channel, source) in pixel[..3].iter_mut().zip(color) {
+            *channel = ((f64::from(*channel) * underlying + f64::from(*source) * deposit) / alpha)
+                .round() as u8;
+        }
+    }
+    pixel[3] = encoded;
+}
+
+fn composite(rgba: &mut [u8], mask: &[f32], color: [u8; 3], opacity: f64, mode: Mode) -> bool {
     let mut changed = false;
     for (pixel, &amount) in rgba.chunks_exact_mut(4).zip(mask) {
-        let deposit = f64::from(amount) * settings.opacity;
+        let deposit = f64::from(amount) * opacity;
         if deposit <= 0.0 {
             continue;
         }
         let before = [pixel[0], pixel[1], pixel[2], pixel[3]];
-        let old_alpha = f64::from(pixel[3]) / 255.0;
-        let underlying = old_alpha * (1.0 - deposit);
-        let alpha = match settings.mode {
-            Mode::Erase => underlying,
-            Mode::Normal => underlying + deposit,
-        };
-        let encoded_alpha = (255.0 * alpha).round() as u8;
-        if matches!(settings.mode, Mode::Normal) && encoded_alpha > 0 {
-            for (channel, source) in pixel[..3].iter_mut().zip(color) {
-                *channel = ((f64::from(*channel) * underlying + f64::from(source) * deposit)
-                    / alpha)
-                    .round() as u8;
+        match mode {
+            Mode::Erase => {
+                pixel[3] = ((f64::from(pixel[3]) / 255.0) * (1.0 - deposit) * 255.0).round() as u8
             }
+            Mode::Normal => source_over(pixel, &color, deposit),
         }
-        pixel[3] = encoded_alpha;
         changed |= pixel != before;
     }
     changed
+}
+
+impl DabSettings {
+    pub(super) fn mask(
+        &self,
+        dabs: Vec<Dab>,
+        width: usize,
+        height: usize,
+        extra_work: u64,
+        processed_pixels: &mut u64,
+    ) -> Result<Option<Vec<f32>>, String> {
+        if self.flow == 0.0 || self.opacity == 0.0 {
+            return Ok(None);
+        }
+        let mut work = width as u64 * height as u64 + extra_work;
+        let mut visible = Vec::new();
+        for dab in dabs
+            .into_iter()
+            .filter(|dab| dab.radius > 0.0 && dab.opacity > 0.0)
+        {
+            let kernel = Kernel::new(dab.radius, self.hardness);
+            let rect = clip_dab(dab, kernel, width, height);
+            let [left, top, right, bottom] = rect;
+            if right > left && bottom > top {
+                work += (right - left) as u64 * (bottom - top) as u64 + kernel.scan_work(dab);
+                if work + *processed_pixels > MAX_RASTER_EDIT_PIXELS {
+                    return Err(format!(
+                        "raster stroke exceeds the {MAX_RASTER_EDIT_PIXELS} pixel work limit"
+                    ));
+                }
+                visible.push((dab, kernel, rect));
+            }
+        }
+        if visible.is_empty() {
+            return Ok(None);
+        }
+        *processed_pixels += work;
+        let mut mask = vec![0.0; width * height];
+        for (dab, kernel, rect) in visible {
+            let kernel = kernel.stabilize_subpixel(dab, self.hardness);
+            draw_dab(&mut mask, width, dab, kernel, rect, self.flow);
+        }
+        Ok(Some(mask))
+    }
 }
 
 impl Document {
@@ -389,47 +440,22 @@ impl Document {
             .as_ref()
             .ok_or_else(|| format!("layer {:?} is not a raster", stroke.id))?;
         let settings = &stroke.settings;
-        let color = settings.validate()?;
-        let dabs = stroke.dabs()?;
-        if settings.flow == 0.0 || settings.opacity == 0.0 {
-            return Ok(());
-        }
+        settings.validate()?;
+        let color = paint_color(&stroke.color)?;
+        let dabs = settings.dabs(&stroke.points)?;
         let (width, height) = (raster.width as usize, raster.height as usize);
-        let mut work = raster.pixels();
-        let mut visible = Vec::new();
-        for dab in dabs
-            .into_iter()
-            .filter(|dab| dab.radius > 0.0 && dab.opacity > 0.0)
-        {
-            let kernel = Kernel::new(dab.radius, settings.hardness);
-            let rect = clip_dab(dab, kernel, width, height);
-            let [left, top, right, bottom] = rect;
-            if right > left && bottom > top {
-                work += (right - left) as u64 * (bottom - top) as u64 + kernel.scan_work(dab);
-                if work + *processed_pixels > MAX_RASTER_EDIT_PIXELS {
-                    return Err(format!(
-                        "raster paint exceeds the {MAX_RASTER_EDIT_PIXELS} pixel work limit"
-                    ));
-                }
-                visible.push((dab, kernel, rect));
-            }
-        }
-        if visible.is_empty() {
+        let Some(mask) = settings.mask(dabs, width, height, 0, processed_pixels)? else {
             return Ok(());
-        }
-        *processed_pixels += work;
+        };
         let source = self
             .assets
             .0
             .get(&raster.asset)
             .ok_or_else(|| format!("missing raster asset {:?}", raster.asset))?;
         let (image_width, image_height, mut rgba) = decode_rgba(&source.png, true)?;
-        let mut mask = vec![0.0; width * height];
-        for (dab, kernel, rect) in visible {
-            let kernel = kernel.stabilize_subpixel(dab, settings.hardness);
-            draw_dab(&mut mask, width, dab, kernel, rect, settings.flow);
-        }
-        if composite(&mut rgba, &mask, color, settings) {
+        let changed = composite(&mut rgba, &mask, color, settings.opacity, stroke.mode);
+        drop(mask);
+        if changed {
             let image = encode_image(image_width, image_height, rgba)?;
             let previous = self.install_raster_image(index, image);
             self.prune_raster_asset(&previous);

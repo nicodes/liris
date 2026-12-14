@@ -269,3 +269,14 @@ pub fn photo_jpeg(orientation: u8) -> Vec<u8> {
     jpeg.extend([0x3f, 0xff, 0xd9]);
     jpeg
 }
+
+pub fn clone_png_row(colors: &[[u8; 4]]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, colors.len().try_into().unwrap(), 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(colors.as_flattened()).unwrap();
+    writer.finish().unwrap();
+    bytes
+}

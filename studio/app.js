@@ -68,6 +68,7 @@ function updateRoute(method = 'replaceState') {
 function changeView(nextMode, nextId, method) {
   if (drag?.brush) endPhotoStroke(false)
   photoBrushCursor = null
+  resetCloneSource()
   if ($('#brush-options').matches(':popover-open')) $('#brush-options').hidePopover()
   stopVideo(false)
   imageExportController?.abort()
@@ -224,6 +225,7 @@ function toolbar() {
       + (mode === 'photo'
         ? button('tool:brush', 'photo-brush', 'Brush (P)', tool === 'brush' ? 'active' : '')
           + button('tool:eraser', 'photo-eraser', 'Eraser (E)', tool === 'eraser' ? 'active' : '')
+          + button('tool:clone', 'photo-clone', 'Clone stamp (S)', tool === 'clone' ? 'active' : '')
           + `<button type="button" id="brush-settings" class="icon" popovertarget="brush-options"
             aria-haspopup="dialog" aria-label="Brush settings" title="Brush settings">${icon('palette')}</button>`
         : '')
@@ -348,6 +350,7 @@ function mount() {
         <button type="button" id="photo-export-png" data-action="photo-export-png" aria-haspopup="dialog">${icon('image')}Export PNG…</button>
         <button type="button" id="photo-export-jpeg" data-action="photo-export-jpeg" aria-haspopup="dialog">${icon('image')}Export JPEG…</button>
         <button type="button" id="photo-export-ora" data-action="photo-export-ora">${icon('layers')}Download ORA</button>
+        <a id="photo-export-svg" data-action="photo-export-svg" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
         <p class="muted">ORA exports the saved raster layers.</p>
         <p id="photo-ora-status" class="muted" role="status" hidden></p>
         <p id="photo-ora-error" role="alert" hidden></p>
@@ -436,6 +439,9 @@ function mount() {
       <svg id="brush-overlay" aria-hidden="true"></svg>
       <div id="box" hidden>${transformHandles}<small></small></div>
     </div></div><span class="visually-hidden" id="brush-keyboard-help">Move the brush with arrow keys. Shift moves ten pixels. Space applies a dab. Undo reverses the last stroke.</span>
+    <span class="visually-hidden" id="clone-keyboard-help">Choose a source with the arrow keys, then press Space to set it.</span>
+    <div id="clone-tools" hidden><button type="button" id="clone-set-source" data-action="clone-source" aria-pressed="false">Set source</button>
+      <span id="clone-status" role="status"></span></div>
     <div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
     ${audioStage()}
     ${docsStage()}
@@ -991,7 +997,7 @@ function rasterAdjustments(layer) {
       <p role="status">The project changed while you were editing. Review the image before applying.</p>
       <button type="button" data-action="review-adjust:${layer.id}">Use latest pixels</button>
     </div>` : ''}
-    <p class="muted">${layer.locked ? 'Unlock this layer to adjust it.' : 'Undo reverses the last edit. Reset restores the original pixels and clears brush strokes and adjustments.'}</p>
+    <p class="muted">${layer.locked ? 'Unlock this layer to adjust it.' : 'Undo reverses the last edit. Reset restores the original pixels and clears strokes and adjustments.'}</p>
   </section>`
 }
 
@@ -1644,9 +1650,11 @@ function syncWorkspace() {
   const photo = mode === 'photo', imageExport = $('#png-settings')
   imageExport.hidden = video || audio || docs || sculpt
   imageExport.setAttribute('popovertarget', photo ? 'photo-export-menu' : 'png-export')
-  imageExport.setAttribute('aria-label', photo ? 'Photo export options' : 'Image export settings')
-  imageExport.title = photo ? 'Export PNG or ORA' : 'Export PNG'
-  $('.export-actions [data-board-export]').hidden = video || audio || docs || sculpt
+  imageExport.setAttribute('aria-label', photo ? 'Export image' : 'Image export settings')
+  imageExport.title = photo ? 'Export PNG, JPEG, ORA or SVG' : 'Export PNG or JPEG'
+  imageExport.classList.toggle('photo-export-primary', photo)
+  imageExport.innerHTML = photo ? icon('download') + 'Export image' : icon('chevron-down')
+  $('.export-actions > [data-board-export]').hidden = photo || video || audio || docs || sculpt
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   document.title = `Liris ${name} · ${project.name}`
   $('#sheet').dataset.tool = tool
@@ -3338,9 +3346,110 @@ const photoBrush = {
   ...Object.fromEntries(Object.entries(photoBrushFields).map(([key, [, value]]) => [key, value])),
   color: '#000000', pressure: 'none',
 }
-const isPhotoBrush = () => mode === 'photo' && (tool === 'brush' || tool === 'eraser')
+const isPhotoBrush = () => mode === 'photo' && ['brush', 'eraser', 'clone'].includes(tool)
 const photoBrushMaxPoints = 8192
-let photoBrushSource, photoBrushCursor
+const photoBrushSources = new Map()
+let photoBrushCursor
+let cloneAnchor, cloneOffset, cloneSampling = false, cloneKeyboardPoint
+let cloneSourceChoice = '', cloneAligned = true
+const isClone = () => mode === 'photo' && tool === 'clone'
+
+function resetCloneSource() {
+  cloneAnchor = cloneOffset = cloneKeyboardPoint = null
+  cloneSampling = false
+}
+
+function cloneSourceLayer(destination) {
+  return cloneSourceChoice ? layers.get(cloneSourceChoice) : destination
+}
+
+function syncCloneSource(layer) {
+  const settings = $('#clone-settings'), tools = $('#clone-tools')
+  settings.hidden = tools.hidden = !isClone()
+  if (!isClone()) return
+  const sourceList = $('#clone-source-layer')
+  const images = doc.layers.filter(item => item.kind === 'raster')
+  if (!images.some(item => item.id === cloneSourceChoice)) cloneSourceChoice = ''
+  const options = [['', 'Current layer'], ...images.filter(item => item.id !== layer?.id).map(item => [item.id, title(item)])]
+  if (sourceList.options.length !== options.length || options.some(([id, name], index) =>
+    sourceList.options[index].value !== id || sourceList.options[index].text !== name)) {
+    sourceList.replaceChildren(...options.map(([id, label]) => new Option(label, id)))
+  }
+  if (cloneSourceChoice === layer?.id) cloneSourceChoice = ''
+  sourceList.value = cloneSourceChoice
+  const source = cloneSourceLayer(layer)
+  if (cloneAnchor && (cloneAnchor.destination !== layer?.id || cloneAnchor.source !== source?.id ||
+    !pointInBrushImage(cloneAnchor.point, source))) resetCloneSource()
+  const set = $('#clone-set-source')
+  set.disabled = !layer
+  set.setAttribute('aria-pressed', String(cloneSampling))
+  set.textContent = cloneSampling ? 'Cancel sampling' : 'Set source'
+  $('#stage').setAttribute('aria-describedby', cloneSampling ? 'clone-keyboard-help' : 'brush-keyboard-help')
+  $('#clone-status').textContent = cloneSampling ? 'Choose a point on the source layer.'
+    : cloneAnchor ? 'Source set. Paint to clone.' : 'Alt-click or set a source.'
+}
+
+function toggleCloneSampling() {
+  if (!isClone() || !brushTarget() || drag || busy) return
+  cloneSampling = !cloneSampling
+  const layer = brushTarget()
+  const {width, height} = cloneSourceLayer(layer).raster
+  cloneKeyboardPoint = cloneSampling ? [Math.floor(width / 2) + .5, Math.floor(height / 2) + .5] : null
+  syncCloneSource(layer)
+  if (cloneSampling) $('#stage').focus({preventScroll: true})
+  showPhotoBrushCursor()
+}
+
+function setCloneAnchor(layer, source, point) {
+  if (!pointInBrushImage(point, source)) { say('Choose a point inside the source image.'); return }
+  cloneAnchor = {destination: layer.id, source: source.id, point: point.slice(0, 2)}
+  cloneOffset = cloneKeyboardPoint = null
+  cloneSampling = false
+  syncCloneSource(layer)
+  showPhotoBrushCursor()
+}
+
+function showCloneMarker(overlay, destination) {
+  if (!isClone() || !destination) return
+  const source = cloneSourceLayer(destination)
+  const matrix = source && sourceToWorld(source)
+  if (!matrix || !matrixValues(matrix).every(Number.isFinite)) return
+  const stroke = drag?.brush
+  const offset = stroke?.clone?.offset || cloneOffset
+  const cursor = photoBrushCursor?.id === destination.id && photoBrushCursor.point
+  const point = cloneSampling ? cloneKeyboardPoint : cursor && offset && (stroke || cloneAligned)
+    ? [cursor[0] + offset[0], cursor[1] + offset[1]] : cloneAnchor?.point
+  if (!pointInBrushImage(point, source)) return
+  const {x, y} = matrix.transformPoint({x: point[0], y: point[1]})
+  const px = 6 * activeBoard().width / Math.max(1, $('#sheet').getBoundingClientRect().width)
+  const path = `M${x - px} ${y}h${2 * px}M${x} ${y - px}v${2 * px}`
+  for (const kind of ['edge', 'line']) {
+    overlay.append(svgEl('path', {d: path, class: 'clone-marker-' + kind, fill: 'none',
+      'vector-effect': 'non-scaling-stroke', 'data-clone-marker': ''}))
+  }
+}
+
+function cloneStrokeSource(layer, firstPoint) {
+  if (!cloneAnchor) {
+    $('#clone-status').textContent = 'Set a source before painting.'
+    return null
+  }
+  const source = cloneSourceLayer(layer)
+  if (!source || cloneAnchor.destination !== layer.id || cloneAnchor.source !== source.id) return null
+  const [x, y] = cloneAnchor.point
+  const offset = cloneAligned && cloneOffset ? cloneOffset : [x - firstPoint[0], y - firstPoint[1]]
+  const sampleShift = offset.map(value => Math.sign(value) * Math.round(Math.abs(value)))
+  return {source, offset, sampleShift}
+}
+
+async function commitPhotoStroke(payload, revision, clone) {
+  if (await apply([payload], revision) && clone && cloneAligned && cloneAnchor?.destination === payload.id &&
+    cloneAnchor.source === clone.source.id) {
+    cloneOffset = clone.offset
+    showPhotoBrushCursor()
+  }
+}
+
 
 function photoBrushSettings() {
   return `<section id="brush-options" popover role="dialog" aria-labelledby="brush-heading">
@@ -3357,6 +3466,10 @@ function photoBrushSettings() {
       <select id="brush-pressure"><option value="none">None</option><option value="size">Size</option>
         <option value="opacity">Opacity</option><option value="both">Size &amp; opacity</option></select>
     </div>
+    <fieldset id="clone-settings" class="brush-settings-grid" hidden>
+      <label for="clone-source-layer">Source layer</label><select id="clone-source-layer"></select>
+      <label for="clone-aligned">Keep source aligned</label><input type="checkbox" id="clone-aligned" checked>
+    </fieldset>
     <p class="muted">Size is measured in source pixels. Spacing is a percentage of brush size.</p>
     <p id="brush-problem" role="status" hidden></p>
   </section>`
@@ -3380,10 +3493,13 @@ function brushSettingsProblem() {
   return ''
 }
 
-function brushPayload(layer, points) {
-  return {op: 'paint', id: layer.id, points, size: photoBrush.size, hardness: photoBrush.hardness / 100,
+function brushPayload(layer, points, clone) {
+  const settings = {id: layer.id, points, size: photoBrush.size, hardness: photoBrush.hardness / 100,
     opacity: photoBrush.opacity / 100, flow: photoBrush.flow / 100, spacing: photoBrush.spacing / 100,
-    color: photoBrush.color, pressure: photoBrush.pressure, mode: tool === 'eraser' ? 'erase' : 'normal'}
+    pressure: photoBrush.pressure}
+  return clone
+    ? {op: 'clone', ...settings, offset: clone.offset, ...(clone.source.id === layer.id ? {} : {source_layer: clone.source.id})}
+    : {op: 'paint', ...settings, color: photoBrush.color, mode: tool === 'eraser' ? 'erase' : 'normal'}
 }
 
 function sourceToWorld(layer) {
@@ -3419,7 +3535,7 @@ function smallBrushCanvas(layer) {
 
 function prepareBrushSource(layer) {
   const asset = layer.raster.asset
-  if (photoBrushSource?.asset !== asset) {
+  if (!photoBrushSources.has(asset)) {
     const source = {asset}
     source.promise = (async () => {
       const href = pngAssetPath(asset)
@@ -3433,10 +3549,11 @@ function prepareBrushSource(layer) {
         return canvas
       } finally { bitmap.close() }
     })()
-    source.promise.catch(() => { if (photoBrushSource === source) photoBrushSource = null })
-    photoBrushSource = source
+    source.promise.catch(() => { if (photoBrushSources.get(asset) === source) photoBrushSources.delete(asset) })
+    if (photoBrushSources.size >= 2) photoBrushSources.delete(photoBrushSources.keys().next().value)
+    photoBrushSources.set(asset, source)
   }
-  return photoBrushSource.promise
+  return photoBrushSources.get(asset).promise
 }
 
 function brushPressureFactors(settings, value) {
@@ -3451,10 +3568,12 @@ function showPhotoBrushCursor() {
   overlay.replaceChildren()
   const layer = isPhotoBrush() && brushTarget()
   const cursor = photoBrushCursor
-  if (!layer || cursor?.id !== layer.id || !pointInBrushImage(cursor.point, layer) || brushSettingsProblem()) return
+  if (!layer) return
   const board = activeBoard(), matrix = sourceToWorld(layer)
   if (!matrix || !matrixValues(matrix).every(Number.isFinite)) return
   overlay.setAttribute('viewBox', `${board.x} ${board.y} ${board.width} ${board.height}`)
+  showCloneMarker(overlay, layer)
+  if (cloneSampling && isClone() || cursor?.id !== layer.id || !pointInBrushImage(cursor.point, layer) || brushSettingsProblem()) return
   const [x, y, value] = cursor.point
   const [diameter] = brushPressureFactors(photoBrush, value)
   const group = svgEl('g', {transform: svgMatrix(matrixValues(matrix))})
@@ -3468,18 +3587,23 @@ function updatePhotoBrushUI() {
   stage.toggleAttribute('data-brush', Boolean(layer))
   if (painting) {
     stage.tabIndex = 0
-    stage.setAttribute('aria-label', 'Photo brush canvas')
+    stage.setAttribute('aria-label', isClone() ? 'Photo clone canvas' : 'Photo brush canvas')
     stage.setAttribute('aria-describedby', 'brush-keyboard-help')
   } else {
     stage.removeAttribute('tabindex')
     stage.removeAttribute('aria-label')
     stage.removeAttribute('aria-describedby')
   }
-  $('#brush-color-field').hidden = $('#brush-color').hidden = tool === 'eraser'
+  $('#brush-color-field').hidden = $('#brush-color').hidden = tool === 'eraser' || isClone()
+  syncCloneSource(layer)
   const problem = painting ? brushSettingsProblem() || (!layer ? 'Select an unlocked, visible image layer to paint.' : '') : ''
   $('#brush-problem').textContent = problem
   $('#brush-problem').hidden = !problem
-  if (layer) prepareBrushSource(layer).catch(() => {})
+  if (layer) {
+    prepareBrushSource(layer).catch(() => {})
+    const source = isClone() && cloneSourceLayer(layer)
+    if (source && source.id !== layer.id) prepareBrushSource(source).catch(() => {})
+  }
   showPhotoBrushCursor()
 }
 
@@ -3490,6 +3614,16 @@ function setupPhotoBrush() {
       updatePhotoBrushUI()
     })
   }
+  $('#clone-source-layer').addEventListener('change', event => {
+    cloneSourceChoice = event.target.value
+    resetCloneSource()
+    updatePhotoBrushUI()
+  })
+  $('#clone-aligned').addEventListener('change', event => {
+    cloneAligned = event.target.checked
+    cloneOffset = null
+    showPhotoBrushCursor()
+  })
   $('#stage').addEventListener('pointerleave', () => {
     if (!drag?.brush) { photoBrushCursor = null; showPhotoBrushCursor() }
   })
@@ -3567,10 +3701,23 @@ function brushPreviewDab(stroke, x, y, pressure) {
       const amount = prior + (peak - prior) * strength
       coverage[at] = amount
       const pixel = at * 4
-      image[pixel] = red
-      image[pixel + 1] = green
-      image[pixel + 2] = blue
-      image[pixel + 3] = Math.round(amount * 255)
+      if (stroke.sampled) {
+        const {width, height, data} = stroke.sampled
+        const source = stroke.clone.source.raster
+        const [ox, oy] = stroke.clone.sampleShift
+        const sx = Math.floor((col + .5) * dx) + ox, sy = Math.floor((row + .5) * dy) + oy
+        if (sx < 0 || sy < 0 || sx >= source.width || sy >= source.height) continue
+        const sample = 4 * (Math.floor(sy * height / source.height) * width + Math.floor(sx * width / source.width))
+        image[pixel] = data[sample]
+        image[pixel + 1] = data[sample + 1]
+        image[pixel + 2] = data[sample + 2]
+        image[pixel + 3] = Math.round(amount * data[sample + 3])
+      } else {
+        image[pixel] = red
+        image[pixel + 1] = green
+        image[pixel + 2] = blue
+        image[pixel + 3] = Math.round(amount * 255)
+      }
     }
   }
   stroke.dirty = stroke.dirty
@@ -3636,27 +3783,37 @@ function drawBrushPreview(stroke) {
 function startPhotoStroke(event, stage) {
   const layer = brushTarget()
   const problem = brushSettingsProblem()
-  if (!layer || problem) { say(problem || 'Select an unlocked, visible image layer to paint.'); return }
+  if (!layer) { say('Select an unlocked, visible image layer to paint.'); return }
+  if (isClone() && (event.altKey || cloneSampling)) {
+    const source = cloneSourceLayer(layer), inverse = source && photoBrushInverse(source)
+    if (inverse) setCloneAnchor(layer, source, brushSourcePoint(event, inverse))
+    event.preventDefault()
+    return
+  }
+  if (problem) { say(problem); return }
   const inverse = photoBrushInverse(layer)
   if (!inverse) { say('This image transform is too small or large for painting.'); return }
   const point = brushSourcePoint(event, inverse)
   if (!pointInBrushImage(point, layer)) return
-  const stroke = {layer, payload: brushPayload(layer, [point]), inverse, previewIndex: 0, remaining: 0, raf: 0, work: 0, dabs: 0}
+  const clone = isClone() ? cloneStrokeSource(layer, point) : null
+  if (isClone() && !clone) return
+  const stroke = {layer, clone, payload: brushPayload(layer, [point], clone), inverse, previewIndex: 0, remaining: 0, raf: 0, work: 0, dabs: 0}
   drag = {pointer: event.pointerId, revision: doc.revision, brush: stroke}
   stage.focus({preventScroll: true})
   stage.setPointerCapture(event.pointerId)
   event.preventDefault()
   photoBrushCursor = {id: layer.id, point}
   showPhotoBrushCursor()
-  prepareBrushSource(layer).then(base => {
+  Promise.all([prepareBrushSource(layer), clone && prepareBrushSource(clone.source)]).then(([base, source]) => {
     if (drag?.brush !== stroke) return
     const canvas = smallBrushCanvas(layer), mask = smallBrushCanvas(layer)
     const output = canvas.getContext('2d'), context = mask.getContext('2d')
     output.drawImage(base, 0, 0)
-    const color = stroke.payload.color.slice(1).match(/../g).map(pair => parseInt(pair, 16))
+    const color = stroke.payload.color?.slice(1).match(/../g).map(pair => parseInt(pair, 16)) ?? [0, 0, 0]
+    const sampled = source?.getContext('2d').getImageData(0, 0, source.width, source.height)
     const maskImage = context.createImageData(mask.width, mask.height)
     const coverage = new Float32Array(mask.width * mask.height)
-    Object.assign(stroke, {canvas, context, output, mask, base, color, maskImage, coverage})
+    Object.assign(stroke, {canvas, context, output, mask, base, color, sampled, maskImage, coverage})
     draw()
     drawBrushPreview(stroke)
   }).catch(() => {})
@@ -3710,7 +3867,7 @@ function endPhotoStroke(commit, event) {
   if (event?.pointerType === 'touch' || !commit) photoBrushCursor = null
   draw()
   if (commit && brushTarget()?.id === stroke.layer.id) {
-    apply([stroke.payload], revision)
+    commitPhotoStroke(stroke.payload, revision, stroke.clone)
   }
 }
 
@@ -3722,6 +3879,18 @@ function photoBrushKey(event, key) {
   event.preventDefault()
   const layer = brushTarget(), problem = brushSettingsProblem()
   if (!layer || problem || busy) return true
+  if (isClone() && cloneSampling) {
+    const source = cloneSourceLayer(layer), {width, height} = source.raster
+    const point = cloneKeyboardPoint ?? [Math.floor(width / 2) + .5, Math.floor(height / 2) + .5]
+    if (direction) {
+      const step = event.shiftKey ? 10 : 1
+      point[0] = Math.min(width - .5, Math.max(.5, point[0] + step * direction[0]))
+      point[1] = Math.min(height - .5, Math.max(.5, point[1] + step * direction[1]))
+      cloneKeyboardPoint = point
+      showPhotoBrushCursor()
+    } else if (!event.repeat) setCloneAnchor(layer, source, point)
+    return true
+  }
   const {width, height} = layer.raster
   const point = photoBrushCursor?.id === layer.id ? photoBrushCursor.point : [Math.floor(width / 2) + .5, Math.floor(height / 2) + .5, 1]
   if (direction) {
@@ -3732,7 +3901,8 @@ function photoBrushKey(event, key) {
     photoBrushCursor = {id: layer.id, point}
     showPhotoBrushCursor()
   } else if (!event.repeat && pointInBrushImage(point, layer)) {
-    apply([brushPayload(layer, [[point[0], point[1], 1]])], doc.revision)
+    const clone = isClone() ? cloneStrokeSource(layer, point) : null
+    if (!isClone() || clone) commitPhotoStroke(brushPayload(layer, [[point[0], point[1], 1]], clone), doc.revision, clone)
   }
   return true
 }
@@ -7295,6 +7465,8 @@ function cliCommands(cli, filePath, shell) {
       command('place', uniqueLayerId('image'), 'source.jpg', '--x', String(x), '--y', String(y),
         '--if-revision', String(doc.revision)),
       ...(displayedLayer()?.kind === 'raster' ? [
+        command('clone', displayedLayer().id, '--points', '[[32.5,30.5],[44.5,30.5]]', '--source', '[12.5,30.5]',
+          '--size', '16', '--if-revision', String(doc.revision)),
         command('paint', displayedLayer().id, '--points', '[[10.5,12.5],[24.5,20.5,0.6]]', '--size', '20',
           '--pressure', 'both', '--if-revision', String(doc.revision)),
         command('adjust', displayedLayer().id, '--exposure', '1', '--if-revision', String(doc.revision)),
@@ -7351,8 +7523,9 @@ async function setup() {
 function setTool(value) {
   if (drag || mode === 'canvas' && !['hand', 'zoom'].includes(value)
     || mode === 'video' && !['select', 'hand', 'zoom'].includes(value)
-    || mode === 'photo' && !['select', 'hand', 'zoom', 'brush', 'eraser'].includes(value)) return
+    || mode === 'photo' && !['select', 'hand', 'zoom', 'brush', 'eraser', 'clone'].includes(value)) return
   if (value !== 'pen') pen = null
+  if (value !== 'clone') cloneSampling = false
   photoBrushCursor = null
   if ($('#brush-options').matches(':popover-open')) $('#brush-options').hidePopover()
   tool = value
@@ -7385,6 +7558,8 @@ document.addEventListener('click', async event => {
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
   else if (action === 'photo-new-layer') openNewRaster(control)
+  else if (action === 'clone-source') toggleCloneSampling()
+  else if (control.id === 'photo-export-svg') $('#photo-export-menu').hidePopover()
   else if (action === 'photo-export-ora') downloadOra()
   else if (action === 'photo-export-png' || action === 'photo-export-jpeg') {
     $('#photo-export-menu').hidePopover()
@@ -7568,6 +7743,11 @@ document.addEventListener('keydown', event => {
     finishPen()
     return
   }
+  if (isClone() && cloneSampling && key === 'escape') {
+    event.preventDefault()
+    toggleCloneSampling()
+    return
+  }
   if (photoBrushKey(event, key)) return
   const primary = event.ctrlKey || event.metaKey
   const layerAction = !event.shiftKey && (
@@ -7596,7 +7776,7 @@ document.addEventListener('keydown', event => {
   }
   let action = {v: 'tool:select', a: 'tool:direct', p: 'tool:pen', h: 'tool:hand', r: 'tool:rectangle', e: 'tool:ellipse', z: 'tool:zoom',
     g: 'grid', b: 'bounds', '0': 'fit', '+': 'plus', '-': 'minus'}[key]
-  if (mode === 'photo' && (key === 'p' || key === 'e')) action = key === 'p' ? 'tool:brush' : 'tool:eraser'
+  if (mode === 'photo') action = {p: 'tool:brush', e: 'tool:eraser', s: 'tool:clone'}[key] ?? action
   if (event.ctrlKey || event.metaKey) action = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : undefined
   if (!event.altKey && action) {
     event.preventDefault()

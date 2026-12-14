@@ -895,3 +895,16 @@ dialog button{background:#ffffff0d}
   min-width:0;padding:0;border:0;margin:8px 0;color:var(--muted)}
 .photo-background-fields :is(select,input){width:100%;min-width:0;height:30px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;
   background:var(--input);color:var(--ink);font:inherit}
+#png-settings.photo-export-primary{border:0;border-radius:var(--r);gap:6px;padding-inline:9px}
+#photo-export-menu a{display:flex;width:100%;align-items:center;gap:7px;padding:7px 9px;border-radius:5px}
+#photo-export-menu a:hover{background:var(--hover)}
+#clone-tools{position:absolute;bottom:62px;left:50%;transform:translateX(-50%);z-index:4;display:flex;align-items:center;gap:6px;
+  width:max-content;max-width:calc(100% - 16px);padding:4px;background:var(--surface);border:1px solid var(--line);border-radius:7px}
+#clone-tools button{min-height:26px;padding:4px 7px;white-space:nowrap;background:var(--input)}
+#clone-tools button[aria-pressed="true"]{color:var(--accent)}
+#clone-status{font-size:10px;color:var(--muted);padding-right:4px}
+#clone-settings{border:0;border-top:1px solid var(--line);padding:6px 0 0;margin:8px 0 0;min-width:0}
+#clone-aligned{width:auto;justify-self:start;accent-color:var(--primary)}
+.clone-marker-edge{stroke:#232129;stroke-width:3}
+.clone-marker-line{stroke:#9df3e7;stroke-width:1.5}
+#clone-keyboard-help{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

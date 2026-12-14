@@ -19,7 +19,9 @@ use crate::{
 
 mod adjust;
 mod brush;
+mod clone_stamp;
 pub(crate) use brush::Stroke;
+pub(crate) use clone_stamp::CloneStroke;
 mod jpeg;
 pub(crate) use adjust::Adjustment;
 pub use jpeg::JPEG_IMPORT_MAX_BYTES;

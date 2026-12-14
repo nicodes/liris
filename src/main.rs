@@ -494,9 +494,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "paint" => (
             vec![argument("id", "raster-layer-id", true)],
-            photo::paint_options(),
+            photo::stamp_options(false),
             "ID --points JSON [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--color #RRGGBB] [--mode normal|erase] [--pressure none|size|opacity|both]",
             "drawing.json image-1 --points '[[10.5,12.5],[24.5,20.5,0.6]]' --size 12 --color '#224477' --pressure both".into(),
+        ),
+        "clone" => (
+            vec![argument("id", "raster-layer-id", true)],
+            photo::stamp_options(true),
+            "ID --points JSON (--source X,Y | --offset DX,DY) [--source-layer ID] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
+            "drawing.json retouch --points '[[25.5,30.5],[39.5,30.5]]' --source 15.5,30.5 --source-layer scan --size 12".into(),
         ),
         "adjust" => (
             vec![layer()],
@@ -1082,6 +1088,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["coordinates"] = json!(photo::PAINT_COORDINATES);
             description["batch_example"] = json!([photo::paint_example()]);
         }
+        "clone" => {
+            description["exactly_one_of"] = json!(["--source", "--offset"]);
+            description["behavior"] = json!(
+                "Samples the source raster as it was before the stroke and composites over the unlocked target. The source defaults to the target and can be locked when used for sampling. Transparent samples and samples outside the source leave the target unchanged. Each stroke is one undoable edit. Use @selection for the active target or pass long point lists via liris photo apply PROJECT -."
+            );
+            description["coordinates"] = json!(
+                "Points are continuous target-local pixel coordinates. Pixel centers lie at half coordinates. --source gives the source-local pixel sampled at the first point. --offset gives sample minus target. Each offset axis rounds to the nearest integer, with ties away from zero. Size is a diameter in source pixels. Spacing is a fraction of the diameter, and point pressure defaults to 1."
+            );
+            description["batch_example"] = json!([
+                {"op":"clone","id":"retouch","points":[[25.5,30.5],[39.5,30.5]],"source":[15.5,30.5],"source_layer":"scan","size":12}
+            ]);
+        }
         "adjust" => {
             description["exactly_one_of"] = json!(photo::ADJUST_FLAGS);
             description["behavior"] = json!(
@@ -1455,6 +1473,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "unclip",
                 "adjust",
                 "paint",
+                "clone",
                 "add_raster",
                 "boolean",
                 "add_board",
@@ -1606,7 +1625,7 @@ fn help(workspace: Workspace) -> Value {
                 "Import opens a new project from PNG, JPEG or OpenRaster. Place adds an embedded PNG or JPEG. Export writes SVG or layered OpenRaster. Use describe import and describe export for formats and scope."
             );
             help["paint_options"] = json!(
-                "Use new --background transparent or add-layer to create a blank raster layer. Use paint for round brush or eraser strokes in source-image pixels. See paint --help for input points and pressure, flow, opacity, hardness, diameter and spacing."
+                "Use new --background transparent or add-layer to create a blank raster layer. Use paint for round brush or eraser strokes in source-image pixels. Use clone to sample existing image pixels with the same brush settings. See paint --help and clone --help for details."
             );
         }
         help["edit_options"] =
@@ -1797,7 +1816,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("transform", [id, flags @ ..]) => json!({"id":id,"matrix":transform_matrix(flags)?}),
         ("clip", [id, mask]) => json!({"id":id,"mask":mask}),
         ("add-layer", [id, flags @ ..]) => return Ok(vec![photo::add_layer(id, flags)?]),
-        ("paint", [id, flags @ ..]) => photo::paint(id, flags)?,
+        ("paint" | "clone", [id, flags @ ..]) => photo::stamp(op, id, flags)?,
         ("adjust", [id, flags @ ..]) => {
             json!({"id":id,"adjustment":photo::adjustment(flags)?})
         }
@@ -2155,6 +2174,7 @@ fn run() -> Result<Option<Value>> {
             | "set-paragraph"
             | "format-text"
             | "paint"
+            | "clone"
             | "add-layer"
             | "set-texture"
             | "export-texture"
