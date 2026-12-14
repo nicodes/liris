@@ -105,6 +105,7 @@ impl Document {
             opacity: paint.opacity,
             visible: true,
             onion: paint.onion,
+            keep_area: false,
             locked: false,
         };
         layer.validate()?;

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f9b9b515bdced30edbfc25fce523c29b9afe71bbad47d8f1694bd393afb3114d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e170484f59f39df95f741f9fffd1f75558ca01843477d042e1621ea170bb728d -->
 
 # Liris
 
@@ -465,6 +465,23 @@ The CLI takes scale ratios. A value of 1 keeps the original size, a negative val
 Use `--anchor-x` and `--anchor-y` to set pivot offsets in local document units from the layer's sampled X and Y. The defaults are half the layer's width and height. For an imported path these dimensions can describe its SVG viewport. The animation scales and then rotates around the pivot before applying existing layer and group transforms.
 
 To remove just the horizontal scale key, use `liris video remove-key scene.json badge --frame 15 --property scale-x`. In JSON batches, use `scale_x`, `scale_y`, `anchor_x` and `anchor_y` alongside `rotation`. Editing one property leaves the other keys on that frame intact.
+
+### Squash and stretch a layer
+
+In Video open **Transform** and switch on **Keep area**. Animate just Scale X or Scale Y with at least two keys. As the layer gets wider, it gets shorter. The preview shows the resulting scale separately from the editable values. A single key on the other axis sets its starting scale. To control that axis independently, give it at least two keys, even if the values are the same.
+
+```sh
+liris draw new stretch.json --width 160 --height 112
+liris draw create stretch.json rectangle patch --x 68 --y 50 --width 24 --height 12 --fill '#f98528'
+liris video set-timeline stretch.json --frames 9 --fps 12
+liris video set-key stretch.json patch --frame 0 --scale-x 1
+liris video set-key stretch.json patch --frame 8 --scale-x 2
+liris draw set-keep-area stretch.json patch --enabled true
+liris video sample stretch.json --frame 4
+liris video set-keep-area stretch.json patch --enabled false
+```
+
+At frame 4 the width is about 141.42% and the height is about 70.71%. Both return to ordinary interpolation when you turn the option off. The layer keeps its original keys. When both axes have multiple keys, their magnitudes interpolate geometrically after easing, so the area can change if their products or timings differ. Scale changes to or through zero use ordinary interpolation. At exactly zero the layer disappears. Strokes scale with the artwork.
 
 ### Control timing between keyframes
 

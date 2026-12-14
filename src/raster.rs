@@ -352,6 +352,7 @@ impl Raster {
             opacity: 1.0,
             visible: true,
             onion: true,
+            keep_area: false,
             locked: false,
         }
     }

@@ -831,6 +831,7 @@ fn to_layer(
         opacity: paint.opacity,
         visible: paint.visible && paint.displayed,
         onion: true,
+        keep_area: false,
         locked: false,
     })
 }

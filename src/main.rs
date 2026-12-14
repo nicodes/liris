@@ -89,6 +89,7 @@ const DRAW_VERBS: &[&str] = &[
     "distribute",
     "set-timeline",
     "set-onion",
+    "set-keep-area",
     "onion",
     "set-key",
     "set-span",
@@ -839,6 +840,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![option("target", "layer-or-group-id", false)],
             "BOARD_ID [--target ID|@selection]",
             "drawing.json main --target @selection".into(),
+        ),
+        "set-keep-area" => (
+            vec![layer()],
+            vec![option("enabled","boolean",true)],
+            "ID --enabled true|false",
+            "scene.json badge --enabled true".into(),
         ),
         "set-onion" => (
             vec![layer()],
@@ -1815,6 +1822,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ]);
             }
         }
+        "set-keep-area" => {
+            let help = video::keep_area_help();
+            description["batch_example"] = json!([help["example"]]);
+            description["keep_area"] = help;
+            description["selection_alias"] = json!("@selection");
+        }
         "set-onion" => {
             description["behavior"] = json!(
                 "Toggles inclusion in onion previews by default. Explicit --enabled sets inclusion. --solo isolates the layer or restores inclusion for eligible layers when it is already solo."
@@ -1910,6 +1923,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["mutually_exclusive"] = json!(["--ease", "--easing"]);
             description["easing"] = video::easing_help();
             description["shape_key"] = video::shape_key_help();
+            description["keep_area"] = video::keep_area_help();
             description["key_properties"] = json!(
                 video::KEY_PROPERTIES
                     .iter()
@@ -1956,6 +1970,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["selection_alias"] = json!("@selection");
         }
         "sample" => {
+            description["keep_area"] = video::keep_area_help();
             description["motion_path"] = video::motion_path_help();
             description["sequence_assets"] = video::sequence::asset_help();
             description["behavior"] = json!(
@@ -2085,6 +2100,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "distribute",
                 "set_timeline",
                 "set_onion",
+                "set_keep_area",
                 "set_key",
                 "set_span",
                 "clear_span",
@@ -2218,6 +2234,7 @@ fn help(workspace: Workspace) -> Value {
     if workspace.supports_timeline() {
         help["layer_timing"] = video::span_help();
         help["onion"] = video::onion::help();
+        help["keep_area"] = video::keep_area_help();
         help["shape_hints"] = video::hint_help();
         help["motion_path"] = video::motion_path_help();
         help["timeline_options"] = json!(
@@ -2566,6 +2583,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("remove-clip", [id]) => json!({"id":id}),
         ("set-timeline", flags) => props(flags)?,
         ("set-onion", [id, flags @ ..]) => video::onion::edit(id, flags)?,
+        ("set-keep-area", [id, flags @ ..]) => video::keep_area(id, flags)?,
         ("set-span" | "clear-span" | "move-span" | "split-layer", _) => video::span_edit(op, a)?,
         ("slip" | "roll" | "slide", _) => video::cut_edit(op, a)?,
         ("ripple", _) => video::ripple_edit(a)?,

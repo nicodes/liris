@@ -6909,3 +6909,98 @@ fn studio_motion_path_batches_match_cli_and_preserve_guarded_preview() {
         .assert_status(200);
     assert_eq!(studio.get("/export.png?frame=6").body, preview.body);
 }
+
+#[test]
+fn studio_keep_area_matches_cli_and_geometric_apng_and_lottie_samples() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","kind":"rectangle","id":"mark","x":12,"y":10,"width":4,"height":4,"fill":"#2288bb"},
+        {"op":"set_timeline","fps":12,"frames":5},
+        {"op":"set_key","id":"mark","frame":0,"scale_x":1,"scale_y":1},
+        {"op":"set_key","id":"mark","frame":4,"scale_x":4}
+    ]})).assert_status(200);
+    let ordinary = studio.get("/export.png?frame=2");
+    ordinary.assert_status(200);
+    let before = fs::read(&studio.project).unwrap();
+    let enable = json!({"op":"set_keep_area","id":"mark","enabled":true});
+    studio
+        .post("/apply", json!({"revision":0,"changes":[enable]}))
+        .assert_status(409);
+    studio.post("/apply",json!({"revision":1,"changes":[enable,{"op":"set_keep_area","id":"unknown","enabled":false}]})).assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[enable]}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["layers"][0]["keep_area"], true);
+    let sampled = studio.get("/export.png?frame=2");
+    sampled.assert_status(200);
+    assert_ne!(sampled.body, ordinary.body);
+    let apng = studio.get("/export.apng?revision=2&from=0&to=4");
+    apng.assert_status(200);
+    let lottie = studio.get("/export.lottie.json?revision=2&from=0&to=4");
+    lottie.assert_status(200);
+    let lottie_json = lottie.json();
+    let shape = lottie_json["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["nm"] == "mark")
+        .unwrap();
+    let midpoint = shape["ks"]["s"]["k"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|key| key["t"].as_f64() == Some(2.0))
+        .unwrap();
+    assert_eq!(midpoint["s"], json!([200.0, 50.0, 100.0]));
+    for (format, body) in [("apng", apng.body), ("lottie", lottie.body)] {
+        let output = workspace
+            .liris()
+            .args([
+                "draw",
+                "render",
+                "main.json",
+                "-",
+                "--format",
+                format,
+                "--from",
+                "0",
+                "--to",
+                "4",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, body);
+    }
+    let disable = workspace
+        .liris()
+        .args([
+            "video",
+            "set-keep-area",
+            "main.json",
+            "mark",
+            "--enabled",
+            "false",
+            "--if-revision",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        disable.status.success(),
+        "{}",
+        String::from_utf8_lossy(&disable.stderr)
+    );
+    assert_eq!(studio.get("/export.png?frame=2").body, ordinary.body);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(studio.get("/export.png?frame=2").body, sampled.body);
+}

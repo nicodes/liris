@@ -12424,3 +12424,120 @@ fn motion_path_cli_sets_pinned_pivot_range_and_shared_animated_exports() {
     assert_eq!(animated("apng"), apng);
     assert_eq!(animated("lottie"), lottie);
 }
+
+#[test]
+fn keep_area_cli_preserves_keys_and_switches_geometric_and_follow_sampling() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "32", "--height", "24"]);
+    draw(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "untimed",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "1",
+        "--height",
+        "1",
+    ]);
+    workspace.workspace_fails(
+        "draw",
+        &["set-keep-area", PROJECT, "untimed", "--enabled", "true"],
+    );
+    draw(&["delete", PROJECT, "untimed"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"mark","kind":"rectangle","width":4,"height":4,"x":12,"y":10,"fill":"#2288bb"},
+        {"op":"set_timeline","fps":12,"frames":5},
+        {"op":"set_key","id":"mark","frame":0,"scale_x":1,"scale_y":-2},
+        {"op":"set_key","id":"mark","frame":4,"scale_x":4},
+        {"op":"select","id":"mark"}
+    ]"##,
+    ]);
+    let layer = || draw(&["inspect", PROJECT, "mark"]);
+    let sample = || draw(&["sample", PROJECT, "--frame", "2"])["layers"][0]["motion"].clone();
+    let authored = layer()["keyframes"].clone();
+    assert_eq!(layer()["keep_area"], false);
+    assert_eq!(sample()["scale_x"].as_f64(), Some(2.5));
+    assert_eq!(sample()["scale_y"].as_f64(), Some(-2.0));
+    let help = draw(&["describe", "set-keep-area"]);
+    assert_eq!(
+        help["batch_example"][0],
+        json!({"op":"set_keep_area","id":"badge","enabled":true})
+    );
+    assert!(
+        draw(&["describe", "apply"])["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("set_keep_area"))
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for flags in [
+        &["set-keep-area", PROJECT, "mark"][..],
+        &["set-keep-area", PROJECT, "mark", "--enabled", "1"],
+        &[
+            "set-keep-area",
+            PROJECT,
+            "mark",
+            "--enabled",
+            "true",
+            "--if-revision",
+            "0",
+        ],
+    ] {
+        workspace.workspace_fails("draw", flags);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    assert_eq!(
+        workspace.workspace_ok(
+            "video",
+            &[
+                "set-keep-area",
+                PROJECT,
+                "@selection",
+                "--enabled",
+                "true",
+                "--if-revision",
+                "3"
+            ]
+        ),
+        json!({"revision":4,"action":"set-keep-area"})
+    );
+    assert_eq!(layer()["keep_area"], true);
+    assert_eq!(layer()["keyframes"], authored);
+    assert_eq!(sample()["scale_x"].as_f64(), Some(2.0));
+    assert_eq!(sample()["scale_y"].as_f64(), Some(-1.0));
+
+    draw(&[
+        "set-key",
+        PROJECT,
+        "mark",
+        "--frame",
+        "4",
+        "--scale-y",
+        "-2",
+    ]);
+    assert_eq!(sample()["scale_x"].as_f64(), Some(2.0));
+    assert_eq!(sample()["scale_y"].as_f64(), Some(-2.0));
+    draw(&["undo", PROJECT]);
+    assert_eq!(sample()["scale_y"].as_f64(), Some(-1.0));
+    draw(&["set-keep-area", PROJECT, "mark", "--enabled", "false"]);
+    assert_eq!(layer()["keep_area"], false);
+    assert_eq!(layer()["keyframes"], authored);
+    assert_eq!(sample()["scale_x"].as_f64(), Some(2.5));
+    draw(&["set", PROJECT, "mark", "--locked", "true"]);
+    let locked = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "draw",
+        &["set-keep-area", PROJECT, "mark", "--enabled", "true"],
+    );
+    assert_eq!(fs::read(path).unwrap(), locked);
+}

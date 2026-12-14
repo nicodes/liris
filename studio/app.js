@@ -4271,7 +4271,71 @@ function setupVideoCut() {
   form.addEventListener('submit', applyVideoCut)
 }
 
-function sampleVideoLayer(layer, draft, previewEasing = false, motionPath = true) {
+const videoScaleAxes = ['scale_x', 'scale_y']
+const videoScalePoints = (channels, axis) => channels?.[videoProperties.indexOf(axis)] ?? []
+
+function videoAreaAxisKeys(channels, axis, draft) {
+  const keys = videoScalePoints(channels, axis)
+  const pending = draft?.revision === doc.revision && draft.fields[axis]
+  if (!pending?.checked) return {count: keys.length, first: keys[0]?.[1]}
+  const value = pending.value === undefined ? undefined : videoValueFromField(pending.value, axis)
+  if (value === null) return {count: keys.length, first: keys[0]?.[1]}
+  const count = keys.length + Number(!keys.some(([frame]) => frame === videoFrame))
+  const first = !keys.length || videoFrame <= keys[0][0] ? value ?? keys[0]?.[1] ?? 1 : keys[0][1]
+  return {count, first}
+}
+
+function videoAreaDriver(layer, channels, draft) {
+  if (!layer.keep_area) return null
+  const [x, y] = videoScaleAxes.map(axis => videoAreaAxisKeys(channels, axis, draft))
+  if ((x.count >= 2) === (y.count >= 2)) return null
+  return x.count >= 2 ? {axis: 'scale_x', other: 'scale_y', first: x.first}
+    : {axis: 'scale_y', other: 'scale_x', first: y.first}
+}
+
+const negativeVideoNumber = value => value < 0 || Object.is(value, -0)
+
+function videoAreaDerivedScale(baseline, initial, driver) {
+  if (driver === 0 || baseline === 0) return baseline
+  const value = baseline * (initial / driver)
+  if (initial === 0 || Number.isFinite(value) && value !== 0) return value
+  const negative = (negativeVideoNumber(baseline) !== negativeVideoNumber(initial)) !== negativeVideoNumber(driver)
+  const magnitude = Math.exp(Math.log(Math.abs(baseline)) + Math.log(Math.abs(initial)) - Math.log(Math.abs(driver)))
+  return (negative ? -1 : 1) * Math.min(magnitude, Number.MAX_VALUE)
+}
+
+function videoGeometricScale(a, b, mix) {
+  if (mix === 0) return a
+  if (mix === 1) return b
+  const start = Math.abs(a), end = Math.abs(b), ratio = end / start
+  const magnitude = ratio > 0 && Number.isFinite(ratio) ? start * ratio ** mix
+    : Math.exp(Math.log(start) * (1 - mix) + Math.log(end) * mix)
+  return Math.sign(a) * Math.max(Math.min(start, end), Math.min(Math.max(start, end), magnitude))
+}
+
+function videoAreaPreviewText(layer) {
+  const draft = currentVideoKeyDraft()
+  const driver = videoAreaDriver(layer, videoChannels.get(layer.id), draft)
+  if (!driver) return layer.keep_area
+    ? 'Scale keys ease by ratio. Key both axes to control them independently.' : ''
+  const source = driver.axis === 'scale_x' ? 'X' : 'Y', target = source === 'X' ? 'Y' : 'X'
+  const sample = sampleVideoLayer(layer, draft, !playback, false)
+  const value = videoChannelValue(sample, driver.other)
+  const percent = value * 100
+  if (playback) return `Scale ${target} follows ${source} during playback.`
+  const rendered = Number.isFinite(percent) ? `${Number(percent.toPrecision(5))}%` : `${value.toExponential(4)}×`
+  return `Scale ${target} follows ${source} at ${rendered}. Fields show editable values.`
+}
+
+async function toggleVideoKeepArea(control) {
+  const layer = mode === 'video' && doc.timeline && videoLayer()
+  if (!layer || busy || drag || videoPathDrag || playback || layer.locked ||
+    control.dataset.layerId !== layer.id || Number(control.dataset.revision) !== doc.revision) return
+  await apply([{op: 'set_keep_area', id: layer.id, enabled: !layer.keep_area}], Number(control.dataset.revision))
+  if (mode === 'video' && videoLayer()?.id === layer.id) $('#video-keep-area')?.focus({preventScroll: true})
+}
+
+function sampleVideoLayer(layer, draft, previewEasing = false, motionPath = true, deriveArea = true) {
   const channels = videoChannels.get(layer.id)
   if (!doc.timeline) return layer
   const track = motionPath && layer.motion_paths?.find(path => path.from <= videoFrame && videoFrame <= path.to)
@@ -4296,9 +4360,11 @@ function sampleVideoLayer(layer, draft, previewEasing = false, motionPath = true
     const time = (videoFrame - before) / (after - before)
     const eased = videoEasedTime(curve, time)
     const mix = eased ?? time
-    const negative = value => value < 0 || Object.is(value, -0)
     let value
-    if (negative(a) !== negative(b)) {
+    const geometric = layer.keep_area && videoScaleAxes.includes(key) && a !== 0 && b !== 0 && Math.sign(a) === Math.sign(b)
+    if (geometric) {
+      value = a === b ? a : videoGeometricScale(a, b, mix)
+    } else if (negativeVideoNumber(a) !== negativeVideoNumber(b)) {
       const left = a * (after - videoFrame), right = b * (videoFrame - before)
       value = eased == null && Number.isFinite(left) && Number.isFinite(right)
         ? (left + right) / (after - before) : a * (1 - mix) + b * mix
@@ -4311,6 +4377,11 @@ function sampleVideoLayer(layer, draft, previewEasing = false, motionPath = true
       const number = videoValueFromField(value, key)
       if (number != null) result[key] = number
     }
+  }
+  const areaDriver = deriveArea && videoAreaDriver(layer, channels, draft)
+  if (areaDriver) {
+    const {axis, other, first} = areaDriver
+    result[other] = videoAreaDerivedScale(videoChannelValue(result, other), first, videoChannelValue(result, axis))
   }
   const shapeDraft = previewEasing && currentVideoShapeDraft(layer)
   const candidate = shapeDraft?.revision === doc.revision ? videoShapePayload(videoShapeDraftValues(layer, shapeDraft)) : null
@@ -4581,7 +4652,7 @@ function renderVideoKeys() {
   const panel = $('#video-key-panel')
   if (!panel) return
   const focused = document.activeElement
-  const hintFocus = focused?.closest('[data-video-hints], [data-video-path]') && focused.id
+  const hintFocus = focused?.id === 'video-keep-area' ? focused.id : focused?.closest('[data-video-hints], [data-video-path]') && focused.id
   const previous = focused?.closest('[data-video-key], [data-video-shape]')
   const field = previous && (focused.name || (focused.type === 'submit' ? 'submit' : ''))
   panel.innerHTML = videoKeyInspector()
@@ -4724,6 +4795,7 @@ function videoAction(action, value, control, event) {
   }
   else if (action.startsWith('video-link-')) videoLinkAction(action)
   else if (action.startsWith('video-shape-')) videoShapeAction(action, control)
+  else if (action === 'video-keep-area') toggleVideoKeepArea(control)
   else if (action.startsWith('video-path-')) videoPathAction(action, control)
   else if (action.startsWith('video-hint-')) videoHintAction(action, control, event)
   else if (action === 'video-settings') {
@@ -6318,7 +6390,7 @@ function videoKeyInspector() {
     return `<section class="block video-keys"><h3>Keyframes</h3><p class="muted">${doc.timeline
       ? 'Select a layer to animate its position, opacity, or transform.' : 'Create a timeline to add keyframes.'}</p></section>`
   }
-  const sample = sampleVideoLayer(layer, null, !playback, false)
+  const sample = sampleVideoLayer(layer, null, !playback, false, false)
   const keyframe = layer.keyframes?.find(item => item.frame === videoFrame)
   const draft = currentVideoKeyDraft()
   const revision = draft?.revision ?? doc.revision, stale = revision !== doc.revision
@@ -6341,7 +6413,16 @@ function videoKeyInspector() {
         ${videoProperties.slice(0, 3).map(channel).join('')}
         <details class="video-motion" ${videoMotionOpen ? 'open' : ''}>
           <summary>Transform${videoMotionProperties.some(keyed) ? '<span>Keyed</span>' : ''}</summary>
-          ${videoMotionProperties.map(channel).join('')}
+          ${videoMotionProperties.slice(0, 3).map(channel).join('')}
+          <div class="video-keep-area">
+            <button type="button" id="video-keep-area" data-action="video-keep-area" data-layer-id="${escape(layer.id)}"
+              data-revision="${doc.revision}" aria-describedby="video-keep-area-description" aria-pressed="${Boolean(layer.keep_area)}">
+              <span class="video-keep-area-switch" aria-hidden="true"></span> Keep area
+            </button>
+            <p id="video-keep-area-description" class="muted">Animate one scale axis to have the other compensate.</p>
+            <p id="video-keep-area-preview" class="muted">${videoAreaPreviewText(layer)}</p>
+          </div>
+          ${videoMotionProperties.slice(3).map(channel).join('')}
           <p class="muted">Anchor offsets start at the layer origin. The default pivot is its center.</p>
         </details>
         <div class="video-key-actions">
@@ -6390,6 +6471,8 @@ function rememberVideoEdit(input) {
   form.querySelector('[type=submit]').disabled = stale || !videoScalarProperties.some(key => form.elements['key-' + key].checked)
   form.querySelector('[data-video-draft]').hidden = stale
   form.querySelector('[data-action="video-discard-key"]').hidden = false
+  const areaPreview = $('#video-keep-area-preview')
+  if (areaPreview) areaPreview.textContent = videoAreaPreviewText(videoLayer())
   draw()
   return true
 }
@@ -11297,7 +11380,7 @@ function panels() {
   const maskFocusLayer = displayedLayer()?.id
   const adjustmentForm = focused?.closest('[data-raster-adjust]')
   const adjustmentFocus = adjustmentForm ? focused.id || focused.value : null
-  const hintFocus = focused?.closest('[data-video-hints], [data-video-path]') && focused.id
+  const hintFocus = focused?.id === 'video-keep-area' ? focused.id : focused?.closest('[data-video-hints], [data-video-path]') && focused.id
   const videoForm = focused?.closest('[data-video-settings], [data-video-key], [data-video-span], [data-video-shape]')
   const videoField = videoForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
   const linkPickerLayer = focused?.id === 'video-link-clip' ? focused.closest('#video-link')?.dataset.layerId : null
@@ -14058,7 +14141,7 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
-const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input, textarea, select:not(#video-link-clip)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button')
+const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input, textarea, select:not(#video-link-clip)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
 
 async function refresh() {
   if (busy || drag || videoPathDrag || polling || document.hidden || editingField()) return

@@ -26,6 +26,7 @@ pub(super) const VERBS: &[&str] = &[
     "reorder",
     "set-timeline",
     "set-onion",
+    "set-keep-area",
     "onion",
     "set-key",
     "place-sequence",
@@ -247,6 +248,29 @@ pub(super) fn hint_edit(verb: &str, id: &str, flags: &[String]) -> Result<Value>
         }
     }
     Ok(change)
+}
+
+pub(crate) fn keep_area_help() -> Value {
+    json!({
+        "behavior":"Keep Area is off by default. On an unlocked layer with a timeline, enabling it changes sampling while preserving authored keys.",
+        "interpolation":"Same-sign, nonzero scale values interpolate geometrically after easing. Hold and transitions through zero retain their existing behavior.",
+        "follow":"When just one scale channel has two or more keys, the other follows inversely using its initial scale and the driver's first authored scale. At zero driver scale, the other retains its initial value. Two authored keys on both axes disable automatic following, even when one axis has identical values at both keys.",
+        "state":"Inspect layer.keep_area. Use sample to read the effective scale_x and scale_y.",
+        "example":{"op":"set_keep_area","id":"badge","enabled":true}
+    })
+}
+
+pub(super) fn keep_area(id: &str, flags: &[String]) -> Result<Value> {
+    let [flag, enabled] = flags else {
+        return Err("Expected set-keep-area ID --enabled true|false".into());
+    };
+    if flag != "--enabled" {
+        return Err("Expected set-keep-area ID --enabled true|false".into());
+    }
+    let enabled = enabled
+        .parse::<bool>()
+        .map_err(|_| "Keep Area enabled must be true or false")?;
+    Ok(json!({"id":id,"enabled":enabled}))
 }
 
 pub(crate) fn motion_path_help() -> Value {

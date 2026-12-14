@@ -583,6 +583,7 @@ impl Document {
             opacity: 1.0,
             visible: true,
             onion: true,
+            keep_area: false,
             locked: false,
             shape_cache: Default::default(),
             keyframes: Vec::new(),

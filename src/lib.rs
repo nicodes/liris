@@ -313,6 +313,8 @@ struct Layer {
     visible: bool,
     #[serde(default = "default_visibility", skip_serializing_if = "onion::enabled")]
     onion: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    keep_area: bool,
     locked: bool,
     #[serde(skip)]
     shape_cache: timeline::ShapeCache,
@@ -639,6 +641,10 @@ enum Change {
         id: String,
         start: u32,
     },
+    SetKeepArea {
+        id: String,
+        enabled: bool,
+    },
     SetOnion {
         id: String,
         #[serde(default, deserialize_with = "present")]
@@ -787,6 +793,7 @@ impl Change {
             | Self::ClearSpan { id }
             | Self::MoveSpan { id, .. }
             | Self::SplitLayer { id, .. }
+            | Self::SetKeepArea { id, .. }
             | Self::SetOnion { id, .. }
             | Self::Link { id, .. }
             | Self::Unlink { id }
@@ -1028,6 +1035,7 @@ impl Document {
                     serde_json::to_value(paths).expect("motion path samples are JSON serializable");
             }
             state["layers"][index]["onion"] = Value::Bool(layer.onion);
+            state["layers"][index]["keep_area"] = Value::Bool(layer.keep_area);
             if let Some(raster) = &layer.raster
                 && raster.sampled_frame.is_some()
             {
@@ -1161,6 +1169,7 @@ impl Document {
                     opacity,
                     visible,
                     onion: true,
+                    keep_area: false,
                     locked,
                 })?;
             }
@@ -1508,6 +1517,7 @@ impl Document {
             }
             Change::ClearSpan { id } => self.clear_span(&id)?,
             Change::MoveSpan { id, start } => self.move_span(&id, start)?,
+            Change::SetKeepArea { id, enabled } => self.set_keep_area(&id, enabled)?,
             Change::SetOnion { id, enabled, solo } => self.set_onion(&id, enabled, solo)?,
             Change::SplitLayer { id, new_id, frame } => self.split_layer(&id, new_id, frame)?,
             Change::Link { id, clip } => self.link_audio(&id, &clip)?,

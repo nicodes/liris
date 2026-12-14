@@ -6,6 +6,7 @@ use serde_json::Value;
 use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
 
 mod cuts;
+mod keep_area;
 mod lanes;
 mod motion_path;
 pub(crate) use motion_path::MotionPathEdit;
@@ -661,6 +662,13 @@ impl Document {
         Ok(())
     }
 
+    pub(super) fn set_keep_area(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        self.require_timeline()?;
+        let index = self.unlocked_index(id)?;
+        self.layers[index].keep_area = enabled;
+        Ok(())
+    }
+
     pub(super) fn set_key(&mut self, id: &str, key: Keyframe) -> Result<(), String> {
         let index = self.unlocked_index(id)?;
         self.require_timeline()?.require_frame(key.frame)?;
@@ -916,9 +924,14 @@ impl Layer {
     pub(crate) fn animation_sample(&self, frame: u32) -> AnimationSample {
         let split = self.keyframes.partition_point(|key| key.frame <= frame);
         let (before, after) = self.keyframes.split_at(split);
-        let value = |property: KeyProperty| sample(before, after, frame, property);
+        let value = |property: KeyProperty| sample(before, after, frame, property, self.keep_area);
         let opacity = value(KeyProperty::Opacity).unwrap_or(self.opacity);
-        let motion = Motion::sampled(value, self.width, self.height);
+        let mut motion = Motion::sampled(value, self.width, self.height);
+        if self.keep_area
+            && let Some(motion) = &mut motion
+        {
+            keep_area::compensate(motion, &self.keyframes);
+        }
         if let Some([pivot_x, pivot_y, turn]) = Self::motion_path_sample(before, frame) {
             let mut motion = motion.unwrap_or(Motion {
                 rotation: 0.0,
@@ -1018,6 +1031,7 @@ fn sample(
     after: &[Keyframe],
     frame: u32,
     property: KeyProperty,
+    keep_area: bool,
 ) -> Option<f64> {
     let previous = before.iter().rev().find_map(|key| {
         property
@@ -1040,6 +1054,14 @@ fn sample(
             let t = f64::from(frame - from) / f64::from(to - from);
             let eased = curve.and_then(|curve| curve.eased(t));
             let t = eased.unwrap_or(t);
+            if keep_area
+                && matches!(property, KeyProperty::ScaleX | KeyProperty::ScaleY)
+                && a != 0.0
+                && b != 0.0
+                && a.is_sign_negative() == b.is_sign_negative()
+            {
+                return Some(keep_area::geometric(a, b, t));
+            }
             // Opposite-signed values may have a nonrepresentable difference.
             let value = if a.is_sign_negative() == b.is_sign_negative() {
                 (b - a).mul_add(t, a)
