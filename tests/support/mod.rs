@@ -283,3 +283,34 @@ pub fn clone_png_row(colors: &[[u8; 4]]) -> Vec<u8> {
 
 pub mod synthetic_font;
 pub use synthetic_font::synthetic_ttf;
+
+pub fn mov_tracks(bytes: &[u8]) -> Vec<([u8; 4], [u8; 4])> {
+    fn boxes(mut bytes: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+        std::iter::from_fn(move || {
+            if bytes.is_empty() {
+                return None;
+            }
+            let size = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+            assert!(size >= 8 && size <= bytes.len(), "invalid MOV box");
+            let kind = bytes[4..8].try_into().unwrap();
+            let body = &bytes[8..size];
+            bytes = &bytes[size..];
+            Some((kind, body))
+        })
+    }
+    fn child<'a>(bytes: &'a [u8], kind: &[u8; 4]) -> &'a [u8] {
+        boxes(bytes).find(|(name, _)| name == kind).unwrap().1
+    }
+    assert_eq!(&child(bytes, b"ftyp")[..4], b"qt  ");
+    let moov = child(bytes, b"moov");
+    boxes(moov)
+        .filter(|(kind, _)| kind == b"trak")
+        .map(|(_, track)| {
+            let media = child(track, b"mdia");
+            let handler = child(media, b"hdlr")[8..12].try_into().unwrap();
+            let description = child(child(child(media, b"minf"), b"stbl"), b"stsd");
+            let codec = description[12..16].try_into().unwrap();
+            (handler, codec)
+        })
+        .collect()
+}

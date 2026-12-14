@@ -35,7 +35,7 @@ mod timeline;
 mod typography;
 pub use animation_export::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
-    GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS,
+    GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS, MOV_MAX_BYTES, MovAudioTrack,
 };
 use arrange::Arrange;
 pub use artboards::Artboard;

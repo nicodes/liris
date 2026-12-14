@@ -381,7 +381,7 @@ function mount() {
       <button class="cta png-settings" id="png-settings" popovertarget="png-export" type="button"
         aria-haspopup="dialog" aria-label="Image export settings" title="Export PNG or JPEG">${icon('chevron-down')}</button>
       <button class="cta" id="video-export" popovertarget="png-export" type="button"
-        aria-haspopup="dialog" aria-label="Export Video image" title="Export a still PNG or JPEG, animated PNG or GIF" hidden>${icon('download')}Export image</button>
+        aria-haspopup="dialog" aria-label="Export video" title="Export a movie, animation, or still image" hidden>${icon('download')}Export video</button>
       <section id="photo-export-menu" role="dialog" popover aria-label="Photo export options">
         <button type="button" id="photo-export-png" data-action="photo-export-png" aria-haspopup="dialog">${icon('image')}Export PNG…</button>
         <button type="button" id="photo-export-jpeg" data-action="photo-export-jpeg" aria-haspopup="dialog">${icon('image')}Export JPEG…</button>
@@ -398,7 +398,7 @@ function mount() {
       <form id="png-form">
         <div class="png-field" id="png-format-field" hidden>
           <label for="png-format">Output</label>
-          <select id="png-format"><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option></select>
+          <select id="png-format"><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="mov">QuickTime (MOV)</option></select>
         </div>
         <fieldset id="apng-options" hidden disabled>
           <div class="apng-range">
@@ -406,7 +406,7 @@ function mount() {
             <input id="apng-from" type="number" min="0" step="1" value="0" required>
             <input id="apng-to" type="number" min="0" step="1" value="0" required>
           </div>
-          <div class="png-field">
+          <div class="png-field" id="apng-loop-field">
             <label for="apng-loop">Play count</label>
             <input id="apng-loop" aria-describedby="apng-loop-hint" type="number" min="0" max="4294967295" step="1" value="0" required>
           </div>
@@ -454,6 +454,32 @@ function mount() {
             </div>
           </div>
           <p class="muted">JPEG compresses with some loss of detail and fills transparent areas with the background color.</p>
+        </fieldset>
+        <fieldset id="mov-options" hidden disabled>
+          <div class="png-field" id="mov-board-field" hidden>
+            <label for="mov-board">Artboard</label><select id="mov-board"></select>
+          </div>
+          <div class="png-field">
+            <label for="mov-quality">Quality</label>
+            <input id="mov-quality" type="number" min="1" max="100" step="1" value="90" required>
+          </div>
+          <div class="png-field">
+            <label for="mov-background">Background</label>
+            <select id="mov-background"><option value="black">Black</option><option value="custom">Custom color</option></select>
+          </div>
+          <div class="png-field" id="mov-color-field" hidden>
+            <label for="mov-hex">Hex color</label>
+            <div class="png-color">
+              <input type="color" id="mov-picker" aria-label="Pick movie background color" value="#000000">
+              <input type="text" id="mov-hex" aria-label="Movie background hex color" placeholder="#RRGGBB"
+                pattern="#[0-9A-Fa-f]{6}" maxlength="7" value="#000000" spellcheck="false" disabled required>
+            </div>
+          </div>
+          <div class="png-field" id="mov-audio-field">
+            <label for="mov-audio">Audio</label>
+            <select id="mov-audio"><option value="auto">Saved stereo mix</option><option value="none">Silent</option></select>
+          </div>
+          <p class="muted" id="mov-note"></p>
         </fieldset>
         <output id="png-size" for="png-scale" aria-label="Output dimensions"></output>
         <p id="png-limit" class="png-warning" role="status" hidden></p>
@@ -9036,11 +9062,11 @@ const ANIMATION_MAX_PIXELS = 240_000_000
 const GUARDED_IMAGE_MAX_BYTES = 32 * 1024 * 1024
 const GIF_PLAYBACK_FPS = 50
 const gifMaxPlays = 65_536
-const animationLabels = {apng: 'Animated PNG', gif: 'Animated GIF'}
+const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', mov: 'QuickTime'}
 const apngRangeTouched = {from: false, to: false}
 let imageExportController = null
 
-function animationOptions(maxPlays) {
+function timedExportOptions(maxPlays) {
   const from = $('#apng-from').valueAsNumber
   const to = $('#apng-to').valueAsNumber
   const loop = $('#apng-loop').valueAsNumber
@@ -9056,23 +9082,45 @@ function jpegSettings() {
   return {board, quality, background}
 }
 
-function syncJpegControls(jpeg, busy) {
-  const boardInput = $('#jpeg-board'), boards = artboards()
+function movieSettings() {
+  const board = artboards().find(board => board.id === $('#mov-board').value) ?? activeBoard()
+  const quality = $('#mov-quality').valueAsNumber
+  const background = $('#mov-background').value === 'custom' ? $('#mov-hex').value : '#000000'
+  return {board, quality, background, audio: $('#mov-audio').value}
+}
+
+function syncImageExportBoard(prefix) {
+  const boardInput = $('#' + prefix + '-board'), boards = artboards()
   const prior = boardInput.value || activeBoard().id
   if (boardInput.options.length !== boards.length || boards.some((board, index) =>
     boardInput.options[index].value !== board.id || boardInput.options[index].text !== board.name)) {
     boardInput.replaceChildren(...boards.map(board => new Option(board.name, board.id)))
     boardInput.value = boards.some(board => board.id === prior) ? prior : activeBoard().id
   }
-  $('#jpeg-options').hidden = !jpeg
-  $('#jpeg-options').disabled = !jpeg || busy
-  $('#jpeg-board-field').hidden = boards.length === 1
-  const custom = $('#jpeg-background').value === 'custom'
-  $('#jpeg-color-field').hidden = !custom
-  $('#jpeg-hex').disabled = !custom
-  $('#png-background-field').hidden = jpeg
-  $('#png-background').disabled = jpeg || busy
-  const pngSolid = !jpeg && $('#png-background').value === 'solid'
+  $('#' + prefix + '-board-field').hidden = boards.length === 1
+}
+
+function syncImageEncodingControls(output, busy) {
+  for (const prefix of ['jpeg', 'mov']) {
+    const active = output === prefix
+    const custom = $('#' + prefix + '-background').value === 'custom'
+    syncImageExportBoard(prefix)
+    $('#' + prefix + '-options').hidden = !active
+    $('#' + prefix + '-options').disabled = !active || busy
+    $('#' + prefix + '-color-field').hidden = !custom
+    $('#' + prefix + '-hex').disabled = !custom
+  }
+  if (output === 'mov') {
+    $('#mov-audio').options[0].text = doc.audio ? 'Saved stereo mix' : 'Automatic'
+    $('#mov-note').textContent = !doc.audio
+      ? 'Motion JPEG · No saved audio · Up to 32 MiB.'
+      : $('#mov-audio').value === 'none' ? 'Motion JPEG · No audio track · Up to 32 MiB.'
+        : 'Motion JPEG · 16-bit stereo PCM · Up to 32 MiB.'
+  }
+  const opaque = output === 'jpeg' || output === 'mov'
+  $('#png-background-field').hidden = opaque
+  $('#png-background').disabled = opaque || busy
+  const pngSolid = !opaque && $('#png-background').value === 'solid'
   $('#png-color-field').hidden = !pngSolid
   $('#png-hex').disabled = !pngSolid || busy
 }
@@ -9082,19 +9130,21 @@ function updatePngSize() {
   const video = mode === 'video' && Boolean(doc.timeline)
   const format = $('#png-format')
   const imageWorkspace = ['draw', 'canvas', 'photo', 'video'].includes(mode)
+  $('#png-heading').textContent = mode === 'video' ? 'Export video' : 'Export image'
   $('#png-format-field').hidden = !imageWorkspace
   format.disabled = !imageWorkspace || busy
   for (const option of format.options) {
-    if (Object.hasOwn(animationLabels, option.value)) option.hidden = option.disabled = !video
+    if (Object.hasOwn(timedExportLabels, option.value)) option.hidden = option.disabled = !video
   }
-  if (!video && Object.hasOwn(animationLabels, format.value)) format.value = 'still'
+  if (!video && Object.hasOwn(timedExportLabels, format.value)) format.value = 'still'
   format.options[0].text = video ? 'Still PNG' : 'PNG'
+  format.options[1].text = video ? 'Still JPEG' : 'JPEG'
   const output = format.value
-  const animation = Object.hasOwn(animationLabels, output)
-  const jpeg = output === 'jpeg', gif = output === 'gif'
-  const label = jpeg ? 'JPEG' : animationLabels[output] ?? 'PNG'
-  syncJpegControls(jpeg, busy)
-  const settings = jpeg ? jpegSettings() : null
+  const timed = Object.hasOwn(timedExportLabels, output)
+  const jpeg = output === 'jpeg', gif = output === 'gif', movie = output === 'mov'
+  const label = jpeg ? 'JPEG' : timedExportLabels[output] ?? 'PNG'
+  syncImageEncodingControls(output, busy)
+  const settings = movie ? movieSettings() : jpeg ? jpegSettings() : null
   const board = settings?.board ?? activeBoard(), scale = Number($('#png-scale').value)
   const width = Math.round(board.width * scale), height = Math.round(board.height * scale)
   const pixels = width * height
@@ -9103,10 +9153,12 @@ function updatePngSize() {
   const speedNote = $('#gif-speed')
   speedNote.hidden = !gif || doc.timeline.fps <= GIF_PLAYBACK_FPS
   if (!speedNote.hidden) speedNote.textContent = 'GIF plays at 50 fps. Choose Animated PNG to keep the original speed.'
-  $('#apng-options').hidden = !animation
-  $('#apng-options').disabled = !animation || busy
+  $('#apng-options').hidden = !timed
+  $('#apng-options').disabled = !timed || busy
+  $('#apng-loop-field').hidden = $('#apng-loop-hint').hidden = movie
+  $('#apng-loop').disabled = movie
   let options = null
-  if (animation) {
+  if (timed) {
     for (const name of ['from', 'to']) {
       const input = $('#apng-' + name)
       input.max = doc.timeline.frames - 1
@@ -9117,22 +9169,22 @@ function updatePngSize() {
     $('#apng-loop-hint').textContent = gif
       ? '0 repeats forever. 1 plays once. Up to 32 MiB.'
       : '0 repeats forever. Up to 32 MiB.'
-    options = animationOptions(maxPlays)
+    options = timedExportOptions(maxPlays)
   }
-  $('#png-artboard').textContent = video && !animation ? `${board.name} · Frame ${videoFrame}` : board.name
+  $('#png-artboard').textContent = video && !timed ? `${board.name} · Frame ${videoFrame}` : board.name
   const count = options?.frames
   $('#png-size').textContent = `${width} × ${height} px${count ? ` · ${count} ${count === 1 ? 'frame' : 'frames'}` : ''}`
   const limit = $('#png-limit')
-  const rangesInvalid = animation && !count
-  const framesExceeded = animation && count > ANIMATION_MAX_FRAMES
-  const pixelsExceeded = animation && count * pixels > ANIMATION_MAX_PIXELS
-  const qualityInvalid = jpeg && (!Number.isInteger(settings.quality) || settings.quality < 1 || settings.quality > 100)
-  const jpegColorInvalid = jpeg && settings.background !== null && !pngHex.test(settings.background)
+  const rangesInvalid = timed && !count
+  const framesExceeded = timed && count > ANIMATION_MAX_FRAMES
+  const pixelsExceeded = timed && count * pixels > ANIMATION_MAX_PIXELS
+  const qualityInvalid = settings && (!Number.isInteger(settings.quality) || settings.quality < 1 || settings.quality > 100)
+  const opaqueColorInvalid = settings?.background != null && !pngHex.test(settings.background)
   const problem = canvasSizeExceeded ? 'Use a smaller scale or artboard. Limits are 16,384 px per side and 9,000,000 pixels per frame.'
-      : qualityInvalid ? 'Enter a whole JPEG quality from 1 to 100.'
-      : jpegColorInvalid ? 'Enter a background color in #RRGGBB format.'
+      : qualityInvalid ? 'Enter a whole quality from 1 to 100.'
+      : opaqueColorInvalid ? 'Enter a background color in #RRGGBB format.'
       : rangesInvalid ? `Enter an inclusive range from 0 to ${doc.timeline.frames - 1}.`
-        : animation && !options.validLoop ? `Enter a whole play count from 0 to ${gif ? '65,536' : '4,294,967,295'}.`
+        : timed && !movie && !options.validLoop ? `Enter a whole play count from 0 to ${gif ? '65,536' : '4,294,967,295'}.`
           : framesExceeded ? `${label} supports up to 600 frames. Shorten the range.`
             : pixelsExceeded ? `${label} supports up to 240 million pixels across frames. Shorten the range or lower the scale.` : ''
   limit.textContent = problem
@@ -9141,12 +9193,31 @@ function updatePngSize() {
   control.disabled = Boolean(problem) || busy
   if (!busy && control.dataset.format !== output) {
     control.dataset.format = output
-    control.innerHTML = icon('download') + 'Download ' + (gif ? 'GIF' : animation ? 'APNG' : label)
+    control.innerHTML = icon('download') + 'Download ' + (movie ? 'MOV' : gif ? 'GIF' : timed ? 'APNG' : label)
   }
-  return problem ? null : {output, label, animation, options, jpeg: settings, board}
+  return problem ? null : {output, label, timed, options, encoding: settings, board}
 }
 
 async function validImageExport(blob, output) {
+  if (output === 'mov') {
+    if (blob.size < 32 || blob.type.split(';')[0] !== 'video/quicktime') return false
+    const data = await blob.slice(0, 12).arrayBuffer()
+    const decoder = new TextDecoder()
+    const typeAndBrand = decoder.decode(data.slice(4))
+    let offset = new DataView(data).getUint32(0)
+    if (offset < 16 || offset > blob.size || typeAndBrand !== 'ftypqt  ') return false
+    let media = false, movie = false
+    for (let atoms = 0; offset + 8 <= blob.size && atoms < 16; atoms++) {
+      const header = await blob.slice(offset, offset + 8).arrayBuffer()
+      const size = new DataView(header).getUint32(0)
+      if (size < 8 || offset + size > blob.size) return false
+      const kind = decoder.decode(header.slice(4))
+      media ||= kind === 'mdat' && size > 8
+      movie ||= kind === 'moov' && size > 8
+      offset += size
+    }
+    return media && movie && offset === blob.size
+  }
   if (output === 'gif') {
     if (blob.size < 14 || blob.type.split(';')[0] !== 'image/gif') return false
     const prefix = await blob.slice(0, 6).text()
@@ -9186,7 +9257,7 @@ function setupPngExport() {
   popover.addEventListener('beforetoggle', event => {
     if (event.newState === 'open' && doc) {
       if (mode === 'video') stopVideo()
-      $('#jpeg-board').value = activeBoard().id
+      for (const prefix of ['jpeg', 'mov']) $('#' + prefix + '-board').value = activeBoard().id
       updatePngSize()
     } else if (event.newState === 'closed') imageExportController?.abort()
   })
@@ -9201,14 +9272,16 @@ function setupPngExport() {
   $('#apng-cancel').addEventListener('click', () => imageExportController?.abort())
   $('#png-scale').addEventListener('change', () => { clearError(); updatePngSize() })
   background.addEventListener('change', () => { clearError(); updatePngSize() })
-  for (const id of ['jpeg-board', 'jpeg-background', 'jpeg-quality', 'jpeg-hex', 'jpeg-picker']) {
-    $('#' + id).addEventListener('input', () => {
-      const picker = $('#jpeg-picker'), hex = $('#jpeg-hex')
-      if (id === 'jpeg-picker') hex.value = picker.value.toUpperCase()
-      else if (id === 'jpeg-hex' && pngHex.test(hex.value)) picker.value = hex.value
-      clearError()
-      updatePngSize()
-    })
+  for (const prefix of ['jpeg', 'mov']) {
+    const opaquePicker = $('#' + prefix + '-picker'), opaqueHex = $('#' + prefix + '-hex')
+    for (const field of ['board', 'background', 'quality', 'hex', 'picker', ...(prefix === 'mov' ? ['audio'] : [])]) {
+      $('#' + prefix + '-' + field).addEventListener('input', () => {
+        if (field === 'picker') opaqueHex.value = opaquePicker.value.toUpperCase()
+        else if (field === 'hex' && pngHex.test(opaqueHex.value)) opaquePicker.value = opaqueHex.value
+        clearError()
+        updatePngSize()
+      })
+    }
   }
   picker.addEventListener('input', () => {
     clearError()
@@ -9227,31 +9300,35 @@ async function downloadPng(event) {
   if (form.getAttribute('aria-busy') === 'true') return
   const settings = updatePngSize()
   if (!settings) return
-  const {output, label, animation, options, jpeg, board} = settings
-  const controller = animation || jpeg ? new AbortController() : null
+  const {output, label, timed, options, encoding, board} = settings
+  const movie = output === 'mov'
+  const controller = timed || encoding ? new AbortController() : null
   const cancel = $('#apng-cancel'), status = $('#png-status')
   const error = $('#png-error'), control = $('#png-download')
-  const solid = !jpeg && $('#png-background').value === 'solid'
+  const solid = !encoding && $('#png-background').value === 'solid'
   const hex = $('#png-hex').value
   if (solid && !pngHex.test(hex)) return
   const params = new URLSearchParams({scale: $('#png-scale').value})
   if (doc.artboards) params.set('board', board.id)
   if (controller) params.set('revision', String(doc.revision))
-  if (jpeg) {
-    params.set('quality', String(jpeg.quality))
-    if (jpeg.background) params.set('background', jpeg.background)
+  if (encoding) {
+    params.set('quality', String(encoding.quality))
+    if (encoding.background) params.set('background', encoding.background)
   }
-  if (animation) {
-    for (const key of ['from', 'to', 'loop']) params.set(key, String(options[key]))
+  if (timed) {
+    params.set('from', String(options.from))
+    params.set('to', String(options.to))
+    if (movie) params.set('audio', encoding.audio)
+    else params.set('loop', String(options.loop))
   } else if (mode === 'video' && doc.timeline) params.set('frame', String(videoFrame))
   if (solid) params.set('background', hex)
-  const extension = jpeg ? 'jpg' : output === 'gif' ? 'gif' : 'png'
+  const extension = movie ? 'mov' : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
   const filename = imageFilename(extension, board)
   const disabled = new Map()
   error.hidden = status.hidden = true
   form.setAttribute('aria-busy', 'true')
   control.disabled = true
-  control.textContent = animation ? 'Rendering animation…' : 'Rendering…'
+  control.textContent = movie ? 'Rendering movie…' : timed ? 'Rendering animation…' : 'Rendering…'
   imageExportController = controller
   cancel.hidden = !controller
   if (controller) {
@@ -9264,13 +9341,14 @@ async function downloadPng(event) {
     cancel.focus()
   }
   try {
-    const endpoint = '/export.' + (animation ? output : extension) + '?'
+    const endpoint = '/export.' + (timed ? output : extension) + '?'
     const response = await fetch(projectPrefix + endpoint + params, controller ? {signal: controller.signal} : undefined)
     if (!response.ok) {
       const problem = await response.json().catch(() => null)
       throw new Error(problem?.error || `${label} export failed (HTTP ${response.status})`)
     }
-    const encodedTooLarge = `${label} exceeds 32 MiB. ${jpeg ? 'Lower the scale or quality.' : 'Shorten the range or lower the scale.'}`
+    const encodedTooLarge = `${label} exceeds 32 MiB. ${movie ? 'Shorten the range or lower the scale or quality.'
+      : encoding ? 'Lower the scale or quality.' : 'Shorten the range or lower the scale.'}`
     if (controller && Number(response.headers.get('Content-Length')) > GUARDED_IMAGE_MAX_BYTES) throw new Error(encodedTooLarge)
     const blob = await response.blob()
     if (controller && blob.size > GUARDED_IMAGE_MAX_BYTES) throw new Error(encodedTooLarge)
@@ -9294,7 +9372,7 @@ async function downloadPng(event) {
   } catch (failure) {
     if (controller?.signal.aborted) {
       if (popover.matches(':popover-open')) {
-        status.textContent = animation ? 'Animation export canceled.' : 'JPEG export canceled.'
+        status.textContent = movie ? 'Movie export canceled.' : timed ? 'Animation export canceled.' : 'JPEG export canceled.'
         status.hidden = false
       }
     } else {
@@ -10105,6 +10183,11 @@ function cliCommands(cli, filePath, shell) {
     const batchRange = ['--from', '0', '--to', String(Math.min(doc.timeline.frames - 1, 23))]
     const board = doc.artboards ? ['--board', activeBoard().id] : []
     const span = layer && videoLayerSpan(layer)
+    const movie = movieSettings()
+    const movieRange = timedExportOptions(0)
+    const movieFrames = movieRange.frames && movieRange.frames <= ANIMATION_MAX_FRAMES
+      ? ['--from', String(movieRange.from), '--to', String(movieRange.to)] : batchRange
+    const movieQuality = Number.isInteger(movie.quality) && movie.quality >= 1 && movie.quality <= 100 ? movie.quality : 90
     return [
       ...(doc.timeline.frames >= 2 ? [command('place-sequence', uniqueLayerId('sequence'), 'frames', '--start',
         String(Math.min(videoFrame, doc.timeline.frames - 2)), '--x', '0', '--y', '0', '--if-revision', revision)] : []),
@@ -10122,6 +10205,10 @@ function cliCommands(cli, filePath, shell) {
       renderJpeg,
       command('render', pngFilename().replace(/\.png$/i, '-animation.png'), '--format', 'apng', ...batchRange, ...board, '--loop', '0'),
       command('render', pngFilename().replace(/\.png$/i, '-animation.gif'), '--format', 'gif', ...batchRange, ...board, '--loop', '0'),
+      command('render', imageFilename('mov', movie.board), '--format', 'mov', ...movieFrames,
+        ...(doc.artboards ? ['--board', movie.board.id] : []), '--scale', $('#png-scale').value,
+        '--background', pngHex.test(movie.background) ? movie.background : '#000000',
+        '--quality', String(movieQuality), '--audio', movie.audio),
       command('render', 'frames', '--format', 'sequence', ...batchRange, ...board),
     ].join('\n')
   }

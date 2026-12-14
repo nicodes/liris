@@ -1,0 +1,78 @@
+use std::path::Path;
+
+use liris::{AnimationOptions, JPEG_DEFAULT_QUALITY, MOV_MAX_BYTES, Snapshot};
+use serde_json::{Value, json};
+
+use crate::{Result, jpeg_cli, write_binary_stdout};
+
+pub(crate) const AUDIO_MODES: &[&str] = &["auto", "none"];
+
+pub(crate) fn audio(value: &str) -> Result<bool> {
+    match value {
+        "auto" => Ok(true),
+        "none" => Ok(false),
+        _ => Err("QuickTime audio must be auto or none".into()),
+    }
+}
+
+pub(crate) fn has_extension(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mov"))
+}
+
+pub(crate) fn help() -> Value {
+    json!({
+        "format":"mov",
+        "media_type":"video/quicktime",
+        "video_codec":"Motion JPEG",
+        "range":"Inclusive zero-based frame range. Defaults to the full timeline.",
+        "quality":jpeg_cli::quality_info(),
+        "audio":{"values":AUDIO_MODES,"default":"auto","auto":"Mixes the saved audio session as stereo PCM16 when present.","none":"Exports video only."},
+        "background":{"default":"#000000","type":"hex-rgb"},
+        "maximum_bytes":MOV_MAX_BYTES,
+        "maximum_frames":liris::ANIMATION_MAX_FRAMES,
+        "maximum_total_pixels":liris::ANIMATION_MAX_PIXELS,
+        "file_response":["revision","output","format","width","height","from","to","frames","bytes","fps","scale","quality","audio","audio_track","board"],
+        "audio_track":"Reports the encoded channels, sample_rate, sample_frames and bit_depth, or null for video only.",
+        "behavior":"Use a .mov filename or --format mov with - for stdout. Use --board, --scale, --background, --quality, --audio, --from or --to to customize export. QuickTime output requires an existing timeline."
+    })
+}
+
+pub(crate) fn render(
+    snapshot: &Snapshot,
+    target: &str,
+    options: AnimationOptions<'_>,
+    quality: Option<u8>,
+    include_audio: Option<bool>,
+) -> Result<Option<Value>> {
+    if target != "-" && !has_extension(target) {
+        return Err("QuickTime output requires a .mov filename or -".into());
+    }
+    let quality = quality.unwrap_or(JPEG_DEFAULT_QUALITY);
+    let include_audio = include_audio.unwrap_or(true);
+    if target == "-" {
+        let bytes = snapshot
+            .document
+            .render_mov(options, quality, include_audio)?;
+        return write_binary_stdout(&bytes);
+    }
+    let audio_track = snapshot
+        .document
+        .mov_audio_track(options.from, options.to, include_audio)?;
+    let report = snapshot
+        .write_mov(Path::new(target), options, quality, include_audio)
+        .map_err(|error| error.to_string())?;
+    let mut result = json!(report);
+    result["revision"] = json!(snapshot.revision);
+    result["output"] = json!(target);
+    result["format"] = json!("mov");
+    result["scale"] = json!(options.scale);
+    result["quality"] = json!(quality);
+    result["audio"] = json!(if include_audio { "auto" } else { "none" });
+    result["audio_track"] = json!(audio_track);
+    if let Some(board) = options.board {
+        result["board"] = json!(board);
+    }
+    Ok(Some(result))
+}

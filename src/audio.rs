@@ -368,6 +368,16 @@ impl Document {
         end: Option<u32>,
         depth: WavDepth,
     ) -> Result<Vec<u8>, String> {
+        self.bounce_wav_checked(start, end, depth, || Ok(()))
+    }
+
+    pub(super) fn bounce_wav_checked(
+        &self,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+        mut check_cancelled: impl FnMut() -> Result<(), String>,
+    ) -> Result<Vec<u8>, String> {
         let audio = self.audio.as_ref().ok_or("document has no audio session")?;
         let start = start.unwrap_or(0);
         let end = end.unwrap_or_else(|| audio.clips.iter().map(Clip::end).max().unwrap_or(0));
@@ -416,6 +426,7 @@ impl Document {
         const BLOCK: u32 = 4096;
         let mut mix = vec![[0.0_f64; 2]; BLOCK as usize];
         for block in (start..end).step_by(BLOCK as usize) {
+            check_cancelled()?;
             let until = (block + BLOCK).min(end);
             let mix = &mut mix[..(until - block) as usize];
             mix.fill([0.0; 2]);

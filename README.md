@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 229a553b99c40a3c0d8e15a5ab82abdf161ffe969b0f2e2d7d4c89f399ae43a7 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 084bbe11e5fe6c96310e6a457a5e9d41cbad3aee12099c4d3c938d13f32a8c26 -->
 
 # Liris
 
@@ -243,7 +243,7 @@ The scaled raster can have up to 9,000,000 pixels, with neither dimension exceed
 
 ## Render a JPEG
 
-In Draw or Canvas, open the arrow beside **Export SVG** and choose JPEG. In Photo, choose **Export image** and then **Export JPEG**. In Video choose **Export image** and select JPEG to save the current frame. Set the quality and choose a solid color for transparent areas.
+In Draw or Canvas, open the arrow beside **Export SVG** and choose JPEG. In Photo, choose **Export image** and then **Export JPEG**. In Video choose **Export video** and select JPEG to save the current frame. Set the quality and choose a solid color for transparent areas.
 
 ```sh
 liris photo render lake.json lake.jpg --quality 90
@@ -440,7 +440,7 @@ Split a top-level layer strictly inside its range. The original ends just before
 
 ### Export an animation
 
-In Video choose **Export image** to download a still PNG or JPEG, animated PNG (APNG) or animated GIF. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
+In Video choose **Export video** to download a still PNG or JPEG, animated PNG (APNG) or animated GIF. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
 
 ```sh
 liris video render scene.json frame-9.jpg --frame 9 --quality 95
@@ -565,6 +565,19 @@ liris video bounce scene.json opening.wav --from 0 --to 2 --bit-depth 24
 ```
 
 Frame ranges include the first and last frame. At 12 fps and 48 kHz, frames 0 through 2 contain 12,000 sample frames. For fractional rates, Liris rounds down the sample position at the start of the first frame and the start of the frame following the last one. The latter boundary is exclusive. The WAV includes silence where no clips play. The Audio bounce limit applies. Use `-` to send the WAV to standard output.
+
+### Save a QuickTime movie
+
+In Video choose **Export video**, select **QuickTime (MOV)** and set the first and last frames. Select **Saved stereo mix** to include the project's audio or **Silent** to leave it out. Click **Download MOV**. Without a saved audio session the movie is silent.
+
+```sh
+liris video render scene.json cut.mov --from 0 --to 2 --quality 90
+liris video render scene.json - --format mov --audio none --background '#183452' > silent.mov
+```
+
+The first command saves three frames with the same audio range as `opening.wav`, encoded as 16-bit stereo PCM. The second streams the whole timeline without audio. Use a new filename for shell redirection, which can overwrite a file. The CLI protects existing files when you pass a destination directly.
+
+MOV stores each frame as a JPEG. Quality ranges from 1 to 100 and defaults to 90. Transparent areas use black unless you set a background color. Use `--scale` and `--board` to choose the output size and artboard. The animation work limits and WAV range limits apply. The entire movie must fit in 32 MiB.
 
 ## Inspect a mesh in Sculpt
 

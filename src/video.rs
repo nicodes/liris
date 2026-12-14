@@ -1,3 +1,4 @@
+pub(crate) mod quicktime;
 pub(crate) mod sequence;
 
 use liris::Snapshot;

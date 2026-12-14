@@ -28,7 +28,7 @@ impl Document {
     }
 }
 
-fn encode_jpeg(
+pub(super) fn encode_jpeg(
     width: u32,
     height: u32,
     mut rgba: Vec<u8>,

@@ -2947,7 +2947,7 @@ fn renders_an_animated_range_and_one_based_png_sequence_from_the_same_snapshot()
     let help = video(&["describe", "render"]);
     assert_eq!(
         help["options"][4]["values"],
-        serde_json::json!(["apng", "gif", "sequence", "jpeg", "jpg"])
+        serde_json::json!(["apng", "gif", "sequence", "jpeg", "jpg", "mov"])
     );
     assert_eq!(help["animation_limits"]["maximum_frames"], 600);
     assert_eq!(
@@ -9494,4 +9494,157 @@ fn video_cut_edits_clamp_and_preview_without_writing_project_history() {
         ])["revision"],
         11
     );
+}
+
+#[test]
+fn video_quicktime_exports_motion_jpeg_with_opt_inferred_audio_and_no_clobber() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "32", "--height", "24"]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[
+            {"op":"create","id":"badge","kind":"rectangle","x":0,"y":0,"width":4,"height":4,"fill":"#ff8833"},
+            {"op":"set_timeline","fps":12,"frames":4},
+            {"op":"set_key","id":"badge","frame":1,"x":4},
+            {"op":"set_key","id":"badge","frame":2,"x":15}
+        ]"##,
+    ]);
+    let help = video(&["describe", "render"]);
+    assert_eq!(help["quicktime"]["background"]["default"], "#000000");
+    assert_eq!(help["quicktime"]["quality"]["default"], 90);
+    assert_eq!(help["quicktime"]["maximum_bytes"], 32 * 1024 * 1024);
+    assert_eq!(workspace.ok(&["describe", "render"]).get("quicktime"), None);
+
+    let soundless = video(&[
+        "render",
+        PROJECT,
+        "no-session.mov",
+        "--from",
+        "1",
+        "--to",
+        "2",
+    ]);
+    assert_eq!(soundless["audio"], "auto");
+    assert!(soundless["audio_track"].is_null());
+    assert_eq!(
+        support::mov_tracks(&fs::read(workspace.0.join("no-session.mov")).unwrap()),
+        [(*b"vide", *b"jpeg")]
+    );
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", PROJECT, "tone", "tone.wav", "--start", "0"],
+    );
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let report = video(&[
+        "render",
+        PROJECT,
+        "clip.MoV",
+        "--from",
+        "1",
+        "--to",
+        "2",
+        "--scale",
+        "2",
+        "--quality",
+        "75",
+        "--board",
+        "main",
+        "--background",
+        "#123456",
+    ]);
+    assert_eq!(report["revision"], 2);
+    assert_eq!(report["format"], "mov");
+    assert_eq!(report["from"], 1);
+    assert_eq!(report["to"], 2);
+    assert_eq!(report["frames"], 2);
+    assert_eq!(report["width"], 64);
+    assert_eq!(report["height"], 48);
+    assert_eq!(report["quality"], 75);
+    assert_eq!(
+        report["audio_track"],
+        json!({"channels":2,"sample_rate":48000,"sample_frames":8000,"bit_depth":16})
+    );
+    let bytes = fs::read(workspace.0.join("clip.MoV")).unwrap();
+    assert_eq!(report["bytes"], bytes.len());
+    assert_eq!(
+        support::mov_tracks(&bytes),
+        [(*b"vide", *b"jpeg"), (*b"soun", *b"sowt")]
+    );
+    let pipe = workspace
+        .workspace_command(
+            "video",
+            &[
+                "render",
+                PROJECT,
+                "-",
+                "--format",
+                "mov",
+                "--scale",
+                "2",
+                "--board",
+                "main",
+                "--from",
+                "1",
+                "--to",
+                "2",
+                "--quality",
+                "75",
+                "--background",
+                "#123456",
+                "--audio",
+                "auto",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        pipe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pipe.stderr)
+    );
+    assert_eq!(pipe.stdout, bytes);
+    let silent = video(&[
+        "render",
+        PROJECT,
+        "silent.mov",
+        "--audio",
+        "none",
+        "--from",
+        "1",
+        "--to",
+        "2",
+    ]);
+    assert_eq!(silent["audio"], "none");
+    assert!(silent["audio_track"].is_null());
+    assert_eq!(
+        support::mov_tracks(&fs::read(workspace.0.join("silent.mov")).unwrap()),
+        [(*b"vide", *b"jpeg")]
+    );
+
+    let invalid: &[&[&str]] = &[
+        &["render", PROJECT, "bad.mov", "--frame", "1"],
+        &["render", PROJECT, "bad.mov", "--loop", "0"],
+        &["render", PROJECT, "bad.mov", "--from", "3", "--to", "2"],
+        &["render", PROJECT, "bad.mov", "--to", "4"],
+        &["render", PROJECT, "bad.mov", "--audio", "wav"],
+        &["render", PROJECT, "bad.mov", "--quality", "101"],
+        &["render", PROJECT, "bad.mov", "--quality", "0"],
+        &["render", PROJECT, "bad.mov", "--format", "gif"],
+        &["render", PROJECT, "bad.png", "--format", "mov"],
+        &["render", PROJECT, "bad.png", "--audio", "none"],
+        &["render", PROJECT, "clip.MoV"],
+    ];
+    for args in invalid {
+        workspace.workspace_fails("video", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    workspace.fails(&["render", PROJECT, "bad.mov"]);
+    workspace.fails(&["render", PROJECT, "-", "--format", "mov"]);
+    assert!(!workspace.0.join("bad.mov").exists());
+    assert!(!workspace.0.join("bad.png").exists());
+    assert_eq!(fs::read(workspace.0.join("clip.MoV")).unwrap(), bytes);
 }

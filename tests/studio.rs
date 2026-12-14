@@ -1471,7 +1471,7 @@ fn disconnecting_an_animated_export_client_releases_the_shared_render_slot() {
             thread::sleep(Duration::from_millis(5));
         }
     };
-    for format in ["apng", "gif"] {
+    for format in ["apng", "gif", "mov"] {
         let until = Instant::now() + IO_TIMEOUT;
         let client = loop {
             wait_for_free();
@@ -5062,4 +5062,93 @@ fn studio_cut_preview_is_revision_guarded_and_matches_cli_and_commit() {
             json!({"start":range["start"],"end":range["end"]})
         );
     }
+}
+
+#[test]
+fn studio_quicktime_download_matches_video_cli_and_guards_query_revisions() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "Forest Preview"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","kind":"rectangle","id":"badge","x":1,"y":2,"width":8,"height":6,"fill":"#2244aa","opacity":0.7},
+        {"op":"set_timeline","fps":12,"frames":3},
+        {"op":"set_key","id":"badge","frame":2,"x":10}
+    ]})).assert_status(200);
+    studio
+        .post_wav(
+            "/place-wav?id=tone&revision=1&start=0",
+            "tone.wav",
+            &support::pulse_wav(2, 48_000),
+        )
+        .assert_status(200);
+    let persisted = fs::read(&studio.project).unwrap();
+    for audio in ["auto", "none"] {
+        let reply = studio.get(&format!("/export.mov?revision=2&from=1&to=2&quality=82&board=main&scale=2&background=%23123456&audio={audio}"));
+        reply.assert_status(200);
+        assert!(reply.headers.contains("content-type: video/quicktime"));
+        assert!(reply.headers.contains("forest-preview-main.mov"));
+        let tracks = support::mov_tracks(&reply.body);
+        assert_eq!(tracks[0], (*b"vide", *b"jpeg"));
+        if audio == "auto" {
+            assert_eq!(tracks.get(1), Some(&(*b"soun", *b"sowt")));
+        } else {
+            assert_eq!(tracks.len(), 1);
+        }
+        let cli = workspace
+            .liris()
+            .args([
+                "video",
+                "render",
+                "main.json",
+                "-",
+                "--format",
+                "mov",
+                "--from",
+                "1",
+                "--to",
+                "2",
+                "--quality",
+                "82",
+                "--board",
+                "main",
+                "--scale",
+                "2",
+                "--background",
+                "#123456",
+                "--audio",
+                audio,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(cli.stdout, reply.body);
+    }
+    for query in [
+        "",
+        "?audio=auto",
+        "?revision=2&frame=1",
+        "?revision=2&loop=0",
+        "?revision=2&quality=0",
+        "?revision=2&audio=wav",
+        "?revision=2&audio=auto&%61udio=none",
+        "?revision=2&quality=80&quality=10",
+        "?revision=2&scale=0",
+        "?revision=2&background=%2312",
+    ] {
+        studio
+            .get(&format!("/export.mov{query}"))
+            .assert_status(400);
+    }
+    studio.get("/export.mov?revision=1").assert_status(409);
+    studio
+        .get("/export.mov?revision=2&board=missing")
+        .assert_status(404);
+    studio
+        .get("/export.mov?revision=2&from=2&to=1")
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), persisted);
 }

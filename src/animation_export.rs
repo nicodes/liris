@@ -6,7 +6,9 @@ use super::{
 };
 
 mod gif_export;
+mod mov_export;
 pub use gif_export::{GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS};
+pub use mov_export::{MOV_MAX_BYTES, MovAudioTrack};
 
 /// Maximum number of frames in one animated export.
 pub const ANIMATION_MAX_FRAMES: u32 = 600;

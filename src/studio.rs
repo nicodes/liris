@@ -72,6 +72,7 @@ const PNG: &str = "image/png";
 const JPEG: &str = "image/jpeg";
 const APNG: &str = "image/apng";
 const GIF: &str = "image/gif";
+const MOV: &str = "video/quicktime";
 const WAV: &str = "audio/wav";
 const HTML: &str = "text/html; charset=utf-8";
 const INDEX: &[u8] = include_bytes!("../studio/index.html");
@@ -173,6 +174,13 @@ fn merge_routes_help() -> Value {
     })
 }
 
+fn quicktime_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/export.mov?revision=N[&from=N&to=N&scale=N&board=ID&background=%23RRGGBB&quality=N&audio=auto|none]",
+        "options":crate::video::quicktime::help()
+    })
+}
+
 fn cut_preview_help() -> Value {
     json!({
         "route":"POST [PROJECT_PREFIX]/preview-edit",
@@ -227,7 +235,7 @@ fn docs_routes_help() -> Value {
 }
 
 pub(super) fn help() -> Value {
-    json!({
+    let mut help = json!({
         "usage":"liris studio PROJECT [--port N] [--library DIR] [--title NAME] [--progress-port N]",
         "arguments":[{"name":"project","type":"existing-project-file","required":true}],
         "options":[
@@ -354,7 +362,9 @@ pub(super) fn help() -> Value {
             "maximum_upload_bytes":PNG_IMPORT_MAX_BYTES
         },
         "examples":["liris studio drawing.json", "liris studio drawing.json --port 4391 --title Drawing"]
-    })
+    });
+    help["quicktime_export"] = quicktime_help();
+    help
 }
 
 pub(super) fn run(args: &[String]) -> Result<Option<Value>, String> {
@@ -655,11 +665,7 @@ impl Studio {
                 }
             }
             ImageSource::Animation {
-                format,
-                from,
-                to,
-                loops,
-                ..
+                render, from, to, ..
             } => {
                 let animation = AnimationOptions {
                     board,
@@ -670,19 +676,29 @@ impl Studio {
                 };
                 let cancelled = || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed));
                 let document = &snapshot.document;
-                match format {
-                    AnimatedImage::Apng => (
+                match render {
+                    AnimationRender::Apng(loops) => (
                         APNG,
                         ".png",
                         document
                             .render_apng_cancellable(animation, loops, cancelled)
                             .map_err(render_error)?,
                     ),
-                    AnimatedImage::Gif => (
+                    AnimationRender::Gif(loops) => (
                         GIF,
                         ".gif",
                         document
                             .render_gif_cancellable(animation, loops, cancelled)
+                            .map_err(render_error)?,
+                    ),
+                    AnimationRender::Mov {
+                        quality,
+                        include_audio,
+                    } => (
+                        MOV,
+                        ".mov",
+                        document
+                            .render_mov_cancellable(animation, quality, include_audio, cancelled)
                             .map_err(render_error)?,
                     ),
                 }
@@ -1705,6 +1721,7 @@ impl AsRef<[u8]> for SlottedBody {
 enum AnimatedImage {
     Apng,
     Gif,
+    Mov,
 }
 
 impl AnimatedImage {
@@ -1712,8 +1729,15 @@ impl AnimatedImage {
         match self {
             Self::Apng => "APNG",
             Self::Gif => "GIF",
+            Self::Mov => "QuickTime",
         }
     }
+}
+
+enum AnimationRender {
+    Apng(u32),
+    Gif(u32),
+    Mov { quality: u8, include_audio: bool },
 }
 
 enum ImageSource {
@@ -1722,11 +1746,10 @@ enum ImageSource {
         jpeg: Option<(u64, u8)>,
     },
     Animation {
-        format: AnimatedImage,
+        render: AnimationRender,
         revision: u64,
         from: Option<u32>,
         to: Option<u32>,
-        loops: u32,
     },
 }
 
@@ -1903,6 +1926,7 @@ fn parse_image_query(
     jpeg: bool,
 ) -> ApiResult<ImageOptions> {
     let animated = animation.is_some();
+    let mov = animation == Some(AnimatedImage::Mov);
     let media = if jpeg {
         "JPEG"
     } else {
@@ -1917,6 +1941,7 @@ fn parse_image_query(
     let mut to = None;
     let mut loops = None;
     let mut quality = None;
+    let mut include_audio = None;
     if let Some(query) = query {
         for pair in query.split('&') {
             let (key, value) = pair.split_once('=').ok_or_else(|| {
@@ -1970,13 +1995,23 @@ fn parse_image_query(
                             })?,
                     );
                 }
-                "quality" if jpeg && quality.is_none() => {
+                "quality" if (jpeg || mov) && quality.is_none() => {
                     quality = Some(crate::jpeg_cli::quality(&value).map_err(ApiError::invalid)?);
                 }
-                "revision" | "quality" if jpeg => {
+                "audio" if mov && include_audio.is_none() => {
+                    include_audio =
+                        Some(crate::video::quicktime::audio(&value).map_err(ApiError::invalid)?);
+                }
+                "loop" if mov => {
+                    return Err(ApiError::invalid("QuickTime export does not accept loop"));
+                }
+                "revision" | "quality" if jpeg || mov => {
                     return Err(ApiError::invalid(format!(
-                        "Repeated JPEG query key {key:?}"
+                        "Repeated {media} query key {key:?}"
                     )));
+                }
+                "audio" if mov => {
+                    return Err(ApiError::invalid("Repeated QuickTime query key audio"));
                 }
                 "from" if animated && from.is_none() => {
                     from = Some(crate::video::frame_number(&value).map_err(ApiError::invalid)?);
@@ -2013,18 +2048,21 @@ fn parse_image_query(
     let revision =
         || revision.ok_or_else(|| ApiError::invalid(format!("{media} export requires revision")));
     let source = if let Some(format) = animation {
-        let loops = loops.unwrap_or(0);
-        let loops = if format == AnimatedImage::Gif {
-            crate::video::gif_loop_count(loops).map_err(ApiError::invalid)?
-        } else {
-            loops
+        let render = match format {
+            AnimatedImage::Apng => AnimationRender::Apng(loops.unwrap_or(0)),
+            AnimatedImage::Gif => AnimationRender::Gif(
+                crate::video::gif_loop_count(loops.unwrap_or(0)).map_err(ApiError::invalid)?,
+            ),
+            AnimatedImage::Mov => AnimationRender::Mov {
+                quality: quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY),
+                include_audio: include_audio.unwrap_or(true),
+            },
         };
         ImageSource::Animation {
-            format,
+            render,
             revision: revision()?,
             from,
             to,
-            loops,
         }
     } else {
         ImageSource::Frame {
@@ -2326,11 +2364,12 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
             }
             if matches!(
                 endpoint,
-                "export.png" | "export.apng" | "export.gif" | "export.jpg"
+                "export.png" | "export.apng" | "export.gif" | "export.jpg" | "export.mov"
             ) {
                 let animation = match endpoint {
                     "export.apng" => Some(AnimatedImage::Apng),
                     "export.gif" => Some(AnimatedImage::Gif),
+                    "export.mov" => Some(AnimatedImage::Mov),
                     _ => None,
                 };
                 let options =

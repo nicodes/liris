@@ -265,6 +265,25 @@ impl Snapshot {
         Ok(summary)
     }
 
+    /// Writes a QuickTime MOV without replacing an existing file.
+    pub fn write_mov(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+        quality: u8,
+        include_audio: bool,
+    ) -> Result<AnimationExport, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, summary) = self
+            .document
+            .mov_export(options, quality, include_audio)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(summary)
+    }
+
     /// Writes numbered PNG frames to a new directory using this immutable snapshot.
     pub fn write_png_sequence(
         &self,
@@ -1822,6 +1841,33 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("missing raster asset"));
+    }
+
+    #[test]
+    fn mov_snapshot_is_atomic_and_keeps_existing_output() {
+        let workspace = TestDirectory::new();
+        let project = ProjectFile::new(workspace.0.join("mov.json"));
+        let mut doc = Document::new(16, 12).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":24,"frames":3})])
+            .unwrap();
+        let snapshot = project.create(doc).unwrap();
+        let output = workspace.0.join("render.mov");
+        let options = AnimationOptions::default();
+        let result = snapshot.write_mov(&output, options, 90, true).unwrap();
+        let bytes = fs::read(&output).unwrap();
+        assert_eq!((result.frames, result.bytes), (3, bytes.len() as u64));
+        assert_eq!(
+            bytes,
+            snapshot.document.render_mov(options, 90, true).unwrap()
+        );
+        assert!(matches!(
+            snapshot.write_mov(&output, options, 95, false),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(output).unwrap(), bytes);
+        let invalid = workspace.0.join("invalid.mov");
+        assert!(snapshot.write_mov(&invalid, options, 0, true).is_err());
+        assert!(!invalid.exists());
     }
 
     #[test]

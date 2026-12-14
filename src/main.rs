@@ -948,14 +948,23 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 option("background", "hex-rgb", false),
             ];
             let syntax = if workspace.supports_timeline() {
+                let mut formats = vec!["apng", "gif", "sequence", "jpeg", "jpg"];
+                if workspace == Workspace::Video {
+                    formats.push("mov");
+                }
                 options.extend([
                     frame(false),
-                    json!({"name":"--format","type":"enum","required":false,"values":["apng","gif","sequence","jpeg","jpg"]}),
+                    json!({"name":"--format","type":"enum","required":false,"values":formats}),
                     option("from", "zero-based-frame", false),
                     option("to", "zero-based-frame", false),
                     json!({"name":"--loop","type":"nonnegative-integer","required":false,"default":0,"maximum":u32::MAX}),
                 ]);
-                "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence] [--quality N] [--from N] [--to N] [--loop N]"
+                if workspace == Workspace::Video {
+                    options.push(json!({"name":"--audio","type":"enum","values":video::quicktime::AUDIO_MODES,"required":false,"default":"auto","requires_format":"mov"}));
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|mov] [--quality N] [--from N] [--to N] [--loop N] [--audio auto|none]"
+                } else {
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence] [--quality N] [--from N] [--to N] [--loop N]"
+                }
             } else {
                 options.push(json!({"name":"--format","type":"enum","required":false,"values":["jpeg","jpg"]}));
                 "OUTPUT.png|OUTPUT.jpg|- [--board ID] [--scale N] [--background #RRGGBB] [--format jpeg|jpg] [--quality N]"
@@ -1753,7 +1762,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             });
             description["file_response"] = json!(["revision", "output", "bytes", "scale"]);
             description["jpeg"] = json!({
-                "behavior":"Use a .jpg or .jpeg suffix, case-insensitively, or set --format jpeg or jpg. JPEG flattens to opaque RGB over white by default. Set --background for another color. --quality is JPEG-only. Animation options require an animated format.",
+                "behavior":"Use a .jpg or .jpeg suffix, case-insensitively, or set --format jpeg or jpg. JPEG flattens to opaque RGB over white by default. Set --background for another color. --quality controls JPEG encoding. Animation options require an animated format.",
                 "quality":jpeg_cli::quality_info(),
                 "maximum_bytes":liris::JPEG_MAX_BYTES,
                 "file_response":["revision","output","bytes","scale","format","quality"]
@@ -1764,6 +1773,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 .push(json!(format!(
                     "liris {namespace} render drawing.json - --format jpeg --quality 85"
                 )));
+            if workspace == Workspace::Video {
+                description["quicktime"] = video::quicktime::help();
+                description["examples"].as_array_mut().unwrap().push(json!(
+                    "liris video render scene.json movie.mov --from 4 --to 15 --quality 85 --audio none"
+                ));
+            }
             if workspace.supports_timeline() {
                 description["frame_behavior"] = json!(
                     "The default renders the base artwork. Supply --frame N to evaluate an existing timeline at a zero-based frame below the frame count."
@@ -1926,6 +1941,7 @@ fn help(workspace: Workspace) -> Value {
     if workspace == Workspace::Video {
         help["image_sequence"] = video::sequence::help();
         help["cut_edit"] = video::cut_help();
+        help["quicktime"] = video::quicktime::help();
         help["sound_options"] = json!(
             "Use bounce to export the project's audio mix for an inclusive video frame range. Choose 16-bit PCM, 24-bit PCM, or 32-bit float with --bit-depth."
         );
@@ -2308,6 +2324,9 @@ fn render_image(
     let mut animation = None;
     let mut explicit_format = false;
     let mut jpeg = jpeg_cli::has_jpeg_extension(target);
+    let mov_extension = video::quicktime::has_extension(target);
+    let mut mov = mov_extension;
+    let mut include_audio = None;
     let mut quality = None;
     let mut loops = None;
     let mut options = AnimationOptions::default();
@@ -2333,11 +2352,18 @@ fn render_image(
             "--format" if !explicit_format => {
                 explicit_format = true;
                 jpeg = matches!(value, "jpeg" | "jpg");
-                if !jpeg {
+                mov = value == "mov" && workspace == Workspace::Video;
+                if !jpeg && !mov {
                     animation = Some(match value {
                         "apng" if animated => AnimationFormat::Apng,
                         "gif" if animated => AnimationFormat::Gif,
                         "sequence" if animated => AnimationFormat::Sequence,
+                        _ if workspace == Workspace::Video => {
+                            return Err(
+                                "Render format must be jpeg, jpg, apng, gif, sequence, or mov"
+                                    .into(),
+                            );
+                        }
                         _ if animated => {
                             return Err(
                                 "Render format must be jpeg, jpg, apng, gif, or sequence".into()
@@ -2348,6 +2374,12 @@ fn render_image(
                 }
             }
             "--quality" if quality.is_none() => quality = Some(jpeg_cli::quality(value)?),
+            "--audio" if workspace == Workspace::Video && include_audio.is_none() => {
+                include_audio = Some(video::quicktime::audio(value)?);
+            }
+            "--audio" if workspace == Workspace::Video => {
+                return Err("Repeated render option --audio".into());
+            }
             flag @ ("--board" | "--scale" | "--background" | "--quality" | "--format") => {
                 return Err(format!("Repeated render option {flag}"));
             }
@@ -2358,6 +2390,21 @@ fn render_image(
         }
     }
     options.scale = scale.unwrap_or(1);
+    if mov {
+        if workspace != Workspace::Video {
+            return Err("QuickTime rendering is available in the Video workspace".into());
+        }
+        if frame.is_some() || loops.is_some() {
+            return Err("--frame and --loop are unavailable for QuickTime rendering".into());
+        }
+        return video::quicktime::render(&snapshot, target, options, quality, include_audio);
+    }
+    if mov_extension {
+        return Err("The .mov extension requires QuickTime rendering".into());
+    }
+    if include_audio.is_some() {
+        return Err("--audio is only available for QuickTime rendering".into());
+    }
     jpeg_cli::check_extension(target, jpeg)?;
     if !jpeg && quality.is_some() {
         return Err("--quality applies only to JPEG rendering".into());
