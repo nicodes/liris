@@ -59,6 +59,7 @@ function fragment() {
 function boardHash(targetMode = mode, id) {
   const params = new URLSearchParams({workspace: targetMode})
   if (id) params.set('board', id)
+  if (targetMode === 'audio' && audioView === 'beats') params.set('view', 'beats')
   if (targetMode === 'docs' && docsView === 'sheets') {
     params.set('view', 'sheets')
     if (sheetId) params.set('sheet', sheetId)
@@ -142,9 +143,11 @@ const restoreView = () => {
   if (!doc) return
   const next = fragment()
   if (next.mode === 'docs') restoreSheetRoute()
+  if (next.mode === 'audio') restoreAudioView()
   if (mode !== next.mode || activeBoard().id !== (next.id || artboards()[0].id)) {
     changeView(next.mode, next.id)
-  } else if (mode === 'docs') {
+  } else if (mode === 'audio') panels()
+  else if (mode === 'docs') {
     syncSheetsWorkspace()
     panels()
     if (docsView === 'sheets') revealSheetCell()
@@ -645,6 +648,7 @@ function mount() {
   setupVideoSequence()
   setupVideoWav()
   setupAudioBounce()
+  setupBeats()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
   $('#video-frame').addEventListener('change', event => seekVideo(event.target.valueAsNumber))
   $('#active-board').addEventListener('change', event => {
@@ -3375,7 +3379,7 @@ function chooseTimelineZip(opener) {
 
 function hasMediaImportDrafts() {
   return [boardDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
-    videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, docsDrafts, sheetDrafts].some(drafts => drafts.size > 0)
+    videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts].some(drafts => drafts.size > 0)
     || Boolean(adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft)
 }
 
@@ -4487,13 +4491,13 @@ function updateVideoTransport() {
       : icon(label === 'Cancel playback' ? 'x' : 'play')
   }
   const mute = transport.querySelector('[data-action="video-mute"]')
-  mute.disabled = !audioClips().length
+  mute.disabled = !audioLength()
   mute.setAttribute('aria-pressed', String(videoMuted))
   if (mute.dataset.muted !== String(videoMuted)) {
     mute.dataset.muted = videoMuted
     mute.innerHTML = icon(videoMuted ? 'slash' : 'waves') + (videoMuted ? 'Muted' : 'Sound')
   }
-  const sound = playback?.controller ? 'Loading saved mix…' : videoSoundStatus || (audioClips().length ? '' : 'No audio clips')
+  const sound = playback?.controller ? 'Loading saved mix…' : videoSoundStatus || (audioLength() ? '' : 'No audio in this project')
   const soundStatus = $('#video-sound-status')
   if (soundStatus.textContent !== sound) soundStatus.textContent = sound
   $('#video-time').textContent = timeline ? `${(videoFrame / timeline.fps).toFixed(3)} s` : 'Set a timeline to start'
@@ -4718,7 +4722,7 @@ async function toggleVideo() {
   if (videoFrame === end) videoFrame = 0
   const startFrame = videoFrame, duration = (frames - startFrame) / fps
   const sample = videoSampleBoundary(startFrame, audioRate(), fps)
-  const withMix = audioClips().length && sample < audioLength()
+  const withMix = sample < audioLength()
   const controller = withMix ? new AbortController() : null
   const session = {request: 0, controller, source: null, gain: null}
   const current = () => playback === session && mode === 'video' && doc.revision === revision
@@ -6574,14 +6578,385 @@ let audioClipId, audioHead = 0, audioZoom = 1, audioPlacement
 let audioContext, audioPlayer, audioStarting, audioMix, audioDownload
 const audioDrafts = new Map(), waveformCache = new Map()
 let waveformQueue = Promise.resolve()
-const audioClips = () => doc.audio?.clips || []
-const audioRate = () => doc.audio?.sample_rate || 48_000
-const audioLength = () => audioClips().reduce((end, clip) => Math.max(end, clip.start + clip.length), 0)
+const audioClips = () => doc?.audio?.clips || []
+const audioRate = () => doc?.audio?.sample_rate || 48_000
+const audioLength = () => audioClips().reduce((end, clip) => Math.max(end, clip.start + clip.length), sequenceLength())
 const currentAudioClip = () => audioClips().find(clip => clip.id === audioClipId) || audioClips()[0]
 const audioName = clip => clip.id
 const audioTime = frame => {
   const ms = Math.round(frame * 1000 / audioRate())
   return `${Math.floor(ms / 60_000)}:${(ms % 60_000 / 1000).toFixed(3).padStart(6, '0')}`
+}
+
+const BEATS_BAR = 384, BEATS_STEP = 24
+const beatVoices = {kick:'Kick', snare:'Snare', hat:'Hat', bass:'Bass', keys:'Keys'}
+const beatPitchNames = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B']
+let audioView = 'clips', beatPatternId, beatNoteId, beatPlacementId
+let beatBar = 0, beatVoice = 'keys', beatOctave = 4, beatFocus = {}, beatMessage = ''
+const beatDrafts = new Map()
+window.addEventListener('beforeunload', event => {
+  if (!beatDrafts.size) return
+  event.preventDefault()
+  event.returnValue = ''
+})
+const sequenceState = () => doc?.audio?.sequence ?? {bpm:120, swing:0, patterns:[], placements:[]}
+const activeBeatPattern = () => sequenceState().patterns.find(item => item.id === beatPatternId) || sequenceState().patterns[0]
+const beatTicks = frames => frames * sequenceState().bpm * 96 / (audioRate() * 60)
+const beatSamples = ticks => Math.round(ticks * audioRate() * 60 / (sequenceState().bpm * 96))
+const beatPitch = key => beatPitchNames[key % 12] + (Math.floor(key / 12) - 1)
+const beatPosition = tick => `${Math.floor(tick / BEATS_BAR) + 1}.${Math.floor(tick % BEATS_BAR / 96) + 1}`
+const activeBeatNote = () => activeBeatPattern()?.notes.find(note => note.id === beatNoteId)
+
+function sequenceLength() {
+  const {patterns, placements} = sequenceState()
+  if (!placements.length) return beatSamples((patterns[0]?.bars ?? 0) * BEATS_BAR)
+  const bars = new Map(patterns.map(pattern => [pattern.id, pattern.bars]))
+  return beatSamples(placements.reduce((end, placement) => Math.max(end,
+    placement.start + (bars.get(placement.pattern) ?? 0) * BEATS_BAR), 0))
+}
+
+function restoreAudioView() {
+  audioView = new URLSearchParams(location.hash.slice(1)).get('view') === 'beats' ? 'beats' : 'clips'
+}
+
+function setAudioView(view) {
+  if (mode !== 'audio' || view === audioView) return
+  audioView = view
+  updateRoute('pushState')
+  panels()
+}
+
+const beatDraftKey = (kind, id) => JSON.stringify([kind, id])
+const beatDraft = (kind, id = '') => beatDrafts.get(beatDraftKey(kind, id))
+
+function beatInput(name, label, value, min, max, step = 1) {
+  return `<label>${label}<input name="${name}" type="number" value="${escape(value)}" min="${min}" max="${max}" step="${step}" required></label>`
+}
+
+function beatControls(kind, id, title, fields, controls = '', submit = 'Apply') {
+  const draft = beatDraft(kind, id), stale = draft && draft.revision !== doc.revision
+  const unavailable = draft && beatMissingDraft(draft)
+  return `<form id="beats-${kind}-form" class="beat-form" data-beat-form="${kind}" data-beat-id="${escape(id)}" data-revision="${draft?.revision ?? doc.revision}">
+    ${title ? `<h3>${title}</h3>` : ''}
+    <div class="beat-fields">${fields}</div>
+    <div class="beat-form-actions"><button type="submit" class="cta" ${stale || unavailable ? 'disabled' : ''}>${submit}</button>
+      ${controls}
+      <button type="button" data-beats="discard" ${draft ? '' : 'hidden'}>Discard</button>
+      ${stale && !unavailable ? '<button type="button" data-beats="review">Review latest</button>' : ''}
+    </div>
+    ${stale ? '<p class="beat-status">The project changed. Review the latest revision before applying this draft.</p>' : ''}
+  </form>`
+}
+
+function beatGrid(pattern, piano) {
+  const base = beatBar * BEATS_BAR, begin = piano ? (beatOctave + 1) * 12 : 0
+  const rows = piano ? Array.from({length:Math.min(12, 128 - begin)}, (_, i) => [beatVoice, begin + Math.min(11, 127 - begin) - i])
+    : Object.keys(beatVoices).slice(0, 3).map(voice => [voice, 60])
+  const noteCells = new Map()
+  for (const note of pattern.notes) {
+    if ((piano ? note.voice !== beatVoice || note.key < begin || note.key >= begin + 12 : !['kick','snare','hat'].includes(note.voice))
+      || note.start + note.length <= base || note.start >= base + BEATS_BAR) continue
+    const row = piano ? note.voice + note.key : note.voice
+    const first = Math.max(0, Math.floor((note.start - base) / BEATS_STEP))
+    const end = piano ? Math.min(15, Math.floor((note.start + note.length - 1 - base) / BEATS_STEP)) : first
+    for (let index = first; index <= end; index++) {
+      const key = row + ':' + index, old = noteCells.get(key)
+      if (!old || note.id === beatNoteId || note.start >= base + index * BEATS_STEP && note.start < base + (index + 1) * BEATS_STEP)
+        noteCells.set(key, note)
+    }
+  }
+  const grid = piano ? 'piano' : 'steps'
+  return `<div class="beat-grid-scroll"><div class="beat-grid" id="beats-${grid}" role="group" aria-label="${piano ? 'Piano roll' : 'Drum step sequencer'}">
+    <div class="beat-grid-row beat-ruler" aria-hidden="true"><span>${piano ? 'Pitch' : 'Step'}</span>${Array.from({length:16},(_,i)=>`<span>${i+1}</span>`).join('')}</div>
+    ${rows.map(([voice,key], row) => {
+      const label = piano ? beatPitch(key) : beatVoices[voice]
+      return `<div class="beat-grid-row ${piano && [1,3,6,8,10].includes(key % 12) ? 'beat-black-key' : ''}"><span>${label}</span>
+        ${Array.from({length:16},(_,step) => {
+          const id = `beats-${grid}-${row}-${step}`, note = noteCells.get((piano ? voice + key : voice) + ':' + step)
+          const active = note?.id === beatNoteId && Boolean(note)
+          const tab = beatFocus[grid] === id || !beatFocus[grid] && row === 0 && step === 0
+          return `<button type="button" id="${id}" class="beat-cell ${note ? 'has-note' : ''} ${active ? 'selected-note' : ''}"
+            data-beats="cell" data-grid="${grid}" data-row="${row}" data-step="${step}" data-voice="${voice}" data-key="${key}"
+            data-note="${escape(note?.id ?? '')}" aria-label="${label}, step ${step+1}${note ? ', note' : ', empty'}"
+            aria-pressed="${Boolean(note)}" tabindex="${tab ? 0 : -1}" ${note ? `style="--velocity:${.4 + note.velocity * .6}"` : ''}></button>`
+        }).join('')}</div>`
+    }).join('')}
+  </div></div>`
+}
+
+function beatNoteInspector(pattern) {
+  const note = activeBeatNote(), start = beatBar * BEATS_BAR, end = start + BEATS_BAR
+  const notes = pattern.notes.filter(item => item.start < end && item.start + item.length > start)
+    .sort((a,b) => a.start-b.start || a.key-b.key)
+  if (note && !notes.includes(note)) notes.unshift(note)
+  const picker = notes.length ? `<label class="beat-note-picker">Note<select id="beats-note-select">
+    <option value="">Select a note</option>${notes.map(item => `<option value="${escape(item.id)}" ${item.id===note?.id?'selected':''}>
+      ${beatVoices[item.voice]}${['keys','bass'].includes(item.voice)?' '+beatPitch(item.key):''} · tick ${item.start} · ${escape(item.id)}</option>`).join('')}</select></label>` : ''
+  if (!note) return picker + '<p class="beat-hint">Click a step to add a note. Select a note to change its timing, pitch or velocity.</p>'
+  const id = beatDraftKey(pattern.id, note.id), values = {...note, velocity:note.velocity * 100, ...beatDraft('note', id)?.values}
+  return picker + beatControls('note', id, `${beatVoices[note.voice]} note`,
+    `<label>Voice<select name="voice">${Object.entries(beatVoices).map(([key,label])=>`<option value="${key}" ${key===values.voice?'selected':''}>${label}</option>`).join('')}</select></label>` +
+    beatInput('start','Start tick',values.start,0,pattern.bars*BEATS_BAR-1) +
+    beatInput('length','Length (ticks)',values.length,1,pattern.bars*BEATS_BAR) +
+    beatInput('key','MIDI key',values.key,0,127) +
+    beatInput('velocity','Velocity %',values.velocity,0,100,'any') +
+    beatInput('pan','Pan',values.pan,-1,1,'any'),
+    '<button type="button" data-beats="note-remove">Remove note</button>')
+}
+
+function beatPatternOptions(patterns, selected) {
+  return patterns.map(item => `<option value="${escape(item.id)}" ${item.id === selected ? 'selected' : ''}>${escape(item.name)}</option>`).join('')
+}
+
+function beatPlaylist(pattern, sequence) {
+  const {patterns, placements} = sequence
+  const ordered = [...placements].sort((a,b) => a.track-b.track || a.start-b.start)
+  const duration = Math.max(BEATS_BAR, ...ordered.map(item => item.start + (patterns.find(p => p.id === item.pattern)?.bars ?? 1)*BEATS_BAR))
+  const placement = ordered.find(item => item.id === beatPlacementId)
+  const draft = beatDraft(placement ? 'placement' : 'place', placement?.id ?? '')
+  const values = {...(placement ?? {pattern:pattern.id,start:Math.round(beatTicks(audioPosition())),track:0,muted:false,repeat:1}), track:(placement?.track ?? 0)+1, ...draft?.values}
+  return `<section class="beat-card" id="beats-playlist" aria-label="Playlist">
+    <div class="beat-section-title"><h3>Playlist</h3><button type="button" id="beats-placement-new" data-beats="placement-new">New placement</button></div>
+    ${ordered.length ? `<div class="beat-playlist-items">${ordered.map(item => {
+      const source = patterns.find(p => p.id === item.pattern)
+      return `<button type="button" data-beats="placement" data-id="${escape(item.id)}" aria-pressed="${placement?.id === item.id}" class="${item.muted ? 'beat-muted' : ''}">
+        <span><strong>${escape(source?.name ?? item.pattern)}</strong><small>Track ${item.track + 1} · ${beatPosition(item.start)}${item.muted ? ' · Muted' : ''}</small></span>
+        <i aria-hidden="true"><b style="left:${100*item.start/duration}%;width:${100*(source?.bars ?? 1)*BEATS_BAR/duration}%"></b></i></button>`
+    }).join('')}</div>` : '<p class="beat-hint">Place a pattern to build the mix. Until then, the first pattern plays on its own.</p>'}
+    ${beatControls(placement ? 'placement' : 'place', placement?.id ?? '', placement ? 'Edit placement' : '',
+      `<label>Pattern<select name="pattern">${!patterns.some(item=>item.id===values.pattern) ? '<option selected disabled value="">Unavailable pattern</option>' : ''}
+      ${beatPatternOptions(patterns,values.pattern)}</select></label>` +
+      beatInput('start','Start tick',values.start,0,4294967295) +
+      beatInput('track','Track',values.track,1,16) +
+      (placement ? `<label class="beat-mute"><input name="muted" type="checkbox" ${values.muted ? 'checked' : ''}>Mute placement</label>`
+        : beatInput('repeat','Repeats',values.repeat,1,32)),
+      (placement ? '<button type="button" data-beats="placement-seek">Seek to start</button><button type="button" data-beats="placement-remove">Remove placement</button>'
+        : '<button type="button" data-beats="placement-here">Use playhead</button>'), placement ? 'Apply placement' : 'Place pattern')}
+  </section>`
+}
+
+function renderBeats() {
+  const stage = $('#beats-stage')
+  const visible = mode === 'audio' && audioView === 'beats'
+  stage.hidden = !visible
+  $('#audio-stage').dataset.view = audioView
+  $('#editor').dataset.audioView = audioView
+  for (const view of ['clips','beats']) $('#audio-view-' + view).setAttribute('aria-pressed', String(audioView === view))
+  if (!visible) return
+  $('#inspector').classList.remove('show')
+  const active = document.activeElement, activeId = stage.contains(active) && active.id
+  const focusedField = stage.contains(active) && active.form?.id && active.name ? [active.form.id, active.name] : null
+  const scroll = [...stage.querySelectorAll('.beat-grid-scroll')].map(node => node.scrollLeft)
+  const sequence = sequenceState(), pattern = activeBeatPattern()
+  if (beatPatternId !== pattern?.id) { beatPatternId = pattern?.id; beatBar = 0; beatNoteId = null }
+  if (pattern) beatBar = Math.min(beatBar, pattern.bars - 1)
+  const tempo = {bpm:sequence.bpm,swing:sequence.swing*100,...beatDraft('tempo')?.values}
+  const orphan = [...beatDrafts.values()].some(draft => beatMissingDraft(draft,sequence))
+  const patternFields = pattern && {...pattern,...beatDraft('pattern',pattern.id)?.values}
+  const settingsOpen = stage.querySelector('.beat-pattern-info')?.open
+  delete stage.dataset.step
+  stage.innerHTML = `<div class="beat-topline">
+    <div><h2>Beats</h2><p>Step sequencer and pattern playlist</p></div>
+    ${beatControls('tempo','','',beatInput('bpm','BPM',tempo.bpm,10,522,'any')+beatInput('swing','Swing %',tempo.swing,0,100,'any'))}
+  </div>
+  ${beatMessage ? `<p class="beat-status" role="status">${escape(beatMessage)}</p>` : ''}
+  ${orphan ? '<p class="beat-status">An item with unsaved edits was removed. <button type="button" data-beats="discard-missing">Discard unavailable drafts</button></p>' : ''}
+  ${!pattern ? `<div class="beat-empty"><h3>Create a pattern</h3><p>Start with one bar of drums, bass or keys.</p>
+    <button type="button" id="beats-pattern-add" class="cta" data-beats="pattern-add">New pattern</button></div>` : `
+    <input type="range" id="beats-scrub" aria-label="Scrub the mix" min="0" max="${audioLength()}" value="${audioPosition()}">
+    <section class="beat-card" aria-label="Pattern editor">
+      <div class="beat-pattern-nav">
+        <label>Pattern<select id="beats-pattern-select">${beatPatternOptions(sequence.patterns,pattern.id)}</select></label>
+        <button type="button" id="beats-pattern-add" data-beats="pattern-add">New pattern</button>
+        <label>Bar<select id="beats-bar">${Array.from({length:pattern.bars},(_,i)=>`<option value="${i}" ${i===beatBar?'selected':''}>${i+1}</option>`).join('')}</select></label>
+      </div>
+      <details class="beat-pattern-info" ${settingsOpen || beatDraft('pattern',pattern.id) ? 'open' : ''}>
+        <summary>Pattern settings</summary>
+        ${beatControls('pattern',pattern.id,'',`<label>Name<input name="name" value="${escape(patternFields.name)}" required></label>`+
+          beatInput('bars','Bars',patternFields.bars,1,16),`<button type="button" data-beats="pattern-remove" ${sequence.placements.some(item=>item.pattern===pattern.id)?'disabled title="Remove its playlist placements first"':''}>Remove pattern</button>`)}
+      </details>
+      <div class="beat-section-title"><h3>Drums</h3><small>16 steps · 1 bar</small></div>
+      ${beatGrid(pattern,false)}
+      <div class="beat-section-title beat-piano-controls"><h3>Piano roll</h3>
+        <label>Sound<select id="beats-voice"><option value="keys" ${beatVoice==='keys'?'selected':''}>Keys</option><option value="bass" ${beatVoice==='bass'?'selected':''}>Bass</option></select></label>
+        <label>Octave<select id="beats-octave">${Array.from({length:11},(_,i)=>`<option value="${i-1}" ${i-1===beatOctave?'selected':''}>${i-1}</option>`).join('')}</select></label></div>
+      ${beatGrid(pattern,true)}
+      ${beatNoteInspector(pattern)}
+    </section>
+    ${beatPlaylist(pattern,sequence)}`}`
+  stage.querySelectorAll('.beat-grid-scroll').forEach((node,index)=>{ node.scrollLeft=scroll[index] ?? 0 })
+  if (focusedField) document.getElementById(focusedField[0])?.elements[focusedField[1]]?.focus({preventScroll:true})
+  else if (activeId) document.getElementById(activeId)?.focus({preventScroll:true})
+  syncBeatsPlayhead()
+}
+
+function syncBeatsPlayhead() {
+  const scrub = $('#beats-scrub')
+  if (mode !== 'audio' || audioView !== 'beats' || !scrub) return
+  const position = audioPosition(), tick = beatTicks(position), pattern = activeBeatPattern()
+  if (document.activeElement !== scrub || audioPlayer) scrub.value = position
+  const {patterns,placements} = sequenceState()
+  const placed = placements.find(item => item.pattern === pattern.id && !item.muted &&
+    tick >= item.start && tick < item.start + pattern.bars*BEATS_BAR)
+  const local = placed ? tick - placed.start : !placements.length && patterns[0] === pattern ? tick : -1
+  const step = local >= beatBar*BEATS_BAR && local < (beatBar+1)*BEATS_BAR ? Math.floor(local/BEATS_STEP)%16 : -1
+  const stage = $('#beats-stage')
+  if (stage.dataset.step === String(step)) return
+  stage.dataset.step = step
+  stage.querySelectorAll('.beat-cell.is-playing').forEach(cell=>cell.classList.remove('is-playing'))
+  if (step >= 0) stage.querySelectorAll(`[data-step="${step}"]`).forEach(cell=>cell.classList.add('is-playing'))
+}
+
+function beatUniqueId(prefix, items) {
+  let number = 1
+  while (items.some(item => item.id === `${prefix}-${number}`)) number++
+  return `${prefix}-${number}`
+}
+
+async function applyBeats(changes, revision, success) {
+  if (mode !== 'audio' || audioView !== 'beats' || busy || revision !== doc.revision) return false
+  beatMessage = ''
+  const saved = await apply(changes, revision, error => { beatMessage = error })
+  if (saved) success?.()
+  renderBeats()
+  return saved
+}
+
+function beatFormDraft(form) {
+  const kind=form.dataset.beatForm, id=form.dataset.beatId, key=beatDraftKey(kind,id)
+  const old = beatDrafts.get(key)
+  const values = {...old?.values}
+  if (kind === 'place') values.pattern ??= form.elements.pattern.value
+  return {kind,id,key,revision:old?.revision ?? Number(form.dataset.revision),values}
+}
+
+function rememberBeatField(field) {
+  const form = field.closest('[data-beat-form]')
+  if (!form || !field.name) return
+  const draft = beatFormDraft(form)
+  draft.values[field.name] = field.type === 'checkbox' ? field.checked : field.value
+  beatDrafts.set(draft.key,draft)
+  form.querySelector('[data-beats=discard]').hidden = false
+}
+
+function submitBeatForm(event) {
+  const form = event.target.closest('[data-beat-form]')
+  if (!form) return
+  event.preventDefault()
+  const draft = beatFormDraft(form), {kind,id,key,revision} = draft, fields = form.elements
+  if (beatMissingDraft(draft)) return
+  const sequence = sequenceState(), pattern = activeBeatPattern(), note = activeBeatNote()
+  const value = name => fields.namedItem(name).valueAsNumber
+  let changes
+  if (kind === 'tempo') changes = [{op:'set_tempo',bpm:value('bpm'),swing:value('swing')/100}]
+  else if (kind === 'pattern' && pattern?.id === id) changes = [{op:'set_pattern',id,name:fields.name.value,bars:value('bars')}]
+  else if (kind === 'note' && note && beatDraftKey(pattern.id,note.id) === id) {
+    changes = [{op:'set_note',pattern:pattern.id,id:note.id,start:value('start'),length:value('length'),
+      voice:fields.voice.value,key:value('key'),velocity:value('velocity')/100,pan:value('pan')}]
+  } else if (kind === 'placement') changes = [{op:'set_placement',id,pattern:fields.pattern.value,start:value('start'),
+    track:value('track')-1,muted:fields.muted.checked}]
+  else if (kind === 'place') {
+    const ids = [...sequence.placements], bars = sequence.patterns.find(item=>item.id===fields.pattern.value)?.bars
+    if (!bars) return
+    changes = Array.from({length:value('repeat')},(_,i)=>{
+      const id = beatUniqueId('placement',ids)
+      ids.push({id})
+      return {op:'place_pattern',id,pattern:fields.pattern.value,start:value('start')+i*bars*BEATS_BAR,track:value('track')-1}
+    })
+  }
+  if (changes) applyBeats(changes,revision,()=>{
+    beatDrafts.delete(key)
+    if (kind==='place') beatPlacementId=changes[0]?.id
+  })
+}
+
+function beatMissingDraft(draft, sequence=sequenceState()) {
+  if(draft.kind==='pattern')return !sequence.patterns.some(item=>item.id===draft.id)
+  if (draft.kind==='place' || draft.kind==='placement') {
+    return draft.kind==='placement' && !sequence.placements.some(item=>item.id===draft.id) ||
+      draft.values.pattern && !sequence.patterns.some(item=>item.id===draft.values.pattern)
+  }
+  return draft.kind==='note'&&!sequence.patterns.some(item=>item.notes.some(note=>beatDraftKey(item.id,note.id)===draft.id))
+}
+
+function beatClick(event) {
+  const button = event.target.closest('[data-beats]')
+  if (!button || busy) return
+  const action=button.dataset.beats, pattern=activeBeatPattern(), sequence=sequenceState(), note=activeBeatNote()
+  const placement = sequence.placements.find(item=>item.id===beatPlacementId)
+  if (action === 'pattern-add') {
+    const id=beatUniqueId('pattern',sequence.patterns)
+    applyBeats([{op:'add_pattern',id,name:`Pattern ${id.split('-').at(-1)}`,bars:1}],doc.revision,()=>{
+      beatPatternId=id;beatBar=0;beatNoteId=null;beatFocus={}
+    })
+  } else if(action==='cell'&&pattern) {
+    beatFocus[button.dataset.grid]=button.id
+    if(button.dataset.note) { beatNoteId=button.dataset.note;renderBeats();return }
+    const id=beatUniqueId('note',pattern.notes), start=beatBar*BEATS_BAR+Number(button.dataset.step)*BEATS_STEP
+    applyBeats([{op:'add_note',pattern:pattern.id,id,voice:button.dataset.voice,start,length:BEATS_STEP,key:Number(button.dataset.key)}],
+      doc.revision,()=>{beatNoteId=id})
+  } else if (action === 'placement' || action === 'placement-new') {
+    beatPlacementId=action==='placement'?button.dataset.id:null
+    renderBeats()
+  } else if (action==='placement-here') {
+    const field=button.form.elements.start
+    field.value=Math.round(beatTicks(audioPosition()))
+    rememberBeatField(field)
+  } else if(action==='placement-seek'&&placement) seekAudio(beatSamples(placement.start))
+  else if(action==='discard-missing') {
+    for(const [key,draft] of beatDrafts) if(beatMissingDraft(draft,sequence)) beatDrafts.delete(key)
+    renderBeats()
+  } else if (action==='review'||action==='discard') {
+    const form=button.closest('[data-beat-form]'), target=beatFormDraft(form)
+    if(action==='discard')beatDrafts.delete(target.key)
+    else {target.revision=doc.revision;beatDrafts.set(target.key,target)}
+    beatMessage=''
+    renderBeats()
+  } else if(action==='note-remove'&&note) {
+    const key=beatDraftKey('note',beatDraftKey(pattern.id,note.id))
+    if(beatDrafts.has(key)){beatMessage='Discard the note draft before removing it.';renderBeats();return}
+    applyBeats([{op:'remove_note',pattern:pattern.id,id:note.id}],doc.revision,()=>{beatNoteId=null})
+  } else if(action==='pattern-remove'&&pattern) {
+    if(beatDraft('pattern',pattern.id)||[...beatDrafts.values()].some(draft=>draft.kind==='note'&&pattern.notes.some(n=>beatDraftKey(pattern.id,n.id)===draft.id))) {
+      beatMessage='Discard edits to this pattern before removing it.';renderBeats();return
+    }
+    applyBeats([{op:'remove_pattern',id:pattern.id}],doc.revision)
+  } else if(action==='placement-remove'&&placement) {
+    if(beatDraft('placement',placement.id)){beatMessage='Discard the placement draft before removing it.';renderBeats();return}
+    applyBeats([{op:'remove_placement',id:placement.id}],doc.revision,()=>{beatPlacementId=null})
+  }
+}
+
+function setupBeats() {
+  for (const view of ['clips','beats']) $('#audio-view-'+view).addEventListener('click',()=>setAudioView(view))
+  const stage=$('#beats-stage')
+  stage.addEventListener('click',beatClick)
+  stage.addEventListener('input',event=>{
+    if(event.target.id==='beats-scrub')seekAudio(event.target.valueAsNumber)
+    else rememberBeatField(event.target)
+  })
+  stage.addEventListener('submit',submitBeatForm)
+  stage.addEventListener('change',event=>{
+    const {id,value}=event.target
+    if(id==='beats-pattern-select'){beatPatternId=value;beatBar=0;beatNoteId=null;beatFocus={}}
+    else if(id==='beats-note-select')beatNoteId=value || null
+    else if(id==='beats-bar'){beatBar=Number(value);beatNoteId=null}
+    else if(id==='beats-voice'){beatVoice=value;beatFocus.piano=null}
+    else if(id==='beats-octave'){beatOctave=Number(value);beatFocus.piano=null}
+    else return
+    beatMessage=''
+    renderBeats()
+  })
+  stage.addEventListener('keydown',event=>{
+    const cell=event.target.closest('.beat-cell')
+    if(!cell)return
+    const delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key]
+    if(!delta)return
+    event.preventDefault();event.stopPropagation()
+    const {grid,row,step}=cell.dataset
+    const next=$(`#beats-${grid}-${Number(row)+delta[1]}-${Number(step)+delta[0]}`)
+    if(next){cell.tabIndex=-1;next.tabIndex=0;beatFocus[grid]=next.id;next.focus()}
+  })
 }
 
 function audioFiles() {
@@ -6606,8 +6981,13 @@ function audioStage() {
         <option value="8">8×</option><option value="16">16×</option><option value="64">64×</option>
       </select></label>
     </div>
+    <div class="audio-view-toggle" role="group" aria-label="Audio view">
+      <button type="button" id="audio-view-clips" aria-pressed="true">Clips</button>
+      <button type="button" id="audio-view-beats" aria-pressed="false">Beats</button>
+    </div>
+    <div id="beats-stage" hidden></div>
     <div id="audio-empty" class="audio-empty" hidden>
-      ${icon('waves')}<h2>No audio clips</h2>
+      ${icon('waves')}<h2>No recorded clips</h2>
       <p class="muted">Open audio as its own project or place it at the playhead.</p>
       ${audioFiles()}
     </div>
@@ -6869,8 +7249,9 @@ function renderAudioLanes() {
   const clips = audioClips(), end = audioLength(), selected = currentAudioClip()
   const lanes = $('#audio-lanes')
   const stage = $('#audio-stage')
-  $('#audio-empty').hidden = Boolean(clips.length)
-  $('#audio-arrangement').hidden = !clips.length
+  renderBeats()
+  $('#audio-empty').hidden = audioView === 'beats' || Boolean(clips.length)
+  $('#audio-arrangement').hidden = audioView === 'beats' || !clips.length
   for (const id of waveformCache.keys()) if (!clips.some(clip => clip.asset === id)) waveformCache.delete(id)
   lanes.innerHTML = clips.map(clip => `<div class="audio-lane">
     <button type="button" class="audio-wave ${clip.muted ? 'muted-clip' : ''}" data-action="audio-select:${escape(clip.id)}"
@@ -6926,6 +7307,7 @@ function syncAudioTransport() {
   split.title = clip?.locked ? 'Unlock this clip to split' : clip && clipHasDraft(clip)
     ? 'Apply or discard clip edits before splitting' : split.disabled ? 'Move the playhead inside the selected clip' : 'Split clip at playhead'
   $('#audio-zoom').disabled = !end
+  syncBeatsPlayhead()
 }
 
 function stopAudio(updateControls = true) {
@@ -7147,7 +7529,7 @@ async function loadAudioFile(event, place) {
       options.headers['X-Liris-Filename'] = encodeURIComponent(file.name)
       const created = await request('/import-' + format, options)
       if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
-      location.assign(created.url + boardHash('audio'))
+      location.assign(created.url + '#workspace=audio')
     } else {
       busy = placing = true
       connection('Placing audio…')
@@ -7160,8 +7542,12 @@ async function loadAudioFile(event, place) {
         say(error.message)
       }
       await reloadState()
-      if (placed && mode !== 'audio' && audioClips().some(clip => clip.id === placement.id)) {
-        changeView('audio', activeBoard().id, 'pushState')
+      if (placed && audioClips().some(clip => clip.id === placement.id)) {
+        if (mode === 'audio') setAudioView('clips')
+        else {
+          audioView = 'clips'
+          changeView('audio', activeBoard().id, 'pushState')
+        }
       }
       connection('Saved locally')
     }
@@ -12394,8 +12780,8 @@ function panels() {
       || (focused.closest('.layer-controls') ? controls?.querySelector('button:enabled') || controls : null)
     replacement?.focus({preventScroll: true})
   }
-  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? audioClips().length : mode === 'docs' ? (docsView === 'sheets' ? workbookSheets().length : paragraphs().length) : mode === 'sculpt' ? Number(Boolean(doc.sculpt)) : doc.layers.length
-  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? 'clip' : mode === 'docs' ? (docsView === 'sheets' ? 'sheet' : 'paragraph') : mode === 'sculpt' ? 'mesh' : 'layer'
+  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? (audioView === 'beats' ? sequenceState().patterns.length : audioClips().length) : mode === 'docs' ? (docsView === 'sheets' ? workbookSheets().length : paragraphs().length) : mode === 'sculpt' ? Number(Boolean(doc.sculpt)) : doc.layers.length
+  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? (audioView === 'beats' ? 'pattern' : 'clip') : mode === 'docs' ? (docsView === 'sheets' ? 'sheet' : 'paragraph') : mode === 'sculpt' ? 'mesh' : 'layer'
   $('#count').textContent = `${count} ${item}${count === 1 ? '' : item === 'mesh' ? 'es' : 's'}`
   syncBoard()
   $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
@@ -13753,6 +14139,7 @@ function update(next) {
     const initial = fragment()
     mode = initial.mode
     if (mode === 'docs') restoreSheetRoute()
+    if (mode === 'audio') restoreAudioView()
     boardId = initial.id
     if (mode === 'canvas') tool = 'hand'
     syncWorkspace()
@@ -14285,6 +14672,16 @@ function cliCommands(cli, filePath, shell) {
     return [
       commandFor('audio', 'import', 'new-audio.json', 'source.wav'),
       commandFor('audio', 'import', 'new-aiff.json', 'source.aiff'),
+      ...(audioView === 'beats' ? [
+        command('set-tempo', '--bpm', '120', '--swing', '0.2', '--if-revision', revision),
+        command('add-pattern', beatUniqueId('pattern', sequenceState().patterns), '--bars', '1', '--if-revision', revision),
+        ...(activeBeatPattern() ? [
+          command('add-note', activeBeatPattern().id, beatUniqueId('note', activeBeatPattern().notes),
+            '--voice', 'kick', '--start', '0', '--length', '24', '--if-revision', revision),
+          command('place-pattern', beatUniqueId('placement', sequenceState().placements), '--pattern', activeBeatPattern().id,
+            '--start', '0', '--if-revision', revision),
+        ] : []),
+      ] : []),
       command('place', nextAudioId(), 'source.wav', '--start', String(audioHead), '--if-revision', revision),
       ...(clip && !clip.locked ? [
         ...(clip.linked_layer ? [commandFor('video', 'unlink', filePath, clip.linked_layer, '--if-revision', revision)]

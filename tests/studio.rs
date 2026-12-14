@@ -7361,3 +7361,60 @@ fn studio_docs_format_range_guards_shared_style_edits() {
             .is_none()
     );
 }
+
+#[test]
+fn studio_audio_sequencer_shares_guarded_edits_and_bounce_with_cli() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"set_tempo","bpm":100},
+                {"op":"add_pattern","id":"riff"},
+                {"op":"add_note","pattern":"riff","id":"bass","voice":"bass","start":0,"key":36},
+                {"op":"place_pattern","id":"first","pattern":"riff","start":0}
+            ]}),
+        )
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(
+        state["audio"]["sequence"]["placements"][0]["pattern"],
+        "riff"
+    );
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"remove_placement","id":"first"}
+            ]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_placement","id":"first","muted":true},
+                {"op":"add_note","pattern":"riff","id":"bad","voice":"bass","start":1,"unknown":1}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), state);
+    let http = studio.get("/bounce.wav?revision=1");
+    http.assert_status(200);
+    assert!(http.headers.contains("content-type: audio/wav"));
+    let cli = workspace
+        .liris()
+        .args(["audio", "bounce", "main.json", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(http.body, cli.stdout);
+    assert!(cli.stdout[44..].iter().any(|byte| *byte != 0));
+    studio.get("/bounce.wav?revision=0").assert_status(409);
+}

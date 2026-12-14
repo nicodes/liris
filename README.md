@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 81bf118168b091e0444d9ea1776d75426f81381926fab1ab57b305b30d89e06d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cd78e432735f72541c2eaa5f600d2e5b41379aade77afd06151ca3258e4e3c6a -->
 
 # Liris
 
 Edit artwork, animate layers, mix audio, inspect 3D geometry and write documents in a local project from the shell or Studio.
 
-Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for WAV and AIFF clips, `liris sculpt` for meshes and `liris docs` for paragraphs. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for music patterns and WAV and AIFF clips, `liris sculpt` for meshes and `liris docs` for paragraphs. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
 
 ## Getting started
 
@@ -710,7 +710,7 @@ liris audio bounce sound.json mix.wav --start 3600 --end 12000
 liris audio place scene.json voice source.wav --start 0
 ```
 
-Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the last clip, including silence. Use `-` for WAV or AIFF input on standard input or bounce output on standard output. GIFs and animated PNGs are silent.
+Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the end of the longest clip or pattern arrangement, including silence. Use `-` for WAV or AIFF input on standard input or bounce output on standard output. GIFs and animated PNGs are silent.
 
 Use mono or stereo WAV or AIFF files up to 16 MiB, all at the same rate of 44.1 or 48 kHz. You can mix signed 16-bit PCM, signed 24-bit PCM and 32-bit IEEE float clips. Float samples must be finite. Extensible WAV input requires matching valid and container bit counts and a standard mono or stereo channel mask or an unspecified mask.
 
@@ -754,6 +754,36 @@ liris audio bounce sound.json faded.wav
 ```
 
 In Studio select a clip, set the fade lengths and curves, and choose **Apply fades**. To split, set the playhead inside the clip and choose **Split**. The original keeps its fade-in and the new clip keeps the fade-out. A cut through a fade shortens it to fit. Overlapping fades multiply. Use **Clear** or set a length of zero to remove a fade. Curve names are `linear` (default), `equal-power`, `s-curve`, `exponential` and `logarithmic`.
+
+### Make a beat with a piano line
+
+Choose **Audio → Beats** and click **New pattern**. Click steps to add drums. In the piano roll, choose **Keys** or **Bass** and click a pitch. Select an existing note to change its start, length, velocity or pan, or remove it. Use the note list to reach overlapping notes. In **Playlist**, set **Repeats** to 2 and click **Place pattern**. Play the mix or choose **Bounce mix**.
+
+This example builds one bar and places it twice. The final note edit changes both occurrences.
+
+```sh
+liris audio new groove.json
+liris audio set-tempo groove.json --bpm 120 --swing 0.5
+liris audio add-pattern groove.json loop --name 'After dark'
+liris audio add-note groove.json loop pulse --voice kick --start 0
+liris audio add-note groove.json loop accent --voice hat --start 24 --velocity 0.55
+liris audio add-note groove.json loop backbeat --voice snare --start 96
+liris audio add-note groove.json loop root --voice bass --start 0 --key 45 --length 72
+liris audio add-note groove.json loop melody --voice keys --key 64 --start 192 --length 96
+liris audio place-pattern groove.json first --pattern loop --start 0
+liris audio place-pattern groove.json second --pattern loop --start 384
+liris audio set-note groove.json loop melody --key 67 --pan 0.25 --if-revision 9
+liris audio inspect groove.json
+liris audio bounce groove.json groove.wav
+```
+
+Note and placement positions count ticks from zero. A quarter note lasts 96 ticks, a sixteenth lasts 24 and a bar of 4/4 lasts 384. The example produces four seconds at 120 BPM. Swing delays the second sixteenth of each pair by up to eight ticks. At 50% the hat moves from tick 24 to tick 28 in each bar. Only exact offbeats move. Notes must fit in their pattern before swing. A delayed note can ring across a placement boundary until the arrangement ends.
+
+Tempo accepts 10 to 522 BPM. CLI swing and velocity run from 0 to 1. Studio shows percentages. Pan ranges from −1 on the left to 1 on the right. Keys and bass use MIDI pitches 0 to 127, with 69 for A at 440 Hz. The three drum sounds have fixed timbres. All five voices are synthesized locally. Note IDs belong to their pattern. Inspect `audio.sequence` for the saved patterns, notes and placements.
+
+Without placements, the first pattern plays. Once you place a pattern, all unmuted placements play alongside recorded clips. Overlapping sounds mix together. Use `set-placement` to move or mute one occurrence. CLI tracks 0 through 15 correspond to tracks 1 through 16 in Studio. Remove placements before removing a pattern. A new sequence uses the existing project sample rate or starts at 48 kHz.
+
+A sequence holds up to 32 patterns of 1 to 16 bars each, 4,096 notes in total and 128 placements. Playback allows up to 65,536 sounding notes after repetition and 32 million sample frames summed over those notes. The project audio duration limit also applies. WAV, AIFF and QuickTime mixes include the sequence. OTIO and FCPXML exports reject projects containing patterns.
 
 ### Export audio by video frame
 

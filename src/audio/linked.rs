@@ -126,10 +126,7 @@ impl Document {
         clip.id.clone_from(&layer.id);
         timing.apply(&mut clip);
         clip.validate()?;
-        let audio = self.audio.get_or_insert_with(|| Audio {
-            sample_rate,
-            clips: Vec::new(),
-        });
+        let audio = self.audio.get_or_insert_with(|| Audio::new(sample_rate));
         if audio.sample_rate != sample_rate {
             return Err(format!(
                 "MOV audio sample rate {sample_rate} does not match project rate {}; use silent placement",
@@ -545,10 +542,9 @@ impl Document {
         };
         timing.apply(&mut clip);
         clip.validate()?;
-        let audio = self.audio.get_or_insert_with(|| Audio {
-            sample_rate: source_audio.sample_rate,
-            clips: Vec::new(),
-        });
+        let audio = self
+            .audio
+            .get_or_insert_with(|| Audio::new(source_audio.sample_rate));
         if audio.sample_rate != source_audio.sample_rate {
             return Err("OTIO WAV sample rates do not match".into());
         }

@@ -460,6 +460,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "OUTPUT|- [--format txt|md|docx|csv|tsv|xlsx] [--sheet ID]",
             "story.json story.md --format md".into(),
         ),
+        "new" if workspace == Workspace::Audio => (
+            vec![],
+            vec![dimension("width", false), dimension("height", false)],
+            "[--width N --height N]",
+            "song.json".into(),
+        ),
         "new" if workspace == Workspace::Photo => (
             vec![],
             vec![dimension("width", true), dimension("height", true),
@@ -1185,7 +1191,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .into(),
         ),
         "help" => (vec![], vec![], "", String::new()),
-        _ => return Err(workspace.unknown_verb(verb)),
+        _ => audio::sequence_command(verb)
+            .map(|command| command.describe())
+            .ok_or_else(|| workspace.unknown_verb(verb))?,
     };
     let mut positionals = Vec::new();
     if !matches!(verb, "describe" | "help") {
@@ -1224,7 +1232,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     });
     if matches!(
         verb,
-        "set" | "set-board" | "set-clip" | "set-paragraph" | "set-mesh"
+        "set"
+            | "set-board"
+            | "set-clip"
+            | "set-paragraph"
+            | "set-mesh"
+            | "set-tempo"
+            | "set-pattern"
+            | "set-note"
+            | "set-placement"
     ) {
         description["minimum_edit_options"] = json!(1);
     }
@@ -1736,6 +1752,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             ]);
             description["file_response"] = json!(["revision", "output", "format", "bytes"]);
         }
+        "new" if workspace == Workspace::Audio => {
+            description["behavior"] = json!(
+                "Creates a blank shared project. The artwork dimensions default to 1920 by 1080. The first sequencer edit creates an audio session at 48 kHz when no session exists."
+            );
+        }
         "import" | "place" if workspace == Workspace::Audio => {
             description["format"] = json!(
                 "Mono or stereo signed PCM16, signed PCM24, or IEEE float32 WAV or AIFF/AIFF-C at 44.1 or 48 kHz"
@@ -2165,6 +2186,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "fade_clip",
                 "set_clip",
                 "remove_clip",
+                "set_tempo",
+                "add_pattern",
+                "set_pattern",
+                "remove_pattern",
+                "add_note",
+                "set_note",
+                "remove_note",
+                "place_pattern",
+                "set_placement",
+                "remove_placement",
                 "add_paragraph",
                 "set_paragraph",
                 "format_text",
@@ -2213,6 +2244,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             && matches!(verb, "inspect" | "apply"))
     {
         description["linked_clips"] = video::link_help();
+    }
+    if workspace == Workspace::Audio
+        && (audio::sequence_command(verb).is_some()
+            || matches!(verb, "new" | "apply" | "inspect" | "bounce"))
+    {
+        description["sequencer"] = audio::sequence_help();
     }
     Ok(description)
 }
@@ -2349,6 +2386,7 @@ fn help(workspace: Workspace) -> Value {
         );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Audio {
+        help["sequencer"] = audio::sequence_help();
         help["audio_options"] = json!(
             "Use integer sample frames, with inclusive start and exclusive end. Imported audio stays embedded as WAV. Use split-clip and fade-clip for clip boundaries and fades. Bounce mixes to stereo WAV or AIFF with --bit-depth 16, 24 or 32f."
         );
@@ -2661,10 +2699,13 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("remove-board", [id]) => json!({"id":id}),
         _ => {
-            return Err(format!(
-                "Unknown command or arguments for {op}. Run liris {} help",
-                workspace.name()
-            ));
+            let command = audio::sequence_command(op).ok_or_else(|| {
+                format!(
+                    "Unknown command or arguments for {op}. Run liris {} help",
+                    workspace.name()
+                )
+            })?;
+            command.edit(a)?
         }
     };
     v["op"] = json!(op.replace('-', "_"));
@@ -3019,7 +3060,11 @@ fn run() -> Result<Option<Value>> {
         return docs_cli::import_sheet(&project, &input).map(Some);
     }
     let mut expected = None;
-    let revision_index = if matches!(op.as_str(), "align" | "distribute") {
+    let revision_index = if let Some(command) = audio::sequence_command(&op) {
+        (command.position_count()..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else if matches!(op.as_str(), "align" | "distribute") {
         (arrange_cli::option_start(&input)..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
@@ -3119,6 +3164,8 @@ fn run() -> Result<Option<Value>> {
     if creates_project {
         let document = if op == "new" && workspace == Workspace::Docs {
             docs_cli::new(args)?
+        } else if op == "new" && workspace == Workspace::Audio && args.is_empty() {
+            Document::new(1920, 1080)?
         } else if op == "new" && workspace == Workspace::Photo {
             photo::new_document(&project, args)?
         } else if op == "new" {

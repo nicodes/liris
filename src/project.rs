@@ -486,7 +486,7 @@ impl TryFrom<Vec<Value>> for EditBatch {
             .into_iter()
             .enumerate()
             .map(|(index, value)| {
-                Change::deserialize(value).map_err(|error| {
+                Change::parse(&value).map_err(|error| {
                     ProjectError::InvalidEdit(format!("change {}: {error}", index + 1))
                 })
             })

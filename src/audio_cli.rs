@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::Result;
 
 pub(super) const VERBS: &[&str] = &[
+    "new",
     "import",
     "place",
     "inspect",
@@ -22,6 +23,16 @@ pub(super) const VERBS: &[&str] = &[
     "fade-clip",
     "set-clip",
     "remove-clip",
+    "set-tempo",
+    "add-pattern",
+    "set-pattern",
+    "remove-pattern",
+    "add-note",
+    "set-note",
+    "remove-note",
+    "place-pattern",
+    "set-placement",
+    "remove-placement",
     "bounce",
     "apply",
     "undo",
@@ -348,4 +359,210 @@ fn read_audio(source: &str) -> Result<Vec<u8>> {
         let file = File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
         read(file)
     }
+}
+
+type OptionSpec = (&'static str, &'static str, bool);
+
+pub(super) struct SequenceCommand {
+    positions: &'static [&'static str],
+    options: Vec<OptionSpec>,
+    syntax: &'static str,
+    example: &'static str,
+    requires_option: bool,
+}
+
+pub(super) fn sequence_command(verb: &str) -> Option<SequenceCommand> {
+    let pattern_opts = [
+        ("name", "string", false),
+        ("bars", "integer-1-through-16", false),
+    ];
+    let note_opts = |required| {
+        [
+            ("voice", "kick|snare|hat|bass|keys", required),
+            ("start", "tick", required),
+            ("length", "positive-ticks", false),
+            ("key", "midi-key-0-through-127", false),
+            ("velocity", "number-0-through-1", false),
+            ("pan", "number-minus-1-through-1", false),
+        ]
+    };
+    let placement_opts = |required| {
+        [
+            ("pattern", "pattern-id", required),
+            ("start", "tick", required),
+            ("track", "integer-0-through-15", false),
+            ("muted", "true|false", false),
+        ]
+    };
+    let (positions, options, syntax, example, requires_option): (
+        &[&str],
+        Vec<OptionSpec>,
+        _,
+        _,
+        _,
+    ) = match verb {
+        "set-tempo" => (
+            &[],
+            vec![
+                ("bpm", "number-10-through-522", false),
+                ("swing", "number-0-through-1", false),
+            ],
+            "[--bpm N] [--swing N]",
+            "--bpm 108 --swing 0.25",
+            true,
+        ),
+        "add-pattern" => (
+            &["id"],
+            pattern_opts.to_vec(),
+            "ID [--name NAME] [--bars N]",
+            "intro --name Intro --bars 2",
+            false,
+        ),
+        "set-pattern" => (
+            &["id"],
+            pattern_opts.to_vec(),
+            "ID [--name NAME] [--bars N]",
+            "intro --bars 4",
+            true,
+        ),
+        "remove-pattern" => (&["id"], vec![], "ID", "intro", false),
+        "add-note" => (
+            &["pattern", "id"],
+            note_opts(true).to_vec(),
+            "PATTERN ID --voice VOICE --start TICK [--length TICKS] [--key N] [--velocity N] [--pan N]",
+            "intro hit --voice kick --start 0",
+            false,
+        ),
+        "set-note" => (
+            &["pattern", "id"],
+            note_opts(false).to_vec(),
+            "PATTERN ID [--voice VOICE] [--start TICK] [--length TICKS] [--key N] [--velocity N] [--pan N]",
+            "intro hit --velocity 0.7",
+            true,
+        ),
+        "remove-note" => (&["pattern", "id"], vec![], "PATTERN ID", "intro hit", false),
+        "place-pattern" => (
+            &["id"],
+            placement_opts(true).to_vec(),
+            "ID --pattern PATTERN --start TICK [--track N] [--muted BOOL]",
+            "opening --pattern intro --start 0",
+            false,
+        ),
+        "set-placement" => (
+            &["id"],
+            placement_opts(false).to_vec(),
+            "ID [--pattern PATTERN] [--start TICK] [--track N] [--muted BOOL]",
+            "opening --muted true",
+            true,
+        ),
+        "remove-placement" => (&["id"], vec![], "ID", "opening", false),
+        _ => return None,
+    };
+    Some(SequenceCommand {
+        positions,
+        options,
+        syntax,
+        example,
+        requires_option,
+    })
+}
+
+impl SequenceCommand {
+    pub(super) fn position_count(&self) -> usize {
+        self.positions.len()
+    }
+
+    pub(super) fn describe(&self) -> (Vec<Value>, Vec<Value>, &'static str, String) {
+        (
+            self.positions
+                .iter()
+                .map(|&name| crate::argument(name, "sequencer-id", true))
+                .collect(),
+            self.options
+                .iter()
+                .map(|&(name, kind, required)| crate::option(name, kind, required))
+                .collect(),
+            self.syntax,
+            format!("song.json {}", self.example),
+        )
+    }
+
+    pub(super) fn edit(&self, args: &[String]) -> Result<Value> {
+        let (positionals, flags) = args
+            .split_at_checked(self.position_count())
+            .ok_or("Missing sequencer ID")?;
+        if !flags.len().is_multiple_of(2) || (self.requires_option && flags.is_empty()) {
+            return Err("Provide a value for each sequence edit option".into());
+        }
+        let mut edit = json!({});
+        for (&name, value) in self.positions.iter().zip(positionals) {
+            edit[name] = json!(value);
+        }
+        for pair in flags.chunks_exact(2) {
+            let flag = pair[0].strip_prefix("--").unwrap_or_default();
+            let raw = pair[1].as_str();
+            if !self.options.iter().any(|&(option, _, _)| option == flag)
+                || edit.get(flag).is_some()
+            {
+                return Err(format!("Unknown or duplicate option {}", pair[0]));
+            }
+            edit[flag] = match flag {
+                "bpm" | "swing" | "velocity" | "pan" => {
+                    let value = raw
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or_else(|| format!("--{flag} requires a finite number"))?;
+                    json!(value)
+                }
+                "bars" | "start" | "length" | "key" | "track" => json!(
+                    raw.parse::<u32>()
+                        .map_err(|_| format!("--{flag} requires a nonnegative integer"))?
+                ),
+                "muted" => json!(
+                    raw.parse::<bool>()
+                        .map_err(|_| "--muted requires true or false")?
+                ),
+                _ => json!(raw),
+            };
+        }
+        for &(flag, _, required) in &self.options {
+            if required && edit.get(flag).is_none() {
+                return Err(format!("Missing --{flag}"));
+            }
+        }
+        Ok(edit)
+    }
+}
+
+pub(super) fn sequence_help() -> Value {
+    json!({
+        "state":"audio.sequence",
+        "operations":["set_tempo","add_pattern","set_pattern","remove_pattern","add_note","set_note","remove_note","place_pattern","set_placement","remove_placement"],
+        "ticks_per_quarter":liris::SEQUENCE_TICKS_PER_QUARTER,
+        "ticks_per_bar":liris::SEQUENCE_TICKS_PER_BAR,
+        "defaults":{"sample_rate":48000,"bpm":120,"swing":0,"bars":1,"length":24,"key":60,"velocity":0.78,"pan":0,"track":0,"muted":false},
+        "limits":{
+            "bpm":[10,522], "swing":[0,1], "bars":[1,liris::SEQUENCE_MAX_BARS],
+            "key":[0,127], "velocity":[0,1], "pan":[-1,1], "track":[0,15],
+            "maximum_patterns":liris::SEQUENCE_MAX_PATTERNS,
+            "maximum_notes_total":liris::SEQUENCE_MAX_NOTES,
+            "maximum_placements":liris::SEQUENCE_MAX_PLACEMENTS,
+            "maximum_name_utf8_bytes":liris::SEQUENCE_MAX_NAME_BYTES,
+            "maximum_expanded_events":liris::SEQUENCE_MAX_EXPANDED_EVENTS,
+            "maximum_total_event_sample_frames":liris::SEQUENCE_MAX_EVENT_FRAMES,
+            "maximum_sample_endpoint":liris::AUDIO_MAX_END
+        },
+        "work_budget":"Counts nonzero-velocity notes in unmuted placements or in the auditioned pattern. Sums their rendered lengths in sample frames, including overlaps.",
+        "voices":["kick","snare","hat","bass","keys"],
+        "pitch":"Kick, snare, and hat use fixed drum timbres. Bass and keys use MIDI key to set pitch.",
+        "swing":"Pattern-local ticks at 24 modulo 48 delay by round(8 × swing) ticks. Swing can carry the end of a note past a placement boundary, up to the end of the arrangement.",
+        "bounce":"Without placements, bounce auditions the first pattern. With placements, bounce mixes all unmuted placements plus sample clips, retaining the duration of muted placements.",
+        "batch_example":[
+            {"op":"set_tempo","bpm":108,"swing":0.25},
+            {"op":"add_pattern","id":"intro","bars":2},
+            {"op":"add_note","pattern":"intro","id":"first","voice":"kick","start":0},
+            {"op":"place_pattern","id":"opening","pattern":"intro","start":0,"track":0}
+        ]
+    })
 }

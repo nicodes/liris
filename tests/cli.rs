@@ -13084,3 +13084,131 @@ fn docs_xlsx_exports_shared_styles_on_blank_cells_and_spill_outputs() {
     let rels = part("xl/_rels/workbook.xml.rels");
     assert!(rels.contains(r#"Id="rId3""#) && rels.contains(r#"Id="rId4""#));
 }
+
+#[test]
+fn audio_sequencer_edits_round_trip_and_bounce_without_sample_assets() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    assert_eq!(audio(&["new", PROJECT])["revision"], 0);
+    audio(&["set-tempo", PROJECT, "--bpm", "120", "--swing", "0.5"]);
+    audio(&["add-pattern", PROJECT, "verse", "--name", "Verse"]);
+    audio(&[
+        "add-note",
+        PROJECT,
+        "verse",
+        "hit",
+        "--voice",
+        "kick",
+        "--start",
+        "24",
+        "--if-revision",
+        "2",
+    ]);
+    let state = audio(&["inspect", PROJECT]);
+    let seq = &state["audio"]["sequence"];
+    assert_eq!(state["audio"]["sample_rate"], 48_000);
+    assert_eq!(seq["patterns"][0]["notes"][0]["length"], 24);
+    let help = audio(&["describe", "add-note"]);
+    let sequencer = &help["sequencer"];
+    assert_eq!(sequencer["ticks_per_quarter"], 96);
+    assert_eq!(sequencer["limits"]["maximum_name_utf8_bytes"], 256);
+    assert_eq!(sequencer["limits"]["maximum_expanded_events"], 65_536);
+    assert_eq!(
+        sequencer["limits"]["maximum_total_event_sample_frames"],
+        32_000_000
+    );
+    let auditions = workspace
+        .workspace_command("audio", &["bounce", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(
+        auditions.status.success(),
+        "{}",
+        String::from_utf8_lossy(&auditions.stderr)
+    );
+    assert_eq!(&auditions.stdout[..4], b"RIFF");
+    let samples = &auditions.stdout[44..];
+    assert_eq!(samples.len(), 96_000 * 4);
+    assert!(samples[..7_000 * 4].iter().all(|byte| *byte == 0));
+    assert!(samples[7_000 * 4..].iter().any(|byte| *byte != 0));
+
+    audio(&[
+        "place-pattern",
+        PROJECT,
+        "first",
+        "--pattern",
+        "verse",
+        "--start",
+        "384",
+        "--muted",
+        "true",
+    ]);
+    let placed = audio(&["inspect", PROJECT]);
+    assert_eq!(placed["audio"]["sequence"]["placements"][0]["start"], 384);
+    for args in [
+        vec!["remove-pattern", PROJECT, "verse"],
+        vec!["set-note", PROJECT, "verse", "hit", "--velocity", "2"],
+        vec![
+            "set-placement",
+            PROJECT,
+            "first",
+            "--track",
+            "1",
+            "--if-revision",
+            "3",
+        ],
+        vec!["set-tempo", PROJECT, "--swing", "0.4", "--swing", "0.6"],
+        vec![
+            "apply",
+            PROJECT,
+            r#"[{"op":"set_note","pattern":"verse","id":"hit","pan":-1},{"op":"set_tempo","bpm":null}]"#,
+        ],
+    ] {
+        workspace.workspace_fails("audio", &args);
+    }
+    assert_eq!(audio(&["inspect", PROJECT]), placed);
+    let muted = workspace
+        .workspace_command("audio", &["bounce", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(muted.status.success());
+    assert_eq!(muted.stdout.len(), 44 + 192_000 * 4);
+    assert!(muted.stdout[44..].iter().all(|byte| *byte == 0));
+    audio(&["undo", PROJECT]);
+    assert_eq!(
+        audio(&["inspect", PROJECT])["audio"]["sequence"],
+        seq.clone()
+    );
+    audio(&["set-pattern", PROJECT, "verse", "--name", "Lead"]);
+    audio(&["set-note", PROJECT, "verse", "hit", "--pan", "-0.5"]);
+    audio(&[
+        "place-pattern",
+        PROJECT,
+        "first",
+        "--pattern",
+        "verse",
+        "--start",
+        "0",
+    ]);
+    audio(&[
+        "set-placement",
+        PROJECT,
+        "first",
+        "--track",
+        "2",
+        "--muted",
+        "false",
+    ]);
+    let edited = audio(&["inspect", PROJECT]);
+    let edited = &edited["audio"]["sequence"];
+    assert_eq!(edited["patterns"][0]["name"], "Lead");
+    assert_eq!(edited["patterns"][0]["notes"][0]["pan"], -0.5);
+    assert_eq!(edited["placements"][0]["track"], 2);
+    audio(&["remove-placement", PROJECT, "first"]);
+    audio(&["remove-note", PROJECT, "verse", "hit"]);
+    assert_eq!(
+        audio(&["inspect", PROJECT])["audio"]["sequence"]["patterns"][0]["notes"],
+        json!([])
+    );
+    audio(&["remove-pattern", PROJECT, "verse"]);
+}

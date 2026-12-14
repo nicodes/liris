@@ -13,6 +13,14 @@ mod linked;
 pub(crate) use linked::ImportedAudio;
 pub(crate) use linked::LinkedAudioEdit;
 mod pool;
+mod sequence;
+use sequence::Sequence;
+pub(crate) use sequence::SequenceEdit;
+pub use sequence::{
+    SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS,
+    SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS,
+    SEQUENCE_TICKS_PER_BAR, SEQUENCE_TICKS_PER_QUARTER,
+};
 mod wav;
 
 use fade::{Fade, WINDOW_FRAMES};
@@ -38,6 +46,12 @@ pub const AUDIO_MAX_GAIN_DB: f64 = 36.0;
 pub(crate) struct Audio {
     pub(super) sample_rate: u32,
     clips: Vec<Clip>,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    sequence: Option<Sequence>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -155,6 +169,14 @@ fn validate_id(id: &str) -> Result<(), String> {
 }
 
 impl Audio {
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            sample_rate,
+            clips: Vec::new(),
+            sequence: None,
+        }
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         if !matches!(self.sample_rate, 44_100 | 48_000) {
             return Err("audio sample rate must be 44.1 or 48 kHz".into());
@@ -168,6 +190,9 @@ impl Audio {
             if !ids.insert(&clip.id) {
                 return Err(format!("duplicate audio clip ID {:?}", clip.id));
             }
+        }
+        if let Some(sequence) = &self.sequence {
+            sequence.end(self.sample_rate)?;
         }
         Ok(())
     }
@@ -313,18 +338,14 @@ impl Document {
     }
 
     pub(crate) fn start_empty_otio_audio(&mut self, sample_rate: u32) {
-        self.audio = Some(Audio {
-            sample_rate,
-            clips: Vec::new(),
-        });
+        self.audio = Some(Audio::new(sample_rate));
     }
 
     pub(super) fn apply_wav(&mut self, placement: WavPlacement) -> Result<(), String> {
         let WavPlacement { clip, wave } = placement;
-        let audio = self.audio.get_or_insert_with(|| Audio {
-            sample_rate: wave.format.sample_rate,
-            clips: Vec::new(),
-        });
+        let audio = self
+            .audio
+            .get_or_insert_with(|| Audio::new(wave.format.sample_rate));
         if audio.sample_rate != wave.format.sample_rate {
             return Err(format!(
                 "WAV sample rate {} does not match project rate {}",
@@ -550,7 +571,21 @@ impl Document {
     ) -> Result<Vec<u8>, String> {
         let audio = self.audio.as_ref().ok_or("document has no audio session")?;
         let start = start.unwrap_or(0);
-        let end = end.unwrap_or_else(|| audio.clips.iter().map(Clip::end).max().unwrap_or(0));
+        let sequence_end = audio
+            .sequence
+            .as_ref()
+            .map(|sequence| sequence.end(audio.sample_rate))
+            .transpose()?
+            .unwrap_or(0);
+        let end = end.unwrap_or_else(|| {
+            audio
+                .clips
+                .iter()
+                .map(Clip::end)
+                .max()
+                .unwrap_or(0)
+                .max(sequence_end)
+        });
         if start >= end || end > AUDIO_MAX_END {
             return Err(format!(
                 "bounce requires start before end, within {AUDIO_MAX_END} sample frames"
@@ -568,6 +603,11 @@ impl Document {
                 depth.as_str()
             ));
         }
+        let mut patterns = audio
+            .sequence
+            .as_ref()
+            .map(|sequence| sequence.mixer(audio.sample_rate, start, end))
+            .transpose()?;
         let mut clips = Vec::new();
         for clip in audio
             .clips
@@ -619,6 +659,9 @@ impl Document {
                         add_faded_samples(destination, samples, clip, gain, block, first);
                     }
                 }
+            }
+            if let Some(patterns) = &mut patterns {
+                patterns.mix(block, mix);
             }
             let start = output.len();
             for sample in mix.iter().flatten() {

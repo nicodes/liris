@@ -102,7 +102,7 @@ impl InterchangeFormat {
             "media_type":INTERCHANGE_MEDIA_TYPE,
             "maximum_bytes":liris::INTERCHANGE_MAX_BYTES,
             "contents":contents,
-            "scope":"Exports saved straight cuts of timed image sequences at the origin that match viewport dimensions, plus compatible linked or independent audio. Uses the entire timeline. Unsupported artwork, motion, compositing or audio settings fail the export.",
+            "scope":"Exports saved straight cuts of timed image sequences at the origin that match viewport dimensions, plus compatible linked or independent audio. Uses the entire timeline. Projects with audio patterns cannot export editable timelines. WAV bounce and QuickTime rendering with audio include the saved mix. Unsupported artwork, motion, compositing or audio settings fail the export.",
             "output":"Use a .zip destination or - for ZIP bytes on stdout. File export refuses existing destinations.",
             "file_response":["revision","output","bytes","format"]
         })

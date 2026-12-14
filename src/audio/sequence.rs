@@ -1,0 +1,774 @@
+//! Native editable note patterns on a 96 PPQ musical clock.
+
+use std::{collections::HashSet, sync::OnceLock};
+
+use serde::{Deserialize, Serialize};
+
+use super::{AUDIO_MAX_END, Audio, Document};
+use crate::{present, valid_layer_id};
+
+mod synth;
+use synth::Event;
+pub(super) use synth::PatternMixer;
+
+pub const SEQUENCE_TICKS_PER_QUARTER: u32 = 96;
+pub const SEQUENCE_TICKS_PER_BAR: u32 = 384;
+pub const SEQUENCE_MAX_PATTERNS: usize = 32;
+pub const SEQUENCE_MAX_NOTES: usize = 4096;
+pub const SEQUENCE_MAX_PLACEMENTS: usize = 128;
+pub const SEQUENCE_MAX_EXPANDED_EVENTS: usize = 65_536;
+pub const SEQUENCE_MAX_EVENT_FRAMES: u64 = 32_000_000;
+pub const SEQUENCE_MAX_BARS: u32 = 16;
+pub const SEQUENCE_MAX_NAME_BYTES: usize = 256;
+const TRACKS: u32 = 16;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Voice {
+    Kick,
+    Snare,
+    Hat,
+    Bass,
+    Keys,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    id: String,
+    voice: Voice,
+    start: u32,
+    length: u32,
+    key: u8,
+    velocity: f64,
+    pan: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Pattern {
+    id: String,
+    name: String,
+    bars: u32,
+    notes: Vec<Note>,
+}
+
+impl Pattern {
+    fn ticks(&self) -> u32 {
+        self.bars * SEQUENCE_TICKS_PER_BAR
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Placement {
+    id: String,
+    pattern: String,
+    track: u32,
+    start: u32,
+    muted: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Sequence {
+    bpm: f64,
+    swing: f64,
+    patterns: Vec<Pattern>,
+    placements: Vec<Placement>,
+    #[serde(skip)]
+    end: OnceLock<Result<u32, String>>,
+}
+
+impl Default for Sequence {
+    fn default() -> Self {
+        Self {
+            bpm: 120.0,
+            swing: 0.0,
+            patterns: Vec::new(),
+            placements: Vec::new(),
+            end: OnceLock::new(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum SequenceEdit {
+    SetTempo {
+        #[serde(default, deserialize_with = "present")]
+        bpm: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        swing: Option<f64>,
+    },
+    AddPattern {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        bars: Option<u32>,
+    },
+    SetPattern {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        bars: Option<u32>,
+    },
+    RemovePattern {
+        id: String,
+    },
+    AddNote {
+        pattern: String,
+        id: String,
+        voice: Voice,
+        start: u32,
+        #[serde(default, deserialize_with = "present")]
+        length: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        key: Option<u8>,
+        #[serde(default, deserialize_with = "present")]
+        velocity: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        pan: Option<f64>,
+    },
+    SetNote {
+        pattern: String,
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        voice: Option<Voice>,
+        #[serde(default, deserialize_with = "present")]
+        start: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        length: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        key: Option<u8>,
+        #[serde(default, deserialize_with = "present")]
+        velocity: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        pan: Option<f64>,
+    },
+    RemoveNote {
+        pattern: String,
+        id: String,
+    },
+    PlacePattern {
+        id: String,
+        pattern: String,
+        start: u32,
+        #[serde(default, deserialize_with = "present")]
+        track: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        muted: Option<bool>,
+    },
+    SetPlacement {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        pattern: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        start: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        track: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        muted: Option<bool>,
+    },
+    RemovePlacement {
+        id: String,
+    },
+}
+
+struct ScheduledNote<'a> {
+    note: &'a Note,
+    start: u32,
+    length: u32,
+}
+
+impl Document {
+    pub(crate) fn edit_sequence(&mut self, edit: SequenceEdit) -> Result<(), String> {
+        let rate = self
+            .audio
+            .as_ref()
+            .map_or(48_000, |audio| audio.sample_rate);
+        let mut sequence = self
+            .audio
+            .as_ref()
+            .and_then(|audio| audio.sequence.clone())
+            .unwrap_or_default();
+        sequence.end.take();
+        sequence.edit(edit)?;
+        sequence.end(rate)?;
+        self.audio.get_or_insert_with(|| Audio::new(rate)).sequence = Some(sequence);
+        Ok(())
+    }
+
+    pub(crate) fn has_sequence_patterns(&self) -> bool {
+        self.audio
+            .as_ref()
+            .and_then(|audio| audio.sequence.as_ref())
+            .is_some_and(|sequence| !sequence.patterns.is_empty())
+    }
+}
+
+impl Sequence {
+    fn pattern_index(&self, id: &str) -> Result<usize, String> {
+        self.patterns
+            .iter()
+            .position(|pattern| pattern.id == id)
+            .ok_or_else(|| format!("unknown pattern {id:?}"))
+    }
+
+    fn placement_index(&self, id: &str) -> Result<usize, String> {
+        self.placements
+            .iter()
+            .position(|placement| placement.id == id)
+            .ok_or_else(|| format!("unknown placement {id:?}"))
+    }
+
+    fn edit(&mut self, edit: SequenceEdit) -> Result<(), String> {
+        match edit {
+            SequenceEdit::SetTempo { bpm, swing } => {
+                if bpm.is_none() && swing.is_none() {
+                    return Err("set_tempo requires bpm or swing".into());
+                }
+                self.bpm = bpm.unwrap_or(self.bpm);
+                self.swing = swing.unwrap_or(self.swing);
+            }
+            SequenceEdit::AddPattern { id, name, bars } => {
+                self.patterns.push(Pattern {
+                    name: name.unwrap_or_else(|| id.clone()),
+                    id,
+                    bars: bars.unwrap_or(1),
+                    notes: Vec::new(),
+                });
+            }
+            SequenceEdit::SetPattern { id, name, bars } => {
+                if name.is_none() && bars.is_none() {
+                    return Err("set_pattern requires name or bars".into());
+                }
+                let index = self.pattern_index(&id)?;
+                let pattern = &mut self.patterns[index];
+                if let Some(name) = name {
+                    pattern.name = name;
+                }
+                if let Some(bars) = bars {
+                    pattern.bars = bars;
+                }
+            }
+            SequenceEdit::RemovePattern { id } => {
+                let index = self.pattern_index(&id)?;
+                if self
+                    .placements
+                    .iter()
+                    .any(|placement| placement.pattern == id)
+                {
+                    return Err(format!("pattern {id:?} is in use by a placement"));
+                }
+                self.patterns.remove(index);
+            }
+            SequenceEdit::AddNote {
+                pattern,
+                id,
+                voice,
+                start,
+                length,
+                key,
+                velocity,
+                pan,
+            } => {
+                let index = self.pattern_index(&pattern)?;
+                self.patterns[index].notes.push(Note {
+                    id,
+                    voice,
+                    start,
+                    length: length.unwrap_or(24),
+                    key: key.unwrap_or(60),
+                    velocity: velocity.unwrap_or(0.78),
+                    pan: pan.unwrap_or(0.0),
+                });
+            }
+            SequenceEdit::SetNote {
+                pattern,
+                id,
+                voice,
+                start,
+                length,
+                key,
+                velocity,
+                pan,
+            } => {
+                if voice.is_none()
+                    && start.is_none()
+                    && length.is_none()
+                    && key.is_none()
+                    && velocity.is_none()
+                    && pan.is_none()
+                {
+                    return Err("set_note requires at least one note property".into());
+                }
+                let index = self.pattern_index(&pattern)?;
+                let note = self.patterns[index]
+                    .notes
+                    .iter_mut()
+                    .find(|note| note.id == id)
+                    .ok_or_else(|| format!("unknown note {id:?}"))?;
+                if let Some(value) = voice {
+                    note.voice = value;
+                }
+                if let Some(value) = start {
+                    note.start = value;
+                }
+                if let Some(value) = length {
+                    note.length = value;
+                }
+                if let Some(value) = key {
+                    note.key = value;
+                }
+                if let Some(value) = velocity {
+                    note.velocity = value;
+                }
+                if let Some(value) = pan {
+                    note.pan = value;
+                }
+            }
+            SequenceEdit::RemoveNote { pattern, id } => {
+                let index = self.pattern_index(&pattern)?;
+                let notes = &mut self.patterns[index].notes;
+                let index = notes
+                    .iter()
+                    .position(|note| note.id == id)
+                    .ok_or_else(|| format!("unknown note {id:?}"))?;
+                notes.remove(index);
+            }
+            SequenceEdit::PlacePattern {
+                id,
+                pattern,
+                start,
+                track,
+                muted,
+            } => {
+                self.placements.push(Placement {
+                    id,
+                    pattern,
+                    track: track.unwrap_or(0),
+                    start,
+                    muted: muted.unwrap_or(false),
+                });
+            }
+            SequenceEdit::SetPlacement {
+                id,
+                pattern,
+                start,
+                track,
+                muted,
+            } => {
+                if pattern.is_none() && start.is_none() && track.is_none() && muted.is_none() {
+                    return Err("set_placement requires at least one placement property".into());
+                }
+                let index = self.placement_index(&id)?;
+                let placement = &mut self.placements[index];
+                if let Some(value) = pattern {
+                    placement.pattern = value;
+                }
+                if let Some(value) = start {
+                    placement.start = value;
+                }
+                if let Some(value) = track {
+                    placement.track = value;
+                }
+                if let Some(value) = muted {
+                    placement.muted = value;
+                }
+            }
+            SequenceEdit::RemovePlacement { id } => {
+                let index = self.placement_index(&id)?;
+                self.placements.remove(index);
+            }
+        }
+        Ok(())
+    }
+
+    fn sample(&self, tick: u32, rate: u32) -> u32 {
+        (f64::from(tick) * f64::from(rate) * 60.0
+            / (self.bpm * f64::from(SEQUENCE_TICKS_PER_QUARTER)))
+        .round() as u32
+    }
+
+    fn visit_patterns(
+        &self,
+        mut visit: impl FnMut(&Pattern, u32, bool) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.placements.is_empty() {
+            if let Some(pattern) = self.patterns.first() {
+                visit(pattern, 0, false)?;
+            }
+        } else {
+            for placement in &self.placements {
+                let index = self.pattern_index(&placement.pattern)?;
+                visit(&self.patterns[index], placement.start, placement.muted)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_notes(
+        &self,
+        mut visit: impl FnMut(ScheduledNote<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.visit_patterns(|pattern, start_tick, muted| {
+            if !muted {
+                for note in pattern.notes.iter().filter(|note| note.velocity > 0.0) {
+                    let delay = if note.start % 48 == 24 {
+                        (self.swing * 8.0).round() as u32
+                    } else {
+                        0
+                    };
+                    visit(ScheduledNote {
+                        note,
+                        start: start_tick + note.start + delay,
+                        length: note.length,
+                    })?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn end(&self, rate: u32) -> Result<u32, String> {
+        self.end
+            .get_or_init(|| self.validate(rate))
+            .as_ref()
+            .copied()
+            .map_err(Clone::clone)
+    }
+
+    fn validate(&self, rate: u32) -> Result<u32, String> {
+        if !(10.0..=522.0).contains(&self.bpm) || !(0.0..=1.0).contains(&self.swing) {
+            return Err("tempo must be 10 to 522 BPM and swing must be 0 to 1".into());
+        }
+        if self.patterns.len() > SEQUENCE_MAX_PATTERNS
+            || self.placements.len() > SEQUENCE_MAX_PLACEMENTS
+        {
+            return Err(format!(
+                "audio sequence supports at most {SEQUENCE_MAX_PATTERNS} patterns and {SEQUENCE_MAX_PLACEMENTS} placements"
+            ));
+        }
+        let mut pattern_ids = HashSet::new();
+        let mut note_count = 0;
+        for pattern in &self.patterns {
+            if !valid_layer_id(&pattern.id) || !pattern_ids.insert(&pattern.id) {
+                return Err(format!("invalid or duplicate pattern ID {:?}", pattern.id));
+            }
+            if pattern.name.trim().is_empty()
+                || pattern.name.len() > SEQUENCE_MAX_NAME_BYTES
+                || pattern.name.chars().any(char::is_control)
+            {
+                return Err(format!(
+                    "pattern name must be nonblank, without controls, and at most {SEQUENCE_MAX_NAME_BYTES} UTF-8 bytes"
+                ));
+            }
+            if !(1..=SEQUENCE_MAX_BARS).contains(&pattern.bars) {
+                return Err(format!("pattern bars must be 1 to {SEQUENCE_MAX_BARS}"));
+            }
+            note_count += pattern.notes.len();
+            if note_count > SEQUENCE_MAX_NOTES {
+                return Err(format!(
+                    "audio sequence exceeds the {SEQUENCE_MAX_NOTES} note limit"
+                ));
+            }
+            let mut note_ids = HashSet::new();
+            for note in &pattern.notes {
+                if !valid_layer_id(&note.id) || !note_ids.insert(&note.id) {
+                    return Err(format!("invalid or duplicate note ID {:?}", note.id));
+                }
+                if note.length == 0
+                    || note
+                        .start
+                        .checked_add(note.length)
+                        .is_none_or(|end| end > pattern.ticks())
+                    || note.key > 127
+                    || !(0.0..=1.0).contains(&note.velocity)
+                    || !(-1.0..=1.0).contains(&note.pan)
+                {
+                    return Err(format!(
+                        "note {:?} has invalid timing, key, velocity or pan",
+                        note.id
+                    ));
+                }
+            }
+        }
+        let mut placements = HashSet::new();
+        for placement in &self.placements {
+            if !valid_layer_id(&placement.id) || !placements.insert(&placement.id) {
+                return Err(format!(
+                    "invalid or duplicate placement ID {:?}",
+                    placement.id
+                ));
+            }
+            if placement.track >= TRACKS {
+                return Err(format!("pattern track must be below {TRACKS}"));
+            }
+        }
+        let mut end = 0;
+        self.visit_patterns(|pattern, start_tick, _| {
+            let last_tick = start_tick
+                .checked_add(pattern.ticks())
+                .ok_or("pattern placement tick range overflows")?;
+            let last = self.sample(last_tick, rate);
+            if last > AUDIO_MAX_END {
+                return Err(format!(
+                    "pattern sequence exceeds {AUDIO_MAX_END} sample frames"
+                ));
+            }
+            end = end.max(last);
+            Ok(())
+        })?;
+        let mut events = 0;
+        let mut work = 0;
+        self.visit_notes(|event| {
+            let start = self.sample(event.start, rate);
+            let stop = self.sample(event.start + event.length, rate).min(end);
+            events += 1;
+            work += u64::from(stop.saturating_sub(start));
+            if events > SEQUENCE_MAX_EXPANDED_EVENTS || work > SEQUENCE_MAX_EVENT_FRAMES {
+                return Err(
+                    "pattern sequence exceeds the expanded note or sample work limit".into(),
+                );
+            }
+            Ok(())
+        })?;
+        Ok(end)
+    }
+
+    pub(super) fn mixer(&self, rate: u32, from: u32, to: u32) -> Result<PatternMixer, String> {
+        let sequence_end = self.end(rate)?;
+        let mut events = Vec::new();
+        self.visit_notes(|event| {
+            let start = self.sample(event.start, rate);
+            let gate_end = self.sample(event.start + event.length, rate);
+            let end = gate_end.min(sequence_end);
+            if start < end && start < to && end > from {
+                events.push(Event::new(start, end, gate_end, event.note, rate));
+            }
+            Ok(())
+        })?;
+        Ok(PatternMixer::new(events))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::WavDepth;
+
+    fn pattern() -> Document {
+        let mut doc = Document::new(32, 24).unwrap();
+        doc.edit(&[
+            json!({"op":"add_pattern","id":"drums","name":"Drums"}),
+            json!({"op":"add_note","pattern":"drums","id":"hit","voice":"snare","start":24}),
+        ])
+        .unwrap();
+        doc
+    }
+
+    fn float_mix(doc: &Document, start: Option<u32>, end: Option<u32>) -> Vec<u8> {
+        doc.bounce_wav_with_depth(start, end, WavDepth::Float32)
+            .unwrap()[56..]
+            .to_vec()
+    }
+
+    #[test]
+    fn sequence_auditions_first_pattern_and_preserves_native_inspection() {
+        let mut doc = pattern();
+        let state = doc.inspect();
+        let audio = &state["audio"];
+        assert_eq!(audio["sample_rate"], 48000);
+        assert_eq!(audio["sequence"]["bpm"], 120.0);
+        assert_eq!(audio["sequence"]["swing"], 0.0);
+        assert_eq!(audio["sequence"]["patterns"][0]["bars"], 1);
+        assert_eq!(
+            audio["sequence"]["patterns"][0]["notes"][0],
+            json!({"id":"hit","voice":"snare","start":24,"length":24,"key":60,"velocity":0.78,"pan":0.0})
+        );
+        doc.edit(&[
+            json!({"op":"add_pattern","id":"other","bars":2}),
+            json!({"op":"add_note","pattern":"other","id":"hit","voice":"keys","start":0,"pan":1}),
+        ])
+        .unwrap();
+        let rendered = float_mix(&doc, None, None);
+        assert_eq!(rendered.len(), 96_000 * 8);
+        assert!(rendered[..6000 * 8].iter().all(|byte| *byte == 0));
+        assert!(rendered[6000 * 8..12000 * 8].iter().any(|byte| *byte != 0));
+        assert!(rendered[12000 * 8..].iter().all(|byte| *byte == 0));
+        let reopened: Document =
+            serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+        assert_eq!(reopened.inspect(), doc.inspect());
+        assert_eq!(
+            float_mix(&reopened, Some(5989), Some(12255)),
+            rendered[5989 * 8..12255 * 8]
+        );
+    }
+
+    #[test]
+    fn swing_is_pattern_local_and_note_gate_extends_past_a_placement() {
+        let mut doc = pattern();
+        doc.edit(&[
+            json!({"op":"set_tempo","swing":1}),
+            json!({"op":"set_note","pattern":"drums","id":"hit","voice":"bass","start":360,"length":24,"pan":-1}),
+            json!({"op":"place_pattern","id":"first","pattern":"drums","start":1}),
+            json!({"op":"place_pattern","id":"tail","pattern":"drums","start":385,"muted":true}),
+        ]).unwrap();
+        let audio = doc.audio.as_ref().unwrap();
+        let sequence = audio.sequence.as_ref().unwrap();
+        let mut schedule = Vec::new();
+        sequence
+            .visit_notes(|note| {
+                schedule.push((note.start, note.length));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(schedule, [(369, 24)]);
+        let byte_shape = float_mix(&doc, Some(91_999), Some(98_251));
+        assert!(byte_shape[..251 * 8].iter().all(|byte| *byte == 0));
+        let enters_next_pattern = (96_250 - 91_999) * 8;
+        assert!(
+            byte_shape[enters_next_pattern..]
+                .iter()
+                .any(|byte| *byte != 0)
+        );
+        assert!(
+            byte_shape
+                .chunks_exact(8)
+                .all(|samples| samples[4..] == [0; 4])
+        );
+        assert_eq!(sequence.end(audio.sample_rate).unwrap(), 192_250);
+
+        doc.edit(&[json!({"op":"remove_placement","id":"tail"})])
+            .unwrap();
+        assert_eq!(float_mix(&doc, None, None).len(), 96_250 * 8);
+        assert!(
+            float_mix(&doc, Some(96_250), Some(98_251))
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+    }
+
+    #[test]
+    fn patterns_mix_additively_and_share_wav_aiff_and_video_audio() {
+        let mut doc = pattern();
+        doc.edit(&[
+            json!({"op":"set_timeline","fps":24,"frames":48}),
+            json!({"op":"add_note","pattern":"drums","id":"hat","voice":"hat","start":24,"pan":-0.5}),
+            json!({"op":"add_note","pattern":"drums","id":"kick","voice":"kick","start":24}),
+            json!({"op":"place_pattern","id":"first","pattern":"drums","start":0}),
+        ]).unwrap();
+        let single = float_mix(&doc, Some(6000), Some(12000));
+        doc.edit(&[
+            json!({"op":"place_pattern","id":"double","pattern":"drums","start":0,"track":2}),
+        ])
+        .unwrap();
+        let double = float_mix(&doc, Some(6000), Some(12000));
+        for (a, b) in single.chunks_exact(4).zip(double.chunks_exact(4)) {
+            assert!(
+                (2.0 * f32::from_le_bytes(a.try_into().unwrap())
+                    - f32::from_le_bytes(b.try_into().unwrap()))
+                .abs()
+                    < 1e-6
+            );
+        }
+        let aiff = doc
+            .bounce_aiff_with_depth(Some(6000), Some(12000), WavDepth::Float32)
+            .unwrap();
+        for (a, b) in aiff[84..].chunks_exact(4).zip(double.chunks_exact(4)) {
+            assert_eq!(a.iter().rev().copied().collect::<Vec<_>>(), b);
+        }
+        let range = doc.video_audio_range(Some(3), Some(5)).unwrap();
+        assert_eq!((range.start, range.end), (6000, 12000));
+        assert_eq!(float_mix(&doc, Some(range.start), Some(range.end)), double);
+        assert!(doc.export_otio().unwrap_err().contains("audio patterns"));
+        assert!(doc.export_fcpxml().unwrap_err().contains("audio patterns"));
+    }
+
+    #[test]
+    fn sequence_validation_rolls_back_invalid_bounds_and_preserves_legacy_audio_rate() {
+        let source = crate::audio::tests::tone(2, 44_100, 960);
+        let mut doc = Document::from_wav(&source, "clip").unwrap();
+        assert!(doc.inspect()["audio"].get("sequence").is_none());
+        doc.edit(&[
+            json!({"op":"add_pattern","id":"song"}),
+            json!({"op":"add_note","pattern":"song","id":"key","voice":"keys","start":0,"length":384}),
+            json!({"op":"place_pattern","id":"place","pattern":"song","start":1}),
+        ]).unwrap();
+        assert_eq!(doc.inspect()["audio"]["sample_rate"], 44100);
+        assert_eq!(float_mix(&doc, None, None).len(), 88_430 * 8);
+        let state = doc.inspect();
+        for edit in [
+            json!({"op":"remove_pattern","id":"song"}),
+            json!({"op":"set_tempo","bpm":523}),
+            json!({"op":"set_tempo","swing":null}),
+            json!({"op":"set_pattern","id":"song","bars":0}),
+            json!({"op":"set_note","pattern":"song","id":"key","start":1}),
+            json!({"op":"set_note","pattern":"song","id":"key","velocity":1.1}),
+            json!({"op":"set_note","pattern":"song","id":"key","voice":"unknown"}),
+            json!({"op":"set_note","pattern":"song","id":"key","key":128}),
+            json!({"op":"set_placement","id":"place","start":4294967295_u32}),
+            json!({"op":"set_placement","id":"place","track":16}),
+            json!({"op":"set_placement","id":"place","pattern":"absent"}),
+        ] {
+            assert!(
+                doc.edit(&[json!({"op":"set_tempo","bpm":122}), edit.clone()])
+                    .is_err(),
+                "{edit}"
+            );
+            assert_eq!(doc.inspect(), state);
+        }
+        let mut bad = serde_json::to_value(&doc).unwrap();
+        bad["audio"]["sequence"]["patterns"][0]["notes"][0]["length"] = json!(1000);
+        assert!(serde_json::from_value::<Document>(bad).is_err());
+    }
+
+    #[test]
+    fn repeating_a_pattern_preserves_drum_noise_at_absolute_grid_offsets() {
+        let mut doc = pattern();
+        doc.edit(&[
+            json!({"op":"add_note","pattern":"drums","id":"hat","voice":"hat","start":144}),
+            json!({"op":"place_pattern","id":"first","pattern":"drums","start":0}),
+            json!({"op":"place_pattern","id":"next","pattern":"drums","start":384}),
+        ])
+        .unwrap();
+        let output = float_mix(&doc, None, None);
+        assert_eq!(output.len(), 192_000 * 8);
+        let (first, next) = output.split_at(96_000 * 8);
+        assert!(first.iter().any(|byte| *byte != 0));
+        assert_eq!(first, next);
+    }
+
+    #[test]
+    fn expanded_pattern_sample_budget_is_validated_before_playback() {
+        let mut sequence = Sequence::default();
+        let notes = (0..360)
+            .map(|index| Note {
+                id: format!("note-{index}"),
+                voice: Voice::Bass,
+                start: 0,
+                length: 384,
+                key: 60,
+                velocity: 1.0,
+                pan: 0.0,
+            })
+            .collect();
+        sequence.patterns.push(Pattern {
+            id: "song".into(),
+            name: "Song".into(),
+            bars: 1,
+            notes,
+        });
+        assert!(
+            sequence
+                .end(48_000)
+                .unwrap_err()
+                .contains("sample work limit")
+        );
+    }
+}

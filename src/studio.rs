@@ -378,6 +378,12 @@ pub(super) fn help() -> Value {
         "route":"POST [PROJECT_PREFIX]/apply",
         "scope":crate::sculpt_cli::texture_edit_help()
     });
+    help["audio_sequencer"] = json!({
+        "edits":"POST [PROJECT_PREFIX]/apply",
+        "state":"GET [PROJECT_PREFIX]/state",
+        "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N",
+        "scope":crate::audio::sequence_help()
+    });
     help["aiff_routes"] = json!({
         "import":"POST /import-aiff",
         "place":"POST [PROJECT_PREFIX]/place-aiff?id=ID&start=N&revision=N",

@@ -30,6 +30,11 @@ impl Document {
         format: &str,
     ) -> Result<StraightCut<'_>, String> {
         self.validate()?;
+        if self.has_sequence_patterns() {
+            return Err(format!(
+                "{format} cannot preserve editable audio patterns; bounce them to WAV first"
+            ));
+        }
         if self.layers.len() > MAX_INTERCHANGE_CLIPS {
             return Err(format!(
                 "{format} exceeds {MAX_INTERCHANGE_CLIPS} picture clips"

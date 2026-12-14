@@ -54,7 +54,9 @@ pub use artboards::Artboard;
 use artboards::BoardPatch;
 pub use audio::{
     AIFF_IMPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB,
-    WAV_IMPORT_MAX_BYTES, WavDepth,
+    SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS,
+    SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS,
+    SEQUENCE_TICKS_PER_BAR, SEQUENCE_TICKS_PER_QUARTER, WAV_IMPORT_MAX_BYTES, WavDepth,
 };
 use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
@@ -493,6 +495,8 @@ enum Change {
     RemoveClip {
         id: String,
     },
+    #[serde(skip)]
+    Sequence(audio::SequenceEdit),
     AddSheet {
         id: String,
         #[serde(default, deserialize_with = "present")]
@@ -760,6 +764,28 @@ enum Change {
 }
 
 impl Change {
+    fn parse(value: &Value) -> Result<Self, serde_json::Error> {
+        if matches!(
+            value.get("op").and_then(Value::as_str),
+            Some(
+                "set_tempo"
+                    | "add_pattern"
+                    | "set_pattern"
+                    | "remove_pattern"
+                    | "add_note"
+                    | "set_note"
+                    | "remove_note"
+                    | "place_pattern"
+                    | "set_placement"
+                    | "remove_placement"
+            )
+        ) {
+            audio::SequenceEdit::deserialize(value).map(Self::Sequence)
+        } else {
+            Self::deserialize(value)
+        }
+    }
+
     fn layer_or_group_id_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Create { id, .. }
@@ -816,6 +842,7 @@ impl Change {
             | Self::FadeClip { .. }
             | Self::SplitClip { .. }
             | Self::RemoveClip { .. }
+            | Self::Sequence(_)
             | Self::AddSheet { .. }
             | Self::RenameSheet { .. }
             | Self::RemoveSheet { .. }
@@ -907,7 +934,7 @@ impl Document {
         *self = self.edited_changes(
             changes
                 .iter()
-                .map(|change| Change::deserialize(change).map_err(|error| error.to_string())),
+                .map(|change| Change::parse(change).map_err(|error| error.to_string())),
         )?;
         Ok(())
     }
@@ -1402,6 +1429,7 @@ impl Document {
             } => self.fade_clip(&id, side, length, shape)?,
             Change::SplitClip { id, new_id, at } => self.split_clip(&id, new_id, at)?,
             Change::RemoveClip { id } => self.remove_clip(&id)?,
+            Change::Sequence(edit) => self.edit_sequence(edit)?,
             Change::AddSheet { id, name } => self.add_sheet(id, name)?,
             Change::RenameSheet { id, name } => self.rename_sheet(&id, name)?,
             Change::RemoveSheet { id } => self.remove_sheet(&id)?,
