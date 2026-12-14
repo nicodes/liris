@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f302e4a94d8be8c2d1b31a679443f5def94d324dbf0cf8f540078db137bce405 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ef1db21f834d1922c5fb443627e8e147b2989d10afa55129c246cb0eaef76fd9 -->
 
 # Liris
 
@@ -701,6 +701,18 @@ A video track uses the pictures from a Motion JPEG movie. An audio track can ref
 Liris reads the frame size, frame rate and sample rate from the referenced media. Any timeline settings must agree. Use the same size and frame rate for all picture sources and a single sample rate for sound, either 44.1 or 48 kHz. Liris reads a single flat timeline with straight cuts, gaps and linked or independent sound. Picture edits must land on whole frames. Enabled effects, transitions, markers, nested timelines and external files are unsupported.
 
 Liris embeds the full sources and rebuilds lanes from overlaps. Track names and empty tracks are omitted. A ZIP and its expanded contents can each be up to 64 MiB. The decoded media must fit the same limits as ordinary movie and WAV imports, including the 32 MiB saved project limit.
+
+### Send an edit as Final Cut Pro XML
+
+In Video choose **Export** and select **Final Cut Pro XML (ZIP)**. Unzip the file and keep `timeline.fcpxml` beside its `media/` folder. Open the XML in an editor that supports FCPXML 1.10. This example uses the same saved edit as the OpenTimelineIO example.
+
+```sh
+liris video export-fcpxml review.json edit.fcpxml.zip --if-revision 10
+```
+
+**The ZIP includes full untrimmed media.** Check the unused footage and sound before sharing. Liris recompresses picture sources as Motion JPEG movies and includes linked sound in those movies as 16-bit stereo PCM. Independent sound stays in normalized WAV files. If the same pictures have different linked soundtracks, the package can contain more than one movie.
+
+The first video lane forms the primary storyline. Overlays and independent sound attach to it at their timeline positions. The XML includes gaps to the end of the saved timeline. Some editors shorten the timeline to the last piece of media. The same straight-cut restrictions and size limits apply as for OpenTimelineIO.
 
 ## Inspect a mesh in Sculpt
 

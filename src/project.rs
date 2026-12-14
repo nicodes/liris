@@ -298,6 +298,19 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a portable FCPXML ZIP without replacing an existing file.
+    pub fn write_fcpxml(&self, path: &Path) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_fcpxml()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes numbered PNG frames to a new directory using this immutable snapshot.
     pub fn write_png_sequence(
         &self,

@@ -41,7 +41,7 @@ pub(crate) fn otio_import_help() -> Value {
     json!({
         "format":"otio",
         "maximum_input_bytes":OTIO_MAX_BYTES,
-        "media_type":super::OTIO_MEDIA_TYPE,
+        "media_type":super::INTERCHANGE_MEDIA_TYPE,
         "behavior":"Open a new project from an OpenTimelineIO ZIP package. A .zip suffix selects OTIO case-insensitively. Use --format otio for stdin. Existing files are protected.",
         "scope":"Flat OpenTimelineIO straight cuts, with or without application metadata. Put timeline.otio at the archive root and relative Motion JPEG and WAV media under media/. To import stereo PCM16 from a movie, reference that MOV explicitly in an audio track. Picture and sound are linked only when declared. Decoded content must fit native project limits."
     })

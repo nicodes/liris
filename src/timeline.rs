@@ -7,6 +7,7 @@ use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
 
 mod cuts;
 mod lanes;
+pub(crate) use lanes::VideoLane;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]

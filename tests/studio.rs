@@ -5597,7 +5597,7 @@ fn studio_span_preview_matches_cli_and_rejects_stale_and_invalid_edits() {
 }
 
 #[test]
-fn studio_otio_download_matches_guarded_cli_and_rejects_invalid_requests() {
+fn studio_otio_and_fcpxml_download_match_guarded_cli_and_reject_invalid_requests() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let workspace = Workspace::new();
     let studio = {
@@ -5631,40 +5631,47 @@ fn studio_otio_download_matches_guarded_cli_and_rejects_invalid_requests() {
         )
         .assert_status(200);
     let before = fs::read(&studio.project).unwrap();
-    let export = studio.get("/export.otio.zip?revision=3");
-    export.assert_status(200);
-    assert!(export.headers.contains("content-type: application/zip"));
-    assert!(export.headers.contains("editorial-cut.otio.zip"));
-    let cli = workspace
-        .liris()
-        .args([
-            "video",
-            "export-otio",
-            "main.json",
-            "-",
-            "--if-revision",
-            "3",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        cli.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cli.stderr)
-    );
-    assert_eq!(export.body, cli.stdout);
-    for query in [
-        "",
-        "?width=2",
-        "?revision=-3",
-        "?revision=3&revision=3",
-        "?revision=3&frame=0",
-    ] {
+    for format in ["otio", "fcpxml"] {
+        let route = format!("/export.{format}.zip");
+        let export = studio.get(&format!("{route}?revision=3"));
+        export.assert_status(200);
+        assert!(export.headers.contains("content-type: application/zip"));
+        assert!(
+            export
+                .headers
+                .contains(&format!("editorial-cut.{format}.zip"))
+        );
+        let cli = workspace
+            .liris()
+            .args([
+                "video",
+                &format!("export-{format}"),
+                "main.json",
+                "-",
+                "--if-revision",
+                "3",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(export.body, cli.stdout);
+        for query in [
+            "",
+            "?width=2",
+            "?revision=-3",
+            "?revision=3&revision=3",
+            "?revision=3&frame=0",
+        ] {
+            studio.get(&format!("{route}{query}")).assert_status(400);
+        }
         studio
-            .get(&format!("/export.otio.zip{query}"))
-            .assert_status(400);
+            .get(&format!("{route}?revision=2"))
+            .assert_status(409);
     }
-    studio.get("/export.otio.zip?revision=2").assert_status(409);
     assert_eq!(fs::read(&studio.project).unwrap(), before);
     studio
         .post(
@@ -5675,10 +5682,13 @@ fn studio_otio_download_matches_guarded_cli_and_rejects_invalid_requests() {
         )
         .assert_status(200);
     studio.get("/export.otio.zip?revision=4").assert_status(422);
+    studio
+        .get("/export.fcpxml.zip?revision=4")
+        .assert_status(422);
 }
 
 #[test]
-fn disconnecting_otio_download_releases_the_shared_export_slot() {
+fn disconnecting_otio_or_fcpxml_download_releases_the_shared_export_slot() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let workspace = Workspace::new();
     workspace.draw(&["new", "main.json", "--width", "512", "--height", "512"]);
@@ -5730,31 +5740,33 @@ fn disconnecting_otio_download_releases_the_shared_export_slot() {
             thread::sleep(Duration::from_millis(5));
         }
     };
-    let until = Instant::now() + IO_TIMEOUT;
-    let client = loop {
+    for format in ["otio", "fcpxml"] {
+        let until = Instant::now() + IO_TIMEOUT;
+        let client = loop {
+            wait_for_free();
+            let mut client = TcpStream::connect(&studio.authority).unwrap();
+            write!(
+                client,
+                "GET /export.{format}.zip?revision=2 HTTP/1.1\r\nHost: {}\r\n\r\n",
+                studio.authority
+            )
+            .unwrap();
+            thread::sleep(Duration::from_millis(5));
+            let response = probe();
+            if response.status == 503 {
+                break client;
+            }
+            response.assert_status(404);
+            drop(client);
+            assert!(
+                Instant::now() < until,
+                "{format} export never acquired the render slot"
+            );
+        };
+        client.shutdown(Shutdown::Both).unwrap();
         wait_for_free();
-        let mut client = TcpStream::connect(&studio.authority).unwrap();
-        write!(
-            client,
-            "GET /export.otio.zip?revision=2 HTTP/1.1\r\nHost: {}\r\n\r\n",
-            studio.authority
-        )
-        .unwrap();
-        thread::sleep(Duration::from_millis(5));
-        let response = probe();
-        if response.status == 503 {
-            break client;
-        }
-        response.assert_status(404);
-        drop(client);
-        assert!(
-            Instant::now() < until,
-            "OTIO export never acquired the render slot"
-        );
-    };
-    client.shutdown(Shutdown::Both).unwrap();
-    wait_for_free();
-    studio.get("/export.png").assert_status(200);
+        studio.get("/export.png").assert_status(200);
+    }
 }
 
 #[test]

@@ -340,6 +340,8 @@ dialog button{background:#ffffff0d}
 #png-form{display:grid;gap:8px}
 .png-field{display:grid;grid-template-columns:1fr 116px;align-items:center;gap:8px;font-size:12px}
 #png-format-field,#mov-audio-field{grid-template-columns:minmax(0,1fr) min(150px,68%)}
+#editor[data-workspace="video"] #png-export{width:min(296px,calc(100vw - 24px))}
+#editor[data-workspace="video"] #png-format-field{grid-template-columns:minmax(0,1fr) min(176px,75%)}
 .png-field select,.png-color input[type="text"]{width:100%;min-width:0;padding:5px 6px;border:1px solid var(--line);
   border-radius:5px;background:var(--input);color:var(--ink);font:inherit}
 .png-field select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}

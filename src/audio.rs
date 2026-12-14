@@ -419,6 +419,40 @@ impl Document {
         Ok(())
     }
 
+    pub(crate) fn full_audio_source_pcm(
+        &self,
+        asset: &str,
+        check: impl FnMut() -> Result<(), String>,
+    ) -> Result<Vec<u8>, String> {
+        let wave = self
+            .audio_assets
+            .0
+            .get(asset)
+            .ok_or("missing paired audio source")?;
+        let format = wave.format;
+        let mut source = Self::new(1, 1)?;
+        source.apply_wav(WavPlacement {
+            clip: Clip {
+                id: "source".to_owned(),
+                asset: asset.to_owned(),
+                channels: format.channels,
+                bit_depth: format.depth,
+                source_frames: format.frames,
+                start: 0,
+                offset: 0,
+                length: format.frames,
+                gain_db: 0.0,
+                muted: false,
+                locked: false,
+                linked_layer: None,
+                fade_in: None,
+                fade_out: None,
+            },
+            wave: wave.clone(),
+        })?;
+        source.bounce_wav_checked(Some(0), Some(format.frames), WavDepth::Pcm16, check)
+    }
+
     /// Mixes into a stereo PCM16 WAV at the project sample rate.
     /// The start is inclusive and the end exclusive, in sample frames.
     pub fn bounce_wav(&self, start: Option<u32>, end: Option<u32>) -> Result<Vec<u8>, String> {

@@ -10689,3 +10689,127 @@ fn video_imports_flat_otio_with_explicit_movie_sound_and_wav() {
     workspace.workspace_fails("video", &["import", "failed.json", "wrong.otio.zip"]);
     assert!(!workspace.0.join("failed.json").exists());
 }
+
+#[test]
+fn video_export_fcpxml_packages_linked_sources_and_preserves_existing_outputs() {
+    use std::io::Read;
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", "source.json", "--width", "16", "--height", "12"]);
+    video(&[
+        "set-timeline",
+        "source.json",
+        "--fps",
+        "12",
+        "--frames",
+        "4",
+    ]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", "source.json", "tone", "tone.wav", "--start", "0"],
+    );
+    video(&["render", "source.json", "source.mov"]);
+    video(&["import", PROJECT, "source.mov"]);
+    video(&["set-span", PROJECT, "video", "--start", "1", "--end", "3"]);
+    let independent = support::pulse_wav(1, 48_000);
+    fs::write(workspace.0.join("independent.wav"), &independent).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", PROJECT, "bed", "independent.wav", "--start", "0"],
+    );
+
+    let describe = video(&["describe", "export-fcpxml"]);
+    assert_eq!(describe["fcpxml"]["maximum_bytes"], 64 * 1024 * 1024);
+    assert_eq!(describe["options"][0]["name"], "--if-revision");
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let report = video(&[
+        "export-fcpxml",
+        PROJECT,
+        "cut.fcpxml.zip",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(report["revision"], 2);
+    assert_eq!(report["format"], "fcpxml");
+    let bytes = fs::read(workspace.0.join("cut.fcpxml.zip")).unwrap();
+    assert_eq!(report["bytes"], bytes.len());
+    let raw = workspace
+        .workspace_command("video", &["export-fcpxml", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(
+        raw.status.success(),
+        "{}",
+        String::from_utf8_lossy(&raw.stderr)
+    );
+    assert_eq!(raw.stdout, bytes);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut names: Vec<_> = zip.file_names().map(Result::unwrap).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["media/audio-1.wav", "media/clip-1.mov", "timeline.fcpxml"]
+    );
+    let mut xml = String::new();
+    zip.by_name("timeline.fcpxml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let document = roxmltree::Document::parse_with_options(
+        &xml,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(document.root_element().tag_name().name(), "fcpxml");
+    let mut urls: Vec<_> = document
+        .descendants()
+        .filter_map(|node| node.attribute("src"))
+        .collect();
+    urls.sort_unstable();
+    assert_eq!(urls, ["media/audio-1.wav", "media/clip-1.mov"]);
+    let mut movie = Vec::new();
+    zip.by_name("media/clip-1.mov")
+        .unwrap()
+        .read_to_end(&mut movie)
+        .unwrap();
+    assert_eq!(
+        support::mov_tracks(&movie),
+        [(*b"vide", *b"jpeg"), (*b"soun", *b"sowt")]
+    );
+    fs::write(workspace.0.join("full.mov"), movie).unwrap();
+    video(&["import", "source-full.json", "full.mov"]);
+    assert_eq!(
+        video(&["inspect", "source-full.json"])["timeline"]["frames"],
+        4
+    );
+    let mut wav = Vec::new();
+    zip.by_name("media/audio-1.wav")
+        .unwrap()
+        .read_to_end(&mut wav)
+        .unwrap();
+    assert_eq!(wav, independent);
+
+    for args in [
+        &["export-fcpxml", PROJECT, "cut.fcpxml.zip"][..],
+        &["export-fcpxml", PROJECT, "stale.zip", "--if-revision", "1"],
+        &["export-fcpxml", PROJECT, "wrong.fcpxml"],
+        &["export-fcpxml", PROJECT, "unknown.zip", "--frame", "0"],
+    ] {
+        workspace.workspace_fails("video", args);
+    }
+    workspace.fails(&["export-fcpxml", PROJECT, "-"]);
+    assert_eq!(fs::read(workspace.0.join("cut.fcpxml.zip")).unwrap(), bytes);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!workspace.0.join("stale.zip").exists());
+    assert!(!workspace.0.join("wrong.fcpxml").exists());
+    assert!(!workspace.0.join("unknown.zip").exists());
+
+    video(&["set-key", PROJECT, "video", "--frame", "1", "--x", "1"]);
+    workspace.workspace_fails("video", &["export-fcpxml", PROJECT, "unsupported.zip"]);
+    assert!(!workspace.0.join("unsupported.zip").exists());
+}

@@ -403,7 +403,7 @@ function mount() {
       <form id="png-form">
         <div class="png-field" id="png-format-field" hidden>
           <label for="png-format">Output</label>
-          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="mov">QuickTime (MOV)</option><option value="otio">OpenTimelineIO (ZIP)</option></select>
+          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="mov">QuickTime (MOV)</option><option value="otio">OpenTimelineIO (ZIP)</option><option value="fcpxml">Final Cut Pro XML (ZIP)</option></select>
         </div>
         <fieldset id="apng-options" hidden disabled>
           <div class="apng-range">
@@ -487,8 +487,9 @@ function mount() {
           <p class="muted" id="mov-note"></p>
         </fieldset>
         <div id="otio-scope" hidden>
-          <p><strong>Whole saved timeline</strong> in a ZIP with editable cuts, gaps and audio placement.</p>
-          <p>Includes full untrimmed sources, including unused frames and samples around cuts. Picture is recompressed as Motion JPEG and audio is packaged as normalized WAV.</p>
+          <p><strong>Whole saved timeline</strong> with editable cuts, gaps and audio placement. The ZIP contains <code id="timeline-package-manifest"></code> and a <code>media/</code> folder.</p>
+          <p>Includes full untrimmed sources, including unused frames and samples around cuts. Picture is recompressed as Motion JPEG.</p>
+          <p id="timeline-package-audio"></p>
           <p>For straight cuts on image sequences. Transforms, effects and mix edits may prevent export. Up to 64 MiB.</p>
         </div>
         <output id="png-size" for="png-scale" aria-label="Output dimensions"></output>
@@ -10262,7 +10263,12 @@ const ANIMATION_MAX_FRAMES = 600
 const ANIMATION_MAX_PIXELS = 240_000_000
 const GUARDED_IMAGE_MAX_BYTES = 32 * 1024 * 1024
 const OTIO_MAX_BYTES = 64 * 1024 * 1024
-const otioFilename = () => project.filename.replace(/\.svg$/i, '') + '.otio.zip'
+const timelinePackageFilename = format => project.filename.replace(/\.svg$/i, '') + '.' + format + '.zip'
+const timelinePackageFormats = {
+  otio: {label: 'OpenTimelineIO', manifest: 'timeline.otio', audio: 'Sound is packaged as normalized WAV.'},
+  fcpxml: {label: 'Final Cut Pro XML', manifest: 'timeline.fcpxml',
+    audio: 'Linked sound is embedded in the movies as stereo PCM16. Independent sound is packaged as normalized WAV.'},
+}
 const GIF_PLAYBACK_FPS = 50
 const gifMaxPlays = 65_536
 const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', mov: 'QuickTime'}
@@ -10337,9 +10343,9 @@ function updatePngSize() {
   $('#png-format-field').hidden = !imageWorkspace
   format.disabled = !imageWorkspace || busy
   for (const option of format.options) {
-    if (option.value === 'otio' || Object.hasOwn(timedExportLabels, option.value)) option.hidden = option.disabled = !video
+    if (Object.hasOwn(timelinePackageFormats, option.value) || Object.hasOwn(timedExportLabels, option.value)) option.hidden = option.disabled = !video
   }
-  if (!video && (format.value === 'otio' || Object.hasOwn(timedExportLabels, format.value))) format.value = 'still'
+  if (!video && (Object.hasOwn(timelinePackageFormats, format.value) || Object.hasOwn(timedExportLabels, format.value))) format.value = 'still'
   format.options[0].text = video ? 'Still PNG' : 'PNG'
   format.options[1].text = video ? 'Still JPEG' : 'JPEG'
   const output = format.value
@@ -10347,10 +10353,13 @@ function updatePngSize() {
   const jpeg = output === 'jpeg', gif = output === 'gif', movie = output === 'mov'
   const label = jpeg ? 'JPEG' : timedExportLabels[output] ?? 'PNG'
   syncImageEncodingControls(output, busy)
-  const interchange = output === 'otio'
+  const packageFormat = timelinePackageFormats[output]
+  const interchange = Boolean(packageFormat)
   for (const id of ['png-artboard', 'png-scale-field', 'png-size']) $('#' + id).hidden = interchange
   $('#otio-scope').hidden = !interchange
   if (interchange) {
+    $('#timeline-package-manifest').textContent = packageFormat.manifest
+    $('#timeline-package-audio').textContent = packageFormat.audio
     $('#png-background-field').hidden = $('#png-color-field').hidden = true
     $('#png-background').disabled = $('#png-hex').disabled = true
     $('#apng-options').hidden = $('#apng-options').disabled = true
@@ -10361,7 +10370,7 @@ function updatePngSize() {
       control.dataset.format = output
       control.innerHTML = icon('download') + 'Download ZIP'
     }
-    return {output, label: 'OpenTimelineIO', interchange}
+    return {output, label: packageFormat.label, interchange}
   }
   const settings = movie ? movieSettings() : jpeg ? jpegSettings() : null
   const board = settings?.board ?? activeBoard(), scale = Number($('#png-scale').value)
@@ -10418,7 +10427,7 @@ function updatePngSize() {
 }
 
 async function validImageExport(blob, output) {
-  if (output === 'otio') {
+  if (Object.hasOwn(timelinePackageFormats, output)) {
     if (blob.size < 30 || blob.type.split(';')[0] !== 'application/zip') return false
     const header = new DataView(await blob.slice(0, 4).arrayBuffer())
     return header.getUint32(0) === 0x504b0304
@@ -10530,7 +10539,7 @@ async function downloadPng(event) {
   const cancel = $('#apng-cancel'), status = $('#png-status')
   const error = $('#png-error'), control = $('#png-download')
   const extension = movie ? 'mov' : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
-  const filename = interchange ? otioFilename() : imageFilename(extension, board)
+  const filename = interchange ? timelinePackageFilename(output) : imageFilename(extension, board)
   const params = new URLSearchParams()
   if (controller) params.set('revision', String(doc.revision))
   if (!interchange) {
@@ -10568,14 +10577,14 @@ async function downloadPng(event) {
     cancel.focus()
   }
   try {
-    const endpoint = '/export.' + (interchange ? 'otio.zip' : timed ? output : extension) + '?'
+    const endpoint = '/export.' + (interchange ? output + '.zip' : timed ? output : extension) + '?'
     const response = await fetch(projectPrefix + endpoint + params, controller ? {signal: controller.signal} : undefined)
     if (!response.ok) {
       const problem = await response.json().catch(() => null)
       throw new Error(problem?.error || `${label} export failed (HTTP ${response.status})`)
     }
     const maxBytes = interchange ? OTIO_MAX_BYTES : GUARDED_IMAGE_MAX_BYTES
-    const encodedTooLarge = interchange ? 'The OpenTimelineIO package exceeds 64 MiB.' : `${label} exceeds 32 MiB. ${movie ? 'Shorten the range or lower the scale or quality.'
+    const encodedTooLarge = interchange ? `The ${label} package exceeds 64 MiB.` : `${label} exceeds 32 MiB. ${movie ? 'Shorten the range or lower the scale or quality.'
       : encoding ? 'Lower the scale or quality.' : 'Shorten the range or lower the scale.'}`
     if (controller && Number(response.headers.get('Content-Length')) > maxBytes) throw new Error(encodedTooLarge)
     const blob = await response.blob()
@@ -11430,7 +11439,8 @@ function cliCommands(cli, filePath, shell) {
     return [
       ...importVideo,
       command('lanes', '--if-revision', revision),
-      command('export-otio', otioFilename(), '--if-revision', revision),
+      command('export-otio', timelinePackageFilename('otio'), '--if-revision', revision),
+      command('export-fcpxml', timelinePackageFilename('fcpxml'), '--if-revision', revision),
       ...(layer?.span ? [command('preview-edit', JSON.stringify({op: 'move_span', id: layer.id, start: layer.span.start}),
         '--if-revision', revision)] : []),
       command('place-mov', nextMovieLayerId(), 'source.mov', '--start', String(videoFrame),

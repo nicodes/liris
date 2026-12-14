@@ -377,7 +377,11 @@ pub(super) fn help() -> Value {
     });
     help["otio_export"] = json!({
         "route":"GET [PROJECT_PREFIX]/export.otio.zip?revision=N",
-        "scope":crate::video::otio_help()
+        "scope":crate::video::InterchangeFormat::Otio.help()
+    });
+    help["fcpxml_export"] = json!({
+        "route":"GET [PROJECT_PREFIX]/export.fcpxml.zip?revision=N",
+        "scope":crate::video::InterchangeFormat::Fcpxml.help()
     });
     help["quicktime_export"] = quicktime_help();
     help["quicktime_placement"] = json!({
@@ -833,8 +837,9 @@ impl Studio {
         attachment(media, body, &filename)
     }
 
-    fn export_otio(
+    fn export_interchange(
         &self,
+        format: crate::video::InterchangeFormat,
         project: Option<&str>,
         revision: u64,
         slot: OwnedSemaphorePermit,
@@ -849,15 +854,14 @@ impl Studio {
                 current_revision: snapshot.revision,
             }));
         }
-        let bytes = snapshot
-            .document
-            .export_otio_cancellable(|| cancelled.load(Ordering::Relaxed))
+        let bytes = format
+            .export_cancellable(&snapshot, || cancelled.load(Ordering::Relaxed))
             .map_err(render_error)?;
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(
-            crate::video::OTIO_MEDIA_TYPE,
+            crate::video::INTERCHANGE_MEDIA_TYPE,
             body,
-            &export_filename(&info.filename, None, ".otio.zip"),
+            &export_filename(&info.filename, None, format.extension()),
         )
     }
 
@@ -2432,7 +2436,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             "Choose a valid PNG upload within the input byte limit",
         ),
         Post::ImportOtio => (
-            crate::video::OTIO_MEDIA_TYPE,
+            crate::video::INTERCHANGE_MEDIA_TYPE,
             liris::OTIO_MAX_BYTES,
             "Choose an OpenTimelineIO ZIP package of at most 64 MiB",
         ),
@@ -2519,8 +2523,17 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return blocking(move || studio.mesh(project.as_deref(), revision, obj, slot))
                     .await;
             }
-            if endpoint == "export.otio.zip" {
-                let revision = required_revision(parts.uri.query(), "OpenTimelineIO export")?;
+            if let Some((format, operation)) = match endpoint {
+                "export.otio.zip" => Some((
+                    crate::video::InterchangeFormat::Otio,
+                    "OpenTimelineIO export",
+                )),
+                "export.fcpxml.zip" => {
+                    Some((crate::video::InterchangeFormat::Fcpxml, "FCPXML export"))
+                }
+                _ => None,
+            } {
+                let revision = required_revision(parts.uri.query(), operation)?;
                 let slot = Arc::clone(&studio.png_exports)
                     .try_acquire_owned()
                     .map_err(|_| {
@@ -2530,7 +2543,13 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 let cancelled = Arc::new(AtomicBool::new(false));
                 let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
                 return blocking(move || {
-                    studio.export_otio(project.as_deref(), revision, slot, &cancelled)
+                    studio.export_interchange(
+                        format,
+                        project.as_deref(),
+                        revision,
+                        slot,
+                        &cancelled,
+                    )
                 })
                 .await;
             }

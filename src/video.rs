@@ -44,46 +44,102 @@ pub(super) const VERBS: &[&str] = &[
     "redo",
     "export",
     "export-otio",
+    "export-fcpxml",
     "render",
     "bounce",
     "describe",
     "help",
 ];
 
-pub(super) const OTIO_MEDIA_TYPE: &str = "application/zip";
+pub(super) const INTERCHANGE_MEDIA_TYPE: &str = "application/zip";
 
-pub(super) fn otio_help() -> Value {
-    json!({
-        "format":"OpenTimelineIO (ZIP)",
-        "media_type":OTIO_MEDIA_TYPE,
-        "maximum_bytes":liris::OTIO_MAX_BYTES,
-        "contents":"The ZIP contains timeline.otio and relative media references under media/. Sources are deduplicated. Full sources, including unused trim handles, are included as recompressed Motion JPEG MOV and normalized WAV.",
-        "scope":"Exports saved straight cuts of timed image sequences at the origin that match viewport dimensions, plus compatible linked or independent audio. Uses the entire timeline. Unsupported artwork, motion, compositing or audio settings fail the export.",
-        "output":"Use a .zip destination or - for ZIP bytes on stdout. File export refuses existing destinations.",
-        "file_response":["revision","output","bytes","format"]
-    })
+#[derive(Clone, Copy)]
+pub(super) enum InterchangeFormat {
+    Otio,
+    Fcpxml,
 }
 
-pub(super) fn export_otio(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
-    let [output] = args else {
-        return Err("Expected liris video export-otio PROJECT FILE.zip|-".into());
-    };
-    if output == "-" {
-        return crate::write_binary_stdout(&snapshot.document.export_otio()?);
+impl InterchangeFormat {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Otio => "otio",
+            Self::Fcpxml => "fcpxml",
+        }
     }
-    let path = std::path::Path::new(output);
-    if !path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
-    {
-        return Err("OpenTimelineIO package output requires a .zip filename or -".into());
+
+    pub(super) fn extension(self) -> &'static str {
+        match self {
+            Self::Otio => ".otio.zip",
+            Self::Fcpxml => ".fcpxml.zip",
+        }
     }
-    let bytes = snapshot
-        .write_otio(path)
+
+    pub(super) fn help(self) -> Value {
+        let (format, contents) = match self {
+            Self::Otio => (
+                "OpenTimelineIO (ZIP)",
+                "The ZIP contains timeline.otio and relative media references under media/. Sources are deduplicated. Full sources, including unused trim handles, are included as recompressed Motion JPEG MOV and normalized WAV.",
+            ),
+            Self::Fcpxml => (
+                "Final Cut Pro XML (ZIP)",
+                "The ZIP contains timeline.fcpxml and relative media references under media/. Full sources, including unused trim handles, are included. Picture is recompressed to Motion JPEG. Linked sound is embedded as stereo PCM16, and independent audio is stored as normalized WAV.",
+            ),
+        };
+        json!({
+            "format":format,
+            "media_type":INTERCHANGE_MEDIA_TYPE,
+            "maximum_bytes":liris::INTERCHANGE_MAX_BYTES,
+            "contents":contents,
+            "scope":"Exports saved straight cuts of timed image sequences at the origin that match viewport dimensions, plus compatible linked or independent audio. Uses the entire timeline. Unsupported artwork, motion, compositing or audio settings fail the export.",
+            "output":"Use a .zip destination or - for ZIP bytes on stdout. File export refuses existing destinations.",
+            "file_response":["revision","output","bytes","format"]
+        })
+    }
+
+    pub(super) fn export_cancellable(
+        self,
+        snapshot: &Snapshot,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<u8>> {
+        match self {
+            Self::Otio => snapshot.document.export_otio_cancellable(cancelled),
+            Self::Fcpxml => snapshot.document.export_fcpxml_cancellable(cancelled),
+        }
+    }
+
+    pub(super) fn export(self, snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+        let format = self.name();
+        let [output] = args else {
+            return Err(format!(
+                "Expected liris video export-{format} PROJECT FILE.zip|-"
+            ));
+        };
+        if output == "-" {
+            let bytes = self.export_cancellable(snapshot, || false)?;
+            return crate::write_binary_stdout(&bytes);
+        }
+        let path = std::path::Path::new(output);
+        if !path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+        {
+            let name = match self {
+                Self::Otio => "OpenTimelineIO",
+                Self::Fcpxml => "FCPXML",
+            };
+            return Err(format!(
+                "{name} package output requires a .zip filename or -"
+            ));
+        }
+        let bytes = match self {
+            Self::Otio => snapshot.write_otio(path),
+            Self::Fcpxml => snapshot.write_fcpxml(path),
+        }
         .map_err(|error| error.to_string())?;
-    Ok(Some(
-        json!({"revision":snapshot.revision,"output":output,"bytes":bytes,"format":"otio"}),
-    ))
+        Ok(Some(
+            json!({"revision":snapshot.revision,"output":output,"bytes":bytes,"format":format}),
+        ))
+    }
 }
 
 pub(super) const MAX_FPS: u32 = 240;

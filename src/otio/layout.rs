@@ -2,11 +2,14 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
-use super::{
-    MAX_OTIO_CLIPS, OTIO_JPEG_QUALITY,
-    time::{Clock, Moment},
+use super::time::{Clock, Moment};
+use crate::{
+    Document, Layer,
+    animation_export::frame_rate,
+    audio::AudioLane,
+    interchange::{INTERCHANGE_JPEG_QUALITY, audio_path, video_path},
+    timeline::Timeline,
 };
-use crate::{Document, Layer, animation_export::frame_rate, audio::AudioLane, timeline::Timeline};
 
 pub(super) struct Layout<'a> {
     pub(super) timeline: Value,
@@ -16,26 +19,12 @@ pub(super) struct Layout<'a> {
 
 impl<'a> Layout<'a> {
     pub(super) fn new(document: &'a Document, timeline: Timeline) -> Result<Self, String> {
-        let (width, height) = viewport(document)?;
-        if !document.groups.is_empty() {
-            return Err("OTIO cannot preserve picture groups or clipping".into());
-        }
-        if document.layers.is_empty() {
-            return Err("OTIO requires at least one timed image sequence".into());
-        }
+        let ((width, height), video, audio) = document.interchange_layers(timeline, "OTIO")?;
         let layers = document
             .layers
             .iter()
             .map(|layer| (layer.id.as_str(), layer))
             .collect::<HashMap<_, _>>();
-        for layer in &document.layers {
-            check_layer(layer, (width, height))?;
-        }
-        let video = document.video_lane_items()?;
-        let audio = document.audio_lane_items(&video, timeline.fps)?;
-        if video.len() + audio.len() > MAX_OTIO_CLIPS {
-            return Err(format!("OTIO exceeds {MAX_OTIO_CLIPS} timeline clips"));
-        }
         let rate = document.audio.as_ref().map(|audio| audio.sample_rate);
         let (num, den) = frame_rate(timeline.fps);
         let clock = Clock {
@@ -113,12 +102,6 @@ impl<'a> Layout<'a> {
         let mut audio_sources = HashMap::<&str, usize>::new();
         let mut audio_tracks = BTreeMap::<usize, Vec<Track>>::new();
         for item in &audio {
-            if item.muted || item.has_mix_effects {
-                return Err(format!(
-                    "OTIO cannot preserve mute, gain or fades on audio clip {:?}",
-                    item.id
-                ));
-            }
             let source = if let Some(&index) = audio_sources.get(item.asset) {
                 index
             } else {
@@ -198,7 +181,7 @@ impl<'a> Layout<'a> {
             "global_start_time":clock.rational(Moment::Frame(0)),
             "metadata":{
                 "liris":{"version":1,"width":width,"height":height,"frames":timeline.frames,"fps":timeline.fps,
-                    "sample_rate":rate,"full_sources":true,"jpeg_quality":OTIO_JPEG_QUALITY},
+                    "sample_rate":rate,"full_sources":true,"jpeg_quality":INTERCHANGE_JPEG_QUALITY},
                 "filmcraft":{"settings":{"width":width,"height":height,"sample_rate":clock.samples,
                     "frame_rate":{"num":num,"den":den}}},
             },
@@ -221,58 +204,6 @@ fn independent_ranges(item: &AudioLane<'_>, clock: Clock) -> ((Moment, Moment), 
     )
 }
 
-fn viewport(document: &Document) -> Result<(u32, u32), String> {
-    let artboards = document.artboards();
-    let board = &artboards[0];
-    if document.width.fract() != 0.0 || document.height.fract() != 0.0 {
-        return Err("OTIO requires integer timeline dimensions".into());
-    }
-    if board.x != 0.0
-        || board.y != 0.0
-        || board.width != document.width
-        || board.height != document.height
-    {
-        return Err("OTIO cannot preserve a cropped or offset default artboard".into());
-    }
-    Ok((document.width as u32, document.height as u32))
-}
-
-fn check_layer(layer: &Layer, viewport: (u32, u32)) -> Result<(), String> {
-    let raster = layer
-        .raster
-        .as_ref()
-        .filter(|raster| raster.sequence.is_some() && layer.span.is_some())
-        .ok_or_else(|| format!("OTIO layer {:?} must be a timed image sequence", layer.id))?;
-    if (raster.width, raster.height) != viewport {
-        return Err(format!(
-            "OTIO layer {:?} must match the project viewport dimensions",
-            layer.id
-        ));
-    }
-    if layer.transform.is_some()
-        || layer.x != 0.0
-        || layer.y != 0.0
-        || layer.width != f64::from(raster.width)
-        || layer.height != f64::from(raster.height)
-    {
-        return Err(format!(
-            "OTIO layer {:?} must be at the origin and native size without transforms",
-            layer.id
-        ));
-    }
-    if !layer.keyframes.is_empty()
-        || !layer.visible
-        || layer.opacity != 1.0
-        || !layer.blend.is_normal()
-    {
-        return Err(format!(
-            "OTIO cannot preserve animation, visibility, opacity or blending on layer {:?}",
-            layer.id
-        ));
-    }
-    Ok(())
-}
-
 fn clip_metadata(liris: Value, pair: Option<usize>) -> Value {
     let mut metadata = json!({"liris":liris});
     if let Some(pair) = pair {
@@ -286,13 +217,6 @@ fn clip(name: &str, target: String, available: Value, range: Value, metadata: Va
         "effects":[],"markers":[],"enabled":true,"active_media_reference_key":"DEFAULT_MEDIA",
         "media_references":{"DEFAULT_MEDIA":{"OTIO_SCHEMA":"ExternalReference.1",
             "name":"","target_url":target,"available_range":available,"metadata":{}}}})
-}
-
-pub(super) fn video_path(index: usize) -> String {
-    format!("media/clip-{}.mov", index + 1)
-}
-pub(super) fn audio_path(index: usize) -> String {
-    format!("media/audio-{}.wav", index + 1)
 }
 
 struct Track {

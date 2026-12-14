@@ -44,7 +44,7 @@ impl Document {
         include_audio: bool,
         is_cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<u8>, String> {
-        self.encode_mov(options, quality, include_audio, is_cancelled)
+        self.encode_mov(options, quality, include_audio, None, is_cancelled)
             .map(|(bytes, _)| bytes)
     }
 
@@ -54,7 +54,7 @@ impl Document {
         quality: u8,
         include_audio: bool,
     ) -> Result<(Vec<u8>, AnimationExport), String> {
-        self.encode_mov(options, quality, include_audio, || false)
+        self.encode_mov(options, quality, include_audio, None, || false)
     }
 
     /// Reports the PCM16 track selected for an inclusive MOV frame range.
@@ -87,11 +87,36 @@ impl Document {
         }
     }
 
+    pub(crate) fn render_mov_with_full_audio(
+        &self,
+        quality: u8,
+        rate: u32,
+        pcm: &[u8],
+        is_cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<u8>, String> {
+        if pcm.is_empty()
+            || !pcm.len().is_multiple_of(4)
+            || pcm.len() as u64 > MOV_MAX_BYTES
+            || !matches!(rate, 44_100 | 48_000)
+        {
+            return Err("invalid full-source stereo PCM16 MOV soundtrack".into());
+        }
+        self.encode_mov(
+            AnimationOptions::default(),
+            quality,
+            false,
+            Some((rate, pcm)),
+            is_cancelled,
+        )
+        .map(|(bytes, _)| bytes)
+    }
+
     fn encode_mov(
         &self,
         options: AnimationOptions<'_>,
         quality: u8,
         include_audio: bool,
+        full_audio: Option<(u32, &[u8])>,
         mut is_cancelled: impl FnMut() -> bool,
     ) -> Result<(Vec<u8>, AnimationExport), String> {
         if !(1..=100).contains(&quality) {
@@ -119,6 +144,13 @@ impl Document {
             frames: range.end - range.start,
             offset: 0,
         });
+        if let Some((rate, pcm)) = full_audio {
+            audio = Some(AudioTrack {
+                rate,
+                frames: (pcm.len() / 4) as u32,
+                offset: 0,
+            });
+        }
         let audio_bytes = audio.map_or(0, |track| u64::from(track.frames) * 4);
         // Sample sizes and offsets use fixed-size fields, so metadata size is exact
         // before any media is encoded. Keep that space and the PCM bytes available.
@@ -151,19 +183,24 @@ impl Document {
             output.write_all(&jpeg).map_err(output_error)?;
         }
         cancelled(&mut is_cancelled)?;
-        if let (Some(range), Some(track)) = (range, &mut audio) {
-            let wav = self.bounce_wav_checked(
-                Some(range.start),
-                Some(range.end),
-                WavDepth::Pcm16,
-                || cancelled(&mut is_cancelled),
-            )?;
-            // The shared mixer always emits a canonical PCM16 WAV. Only its
-            // little-endian interleaved stereo payload belongs in the MOV.
-            let payload = wav
-                .get(44..)
-                .filter(|payload| payload.len() as u64 == audio_bytes && &wav[36..40] == b"data")
-                .ok_or("unexpected PCM16 mix header or size")?;
+        if let Some(track) = &mut audio {
+            let mix;
+            let payload = if let Some((_, pcm)) = full_audio {
+                pcm
+            } else {
+                let range = range.ok_or("missing range for MOV soundtrack")?;
+                mix = self.bounce_wav_checked(
+                    Some(range.start),
+                    Some(range.end),
+                    WavDepth::Pcm16,
+                    || cancelled(&mut is_cancelled),
+                )?;
+                mix.get(44..)
+                    .filter(|payload| {
+                        payload.len() as u64 == audio_bytes && &mix[36..40] == b"data"
+                    })
+                    .ok_or("unexpected PCM16 mix header or size")?
+            };
             cancelled(&mut is_cancelled)?;
             track.offset = output.bytes.len() as u32;
             output.write_all(payload).map_err(output_error)?;
