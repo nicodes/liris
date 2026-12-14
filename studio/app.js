@@ -2301,10 +2301,10 @@ function videoTransport() {
   </section>`
 }
 
-const videoLanes = {projection: null, read: null, failed: null, items: new Map(), selection: null, frame: null}
+const videoLanes = {projection: null, read: null, failed: null, items: new Map(), selection: null, frame: null, initialized: false}
 
 function videoLanesPanel() {
-  return `<details id="video-lanes-view" open hidden>
+  return `<details id="video-lanes-view" hidden>
     <summary id="video-lanes-summary"><strong>Timeline lanes</strong><span id="video-lanes-count"></span></summary>
     <label class="video-lanes-zoom-control" for="video-lanes-zoom">Zoom<select id="video-lanes-zoom">
       <option value="1">Fit</option><option value="4">4×</option><option value="16">16×</option>
@@ -2488,6 +2488,10 @@ function syncVideoLanes() {
   const panel = $('#video-lanes-view')
   const available = mode === 'video' && Boolean(doc?.timeline)
   panel.hidden = !available
+  if (available && !videoLanes.initialized) {
+    videoLanes.initialized = true
+    panel.open = !matchMedia('(max-height: 500px)').matches
+  }
   if (!available || !panel.open) { stopVideoLanesRead(); return }
   const revision = doc.revision
   const fresh = videoLanes.projection?.revision === revision
