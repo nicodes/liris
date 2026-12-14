@@ -18,7 +18,9 @@ use crate::{
 };
 
 mod adjust;
+mod jpeg;
 pub(crate) use adjust::Adjustment;
+pub use jpeg::JPEG_IMPORT_MAX_BYTES;
 
 /// Maximum compressed size for a PNG accepted by Photo.
 pub const PNG_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -452,7 +454,7 @@ fn encode_image(width: u32, height: u32, rgba: Vec<u8>) -> Result<Image, String>
     })
 }
 
-/// Prepared raster placement. Created by `ProjectEdit::place_png`.
+/// Prepared PNG or JPEG raster placement.
 pub struct Placement {
     id: String,
     x: f64,
@@ -463,12 +465,31 @@ pub struct Placement {
 
 impl Placement {
     pub(super) fn new(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, String> {
+        Self::from_encoded(bytes, id, x, y, "PNG", normalized_png)
+    }
+
+    pub(super) fn jpeg(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, String> {
+        Self::from_encoded(bytes, id, x, y, "JPEG", jpeg::normalized_jpeg)
+    }
+
+    fn from_encoded(
+        bytes: &[u8],
+        id: &str,
+        x: f64,
+        y: f64,
+        format: &str,
+        normalize: impl FnOnce(&[u8]) -> Result<Image, String>,
+    ) -> Result<Self, String> {
         if !valid_layer_id(id) || !x.is_finite() || !y.is_finite() {
-            return Err("PNG placement requires a valid layer ID and finite origin".into());
+            return Err(format!(
+                "{format} placement requires a valid layer ID and finite origin"
+            ));
         }
-        let image = normalized_png(bytes)?;
+        let image = normalize(bytes)?;
         if x + f64::from(image.width) <= x || y + f64::from(image.height) <= y {
-            return Err("PNG placement exceeds the coordinate precision".into());
+            return Err(format!(
+                "{format} placement exceeds the coordinate precision"
+            ));
         }
         let raster = Raster {
             asset: digest(&image.png),
@@ -489,7 +510,15 @@ impl Placement {
 impl Document {
     /// Creates a native-size document containing one selected raster layer.
     pub fn from_png(bytes: &[u8], id: &str) -> Result<Self, String> {
-        let placement = Placement::new(bytes, id, 0.0, 0.0)?;
+        Self::from_raster(Placement::new(bytes, id, 0.0, 0.0)?)
+    }
+
+    /// Imports a native-size JPEG as one selected raster layer with normalized orientation.
+    pub fn from_jpeg(bytes: &[u8], id: &str) -> Result<Self, String> {
+        Self::from_raster(Placement::jpeg(bytes, id, 0.0, 0.0)?)
+    }
+
+    fn from_raster(placement: Placement) -> Result<Self, String> {
         let mut document = Self::new(placement.image.width, placement.image.height)?;
         document.apply_raster(placement)?;
         Ok(document)

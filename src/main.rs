@@ -443,21 +443,25 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "sound.json mix.wav --start 3600 --end 12000".into(),
         ),
         "import" if workspace == Workspace::Photo => (
-            vec![argument("source", "png-or-ora-file-or-stdin", true)],
+            vec![argument("source", "png-jpeg-or-ora-file-or-stdin", true)],
             vec![
-                json!({"name":"--id","type":"new-layer-id","required":false,"default":photo::DEFAULT_ID,"format":"png"}),
-                json!({"name":"--format","type":"enum","values":["png","ora"],"required":false}),
+                json!({"name":"--id","type":"new-layer-id","required":false,"default":photo::DEFAULT_ID,"formats":["png","jpeg","jpg"]}),
+                json!({"name":"--format","type":"enum","values":["png","jpeg","jpg","ora"],"required":false}),
             ],
-            "INPUT.png|INPUT.ora|- [--format png|ora] [--id ID]",
+            "INPUT.png|INPUT.jpg|INPUT.jpeg|INPUT.ora|- [--format png|jpeg|jpg|ora] [--id ID]",
             "drawing.json scan.png --id scan".into(),
         ),
         "place" => (
             vec![
                 argument("id", "new-layer-id", true),
-                argument("source", "png-file-or-stdin", true),
+                argument("source", "png-or-jpeg-file-or-stdin", true),
             ],
-            vec![x(), y()],
-            "ID IMAGE.png|- --x X --y Y",
+            vec![
+                x(),
+                y(),
+                json!({"name":"--format","type":"enum","values":["png","jpeg","jpg"],"required":false}),
+            ],
+            "ID IMAGE.png|IMAGE.jpg|IMAGE.jpeg|- --x X --y Y [--format png|jpeg|jpg]",
             "drawing.json decal decal.png --x 12 --y 6".into(),
         ),
         "import" => (
@@ -1235,7 +1239,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["limits"] = json!({"maximum_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES, "maximum_output_sample_frames_by_bit_depth":audio::depth_frame_limits()});
         }
         "import" | "place" if workspace == Workspace::Photo => {
-            description["format"] = json!("8-bit RGB or RGBA PNG");
+            description["format"] =
+                json!("8-bit RGB or RGBA PNG, or 8-bit grayscale or three-channel JPEG");
+            description["jpeg"] = json!({"scope":photo::JPEG_SCOPE,"maximum_input_bytes":liris::JPEG_IMPORT_MAX_BYTES});
+            description["examples"]
+                .as_array_mut()
+                .unwrap()
+                .push(if verb == "import" {
+                    json!("liris photo import drawing.json scan.jpg --id scan")
+                } else {
+                    json!("liris photo place drawing.json scan - --x 12 --y 6 --format jpeg")
+                });
             description["limits"] = json!({
                 "maximum_input_bytes": PNG_IMPORT_MAX_BYTES,
                 "maximum_width": PNG_MAX_DIMENSION,
@@ -1244,11 +1258,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             });
             description["behavior"] = if verb == "import" {
                 json!(
-                    "Creates a revision-zero project from PNG or layered OpenRaster. A .ora suffix selects OpenRaster, case-insensitively. Stdin defaults to PNG. Use --format ora for OpenRaster stdin. The destination must be new."
+                    "Creates a revision-zero project from PNG, JPEG, or layered OpenRaster. Recognizes case-insensitive .jpg, .jpeg, and .ora suffixes. Stdin defaults to PNG. Use --format jpeg or --format ora for those stdin formats. The destination must be new."
                 )
             } else {
                 json!(
-                    "Embeds an image at document coordinates and selects the new layer. Placement is one undoable edit."
+                    "Embeds an image at document coordinates and selects the new layer. Placement is one undoable edit. A .jpg or .jpeg suffix selects JPEG case-insensitively. Use --format jpeg for JPEG stdin."
                 )
             };
             if verb == "import" {
@@ -1824,6 +1838,9 @@ fn render_png(
             workspace.name()
         ));
     };
+    if workspace == Workspace::Photo {
+        photo::check_output_extension(target)?;
+    }
     if !flags.len().is_multiple_of(2) {
         return Err("Expected a value for each render option".into());
     }

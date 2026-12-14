@@ -52,8 +52,8 @@ pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_S
 use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
-pub use raster::PNG_IMPORT_MAX_BYTES;
 use raster::{Adjustment, AssetRecord, Assets, Raster};
+pub use raster::{JPEG_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES};
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use sculpt::{
     OBJ_IMPORT_MAX_BYTES, ObjPlacement, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS,

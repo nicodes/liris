@@ -301,6 +301,13 @@ impl ProjectEdit {
             .map_err(ProjectError::InvalidEdit)
     }
 
+    /// Prepares a native-size JPEG placement for a single revision.
+    pub fn place_jpeg(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, ProjectError> {
+        Placement::jpeg(bytes, id, x, y)
+            .map(Self::PlacePng)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
     /// Prepares a PCM16 clip placement at a zero-based sample frame.
     pub fn place_wav(bytes: &[u8], id: &str, start: u32) -> Result<Self, ProjectError> {
         WavPlacement::new(bytes, id, start)

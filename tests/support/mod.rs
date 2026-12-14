@@ -207,3 +207,65 @@ pub fn read_gif(data: &[u8]) -> (gif::Repeat, Vec<GifFrame>) {
     }
     (reader.repeat(), frames)
 }
+
+/// Original baseline grayscale JPEG. A single zero DCT block decodes to solid midgray.
+pub fn photo_jpeg(orientation: u8) -> Vec<u8> {
+    fn segment(jpeg: &mut Vec<u8>, marker: u8, data: &[u8]) {
+        jpeg.extend([0xff, marker]);
+        jpeg.extend(u16::try_from(data.len() + 2).unwrap().to_be_bytes());
+        jpeg.extend(data);
+    }
+
+    let mut jpeg = vec![0xff, 0xd8];
+    segment(
+        &mut jpeg,
+        0xe1,
+        &[
+            b'E',
+            b'x',
+            b'i',
+            b'f',
+            0,
+            0,
+            b'I',
+            b'I',
+            42,
+            0,
+            8,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0x12,
+            1,
+            3,
+            0,
+            1,
+            0,
+            0,
+            0,
+            orientation,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ],
+    );
+    let mut quantization = [1; 65];
+    quantization[0] = 0;
+    segment(&mut jpeg, 0xdb, &quantization);
+    segment(&mut jpeg, 0xc0, &[8, 0, 2, 0, 3, 1, 1, 0x11, 0]);
+    for table in [0x00, 0x10] {
+        let mut huffman = [0; 18];
+        huffman[0] = table;
+        huffman[1] = 1;
+        segment(&mut jpeg, 0xc4, &huffman);
+    }
+    segment(&mut jpeg, 0xda, &[1, 1, 0, 0, 63, 0]);
+    jpeg.extend([0x3f, 0xff, 0xd9]);
+    jpeg
+}

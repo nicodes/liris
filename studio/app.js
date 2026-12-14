@@ -275,8 +275,8 @@ function mount() {
       <div class="project-actions">
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
-        <button type="button" data-action="open-png">${icon('image')}Open PNG or ORA as project…</button>
-        <button type="button" data-action="place-png">${icon('plus')}Place PNG…</button>
+        <button type="button" data-action="open-png" title="JPEG, PNG or OpenRaster">${icon('image')}Open image as project…</button>
+        <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
         <button type="button" data-action="audio-open">${icon('waves')}Open WAV as project…</button>
         <button type="button" data-action="audio-place">${icon('plus')}Place WAV…</button>
         <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX as project…</button>
@@ -287,8 +287,8 @@ function mount() {
       </div>
     </section>
     <input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden>
-    <input id="open-png-file" type="file" accept=".png,.ora,image/png,${ORA_MEDIA}" hidden>
-    <input id="place-png-file" type="file" accept=".png,image/png" hidden>
+    <input id="open-png-file" type="file" accept=".jpg,.jpeg,.png,.ora,image/jpeg,image/png,${ORA_MEDIA}" hidden>
+    <input id="place-png-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
     <input id="open-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
     <input id="place-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
     <input id="sculpt-texture-file" type="file" accept=".png,image/png" hidden>
@@ -425,7 +425,7 @@ function mount() {
   $('#import-svg').addEventListener('click', () => $('#svg-file').click())
   $('#svg-file').addEventListener('change', importSvg)
   $('#open-png-file').addEventListener('change', importPhoto)
-  $('#place-png-file').addEventListener('change', placePng)
+  $('#place-png-file').addEventListener('change', placePhoto)
   $('#open-wav-file').addEventListener('change', event => loadWav(event, false))
   $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
   $('#open-doc-file').addEventListener('change', importDocs)
@@ -3289,8 +3289,9 @@ async function editAudioClip(form) {
 
 function photoTools() {
   return `<div class="photo-tools" role="group" aria-label="Photo files">
-    <button type="button" data-action="open-png">${icon('folder-open')}Open PNG or ORA…</button>
-    <button type="button" class="cta" data-action="place-png">${icon('plus')}Place PNG…</button>
+    <button type="button" data-action="open-png" aria-description="Open JPEG, PNG or OpenRaster as a new project">${icon('folder-open')}Open image…</button>
+    <button type="button" class="cta" data-action="place-png" aria-description="Place JPEG or PNG as a layer">${icon('plus')}Place image…</button>
+    <small class="photo-formats muted">JPEG &amp; PNG · Open ORA projects</small>
   </div>`
 }
 
@@ -6021,11 +6022,17 @@ async function loadProjects() {
 }
 
 const PNG_IMPORT_MAX_BYTES = 16 * 1024 * 1024
+const JPEG_IMPORT_MAX_BYTES = 16 * 1024 * 1024
 const ORA_IMPORT_MAX_BYTES = 32 * 1024 * 1024
 const ORA_MEDIA = 'image/openraster'
-let pngPlacement, oraDownload
+const photoFormats = [
+  {key: 'ora', label: 'OpenRaster', ext: /\.ora$/i, type: ORA_MEDIA, limit: ORA_IMPORT_MAX_BYTES, projectOnly: true},
+  {key: 'jpeg', label: 'JPEG', ext: /\.jpe?g$/i, type: 'image/jpeg', limit: JPEG_IMPORT_MAX_BYTES},
+  {key: 'png', label: 'PNG', ext: /\.png$/i, type: 'image/png', limit: PNG_IMPORT_MAX_BYTES},
+]
+let photoPlacement, oraDownload
 
-function choosePng(action) {
+function choosePhotoFile(action) {
   if (busy || importing || drag) return
   const projectMenu = $('#project-menu')
   if (projectMenu.matches(':popover-open')) projectMenu.hidePopover()
@@ -6033,37 +6040,37 @@ function choosePng(action) {
     $('#open-png-file').click()
   } else {
     const board = activeBoard()
-    pngPlacement = {id: uniqueLayerId('image'), revision: doc.revision, x: board.x, y: board.y}
+    photoPlacement = {id: uniqueLayerId('image'), revision: doc.revision, x: board.x, y: board.y}
     $('#place-png-file').click()
   }
 }
 
-function takePng(input) {
+function takePhotoFile(input, place) {
   const file = input.files[0]
   input.value = ''
   if (!file) return null
-  if (!file.size || file.size > PNG_IMPORT_MAX_BYTES) {
-    say('Choose a nonempty PNG file of at most 16 MiB')
+  const format = photoFormats.find(format => format.ext.test(file.name)) ??
+    photoFormats.find(format => file.type === format.type)
+  if (!format || place && format.projectOnly) {
+    say(place ? 'Choose a JPEG or PNG image to place.' : 'Choose a JPEG, PNG or OpenRaster file.')
     return null
   }
-  return file
+  if (!file.size || file.size > format.limit) {
+    say(`Choose a nonempty ${format.label} file of at most ${format.limit / (1024 * 1024)} MiB.`)
+    return null
+  }
+  return {file, format}
 }
 
 async function importPhoto(event) {
-  const input = event.currentTarget, file = input.files[0]
-  input.value = ''
-  if (!file || importing || busy) return
-  const ora = /\.ora$/i.test(file.name) || file.type === ORA_MEDIA
-  const format = ora ? 'ORA' : 'PNG'
-  if (!file.size || file.size > (ora ? ORA_IMPORT_MAX_BYTES : PNG_IMPORT_MAX_BYTES)) {
-    say(`Choose a nonempty ${format} file of at most ${ora ? 32 : 16} MiB`)
-    return
-  }
+  const picked = takePhotoFile(event.currentTarget, false)
+  if (!picked || importing || busy) return
+  const {file, format} = picked
   importing = true
-  say(`Opening ${format}…`)
+  say(`Opening ${format.label}…`)
   try {
-    const created = await request(ora ? '/import-ora' : '/import-png', {
-      method: 'POST', headers: {'Content-Type': ora ? ORA_MEDIA : 'image/png', 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file,
+    const created = await request('/import-' + format.key, {
+      method: 'POST', headers: {'Content-Type': format.type, 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file,
     })
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
     location.assign(created.url + boardHash('photo'))
@@ -6110,17 +6117,18 @@ async function downloadOra() {
   }
 }
 
-async function placePng(event) {
-  const file = takePng(event.currentTarget)
-  const placement = pngPlacement
-  pngPlacement = null
-  if (!file || !placement || importing || busy || drag) return
+async function placePhoto(event) {
+  const picked = takePhotoFile(event.currentTarget, true)
+  const placement = photoPlacement
+  photoPlacement = null
+  if (!picked || !placement || importing || busy || drag) return
+  const {file, format} = picked
   const params = new URLSearchParams(placement)
   busy = true
   connection('Placing image…')
   try {
-    await request(projectPrefix + '/place-png?' + params, {
-      method: 'POST', headers: {'Content-Type': 'image/png'}, body: file,
+    await request(projectPrefix + '/place-' + format.key + '?' + params, {
+      method: 'POST', headers: {'Content-Type': format.type}, body: file,
     })
     focusedGroup = null
     grouping = false
@@ -6646,9 +6654,9 @@ function cliCommands(cli, filePath, shell) {
   if (mode === 'photo') {
     const {x, y} = activeBoard()
     return [
-      commandFor('photo', 'import', 'new-photo.json', 'source.png'),
+      commandFor('photo', 'import', 'new-photo.json', 'source.jpg'),
       commandFor('photo', 'import', 'new-layered-photo.json', 'source.ora'),
-      command('place', uniqueLayerId('image'), 'source.png', '--x', String(x), '--y', String(y),
+      command('place', uniqueLayerId('image'), 'source.jpg', '--x', String(x), '--y', String(y),
         '--if-revision', String(doc.revision)),
       ...(displayedLayer()?.kind === 'raster' ? [command('adjust', displayedLayer().id, '--exposure', '1',
         '--if-revision', String(doc.revision))] : []),
@@ -6676,7 +6684,7 @@ async function setup() {
     guide.innerHTML = `<div class="between"><h2 id="guide-heading">CLI setup</h2>${button('close', 'x', 'Close')}</div>
       ${mode === 'video' && doc.timeline ? '<p>Animation and numbered sequence examples use an inclusive zero-based range. The sequence writes to a new directory.</p>' : ''}
       ${mode === 'audio' ? '<p>Use a 16-bit, 24-bit or 32-bit float WAV as <code>source.wav</code>. Positions use zero-based sample frames. Bounce writes the stereo mix to a new WAV.</p>' : ''}
-      ${mode === 'photo' ? '<p>Replace <code>source.png</code> with your PNG. Import creates a new project. Place adds an image to this project at the active artboard origin.</p>' : ''}
+      ${mode === 'photo' ? '<p>Use your JPEG or PNG filename in place of <code>source.jpg</code>. Import creates a project. Place adds a raster layer at the active artboard origin. JPEG orientation is applied and metadata is omitted. CMYK, YCCK and embedded color profiles are unsupported. Export a PNG or ORA.</p>' : ''}
       ${mode === 'sculpt' ? '<p>Import opens an OBJ in a new project. Place adds one mesh to this project. Export writes a triangulated OBJ to a new file.</p>' : ''}
       <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown.${['canvas', 'draw', 'photo', 'video'].includes(mode) ? ' Render saves a PNG to a new file.' : ''}</p>
       <label class="guide-shell">Shell <select id="guide-shell">
@@ -6731,7 +6739,7 @@ document.addEventListener('click', async event => {
     if (value !== mode) changeView(value, activeBoard().id, 'pushState')
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
-  else if (action === 'open-png' || action === 'place-png') choosePng(action)
+  else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
   else if (action === 'photo-export-ora') downloadOra()
   else if (action === 'photo-export-png') {
     $('#photo-export-menu').hidePopover()

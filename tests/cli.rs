@@ -2087,8 +2087,9 @@ fn photo_discovers_its_workspace_and_round_trips_embedded_png() {
         "image-1"
     );
     let place = photo(&["place", "--help"]);
-    assert_eq!(place["arguments"][2]["type"], "png-file-or-stdin");
-    assert_eq!(place["options"][2]["name"], "--if-revision");
+    assert_eq!(place["arguments"][2]["type"], "png-or-jpeg-file-or-stdin");
+    assert_eq!(place["options"][2]["values"], json!(["png", "jpeg", "jpg"]));
+    assert_eq!(place["options"][3]["name"], "--if-revision");
 
     let color = [0x24, 0x68, 0x9c, 255];
     let original = workspace.0.join("scan.png");
@@ -5401,7 +5402,10 @@ fn photo_openraster_round_trips_edited_layers_and_preserves_png_svg_defaults() {
     let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
     let fail = |args: &[&str]| workspace.workspace_fails("photo", args);
     let import = photo(&["describe", "import"]);
-    assert_eq!(import["options"][1]["values"], json!(["png", "ora"]));
+    assert_eq!(
+        import["options"][1]["values"],
+        json!(["png", "jpeg", "jpg", "ora"])
+    );
     assert_eq!(
         import["openraster"]["maximum_input_bytes"],
         32 * 1024 * 1024
@@ -6915,4 +6919,128 @@ fn canvas_and_draw_arrange_world_bounds_with_history_and_guards() {
     let locked = fs::read(&path).unwrap();
     workspace.fails(&["align", PROJECT, "a", "b", "--horizontal", "right"]);
     assert_eq!(fs::read(&path).unwrap(), locked);
+}
+
+#[test]
+fn photo_imports_oriented_jpeg_and_places_from_stdin_without_clobbering() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let bytes = support::photo_jpeg(6);
+    fs::write(workspace.0.join("scan.JpEg"), &bytes).unwrap();
+    let import = photo(&["describe", "import"]);
+    assert!(import["jpeg"]["scope"].as_str().unwrap().contains("EXIF"));
+    assert_eq!(import["jpeg"]["maximum_input_bytes"], 16 * 1024 * 1024);
+    assert_eq!(
+        photo(&["import", PROJECT, "scan.JpEg", "--id", "scan"])["revision"],
+        0
+    );
+    let initial = photo(&["inspect", PROJECT]);
+    assert_eq!(initial["width"], 2);
+    assert_eq!(initial["height"], 3);
+    assert_eq!(initial["selection"], "scan");
+    let original = initial["layers"][0]["raster"]["asset"].clone();
+
+    let from_stdin = photo_stdin(
+        &workspace,
+        &["import", "stdin.json", "-", "--format", "jpg"],
+        &bytes,
+    );
+    assert_eq!(from_stdin["revision"], 0);
+    assert_eq!(
+        photo(&["inspect", "stdin.json"])["layers"][0]["raster"]["asset"],
+        original
+    );
+    assert_eq!(
+        photo_stdin(
+            &workspace,
+            &[
+                "place",
+                PROJECT,
+                "next",
+                "-",
+                "--x",
+                "-1.5",
+                "--format",
+                "jpeg",
+                "--if-revision",
+                "0",
+                "--y",
+                "1.25"
+            ],
+            &bytes,
+        ),
+        serde_json::json!({"revision":1,"action":"place"})
+    );
+    let placed = photo(&["inspect", PROJECT, "next"]);
+    assert_eq!(placed["x"], -1.5);
+    assert_eq!(placed["y"], 1.25);
+    assert_eq!(placed["raster"]["asset"], original);
+    assert_eq!(photo(&["inspect", PROJECT])["selection"], "next");
+
+    fs::write(workspace.0.join("invalid.jpg"), b"not a JPEG").unwrap();
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let invalid: &[&[&str]] = &[
+        &["import", PROJECT, "scan.JpEg"],
+        &["import", "bad.json", "invalid.jpg"],
+        &["import", "bad.json", "scan.JpEg", "--format", "ora"],
+        &["import", "bad.json", "scan.JpEg", "--format", "png"],
+        &[
+            "place",
+            PROJECT,
+            "bad",
+            "scan.JpEg",
+            "--format",
+            "png",
+            "--x",
+            "0",
+            "--y",
+            "0",
+        ],
+        &[
+            "place",
+            PROJECT,
+            "bad",
+            "invalid.jpg",
+            "--x",
+            "0",
+            "--y",
+            "0",
+        ],
+        &[
+            "place",
+            PROJECT,
+            "bad",
+            "scan.JpEg",
+            "--x",
+            "0",
+            "--y",
+            "0",
+            "--if-revision",
+            "0",
+        ],
+        &[
+            "place",
+            PROJECT,
+            "next",
+            "scan.JpEg",
+            "--x",
+            "0",
+            "--y",
+            "0",
+        ],
+        &["export", PROJECT, "unsupported.jpg"],
+        &["render", PROJECT, "unsupported.JPEG"],
+    ];
+    for args in invalid {
+        workspace.workspace_fails("photo", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    assert!(!workspace.0.join("bad.json").exists());
+    assert!(!workspace.0.join("unsupported.jpg").exists());
+    assert!(!workspace.0.join("unsupported.JPEG").exists());
+    photo(&["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(photo(&["inspect", PROJECT])["layers"], initial["layers"]);
+    photo(&["redo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(photo(&["inspect", PROJECT])["selection"], "next");
 }

@@ -160,12 +160,20 @@ pub(super) fn checked_title(value: &str) -> ApiResult<String> {
 }
 
 pub(super) fn imported_title(filename: &str, extension: &str) -> String {
+    imported_title_with_extensions(filename, &[extension])
+}
+
+pub(super) fn imported_title_with_extensions(filename: &str, extensions: &[&str]) -> String {
     let decoded = percent_decode_str(filename).decode_utf8_lossy();
     let basename = decoded.rsplit(['/', '\\']).next().unwrap_or_default();
-    let stem = match basename.split_at_checked(basename.len().saturating_sub(extension.len())) {
-        Some((stem, suffix)) if suffix.eq_ignore_ascii_case(extension) => stem,
-        _ => basename,
-    };
+    let stem = extensions
+        .iter()
+        .find_map(|extension| {
+            let (stem, suffix) =
+                basename.split_at_checked(basename.len().saturating_sub(extension.len()))?;
+            suffix.eq_ignore_ascii_case(extension).then_some(stem)
+        })
+        .unwrap_or(basename);
     let clean: String = stem.chars().filter(|c| !c.is_control()).collect();
     let title: String = clean.trim().chars().take(TITLE_LIMIT).collect();
     if title.is_empty() {

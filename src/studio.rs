@@ -1,3 +1,4 @@
+use crate::photo::RasterInput;
 mod library;
 
 use std::{
@@ -27,10 +28,10 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
-    AnimationOptions, Artboard, DOCX_IMPORT_MAX_BYTES, Document, EditBatch, MAX_FILE_BYTES,
-    OBJ_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit,
-    ProjectError, ProjectFile, SculptRenderOptions, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
-    WavDepth,
+    AnimationOptions, Artboard, DOCX_IMPORT_MAX_BYTES, Document, EditBatch, JPEG_IMPORT_MAX_BYTES,
+    MAX_FILE_BYTES, OBJ_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE,
+    ProjectEdit, ProjectError, ProjectFile, SculptRenderOptions, TXT_IMPORT_MAX_BYTES,
+    WAV_IMPORT_MAX_BYTES, WavDepth,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -43,7 +44,8 @@ use tokio::{
 };
 
 use library::{
-    Library, ProjectInfo, absolute_target, checked_title, imported_title, require_project,
+    Library, ProjectInfo, absolute_target, checked_title, imported_title,
+    imported_title_with_extensions, require_project,
 };
 
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -61,6 +63,7 @@ const ORA: &str = "image/openraster";
 const OBJ: &str = "model/obj";
 const SVG: &str = "image/svg+xml";
 const PNG: &str = "image/png";
+const JPEG: &str = "image/jpeg";
 const APNG: &str = "image/apng";
 const GIF: &str = "image/gif";
 const WAV: &str = "audio/wav";
@@ -239,6 +242,11 @@ pub(super) fn help() -> Value {
             "ora_scope":crate::photo::ORA_SCOPE,
             "import":"POST /import-png",
             "place":"POST [PROJECT_PREFIX]/place-png?id=ID&revision=N&x=X&y=Y",
+            "import_jpeg":"POST /import-jpeg",
+            "place_jpeg":"POST [PROJECT_PREFIX]/place-jpeg?id=ID&revision=N&x=X&y=Y",
+            "jpeg_media_type":JPEG,
+            "maximum_jpeg_bytes":JPEG_IMPORT_MAX_BYTES,
+            "jpeg_scope":crate::photo::JPEG_SCOPE,
             "asset":"GET [PROJECT_PREFIX]/assets/SHA256.png",
             "media_type":"image/png",
             "maximum_upload_bytes":PNG_IMPORT_MAX_BYTES
@@ -744,18 +752,25 @@ impl Studio {
                     .create(imported_title(filename, ".ora"), document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
-            Post::ImportPng => {
-                let document = Document::from_png(&body, crate::photo::DEFAULT_ID)
-                    .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
-                let name = imported_title(filename, ".png");
+            Post::ImportRaster(format) => {
+                let document = format
+                    .document(&body, crate::photo::DEFAULT_ID)
+                    .map_err(render_error)?;
+                let name = match format {
+                    RasterInput::Png => imported_title(filename, ".png"),
+                    RasterInput::Jpeg => {
+                        imported_title_with_extensions(filename, &[".jpg", ".jpeg"])
+                    }
+                };
                 Ok(json_reply(
                     StatusCode::CREATED,
                     self.library.create(name, document)?,
                 ))
             }
-            Post::PlacePng(project, options) => {
+            Post::PlaceRaster(format, project, options) => {
                 let (_, path) = self.map_project(project.as_deref())?;
-                let edit = ProjectEdit::place_png(&body, &options.id, options.x, options.y)
+                let edit = format
+                    .edit(&body, &options.id, options.x, options.y)
                     .map_err(ApiError::edit)?;
                 let saved = ProjectFile::new(path)
                     .update(Some(options.revision), edit)
@@ -885,8 +900,8 @@ enum Post {
     New,
     ImportSvg,
     ImportOra,
-    ImportPng,
-    PlacePng(Option<String>, PlaceOptions),
+    ImportRaster(RasterInput),
+    PlaceRaster(RasterInput, Option<String>, PlaceOptions),
     ImportWav,
     ImportTxt,
     ImportDocx,
@@ -912,7 +927,9 @@ impl Post {
             "/import-ora" => Err(ApiError::invalid(
                 "OpenRaster import does not take query options",
             )),
-            "/import-png" if query.is_none() => Ok(Self::ImportPng),
+            "/import-png" if query.is_none() => Ok(Self::ImportRaster(RasterInput::Png)),
+            "/import-jpeg" if query.is_none() => Ok(Self::ImportRaster(RasterInput::Jpeg)),
+            "/import-jpeg" => Err(ApiError::invalid("JPEG import does not take query options")),
             "/import-png" => Err(ApiError::invalid("PNG import does not take query options")),
             "/import-txt" if query.is_none() => Ok(Self::ImportTxt),
             "/import-txt" => Err(ApiError::invalid("TXT import does not take query options")),
@@ -936,8 +953,13 @@ impl Post {
                         required_revision(query, "OBJ placement")?,
                     ));
                 }
-                if operation == "place-png" {
-                    return Ok(Self::PlacePng(
+                if let Some(format) = match operation {
+                    "place-png" => Some(RasterInput::Png),
+                    "place-jpeg" => Some(RasterInput::Jpeg),
+                    _ => None,
+                } {
+                    return Ok(Self::PlaceRaster(
+                        format,
                         id.map(str::to_owned),
                         parse_place_query(query)?,
                     ));
@@ -1095,7 +1117,7 @@ struct PlaceOptions {
 }
 
 fn parse_place_query(query: Option<&str>) -> ApiResult<PlaceOptions> {
-    let missing = || ApiError::invalid("PNG placement requires id, revision, x, and y");
+    let missing = || ApiError::invalid("Image placement requires id, revision, x, and y");
     let mut id = None;
     let mut revision = None;
     let mut x = None;
@@ -1104,10 +1126,10 @@ fn parse_place_query(query: Option<&str>) -> ApiResult<PlaceOptions> {
         let (key, value) = pair.split_once('=').ok_or_else(missing)?;
         let key = percent_decode_str(key)
             .decode_utf8()
-            .map_err(|_| ApiError::invalid("Invalid PNG placement query key"))?;
+            .map_err(|_| ApiError::invalid("Invalid Image placement query key"))?;
         let value = percent_decode_str(value)
             .decode_utf8()
-            .map_err(|_| ApiError::invalid("Invalid PNG placement query value"))?;
+            .map_err(|_| ApiError::invalid("Invalid Image placement query value"))?;
         match key.as_ref() {
             "id" if id.is_none() => {
                 if value.is_empty() {
@@ -1128,12 +1150,12 @@ fn parse_place_query(query: Option<&str>) -> ApiResult<PlaceOptions> {
             "y" if y.is_none() => y = Some(placement_coordinate(&value, "y")?),
             "id" | "revision" | "x" | "y" => {
                 return Err(ApiError::invalid(format!(
-                    "Repeated PNG placement query key {key:?}"
+                    "Repeated Image placement query key {key:?}"
                 )));
             }
             _ => {
                 return Err(ApiError::invalid(format!(
-                    "Unknown PNG placement query key {key:?}"
+                    "Unknown Image placement query key {key:?}"
                 )));
             }
         }
@@ -1651,7 +1673,14 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             ORA_MAX_BYTES,
             "Choose an OpenRaster file of at most 32 MiB",
         ),
-        Post::ImportPng | Post::PlacePng(..) | Post::SetTexture(..) => (
+        Post::ImportRaster(RasterInput::Jpeg) | Post::PlaceRaster(RasterInput::Jpeg, ..) => (
+            JPEG,
+            JPEG_IMPORT_MAX_BYTES,
+            "Choose a valid JPEG upload within the input byte limit",
+        ),
+        Post::ImportRaster(RasterInput::Png)
+        | Post::PlaceRaster(RasterInput::Png, ..)
+        | Post::SetTexture(..) => (
             PNG,
             PNG_IMPORT_MAX_BYTES,
             "Choose a valid PNG upload within the input byte limit",

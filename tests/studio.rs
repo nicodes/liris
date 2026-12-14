@@ -3649,3 +3649,84 @@ fn studio_arrangement_batches_share_cli_geometry_and_revision_guards() {
         Some(1.0)
     );
 }
+
+#[test]
+fn imports_and_places_jpeg_as_normalized_png_with_studio_guards() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let bytes = support::photo_jpeg(8);
+    let post = |path: &str, filename: &str, media: &str, origin: &str, body: &[u8]| {
+        studio.raw(
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {origin}\r\nContent-Type: {media}\r\nX-Liris-Filename: {filename}\r\nContent-Length: {}\r\n\r\n",
+                studio.authority, body.len(),
+            ),
+            body,
+        )
+    };
+    let origin = format!("http://{}", studio.authority);
+    let jpeg = |path, filename, body| post(path, filename, "image/jpeg", &origin, body);
+    let import = jpeg("/import-jpeg", "Snow%20field%2EJPG", &bytes);
+    import.assert_status(201);
+    let info = import.json();
+    assert_eq!(info["name"], "Snow field");
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let state = studio.get(&format!("{prefix}/state")).json();
+    assert_eq!(state["selection"], "image-1");
+    let raster = &state["layers"][0]["raster"];
+    assert_eq!(raster["width"], 2);
+    assert_eq!(raster["height"], 3);
+    let asset_path = format!("/assets/{}.png", raster["asset"].as_str().unwrap());
+    let image = studio.get(&format!("{prefix}{asset_path}"));
+    image.assert_status(200);
+    assert!(image.headers.contains("content-type: image/png"));
+    let pixels = resvg::tiny_skia::Pixmap::decode_png(&image.body).unwrap();
+    assert_eq!((pixels.width(), pixels.height()), (2, 3));
+    assert_eq!(pixels.data(), [128, 128, 128, 255].repeat(6));
+    studio.get(&asset_path).assert_status(404);
+
+    let path = "/place-jpeg?id=jpeg&revision=0&x=1.25&y=-3";
+    post(path, "upload.jpg", "image/png", &origin, &bytes).assert_status(400);
+    post(
+        path,
+        "upload.jpg",
+        "image/jpeg",
+        "http://example.test",
+        &bytes,
+    )
+    .assert_status(403);
+    jpeg(path, "upload.jpg", b"invalid").assert_status(422);
+    jpeg(
+        "/place-jpeg?id=jpeg&revision=0&x=nan&y=0",
+        "upload.jpg",
+        &bytes,
+    )
+    .assert_status(400);
+    jpeg("/import-jpeg?revision=0", "upload.jpg", &bytes).assert_status(400);
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+    let placed = jpeg(path, "upload.jpg", &bytes);
+    placed.assert_status(200);
+    assert_eq!(placed.json(), json!({"revision":1,"action":"place"}));
+    assert_eq!(studio.get(&asset_path).body, image.body);
+    jpeg(path, "upload.jpg", &bytes).assert_status(409);
+
+    let output = workspace
+        .liris()
+        .args(["photo", "inspect", "main.json", "jpeg"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let placed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(placed["x"], 1.25);
+    assert_eq!(placed["y"], -3.0);
+    assert_eq!(placed["raster"], *raster);
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    studio.get(&asset_path).assert_status(404);
+}

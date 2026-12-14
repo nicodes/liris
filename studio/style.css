@@ -865,3 +865,4 @@ dialog button{background:#ffffff0d}
   #arrange-dialog{inset:63px 12px auto auto;margin:0;width:300px;max-height:calc(100dvh - 76px)}
   #arrange-dialog::backdrop{background:#17151b32}
 }
+.photo-formats{font-size:10px;line-height:1.35;flex-basis:100%}
