@@ -221,7 +221,7 @@ impl Layer {
             .collect()
     }
 
-    pub(super) fn apply_shape_key(&mut self, frame: u32) -> Result<(), String> {
+    pub(crate) fn apply_shape_key(&mut self, frame: u32) -> Result<(), String> {
         if !self.has_shape_keys() {
             return Ok(());
         }

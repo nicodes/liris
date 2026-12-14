@@ -6367,6 +6367,8 @@ fn studio_lottie_payload_modes_match_cli_and_enforce_revision_and_options() {
         {"op":"clip","id":"outer","mask":"window"},
         {"op":"transform","id":"outer","matrix":[0,1,-1,0,5,0]},
         {"op":"set_timeline","fps":12,"frames":4},
+        {"op":"set_key","id":"window","frame":0,"shape":{"kind":"rectangle","width":4,"height":4,"fill":"#000000"}},
+        {"op":"set_key","id":"window","frame":3,"shape":{"kind":"ellipse","width":6,"height":5,"fill":"#ffffff"}},
         {"op":"set_key","id":"mark","frame":0,"x":0},
         {"op":"set_key","id":"mark","frame":3,"x":3},
         {"op":"set_span","id":"accent","start":2,"end":4}
@@ -6402,8 +6404,13 @@ fn studio_lottie_payload_modes_match_cli_and_enforce_revision_and_options() {
             assert_eq!(outer["ks"]["r"]["k"].as_f64(), Some(90.0));
             let clip = &outer["masksProperties"][0];
             assert_eq!(clip["mode"], "a");
-            assert_eq!(clip["pt"]["k"]["c"], true);
-            assert_eq!(clip["pt"]["k"]["v"].as_array().unwrap().len(), 4);
+            assert_eq!(clip["pt"]["a"], 1);
+            let masks = clip["pt"]["k"].as_array().unwrap();
+            assert_eq!(masks.first().unwrap()["t"].as_f64(), Some(0.0));
+            assert_eq!(masks.last().unwrap()["t"].as_f64(), Some(1.0));
+            assert_eq!(masks.first().unwrap()["s"][0]["c"], true);
+            assert_ne!(masks.first().unwrap()["s"], masks.last().unwrap()["s"]);
+            assert!(assets.iter().all(|asset| asset.get("p").is_none()));
             let outer_layers = &assets
                 .iter()
                 .find(|asset| asset["id"] == outer["refId"])
@@ -6621,7 +6628,7 @@ fn studio_shape_tween_batches_match_render_and_reject_invalid_shape_edits() {
     workspace.new_project("main.json");
     let studio = workspace.serve(&["main.json"]);
     let start = json!({"kind":"rectangle","width":8.0,"height":6.0,"fill":"#000000"});
-    let end = json!({"kind":"path","width":12.0,"height":10.0,"fill":"#c86432","d":"M0 0 L12 0 L12 10 L0 10 Z"});
+    let end = json!({"kind":"path","width":12.0,"height":10.0,"fill":"#c86432","d":"M0 0 L12 0 L12 5 L8 10 L0 10 Z"});
     studio.post("/apply",json!({"revision":0,"changes":[
         {"op":"create","id":"mark","kind":"rectangle","x":3,"y":3,"width":8,"height":6,"fill":"#123456"},
         {"op":"set_timeline","fps":12,"frames":5},
@@ -6662,12 +6669,60 @@ fn studio_shape_tween_batches_match_render_and_reject_invalid_shape_edits() {
         "shape":{"kind":"path","width":12,"height":10,"fill":"#c86432","d":"M0 0 L2 2 Z M3 4 L5 6 Z"}
     }]})).assert_status(422);
     assert_eq!(fs::read(&studio.project).unwrap(), before);
-    studio
-        .get("/export.lottie.json?revision=1")
-        .assert_status(422);
-    studio
-        .get("/export.lottie.json?revision=1&lottie_mode=frames")
-        .assert_status(200);
+    let vector = studio.get("/export.lottie.json?revision=1&from=1&to=3");
+    vector.assert_status(200);
+    let editable = vector.json();
+    assert!(editable["assets"].as_array().unwrap().is_empty());
+    let layer = editable["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["nm"] == "mark")
+        .unwrap();
+    let items = layer["shapes"][0]["it"].as_array().unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|shape| shape["ty"] == "sh" && shape["ks"]["a"] == 1)
+    );
+    assert!(
+        items
+            .iter()
+            .any(|shape| shape["ty"] == "fl" && shape["c"]["a"] == 1)
+    );
+    let json_cli = workspace
+        .liris()
+        .args([
+            "draw",
+            "render",
+            "main.json",
+            "-",
+            "--format",
+            "lottie",
+            "--from",
+            "1",
+            "--to",
+            "3",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        json_cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json_cli.stderr)
+    );
+    assert_eq!(json_cli.stdout, vector.body);
+    let frames = studio.get("/export.lottie.json?revision=1&lottie_mode=frames");
+    frames.assert_status(200);
+    assert!(
+        frames.json()["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|asset| asset["p"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("data:image/png;base64,")))
+    );
     studio
         .post("/apply", json!({"revision":1,"changes":[remove]}))
         .assert_status(200);

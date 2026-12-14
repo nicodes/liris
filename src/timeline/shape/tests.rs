@@ -106,8 +106,7 @@ fn mixed_primitive_tween_keeps_contact_extrema_and_applies_effective_motion_cent
 
     assert!(
         doc.render_lottie(Default::default(), crate::LottieMode::Vector)
-            .unwrap_err()
-            .contains("frames mode")
+            .is_ok()
     );
     assert!(
         doc.render_lottie(Default::default(), crate::LottieMode::Frames)

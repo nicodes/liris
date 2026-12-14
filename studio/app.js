@@ -11456,11 +11456,9 @@ function updatePngSize() {
   $('#lottie-options').hidden = !lottie
   $('#lottie-options').disabled = !lottie || busy
   if (lottie) {
-    const hasShapeTween = doc.layers.some(layer => layer.keyframes?.some(key => key.shape))
     $('#lottie-mode-note').textContent = lottieMode === 'frames'
       ? 'Embeds a PNG for each frame. Works with complex artwork and produces larger files with no editable shapes.'
-      : hasShapeTween ? 'Shape tweens require Rendered frames for Lottie export.'
-        : 'Keeps compatible shapes, gradients and clipped groups editable. Choose Rendered frames for unsupported artwork.'
+      : 'Keeps compatible shapes, shape tweens, gradients and clipped groups editable. Choose Rendered frames for unsupported artwork.'
   }
   $('#sprite-size').hidden = true
   if (interchange) {

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 011b36f36b5dc8e890e969cc8939faf4a131520042986a86d52499bc9b515c86 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bd713fe6e102992303026acd7a4a57188775ba3f6cf6f8a00e255d5ef523342f -->
 
 # Liris
 
@@ -505,7 +505,7 @@ A shape key sets `kind`, positive `width` and `height`, and a six-digit solid `f
 
 For `"kind":"path"`, include `"d":"M32 0 L64 20 L32 40 L0 20 Z"` or another single closed contour in local pixels. Use absolute M, L, Q, C and Z commands, up to 128 segments and 16 KiB. Supply coordinates at the desired size in CLI and batch edits. Studio scales the coordinates when you resize a path in the shape inspector. Mixed outlines use cubic curves. The engine pairs their starting points and subdivides curves to match the segment counts. Inspect `shape_segments` for the derived pairs. A complex outline can fold during a transition.
 
-Raster layers, gradients and editable text cannot receive shape keys. A clip with no base fill stays unpainted. Set its fill explicitly in Draw to show the keyed colors behind its contents. Use rendered frames to include shape tweens in a Lottie export.
+Raster layers, gradients and editable text cannot receive shape keys. A clip with no base fill stays unpainted. Set its fill explicitly in Draw to show the keyed colors behind its contents. Editable Lottie export preserves the changing outline and solid fill.
 
 ### Trim, move and split artwork
 
@@ -591,7 +591,9 @@ Use a `.json` destination or `-` for JSON on standard output. Frame numbers are 
 
 Vector mode keeps rectangles, ellipses and paths editable, including solid fills, linear gradients and circular radial gradients. It preserves nested groups, group opacity and animated clips made from one unpainted rectangle, ellipse or single-contour path with a nonzero fill rule. Motion includes position, opacity, rotation, scale and pivot. Liris samples animated properties at the original frame rate. Playback between frames can differ from the original curves.
 
-Convert editable text to outlines first. Use rendered frames for shape tweens, raster layers, painted or compound clips, even-odd path clips, repeated or reflected gradients, elliptical radial gradients, unsupported transforms and non-normal blending. Liris reports unsupported artwork instead of automatically changing modes.
+Shape tweens export as editable paths, including animated clips. When the number of vertices changes, Liris splits curves to give each pose the same number of points. Playback holds at changes of contour direction or starting point that could twist the shape between source frames. Shape animation allows up to 65,536 sampled vertices per layer and 130,000 across artwork. Animated masks share a separate limit of 65,536. Shorten the range or choose **Rendered frames** if the animation exceeds these limits.
+
+Convert editable text to outlines first. Use rendered frames for raster layers, painted or compound clips, even-odd path clips, repeated or reflected gradients, elliptical radial gradients, unsupported transforms and non-normal blending. Liris reports unsupported artwork instead of automatically changing modes.
 
 Rendered frames preserve the visible composite at the chosen scale. Identical images share one embedded PNG. This mode loses shape editability and can produce large files. Both modes use the animation range and pixel limits above, with a 32 MiB JSON limit. For complex artwork, shorten the range or reduce the scale.
 

@@ -7,7 +7,11 @@ use crate::{
     stroke_style::{Cap, Join},
 };
 
-use super::{require_numbers, unsupported};
+use super::{
+    property, require_numbers,
+    shape_track::{GeometrySample, path_property},
+    unsupported,
+};
 
 mod gradient;
 
@@ -66,6 +70,66 @@ pub(super) fn layer_items(
     Ok(vec![
         json!({"ty":"gr","nm":"Geometry","it":items,"np":items.len(),"bm":0}),
     ])
+}
+
+pub(super) fn tween_items(
+    layer: &Layer,
+    samples: &[GeometrySample],
+    origin: u32,
+) -> Result<Vec<Value>, String> {
+    require_numbers([layer.stroke_width])?;
+    let offset = samples[0].frame - origin;
+    let segments = samples
+        .iter()
+        .map(|sample| (&sample.contour, sample.hold))
+        .collect::<Vec<_>>();
+    let mut items =
+        vec![json!({"ty":"sh","nm":"Shape tween","ks":path_property(&segments,offset)})];
+    if layer.stroke != "none" && layer.stroke_width > 0.0 {
+        items.push(stroke(layer)?);
+    }
+    let colors = samples
+        .iter()
+        .map(|sample| color(&sample.fill))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rule = if matches!(layer.fill_rule, FillRule::Evenodd) {
+        2
+    } else {
+        1
+    };
+    let animated = if samples.iter().skip(1).any(|sample| sample.hold) {
+        tween_colors(&colors, samples, offset)
+    } else {
+        property(&colors, offset)
+    };
+    items.push(json!({"ty":"fl","nm":"Fill","c":animated,"o":fixed(100),"r":rule,"bm":0}));
+    items.push(json!({"ty":"tr","p":fixed([0,0]),"a":fixed([0,0]),"s":fixed([100,100]),"r":fixed(0),"o":fixed(100),"sk":fixed(0),"sa":fixed(0)}));
+    Ok(vec![
+        json!({"ty":"gr","nm":"Geometry","it":items,"np":items.len(),"bm":0}),
+    ])
+}
+
+fn tween_colors(colors: &[[f64; 4]], samples: &[GeometrySample], offset: u32) -> Value {
+    if colors.iter().all(|value| *value == colors[0]) {
+        return fixed(colors[0]);
+    }
+    let keys = colors
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let time = offset + index as u32;
+            if let Some(next) = colors.get(index + 1) {
+                if samples[index + 1].hold {
+                    json!({"t":time,"s":value,"h":1})
+                } else {
+                    json!({"t":time,"s":value,"e":next,"o":{"x":0,"y":0},"i":{"x":1,"y":1}})
+                }
+            } else {
+                json!({"t":time,"s":value})
+            }
+        })
+        .collect::<Vec<_>>();
+    json!({"a":1,"k":keys})
 }
 
 fn dashed_primitive(

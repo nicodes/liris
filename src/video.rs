@@ -176,7 +176,7 @@ pub(crate) fn shape_key_help() -> Value {
             "width":size,"height":size,"fill":{"type":"hex-rgb","required":true},
             "d":{"type":"closed-local-svg-contour","required_for":"path","maximum_segments":128,"maximum_bytes":16*1024}},
         "behavior":"Shape keys interpolate geometry, size and fill on solid vector layers. Raster layers, gradients and editable text are unsupported. Shape easing is independent from position and the other channels. The exact keyed shape is used at a key and held outside the shape key range.",
-        "lottie":"Use Lottie frames mode for shape keys.",
+        "lottie":"Lottie vector export preserves supported shape tweens as editable contour and color properties. Geometry-only single-contour clips can also tween.",
         "set_example":{"op":"set_key","id":"badge","frame":3,"shape":{"kind":"rectangle","width":24,"height":12,"fill":"#336699"},"easing":{"shape":"ease-in-out"}},
         "remove_example":{"op":"remove_key","id":"badge","frame":3,"property":"shape"}
     })

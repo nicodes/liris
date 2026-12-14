@@ -294,3 +294,92 @@ fn lottie_group_rejects_unbounded_precomposition_and_compound_clip() {
             .contains("precomposition bounds")
     );
 }
+
+#[test]
+fn vector_shape_tracks_keep_unpainted_base_and_sample_size_dependent_motion() {
+    let mut doc = scene();
+    doc.edit(&[
+        json!({"op":"set","id":"card","fill":"none"}),
+        json!({"op":"set_span","id":"card","start":2,"end":7}),
+        json!({"op":"set_key","id":"card","frame":0,"rotation":10,"shape":{"kind":"rectangle","width":18,"height":16,"fill":"#ed6a2c"}}),
+        json!({"op":"set_key","id":"card","frame":6,"rotation":70,"shape":{"kind":"ellipse","width":36,"height":28,"fill":"#1b86ce"}}),
+    ]).unwrap();
+    let options = AnimationOptions {
+        from: Some(1),
+        to: Some(6),
+        ..Default::default()
+    };
+    let rendered = decode(&doc, options, LottieMode::Vector);
+    assert_eq!(rendered["assets"], json!([]));
+    let card = rendered["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["nm"] == "card")
+        .unwrap();
+    assert_eq!(
+        (card["ip"].as_u64(), card["op"].as_u64()),
+        (Some(1), Some(6))
+    );
+    assert_eq!(card["ty"], 4);
+    assert_eq!(card["ks"]["a"]["k"][0]["s"], json!([12.0, 10.0, 0.0]));
+    let items = &card["shapes"][0]["it"];
+    assert_eq!(items[0]["ty"], "sh");
+    assert_eq!(items[0]["ks"]["a"], 1);
+    assert_eq!(items[1]["ty"], "fl");
+    assert_eq!(items[1]["c"]["a"], 1);
+    for key in items[0]["ks"]["k"].as_array().unwrap() {
+        for property in ["v", "i", "o"] {
+            assert_eq!(key["s"][0][property].as_array().unwrap().len(), 8);
+        }
+    }
+}
+
+#[test]
+fn vector_shape_tracks_preserve_true_cubic_closure_and_authored_holds() {
+    let mut doc = scene();
+    doc.edit(&[
+        json!({"op":"set","id":"card","stroke":"#031","stroke_style":{"dashes":[5,3],"dash_offset":2}}),
+        json!({"op":"set_key","id":"card","frame":0,"easing":{"shape":"hold"},"shape":{"kind":"path","width":24,"height":24,"fill":"#ee8800","d":"M0 0 C20 0 20 20 0 0 Z"}}),
+        json!({"op":"set_key","id":"card","frame":4,"shape":{"kind":"path","width":24,"height":24,"fill":"#0022ff","d":"M0 0 L0 10 L10 10 L10 0 Z"}}),
+    ]).unwrap();
+    let rendered = decode(&doc, Default::default(), LottieMode::Vector);
+    let items = &rendered["layers"][1]["shapes"][0]["it"];
+    let keys = items[0]["ks"]["k"].as_array().unwrap();
+    assert_eq!(keys.iter().find(|key| key["t"] == 3).unwrap()["h"], 1);
+    assert_eq!(keys[0]["s"][0]["v"][0], json!([0.0, 0.0]));
+    assert_ne!(keys[0]["s"][0]["o"][0], json!([0.0, 0.0]));
+    assert_eq!(keys[0]["s"][0]["v"].as_array().unwrap().len(), 4);
+    assert_eq!(items[1]["ty"], "st");
+    assert_eq!(items[1]["d"][0]["v"]["k"], 5.0);
+}
+
+#[test]
+fn vector_shape_tracks_reject_excessive_vertex_samples_before_building_properties() {
+    use std::fmt::Write;
+    let mut doc = scene();
+    let mut d = "M0 0".to_string();
+    for x in 1..=120 {
+        write!(d, " L{x} {}", 1 + x % 2).unwrap();
+    }
+    d.push_str(" Z");
+    doc.edit(&[
+        json!({"op":"set_timeline","fps":12,"frames":600}),
+        json!({"op":"set_key","id":"card","frame":0,"shape":{"kind":"path","width":120,"height":24,"fill":"#ee8800","d":d}}),
+    ]).unwrap();
+    assert!(
+        doc.render_lottie(Default::default(), LottieMode::Vector)
+            .unwrap_err()
+            .contains("vertex sample budget")
+    );
+    assert!(
+        doc.render_lottie(
+            AnimationOptions {
+                to: Some(2),
+                ..Default::default()
+            },
+            LottieMode::Vector
+        )
+        .is_ok()
+    );
+}

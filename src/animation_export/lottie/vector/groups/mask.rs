@@ -1,27 +1,21 @@
-use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{FillRule, Layer, Matrix, Shape, path::PathData};
+use crate::{FillRule, Layer, Matrix, Shape, path::PathData, timeline::AnimationSample};
 
-use super::super::{MAX_PATH_BYTES, Range, check, require_numbers, scalar, unsupported};
+use super::super::{
+    MAX_PATH_BYTES, Range, check, scalar,
+    shape_track::{self, Contour},
+    unsupported,
+};
 
 use super::Work;
 
 const MAX_MASK_SAMPLES: usize = 65_536;
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-struct Contour {
-    #[serde(rename = "v")]
-    vertices: Vec<[f64; 2]>,
-    #[serde(rename = "i")]
-    incoming: Vec<[f64; 2]>,
-    #[serde(rename = "o")]
-    outgoing: Vec<[f64; 2]>,
-    #[serde(rename = "c")]
-    closed: bool,
+pub(super) enum ClipGeometry {
+    Static(Contour),
+    Tween,
 }
-
-pub(super) struct ClipGeometry(Contour);
 
 pub(super) struct ClipExport {
     pub(super) mask: Value,
@@ -37,11 +31,11 @@ pub(super) fn check_paint(layer: &Layer) -> Result<(), String> {
 
 impl ClipGeometry {
     pub(super) fn new(layer: &Layer) -> Result<Self, String> {
-        if layer.has_shape_keys() {
-            return Err(unsupported(layer, "animated shape keys on a clipping mask"));
-        }
         if layer.typography.is_some() || matches!(layer.kind, Shape::Raster) {
             return Err(unsupported(layer, "non-ordinary clip geometry"));
+        }
+        if layer.has_shape_keys() {
+            return Ok(Self::Tween);
         }
         let (w, h) = (layer.width, layer.height);
         let mut outline = Contour::new();
@@ -76,7 +70,7 @@ impl ClipGeometry {
             }
             Shape::Raster => unreachable!("ordinary vector clip"),
         }
-        Ok(Self(outline))
+        Ok(Self::Static(outline))
     }
 
     pub(super) fn export(
@@ -88,64 +82,35 @@ impl ClipGeometry {
         work: &mut Work<'_, impl FnMut() -> bool>,
     ) -> Result<ClipExport, String> {
         work.budget.layer(layer, range)?;
+        let contour = match self {
+            Self::Static(contour) => contour,
+            Self::Tween => return export_tween(layer, range, origin, group_opacity, work),
+        };
         let stop = if layer.keyframes.is_empty() {
             range.start + 1
         } else {
             range.end
         };
-        work.mask_samples += self.0.vertices.len() * (stop - range.start) as usize;
-        if work.mask_samples > MAX_MASK_SAMPLES {
-            return Err(unsupported(
-                layer,
-                "animated clip geometry exceeding the mask sample budget",
-            ));
-        }
+        reserve_samples(
+            work,
+            contour.vertices.len() * (stop - range.start) as usize,
+            layer,
+        )?;
         let mut values: Vec<Contour> = Vec::new();
         let mut opacity = Vec::new();
         for frame in range.start..stop {
             check(work.cancelled)?;
             let sample = layer.animation_sample(frame);
-            let (x, y) = (sample.x, sample.y);
-            let mut local = translation(x, y);
-            let mut alpha = group_opacity * 100.0;
-            if let Some(motion) = sample.motion {
-                let (sin, cos) = (motion.rotation % 360.0).to_radians().sin_cos();
-                let [a, b, c, d] = [
-                    motion.scale_x * cos,
-                    motion.scale_x * sin,
-                    -motion.scale_y * sin,
-                    motion.scale_y * cos,
-                ];
-                let (ax, ay) = (motion.anchor_x, motion.anchor_y);
-                local = [
-                    a,
-                    b,
-                    c,
-                    d,
-                    (1.0 - a).mul_add(ax, x - c * ay),
-                    (1.0 - d).mul_add(ay, y - b * ax),
-                ];
-                if motion.collapsed() {
-                    alpha = 0.0;
-                }
-            }
-            if matches!(layer.kind, Shape::Path) {
-                let sx = layer.width / layer.view_width.expect("checked path");
-                let sy = layer.height / layer.view_height.expect("checked path");
-                local[0] *= sx;
-                local[1] *= sx;
-                local[2] *= sy;
-                local[3] *= sy;
-            }
-            let mut absolute = compose(layer.transform.unwrap_or(Matrix::IDENTITY).0, local);
-            absolute[4] -= origin[0];
-            absolute[5] -= origin[1];
-            let next = self
-                .0
-                .transformed(absolute)
+            let (transform, collapsed) = clip_pose(layer, &sample, origin, false);
+            let next = contour
+                .transformed(transform)
                 .map_err(|_| unsupported(layer, "extreme clip geometry"))?;
             values.push(next);
-            opacity.push([alpha]);
+            opacity.push([if collapsed {
+                0.0
+            } else {
+                group_opacity * 100.0
+            }]);
         }
         let time = range.start - range.origin;
         let paths = if values.iter().all(|item| *item == values[0]) {
@@ -160,46 +125,132 @@ impl ClipGeometry {
             }).collect::<Vec<_>>();
             json!({"a":1,"k":keys})
         };
-        Ok(ClipExport {
-            mask: json!({"inv":false,"mode":"a","pt":paths,"o":{"a":0,"k":100},"x":{"a":0,"k":0},"nm":layer.name.as_deref().unwrap_or(&layer.id)}),
-            opacity: scalar(&opacity, time),
-        })
+        Ok(clip_export(layer, paths, scalar(&opacity, time)))
     }
 }
 
-impl Contour {
-    fn new() -> Self {
-        Self {
-            vertices: Vec::new(),
-            incoming: Vec::new(),
-            outgoing: Vec::new(),
-            closed: true,
+fn export_tween(
+    layer: &Layer,
+    range: Range,
+    origin: [f64; 2],
+    group_opacity: f64,
+    work: &mut Work<'_, impl FnMut() -> bool>,
+) -> Result<ClipExport, String> {
+    let samples = shape_track::sample(layer, range, work.cancelled)?;
+    reserve_samples(
+        work,
+        samples
+            .iter()
+            .map(|sample| sample.contour.vertices.len())
+            .sum(),
+        layer,
+    )?;
+    let mut contours = Vec::with_capacity(samples.len());
+    let mut opacity = Vec::with_capacity(samples.len());
+    for sample in &samples {
+        check(work.cancelled)?;
+        if sample.is_path && matches!(layer.fill_rule, FillRule::Evenodd) {
+            return Err(unsupported(layer, "even-odd path clipping rules"));
         }
+        let (transform, collapsed) = clip_pose(layer, &sample.motion, origin, true);
+        contours.push(
+            sample
+                .contour
+                .transformed(transform)
+                .map_err(|_| unsupported(layer, "extreme clip geometry"))?,
+        );
+        opacity.push([if collapsed {
+            0.0
+        } else {
+            group_opacity * 100.0
+        }]);
     }
-    fn point(&mut self, vertex: [f64; 2], incoming: [f64; 2]) {
-        self.vertices.push(vertex);
-        self.incoming.push(incoming);
-        self.outgoing.push([0.0; 2]);
+    let paths = contours
+        .iter()
+        .zip(samples.iter())
+        .map(|(contour, sample)| (contour, sample.hold))
+        .collect::<Vec<_>>();
+    let time = range.start - range.origin;
+    Ok(clip_export(
+        layer,
+        shape_track::path_property(&paths, time),
+        scalar(&opacity, time),
+    ))
+}
+
+fn reserve_samples(
+    work: &mut Work<'_, impl FnMut() -> bool>,
+    count: usize,
+    layer: &Layer,
+) -> Result<(), String> {
+    work.mask_samples = work.mask_samples.saturating_add(count);
+    if work.mask_samples > MAX_MASK_SAMPLES {
+        return Err(unsupported(
+            layer,
+            "animated clip geometry exceeding the mask sample budget",
+        ));
     }
-    fn transformed(&self, m: [f64; 6]) -> Result<Self, String> {
-        let [a, b, c, d, x, y] = m;
-        let mut path = self.clone();
-        for (points, translation) in [
-            (&mut path.vertices, [x, y]),
-            (&mut path.incoming, [0.0; 2]),
-            (&mut path.outgoing, [0.0; 2]),
-        ] {
-            for point in points {
-                let [x, y] = *point;
-                *point = [
-                    a * x + c * y + translation[0],
-                    b * x + d * y + translation[1],
-                ];
-                require_numbers(*point)?;
+    Ok(())
+}
+
+fn clip_export(layer: &Layer, paths: Value, opacity: Value) -> ClipExport {
+    ClipExport {
+        mask: json!({"inv":false,"mode":"a","pt":paths,"o":{"a":0,"k":100},"x":{"a":0,"k":0},"nm":layer.name.as_deref().unwrap_or(&layer.id)}),
+        opacity,
+    }
+}
+
+fn clip_pose(
+    layer: &Layer,
+    sample: &AnimationSample,
+    origin: [f64; 2],
+    tween: bool,
+) -> ([f64; 6], bool) {
+    let (x, y) = (sample.x, sample.y);
+    let mut local = translation(x, y);
+    let mut collapsed = false;
+    if let Some(motion) = sample.motion {
+        let angle = motion.rotation % 360.0;
+        let (sin, cos) = if tween {
+            match angle {
+                0.0 => (0.0, 1.0),
+                90.0 | -270.0 => (1.0, 0.0),
+                180.0 | -180.0 => (0.0, -1.0),
+                270.0 | -90.0 => (-1.0, 0.0),
+                _ => angle.to_radians().sin_cos(),
             }
-        }
-        Ok(path)
+        } else {
+            angle.to_radians().sin_cos()
+        };
+        let [a, b, c, d] = [
+            motion.scale_x * cos,
+            motion.scale_x * sin,
+            -motion.scale_y * sin,
+            motion.scale_y * cos,
+        ];
+        let (ax, ay) = (motion.anchor_x, motion.anchor_y);
+        local = [
+            a,
+            b,
+            c,
+            d,
+            (1.0 - a).mul_add(ax, x - c * ay),
+            (1.0 - d).mul_add(ay, y - b * ax),
+        ];
+        collapsed = motion.collapsed();
     }
+    if !tween && matches!(layer.kind, Shape::Path) {
+        let sx = layer.width / layer.view_width.expect("checked path");
+        let sy = layer.height / layer.view_height.expect("checked path");
+        local[0] *= sx;
+        local[1] *= sx;
+        local[2] *= sy;
+        local[3] *= sy;
+    }
+    let mut absolute = compose(layer.transform.unwrap_or(Matrix::IDENTITY).0, local);
+    absolute[4] -= origin[0];
+    absolute[5] -= origin[1];
+    (absolute, collapsed)
 }
 
 fn path_outline(path: &PathData) -> Result<Contour, &'static str> {
@@ -262,3 +313,6 @@ fn compose([a, b, c, d, x, y]: [f64; 6], [e, f, g, h, i, j]: [f64; 6]) -> [f64; 
         b * i + d * j + y,
     ]
 }
+
+#[cfg(test)]
+mod tests;

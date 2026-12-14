@@ -1,14 +1,16 @@
 mod groups;
+mod shape_track;
 mod shapes;
 
 use super::{
     AnimationExport, AnimationOptions, Layers, LimitedOutput, check, fixed_transform, write_error,
 };
-use crate::{Document, Layer, Matrix, Shape};
+use crate::{Document, Layer, Matrix, Shape, timeline::AnimationSample};
 use serde_json::{Value, json};
 use std::io::Write;
 
 const MAX_LAYER_FRAMES: u64 = 240_000;
+const MAX_TWEEN_VERTEX_SAMPLES: usize = 130_000;
 const MAX_KEY_SCANS: u64 = 16_000_000;
 const MAX_PATH_BYTES: usize = 512 * 1024;
 const MAX_PATH_WORK: usize = 8 * 1024 * 1024;
@@ -104,6 +106,7 @@ struct Budget {
     work: u64,
     key_scans: u64,
     paths: usize,
+    tween_vertices: usize,
 }
 impl Budget {
     fn layer(&mut self, layer: &Layer, range: Range) -> Result<(), String> {
@@ -160,9 +163,6 @@ fn write_shape(
     {
         return Ok(());
     }
-    if layer.has_shape_keys() {
-        return Err(unsupported(layer, "animated shape keys"));
-    }
     if matches!(layer.kind, Shape::Raster) {
         return Err(unsupported(layer, "raster artwork or layer masks"));
     }
@@ -172,12 +172,33 @@ fn write_shape(
     if !layer.blend.is_normal() {
         return Err(unsupported(layer, "non-normal blend modes"));
     }
-    if layer.fill == "none" && (layer.stroke == "none" || layer.stroke_width == 0.0) {
+    let tween = layer.has_shape_keys();
+    if !tween && layer.fill == "none" && (layer.stroke == "none" || layer.stroke_width == 0.0) {
         return Ok(());
     }
     budget.layer(layer, range)?;
-    let motion = motion(layer, range.start, range.end, range.origin, cancelled)?;
-    let geometry = shapes::layer_items(layer, range.start..range.end, range.origin, cancelled)?;
+    let (motion, geometry) = if tween {
+        let samples = shape_track::sample(layer, range, cancelled)?;
+        budget.tween_vertices += samples.len() * samples[0].contour.vertices.len();
+        if budget.tween_vertices > MAX_TWEEN_VERTEX_SAMPLES {
+            return Err(unsupported(
+                layer,
+                "shape tween geometry exceeding the aggregate Lottie budget",
+            ));
+        }
+        let motion = motion_properties(
+            layer,
+            samples.iter().map(|pose| &pose.motion),
+            range.start - range.origin,
+        )?;
+        let geometry = shapes::tween_items(layer, &samples, range.origin)?;
+        (motion, geometry)
+    } else {
+        (
+            motion(layer, range.start, range.end, range.origin, cancelled)?,
+            shapes::layer_items(layer, range.start..range.end, range.origin, cancelled)?,
+        )
+    };
     let name = layer.name.as_deref().unwrap_or(&layer.id);
     let parent = if layer.transform.is_some() {
         *index + 1
@@ -252,19 +273,31 @@ fn motion(
     origin: u32,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Value, String> {
-    let mut position = Vec::new();
-    let mut anchor = Vec::new();
-    let mut scale = Vec::new();
-    let mut rotation = Vec::new();
-    let mut opacity = Vec::new();
     let stop = if layer.keyframes.is_empty() {
         start + 1
     } else {
         end
     };
-    for frame in start..stop {
-        check(cancelled)?;
-        let sample = layer.animation_sample(frame);
+    let samples = (start..stop)
+        .map(|frame| {
+            check(cancelled)?;
+            Ok(layer.animation_sample(frame))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    motion_properties(layer, samples.iter(), start - origin)
+}
+
+fn motion_properties<'a>(
+    layer: &Layer,
+    samples: impl IntoIterator<Item = &'a AnimationSample>,
+    offset: u32,
+) -> Result<Value, String> {
+    let mut position = Vec::new();
+    let mut anchor = Vec::new();
+    let mut scale = Vec::new();
+    let mut rotation = Vec::new();
+    let mut opacity = Vec::new();
+    for sample in samples {
         let motion = sample.motion;
         let (ax, ay, sx, sy, r) = motion.map_or((0.0, 0.0, 1.0, 1.0, 0.0), |motion| {
             (
@@ -290,7 +323,6 @@ fn motion(
             sample.opacity * 100.0
         }]);
     }
-    let offset = start - origin;
     Ok(
         json!({"p":property(&position,offset),"a":property(&anchor,offset),"s":property(&scale,offset),
         "r":scalar(&rotation,offset),"o":scalar(&opacity,offset)}),

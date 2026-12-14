@@ -11921,6 +11921,42 @@ fn shape_tween_cli_interpolates_shape_independently_and_preserves_history() {
 
     let path = workspace.0.join(PROJECT);
     let before = fs::read(&path).unwrap();
+    let report = draw(&[
+        "render",
+        PROJECT,
+        "shape.json",
+        "--format",
+        "lottie",
+        "--from",
+        "1",
+        "--to",
+        "3",
+    ]);
+    assert_eq!(report["mode"], "vector");
+    assert_eq!(report["frames"], 3);
+    let vector_bytes = fs::read(workspace.0.join("shape.json")).unwrap();
+    let layout: Value = serde_json::from_slice(&vector_bytes).unwrap();
+    assert_eq!(layout["ip"].as_f64(), Some(0.0));
+    assert_eq!(layout["op"].as_f64(), Some(3.0));
+    assert!(layout["assets"].as_array().unwrap().is_empty());
+    let layer = layout["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["nm"] == "mark")
+        .unwrap();
+    assert_eq!(layer["ty"], 4);
+    let geometry = layer["shapes"][0]["it"].as_array().unwrap();
+    let contour = &geometry.iter().find(|entry| entry["ty"] == "sh").unwrap()["ks"];
+    assert_eq!(contour["a"], 1);
+    let keys = contour["k"].as_array().unwrap();
+    assert_eq!(keys.first().unwrap()["t"].as_f64(), Some(0.0));
+    assert_eq!(keys.last().unwrap()["t"].as_f64(), Some(2.0));
+    assert_ne!(keys.first().unwrap()["s"], keys.last().unwrap()["s"]);
+    let color = &geometry.iter().find(|entry| entry["ty"] == "fl").unwrap()["c"];
+    assert_eq!(color["a"], 1);
+    let colors = color["k"].as_array().unwrap();
+    assert_ne!(colors.first().unwrap()["s"], colors.last().unwrap()["s"]);
     for args in [
         &[
             "set-key",
@@ -11950,7 +11986,10 @@ fn shape_tween_cli_interpolates_shape_independently_and_preserves_history() {
         assert_eq!(fs::read(&path).unwrap(), before);
     }
     assert_eq!(fs::read(workspace.0.join("mid.png")).unwrap(), png);
-    assert!(!workspace.0.join("shape.json").exists());
+    assert_eq!(
+        fs::read(workspace.0.join("shape.json")).unwrap(),
+        vector_bytes
+    );
     draw(&[
         "remove-key",
         PROJECT,
