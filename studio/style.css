@@ -904,9 +904,13 @@ dialog button{background:#ffffff0d}
 #png-settings.photo-export-primary{border:0;border-radius:var(--r);gap:6px;padding-inline:9px}
 #photo-export-menu a{display:flex;width:100%;align-items:center;gap:7px;padding:7px 9px;border-radius:5px}
 #photo-export-menu a:hover{background:var(--hover)}
+@container (max-width:350px){
+  #editor[data-workspace="photo"] #stage .tools{padding:4px;gap:2px}
+  #editor[data-workspace="photo"] #stage .tools button{width:27px;height:32px}
+}
 #clone-tools{position:absolute;bottom:62px;left:50%;transform:translateX(-50%);z-index:4;display:flex;align-items:center;gap:6px;
   width:max-content;max-width:calc(100% - 16px);padding:4px;background:var(--surface);border:1px solid var(--line);border-radius:7px}
-#clone-tools button{min-height:26px;padding:4px 7px;white-space:nowrap;background:var(--input)}
+#clone-tools button{min-height:32px;padding:4px 7px;white-space:nowrap;background:var(--input)}
 #clone-tools button[aria-pressed="true"]{color:var(--accent)}
 #clone-status{font-size:10px;color:var(--muted);padding-right:4px}
 #clone-settings{border:0;border-top:1px solid var(--line);padding:6px 0 0;margin:8px 0 0;min-width:0}

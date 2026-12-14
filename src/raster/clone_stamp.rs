@@ -1,8 +1,10 @@
+mod heal;
+
 use serde::Deserialize;
 
 use super::{
     Document, Raster,
-    brush::{BrushPoint, DabSettings, source_over},
+    brush::{BrushPoint, DabSettings, HealMask, source_over},
     decode_rgba, encode_image,
 };
 use crate::present;
@@ -22,19 +24,40 @@ pub(crate) struct CloneStroke {
     settings: DabSettings,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SampleMode {
+    Clone,
+    Heal,
+}
+
+enum Mask {
+    Clone(Vec<f32>),
+    Heal(HealMask),
+}
+
+impl SampleMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Clone => "clone",
+            Self::Heal => "heal",
+        }
+    }
+}
+
 impl CloneStroke {
-    fn sample_offset(&self) -> Result<[i64; 2], String> {
+    fn sample_offset(&self, mode: SampleMode) -> Result<[i64; 2], String> {
+        let name = mode.name();
         let delta = match (self.source, self.offset) {
             (Some([x, y]), None) => {
                 let [left, top, _] = self
                     .points
                     .first()
-                    .ok_or("clone requires at least one brush point")?
+                    .ok_or_else(|| format!("{name} requires at least one brush point"))?
                     .coordinates();
                 [x - left, y - top]
             }
             (None, Some(delta)) => delta,
-            _ => return Err("clone requires exactly one of source or offset".into()),
+            _ => return Err(format!("{name} requires exactly one of source or offset")),
         };
         let rounded = delta.map(f64::round);
         const I64_EXCLUSIVE_MAX: f64 = 9_223_372_036_854_775_808.0;
@@ -42,7 +65,9 @@ impl CloneStroke {
             .into_iter()
             .all(|value| (-I64_EXCLUSIVE_MAX..I64_EXCLUSIVE_MAX).contains(&value))
         {
-            return Err("clone sample offset exceeds the supported coordinate range".into());
+            return Err(format!(
+                "{name} sample offset exceeds the supported coordinate range"
+            ));
         }
         Ok(rounded.map(|value| value as i64))
     }
@@ -110,9 +135,10 @@ impl Overlap {
 }
 
 impl Document {
-    pub(crate) fn clone_raster(
+    pub(crate) fn sample_raster(
         &mut self,
         stroke: CloneStroke,
+        mode: SampleMode,
         processed_pixels: &mut u64,
     ) -> Result<(), String> {
         let index = self.unlocked_index(&stroke.id)?;
@@ -125,23 +151,44 @@ impl Document {
             self.layers[self.layer_index(id)?]
                 .raster
                 .as_ref()
-                .ok_or_else(|| format!("clone source layer {id:?} is not a raster"))?
+                .ok_or_else(|| format!("{} source layer {id:?} is not a raster", mode.name()))?
         } else {
             destination
         };
         stroke.settings.validate()?;
-        let offset = stroke.sample_offset()?;
+        let offset = stroke.sample_offset(mode)?;
         let dabs = stroke.settings.dabs(&stroke.points)?;
+        if mode == SampleMode::Heal && offset == [0; 2] && destination.asset == source.asset {
+            return Ok(());
+        }
         let Some(overlap) = Overlap::new(destination, source, offset) else {
             return Ok(());
         };
         let (width, height) = (destination.width as usize, destination.height as usize);
-        let Some(mask) =
-            stroke
-                .settings
-                .mask(dabs, width, height, source.pixels(), processed_pixels)?
-        else {
-            return Ok(());
+        let mask = match mode {
+            SampleMode::Clone => {
+                let Some(mask) =
+                    stroke
+                        .settings
+                        .mask(dabs, width, height, source.pixels(), processed_pixels)?
+                else {
+                    return Ok(());
+                };
+                Mask::Clone(mask)
+            }
+            SampleMode::Heal => {
+                let Some(mask) = stroke.settings.heal_mask(
+                    dabs,
+                    [width, height],
+                    [source.width as usize, source.height as usize],
+                    offset,
+                    processed_pixels,
+                )?
+                else {
+                    return Ok(());
+                };
+                Mask::Heal(mask)
+            }
         };
         let get_pixels = |raster: &Raster| {
             let image = self
@@ -158,15 +205,22 @@ impl Document {
         } else {
             get_pixels(source)?
         };
-        let changed = overlap.composite(
-            &mut rgba,
-            &samples,
-            [width, source.width as usize],
-            &mask,
-            stroke.settings.opacity,
-        );
+        let strides = [width, source.width as usize];
+        let changed = match mask {
+            Mask::Clone(mask) => {
+                overlap.composite(&mut rgba, &samples, strides, &mask, stroke.settings.opacity)
+            }
+            Mask::Heal(mask) => heal::composite(
+                &mut rgba,
+                &samples,
+                strides,
+                offset,
+                mask,
+                stroke.settings.opacity,
+                processed_pixels,
+            )?,
+        };
         drop(samples);
-        drop(mask);
         if changed {
             let image = encode_image(destination.width, destination.height, rgba)?;
             let previous = self.install_raster_image(index, image);

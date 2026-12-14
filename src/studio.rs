@@ -393,6 +393,12 @@ pub(super) fn help() -> Value {
         "filename_header":"X-Liris-Filename",
         "scope":crate::video::movie_import::timeline_import_help()
     });
+    help["heal_edits"] = json!({
+        "route":"POST [PROJECT_PREFIX]/apply",
+        "behavior":crate::photo::HEAL_BEHAVIOR,
+        "example":crate::photo::sampled_stamp_example("heal"),
+        "cli_describe":"liris photo describe heal"
+    });
     help["otio_import"] = json!({
         "route":"POST /import-otio",
         "filename_header":"X-Liris-Filename",

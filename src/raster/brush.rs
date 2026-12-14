@@ -384,6 +384,82 @@ fn composite(rgba: &mut [u8], mask: &[f32], color: [u8; 3], opacity: f64, mode: 
     changed
 }
 
+pub(super) const MAX_HEAL_REGION: usize = 512 * 1024;
+
+pub(super) struct HealMask {
+    pub(super) origin: [isize; 2],
+    pub(super) width: usize,
+    pub(super) height: usize,
+    pub(super) cover: Vec<f32>,
+}
+
+impl DabSettings {
+    pub(super) fn heal_mask(
+        &self,
+        mut dabs: Vec<Dab>,
+        target_size: [usize; 2],
+        source_size: [usize; 2],
+        offset: [i64; 2],
+        processed_pixels: &mut u64,
+    ) -> Result<Option<HealMask>, String> {
+        if self.flow == 0.0 || self.opacity == 0.0 {
+            return Ok(None);
+        }
+        // Callers check that the images overlap before converting to local coordinates.
+        let [source_left, source_top] = offset.map(|offset| -offset as isize);
+        let source_right = source_left + source_size[0] as isize;
+        let source_bottom = source_top + source_size[1] as isize;
+        let (mut left, mut top, mut right, mut bottom) =
+            (source_right, source_bottom, source_left, source_top);
+        for dab in &dabs {
+            if dab.radius == 0.0 || dab.opacity == 0.0 {
+                continue;
+            }
+            let reach = Kernel::new(dab.radius, self.hardness).reach;
+            let x_min = ((dab.x - reach).floor() as isize).max(source_left);
+            let y_min = ((dab.y - reach).floor() as isize).max(source_top);
+            let x_max = ((dab.x + reach).ceil() as isize).min(source_right);
+            let y_max = ((dab.y + reach).ceil() as isize).min(source_bottom);
+            if x_min < x_max && y_min < y_max {
+                left = left.min(x_min);
+                top = top.min(y_min);
+                right = right.max(x_max);
+                bottom = bottom.max(y_max);
+            }
+        }
+        if left >= right
+            || top >= bottom
+            || right <= 0
+            || bottom <= 0
+            || left >= target_size[0] as isize
+            || top >= target_size[1] as isize
+        {
+            return Ok(None);
+        }
+        let (width, height) = ((right - left) as usize, (bottom - top) as usize);
+        if (width + 2) * (height + 2) > MAX_HEAL_REGION {
+            return Err(format!(
+                "healing area exceeds the {MAX_HEAL_REGION} pixel scratch limit"
+            ));
+        }
+        for dab in &mut dabs {
+            dab.x -= left as f64;
+            dab.y -= top as f64;
+        }
+        let decode_work = target_size[0] * target_size[1] + source_size[0] * source_size[1];
+        let Some(cover) = self.mask(dabs, width, height, decode_work as u64, processed_pixels)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(HealMask {
+            origin: [left, top],
+            width,
+            height,
+            cover,
+        }))
+    }
+}
+
 impl DabSettings {
     pub(super) fn mask(
         &self,

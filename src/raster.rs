@@ -21,7 +21,7 @@ mod adjust;
 mod brush;
 mod clone_stamp;
 pub(crate) use brush::Stroke;
-pub(crate) use clone_stamp::CloneStroke;
+pub(crate) use clone_stamp::{CloneStroke, SampleMode};
 mod jpeg;
 mod sequence;
 pub(crate) use adjust::Adjustment;

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 73e486403e16d5a3318b9449981d149b24b539af102f5f3beb51b10ecf29e076 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 393a4340154980ad283feb6597d0e010afc5630aeec102974f4d04919dc7c7c1 -->
 
 # Liris
 
@@ -332,7 +332,7 @@ liris photo export retouch.json retouch.ora
 
 Pass 1 to 8,192 points as `[x,y]` or `[x,y,pressure]` in the original image's pixels, independent of its position, scaling or rotation. The upper-left pixel center is `[0.5,0.5]`. Pressure ranges from 0 to 1 and defaults to 1. Choose `--pressure size`, `opacity`, `both` or `none` (default). The brush starts black with a 20 px diameter. Set `--size` from 0.5 to 5,000 and `--spacing` from 0 to 10 diameters (default 0.1, minimum step 0.25 px). Hardness, flow per dab and opacity per stroke each range from 0 to 1 and default to 1. Studio shows these settings and spacing as percentages.
 
-A stroke may place up to 65,536 dabs. Paint counts the image, each clipped dab rectangle and any additional sampling for tiny brushes toward the shared limit of 36 million pixels for layer creation, painting and color adjustments per batch. In `photo apply`, use `add_raster` and `paint` with explicit layer IDs when creating and painting in a single batch. `@selection` refers to the selection before the batch. **Reset to original** clears all paint, erasures, clone strokes and color adjustments on the image.
+A stroke may place up to 65,536 dabs. Paint counts the image, each clipped dab rectangle and any additional sampling for tiny brushes toward the shared limit of 36 million pixels for layer creation, painting and color adjustments per batch. In `photo apply`, use `add_raster` and `paint` with explicit layer IDs when creating and painting in a single batch. `@selection` refers to the selection before the batch. **Reset to original** clears all paint, erasures, clone strokes, repairs and color adjustments on the image.
 
 ### Retouch with the clone stamp
 
@@ -348,6 +348,21 @@ liris photo render retouch.json repaired.png
 Choose exactly one of `--source X,Y` (the source pixel at the first point) or `--offset DX,DY` (source minus destination). Both positions use their own image's original pixel coordinates. Liris rounds the offset to the nearest pixel, with ties away from zero. The stamp reads pixels as they were at the start of the stroke, even when the stroke crosses its source. Layer transforms, layer opacity and blend modes do not change sampled pixels. Transparent or out-of-bounds samples leave the destination unchanged.
 
 Use the same size, pressure, hardness, flow, opacity and spacing as `paint`. The source supplies the color. A clone stroke counts the source and destination images separately toward the raster work limit, even for one layer. For batches use `{"op":"clone","id":"repairs","source_layer":"ink","source":[100,60],"points":[[100,135]],"size":28}`. To repeat a spot correction at a different position, change `points` and keep `source` fixed.
+
+### Blend a sampled repair into an image
+
+In Photo select the image to repair and press **J** for Heal. Alt-click a clean patch or choose **Set source** and tap it. Paint over the blemish and release to see the repair. Heal takes texture from the sample and blends it into the colors around the stroke. Use a brush slightly larger than the mark so the surrounding pixels are clean. A stroke that straddles a sharp edge can soften it.
+
+For keyboard sampling, choose **Set source**, move with the arrow keys and press Space. Use Shift with an arrow to move ten pixels. The Clone and Heal tools keep separate source points. Choose a **Source layer** in Heal settings to sample another image. The target supplies the surrounding color and opacity, so apply Heal to an existing image with visible pixels around the repair.
+
+```sh
+liris photo new surface.json --width 160 --height 96 --background '#998169'
+liris photo paint surface.json image --points '[[104,48]]' --size 8 --color '#36241b'
+liris photo heal surface.json image --source 40,48 --points '[[104,48]]' --size 22 --if-revision 1
+liris photo render surface.json restored.png
+```
+
+Use the same coordinates, source options and brush settings as Clone. A locked layer can supply the sample. The target must be editable. The repair area, including its border, must fit 524,288 pixels. Computing the blend also counts toward the 36 million pixel work limit per batch. Use shorter strokes or a smaller brush if a repair exceeds either limit. Each stroke can be undone.
 
 ## Adjust image colors
 

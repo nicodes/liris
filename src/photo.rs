@@ -20,6 +20,7 @@ pub(super) const VERBS: &[&str] = &[
     "adjust",
     "paint",
     "clone",
+    "heal",
     "inspect",
     "bounds",
     "select",
@@ -319,7 +320,7 @@ pub(super) fn add_layer(id: &str, flags: &[String]) -> Result<Value> {
     Ok(options)
 }
 
-pub(super) fn stamp_options(clone: bool) -> Vec<Value> {
+pub(super) fn stamp_options(sampled: bool) -> Vec<Value> {
     let mut options = vec![
         json!({"name":"--points","type":"json-array","required":true,"minimum_items":1,"maximum_items":8192,
          "item":"[x,y] or [x,y,pressure]","pressure_minimum":0,"pressure_maximum":1,"pressure_default":1}),
@@ -329,7 +330,7 @@ pub(super) fn stamp_options(clone: bool) -> Vec<Value> {
         json!({"name":"--flow","type":"number","minimum":0,"maximum":1,"default":1}),
         json!({"name":"--spacing","type":"number","minimum":0,"maximum":10,"default":0.1}),
     ];
-    if clone {
+    if sampled {
         options.extend([
             json!({"name":"--source","type":"comma-separated-number-pair","required":false}),
             json!({"name":"--offset","type":"comma-separated-number-pair","required":false}),
@@ -350,10 +351,17 @@ pub(super) fn paint_example() -> Value {
            "hardness":0.8,"color":"#224477","pressure":"both"})
 }
 
+pub(super) fn sampled_stamp_example(verb: &str) -> Value {
+    json!({"op":verb,"id":"retouch","points":[[25.5,30.5],[39.5,30.5]],"source":[15.5,30.5],
+        "source_layer":"scan","size":12})
+}
+
+pub(super) const HEAL_BEHAVIOR: &str = "Samples a source raster and blends sampled detail toward the surrounding tones of an unlocked target. A source or offset is required. The source defaults to the target and may be locked for reading. Use @selection for the active target. Each stroke is one undoable edit.";
+
 pub(super) const PAINT_COORDINATES: &str = "Use continuous source-image pixel coordinates, independent of the layer position, scale and rotation. Pixel centers are at half coordinates. Brush size is a diameter in source pixels, and spacing is a fraction of the diameter. Point pressure defaults to 1.";
 
 pub(super) fn stamp(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
-    let clone = verb == "clone";
+    let sampled = matches!(verb, "clone" | "heal");
     if !flags.len().is_multiple_of(2) {
         return Err(format!("Expected a value for each {verb} option"));
     }
@@ -374,9 +382,9 @@ pub(super) fn stamp(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
                 json!(finite_number(value, flag)?)
             }
             "--pressure" => json!(value),
-            "--color" | "--mode" if !clone => json!(value),
-            "--source" | "--offset" if clone => json!(numbers::<2>(value, flag)?),
-            "--source-layer" if clone => json!(value),
+            "--color" | "--mode" if !sampled => json!(value),
+            "--source" | "--offset" if sampled => json!(numbers::<2>(value, flag)?),
+            "--source-layer" if sampled => json!(value),
             _ => return Err(format!("Unknown {verb} option {flag}")),
         };
         let key = if flag == "--source-layer" {
@@ -392,7 +400,7 @@ pub(super) fn stamp(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
     if change.get("points").is_none() {
         return Err("Specify --points with a JSON array of [x,y] or [x,y,pressure]".into());
     }
-    if clone && (change.get("source").is_some() == change.get("offset").is_some()) {
+    if sampled && (change.get("source").is_some() == change.get("offset").is_some()) {
         return Err("Specify exactly one of --source X,Y or --offset DX,DY".into());
     }
     Ok(change)

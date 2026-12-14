@@ -5983,3 +5983,88 @@ fn studio_imports_flat_otio_only_with_explicit_valid_movie_audio_references() {
         assert!(clip.get("linked_layer").is_none());
     }
 }
+
+#[test]
+fn studio_heal_matches_cli_pixels_and_guards_the_shared_stroke() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post_png(
+            "/place-png?id=target&revision=0&x=0&y=0",
+            "target.png",
+            &support::heal_png(true),
+        )
+        .assert_status(200);
+    studio
+        .post_png(
+            "/place-png?id=sample&revision=1&x=80&y=0",
+            "sample.png",
+            &support::heal_png(false),
+        )
+        .assert_status(200);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"set","id":"sample","locked":true},{"op":"select","id":"target"}
+            ]}),
+        )
+        .assert_status(200);
+    let before = studio.get("/state").json();
+    let saved = fs::read(&studio.project).unwrap();
+    let heal = json!({"op":"heal","id":"@selection","points":[[20.5,20.5]],"offset":[-1,0],"source_layer":"sample","size":18,"flow":0.5});
+    studio
+        .post("/apply", json!({"revision":2,"changes":[heal]}))
+        .assert_status(409);
+    studio.post("/apply",json!({"revision":3,"changes":[heal,{
+        "op":"heal","id":"target","points":[[20.5,20.5]],"offset":[0,0],"source_layer":"missing","size":18
+    }]})).assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), saved);
+    studio
+        .post("/apply", json!({"revision":3,"changes":[heal]}))
+        .assert_status(200);
+    let api = studio.get("/state").json();
+    let digest = api["layers"][0]["raster"]["asset"].as_str().unwrap();
+    let raster = studio.get(&format!("/assets/{digest}.png"));
+    raster.assert_status(200);
+    let pixels = resvg::tiny_skia::Pixmap::decode_png(&raster.body).unwrap();
+    let center = (20 * 40 + 20) * 4;
+    assert_eq!(&pixels.data()[center..center + 4], &[95, 95, 95, 255]);
+    studio
+        .post("/undo", json!({"revision":4}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["layers"], before["layers"]);
+    let cli = workspace
+        .liris()
+        .args([
+            "photo",
+            "heal",
+            "main.json",
+            "@selection",
+            "--points",
+            "[[20.5,20.5]]",
+            "--offset",
+            "-1,0",
+            "--source-layer",
+            "sample",
+            "--size",
+            "18",
+            "--flow",
+            "0.5",
+            "--if-revision",
+            "5",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(studio.get("/state").json()["layers"], api["layers"]);
+    assert_eq!(
+        studio.get(&format!("/assets/{digest}.png")).body,
+        raster.body
+    );
+}

@@ -314,3 +314,24 @@ pub fn mov_tracks(bytes: &[u8]) -> Vec<([u8; 4], [u8; 4])> {
         })
         .collect()
 }
+
+pub fn heal_png(with_blemish: bool) -> Vec<u8> {
+    let mut data = if with_blemish {
+        [160, 160, 160, 255]
+    } else {
+        [50, 50, 50, 255]
+    }
+    .repeat(40 * 40);
+    if with_blemish {
+        let sample = (20 * 40 + 20) * 4;
+        data[sample..sample + 4].copy_from_slice(&[30, 30, 30, 255]);
+    }
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 40, 40);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&data).unwrap();
+    writer.finish().unwrap();
+    bytes
+}

@@ -10894,3 +10894,117 @@ fn video_export_fcpxml_packages_linked_sources_and_preserves_existing_outputs() 
     workspace.workspace_fails("video", &["export-fcpxml", PROJECT, "unsupported.zip"]);
     assert!(!workspace.0.join("unsupported.zip").exists());
 }
+
+#[test]
+fn photo_heal_blends_local_tones_from_locked_sample_and_is_undoable() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let help = photo(&["describe", "heal"]);
+    assert_eq!(help["options"], photo(&["describe", "clone"])["options"]);
+    assert_eq!(help["exactly_one_of"], json!(["--source", "--offset"]));
+    assert_eq!(help["batch_example"][0]["op"], "heal");
+    assert!(
+        photo(&["describe", "apply"])["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("heal"))
+    );
+    fs::write(workspace.0.join("blemish.png"), support::heal_png(true)).unwrap();
+    fs::write(workspace.0.join("sample.png"), support::heal_png(false)).unwrap();
+    photo(&["import", PROJECT, "blemish.png", "--id", "target"]);
+    photo(&[
+        "place",
+        PROJECT,
+        "sample",
+        "sample.png",
+        "--x",
+        "80",
+        "--y",
+        "0",
+    ]);
+    photo(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"set","id":"sample","locked":true},{"op":"select","id":"target"}]"#,
+    ]);
+    let before = photo(&["inspect", PROJECT]);
+    let path = workspace.0.join(PROJECT);
+    let bytes = fs::read(&path).unwrap();
+    let points = "[[20.5,20.5]]";
+    for args in [
+        &["heal", PROJECT, "target", "--points", points][..],
+        &[
+            "heal", PROJECT, "target", "--points", points, "--source", "20,20", "--offset", "0,0",
+        ],
+        &[
+            "heal",
+            PROJECT,
+            "target",
+            "--points",
+            points,
+            "--offset",
+            "0,0",
+            "--source-layer",
+            "missing",
+        ],
+        &[
+            "heal", PROJECT, "target", "--points", points, "--source", "NaN,1",
+        ],
+        &[
+            "heal", PROJECT, "target", "--points", points, "--offset", "0,0", "--mode", "normal",
+        ],
+        &[
+            "heal",
+            PROJECT,
+            "target",
+            "--points",
+            points,
+            "--offset",
+            "0,0",
+            "--if-revision",
+            "1",
+        ],
+        &[
+            "heal", PROJECT, "sample", "--points", points, "--offset", "0,0",
+        ],
+    ] {
+        workspace.workspace_fails("photo", args);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    let healed = photo(&[
+        "heal",
+        PROJECT,
+        "@selection",
+        "--points",
+        points,
+        "--source",
+        "19.5,20.5",
+        "--source-layer",
+        "sample",
+        "--size",
+        "18",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(healed, json!({"revision":3,"action":"heal"}));
+    let after = photo(&["inspect", PROJECT]);
+    assert_eq!(
+        after["layers"][1]["raster"]["asset"],
+        before["layers"][1]["raster"]["asset"]
+    );
+    assert_ne!(
+        after["layers"][0]["raster"]["asset"],
+        before["layers"][0]["raster"]["asset"]
+    );
+    let rendered = workspace
+        .workspace_command("photo", &["render", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(rendered.status.success());
+    let (width, height, pixels) = decode_rgba_png(&rendered.stdout);
+    assert_eq!((width, height), (40, 40));
+    let center = (20 * 40 + 20) * 4;
+    assert_eq!(&pixels[center..center + 4], &[160, 160, 160, 255]);
+    photo(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(photo(&["inspect", PROJECT])["layers"], before["layers"]);
+}
