@@ -1695,3 +1695,31 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .audio-stem-range{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
 .audio-stem-range label{display:grid;gap:4px;font-size:11px;color:var(--muted)}
 .audio-stem-range input{min-width:0;width:100%;padding:5px;border:1px solid var(--line);border-radius:5px;background:var(--input);color:var(--ink);font:11px var(--mono)}
+
+.beat-midi-actions{display:flex;gap:4px;flex-wrap:wrap;margin-top:5px}
+#midi-import-dialog{width:min(470px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:13px;overflow:hidden}
+#midi-import-title{font-size:16px;margin:0 0 9px}
+#midi-import-form{display:flex;flex-direction:column;max-height:calc(100dvh - 70px);min-height:0}
+.midi-import-body{min-height:0;overflow:auto;padding-right:3px}
+.midi-import-pair,#midi-import-append,.midi-import-position{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+#midi-import-append[hidden]{display:none}
+#midi-import-append{border:0;margin:9px 0 0;padding:0;min-width:0}
+.midi-import-position{grid-template-columns:minmax(0,1fr) auto;align-items:end}
+#midi-import-dialog label{display:grid;min-width:0;gap:3px;color:var(--muted);font-size:11px}
+#midi-import-dialog :is(input:not([type=file]),select){min-width:0;width:100%;padding:5px 6px;background:var(--input);color:var(--ink);border:1px solid var(--line);border-radius:5px;font:inherit}
+.midi-import-file,.midi-import-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.midi-import-file{margin-bottom:9px}
+.midi-import-file span{flex:1;min-width:75px;overflow-wrap:anywhere;font-size:10px}
+#midi-import-dialog button{font-size:11px;padding:6px 8px;min-height:31px;gap:4px}
+#midi-import-dialog p,#midi-import-dialog li{font-size:11px;line-height:1.35}
+#midi-import-destination-note{margin:8px 0}
+#midi-import-summary{padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--input)}
+#midi-import-summary h3{font-size:11px;margin:0 0 5px}
+#midi-import-summary dl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:0}
+#midi-import-summary dt{color:var(--muted);font-size:10px}
+#midi-import-summary dd{margin:3px 0 0;font-size:12px;overflow-wrap:anywhere}
+#midi-import-summary :is(ul,p){margin:6px 0 0}
+#midi-import-summary ul{padding-left:15px}
+#midi-import-status{margin:6px 0 0;max-height:48px;overflow:auto}
+.midi-import-actions{justify-content:flex-end;flex:none;margin-top:9px}
+@media(max-width:415px){#midi-import-append{grid-template-columns:1fr}}

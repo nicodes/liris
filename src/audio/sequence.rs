@@ -8,7 +8,11 @@ use super::{AUDIO_MAX_END, Audio, Document};
 use crate::{present, valid_layer_id};
 
 mod midi;
+mod midi_import;
 pub use midi::{MIDI_MAX_BYTES, MidiDrums, MidiOptions, MidiSplit, MidiTiming};
+pub use midi_import::{
+    MIDI_IMPORT_MAX_BYTES, MidiImport, MidiImportGroup, MidiImportSummary, MidiSplitMode,
+};
 mod synth;
 use synth::Event;
 pub(super) use synth::PatternMixer;

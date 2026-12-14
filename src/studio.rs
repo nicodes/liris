@@ -1,4 +1,4 @@
-use crate::audio::{AudioFormat, beat_export::Format as BeatExport};
+use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
 use crate::photo::RasterInput;
 mod library;
 
@@ -379,6 +379,7 @@ pub(super) fn help() -> Value {
         "route":"POST [PROJECT_PREFIX]/apply",
         "scope":crate::sculpt_cli::texture_edit_help()
     });
+    help["midi_import"] = midi_import::help();
     help["audio_exports"] = json!({
         "midi":BeatExport::Midi.help(),
         "stems":BeatExport::Stems.help()
@@ -1399,6 +1400,31 @@ impl Studio {
                     .create(imported_title(filename, ".mov"), document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
+            Post::ImportMidi(split) => {
+                let document = Document::from_midi(&body, split).map_err(render_error)?;
+                let info = self.library.create(
+                    imported_title_with_extensions(filename, &[".midi", ".mid"]),
+                    document,
+                )?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::MidiInfo(split) => {
+                let import = liris::MidiImport::new(&body, split).map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, import.summary()))
+            }
+            Post::PlaceMidi(project, placement) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit =
+                    ProjectEdit::place_midi(&body, &placement.id, placement.start, placement.split)
+                        .map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(placement.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"place-midi"}),
+                ))
+            }
             Post::ImportAudio(format) => {
                 let document = match format {
                     AudioFormat::Wav => Document::from_wav(&body, crate::audio::DEFAULT_ID),
@@ -1527,6 +1553,9 @@ enum Post {
     PlaceMov(Option<String>, MovPlacement),
     PreviewEdit(Option<String>),
     ImportAudio(AudioFormat),
+    ImportMidi(liris::MidiSplitMode),
+    MidiInfo(liris::MidiSplitMode),
+    PlaceMidi(Option<String>, MidiPlacement),
     ImportMov,
     ImportOtio,
     ImportTimeline,
@@ -1574,6 +1603,20 @@ impl Post {
             "/import-docx" => Err(ApiError::invalid("DOCX import does not take query options")),
             "/import-obj" if query.is_none() => Ok(Self::ImportObj),
             "/import-obj" => Err(ApiError::invalid("OBJ import does not take query options")),
+            "/import-midi" | "/midi-info" => {
+                let mut fields = midi_query(query)?;
+                let split = midi_split(&mut fields)?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid(
+                        "MIDI import and preview accept only split",
+                    ));
+                }
+                Ok(if path == "/import-midi" {
+                    Self::ImportMidi(split)
+                } else {
+                    Self::MidiInfo(split)
+                })
+            }
             "/import-wav" if query.is_none() => Ok(Self::ImportAudio(AudioFormat::Wav)),
             "/import-aiff" if query.is_none() => Ok(Self::ImportAudio(AudioFormat::Aiff)),
             "/import-mov" if query.is_none() => Ok(Self::ImportMov),
@@ -1633,6 +1676,41 @@ impl Post {
                         return Err(ApiError::invalid("Sequence placement takes JSON options"));
                     }
                     return Ok(Self::PlaceSequence(id.map(str::to_owned)));
+                }
+                if operation == "place-midi" {
+                    let mut fields = midi_query(query)?;
+                    let split = midi_split(&mut fields)?;
+                    let id_field = fields.remove("id").filter(|id| !id.is_empty());
+                    let start = fields
+                        .remove("start")
+                        .map(|start| midi_import::tick(&start))
+                        .transpose()
+                        .map_err(ApiError::invalid)?;
+                    let revision = fields.remove("revision").and_then(|value| {
+                        value
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit())
+                            .then(|| value.parse().ok())
+                            .flatten()
+                    });
+                    let (Some(prefix), Some(start), Some(revision)) = (id_field, start, revision)
+                    else {
+                        return Err(ApiError::invalid(
+                            "MIDI placement requires id, start and revision",
+                        ));
+                    };
+                    if !fields.is_empty() {
+                        return Err(ApiError::invalid("Unknown MIDI placement query option"));
+                    }
+                    return Ok(Self::PlaceMidi(
+                        id.map(str::to_owned),
+                        MidiPlacement {
+                            id: prefix,
+                            start,
+                            revision,
+                            split,
+                        },
+                    ));
                 }
                 if matches!(operation, "place-wav" | "place-aiff") {
                     let format = if operation == "place-aiff" {
@@ -1720,6 +1798,37 @@ fn parse_mov_placement(query: Option<&str>) -> ApiResult<MovPlacement> {
         to,
         silent,
     })
+}
+
+struct MidiPlacement {
+    id: String,
+    start: u32,
+    revision: u64,
+    split: liris::MidiSplitMode,
+}
+
+fn midi_query(query: Option<&str>) -> ApiResult<BTreeMap<String, String>> {
+    let mut fields = BTreeMap::new();
+    for pair in query.into_iter().flat_map(|query| query.split('&')) {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| ApiError::invalid("Expected MIDI query keys and values"))?;
+        let key = decode_form_query_field(key, "MIDI")?;
+        let value = decode_form_query_field(value, "MIDI")?;
+        if fields.insert(key, value).is_some() {
+            return Err(ApiError::invalid("Duplicate MIDI query option"));
+        }
+    }
+    Ok(fields)
+}
+
+fn midi_split(fields: &mut BTreeMap<String, String>) -> ApiResult<liris::MidiSplitMode> {
+    fields
+        .remove("split")
+        .map(|value| midi_import::split_mode(&value))
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(ApiError::invalid)
 }
 
 struct WavPlacement {
@@ -2742,6 +2851,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             crate::video::movie_import::MEDIA_TYPE,
             liris::MOV_IMPORT_MAX_BYTES,
             "Choose a QuickTime file of at most 32 MiB",
+        ),
+        Post::ImportMidi(..) | Post::MidiInfo(..) | Post::PlaceMidi(..) => (
+            midi_import::MIME,
+            liris::MIDI_IMPORT_MAX_BYTES,
+            "Choose a Standard MIDI file of at most 8 MiB",
         ),
         Post::ImportAudio(format) | Post::PlaceAudio(format, ..) => (
             format.media_type(),

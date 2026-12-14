@@ -17,7 +17,10 @@ mod sequence;
 mod stems;
 use sequence::Sequence;
 pub(crate) use sequence::SequenceEdit;
-pub use sequence::{MIDI_MAX_BYTES, MidiDrums, MidiOptions, MidiSplit, MidiTiming};
+pub use sequence::{
+    MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES, MidiDrums, MidiImport, MidiImportGroup,
+    MidiImportSummary, MidiOptions, MidiSplit, MidiSplitMode, MidiTiming,
+};
 pub use sequence::{
     SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS,
     SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS,

@@ -482,11 +482,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "drawing.json --width 192.5 --height 96.25".into(),
         ),
         "import" if workspace == Workspace::Audio => (
-            vec![argument("source", "wav-aiff-file-or-stdin", true)],
+            vec![argument("source", "wav-aiff-midi-file-or-stdin", true)],
             vec![
-                json!({"name":"--id","type":"new-clip-id","required":false,"default":audio::DEFAULT_ID}),
+                json!({"name":"--id","type":"new-clip-id","required":false,"default":audio::DEFAULT_ID,"scope":"WAV or AIFF"}),
+                option("split", "track|channel|single", false),
             ],
-            "SOURCE.wav|SOURCE.aiff|- [--id ID]",
+            "SOURCE.wav|SOURCE.aiff|SOURCE.mid|- [--id ID | --split track|channel|single]",
             "sound.json voice.wav --id voice".into(),
         ),
         "place" if workspace == Workspace::Audio => (
@@ -497,6 +498,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![sample("start", true)],
             "ID SOURCE.wav|SOURCE.aiff|- --start N",
             "sound.json voice voice.wav --start 4800".into(),
+        ),
+        "midi-info" => (
+            vec![argument("source", "midi-file-or-stdin", true)],
+            vec![option("split", "track|channel|single", false)],
+            "SOURCE.mid|- [--split track|channel|single]",
+            "notes.mid --split channel".into(),
+        ),
+        "place-midi" => (
+            vec![argument("id", "new-pattern-id-prefix", true), argument("source", "midi-file-or-stdin", true)],
+            vec![option("start", "sequence-tick", true), option("split", "track|channel|single", false)],
+            "ID SOURCE.mid|- --start TICK [--split track|channel|single]",
+            "song.json intro notes.mid --start 384".into(),
         ),
         "move-clip" => (
             vec![clip()],
@@ -1199,7 +1212,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .ok_or_else(|| workspace.unknown_verb(verb))?,
     };
     let mut positionals = Vec::new();
-    if !matches!(verb, "describe" | "help") {
+    if !matches!(verb, "describe" | "help" | "midi-info") {
         positionals.push(argument("file", "project-file", true));
     }
     positionals.extend(arguments);
@@ -1220,6 +1233,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "bounce"
             | "boards"
             | "read-range"
+            | "midi-info"
             | "describe"
             | "help"
     ) {
@@ -1761,9 +1775,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
         }
         "import" | "place" if workspace == Workspace::Audio => {
-            description["format"] = json!(
-                "Mono or stereo signed PCM16, signed PCM24, or IEEE float32 WAV or AIFF/AIFF-C at 44.1 or 48 kHz"
-            );
+            let recordings = "Mono or stereo signed PCM16, signed PCM24, or IEEE float32 WAV or AIFF/AIFF-C at 44.1 or 48 kHz";
+            description["format"] = if verb == "import" {
+                json!(format!("{recordings}, or Standard MIDI"))
+            } else {
+                json!(recordings)
+            };
             description["aiff"] = audio::aiff_help();
             description["limits"] = json!({
                 "maximum_input_bytes": WAV_IMPORT_MAX_BYTES,
@@ -1772,7 +1789,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             });
             description["behavior"] = if verb == "import" {
                 json!(
-                    "Creates a new project with the clip at sample frame zero and an empty 1920 × 1080 artboard."
+                    "Creates a new project with an empty 1920 × 1080 artboard. Recordings start at sample frame zero. MIDI creates editable patterns and uses the source tempo."
                 )
             } else {
                 json!(
@@ -2254,6 +2271,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         description["sequencer"] = audio::sequence_help();
     }
+    if workspace == Workspace::Audio && matches!(verb, "import" | "place-midi" | "midi-info") {
+        description["midi_import"] = audio::midi_import::help();
+    }
     match verb {
         "export-midi" => description["midi_export"] = BeatExport::Midi.help(),
         "export-stems" => description["stem_export"] = BeatExport::Stems.help(),
@@ -2395,10 +2415,11 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Audio {
         help["sequencer"] = audio::sequence_help();
+        help["midi_import"] = audio::midi_import::help();
         help["midi_export"] = BeatExport::Midi.help();
         help["stem_export"] = BeatExport::Stems.help();
         help["audio_options"] = json!(
-            "Use integer sample frames, with inclusive start and exclusive end. Imported audio stays embedded as WAV. Use split-clip and fade-clip for clip boundaries and fades. Bounce mixes to stereo WAV or AIFF with --bit-depth 16, 24 or 32f."
+            "Use integer sample frames, with inclusive start and exclusive end. Imported recordings stay embedded as WAV. Use split-clip and fade-clip for clip boundaries and fades. For MIDI import, choose track, channel or single split and use midi-info for a preview. Place MIDI patterns at sequence ticks with place-midi. Bounce mixes to stereo WAV or AIFF with --bit-depth 16, 24 or 32f."
         );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else {
@@ -3061,6 +3082,9 @@ fn run() -> Result<Option<Value>> {
         }
         _ => {}
     }
+    if workspace == Workspace::Audio && input[0] == "midi-info" {
+        return audio::midi_import::info(&input[1..]).map(Some);
+    }
     if input.len() < 2 {
         return Err("Expected a project file. Run liris help".into());
     }
@@ -3127,7 +3151,7 @@ fn run() -> Result<Option<Value>> {
             .find(|&i| input[i] == "--if-revision")
     } else if op == "place-mov" {
         (2..input.len()).find(|&i| input[i] == "--if-revision")
-    } else if matches!(op.as_str(), "place" | "place-sequence") {
+    } else if matches!(op.as_str(), "place" | "place-sequence" | "place-midi") {
         let start = if workspace == Workspace::Sculpt { 1 } else { 2 };
         (start..input.len())
             .step_by(2)
@@ -3358,6 +3382,7 @@ fn run() -> Result<Option<Value>> {
         ("set-texture", _) => sculpt_cli::set_texture(args)?,
         ("place-sequence", _) => video::sequence::place(args)?,
         ("place-mov", _) => video::movie_import::place(args)?,
+        ("place-midi", _) => audio::midi_import::place(args)?,
         ("place", _) if workspace == Workspace::Sculpt => sculpt_cli::place(args)?,
         ("place", _) if workspace == Workspace::Audio => audio::place(args)?,
         ("place", _) => photo::place(args)?,

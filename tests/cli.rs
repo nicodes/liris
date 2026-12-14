@@ -13331,3 +13331,92 @@ fn audio_beat_exports_are_revision_guarded_and_no_clobber() {
     }
     assert_eq!(audio(&["inspect", PROJECT]), before);
 }
+
+#[test]
+fn audio_midi_import_inspects_and_places_patterns_without_replacing_projects() {
+    // Format 0, 96 PPQ, 100 BPM, one note at ticks 0–24.
+    let midi = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x13\0\xff\x51\x03\x09\x27\xc0\0\x90\x3c\x64\x18\x80\x3c\0\0\xff\x2f\0";
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("part.MIDI"), midi).unwrap();
+    fs::write(workspace.0.join("bad.mid"), b"MThd").unwrap();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let info = audio(&["midi-info", "part.MIDI", "--split", "channel"]);
+    assert_eq!(info["format"], 0);
+    assert_eq!(info["ppq"], 96);
+    assert_eq!(info["bpm"].as_f64(), Some(100.0));
+    assert_eq!(info["notes"], 1);
+
+    let mut child = workspace
+        .workspace_command("audio", &["import", PROJECT, "-", "--split", "single"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(midi).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let initial = audio(&["inspect", PROJECT]);
+    let sequence = &initial["audio"]["sequence"];
+    assert_eq!(sequence["bpm"].as_f64(), Some(100.0));
+    assert_eq!(sequence["patterns"][0]["notes"][0]["key"], 60);
+
+    audio(&["set-tempo", PROJECT, "--bpm", "124", "--swing", "0.5"]);
+    let tempo = audio(&["inspect", PROJECT]);
+    for args in [
+        vec!["import", PROJECT, "part.MIDI"],
+        vec!["import", "bad.json", "bad.mid"],
+        vec!["import", "id.json", "part.MIDI", "--id", "riff"],
+        vec![
+            "place-midi",
+            PROJECT,
+            "next",
+            "part.MIDI",
+            "--start",
+            "384",
+            "--if-revision",
+            "0",
+        ],
+        vec!["place-midi", PROJECT, "next", "part.MIDI", "--start", "-1"],
+        vec!["midi-info", "part.MIDI", "--split", "invalid"],
+    ] {
+        workspace.workspace_fails("audio", &args);
+    }
+    assert_eq!(audio(&["inspect", PROJECT]), tempo);
+    assert!(!workspace.0.join("bad.json").exists());
+    assert!(!workspace.0.join("id.json").exists());
+
+    assert_eq!(
+        audio(&[
+            "place-midi",
+            PROJECT,
+            "next",
+            "part.MIDI",
+            "--split",
+            "track",
+            "--start",
+            "384",
+            "--if-revision",
+            "1"
+        ])["revision"],
+        2
+    );
+    let placed = audio(&["inspect", PROJECT]);
+    let sequence = &placed["audio"]["sequence"];
+    assert_eq!(sequence["bpm"].as_f64(), Some(124.0));
+    assert_eq!(sequence["swing"].as_f64(), Some(0.5));
+    assert_eq!(sequence["patterns"].as_array().unwrap().len(), 2);
+    assert!(
+        sequence["placements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["start"] == 384)
+    );
+    audio(&["undo", PROJECT]);
+    assert_eq!(audio(&["inspect", PROJECT])["audio"], tempo["audio"]);
+}

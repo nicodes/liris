@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 00a74fefca68122102e5130a12faadb6742c9a763f637bc635172ca474c87344 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 63ce8778ecc964d047626d2bca173f3411faf485607d192fb00b9509aef4fe9b -->
 
 # Liris
 
@@ -803,6 +803,26 @@ The default `--split voice` writes a type 1 file with a tempo track and a track 
 Stems cover the same sample range as the stereo bounce. Start is inclusive and end is exclusive. Each recorded clip has its own stereo WAV. Sequenced notes are grouped by instrument voice or, with `--group track`, by playlist track. Without placements the first pattern uses track 0. Track filenames use the one-based numbers shown in Studio. The ZIP includes `manifest.json` with the sample rate, depth, common range and filenames mapped to clip IDs, voice names or zero-based tracks.
 
 Line up all files at the same start. Muted sources contribute silence. Stems include gain, pan and fades. Use the default `32f` to preserve headroom when recombining. Integer stems at 16 or 24 bits round and clip independently. Each WAV can be up to 32 MiB, all WAVs together up to 128 MiB and the compressed ZIP up to 64 MiB. Shorten the range to export longer projects in parts. Use `-` for binary MIDI or ZIP on standard output.
+
+### Open and add MIDI files
+
+Preview the song exported above, open it as a new project and add a second file two bars in. Use `-` for a MIDI source on standard input.
+
+```sh
+liris audio midi-info song.mid
+liris audio import song-project.json song.mid --split track
+liris audio place-midi song-project.json reply pattern.mid --start 768 --split single --if-revision 0
+liris audio inspect song-project.json
+liris audio bounce song-project.json reply.wav
+```
+
+In Audio → Beats, choose **Open MIDI** for a new project or **Add MIDI** for the current project. Check the tempo, note count, pattern count and warnings. Duration runs through the last note, excluding any trailing silence. Split by source track (default), MIDI channel or a single combined group. Longer parts can span multiple patterns. Each group starts on its own playlist track, counting from the first track even if it already has placements.
+
+Placement adds a tick offset to all parts at 96 ticks per quarter note. Pick a unique prefix for the generated pattern and placement IDs (`reply`, `reply-2` and so on). A single undo removes the entire addition. Existing recordings stay in place. An existing sequence keeps its tempo and swing, and a first pattern playing on its own gets an explicit placement at zero. Otherwise the file sets the tempo.
+
+Liris reads Standard MIDI type 0 and 1 files up to 8 MiB with quarter-note timing, constant tempo from 10 to 522 BPM and 4/4 meter. Sustain extends note lengths. Channel 10 maps to kick, snare and hat. Track names can also select these drum voices. Bass programs select bass and other instruments use keys. Original key numbers remain editable. Pitch bends and many controllers are ignored. Review `midi-info` warnings before importing.
+
+Files may have up to 128 source tracks and 4,096 notes. The result must fit the project's 16 playlist tracks, 32 patterns and audio length limit. Individual notes can last up to 16 bars.
 
 ### Export audio by video frame
 

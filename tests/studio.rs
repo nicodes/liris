@@ -7503,3 +7503,61 @@ fn studio_audio_beat_exports_match_cli_and_guard_requests() {
         .assert_status(422);
     assert_eq!(studio.get("/state").json(), before);
 }
+
+#[test]
+fn studio_audio_midi_import_preview_and_place_share_native_project_data() {
+    // Format 0, 96 PPQ, 100 BPM, one note at ticks 0–24.
+    let midi = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x13\0\xff\x51\x03\x09\x27\xc0\0\x90\x3c\x64\x18\x80\x3c\0\0\xff\x2f\0";
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let post = |path: &str, content_type: &str, bytes: &[u8]| {
+        studio.raw(
+        &format!(
+            "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {content_type}\r\nX-Liris-Filename: Study.MIDI\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, bytes.len(),
+        ),
+        bytes,
+    )
+    };
+    let preview = post("/midi-info?split=channel", "audio/midi", midi);
+    preview.assert_status(200);
+    assert_eq!(preview.json()["notes"], 1);
+    assert_eq!(preview.json()["bpm"].as_f64(), Some(100.0));
+    post("/midi-info?split=invalid", "audio/midi", midi).assert_status(400);
+    post("/midi-info?split=track&split=single", "audio/midi", midi).assert_status(400);
+    post("/import-midi", "audio/wav", midi).assert_status(400);
+    let oversize = studio.raw(
+        &format!("POST /midi-info HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: audio/midi\r\nContent-Length: {1}\r\n\r\n", studio.authority, 8 * 1024 * 1024 + 1),
+        b"",
+    );
+    oversize.assert_status(400);
+    post("/import-midi", "audio/midi", b"MThd").assert_status(422);
+    let opened = post("/import-midi?split=single", "audio/midi", midi);
+    opened.assert_status(201);
+    let opened = opened.json();
+    assert_eq!(opened["name"], "Study");
+    let prefix = format!("/projects/{}", opened["id"].as_str().unwrap());
+    let before = studio.get(&format!("{prefix}/state")).json();
+    assert_eq!(before["audio"]["sequence"]["bpm"].as_f64(), Some(100.0));
+    let place = format!("{prefix}/place-midi?id=new-riff&start=384");
+    post(&place, "audio/midi", midi).assert_status(400);
+    post(&format!("{place}&revision=1"), "audio/midi", midi).assert_status(409);
+    assert_eq!(studio.get(&format!("{prefix}/state")).json(), before);
+    let placed = post(
+        &format!("{place}&revision=0&split=track"),
+        "audio/midi",
+        midi,
+    );
+    placed.assert_status(200);
+    assert_eq!(placed.json()["revision"], 1);
+    let state = studio.get(&format!("{prefix}/state")).json();
+    assert_eq!(
+        state["audio"]["sequence"]["patterns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+}

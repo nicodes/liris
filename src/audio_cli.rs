@@ -1,4 +1,5 @@
 pub(crate) mod beat_export;
+pub(crate) mod midi_import;
 
 use std::{
     fs::File,
@@ -17,6 +18,8 @@ use crate::Result;
 pub(super) const VERBS: &[&str] = &[
     "new",
     "import",
+    "place-midi",
+    "midi-info",
     "place",
     "inspect",
     "move-clip",
@@ -56,19 +59,39 @@ pub(super) const DEFAULT_ID: &str = "clip-1";
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"move_clip","id":"clip-1","start":2400},{"op":"trim_clip","id":"clip-1","start":3600,"end":12000},{"op":"set_clip","id":"clip-1","gain_db":-6,"muted":false}]"#;
 
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
-    let (source, id) = match args {
-        [source] => (source, DEFAULT_ID),
-        [source, flag, id] if flag == "--id" => (source, id.as_str()),
-        _ => {
-            return Err(
-                "Expected liris audio import PROJECT SOURCE.wav|SOURCE.aiff|- [--id ID]".into(),
-            );
-        }
+    let [source, flags @ ..] = args else {
+        return Err(
+            "Expected liris audio import PROJECT SOURCE.wav|SOURCE.aiff|SOURCE.mid|-".into(),
+        );
     };
+    let mut options = midi_import::parse_flags(flags)?;
+    let split_requested = options.contains_key("--split");
+    let split = midi_import::extract_split(&mut options)?;
+    let id = options.remove("--id");
+    if !options.is_empty() {
+        return Err("audio import accepts only --id for recordings or --split for MIDI".into());
+    }
     project
         .check_new_destination()
         .map_err(|error| error.to_string())?;
-    Document::from_audio(&read_audio(source)?, id)
+    let bytes = read_input(
+        source,
+        WAV_IMPORT_MAX_BYTES.max(AIFF_IMPORT_MAX_BYTES),
+        true,
+    )?;
+    if bytes.starts_with(b"MThd") {
+        if id.is_some() {
+            return Err(
+                "--id is for WAV or AIFF import. Use place-midi for a MIDI ID prefix".into(),
+            );
+        }
+        Document::from_midi(&bytes, split)
+    } else {
+        if split_requested {
+            return Err("--split requires Standard MIDI input".into());
+        }
+        Document::from_audio(&bytes, id.unwrap_or(DEFAULT_ID))
+    }
 }
 
 pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
@@ -342,11 +365,32 @@ pub(super) fn sample_frame(value: &str) -> Result<u32> {
 }
 
 fn read_audio(source: &str) -> Result<Vec<u8>> {
-    fn read(source: impl Read) -> Result<Vec<u8>> {
-        let maximum = WAV_IMPORT_MAX_BYTES.max(AIFF_IMPORT_MAX_BYTES);
+    read_input(
+        source,
+        WAV_IMPORT_MAX_BYTES.max(AIFF_IMPORT_MAX_BYTES),
+        false,
+    )
+}
+
+fn read_input(source: &str, maximum: usize, detect_midi: bool) -> Result<Vec<u8>> {
+    fn read(mut source: impl Read, maximum: usize, detect_midi: bool) -> Result<Vec<u8>> {
         let mut data = Vec::new();
+        let maximum = if detect_midi {
+            source
+                .by_ref()
+                .take(4)
+                .read_to_end(&mut data)
+                .map_err(|error| error.to_string())?;
+            if data == b"MThd" {
+                liris::MIDI_IMPORT_MAX_BYTES
+            } else {
+                maximum
+            }
+        } else {
+            maximum
+        };
         source
-            .take((maximum + 1) as u64)
+            .take((maximum + 1 - data.len()) as u64)
             .read_to_end(&mut data)
             .map_err(|error| error.to_string())?;
         if data.len() > maximum {
@@ -358,10 +402,10 @@ fn read_audio(source: &str) -> Result<Vec<u8>> {
         Ok(data)
     }
     if source == "-" {
-        read(io::stdin().lock())
+        read(io::stdin().lock(), maximum, detect_midi)
     } else {
         let file = File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
-        read(file)
+        read(file, maximum, detect_midi)
     }
 }
 

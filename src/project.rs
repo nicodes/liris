@@ -15,8 +15,9 @@ use serde_json::Value;
 
 use crate::{
     AnimationExport, AnimationOptions, Change, Delimiter, Document, DocumentData, DocumentView,
-    LottieMode, MIDI_MAX_BYTES, MergeFormat, MidiOptions, SPRITE_SHEET_MAX_ZIP_BYTES,
-    STEMS_MAX_BYTES, SpriteSheetExport, SpriteSheetOptions, StemsOptions,
+    LottieMode, MIDI_MAX_BYTES, MergeFormat, MidiImport, MidiOptions, MidiSplitMode,
+    SPRITE_SHEET_MAX_ZIP_BYTES, STEMS_MAX_BYTES, SpriteSheetExport, SpriteSheetOptions,
+    StemsOptions,
     animation_export::AnimationPlan,
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     docs::SheetImport,
@@ -529,6 +530,7 @@ pub enum ProjectEdit {
     PlaceSequence(SequencePlacement),
     PlaceMov(Box<MovPlacement>),
     PlaceWav(WavPlacement),
+    PlaceMidi(MidiImport, String, u32),
     PlaceObj(ObjPlacement),
     SetTexture(TexturePlacement),
     ImportSheet(SheetImport),
@@ -611,6 +613,17 @@ impl ProjectEdit {
         WavPlacement::new(bytes, id, start)
             .map(Self::PlaceWav)
             .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Parses MIDI to add editable patterns and placements in one project revision.
+    pub fn place_midi(
+        bytes: &[u8],
+        id: &str,
+        start: u32,
+        split: MidiSplitMode,
+    ) -> Result<Self, ProjectError> {
+        let import = MidiImport::new(bytes, split).map_err(ProjectError::InvalidEdit)?;
+        Ok(Self::PlaceMidi(import, id.to_owned(), start))
     }
 
     /// Prepares a WAV, AIFF or AIFC source detected from its container.
@@ -883,6 +896,16 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_mov_placement(*placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlaceMidi(import, id, start) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_midi(import, &id, start)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past

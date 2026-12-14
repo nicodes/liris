@@ -324,6 +324,8 @@ function mount() {
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
         <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV as project…</button>
         <button type="button" id="project-open-timeline" data-action="video-open-timeline">${icon('folder-open')}Open timeline ZIP as project…</button>
+        <button type="button" data-action="audio-open-midi">${icon('folder-open')}Open MIDI as project…</button>
+        <button type="button" data-action="audio-add-midi">${icon('plus')}Add MIDI to Beats…</button>
         <button type="button" data-action="audio-open">${icon('waves')}Open WAV or AIFF as project…</button>
         <button type="button" data-action="audio-place">${icon('plus')}Place WAV or AIFF…</button>
         <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX as project…</button>
@@ -669,6 +671,7 @@ function mount() {
   setupVideoWav()
   setupAudioBounce()
   setupBeats()
+  setupMidiImport()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
   $('#video-frame').addEventListener('change', event => seekVideo(event.target.valueAsNumber))
   $('#active-board').addEventListener('change', event => {
@@ -6776,7 +6779,9 @@ function renderBeats() {
   const settingsOpen = stage.querySelector('.beat-pattern-info')?.open
   delete stage.dataset.step
   stage.innerHTML = `<div class="beat-topline">
-    <div><h2>Beats</h2><p>Step sequencer and pattern playlist</p></div>
+    <div><h2>Beats</h2><p>Step sequencer and pattern playlist</p>
+    <div class="beat-midi-actions"><button type="button" data-action="audio-open-midi">Open MIDI…</button>
+      <button type="button" data-action="audio-add-midi">Add MIDI…</button></div></div>
     ${beatControls('tempo','','',beatInput('bpm','BPM',tempo.bpm,10,522,'any')+beatInput('swing','Swing %',tempo.swing,0,100,'any'))}
   </div>
   ${beatMessage ? `<p class="beat-status" role="status">${escape(beatMessage)}</p>` : ''}
@@ -6979,10 +6984,318 @@ function setupBeats() {
   })
 }
 
+const MIDI_IMPORT_BYTES = 8 * 1024 * 1024
+let midiImport
+
+function midiImportDialog() {
+  return `<dialog id="midi-import-dialog" aria-labelledby="midi-import-title">
+    <h2 id="midi-import-title">Import MIDI</h2>
+    <form id="midi-import-form">
+      <div class="midi-import-body">
+        <div class="midi-import-file">
+          <button type="button" id="midi-import-browse">${icon('folder-open')}Choose MIDI file…</button>
+          <span id="midi-import-name" class="muted">.mid or .midi · up to 8 MiB</span>
+          <input id="midi-import-file" type="file" accept=".mid,.midi,audio/midi,audio/x-midi" hidden>
+        </div>
+        <div class="midi-import-pair">
+          <label>Destination<select id="midi-import-destination">
+            <option value="open">New project</option><option value="append">Current project</option>
+          </select></label>
+          <label>Split patterns by<select id="midi-import-split">
+            <option value="track">Track</option><option value="channel">Channel</option><option value="single">Single pattern</option>
+          </select></label>
+        </div>
+        <fieldset id="midi-import-append" hidden disabled>
+          <label>Pattern ID prefix<input id="midi-import-prefix" type="text" spellcheck="false" required></label>
+          <div class="midi-import-position">
+            <label>Start tick<input id="midi-import-start" type="number" min="0" max="4294967295" step="1" required></label>
+            <button id="midi-import-playhead" type="button">Use playhead</button>
+          </div>
+        </fieldset>
+        <p class="muted" id="midi-import-destination-note"></p>
+        <section id="midi-import-summary" aria-label="MIDI preview" hidden></section>
+      </div>
+      <p id="midi-import-status" role="status" hidden></p>
+      <div class="midi-import-actions">
+        <button type="button" id="midi-import-review" hidden>Review latest</button>
+        <button type="button" id="midi-import-cancel">Cancel</button>
+        <button type="submit" id="midi-import-submit" class="cta" disabled>Open project</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function midiImportState() {
+  const append = $('#midi-import-destination').value === 'append'
+  return {append, split:$('#midi-import-split').value, prefix:$('#midi-import-prefix').value.trim(),
+    start:$('#midi-import-start').valueAsNumber}
+}
+
+function midiImportSummary(summary) {
+  const count = value => Number(value).toLocaleString()
+  const ticks = Number(summary.duration_ticks)
+  const sourcePatterns = Array.isArray(summary.patterns) ? summary.patterns : []
+  const groups = Array.isArray(summary.groups) ? summary.groups.length : Number(summary.groups)
+  const patterns = Array.isArray(summary.patterns) ? sourcePatterns.length : Number(summary.patterns)
+  const labels = (Array.isArray(summary.group_summaries) ? summary.group_summaries : sourcePatterns)
+    .map(item => typeof item === 'string' ? item : item.name ?? item.id).filter(Boolean)
+  const warnings = Array.isArray(summary.warnings) ? summary.warnings.map(warning =>
+    typeof warning === 'string' ? warning : warning.message ?? warning.text).filter(Boolean) : []
+  return `<h3>File preview</h3><dl>
+      <div><dt>Tempo</dt><dd>${count(summary.bpm)} BPM</dd></div>
+      <div><dt>Duration</dt><dd>${Number((ticks/384).toFixed(2))} bars</dd></div>
+      <div><dt>Notes</dt><dd>${count(summary.notes)}</dd></div>
+      <div><dt>Patterns</dt><dd>${Number.isFinite(patterns) ? count(patterns) : count(groups)}</dd></div>
+    </dl>
+    ${labels.length ? `<p class="muted">${labels.slice(0,8).map(escape).join(' · ')}${labels.length > 8 ? ' · …' : ''}</p>` : ''}
+    ${warnings.length ? `<ul>${warnings.map(warning=>`<li>${escape(warning)}</li>`).join('')}</ul>` : ''}`
+}
+
+function midiPrefixAvailable(prefix) {
+  return Boolean(prefix) && !sequenceState().patterns.some(({id}) => id === prefix || id.startsWith(prefix + '-'))
+    && !sequenceState().placements.some(({id}) => id === prefix || id.startsWith(prefix + '-'))
+}
+
+function midiPrefixDefault() {
+  let index = 1
+  while (!midiPrefixAvailable('midi-' + index)) index++
+  return 'midi-' + index
+}
+
+function syncMidiImport() {
+  const state = midiImport
+  if (!state) return
+  const {append, prefix, split} = midiImportState(), {working, file, preview, summary} = state
+  const stale = append && state.revision !== doc.revision
+  const blocked = !append && hasMediaImportDrafts()
+  const conflict = append && prefix && !midiPrefixAvailable(prefix)
+  const note = append ? doc.audio?.sequence
+    ? `Keeps this project's ${sequenceState().bpm} BPM, swing, and existing audio. A beat is 96 ticks.`
+    : 'Keeps existing audio and uses the MIDI tempo. A beat is 96 ticks.'
+    : 'Opens as a separate project in Audio Beats.'
+  $('#midi-import-destination-note').textContent = note
+  $('#midi-import-name').textContent = file?.name ?? '.mid or .midi · up to 8 MiB'
+  $('#midi-import-append').hidden = !append
+  $('#midi-import-append').disabled = !append || working
+  $('#midi-import-browse').disabled = $('#midi-import-destination').disabled =
+    $('#midi-import-split').disabled = $('#midi-import-cancel').disabled = Boolean(working)
+  const summaryNode = $('#midi-import-summary')
+  summaryNode.hidden = !summary
+  if (summary && state.drawn !== summary) {
+    summaryNode.innerHTML = midiImportSummary(summary)
+    state.drawn = summary
+  }
+  const status = $('#midi-import-status')
+  status.textContent = state.error || (working ? append ? 'Adding MIDI…' : 'Opening project…'
+    : preview ? 'Reading MIDI…'
+      : stale ? 'The project changed. Review the latest revision before adding MIDI.'
+        : blocked ? 'Save or discard active drafts before opening a new project.'
+          : conflict ? 'Choose a prefix that is not already used by a pattern or placement.' : state.message || '')
+  status.hidden = !status.textContent
+  $('#midi-import-review').hidden = !stale
+  $('#midi-import-review').disabled = Boolean(working)
+  const submit = $('#midi-import-submit')
+  submit.textContent = append ? 'Add to project' : 'Open project'
+  submit.disabled = Boolean(!file || !summary || split !== state.split || preview || working || stale || blocked || conflict || busy)
+}
+
+function openMidiImport(control, append) {
+  if (busy || importing || drag || midiImport) return
+  const menu = $('#project-menu')
+  if (menu.matches(':popover-open')) menu.hidePopover()
+  midiImport = {opener:control, revision:doc.revision}
+  const dialog = $('#midi-import-dialog'), form = $('#midi-import-form')
+  form.reset()
+  $('#midi-import-destination').value = append ? 'append' : 'open'
+  $('#midi-import-split').value = 'track'
+  $('#midi-import-prefix').value = midiPrefixDefault()
+  $('#midi-import-start').value = Math.round(beatTicks(audioPosition()))
+  dialog.showModal()
+  syncMidiImport()
+  $('.midi-import-body').scrollTop = 0
+  $('#midi-import-browse').focus()
+}
+
+async function midiUpload(path, file, signal) {
+  const response = await fetch(path, {method:'POST',
+    headers:{'Content-Type':'audio/midi', 'X-Liris-Filename':encodeURIComponent(file.name)}, body:file, signal})
+  try {
+    return await jsonReply(response)
+  } catch (error) {
+    error.status = response.status
+    throw error
+  }
+}
+
+async function previewMidiImport() {
+  const state = midiImport
+  if (!state?.file || state.working) return
+  state.preview?.abort()
+  const {split} = midiImportState(), controller = new AbortController()
+  state.preview = controller
+  state.summary = null
+  state.error = ''
+  state.message = ''
+  syncMidiImport()
+  try {
+    const summary = await midiUpload('/midi-info?' + new URLSearchParams({split}), state.file, controller.signal)
+    if (controller.signal.aborted || midiImport !== state) return
+    if (!Number.isFinite(summary.bpm) || !Number.isInteger(summary.notes) || !Number.isInteger(summary.duration_ticks))
+      throw Error('Studio did not return a MIDI preview.')
+    state.summary = summary
+    state.split = split
+  } catch (error) {
+    if (!controller.signal.aborted && midiImport === state) state.error = error.message
+  } finally {
+    if (midiImport === state && state.preview === controller) {
+      state.preview = null
+      syncMidiImport()
+    }
+  }
+}
+
+async function chooseMidiImportFile(input) {
+  const state = midiImport, file = input.files[0]
+  input.value = ''
+  if (!file || !state || state.working) return
+  const selection = state.fileSelection = (state.fileSelection ?? 0) + 1
+  state.preview?.abort()
+  state.preview = null
+  state.file = null
+  state.summary = null
+  state.error = ''
+  if (file.size < 14 || file.size > MIDI_IMPORT_BYTES) {
+    state.error = 'Choose a MIDI file of at most 8 MiB.'
+    syncMidiImport()
+    return
+  }
+  const header = new DataView(await file.slice(0,8).arrayBuffer())
+  if (midiImport !== state || state.fileSelection !== selection) return
+  if (header.getUint32(0) !== 0x4d546864) {
+    state.error = 'Could not read the MIDI header. Choose a Standard MIDI File.'
+    syncMidiImport()
+    return
+  }
+  state.file = file
+  previewMidiImport()
+}
+
+async function submitMidiImport(event) {
+  event.preventDefault()
+  const state = midiImport, {append, split, prefix, start} = midiImportState()
+  if (!state?.summary || state.split !== split || state.working || state.preview || busy || importing ||
+    append && (state.revision !== doc.revision || !midiPrefixAvailable(prefix)) || !append && hasMediaImportDrafts()) return
+  if (append && !/^[a-zA-Z_][a-zA-Z0-9_.-]*$/.test(prefix)) {
+    state.error = 'Start the ID prefix with a letter or underscore. Use letters, digits, underscores, dots or hyphens.'
+    syncMidiImport()
+    return
+  }
+  const baselineIds = new Set(sequenceState().patterns.map(item=>item.id))
+  state.working = importing = busy = true
+  state.error = ''
+  syncMidiImport()
+  let opened = false, appended = false
+  try {
+    const query = new URLSearchParams({split})
+    if (append) {
+      query.set('id',prefix);query.set('revision',state.revision);query.set('start',start)
+      await midiUpload(projectPrefix + '/place-midi?' + query,state.file)
+      appended = true
+      await reloadState()
+    } else {
+      const projectInfo = await midiUpload('/import-midi?' + query,state.file)
+      if (!/^\/projects\/[a-f0-9]{32}\/$/.test(projectInfo.url)) throw Error('Studio did not return a valid project.')
+      opened = true
+      location.assign(projectInfo.url + '#workspace=audio&view=beats')
+    }
+  } catch (error) {
+    if (appended) state.error = 'MIDI was added. Close this dialog and reload to view the imported patterns.'
+    else state.error = error.message
+    if (error.status === 409) {
+      state.revision = -1
+      await reloadState().catch(()=>{})
+    }
+  } finally {
+    state.working = importing = busy = false
+    syncMidiImport()
+  }
+  if (!opened && appended && !state.error) {
+    const added = sequenceState().patterns.filter(item=>!baselineIds.has(item.id))
+    const selected = added.find(item=>item.id===prefix || item.id.startsWith(prefix+'-')) ?? added[0]
+    if (selected) {
+      beatPatternId=selected.id
+      beatBar=0
+      beatNoteId=null
+      beatPlacementId=null
+      beatFocus={}
+    }
+    $('#midi-import-dialog').close()
+    if (mode === 'audio') {
+      setAudioView('beats')
+      panels()
+    } else {
+      audioView = 'beats'
+      changeView('audio',activeBoard().id,'pushState')
+    }
+    $('#beats-pattern-select')?.focus()
+  } else if (appended || opened) {
+    // The server already created the edit/project. A retry would create a duplicate.
+    state.summary = null
+    syncMidiImport()
+  }
+}
+
+function setupMidiImport() {
+  const dialog = $('#midi-import-dialog'), form = $('#midi-import-form'), file = $('#midi-import-file')
+  $('#midi-import-browse').addEventListener('click',()=>file.click())
+  file.addEventListener('change',()=>chooseMidiImportFile(file))
+  $('#midi-import-cancel').addEventListener('click',()=>dialog.close())
+  $('#midi-import-playhead').addEventListener('click',()=>{
+    $('#midi-import-start').value = Math.round(beatTicks(audioPosition()))
+  })
+  $('#midi-import-review').addEventListener('click',()=>{
+    if (!midiImport || busy) return
+    midiImport.revision = doc.revision
+    midiImport.error = ''
+    midiImport.message = 'Latest project reviewed. File and placement choices kept.'
+    syncMidiImport()
+    $('#midi-import-submit:not(:disabled)')?.focus()
+  })
+  form.addEventListener('submit',submitMidiImport)
+  form.addEventListener('change',event=>{
+    if (!midiImport || event.target === file) return
+    midiImport.error = ''
+    if (event.target.id === 'midi-import-split') previewMidiImport()
+    else syncMidiImport()
+  })
+  $('#midi-import-prefix').addEventListener('input',()=>{
+    if (!midiImport) return
+    midiImport.error = ''
+    syncMidiImport()
+  })
+  dialog.addEventListener('cancel',event=>{ if (midiImport?.working) event.preventDefault() })
+  dialog.addEventListener('close',()=>{
+    const state = midiImport
+    midiImport = null
+    state?.preview?.abort()
+    if (document.activeElement?.id === 'beats-pattern-select') return
+    const opener = state?.opener
+    if (opener?.isConnected && opener.getClientRects().length) opener.focus({preventScroll:true})
+    else if (mode === 'audio') {
+      const button = [...document.querySelectorAll('#audio-stage [data-action=audio-open-midi], #audio-stage [data-action=audio-add-midi]')]
+        .find(item=>item.getClientRects().length)
+      const fallback = button ?? $('[popovertarget=project-menu]')
+      fallback?.focus({preventScroll:true})
+    } else $('[popovertarget=project-menu]')?.focus({preventScroll:true})
+  })
+}
+
 function audioFiles() {
   return `<div class="audio-files" role="group" aria-label="WAV and AIFF files">
     <button type="button" data-action="audio-open">${icon('folder-open')}Open audio…</button>
     <button type="button" class="cta" data-action="audio-place">${icon('plus')}Place audio…</button>
+    <button type="button" data-action="audio-open-midi">Open MIDI…</button>
+    <button type="button" data-action="audio-add-midi">Add MIDI to Beats…</button>
     <span class="muted audio-file-formats">WAV · AIFF · AIFF-C</span>
   </div>`
 }
@@ -7021,7 +7334,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>`
+  </section>${midiImportDialog()}`
 }
 
 function audioList() {
@@ -7736,7 +8049,8 @@ function clearAudioFade(side, clip) {
   apply([{op: 'fade_clip', id: clip.id, side, length: 0}], doc.revision)
 }
 
-async function audioAction(action, value) {
+async function audioAction(action, value, control) {
+  if (action === 'audio-open-midi' || action === 'audio-add-midi') { openMidiImport(control, action === 'audio-add-midi'); return }
   if (action === 'audio-open' || action === 'audio-place') { chooseAudioFile(action); return }
   if (mode !== 'audio') return
   const clip = currentAudioClip()
@@ -14307,6 +14621,7 @@ function update(next) {
     audioMix = null
   }
   doc = next
+  if (midiImport) syncMidiImport()
   if (!doc.sculpt && !sculptDraft) sculptFrameAsset = null
   const meshPlace = $('#project-menu [data-action="sculpt-place"]')
   meshPlace.disabled = Boolean(doc.sculpt)
@@ -14827,6 +15142,10 @@ function cliCommands(cli, filePath, shell) {
     return [
       commandFor('audio', 'import', 'new-audio.json', 'source.wav'),
       commandFor('audio', 'import', 'new-aiff.json', 'source.aiff'),
+      commandFor('audio', 'midi-info', 'source.mid', '--split', 'track'),
+      commandFor('audio', 'import', 'new-midi.json', 'source.mid', '--split', 'track'),
+      command('place-midi', midiPrefixDefault(), 'source.mid', '--start', String(Math.round(beatTicks(audioHead))),
+        '--split', 'track', '--if-revision', revision),
       ...(audioView === 'beats' ? [
         command('set-tempo', '--bpm', '120', '--swing', '0.2', '--if-revision', revision),
         command('add-pattern', beatUniqueId('pattern', sequenceState().patterns), '--bars', '1', '--if-revision', revision),
@@ -15103,7 +15422,7 @@ document.addEventListener('click', async event => {
   else if (action.startsWith('docs-')) docsAction(action, value, control)
   else if (action.startsWith('gradient-')) gradientAction(action, value, control)
   else if (action.startsWith('stroke-')) strokeAction(action, value, control)
-  else if (action.startsWith('audio-')) audioAction(action, value)
+  else if (action.startsWith('audio-')) audioAction(action, value, control)
   else if (action.startsWith('video-')) videoAction(action, value, control, event)
   else if (action === 'fit-board') fitBoard(value)
   else if (action === 'review-node-appearance' || action === 'discard-node-appearance') {
