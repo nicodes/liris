@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1945ca54dc95426c91438ccbf6e487af7fad18132edd7d2a1d2ed316bc0e4b71 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 48e65e97c533afde3a7ac22a4a668b456702f8a72550b7b46748736ca9dca764 -->
 
 # Liris
 
@@ -242,6 +242,26 @@ liris draw bounds row.json tiles
 Each line takes as many items as will fit, in layer order. Filled items count at their minimum size when choosing line breaks. A negative item gap overlaps neighbors after the breaks are chosen. A single oversized item can overflow. Each line distributes its own spare space.
 
 With `--lines packed`, `--line-gap` sets the distance between rows or columns. Negative values overlap them. With `--lines between`, available space spreads the lines apart. Alignment positions the block of lines and the items within each line. Use `--wrap false` to return to a single line without clearing the saved line settings.
+
+### Arrange items in a grid
+
+Select the frame in **Layers**, set **Direction** to **Grid** and choose the number of columns and rows. The first visible item in paint order starts at the top left. Each row fills from left to right. If necessary, the frame adds rows below the configured rows. Hidden items, clip masks and absolute items leave their cells available to other children.
+
+Use the existing `tiles` group. Give the first column its content width, keep the second at 100 pixels and let the third take the remaining space. Then switch to proportional widths and stretch the last block inside its cell.
+
+```sh
+liris canvas set-frame row.json tiles --direction grid --rows 1 --columns 3 --width 340 --height 100 --hug-height false --gap 8 --line-gap 6 --justify center --align center
+liris canvas set-frame row.json tiles --column-tracks auto,100,1fr
+liris canvas render row.json columns.png
+liris canvas set-frame row.json tiles --column-tracks 1fr,2fr,1fr
+liris canvas set-frame-item row.json end --fill-width true
+liris draw bounds row.json end
+liris canvas render row.json weighted.png
+```
+
+In **Custom track sizes**, enter one value per column or row, separated by spaces or commas. Leave the field empty for equal sizes. A positive number sets a pixel size. An `auto` track fits the largest item on that axis. Items set to Fill contribute their minimum. After fixed sizes, automatic sizes and gaps, the remaining space is shared by weight. A `2fr` track receives twice the space of a `1fr` track. On a hugged axis weighted tracks fit their contents. A cell can be smaller than its artwork.
+
+Use `--columns` and `--rows` for 1 to 128 configured tracks per axis. Each defaults to two. Supplying a count alone restores equal sizing on that axis. A comma-separated list for `--column-tracks` or `--row-tracks` sets the count automatically. Use `none` for equal sizing without changing the count. The grid uses `--gap` between columns and `--line-gap` between rows. Choose `start`, `center` or `end` with `--justify` for horizontal and `--align` for vertical alignment within each cell.
 
 ## Combine two shapes
 

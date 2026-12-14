@@ -1105,12 +1105,12 @@ window.addEventListener('beforeunload', event => {
 let canvasFrameTargets, canvasFrameGesture, canvasFrameError = ''
 const canvasFrameEdges = ['top','right','bottom','left']
 const canvasFrameChoices = {
-  direction: [['row','Row'],['column','Column']],
+  direction: [['row','Row'],['column','Column'],['grid','Grid']],
   justify: [['start','Start'],['center','Center'],['end','End'],['between','Space between'],['around','Space around'],['evenly','Space evenly']],
   align: [['start','Start'],['center','Center'],['end','End']],
   lines: [['packed','Packed'],['between','Space between']],
 }
-const canvasFrameWrapDefaults = {wrap:false,line_gap:0,lines:'packed'}
+const canvasFrameWrapDefaults = {wrap:false,line_gap:0,lines:'packed',columns:2,rows:2,column_tracks:[],row_tracks:[]}
 const canvasFrameShape = group => {
   const direct = group?.frame
   if (!direct) {
@@ -1202,8 +1202,11 @@ function canvasFrameItemHint(group,id,values) {
   if (!canvasFrameItemCanFill(id)) return 'Fill requires an unscaled rectangle, ellipse, or nested frame.'
   const nested = groups.get(id)?.frame
   if (nested?.hug_width && nested?.hug_height) return 'Set a fixed axis on the nested frame before enabling Fill.'
-  const axis = group.frame.direction === 'column' ? 'height' : 'width'
-  if (values['fill_'+axis] && group.frame['hug_'+axis])
+  const axes = group.frame.direction === 'grid' ? ['width','height'] : [group.frame.direction === 'column' ? 'height' : 'width']
+  const filled = axes.filter(axis=>values['fill_'+axis] && group.frame['hug_'+axis])
+  if (filled.length === 2) return 'Fill fixes both parent dimensions at their current sizes.'
+  const [axis] = filled
+  if (axis)
     return `Fill fixes the parent’s ${axis} at ${Number(group.frame[axis].toPrecision(6))} px.`
   return ''
 }
@@ -1363,22 +1366,56 @@ function missingCanvasFrameItemDrafts() {
 const canvasFrameLineGapLabel = values => values.direction === 'column' ? 'Column gap (px)' : 'Row gap (px)'
 
 function canvasFrameWrapHint(values) {
-  if (!values.wrap) return ''
+  if (!values.wrap || values.direction === 'grid') return ''
   if (values.direction === 'column' ? values.hug_height : values.hug_width) {
     return values.direction === 'column' ? 'Use a fixed height to wrap into columns.' : 'Use a fixed width to wrap into rows.'
   }
   return ''
 }
 
+const canvasGridTrackText = tracks => Array.isArray(tracks) ? tracks.join(' ') : tracks
+
+const canvasGridDetails = new Map()
+
+function canvasGridFields(values,id) {
+  const track = (axis,label) => `<label class="canvas-frame-field">${label}
+    <input id="canvas-frame-${axis}_tracks" name="${axis}_tracks" type="text" spellcheck="false"
+      aria-describedby="canvas-frame-grid-help" value="${escape(canvasGridTrackText(values[axis+'_tracks']))}"></label>`
+  return `<div class="canvas-frame-pair">
+    <label class="canvas-frame-field">Columns<input id="canvas-frame-columns" name="columns" type="number" min="1" max="128" step="1" value="${escape(values.columns)}" required></label>
+    <label class="canvas-frame-field">Rows<input id="canvas-frame-rows" name="rows" type="number" min="1" max="128" step="1" value="${escape(values.rows)}" required></label>
+  </div><details id="canvas-frame-grid-tracks" ${(canvasGridDetails.get(id) ?? Boolean(canvasGridTrackText(values.column_tracks) || canvasGridTrackText(values.row_tracks))) ? 'open' : ''}>
+    <summary id="canvas-frame-grid-tracks-summary">Custom track sizes</summary>
+    ${track('column','Column sizes')}${track('row','Row sizes')}
+    <p id="canvas-frame-grid-help" class="muted">Leave blank for equal tracks. Enter one size per track, separated by spaces, such as <code>80 auto 2fr</code>. Extra rows use 1fr.</p>
+  </details>`
+}
+
+function canvasGridTracks(raw,count,label) {
+  const entries = Array.isArray(raw) ? raw : raw.trim().split(/[\s,]+/).filter(Boolean)
+  if (entries.length && entries.length !== count) throw Error(`Enter ${count} ${label} sizes or leave the field blank.`)
+  return entries.map(entry=>{
+    if (entry === 'auto') return entry
+    const match = /^(\+?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(fr)?$/.exec(String(entry))
+    if (!match || !Number.isFinite(Number(match[1])) || Number(match[1]) <= 0)
+      throw Error('Use positive pixel sizes, auto, or positive weights such as 2fr.')
+    const size = Number(match[1])
+    if (!match[2] && size > 4294967295) throw Error('A fixed track can be up to 4,294,967,295 pixels.')
+    return match[2] ? String(entry) : size
+  })
+}
+
 function canvasFrameInspector(group) {
   const draft = canvasFrameDrafts.get(group.id), saved = canvasFrameShape(group)
   const values = {...saved,...draft?.fields}
+  const grid = values.direction === 'grid'
   const locked = lockedNodes.has(group.id), stale = draft && draft.revision !== doc.revision
   const number = (name,label,min) => `<label class="canvas-frame-field"><span id="canvas-frame-${name}-label">${label}</span>
     <input id="canvas-frame-${name}" name="${name}" type="number" step="any" ${min === undefined ? '' : `min="${min}"`}
       value="${escape(values[name])}" ${values['hug_'+name] ? 'readonly' : ''} ${name === 'line_gap' ? 'placeholder="0"' : 'required'}></label>`
   const select = (name,label) => `<label class="canvas-frame-field">${label}<select id="canvas-frame-${name}" name="${name}">
-    ${canvasFrameChoices[name].map(([key,text])=>`<option value="${key}" ${values[name]===key?'selected':''}>${text}</option>`).join('')}</select></label>`
+    ${(grid && name === 'justify' ? canvasFrameChoices[name].slice(0,3) : canvasFrameChoices[name])
+      .map(([key,text])=>`<option value="${key}" ${values[name]===key?'selected':''}>${text}</option>`).join('')}</select></label>`
   const size = (axis,label) => `<div class="canvas-frame-size">${number(axis,label,0)}
     <select id="canvas-frame-hug_${axis}" name="hug_${axis}" aria-label="${label} sizing">
       <option value="false" ${!values['hug_'+axis]?'selected':''}>Fixed</option>
@@ -1395,13 +1432,15 @@ function canvasFrameInspector(group) {
           <div class="canvas-frame-pair">${number('x','X')}${number('y','Y')}</div>
           <div class="canvas-frame-pair canvas-frame-sizes">${size('width','Width')}${size('height','Height')}</div>
         </div>
-        <div class="canvas-frame-section" role="group" aria-label="Alignment">
-          <h4>Alignment</h4>
-          <div class="canvas-frame-pair">${select('direction','Direction')}${select('align','Across layout')}</div>
-          ${select('justify','Along layout')}
+        <div class="canvas-frame-section" role="group" aria-label="${grid ? 'Grid layout' : 'Alignment'}">
+          <h4>${grid ? 'Grid layout' : 'Alignment'}</h4>
+          <div class="canvas-frame-pair">${select('direction','Direction')}${select('align',grid ? 'Vertical' : 'Across layout')}</div>
+          ${select('justify',grid ? 'Horizontal' : 'Along layout')}
+          ${grid ? canvasGridFields(values,group.id) : ''}
         </div>
         <div class="canvas-frame-section" role="group" aria-label="Spacing and padding">
           <h4>Spacing</h4>
+          ${grid ? `<div class="canvas-frame-pair">${number('gap','Column gap (px)')}${number('line_gap','Row gap (px)')}</div>` : `
           <div class="canvas-frame-gap">${number('gap','Item gap (px)')}
             <p class="muted" id="canvas-frame-gap-hint" ${canvasFrameGapHint(values) ? '' : 'hidden'}>${canvasFrameGapHint(values)}</p>
           </div>
@@ -1411,7 +1450,7 @@ function canvasFrameInspector(group) {
             ${number('line_gap',canvasFrameLineGapLabel(values))}
             ${select('lines','Line distribution')}
           </fieldset>
-          <p class="muted" id="canvas-frame-wrap-hint" ${canvasFrameWrapHint(values) ? '' : 'hidden'}>${canvasFrameWrapHint(values)}</p>
+          <p class="muted" id="canvas-frame-wrap-hint" ${canvasFrameWrapHint(values) ? '' : 'hidden'}>${canvasFrameWrapHint(values)}</p>`}
           <h4 class="canvas-frame-padding-title">Padding</h4>
           <div class="canvas-frame-padding" role="group" aria-label="Padding in pixels">
             ${canvasFrameEdges.map(edge=>number(edge,edge[0].toUpperCase()+edge.slice(1),0)).join('')}
@@ -1440,9 +1479,23 @@ function canvasFramePayload(id, values) {
   if (!Number.isFinite(lineGap) || !dimensions.every(Number.isFinite) || dimensions[2] <= 0 || dimensions[3] <= 0 ||
     !padding.every(value => Number.isFinite(value) && value >= 0)) return null
   const [x,y,width,height,gap] = dimensions
-  return {op:'set_frame',id,x,y,width,height,gap,direction:values.direction,padding,
+  const change = {op:'set_frame',id,x,y,width,height,gap,direction:values.direction,padding,
     justify:values.justify,align:values.align,hug_width:values.hug_width,hug_height:values.hug_height,
     wrap,line_gap:lineGap,lines:values.lines ?? 'packed'}
+  const columns = Number(values.columns ?? 2), rows = Number(values.rows ?? 2)
+  const grid = values.direction === 'grid'
+  const wantsTracks = axis => canvasGridTrackText(values[axis+'_tracks'] ?? []).trim().length > 0
+  if (grid || columns !== 2 || rows !== 2 || wantsTracks('column') || wantsTracks('row')) {
+    if (![columns,rows].every(count=>Number.isInteger(count) && count >= 1 && count <= 128))
+      throw Error('Use 1 to 128 columns and rows.')
+    const columnTracks = canvasGridTracks(values.column_tracks ?? [],columns,'column')
+    const rowTracks = canvasGridTracks(values.row_tracks ?? [],rows,'row')
+    if (columns !== 2) change.columns = columns
+    if (rows !== 2) change.rows = rows
+    if (columnTracks.length) change.column_tracks = columnTracks
+    if (rowTracks.length) change.row_tracks = rowTracks
+  }
+  return change
 }
 
 function rememberCanvasFrame(field) {
@@ -1462,7 +1515,12 @@ function rememberCanvasFrame(field) {
   $('#canvas-frame-discard').hidden = false
   if ($('#canvas-frame-clear')) $('#canvas-frame-clear').disabled = true
   if (field.name.startsWith('hug_')) form.elements[field.name.slice(4)].readOnly = field.value === 'true'
+  if (field.name === 'direction') {
+    panels()
+    return true
+  }
   const values = {direction:'row',...canvasFrameWrapDefaults,...group.frame,...draft.fields}
+  if (values.direction === 'grid') return true
   const hint = $('#canvas-frame-gap-hint'), wrapHint = $('#canvas-frame-wrap-hint')
   hint.textContent = canvasFrameGapHint(values)
   hint.hidden = !hint.textContent
@@ -1487,7 +1545,14 @@ function applyCanvasFrame(form) {
   const group = groups.get(form.dataset.id)
   if (!group) return
   const draft = canvasFrameDrafts.get(group.id)
-  const change = canvasFramePayload(group.id,{...canvasFrameShape(group),...draft?.fields})
+  let change
+  try {
+    change = canvasFramePayload(group.id,{...canvasFrameShape(group),...draft?.fields})
+  } catch (error) {
+    canvasFrameError = error.message
+    panels()
+    return
+  }
   if (!change) {
     canvasFrameError = 'Enter positive dimensions, finite coordinates and gaps, and nonnegative padding.'
     panels()
@@ -13660,6 +13725,8 @@ function panels() {
     if (frameItemDetails.open) canvasFrameItemsOpen.add(frameItemDetails.dataset.frameItems)
     else canvasFrameItemsOpen.delete(frameItemDetails.dataset.frameItems)
   }
+  const gridDetails = right.querySelector('#canvas-frame-grid-tracks')
+  if (gridDetails) canvasGridDetails.set(gridDetails.closest('form').dataset.id,gridDetails.open)
   const frameFocus = focused?.closest('#canvas-frame-form, .canvas-frame-items') && focused.id
   const videoForm = focused?.closest('[data-video-settings], [data-video-key], [data-video-span], [data-video-shape]')
   const videoField = videoForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))

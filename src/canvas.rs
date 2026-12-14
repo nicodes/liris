@@ -151,7 +151,11 @@ pub(super) const FRAME_FLAGS: &[(&str, &str)] = &[
     ("y", "number"),
     ("width", "positive-number"),
     ("height", "positive-number"),
-    ("direction", "row|column"),
+    ("direction", "row|column|grid"),
+    ("columns", "integer-1-through-128"),
+    ("rows", "integer-1-through-128"),
+    ("column-tracks", "comma-separated-tracks-or-none"),
+    ("row-tracks", "comma-separated-tracks-or-none"),
     ("gap", "number"),
     ("wrap", "true|false"),
     ("line-gap", "number"),
@@ -168,12 +172,18 @@ pub(super) fn frame_help() -> Value {
         "state":"groups[].frame",
         "geometry":"Frame x, y, width and height are expressed in group-local coordinates. Negative gap overlaps items. Padding is nonnegative.",
         "selection":"For set-frame and clear-frame, @selection targets the selected layer's direct parent.",
-        "default_layout":{"direction":"row","gap":0,"padding":[0,0,0,0],"justify":"start","align":"start","hug_width":false,"hug_height":false,"wrap":false,"line_gap":0,"lines":"packed"},
+        "default_layout":{"direction":"row","gap":0,"padding":[0,0,0,0],"justify":"start","align":"start","hug_width":false,"hug_height":false,"wrap":false,"line_gap":0,"lines":"packed","columns":2,"rows":2,"column_tracks":[],"row_tracks":[]},
         "options":{
-            "direction":["row","column"],"justify":["start","center","end","between","around","evenly"],
+            "direction":["row","column","grid"],"justify":["start","center","end","between","around","evenly"],
             "align":["start","center","end"],"lines":["packed","between"],"padding_order":["top","right","bottom","left"]
         },
         "wrapping":"Fixed main dimensions wrap greedily using a nonnegative gap for line breaks. A hugged main axis stays on one line. Line gap can be negative. Between spreads extra cross-axis space between lines; align positions lines and items within a line.",
+        "grid":{
+            "flow":"Visible flowing children fill cells in layer order, row-major. Additional rows use 1fr.",
+            "tracks":"Use a positive pixel size, auto, or a positive fr weight such as 1.5fr. CLI track lists infer the count; an explicit count must match. A count without a track list resets that axis to equal tracks. Use none to reset just the track list.",
+            "example":{"op":"set_frame","id":"cards","direction":"grid","x":0,"y":0,"width":320,"height":200,"columns":3,"rows":2,"column_tracks":["auto",40,"2fr"],"row_tracks":["1fr","2fr"]},
+            "spacing":"Gap separates columns and line gap separates rows. Grid ignores wrap and lines. Justify aligns horizontally and align aligns vertically. Justify spacing modes use start."
+        },
         "apply":"set_frame replaces the layout. Include all four geometry fields. clear_frame removes the layout and preserves the current positions.",
         "set_example":{"op":"set_frame","id":"cards","x":32,"y":24,"width":320,"height":80,"direction":"row","padding":[8,12,8,12],"gap":16,"wrap":true,"line_gap":12,"lines":"packed"}
     })
@@ -210,6 +220,55 @@ fn frame_padding(value: &str) -> Result<[f64; 4]> {
     Ok(values)
 }
 
+fn frame_tracks(value: &str) -> Result<Value> {
+    if value == "none" {
+        return Ok(json!([]));
+    }
+    let mut tracks = Vec::new();
+    for track in value.split(',').map(str::trim) {
+        if tracks.len() == 128 {
+            return Err("Grid tracks must contain at most 128 entries".into());
+        }
+        let parsed = if track == "auto" {
+            json!(track)
+        } else {
+            let weight = track.strip_suffix("fr");
+            let number = frame_number(weight.unwrap_or(track))?;
+            if number <= 0.0 {
+                return Err("Grid track sizes and weights must be positive".into());
+            }
+            if weight.is_some() {
+                json!(track)
+            } else {
+                json!(number)
+            }
+        };
+        tracks.push(parsed);
+    }
+    Ok(json!(tracks))
+}
+
+fn patch_grid_tracks(changed: &mut serde_json::Map<String, Value>) -> Result<()> {
+    for (count, tracks) in [("columns", "column_tracks"), ("rows", "row_tracks")] {
+        let explicit = changed.get(count).and_then(Value::as_u64);
+        if let Some(list) = changed.get(tracks).and_then(Value::as_array) {
+            if !list.is_empty() {
+                let inferred = list.len() as u64;
+                if explicit.is_some_and(|count| count != inferred) {
+                    return Err(format!(
+                        "--{count} must match --{}",
+                        tracks.replace('_', "-")
+                    ));
+                }
+                changed.insert(count.into(), json!(inferred));
+            }
+        } else if explicit.is_some() {
+            changed.insert(tracks.into(), json!([]));
+        }
+    }
+    Ok(())
+}
+
 fn frame_edit(id: &str, flags: &[String], saved: Option<&Value>) -> Result<Value> {
     if flags.is_empty() || !flags.len().is_multiple_of(2) {
         return Err("Provide a value for each frame option".into());
@@ -232,7 +291,15 @@ fn frame_edit(id: &str, flags: &[String], saved: Option<&Value>) -> Result<Value
                 json!(number)
             }
             "--padding" => json!(frame_padding(value)?),
-            "--direction" if matches!(value, "row" | "column") => json!(value),
+            "--direction" if matches!(value, "row" | "column" | "grid") => json!(value),
+            "--columns" | "--rows" => json!(
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|count| (1..=128).contains(count))
+                    .ok_or_else(|| format!("{flag} requires an integer from 1 through 128"))?
+            ),
+            "--column-tracks" | "--row-tracks" => frame_tracks(value)?,
             "--justify"
                 if matches!(
                     value,
@@ -255,6 +322,7 @@ fn frame_edit(id: &str, flags: &[String], saved: Option<&Value>) -> Result<Value
             return Err(format!("Duplicate frame option {flag}"));
         }
     }
+    patch_grid_tracks(&mut changed)?;
     frame.extend(changed);
     if !["x", "y", "width", "height"]
         .iter()

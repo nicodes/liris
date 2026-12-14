@@ -1768,3 +1768,8 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #canvas-frame-wrap-settings{display:grid;grid-template-columns:minmax(52px,.65fr) minmax(108px,1.35fr);gap:6px}
 #canvas-frame-wrap-settings[hidden]{display:none}
 #canvas-frame-wrap-hint{font-size:10px;line-height:1.35;margin:5px 0 0}
+
+#canvas-frame-grid-tracks{margin:5px 0;padding:5px 6px;border:1px solid var(--line);border-radius:5px}
+#canvas-frame-grid-tracks summary{cursor:pointer;font-size:11px}
+#canvas-frame-grid-tracks label{margin-top:5px}
+#canvas-frame-grid-help{font-size:10px;line-height:1.35;margin:4px 0 0}

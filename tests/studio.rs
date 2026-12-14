@@ -7730,3 +7730,30 @@ fn studio_canvas_wrap_column_between_and_rejects_invalid_json_atomically() {
     ]})).assert_status(422);
     assert_eq!(studio.get("/state").json(), before);
 }
+
+#[test]
+fn studio_canvas_grid_supports_tracks_and_rejects_mismatched_batches() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"first","kind":"rectangle","x":0,"y":0,"width":15,"height":8},
+        {"op":"create","id":"second","kind":"rectangle","x":0,"y":0,"width":10,"height":6},
+        {"op":"group","id":"cards","members":["first","second"]},
+        {"op":"set_frame","id":"cards","x":0,"y":0,"width":70,"height":40,"direction":"grid","columns":2,"rows":1,"gap":5,"column_tracks":["auto","1.5fr"],"row_tracks":["1fr"]}
+    ]})).assert_status(200);
+    let before = studio.get("/state").json();
+    assert_eq!(
+        before["groups"][0]["frame"]["column_tracks"],
+        json!(["auto", "1.5fr"])
+    );
+    assert_eq!(
+        workspace.draw(&["bounds", "main.json", "second"])["x"].as_f64(),
+        Some(20.0)
+    );
+    studio.post("/apply",json!({"revision":1,"changes":[
+        {"op":"clear_frame","id":"cards"},
+        {"op":"set_frame","id":"cards","x":0,"y":0,"width":70,"height":40,"direction":"grid","columns":3,"column_tracks":["auto","1.5fr"]}
+    ]})).assert_status(422);
+    assert_eq!(studio.get("/state").json(), before);
+}

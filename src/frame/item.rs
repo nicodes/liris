@@ -100,6 +100,7 @@ impl FrameItem {
             Node::Group(index) => {
                 let frame = document.groups[index]
                     .frame
+                    .as_ref()
                     .ok_or("frame fill requires a rectangle, ellipse, or nested frame")?;
                 if (0..2).any(|axis| self.fill(axis) && frame.hug(axis)) {
                     return Err("a filled child frame cannot hug the same axis".into());
@@ -231,9 +232,10 @@ impl Document {
             group.frame_items.remove(&args.id);
         } else {
             let frame = group.frame.as_mut().expect("checked layout frame");
-            let main = frame.main();
-            if args.rule.fill(main) {
-                frame.set_hug(main, false);
+            for axis in 0..2 {
+                if args.rule.fill(axis) && frame.blocks_hug_fill(axis) {
+                    frame.set_hug(axis, false);
+                }
             }
             group.frame_items.insert(args.id, args.rule);
         }
@@ -267,12 +269,20 @@ fn frame_parent(document: &Document, hierarchy: &Hierarchy<'_>, id: &str) -> Res
 }
 
 impl Frame {
-    pub(crate) fn main(self) -> usize {
+    pub(crate) fn main(&self) -> usize {
         usize::from(matches!(self.direction, super::Direction::Column))
     }
 
-    pub(crate) fn hug(self, axis: usize) -> bool {
+    pub(crate) fn hug(&self, axis: usize) -> bool {
         [self.hug_width, self.hug_height][axis]
+    }
+
+    pub(crate) fn is_grid(&self) -> bool {
+        matches!(self.direction, super::Direction::Grid)
+    }
+
+    pub(crate) fn blocks_hug_fill(&self, axis: usize) -> bool {
+        self.is_grid() || self.main() == axis
     }
 
     pub(super) fn set_hug(&mut self, axis: usize, hug: bool) {

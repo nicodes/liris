@@ -77,7 +77,7 @@ pub(super) fn node_extent(
         Node::Group(index) => {
             let group = &document.groups[index];
             let world = parent.compose(group.transform)?;
-            if let Some(frame) = group.frame {
+            if let Some(frame) = &group.frame {
                 return frame.extent(world);
             }
             if let Some(mask) = &group.clip {

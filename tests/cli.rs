@@ -13716,3 +13716,96 @@ fn canvas_wrap_row_patches_signed_line_gap_and_undoes() {
     canvas(&["redo", PROJECT]);
     assert_eq!(y(), Some(8.0));
 }
+
+#[test]
+fn canvas_grid_tracks_infer_counts_patch_and_reset() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "120", "--height", "100"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"create","id":"first","kind":"rectangle","x":0,"y":0,"width":10,"height":5},
+        {"op":"create","id":"second","kind":"rectangle","x":0,"y":0,"width":10,"height":5},
+        {"op":"create","id":"third","kind":"rectangle","x":0,"y":0,"width":10,"height":5}
+    ]"#,
+    ]);
+    let help = canvas(&["describe", "add-frame"]);
+    assert_eq!(help["frame"]["grid"]["example"]["direction"], "grid");
+    canvas(&[
+        "add-frame",
+        PROJECT,
+        "cards",
+        "first",
+        "second",
+        "third",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "100",
+        "--height",
+        "40",
+        "--direction",
+        "grid",
+        "--column-tracks",
+        "20,1fr",
+        "--row-tracks",
+        "10,2fr,1fr",
+        "--gap",
+        "5",
+        "--line-gap",
+        "3",
+    ]);
+    let second_x = || workspace.ok(&["bounds", PROJECT, "second"])["x"].as_f64();
+    let inspect = || canvas(&["inspect", PROJECT, "cards"]);
+    assert_eq!(second_x(), Some(25.0));
+    assert_eq!(
+        workspace.ok(&["bounds", PROJECT, "third"])["y"].as_f64(),
+        Some(13.0)
+    );
+    canvas(&[
+        "set-frame",
+        PROJECT,
+        "cards",
+        "--gap",
+        "10",
+        "--if-revision",
+        "2",
+    ]);
+    let patched = inspect();
+    assert_eq!(patched["frame"]["column_tracks"][0].as_f64(), Some(20.0));
+    assert_eq!(patched["frame"]["rows"], 3);
+    assert_eq!(patched["frame"]["row_tracks"][1], "2fr");
+    assert_eq!(second_x(), Some(30.0));
+    for flags in [
+        vec!["--columns", "3", "--column-tracks", "20,1fr"],
+        vec!["--rows", "129"],
+        vec!["--row-tracks", "0fr,auto"],
+        vec!["--gap", "12", "--if-revision", "2"],
+    ] {
+        let mut args = vec!["set-frame", PROJECT, "cards"];
+        args.extend(flags);
+        workspace.workspace_fails("canvas", &args);
+    }
+    assert_eq!(inspect(), patched);
+    canvas(&[
+        "set-frame",
+        PROJECT,
+        "cards",
+        "--columns",
+        "3",
+        "--row-tracks",
+        "none",
+    ]);
+    let reset = inspect();
+    assert_eq!(reset["frame"]["columns"], 3);
+    assert_eq!(reset["frame"]["rows"], 3);
+    for axis in ["column_tracks", "row_tracks"] {
+        assert!(reset["frame"][axis].as_array().is_none_or(Vec::is_empty));
+    }
+    canvas(&["undo", PROJECT]);
+    assert_eq!(inspect(), patched);
+}

@@ -170,7 +170,7 @@ impl<'a> Hierarchy<'a> {
             }
             group.transform.validate()?;
             group.validate_presentation()?;
-            if let Some(frame) = group.frame {
+            if let Some(frame) = &group.frame {
                 frame.validate()?;
             }
             for member in &group.members {
@@ -187,6 +187,7 @@ impl<'a> Hierarchy<'a> {
             if !group.frame_items.is_empty() {
                 let frame = group
                     .frame
+                    .as_ref()
                     .ok_or("frame item rules require a parent frame")?;
                 for (member, rule) in &group.frame_items {
                     if parents.get(member.as_str()) != Some(&index)
@@ -196,10 +197,10 @@ impl<'a> Hierarchy<'a> {
                             "frame item rule must refer to a direct non-mask child: {member:?}"
                         ));
                     }
-                    if rule.fill(frame.main()) && frame.hug(frame.main()) {
-                        return Err(
-                            "a frame cannot hug its main axis while a child fills it".into()
-                        );
+                    if (0..2).any(|axis| {
+                        rule.fill(axis) && frame.hug(axis) && frame.blocks_hug_fill(axis)
+                    }) {
+                        return Err("a frame cannot hug an axis while a child fills it".into());
                     }
                     rule.validate_target(document, nodes[member.as_str()])?;
                 }
@@ -314,7 +315,7 @@ impl Document {
                 let world = ancestor
                     .compose(group.transform)
                     .map_err(|error| format!("group {:?}: {error}", group.id))?;
-                if let Some(frame) = group.frame {
+                if let Some(frame) = &group.frame {
                     frame.extent(world)?;
                 }
                 for member in &group.members {
