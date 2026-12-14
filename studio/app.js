@@ -305,7 +305,7 @@ function mount() {
         <li data-workspace="draw"><button type="button" data-action="workspace:draw"><strong>Draw</strong><span class="workspace-status"></span></button><p>Illustration and 2D animation</p></li>
         <li data-workspace="photo"><button type="button" data-action="workspace:photo"><strong>Photo</strong><span class="workspace-status"></span></button><p>PNG images and layered compositions</p></li>
         <li data-workspace="video"><button type="button" data-action="workspace:video"><strong>Video</strong><span class="workspace-status"></span></button><p>Animate layer position and opacity</p></li>
-        <li data-workspace="audio"><button type="button" data-action="workspace:audio"><strong>Audio</strong><span class="workspace-status"></span></button><p>Arrange, trim, and mix WAV clips</p></li>
+        <li data-workspace="audio"><button type="button" data-action="workspace:audio"><strong>Audio</strong><span class="workspace-status"></span></button><p>Make beats, arrange audio clips, and mix</p></li>
         <li data-workspace="sculpt"><button type="button" data-action="workspace:sculpt"><strong>Sculpt</strong><span class="workspace-status"></span></button><p>Inspect, transform and export 3D meshes</p></li>
         <li data-workspace="docs"><button type="button" data-action="workspace:docs"><strong>Docs</strong><span class="workspace-status"></span></button><p>Write documents and edit spreadsheets</p></li>
       </ul>
@@ -379,20 +379,40 @@ function mount() {
         <p id="sheet-export-status" role="status" hidden></p>
         <p id="sheet-export-error" role="alert" hidden></p>
       </section>
-      <button type="button" class="cta" id="audio-bounce" popovertarget="audio-bounce-export" aria-haspopup="dialog" aria-label="Bounce audio mix" hidden>${icon('download')}Bounce mix</button>
+      <button type="button" class="cta" id="audio-bounce" popovertarget="audio-bounce-export" aria-haspopup="dialog" aria-label="Export audio" title="Export a mix, MIDI, or stems" hidden>${icon('download')}Export audio</button>
       <section id="audio-bounce-export" class="video-wav" popover role="dialog" aria-labelledby="audio-bounce-title">
-        <h2 id="audio-bounce-title">Bounce mix</h2>
+        <h2 id="audio-bounce-title">Export audio</h2>
         <form id="audio-bounce-form">
           <label class="wav-depth" for="audio-bounce-format">Format<select id="audio-bounce-format">
-            <option value="wav">WAV</option><option value="aiff">AIFF</option>
+            <option value="wav">WAV mix</option><option value="aiff">AIFF mix</option>
+            <option value="midi">MIDI</option><option value="stems">Stems (ZIP)</option>
           </select></label>
           ${wavDepthField('audio-bounce-depth')}
+          <fieldset id="audio-midi-fields" hidden>
+            <label class="wav-depth">Source<select id="audio-midi-pattern"></select></label>
+            <label class="wav-depth">Timing<select id="audio-midi-timing"><option value="played">Played (with swing)</option>
+              <option value="written">Written (grid)</option></select></label>
+            <label class="wav-depth">Tracks<select id="audio-midi-split"><option value="voice">One per voice (Type 1)</option>
+              <option value="single">Single (Type 0)</option></select></label>
+            <label class="wav-depth">Drum pitches<select id="audio-midi-drums"><option value="gm">General MIDI</option>
+              <option value="authored">As written</option></select></label>
+          </fieldset>
+          <fieldset id="audio-stems-fields" hidden>
+            <label class="wav-depth">Group by<select id="audio-stems-group"><option value="voice">Instrument voice</option>
+              <option value="track">Playlist track</option></select></label>
+            ${wavDepthField('audio-stems-depth','32f')}
+            <div class="audio-stem-range">
+              <label>Start sample<input id="audio-stems-start" type="number" min="0" max="${AUDIO_MAX_FRAME}" step="1" placeholder="0"></label>
+              <label>End sample (exclusive)<input id="audio-stems-end" type="number" min="1" max="${AUDIO_MAX_FRAME}" step="1"></label>
+            </div>
+          </fieldset>
           <output id="audio-bounce-info"></output>
           <p id="audio-bounce-format-note" class="muted" hidden></p>
           <p id="audio-bounce-limit" class="png-warning" role="status" hidden></p>
           <p id="audio-bounce-error" class="png-warning" role="alert" hidden></p>
           <div class="png-actions">
             <button type="submit" id="audio-bounce-download" class="cta">${icon('download')}Download WAV</button>
+            <button type="button" id="audio-bounce-review" hidden>Review latest</button>
             <button type="button" id="audio-bounce-cancel" hidden>Cancel export</button>
           </div>
         </form>
@@ -6570,9 +6590,9 @@ const wavSampleBytes = {'16': 2, '24': 3, '32f': 4}
 const wavMaxFrames = depth => Math.floor((32 * 1024 * 1024 - (depth === '32f' ? 56 : 44)) / (2 * wavSampleBytes[depth]))
 const audioBounceMaxFrames = (format, depth) => format === 'wav' ? wavMaxFrames(depth)
   : Math.floor((32 * 1024 * 1024 - (depth === '32f' ? 84 : 54)) / (2 * wavSampleBytes[depth]))
-function wavDepthField(id) {
+function wavDepthField(id, selected = '16') {
   return `<label class="wav-depth" for="${id}">Bit depth<select id="${id}">${Object.entries(wavDepthLabels)
-    .map(([depth, label]) => `<option value="${depth}">${label}</option>`).join('')}</select></label>`
+    .map(([depth, label]) => `<option value="${depth}" ${depth===selected?'selected':''}>${label}</option>`).join('')}</select></label>`
 }
 let audioClipId, audioHead = 0, audioZoom = 1, audioPlacement
 let audioContext, audioPlayer, audioStarting, audioMix, audioDownload
@@ -7299,8 +7319,11 @@ function syncAudioTransport() {
     play.title = state
     play.innerHTML = audioPlayer ? '<span class="pause-bars" aria-hidden="true"></span>' : icon(audioStarting ? 'x' : 'play')
   }
-  $('#audio-bounce').disabled = !end
-  if ($('#audio-bounce-export').matches(':popover-open')) updateAudioBounce()
+  $('#audio-bounce').disabled = audioView !== 'beats' && !end && !sequenceState().patterns.length
+  if ($('#audio-bounce-export').matches(':popover-open') && audioExportStateRevision !== doc.revision) {
+    syncMidiPatternOptions()
+    updateAudioBounce()
+  }
   $('#audio-stage [data-action="audio-start"]').disabled = !end
   const split = $('#audio-stage [data-action="audio-split"]'), clip = currentAudioClip()
   split.disabled = busy || !canSplitClip(clip, position)
@@ -7422,72 +7445,204 @@ async function toggleAudio() {
 }
 
 const audioBounceLabel = (format, depth) => format === 'wav' ? 'WAV' : depth === '32f' ? 'AIFF-C' : 'AIFF'
+let audioExportRevision, audioExportStateRevision, audioMidiPattern = ''
+
+function syncMidiPatternOptions() {
+  const select = $('#audio-midi-pattern'), sequence = sequenceState()
+  const options = [new Option(sequence.placements.length ? 'Playlist' : 'First pattern', ''),
+    ...sequence.patterns.map(pattern => new Option(pattern.name, pattern.id))]
+  if (audioMidiPattern && !sequence.patterns.some(pattern => pattern.id === audioMidiPattern)) {
+    const missing = new Option('Selected pattern was removed', audioMidiPattern)
+    missing.disabled = true
+    options.push(missing)
+  }
+  const key = JSON.stringify(options.map(option => [option.value, option.text, option.disabled]))
+  if (select.dataset.options !== key) {
+    select.replaceChildren(...options)
+    select.dataset.options = key
+  }
+  select.value = audioMidiPattern
+}
+
+function audioExportOptions() {
+  const format = $('#audio-bounce-format').value, mixEnd = audioLength()
+  if (format === 'midi') {
+    const sequence = sequenceState(), pattern = audioMidiPattern
+    const options = {timing:$('#audio-midi-timing').value, split:$('#audio-midi-split').value, drums:$('#audio-midi-drums').value}
+    if (pattern) options.pattern = pattern
+    const byId = new Map(sequence.patterns.map(item => [item.id,item]))
+    const sources = pattern ? [byId.get(pattern)] : sequence.placements.length
+      ? sequence.placements.filter(item => !item.muted).map(item => byId.get(item.pattern))
+      : [sequence.patterns[0]]
+    const warning = !sequence.patterns.length ? 'Create a pattern in Beats to export MIDI.'
+      : pattern && !byId.has(pattern) ? 'Choose an available pattern.'
+        : !sources.some(item => item?.notes.some(note => note.velocity > 0))
+          ? 'No audible notes in this source. Choose a pattern with notes or unmute a playlist placement.' : ''
+    return {format, label:'MIDI', options, warning, note:'MIDI contains editable pattern notes and tempo. Recorded clips are omitted.'}
+  }
+  if (format === 'stems') {
+    const startField = $('#audio-stems-start'), endField = $('#audio-stems-end')
+    const start = startField.value === '' ? 0 : startField.valueAsNumber
+    const end = endField.value === '' ? mixEnd : endField.valueAsNumber
+    const depth = $('#audio-stems-depth').value, group = $('#audio-stems-group').value
+    const options = {group, bit_depth:depth}
+    if (startField.value !== '') options.start = start
+    if (endField.value !== '') options.end = end
+    const frames = end-start
+    const {patterns, placements} = sequenceState()
+    const byId = new Map(patterns.map(item => [item.id,item]))
+    const arranged = placements.length ? placements.map(item => byId.get(item.pattern)) : patterns.slice(0,1)
+    const groups = group === 'track' ? (placements.length ? new Set(placements.map(item=>item.track)).size : arranged.length)
+      : new Set(arranged.flatMap(item => item?.notes.map(note => note.voice) ?? [])).size
+    const stemCount = groups + audioClips().length
+    const aggregate = stemCount * (frames * 2 * wavSampleBytes[depth] + (depth === '32f' ? 56 : 44))
+    const warning = !mixEnd ? 'Add a pattern or clip to export stems.'
+      : !stemCount ? 'Add notes, place an audio clip, or group by playlist track.'
+      : !startField.checkValidity() || !endField.checkValidity() ? 'Enter whole sample frames within the available limits.'
+        : frames <= 0 ? 'Enter an end sample after the start.'
+          : frames > wavMaxFrames(depth) ? 'Each WAV can be up to 32 MiB. Shorten the range or choose a lower bit depth.'
+            : aggregate > 128 * 1024 * 1024 ? 'The WAVs exceed 128 MiB combined. Shorten the range or choose a lower bit depth.' : ''
+    return {format, label:'stems ZIP', options, warning, frames, stemCount,
+      note:'ZIP with stereo WAVs, one per clip and per voice or track. Muted sources are silent. ZIP limit 64 MiB.'}
+  }
+  const depth = $('#audio-bounce-depth').value
+  const label = audioBounceLabel(format, depth)
+  return {format, label, depth, options:{bit_depth:depth}, frames:mixEnd,
+    warning: !mixEnd ? 'Add a pattern or clip to export a mix.' :
+      mixEnd > audioBounceMaxFrames(format, depth) ? 'This mix exceeds 32 MiB at this depth. Choose a lower depth.' : '',
+    note: label === 'AIFF-C' ? '32-bit float uses the AIFF-C container.' : ''}
+}
 
 function updateAudioBounce() {
-  const end = audioLength(), depth = $('#audio-bounce-depth')
-  const format = $('#audio-bounce-format'), note = $('#audio-bounce-format-note'), limit = $('#audio-bounce-limit')
-  const label = audioBounceLabel(format.value, depth.value)
-  const exceeds = end > audioBounceMaxFrames(format.value, depth.value)
-  depth.disabled = format.disabled = Boolean(audioDownload)
-  note.hidden = label !== 'AIFF-C'
-  note.textContent = note.hidden ? '' : '32-bit float uses the AIFF-C container.'
-  if (!audioDownload) $('#audio-bounce-download').innerHTML = icon('download') + 'Download ' + label
-  limit.hidden = !exceeds
-  limit.textContent = exceeds ? 'This mix exceeds 32 MiB at this depth. Choose a lower depth.' : ''
-  $('#audio-bounce-info').textContent = end ? `${end.toLocaleString()} sample frames · ${audioRate().toLocaleString()} Hz stereo` : ''
-  $('#audio-bounce-form [type=submit]').disabled = !end || exceeds || Boolean(audioDownload)
+  const {format, label, warning, frames, note, stemCount} = audioExportOptions()
+  audioExportStateRevision = doc.revision
+  const stale = (format === 'midi' || format === 'stems') && audioExportRevision !== doc.revision
+  const downloading = Boolean(audioDownload)
+  const info = $('#audio-bounce-info'), help = $('#audio-bounce-format-note'), limit = $('#audio-bounce-limit')
+  const depth = $('#audio-bounce-depth')
+  depth.closest('label').hidden = format === 'midi' || format === 'stems'
+  depth.disabled = downloading || depth.closest('label').hidden
+  $('#audio-bounce-format').disabled = downloading
+  $('#audio-midi-fields').hidden = format !== 'midi'
+  $('#audio-stems-fields').hidden = format !== 'stems'
+  $('#audio-midi-fields').disabled = downloading || format !== 'midi'
+  $('#audio-stems-fields').disabled = downloading || format !== 'stems'
+  $('#audio-stems-end').placeholder = String(audioLength())
+  info.textContent = frames > 0 ? `${stemCount ? `${stemCount} ${stemCount === 1 ? 'stem' : 'stems'} · ` : ''}${frames.toLocaleString()} sample frames · ${audioRate().toLocaleString()} Hz stereo` : ''
+  info.hidden = !info.textContent
+  help.hidden = !note
+  help.textContent = note
+  limit.textContent = stale ? 'The project changed. Review the saved revision before exporting.' : warning
+  limit.hidden = !limit.textContent
+  const review = $('#audio-bounce-review')
+  review.hidden = !stale
+  review.disabled = downloading
+  const control = $('#audio-bounce-download')
+  if (!downloading) {
+    const text = 'Download ' + label
+    if (control.dataset.label !== text) {
+      control.innerHTML = icon('download') + text
+      control.dataset.label = text
+    }
+  }
+  control.disabled = downloading || stale || Boolean(warning)
 }
 
 function setupAudioBounce() {
   const popover = $('#audio-bounce-export')
   popover.addEventListener('beforetoggle', event => {
-    if (event.newState === 'open') updateAudioBounce()
-    else audioDownload?.abort()
+    if (event.newState === 'open') {
+      audioExportRevision = doc.revision
+      syncMidiPatternOptions()
+      $('#audio-bounce-error').hidden = true
+      updateAudioBounce()
+    } else audioDownload?.abort()
   })
-  $('#audio-bounce-form').addEventListener('change', () => {
+  const form = $('#audio-bounce-form')
+  form.addEventListener('change', event => {
+    if (event.target.id === 'audio-midi-pattern') audioMidiPattern = event.target.value
     $('#audio-bounce-error').hidden = true
     updateAudioBounce()
   })
-  $('#audio-bounce-form').addEventListener('submit', downloadBounce)
+  form.addEventListener('input', event => {
+    if (event.target.matches('#audio-stems-start,#audio-stems-end')) updateAudioBounce()
+  })
+  form.addEventListener('submit', downloadBounce)
+  $('#audio-bounce-review').addEventListener('click', () => {
+    if (audioDownload) return
+    audioExportRevision = doc.revision
+    syncMidiPatternOptions()
+    $('#audio-bounce-error').hidden = true
+    updateAudioBounce()
+    $('#audio-bounce-download:not(:disabled)')?.focus()
+  })
   $('#audio-bounce-cancel').addEventListener('click', () => audioDownload?.abort())
+}
+
+async function readAudioPackage(format, query, signal) {
+  const midi = format === 'midi', path = midi ? '/export.mid' : '/stems.zip'
+  const response = await fetch(projectPrefix + path + '?' + query, {signal})
+  if (!response.ok) {
+    const error = await response.json().catch(() => null)
+    throw Object.assign(new Error(error?.error || `Audio export failed (HTTP ${response.status})`), {status:response.status})
+  }
+  const blob = await response.blob()
+  const header = new DataView(await blob.slice(0,14).arrayBuffer())
+  const valid = midi ? header.byteLength === 14 && header.getUint32(0) === 0x4d546864 &&
+    header.getUint32(4) === 6 && header.getUint16(8) <= 1 && header.getUint16(10) > 0
+    : header.byteLength >= 4 && header.getUint32(0) === 0x504b0304
+  if (!valid || blob.type.split(';')[0] !== (midi ? 'audio/midi' : 'application/zip'))
+    throw new Error(midi ? 'Studio did not receive a valid MIDI file.' : 'Studio did not receive a valid stems ZIP.')
+  const filename = /filename="([a-z0-9][a-z0-9._-]*)"/i.exec(response.headers.get('Content-Disposition') ?? '')?.[1]
+  return {blob, filename}
 }
 
 async function downloadBounce(event) {
   event.preventDefault()
-  const depth = $('#audio-bounce-depth').value, format = $('#audio-bounce-format').value
-  const label = audioBounceLabel(format, depth)
-  if (!audioLength() || audioLength() > audioBounceMaxFrames(format, depth) || audioDownload || mode !== 'audio') return
+  const {format, label, depth, options, warning} = audioExportOptions()
+  const packageExport = format === 'midi' || format === 'stems'
+  if (warning || audioDownload || mode !== 'audio' || packageExport && audioExportRevision !== doc.revision) return
   const controller = new AbortController()
   const popover = $('#audio-bounce-export'), form = event.currentTarget
   const error = $('#audio-bounce-error'), cancel = $('#audio-bounce-cancel'), control = form.querySelector('[type=submit]')
-  const previousLabel = control.innerHTML
   audioDownload = controller
   error.hidden = true
   cancel.hidden = false
   form.setAttribute('aria-busy', 'true')
-  control.textContent = `Rendering ${label}…`
+  control.textContent = `Exporting ${label}…`
+  delete control.dataset.label
   updateAudioBounce()
   cancel.focus()
   try {
-    const query = new URLSearchParams({revision: doc.revision, bit_depth: depth})
-    const blob = await readAudioMix(`/bounce.${format}?` + query, controller.signal, format, depth)
+    const query = new URLSearchParams({revision:doc.revision,...options})
+    const file = packageExport ? await readAudioPackage(format, query, controller.signal)
+      : {blob:await readAudioMix(`/bounce.${format}?` + query, controller.signal, format, depth)}
     if (controller.signal.aborted || mode !== 'audio') return
-    saveDownload(blob, project.filename.replace(/\.(svg|wav|aiff?|aifc)$/i, '') + '.' + format)
+    const name = project.filename.replace(/\.(svg|wav|aiff?|aifc)$/i, '')
+    const suffix = format === 'midi' ? '.mid' : format === 'stems' ? '-stems.zip' : '.' + format
+    saveDownload(file.blob, file.filename || name + suffix)
     popover.hidePopover()
     $('#audio-bounce').focus()
   } catch (failure) {
     if (!controller.signal.aborted) {
-      error.textContent = failure.message || `${label} bounce failed`
+      error.textContent = failure.message || `${label} export failed.`
       error.hidden = false
+      if (failure.status === 409 && packageExport) {
+        audioExportRevision = -1
+        await reloadState().catch(() => {})
+      }
     }
   } finally {
     audioDownload = null
     form.removeAttribute('aria-busy')
     cancel.hidden = true
-    control.innerHTML = previousLabel
     if (mode === 'audio') {
       syncAudioTransport()
-      if (popover.matches(':popover-open')) control.focus()
+      if (popover.matches(':popover-open')) {
+        updateAudioBounce()
+        const focus = $('#audio-bounce-review:not([hidden]):enabled') || control
+        focus.focus()
+      }
     }
   }
 }
@@ -14692,7 +14847,11 @@ function cliCommands(cli, filePath, shell) {
         ...(clip.length > 1 && !clip.linked_layer ? [command('split-clip', clip.id, nextAudioId(), '--at', String(midpoint),
           '--if-revision', revision)] : []),
       ] : []),
-      command('bounce', 'mix.' + $('#audio-bounce-format').value, '--bit-depth', $('#audio-bounce-depth').value),
+      command('bounce', $('#audio-bounce-format').value === 'aiff' ? 'mix.aiff' : 'mix.wav', '--bit-depth', $('#audio-bounce-depth').value),
+      ...(sequenceState().patterns.length ? [
+        command('export-midi', 'notes.mid', '--timing', 'written', '--if-revision', revision),
+      ] : []),
+      ...(audioLength() ? [command('export-stems', 'stems.zip', '--group', 'track', '--if-revision', revision)] : []),
     ].join('\n')
   }
   if (mode === 'video') {

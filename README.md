@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cd78e432735f72541c2eaa5f600d2e5b41379aade77afd06151ca3258e4e3c6a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 00a74fefca68122102e5130a12faadb6742c9a763f637bc635172ca474c87344 -->
 
 # Liris
 
@@ -696,7 +696,7 @@ The preview reports the requested and applied offsets, allowed limits, and each 
 
 ## Edit and mix WAV and AIFF clips
 
-Choose **Audio** in Studio. **Open audio** starts a new project. **Place audio** adds a clip at the playhead in the current project. Select a waveform, adjust its gain or open **Position and trim** to edit its timing. Play the mix, then choose **Bounce mix** to download it.
+Choose **Audio** in Studio. **Open audio** starts a new project. **Place audio** adds a clip at the playhead in the current project. Select a waveform, adjust its gain or open **Position and trim** to edit its timing. Play the mix, then choose **Export audio** to download it.
 
 For this example use a 48 kHz signed 16-bit PCM file called `source.wav` at least a quarter second long. The first edit moves the clip to 50 ms. The second keeps the interval from 75 ms up to 250 ms. The last command adds the same recording to the animation project above.
 
@@ -720,9 +720,9 @@ Liris detects the file format from its contents. It reads PCM from AIFF and acce
 
 ### Choose the output format and bit depth
 
-In Audio, **Bounce mix** offers WAV and AIFF. For the CLI, use an `.aif`, `.aiff` or `.aifc` extension for AIFF. Other filenames and standard output default to WAV. Pass `--format wav` or `--format aiff` to override this choice. AIFF exports use AIFF-C for float and standard AIFF for integer samples. Video audio export uses WAV.
+In Audio, **Export audio** offers WAV and AIFF mixes, MIDI and WAV stems. For the CLI, use an `.aif`, `.aiff` or `.aifc` extension for AIFF. Other filenames and standard output default to WAV. Pass `--format wav` or `--format aiff` to override this choice. AIFF exports use AIFF-C for float and standard AIFF for integer samples. Video audio export uses WAV.
 
-Choose **Bit depth** in **Bounce mix** in Audio or **Export WAV** in Video. The CLI accepts the same choices with `--bit-depth`. The default is 16-bit PCM. The mixer keeps the source precision until export. Integer formats round and clip peaks at full scale without dithering. Choose float to preserve peaks above full scale for further editing.
+Choose **Bit depth** in **Export audio** in Audio or **Export WAV** in Video. The CLI accepts the same choices with `--bit-depth`. The default is 16-bit PCM. The mixer keeps the source precision until export. Integer formats round and clip peaks at full scale without dithering. Choose float to preserve peaks above full scale for further editing.
 
 ```sh
 liris audio bounce sound.json mix-24.wav --bit-depth 24
@@ -757,7 +757,7 @@ In Studio select a clip, set the fade lengths and curves, and choose **Apply fad
 
 ### Make a beat with a piano line
 
-Choose **Audio → Beats** and click **New pattern**. Click steps to add drums. In the piano roll, choose **Keys** or **Bass** and click a pitch. Select an existing note to change its start, length, velocity or pan, or remove it. Use the note list to reach overlapping notes. In **Playlist**, set **Repeats** to 2 and click **Place pattern**. Play the mix or choose **Bounce mix**.
+Choose **Audio → Beats** and click **New pattern**. Click steps to add drums. In the piano roll, choose **Keys** or **Bass** and click a pitch. Select an existing note to change its start, length, velocity or pan, or remove it. Use the note list to reach overlapping notes. In **Playlist**, set **Repeats** to 2 and click **Place pattern**. Play the mix or choose **Export audio**.
 
 This example builds one bar and places it twice. The final note edit changes both occurrences.
 
@@ -784,6 +784,25 @@ Tempo accepts 10 to 522 BPM. CLI swing and velocity run from 0 to 1. Studio show
 Without placements, the first pattern plays. Once you place a pattern, all unmuted placements play alongside recorded clips. Overlapping sounds mix together. Use `set-placement` to move or mute one occurrence. CLI tracks 0 through 15 correspond to tracks 1 through 16 in Studio. Remove placements before removing a pattern. A new sequence uses the existing project sample rate or starts at 48 kHz.
 
 A sequence holds up to 32 patterns of 1 to 16 bars each, 4,096 notes in total and 128 placements. Playback allows up to 65,536 sounding notes after repetition and 32 million sample frames summed over those notes. The project audio duration limit also applies. WAV, AIFF and QuickTime mixes include the sequence. OTIO and FCPXML exports reject projects containing patterns.
+
+### Export MIDI or separate WAV stems
+
+In **Audio → Export audio**, choose **MIDI** to take the notes into another editor. Use **Stems (ZIP)** for separate audio files that play in sync. Both options use the saved revision. If another writer updates the project while you choose settings, review the changes before downloading.
+
+```sh
+liris audio export-midi groove.json song.mid --if-revision 10
+liris audio export-midi groove.json pattern.mid --pattern loop --timing written --split single --drums authored
+liris audio export-stems groove.json stems.zip
+liris audio export-stems groove.json first-bar.zip --group track --bit-depth 24 --start 0 --end 96000
+```
+
+MIDI exports the playlist or, if there are no placements, the first pattern. Choose a pattern to export it once starting at zero. The default `played` timing includes swing and the entire gate of a delayed note. Use `written` to export the original ticks. Muted placements and zero-velocity notes are skipped. MIDI carries tempo, 4/4 meter and notes at 96 ticks per quarter. It omits recorded audio, per-note pan and the sound of the instruments. Receivers can pair overlapping notes of the same pitch on the same channel differently.
+
+The default `--split voice` writes a type 1 file with a tempo track and a track per sounding voice. Choose `--split single` for one type 0 track. The default `--drums gm` sends kick, snare and hi-hat on channel 10 as General MIDI notes 36, 38 and 42. Use `--drums authored` to retain their saved key numbers on separate channels.
+
+Stems cover the same sample range as the stereo bounce. Start is inclusive and end is exclusive. Each recorded clip has its own stereo WAV. Sequenced notes are grouped by instrument voice or, with `--group track`, by playlist track. Without placements the first pattern uses track 0. Track filenames use the one-based numbers shown in Studio. The ZIP includes `manifest.json` with the sample rate, depth, common range and filenames mapped to clip IDs, voice names or zero-based tracks.
+
+Line up all files at the same start. Muted sources contribute silence. Stems include gain, pan and fades. Use the default `32f` to preserve headroom when recombining. Integer stems at 16 or 24 bits round and clip independently. Each WAV can be up to 32 MiB, all WAVs together up to 128 MiB and the compressed ZIP up to 64 MiB. Shorten the range to export longer projects in parts. Use `-` for binary MIDI or ZIP on standard output.
 
 ### Export audio by video frame
 

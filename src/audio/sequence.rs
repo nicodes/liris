@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::{AUDIO_MAX_END, Audio, Document};
 use crate::{present, valid_layer_id};
 
+mod midi;
+pub use midi::{MIDI_MAX_BYTES, MidiDrums, MidiOptions, MidiSplit, MidiTiming};
 mod synth;
 use synth::Event;
 pub(super) use synth::PatternMixer;
@@ -22,7 +24,7 @@ pub const SEQUENCE_MAX_BARS: u32 = 16;
 pub const SEQUENCE_MAX_NAME_BYTES: usize = 256;
 const TRACKS: u32 = 16;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Voice {
     Kick,
@@ -31,6 +33,23 @@ pub(crate) enum Voice {
     Bass,
     Keys,
 }
+
+impl Voice {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Kick => "kick",
+            Self::Snare => "snare",
+            Self::Hat => "hat",
+            Self::Bass => "bass",
+            Self::Keys => "keys",
+        }
+    }
+}
+
+type StemGroups = (
+    std::collections::BTreeSet<Voice>,
+    std::collections::BTreeSet<u32>,
+);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -181,6 +200,7 @@ struct ScheduledNote<'a> {
     note: &'a Note,
     start: u32,
     length: u32,
+    track: u32,
 }
 
 impl Document {
@@ -395,42 +415,83 @@ impl Sequence {
 
     fn visit_patterns(
         &self,
-        mut visit: impl FnMut(&Pattern, u32, bool) -> Result<(), String>,
+        mut visit: impl FnMut(&Pattern, u32, u32, bool) -> Result<(), String>,
     ) -> Result<(), String> {
         if self.placements.is_empty() {
             if let Some(pattern) = self.patterns.first() {
-                visit(pattern, 0, false)?;
+                visit(pattern, 0, 0, false)?;
             }
         } else {
             for placement in &self.placements {
                 let index = self.pattern_index(&placement.pattern)?;
-                visit(&self.patterns[index], placement.start, placement.muted)?;
+                visit(
+                    &self.patterns[index],
+                    placement.start,
+                    placement.track,
+                    placement.muted,
+                )?;
             }
         }
         Ok(())
     }
 
-    fn visit_notes(
+    fn pattern_notes(
         &self,
+        pattern: &Pattern,
+        start: u32,
+        track: u32,
+        swung: bool,
+        visit: &mut impl FnMut(ScheduledNote<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for note in pattern.notes.iter().filter(|note| note.velocity > 0.0) {
+            let delay = if swung && note.start % 48 == 24 {
+                (self.swing * 8.0).round() as u32
+            } else {
+                0
+            };
+            visit(ScheduledNote {
+                note,
+                start: start + note.start + delay,
+                length: note.length,
+                track,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn selected_notes(
+        &self,
+        pattern: Option<&Pattern>,
+        swung: bool,
         mut visit: impl FnMut(ScheduledNote<'_>) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.visit_patterns(|pattern, start_tick, muted| {
+        if let Some(pattern) = pattern {
+            return self.pattern_notes(pattern, 0, 0, swung, &mut visit);
+        }
+        self.visit_patterns(|pattern, start, track, muted| {
             if !muted {
-                for note in pattern.notes.iter().filter(|note| note.velocity > 0.0) {
-                    let delay = if note.start % 48 == 24 {
-                        (self.swing * 8.0).round() as u32
-                    } else {
-                        0
-                    };
-                    visit(ScheduledNote {
-                        note,
-                        start: start_tick + note.start + delay,
-                        length: note.length,
-                    })?;
-                }
+                self.pattern_notes(pattern, start, track, swung, &mut visit)?;
             }
             Ok(())
         })
+    }
+
+    fn visit_notes(
+        &self,
+        visit: impl FnMut(ScheduledNote<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.selected_notes(None, true, visit)
+    }
+
+    pub(super) fn stem_groups(&self) -> Result<StemGroups, String> {
+        let mut voices = std::collections::BTreeSet::new();
+        let mut tracks = std::collections::BTreeSet::new();
+        self.visit_patterns(|pattern, _, track, _| {
+            tracks.insert(track);
+            voices.extend(pattern.notes.iter().map(|note| note.voice));
+            Ok(())
+        })?;
+        Ok((voices, tracks))
     }
 
     pub(super) fn end(&self, rate: u32) -> Result<u32, String> {
@@ -509,7 +570,7 @@ impl Sequence {
             }
         }
         let mut end = 0;
-        self.visit_patterns(|pattern, start_tick, _| {
+        self.visit_patterns(|pattern, start_tick, _, _| {
             let last_tick = start_tick
                 .checked_add(pattern.ticks())
                 .ok_or("pattern placement tick range overflows")?;
@@ -539,10 +600,19 @@ impl Sequence {
         Ok(end)
     }
 
-    pub(super) fn mixer(&self, rate: u32, from: u32, to: u32) -> Result<PatternMixer, String> {
+    pub(super) fn mixer(
+        &self,
+        rate: u32,
+        from: u32,
+        to: u32,
+        mut includes: impl FnMut(Voice, u32) -> bool,
+    ) -> Result<PatternMixer, String> {
         let sequence_end = self.end(rate)?;
         let mut events = Vec::new();
         self.visit_notes(|event| {
+            if !includes(event.note.voice, event.track) {
+                return Ok(());
+            }
             let start = self.sample(event.start, rate);
             let gate_end = self.sample(event.start + event.length, rate);
             let end = gate_end.min(sequence_end);

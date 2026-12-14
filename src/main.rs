@@ -10,6 +10,7 @@ mod typography_cli;
 mod video;
 
 use audio_cli as audio;
+use audio_cli::beat_export::Format as BeatExport;
 
 use liris::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
@@ -1175,6 +1176,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "drawing.json drawing.png --scale 2 --background '#ffffff'".into(),
             )
         }
+        "export-midi" => BeatExport::Midi.describe(),
+        "export-stems" => BeatExport::Stems.describe(),
         "describe" => (
             vec![argument("verb", &format!("{namespace}-verb"), true)],
             vec![],
@@ -2251,6 +2254,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         description["sequencer"] = audio::sequence_help();
     }
+    match verb {
+        "export-midi" => description["midi_export"] = BeatExport::Midi.help(),
+        "export-stems" => description["stem_export"] = BeatExport::Stems.help(),
+        _ => {}
+    }
     Ok(description)
 }
 
@@ -2387,6 +2395,8 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Audio {
         help["sequencer"] = audio::sequence_help();
+        help["midi_export"] = BeatExport::Midi.help();
+        help["stem_export"] = BeatExport::Stems.help();
         help["audio_options"] = json!(
             "Use integer sample frames, with inclusive start and exclusive end. Imported audio stays embedded as WAV. Use split-clip and fade-clip for clip boundaries and fades. Bounce mixes to stereo WAV or AIFF with --bit-depth 16, 24 or 32f."
         );
@@ -3101,6 +3111,8 @@ fn run() -> Result<Option<Value>> {
             | "clear-motion-path"
             | "set-texture"
             | "export-texture"
+            | "export-midi"
+            | "export-stems"
     ) {
         // Option values may contain the literal text of a flag.
         (1..input.len())
@@ -3138,7 +3150,12 @@ fn run() -> Result<Option<Value>> {
     let revisioned_read = merge_read
         || matches!(
             op.as_str(),
-            "preview-edit" | "lanes" | "export-otio" | "export-fcpxml"
+            "preview-edit"
+                | "lanes"
+                | "export-otio"
+                | "export-fcpxml"
+                | "export-midi"
+                | "export-stems"
         );
     let read_only = revisioned_read
         || matches!(
@@ -3216,6 +3233,8 @@ fn run() -> Result<Option<Value>> {
                 "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
                 "export-otio" => video::InterchangeFormat::Otio.export(&snapshot, args),
                 "export-fcpxml" => video::InterchangeFormat::Fcpxml.export(&snapshot, args),
+                "export-midi" => BeatExport::Midi.export(&snapshot, args),
+                "export-stems" => BeatExport::Stems.export(&snapshot, args),
                 "lanes" if args.is_empty() => video::lanes(&snapshot).map(Some),
                 "lanes" => Err("Expected liris video lanes PROJECT [--if-revision N]".into()),
                 "preview-merge" => docs_cli::preview_merge(&snapshot, args).map(Some),

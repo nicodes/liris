@@ -47,7 +47,7 @@ impl WavDepth {
         *self == Self::Pcm16
     }
 
-    const fn header_bytes(self) -> usize {
+    pub(super) const fn header_bytes(self) -> usize {
         match self {
             Self::Float32 => FLOAT_HEADER_BYTES,
             Self::Pcm16 | Self::Pcm24 => PCM_HEADER_BYTES,

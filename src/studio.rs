@@ -1,9 +1,10 @@
-use crate::audio::AudioFormat;
+use crate::audio::{AudioFormat, beat_export::Format as BeatExport};
 use crate::photo::RasterInput;
 mod library;
 
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     convert::Infallible,
     io::{self, Write},
     net::Ipv4Addr,
@@ -377,6 +378,10 @@ pub(super) fn help() -> Value {
     help["sculpt_routes"]["texture_edits"] = json!({
         "route":"POST [PROJECT_PREFIX]/apply",
         "scope":crate::sculpt_cli::texture_edit_help()
+    });
+    help["audio_exports"] = json!({
+        "midi":BeatExport::Midi.help(),
+        "stems":BeatExport::Stems.help()
     });
     help["audio_sequencer"] = json!({
         "edits":"POST [PROJECT_PREFIX]/apply",
@@ -1131,6 +1136,40 @@ impl Studio {
         Ok(response(StatusCode::OK, media, body))
     }
 
+    fn export_beat(
+        &self,
+        project: Option<&str>,
+        format: BeatExport,
+        query: BeatQuery,
+        slot: OwnedSemaphorePermit,
+        cancelled: &AtomicBool,
+    ) -> ApiResult<Reply> {
+        let fields = query
+            .fields
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let options = format.options(fields).map_err(ApiError::invalid)?;
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if query.revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = options
+            .render(&snapshot, || cancelled.load(Ordering::Relaxed))
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            format.media_type(),
+            body,
+            &export_filename(&info.filename, None, format.extension()),
+        )
+    }
+
     fn bounce_audio(
         &self,
         project: Option<&str>,
@@ -1687,6 +1726,30 @@ struct WavPlacement {
     id: String,
     start: u32,
     revision: u64,
+}
+
+struct BeatQuery {
+    revision: u64,
+    fields: BTreeMap<String, String>,
+}
+
+fn parse_beat_query(query: Option<&str>) -> ApiResult<BeatQuery> {
+    let mut fields = BTreeMap::new();
+    for pair in query.into_iter().flat_map(|query| query.split('&')) {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| ApiError::invalid("Expected audio export query keys and values"))?;
+        let key = decode_form_query_field(key, "audio export")?;
+        let value = decode_form_query_field(value, "audio export")?;
+        if fields.insert(key, value).is_some() {
+            return Err(ApiError::invalid("Duplicate audio export option"));
+        }
+    }
+    let revision = fields
+        .remove("revision")
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| ApiError::invalid("Expected a revision for audio export"))?;
+    Ok(BeatQuery { revision, fields })
 }
 
 struct AudioBounce {
@@ -2871,6 +2934,27 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     .map(|flag| CancelOnDrop(Arc::clone(flag)));
                 return blocking(move || {
                     studio.export_image(project.as_deref(), options, slot, cancelled.as_deref())
+                })
+                .await;
+            }
+            if let Some(format) = match endpoint {
+                "export.mid" => Some(BeatExport::Midi),
+                "stems.zip" => Some(BeatExport::Stems),
+                _ => None,
+            } {
+                let query = parse_beat_query(parts.uri.query())?;
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.wav_bounces)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable(
+                            "Studio is rendering another audio export. Try again.",
+                        )
+                    })?;
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    studio.export_beat(project.as_deref(), format, query, slot, &cancelled)
                 })
                 .await;
             }

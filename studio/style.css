@@ -1687,3 +1687,11 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   #beats-stage>.beat-topline,#beats-stage>.beat-status,#beats-scrub,.beat-empty{grid-column:1/-1}
   #beats-playlist{align-self:start}
 }
+
+#audio-bounce-export{width:min(326px,calc(100vw - 24px))}
+#audio-bounce-form fieldset{margin:0;padding:0;border:0;min-width:0;display:grid;gap:7px}
+#audio-bounce-form :is(fieldset,.wav-depth,output)[hidden]{display:none}
+#audio-bounce-form .wav-depth{grid-template-columns:minmax(62px,1fr) minmax(142px,1.65fr)}
+.audio-stem-range{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.audio-stem-range label{display:grid;gap:4px;font-size:11px;color:var(--muted)}
+.audio-stem-range input{min-width:0;width:100%;padding:5px;border:1px solid var(--line);border-radius:5px;background:var(--input);color:var(--ink);font:11px var(--mono)}

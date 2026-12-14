@@ -7418,3 +7418,88 @@ fn studio_audio_sequencer_shares_guarded_edits_and_bounce_with_cli() {
     assert!(cli.stdout[44..].iter().any(|byte| *byte != 0));
     studio.get("/bounce.wav?revision=0").assert_status(409);
 }
+
+#[test]
+fn studio_audio_beat_exports_match_cli_and_guard_requests() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "Beat Study"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_pattern","id":"intro"},
+                {"op":"add_note","pattern":"intro","id":"note","voice":"keys","start":0}
+            ]}),
+        )
+        .assert_status(200);
+    let before = studio.get("/state").json();
+    for (route, command, flags, media, filename) in [
+        (
+            "/export.mid?revision=1&pattern=intro&timing=written&split=single&drums=authored",
+            "export-midi",
+            &[
+                "--pattern",
+                "intro",
+                "--timing",
+                "written",
+                "--split",
+                "single",
+                "--drums",
+                "authored",
+            ][..],
+            "audio/midi",
+            "beat-study.mid",
+        ),
+        (
+            "/stems.zip?revision=1&group=voice&bit_depth=24&start=0&end=1200",
+            "export-stems",
+            &[
+                "--group",
+                "voice",
+                "--bit-depth",
+                "24",
+                "--start",
+                "0",
+                "--end",
+                "1200",
+            ][..],
+            "application/zip",
+            "beat-study-stems.zip",
+        ),
+    ] {
+        let response = studio.get(route);
+        response.assert_status(200);
+        assert!(response.headers.contains(&format!("content-type: {media}")));
+        assert!(response.headers.contains(filename));
+        let cli = workspace
+            .liris()
+            .args(["audio", command, "main.json", "-"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(response.body, cli.stdout);
+    }
+    for route in [
+        "/export.mid",
+        "/stems.zip?group=voice",
+        "/export.mid?revision=1&timing=bad",
+        "/export.mid?revision=1&pattern=%ZZ",
+        "/export.mid?revision=1&pattern=intro&pattern=intro",
+        "/stems.zip?revision=1&bit_depth=8",
+        "/stems.zip?revision=1&ignored=1",
+    ] {
+        studio.get(route).assert_status(400);
+    }
+    studio.get("/export.mid?revision=0").assert_status(409);
+    studio.get("/stems.zip?revision=0").assert_status(409);
+    studio
+        .get("/stems.zip?revision=1&start=200&end=100")
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), before);
+}

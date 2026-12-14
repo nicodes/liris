@@ -13212,3 +13212,122 @@ fn audio_sequencer_edits_round_trip_and_bounce_without_sample_assets() {
     );
     audio(&["remove-pattern", PROJECT, "verse"]);
 }
+
+#[test]
+fn audio_beat_exports_are_revision_guarded_and_no_clobber() {
+    use std::io::{Cursor, Read};
+
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    audio(&["new", PROJECT]);
+    audio(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"set_tempo","swing":1},
+        {"op":"add_pattern","id":"intro"},
+        {"op":"add_note","pattern":"intro","id":"kick","voice":"kick","start":24},
+        {"op":"add_note","pattern":"intro","id":"bass","voice":"bass","start":0},
+        {"op":"place_pattern","id":"first","pattern":"intro","start":0}
+    ]"#,
+    ]);
+    let before = audio(&["inspect", PROJECT]);
+    let midi = audio(&[
+        "export-midi",
+        PROJECT,
+        "beat.MIDI",
+        "--pattern",
+        "intro",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(midi["revision"], 1);
+    let midi = fs::read(workspace.0.join("beat.MIDI")).unwrap();
+    assert_eq!(&midi[..10], b"MThd\x00\x00\x00\x06\x00\x01");
+    let single = workspace
+        .workspace_command(
+            "audio",
+            &[
+                "export-midi",
+                PROJECT,
+                "-",
+                "--timing",
+                "written",
+                "--split",
+                "single",
+                "--drums",
+                "authored",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        single.status.success(),
+        "{}",
+        String::from_utf8_lossy(&single.stderr)
+    );
+    assert_eq!(&single.stdout[..10], b"MThd\x00\x00\x00\x06\x00\x00");
+    let stems = audio(&[
+        "export-stems",
+        PROJECT,
+        "beat.zip",
+        "--group",
+        "track",
+        "--bit-depth",
+        "16",
+        "--start",
+        "0",
+        "--end",
+        "8000",
+    ]);
+    assert_eq!(stems["revision"], 1);
+    let zip_bytes = fs::read(workspace.0.join("beat.zip")).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(&zip_bytes)).unwrap();
+    let mut manifest = String::new();
+    archive
+        .by_name("manifest.json")
+        .unwrap()
+        .read_to_string(&mut manifest)
+        .unwrap();
+    let manifest: Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!(manifest["sample_rate"], 48_000);
+    assert_eq!(manifest["channels"], 2);
+    assert_eq!(manifest["bit_depth"], "16");
+    assert_eq!(manifest["frames"], 8_000);
+    assert_eq!(manifest["group"], "track");
+    assert_eq!(manifest["stems"][0]["track"], 0);
+    let mut wav = Vec::new();
+    archive
+        .by_name(manifest["stems"][0]["file"].as_str().unwrap())
+        .unwrap()
+        .read_to_end(&mut wav)
+        .unwrap();
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(wav.len(), 44 + 8_000 * 4);
+    assert!(wav[44..].iter().any(|byte| *byte != 0));
+    for args in [
+        vec!["export-midi", PROJECT, "beat.MIDI"],
+        vec!["export-stems", PROJECT, "beat.zip"],
+        vec!["export-midi", PROJECT, "stale.mid", "--if-revision", "0"],
+        vec!["export-stems", PROJECT, "stale.zip", "--if-revision", "0"],
+        vec!["export-midi", PROJECT, "invalid.mid", "--timing", "fast"],
+        vec![
+            "export-stems",
+            PROJECT,
+            "invalid.zip",
+            "--start",
+            "10",
+            "--end",
+            "5",
+        ],
+        vec!["export-stems", PROJECT, "invalid.zip", "--bit-depth", "8"],
+    ] {
+        workspace.workspace_fails("audio", &args);
+    }
+    assert_eq!(fs::read(workspace.0.join("beat.MIDI")).unwrap(), midi);
+    assert_eq!(fs::read(workspace.0.join("beat.zip")).unwrap(), zip_bytes);
+    for name in ["stale.mid", "stale.zip", "invalid.mid", "invalid.zip"] {
+        assert!(!workspace.0.join(name).exists());
+    }
+    assert_eq!(audio(&["inspect", PROJECT]), before);
+}

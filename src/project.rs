@@ -15,7 +15,8 @@ use serde_json::Value;
 
 use crate::{
     AnimationExport, AnimationOptions, Change, Delimiter, Document, DocumentData, DocumentView,
-    LottieMode, MergeFormat, SPRITE_SHEET_MAX_ZIP_BYTES, SpriteSheetExport, SpriteSheetOptions,
+    LottieMode, MIDI_MAX_BYTES, MergeFormat, MidiOptions, SPRITE_SHEET_MAX_ZIP_BYTES,
+    STEMS_MAX_BYTES, SpriteSheetExport, SpriteSheetOptions, StemsOptions,
     animation_export::AnimationPlan,
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     docs::SheetImport,
@@ -426,6 +427,32 @@ impl Snapshot {
             .render_sprite_sheet_zip(options)
             .map_err(ProjectError::InvalidDocument)?;
         store_tracked_limit(path, &bytes, false, SPRITE_SHEET_MAX_ZIP_BYTES as u64)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes standard MIDI without replacing an existing file.
+    pub fn write_midi(&self, path: &Path, options: MidiOptions<'_>) -> Result<usize, ProjectError> {
+        if project_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_path_buf()));
+        }
+        let bytes = self
+            .document
+            .export_midi(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store_tracked_limit(path, &bytes, false, MIDI_MAX_BYTES as u64)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a ZIP of aligned WAV stems without replacing an existing file.
+    pub fn write_stems(&self, path: &Path, options: StemsOptions) -> Result<usize, ProjectError> {
+        if project_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_path_buf()));
+        }
+        let bytes = self
+            .document
+            .export_stems(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store_tracked_limit(path, &bytes, false, STEMS_MAX_BYTES as u64)?;
         Ok(bytes.len())
     }
 

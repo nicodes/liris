@@ -1,3 +1,5 @@
+pub(crate) mod beat_export;
+
 use std::{
     fs::File,
     io::{self, Read},
@@ -34,6 +36,8 @@ pub(super) const VERBS: &[&str] = &[
     "set-placement",
     "remove-placement",
     "bounce",
+    "export-midi",
+    "export-stems",
     "apply",
     "undo",
     "redo",

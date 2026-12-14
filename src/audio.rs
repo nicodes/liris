@@ -14,13 +14,17 @@ pub(crate) use linked::ImportedAudio;
 pub(crate) use linked::LinkedAudioEdit;
 mod pool;
 mod sequence;
+mod stems;
 use sequence::Sequence;
 pub(crate) use sequence::SequenceEdit;
+pub use sequence::{MIDI_MAX_BYTES, MidiDrums, MidiOptions, MidiSplit, MidiTiming};
 pub use sequence::{
     SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS,
     SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS,
     SEQUENCE_TICKS_PER_BAR, SEQUENCE_TICKS_PER_QUARTER,
 };
+use stems::StemSource;
+pub use stems::{STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, StemsGroup, StemsOptions};
 mod wav;
 
 use fade::{Fade, WINDOW_FRAMES};
@@ -195,6 +199,32 @@ impl Audio {
             sequence.end(self.sample_rate)?;
         }
         Ok(())
+    }
+
+    fn bounce_range(&self, start: Option<u32>, end: Option<u32>) -> Result<(u32, u32), String> {
+        let start = start.unwrap_or(0);
+        let end = if let Some(end) = end {
+            end
+        } else {
+            let sequence = self
+                .sequence
+                .as_ref()
+                .map(|sequence| sequence.end(self.sample_rate))
+                .transpose()?
+                .unwrap_or(0);
+            self.clips
+                .iter()
+                .map(Clip::end)
+                .max()
+                .unwrap_or(0)
+                .max(sequence)
+        };
+        if start >= end || end > AUDIO_MAX_END {
+            return Err(format!(
+                "bounce requires start before end, within {AUDIO_MAX_END} sample frames"
+            ));
+        }
+        Ok((start, end))
     }
 
     fn clip_index(&self, id: &str) -> Result<usize, String> {
@@ -548,7 +578,7 @@ impl Document {
         end: Option<u32>,
         depth: WavDepth,
     ) -> Result<Vec<u8>, String> {
-        self.bounce_audio_checked(start, end, depth, AudioContainer::Aiff, || Ok(()))
+        self.bounce_audio_checked(start, end, depth, AudioContainer::Aiff, None, || Ok(()))
     }
 
     pub(super) fn bounce_wav_checked(
@@ -558,7 +588,14 @@ impl Document {
         depth: WavDepth,
         check_cancelled: impl FnMut() -> Result<(), String>,
     ) -> Result<Vec<u8>, String> {
-        self.bounce_audio_checked(start, end, depth, AudioContainer::Wav, check_cancelled)
+        self.bounce_audio_checked(
+            start,
+            end,
+            depth,
+            AudioContainer::Wav,
+            None,
+            check_cancelled,
+        )
     }
 
     fn bounce_audio_checked(
@@ -567,30 +604,11 @@ impl Document {
         end: Option<u32>,
         depth: WavDepth,
         container: AudioContainer,
+        source: Option<StemSource<'_>>,
         mut check_cancelled: impl FnMut() -> Result<(), String>,
     ) -> Result<Vec<u8>, String> {
         let audio = self.audio.as_ref().ok_or("document has no audio session")?;
-        let start = start.unwrap_or(0);
-        let sequence_end = audio
-            .sequence
-            .as_ref()
-            .map(|sequence| sequence.end(audio.sample_rate))
-            .transpose()?
-            .unwrap_or(0);
-        let end = end.unwrap_or_else(|| {
-            audio
-                .clips
-                .iter()
-                .map(Clip::end)
-                .max()
-                .unwrap_or(0)
-                .max(sequence_end)
-        });
-        if start >= end || end > AUDIO_MAX_END {
-            return Err(format!(
-                "bounce requires start before end, within {AUDIO_MAX_END} sample frames"
-            ));
-        }
+        let (start, end) = audio.bounce_range(start, end)?;
 
         let frames = end - start;
         let (max_frames, label) = match container {
@@ -603,17 +621,32 @@ impl Document {
                 depth.as_str()
             ));
         }
-        let mut patterns = audio
-            .sequence
-            .as_ref()
-            .map(|sequence| sequence.mixer(audio.sample_rate, start, end))
-            .transpose()?;
+        let mut patterns = if matches!(source, Some(StemSource::Clip(_))) {
+            None
+        } else {
+            audio
+                .sequence
+                .as_ref()
+                .map(|sequence| {
+                    sequence.mixer(audio.sample_rate, start, end, |voice, track| match source {
+                        Some(StemSource::Voice(selected)) => voice == selected,
+                        Some(StemSource::Track(selected)) => track == selected,
+                        _ => true,
+                    })
+                })
+                .transpose()?
+        };
         let mut clips = Vec::new();
-        for clip in audio
-            .clips
-            .iter()
-            .filter(|clip| !clip.muted && clip.start < end && clip.end() > start)
-        {
+        for clip in audio.clips.iter().filter(|clip| {
+            !clip.muted
+                && clip.start < end
+                && clip.end() > start
+                && match source {
+                    None => true,
+                    Some(StemSource::Clip(id)) => clip.id == id,
+                    _ => false,
+                }
+        }) {
             let wave = self
                 .audio_assets
                 .0
