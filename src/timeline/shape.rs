@@ -11,6 +11,10 @@ use crate::{Layer, Shape, path::PathData, present};
 
 use super::{KeyProperty, Keyframe};
 
+mod hints;
+pub(crate) use hints::{Hint, HintEdit, HintSide};
+pub(super) use hints::{protect_hinted_endpoints, validate_hints};
+
 const MAX_PATH_BYTES: usize = 16 * 1024;
 const MAX_SEGMENTS: usize = 128;
 const MAX_COORD: f64 = u32::MAX as f64;
@@ -143,7 +147,7 @@ impl ShapeKey {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ShapeCache(OnceLock<Arc<Track>>);
+pub(crate) struct ShapeCache(OnceLock<Result<Arc<Track>, String>>);
 
 #[derive(Debug)]
 struct Track {
@@ -169,23 +173,32 @@ impl ShapeCache {
     pub(super) fn clear(&mut self) {
         self.0.take();
     }
-    fn get(&self, keys: &[Keyframe]) -> &Track {
-        self.0.get_or_init(|| {
-            let indices = keys
-                .iter()
-                .enumerate()
-                .filter_map(|(i, key)| key.shape.as_ref().map(|_| i))
-                .collect::<Vec<_>>();
-            let pairs = indices
-                .windows(2)
-                .map(|pair| {
-                    let a = keys[pair[0]].shape.as_ref().expect("shape key");
-                    let b = keys[pair[1]].shape.as_ref().expect("shape key");
-                    Pair::new(a, b)
-                })
-                .collect();
-            Arc::new(Track { indices, pairs })
-        })
+    fn get(&self, keys: &[Keyframe]) -> Result<&Track, String> {
+        self.0
+            .get_or_init(|| {
+                let indices = keys
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, key)| key.shape.as_ref().map(|_| i))
+                    .collect::<Vec<_>>();
+                let pairs = indices
+                    .windows(2)
+                    .map(|pair| {
+                        let a = keys[pair[0]].shape.as_ref().expect("shape key");
+                        let b = keys[pair[1]].shape.as_ref().expect("shape key");
+                        let hints = &keys[pair[0]].hints;
+                        if !hints.is_empty()
+                            && let Some(pair) = hints::correspondence(a, b, hints)?
+                        {
+                            return Ok(Some(pair));
+                        }
+                        Ok(Pair::new(a, b))
+                    })
+                    .collect::<Result<_, String>>()?;
+                Ok(Arc::new(Track { indices, pairs }))
+            })
+            .as_deref()
+            .map_err(Clone::clone)
     }
 }
 
@@ -194,17 +207,20 @@ impl Layer {
         self.keyframes.iter().any(|key| key.shape.is_some())
     }
 
-    pub(super) fn prepare_shape_keys(&self) {
+    pub(super) fn prepare_shape_keys(&self) -> Result<(), String> {
         if self.has_shape_keys() {
-            self.shape_cache.get(&self.keyframes);
+            self.shape_cache.get(&self.keyframes)?;
         }
+        Ok(())
     }
 
     pub(crate) fn shape_segments(&self) -> Vec<ShapeSegment<'_>> {
         if !self.has_shape_keys() {
             return Vec::new();
         }
-        let track = self.shape_cache.get(&self.keyframes);
+        let Ok(track) = self.shape_cache.get(&self.keyframes) else {
+            return Vec::new();
+        };
         track
             .indices
             .windows(2)
@@ -225,7 +241,7 @@ impl Layer {
         if !self.has_shape_keys() {
             return Ok(());
         }
-        let track = self.shape_cache.get(&self.keyframes);
+        let track = self.shape_cache.get(&self.keyframes)?;
         let split = track
             .indices
             .partition_point(|&i| self.keyframes[i].frame <= frame);
@@ -313,6 +329,10 @@ impl Pair {
             subdivide(&mut second, count);
             align(&first, &mut second);
         }
+        Some(Self::from_contours(&first, &second))
+    }
+
+    fn from_contours(first: &[Cubic], second: &[Cubic]) -> Self {
         let flatten = |segments: &[Cubic]| {
             segments[0][0]
                 .into_iter()
@@ -323,10 +343,10 @@ impl Pair {
                 )
                 .collect()
         };
-        Some(Self {
-            a: flatten(&first),
-            b: flatten(&second),
-        })
+        Self {
+            a: flatten(first),
+            b: flatten(second),
+        }
     }
 
     fn at(&self, t: f64) -> Result<PathData, String> {

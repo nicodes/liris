@@ -96,6 +96,10 @@ const DRAW_VERBS: &[&str] = &[
     "move-span",
     "split-layer",
     "remove-key",
+    "add-hint",
+    "move-hint",
+    "remove-hint",
+    "clear-hints",
     "sample",
     "apply",
     "undo",
@@ -978,6 +982,32 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             ],
             "ID --frame N [--property x|y|opacity|rotation|scale-x|scale-y|anchor-x|anchor-y|shape]",
             "scene.json badge --frame 15 --property scale-x".into(),
+        ),
+        "add-hint" => (
+            vec![layer()],
+            vec![frame(true),option("start","json-number-pair",false),option("end","json-number-pair",false)],
+            "ID --frame N [--start '[x,y]'] [--end '[x,y]']",
+            "scene.json badge --frame 3 --start '[0,0]' --end '[24,12]'".into(),
+        ),
+        "move-hint" => (
+            vec![layer()],
+            vec![frame(true),option("hint","lowercase-hint-letter",true),
+                json!({"name":"--side","type":"enum","values":["start","end"],"required":true}),
+                option("x","number",true),option("y","number",true)],
+            "ID --frame N --hint a --side start|end --x X --y Y",
+            "scene.json badge --frame 3 --hint a --side start --x 0 --y 0".into(),
+        ),
+        "remove-hint" => (
+            vec![layer()],
+            vec![frame(true),option("hint","lowercase-hint-letter",true)],
+            "ID --frame N --hint a",
+            "scene.json badge --frame 3 --hint a".into(),
+        ),
+        "clear-hints" => (
+            vec![layer()],
+            vec![frame(true)],
+            "ID --frame N",
+            "scene.json badge --frame 3".into(),
         ),
         "sample" => (
             vec![],
@@ -1893,6 +1923,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 video::shape_key_help()["remove_example"]
             ]);
         }
+        "add-hint" | "move-hint" | "remove-hint" | "clear-hints" => {
+            let help = video::hint_help();
+            let operation = verb.replace('-', "_");
+            description["batch_example"] = json!([help[operation]]);
+            description["shape_hints"] = help;
+            description["selection_alias"] = json!("@selection");
+        }
         "sample" => {
             description["sequence_assets"] = video::sequence::asset_help();
             description["behavior"] = json!(
@@ -2034,6 +2071,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "roll",
                 "slide",
                 "remove_key",
+                "add_hint",
+                "move_hint",
+                "remove_hint",
+                "clear_hints",
                 "move_clip",
                 "trim_clip",
                 "split_clip",
@@ -2149,6 +2190,7 @@ fn help(workspace: Workspace) -> Value {
     if workspace.supports_timeline() {
         help["layer_timing"] = video::span_help();
         help["onion"] = video::onion::help();
+        help["shape_hints"] = video::hint_help();
         help["timeline_options"] = json!(
             "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale, anchor and shape. Add --ease or --easing to change interpolation independently by channel. Use sample or render --frame N to evaluate the result. Use render --format apng, gif, or sequence for a frame range. Default inspect and exports use the base artwork."
         );
@@ -2499,6 +2541,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("slip" | "roll" | "slide", _) => video::cut_edit(op, a)?,
         ("ripple", _) => video::ripple_edit(a)?,
         ("link" | "unlink", _) => video::link_edit(op, a)?,
+        ("add-hint" | "move-hint" | "remove-hint" | "clear-hints", [id, flags @ ..]) => {
+            video::hint_edit(op, id, flags)?
+        }
         ("set-key" | "remove-key", [id, flags @ ..]) => {
             let mut properties = props(flags)?;
             if op == "set-key" {

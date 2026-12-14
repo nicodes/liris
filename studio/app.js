@@ -2252,6 +2252,8 @@ function properties(layer) {
   const raster = layer.kind === 'raster'
   return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? 'Image · ' + layer.raster.width + ' × ' + layer.raster.height : layer.typography ? 'Editable text' : layer.kind}</small></div><span class="spacer"></span>
     ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
+    ${mode === 'draw' && videoHintSpan(layer) ? `<div class="block"><button type="button" class="draw-shape-hints"
+      id="draw-open-shape-hints" data-action="open-shape-hints">${icon('spline')}Edit shape hints in Video</button></div>` : ''}
     ${mode === 'draw' && typePanelLayer(layer) ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : ''}
     ${mode === 'photo' && raster ? photoMaskInspector(layer) : ''}
     ${nodeAppearance(layer)}
@@ -3355,7 +3357,7 @@ function chooseTimelineZip(opener) {
 
 function hasMediaImportDrafts() {
   return [boardDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
-    videoKeyDrafts, videoShapeDrafts, videoEaseDrafts, audioDrafts, docsDrafts, sheetDrafts].some(drafts => drafts.size > 0)
+    videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoEaseDrafts, audioDrafts, docsDrafts, sheetDrafts].some(drafts => drafts.size > 0)
     || Boolean(adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft)
 }
 
@@ -4555,10 +4557,11 @@ function renderVideoMarkers() {
 }
 
 function rememberVideoDetails() {
-  const motion = $('.video-motion'), easing = $('.video-easing'), shape = $('.video-shape')
+  const motion = $('.video-motion'), easing = $('.video-easing'), shape = $('.video-shape'), hints = $('.video-shape-hints')
   if (motion) videoMotionOpen = motion.open
   if (easing) videoEaseOpen = easing.open
   if (shape) videoShapeOpen = shape.open
+  if (hints) videoHintsOpen = hints.open
 }
 
 function renderVideoKeys() {
@@ -4566,9 +4569,11 @@ function renderVideoKeys() {
   const panel = $('#video-key-panel')
   if (!panel) return
   const focused = document.activeElement
+  const hintFocus = focused?.closest('[data-video-hints]') && focused.id
   const previous = focused?.closest('[data-video-key], [data-video-shape]')
   const field = previous && (focused.name || (focused.type === 'submit' ? 'submit' : ''))
   panel.innerHTML = videoKeyInspector()
+  if (hintFocus) $('#' + hintFocus)?.focus({preventScroll: true})
   const next = panel.querySelector(previous?.hasAttribute('data-video-shape') ? '[data-video-shape]' : '[data-video-key]')
   if (field && next?.dataset.videoKey === previous.dataset.videoKey && next?.dataset.videoShape === previous.dataset.videoShape
     && next.dataset.frame === previous.dataset.frame) {
@@ -4686,7 +4691,7 @@ document.addEventListener('visibilitychange', () => {
   }
 })
 
-function videoAction(action, value, control) {
+function videoAction(action, value, control, event) {
   if (mode !== 'video') return
   if (action.startsWith('video-place-mov-')) moviePlacementAction(action)
   else if (action.startsWith('video-cut-')) videoCutAction(action, value)
@@ -4707,6 +4712,7 @@ function videoAction(action, value, control) {
   }
   else if (action.startsWith('video-link-')) videoLinkAction(action)
   else if (action.startsWith('video-shape-')) videoShapeAction(action, control)
+  else if (action.startsWith('video-hint-')) videoHintAction(action, control, event)
   else if (action === 'video-settings') {
     stopVideo()
     tab = 'design'
@@ -4748,6 +4754,7 @@ document.addEventListener('toggle', event => {
   if (event.target.matches('.video-easing') && event.target.isConnected) videoEaseOpen = event.target.open
   if (event.target.matches('.video-motion') && event.target.isConnected) videoMotionOpen = event.target.open
   if (event.target.matches('.video-shape') && event.target.isConnected) videoShapeOpen = event.target.open
+  if (event.target.matches('.video-shape-hints') && event.target.isConnected) videoHintsOpen = event.target.open
 }, true)
 
 const videoSpanDrafts = new Map()
@@ -4912,7 +4919,7 @@ function videoSpanInspector() {
 }
 
 function videoSpanHasKeyDraft(layer) {
-  for (const drafts of [videoKeyDrafts, videoShapeDrafts, videoEaseDrafts]) {
+  for (const drafts of [videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoEaseDrafts]) {
     for (const draft of drafts.values()) if (draft.id === layer.id) return true
   }
   return false
@@ -5097,7 +5104,7 @@ const videoShapeLimit = 4294967295
 const videoShapeDrafts = new Map()
 let videoShapeOpen = false
 window.addEventListener('beforeunload', event => {
-  if (!videoShapeDrafts.size) return
+  if (!videoShapeDrafts.size && !videoHintDrafts.size) return
   event.preventDefault()
   event.returnValue = ''
 })
@@ -5134,9 +5141,10 @@ function sampleVideoShape(layer, previewEasing = false) {
   const fill = '#' + [1, 3, 5].map(i => Math.round(mix(parseInt(a.fill.slice(i, i + 2), 16),
     parseInt(b.fill.slice(i, i + 2), 16))).toString(16).padStart(2, '0')).join('')
   const width = mix(a.width, b.width), height = mix(a.height, b.height)
-  if (a.kind === b.kind && a.kind !== 'path') return {kind: a.kind, width, height, fill}
   const segment = videoShapeSegments.get(layer.id)?.get(from)
-  if (!segment || segment.to !== to) return a
+  if (!segment || segment.to !== to) {
+    return a.kind === b.kind && a.kind !== 'path' ? {kind: a.kind, width, height, fill} : a
+  }
   const pointsAtTime = segment.a.map((value, i) => mix(value, segment.b[i]))
   const commands = [`M${pointsAtTime[0]} ${pointsAtTime[1]}`]
   for (let i = 2; i < pointsAtTime.length; i += 6) commands.push('C' + pointsAtTime.slice(i, i + 6).join(' '))
@@ -5370,6 +5378,280 @@ async function applyVideoShape(form) {
     draw()
     $('#video-shape-save:enabled')?.focus({preventScroll: true})
   }
+}
+
+const videoHintsMax = 26
+const videoHintSelection = new Map(), videoHintDrafts = new Map()
+let videoHintsOpen = false
+
+function videoHintKeys(layer) {
+  return canVideoShape(layer) ? layer.keyframes?.filter(key => key.shape) ?? [] : []
+}
+
+function videoHintSpan(layer) {
+  const keys = doc?.timeline ? videoHintKeys(layer) : []
+  if (keys.length < 2) return null
+  const following = keys.findIndex(key => key.frame > videoFrame)
+  const index = following < 0 ? keys.length - 2 : Math.max(0, following - 1)
+  const from = keys[index], to = keys[index + 1]
+  return {from, to, keys, id: videoKeyId(layer.id, from.frame), hints: from.hints ?? []}
+}
+
+const hintLetter = index => String.fromCharCode(97 + index)
+const hintFingerprint = span => JSON.stringify([span.from.shape, span.to.frame, span.to.shape, span.hints])
+
+function videoHintChoice(span) {
+  const selection = videoHintSelection.get(span.id)
+  return {index: Math.max(0, Math.min(selection?.index ?? 0, span.hints.length - 1)), side: selection?.side ?? 'start'}
+}
+
+function videoHintPreview(key, side, hints, choice, disabled) {
+  const shape = key.shape, title = side === 'start' ? 'Start' : 'End'
+  const segments = shape.kind === 'path' ? segmentsOf(shape.d) : []
+  const xs = [0, shape.width], ys = [0, shape.height]
+  for (const {points} of segments) {
+    for (const [x, y] of points) { xs.push(x); ys.push(y) }
+  }
+  const x = Math.min(...xs), y = Math.min(...ys)
+  const w = Math.max(...xs) - x, h = Math.max(...ys) - y
+  const size = Math.max(w, h), unit = Math.min(74 / (w / size), 58 / (h / size))
+  const padX = (100 - w / size * unit) / 2, padY = (82 - h / size * unit) / 2
+  const project = ([px, py]) => [padX + (px - x) / size * unit, padY + (py - y) / size * unit]
+  const [left, top] = project([0, 0]), width = shape.width / size * unit, height = shape.height / size * unit
+  const outline = shape.kind === 'path'
+    ? `<path vector-effect="non-scaling-stroke" d="${segments.map(({command, points}) => [command, ...points.flatMap(project)].join(' ')).join(' ')}"/>`
+    : shape.kind === 'ellipse' ? `<ellipse vector-effect="non-scaling-stroke" cx="${left + width / 2}" cy="${top + height / 2}" rx="${width / 2}" ry="${height / 2}"/>`
+      : `<rect vector-effect="non-scaling-stroke" x="${left}" y="${top}" width="${width}" height="${height}"/>`
+  const markers = hints.map((hint, index) => {
+    const point = hint[side]
+    if (!point) return ''
+    const selected = index === choice.index ? ' class="on"' : ''
+    const [cx, cy] = project(point)
+    return `<g${selected} data-hint-index="${index}" transform="translate(${cx} ${cy})">
+      <circle r="8" vector-effect="non-scaling-stroke"/>
+      <text dy=".35em" text-anchor="middle" font-size="12">${hintLetter(index).toUpperCase()}</text>
+    </g>`
+  }).join('')
+  return `<button class="video-hint-preview ${choice.side === side ? 'on' : ''}" type="button" id="video-hint-preview-${side}"
+    data-action="video-hint-point" data-side="${side}" aria-label="${title} shape, frame ${key.frame}"
+    aria-description="Click near the contour to place a point. Press Enter to edit coordinates." ${disabled ? 'disabled' : ''}>
+    <span>${title} · ${key.frame}</span>
+    <svg aria-hidden="true" viewBox="0 0 100 82" data-origin-x="${x}" data-origin-y="${y}"
+      data-pad-x="${padX}" data-pad-y="${padY}" data-size="${size}" data-unit="${unit}">
+      <g class="video-hint-outline" fill="${escape(shape.fill)}">${outline}</g>
+      <g class="video-hint-markers">${markers}</g>
+    </svg>
+  </button>`
+}
+
+function videoHintPoint(span, index, side) {
+  const endpoint = side === 'start' ? span.from : span.to
+  return span.hints[index]?.[side] ?? [endpoint.shape.width / 2, endpoint.shape.height / 2]
+}
+
+const displayHintCoordinate = value => String(Number(value.toPrecision(5)))
+
+function videoHintsInspector(layer) {
+  const span = videoHintSpan(layer)
+  if (!span) return ''
+  const {from, to, keys, hints} = span
+  const active = hints.filter(hint => hint.start && hint.end).length
+  const draft = videoHintDrafts.get(span.id)
+  const choice = draft ? {index: draft.index, side: draft.side} : videoHintChoice(span)
+  const disabled = Boolean(layer.locked || playback)
+  const stale = draft && draft.revision !== doc.revision
+  const canReview = stale && draft.fingerprint === hintFingerprint(span)
+  const selected = hints[choice.index]
+  const [savedX, savedY] = videoHintPoint(span, choice.index, choice.side)
+  const x = draft?.x ?? displayHintCoordinate(savedX)
+  const y = draft?.y ?? displayHintCoordinate(savedY)
+  const count = hints.length
+  const placement = selected
+    ? (selected.start && selected.end ? 'Both points placed.' : selected.start ? 'Place the end point.' : selected.end ? 'Place the start point.' : 'Place both points.')
+    : 'Add a hint to match points on the two outlines.'
+  return `<details class="video-shape-hints" ${videoHintsOpen ? 'open' : ''}>
+    <summary>Shape hints <span>${count ? `${active}/${count} active` : ''}</span></summary>
+    <form data-video-hints="${escape(layer.id)}" data-from="${from.frame}" data-to="${to.frame}"
+      data-revision="${draft?.revision ?? doc.revision}" novalidate>
+      <p class="muted">Pair points on the start and end outlines to guide the tween. Points snap to the contour.</p>
+      <fieldset ${disabled ? 'disabled' : ''}>
+        <label class="video-hint-segment">Span
+          <select id="video-hint-span" name="span">${keys.slice(0, -1).map((key, index) =>
+            `<option value="${key.frame}" ${key.frame === from.frame ? 'selected' : ''}>Frames ${key.frame} → ${keys[index + 1].frame}</option>`).join('')}</select>
+        </label>
+        <div class="video-hint-previews">
+          ${videoHintPreview(from, 'start', hints, choice, disabled || !selected || Boolean(draft))}
+          ${videoHintPreview(to, 'end', hints, choice, disabled || !selected || Boolean(draft))}
+        </div>
+        <div class="video-hint-actions">
+          <button type="button" id="video-hint-add" data-action="video-hint-add" ${count >= videoHintsMax || draft ? 'disabled' : ''}>Add hint</button>
+          ${count ? `<label class="video-hint-pick"><span>Hint</span><select id="video-hint-select" name="hint" ${draft ? 'disabled' : ''}>
+            ${hints.map((hint, index) => `<option value="${index}" ${index === choice.index ? 'selected' : ''}>${hintLetter(index).toUpperCase()}${hint.start && hint.end ? ' · Active' : ' · Pending'}</option>`).join('')}
+          </select></label>` : ''}
+        </div>
+        <p class="muted" id="video-hint-placement" role="status">${placement}</p>
+        ${selected || draft ? `<div class="video-hint-numeric">
+          <label>Point<select id="video-hint-side" name="side" ${draft ? 'disabled' : ''}>
+            <option value="start" ${choice.side === 'start' ? 'selected' : ''}>Start</option>
+            <option value="end" ${choice.side === 'end' ? 'selected' : ''}>End</option>
+          </select></label>
+          <label>X<input id="video-hint-x" name="x" type="number" step="any" required value="${escape(x)}"></label>
+          <label>Y<input id="video-hint-y" name="y" type="number" step="any" required value="${escape(y)}"></label>
+        </div>
+        <p class="muted video-hint-coordinates">Coordinates are in the shape’s local pixels.</p>
+        <div class="video-hint-actions">
+          <button type="submit" id="video-hint-place" class="cta" ${stale || !selected ? 'disabled' : ''}>Place point</button>
+          <button type="button" id="video-hint-discard" data-action="video-hint-discard" ${draft ? '' : 'hidden'}>Discard coordinates</button>
+          <button type="button" id="video-hint-remove" data-action="video-hint-remove" aria-label="Remove hint" ${draft || !selected ? 'disabled' : ''}>Remove</button>
+          <button type="button" id="video-hint-clear" data-action="video-hint-clear" ${draft || !count ? 'disabled' : ''}>Clear all</button>
+        </div>` : ''}
+      </fieldset>
+      ${stale ? `<p class="muted" role="status">${canReview ? 'The project changed. Review this pair before placing your coordinates.'
+        : 'The keys or hints changed. Discard these coordinates to avoid moving a different point.'}</p>
+        ${canReview ? '<button type="button" id="video-hint-review" data-action="video-hint-review">Review latest</button>' : ''}` : ''}
+      <p id="video-hint-error" class="video-ease-error" role="alert" hidden></p>
+    </form>
+  </details>`
+}
+
+function videoHintFormTarget(form) {
+  const layer = mode === 'video' && doc.timeline ? videoLayer() : null
+  const span = layer && videoHintSpan(layer)
+  if (!span || layer.locked || playback || busy || drag || layer.id !== form?.dataset.videoHints ||
+    span.from.frame !== Number(form.dataset.from) || span.to.frame !== Number(form.dataset.to)) return null
+  return {layer, span}
+}
+
+function rememberVideoHints(input) {
+  const form = input.closest('[data-video-hints]')
+  if (!form) return false
+  const target = videoHintFormTarget(form)
+  if (!target) return true
+  const {span} = target, choice = videoHintChoice(span)
+  if (input.name === 'span') {
+    seekVideo(Number(input.value))
+    $('#video-hint-span')?.focus({preventScroll: true})
+    return true
+  }
+  if (input.name === 'hint' || input.name === 'side') {
+    if (videoHintDrafts.has(span.id)) return true
+    if (input.name === 'hint') choice.index = Number(input.value)
+    else choice.side = input.value
+    videoHintSelection.set(span.id, choice)
+    videoHintFocus(input.id)
+    return true
+  }
+  if (input.name !== 'x' && input.name !== 'y') return true
+  let draft = videoHintDrafts.get(span.id)
+  if (!draft) {
+    draft = {...choice, id: target.layer.id, frame: span.from.frame,
+      fingerprint: hintFingerprint(span), revision: Number(form.dataset.revision)}
+    videoHintDrafts.set(span.id, draft)
+  }
+  draft[input.name] = input.value
+  for (const field of ['add', 'select', 'side', 'remove', 'clear', 'preview-start', 'preview-end']) {
+    const control = $('#video-hint-' + field)
+    if (control) control.disabled = true
+  }
+  $('#video-hint-discard').hidden = false
+  $('#video-hint-place').disabled = draft.revision !== doc.revision || !validVideoHintPoint(form)
+  $('#video-hint-error').hidden = true
+  return true
+}
+
+function validVideoHintPoint(form) {
+  return [form.elements.x, form.elements.y].every(input => input?.value && Number.isFinite(input.valueAsNumber))
+}
+
+function videoHintFocus(id) {
+  renderVideoKeys()
+  const focus = $('#' + id)
+  if (focus && !focus.disabled) focus.focus({preventScroll: true})
+  else ($('.video-shape-hints > summary'))?.focus({preventScroll: true})
+}
+
+async function applyVideoHint(form, change, focus, selection) {
+  const target = videoHintFormTarget(form), revision = Number(form?.dataset.revision)
+  if (!target) return
+  const {layer, span} = target
+  if (revision !== doc.revision) { say('The saved hints changed. Review the latest pair.'); videoHintFocus(focus); return }
+  let failure
+  form.querySelector('fieldset').disabled = true
+  const saved = await apply([{...change, id: layer.id, frame: span.from.frame}], revision, message => { failure = message })
+  if (saved) {
+    videoHintDrafts.delete(span.id)
+    videoHintSelection.set(span.id, selection)
+  }
+  if (mode !== 'video' || videoHintSpan(videoLayer())?.id !== span.id) {
+    if (failure) say(failure)
+    return
+  }
+  videoHintFocus(focus)
+  const error = $('#video-hint-error')
+  if (failure && error) { error.textContent = failure; error.hidden = false }
+}
+
+function videoHintAction(action, control, event) {
+  const form = control.closest('[data-video-hints]')
+  const target = videoHintFormTarget(form)
+  if (!target) return
+  const {span} = target, choice = videoHintChoice(span), draft = videoHintDrafts.get(span.id)
+  if (action === 'video-hint-discard' || action === 'video-hint-review') {
+    if (!draft) return
+    if (action === 'video-hint-discard') videoHintDrafts.delete(span.id)
+    else if (draft.fingerprint === hintFingerprint(span)) draft.revision = doc.revision
+    videoHintFocus('video-hint-x')
+    return
+  }
+  if (draft) return
+  if (action === 'video-hint-add' && span.hints.length < videoHintsMax) {
+    applyVideoHint(form, {op: 'add_hint'}, 'video-hint-preview-start', {index: span.hints.length, side: 'start'})
+    return
+  }
+  const hint = span.hints[choice.index]
+  if (!hint) return
+  const letter = hintLetter(choice.index)
+  if (action === 'video-hint-remove') {
+    applyVideoHint(form, {op: 'remove_hint', hint: letter}, 'video-hint-add', choice)
+  } else if (action === 'video-hint-clear') {
+    applyVideoHint(form, {op: 'clear_hints'}, 'video-hint-add', {index: 0, side: 'start'})
+  } else if (action === 'video-hint-point') {
+    const side = control.dataset.side
+    if (!event.detail) {
+      videoHintSelection.set(span.id, {...choice, side})
+      videoHintFocus('video-hint-x')
+      return
+    }
+    const marker = event.target.closest('[data-hint-index]')
+    const index = marker ? Number(marker.dataset.hintIndex) : choice.index
+    if (index !== choice.index && span.hints[index]) {
+      videoHintSelection.set(span.id, {index, side})
+      videoHintFocus('video-hint-preview-' + side)
+      return
+    }
+    const svg = control.querySelector('svg'), matrix = svg.getScreenCTM()
+    if (!matrix) return
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
+    const {originX, originY, padX, padY, size, unit} = svg.dataset
+    const x = Number(originX) + (point.x - padX) / unit * size
+    const y = Number(originY) + (point.y - padY) / unit * size
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    const other = side === 'start' ? 'end' : 'start'
+    const next = hint[other] ? side : other
+    applyVideoHint(form, {op: 'move_hint', hint: letter, side, x, y}, 'video-hint-preview-' + next, {...choice, side: next})
+  }
+}
+
+function submitVideoHint(form) {
+  const target = videoHintFormTarget(form)
+  if (!target || !validVideoHintPoint(form)) return
+  const {span} = target, draft = videoHintDrafts.get(span.id)
+  const {index, side} = draft ?? videoHintChoice(span)
+  if (!span.hints[index] || draft && draft.fingerprint !== hintFingerprint(span)) return
+  const [savedX, savedY] = videoHintPoint(span, index, side)
+  const x = draft?.x === undefined ? savedX : form.elements.x.valueAsNumber
+  const y = draft?.y === undefined ? savedY : form.elements.y.valueAsNumber
+  applyVideoHint(form, {op: 'move_hint', hint: hintLetter(index), side, x, y}, 'video-hint-x', {index, side})
 }
 
 const videoKeyId = (layerId, frame) => layerId + ':' + frame
@@ -5642,6 +5924,7 @@ function videoKeyInspector() {
     <p class="muted">Frame ${videoFrame} · ${keyframe ? 'Keyframe' : 'No key on this frame'}</p>
     ${layer.locked ? '<p class="muted">Unlock this layer in Draw or Photo to edit keys.</p>' : ''}
     ${videoShapeInspector(layer, keyframe)}
+    ${videoHintsInspector(layer)}
     <form data-video-key="${layer.id}" data-frame="${videoFrame}" data-revision="${revision}" novalidate>
       <fieldset ${playback || layer.locked ? 'disabled' : ''}>
         ${videoProperties.slice(0, 3).map(channel).join('')}
@@ -10603,6 +10886,7 @@ function panels() {
   const maskFocusLayer = displayedLayer()?.id
   const adjustmentForm = focused?.closest('[data-raster-adjust]')
   const adjustmentFocus = adjustmentForm ? focused.id || focused.value : null
+  const hintFocus = focused?.closest('[data-video-hints]') && focused.id
   const videoForm = focused?.closest('[data-video-settings], [data-video-key], [data-video-span], [data-video-shape]')
   const videoField = videoForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
   const linkPickerLayer = focused?.id === 'video-link-clip' ? focused.closest('#video-link')?.dataset.layerId : null
@@ -10705,6 +10989,7 @@ function panels() {
       latest.querySelector(selector)?.focus({preventScroll: true})
     }
   }
+  if (hintFocus) $('#' + hintFocus)?.focus({preventScroll: true})
   if (linkPickerLayer && $('#video-link')?.dataset.layerId === linkPickerLayer) {
     $('#video-link-clip')?.focus({preventScroll: true})
   }
@@ -12113,7 +12398,7 @@ function update(next) {
     if (!points?.some(([frame]) => frame === draft.from)) videoEaseDrafts.delete(key)
   }
   for (const id of videoEaseChannels.keys()) if (!layers.has(id)) videoEaseChannels.delete(id)
-  for (const drafts of [videoKeyDrafts, videoShapeDrafts]) {
+  for (const drafts of [videoKeyDrafts, videoShapeDrafts, videoHintDrafts]) {
     for (const [key, draft] of drafts) {
       if (!layers.has(draft.id) || draft.frame >= (doc.timeline?.frames ?? 0)) {
         drafts.delete(key)
@@ -12359,7 +12644,7 @@ document.addEventListener('input', event => {
   const input = event.target
   if (rememberAudioEdit(input)) return
   if (rememberVideoLink(input) || rememberVideoSpan(input)) return
-  if (rememberVideoShape(input)) return
+  if (rememberVideoHints(input) || rememberVideoShape(input)) return
   if (rememberVideoEase(input) || rememberVideoEdit(input)) {
     if (mode === 'video') updateVideoTransport()
     return
@@ -12414,6 +12699,11 @@ document.addEventListener('submit', async event => {
   if (form.matches('[data-video-span]')) {
     event.preventDefault()
     await editVideoSpan('apply')
+    return
+  }
+  if (form.matches('[data-video-hints]')) {
+    event.preventDefault()
+    submitVideoHint(form)
     return
   }
   if (form.matches('[data-video-shape]')) {
@@ -12785,6 +13075,13 @@ document.addEventListener('click', async event => {
     if (value !== mode) changeView(value, activeBoard().id, 'pushState')
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
+  else if (action === 'open-shape-hints' && mode === 'draw' && !busy && !drag && videoHintSpan(displayedLayer())) {
+    videoHintsOpen = true
+    tab = 'design'
+    changeView('video', activeBoard().id, 'pushState')
+    $('#inspector').classList.add('show')
+    $('.video-shape-hints > summary')?.focus()
+  }
   else if (action === 'onion-toggle') toggleOnion()
   else if (action === 'onion-layer') editOnionLayer(value, event.altKey)
   else if (action === 'onion-solo') editOnionLayer(videoLayer()?.id, true)
@@ -12824,7 +13121,7 @@ document.addEventListener('click', async event => {
   else if (action.startsWith('gradient-')) gradientAction(action, value, control)
   else if (action.startsWith('stroke-')) strokeAction(action, value, control)
   else if (action.startsWith('audio-')) audioAction(action, value)
-  else if (action.startsWith('video-')) videoAction(action, value, control)
+  else if (action.startsWith('video-')) videoAction(action, value, control, event)
   else if (action === 'fit-board') fitBoard(value)
   else if (action === 'review-node-appearance' || action === 'discard-node-appearance') {
     reviewNodeAppearance(control.closest('[data-node-appearance]'), action === 'discard-node-appearance')

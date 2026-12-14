@@ -6732,3 +6732,88 @@ fn studio_shape_tween_batches_match_render_and_reject_invalid_shape_edits() {
         .assert_status(200);
     assert_eq!(studio.get("/export.png?frame=2").body, preview.body);
 }
+
+#[test]
+fn studio_shape_hints_share_guarded_edits_with_cli_and_update_normal_exports() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"mark","kind":"rectangle","x":2,"y":2,"width":8,"height":6,"fill":"#4488cc"},
+        {"op":"set_timeline","fps":12,"frames":5},
+        {"op":"set_key","id":"mark","frame":0,"shape":{"kind":"rectangle","width":8,"height":6,"fill":"#4488cc"}},
+        {"op":"set_key","id":"mark","frame":4,"shape":{"kind":"path","width":8,"height":6,"fill":"#4488cc","d":"M0 0 L8 0 L8 6 L0 6 Z"}},
+        {"op":"select","id":"mark"}
+    ]})).assert_status(200);
+    let original = studio.get("/export.png?frame=2");
+    original.assert_status(200);
+    let add = json!({"op":"add_hint","id":"@selection","frame":0,"start":[0,0]});
+    let before = fs::read(&studio.project).unwrap();
+    studio
+        .post("/apply", json!({"revision":0,"changes":[add]}))
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[add,
+                {"op":"move_hint","id":"mark","frame":0,"hint":"b","side":"end","x":8,"y":6}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[add]}))
+        .assert_status(200);
+    assert_eq!(studio.get("/export.png?frame=2").body, original.body);
+    let output = workspace
+        .liris()
+        .args([
+            "draw",
+            "move-hint",
+            "main.json",
+            "@selection",
+            "--frame",
+            "0",
+            "--hint",
+            "a",
+            "--side",
+            "end",
+            "--x",
+            "8",
+            "--y",
+            "6",
+            "--if-revision",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let state = studio.get("/state").json();
+    let hint = &state["layers"][0]["keyframes"][0]["hints"][0];
+    assert_eq!(hint["start"], json!([0.0, 0.0]));
+    assert_eq!(hint["end"], json!([8.0, 6.0]));
+    let changed = studio.get("/export.png?frame=2");
+    changed.assert_status(200);
+    assert_ne!(changed.body, original.body);
+    let animation = studio.get("/export.lottie.json?revision=3");
+    animation.assert_status(200);
+    let raw = workspace
+        .liris()
+        .args(["video", "render", "main.json", "-", "--format", "lottie"])
+        .output()
+        .unwrap();
+    assert!(
+        raw.status.success(),
+        "{}",
+        String::from_utf8_lossy(&raw.stderr)
+    );
+    assert_eq!(raw.stdout, animation.body);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(studio.get("/export.png?frame=2").body, original.body);
+}

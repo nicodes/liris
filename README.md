@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bd713fe6e102992303026acd7a4a57188775ba3f6cf6f8a00e255d5ef523342f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 50a074d90dc5b521ea492ba4bae59a4b8c2d19163f58591fa835cb9a0d557b42 -->
 
 # Liris
 
@@ -497,6 +497,11 @@ liris draw set-key morph.json badge --frame 0 --x 12 --y 16 --shape '{"kind":"re
 liris video set-key morph.json badge --frame 8 --x 76 --y 48 --shape '{"kind":"ellipse","width":64,"height":40,"fill":"#1b86ce"}'
 liris video sample morph.json --frame 4
 liris video render morph.json tween.png --format apng
+liris draw add-hint morph.json badge --frame 0 --start '[20,0]' --end '[64,20]'
+liris video move-hint morph.json badge --frame 0 --hint a --side end --x 32 --y 40
+liris draw inspect morph.json
+liris video render morph.json guided.png --frame 4
+liris draw remove-hint morph.json badge --frame 0 --hint a
 liris video set-key morph.json badge --frame 0 --easing '{"shape":"hold"}'
 liris draw remove-key morph.json badge --frame 8 --property shape
 ```
@@ -506,6 +511,14 @@ A shape key sets `kind`, positive `width` and `height`, and a six-digit solid `f
 For `"kind":"path"`, include `"d":"M32 0 L64 20 L32 40 L0 20 Z"` or another single closed contour in local pixels. Use absolute M, L, Q, C and Z commands, up to 128 segments and 16 KiB. Supply coordinates at the desired size in CLI and batch edits. Studio scales the coordinates when you resize a path in the shape inspector. Mixed outlines use cubic curves. The engine pairs their starting points and subdivides curves to match the segment counts. Inspect `shape_segments` for the derived pairs. A complex outline can fold during a transition.
 
 Raster layers, gradients and editable text cannot receive shape keys. A clip with no base fill stays unpainted. Set its fill explicitly in Draw to show the keyed colors behind its contents. Editable Lottie export preserves the changing outline and solid fill.
+
+### Guide a tween with shape hints
+
+Select a layer with at least two shape keys. In Draw choose **Edit shape hints in Video**, or open **Shape hints** in Video. Pick a span and choose **Add hint**. Click near each outline to match the two points, or choose a side, enter local X and Y and choose **Place point**. Scrub between the two frames to see the effect. A hold keeps the original shape until the next key.
+
+Use the starting key's frame for all four hint commands. Both coordinate pairs on `add-hint` are optional. Liris snaps each point to its outline in the shape's own pixels, before position or transforms. A pair becomes active once both points are placed. Inspect `layers[].keyframes[].hints` for the saved positions. The first entry is `a`, the next `b`, up to `z`. Removing a hint changes the letters of later hints. Read the current revision before editing them.
+
+Use distinct points in matching order around both contours. Liris accounts for reversed path direction and rejects conflicting placements. It matches the portions between points by approximate distance along each curve. The original key poses stay intact. Before changing an endpoint's geometry, deleting a shape key or inserting another one inside a guided span, remove its hints with `clear-hints PROJECT ID --frame N`. You can still edit the fill, easing or position. Across the document, the number of hints multiplied by the combined segment count of each pair of outlines, summed over all spans, cannot exceed 32,768. Each outline counts for at least eight segments.
 
 ### Trim, move and split artwork
 

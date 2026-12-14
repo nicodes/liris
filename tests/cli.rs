@@ -12006,3 +12006,194 @@ fn shape_tween_cli_interpolates_shape_independently_and_preserves_history() {
     draw(&["undo", PROJECT, "--if-revision", "6"]);
     assert_eq!(sample("4")["kind"], "ellipse");
 }
+
+#[test]
+fn shape_hints_cli_snap_activate_reindex_and_update_animated_exports() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "16", "--height", "12"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"mark","kind":"rectangle","x":2,"y":2,"width":8,"height":6,"fill":"#4488cc"},
+        {"op":"set_timeline","fps":12,"frames":5},
+        {"op":"set_key","id":"mark","frame":0,"shape":{"kind":"rectangle","width":8,"height":6,"fill":"#4488cc"}},
+        {"op":"set_key","id":"mark","frame":4,"shape":{"kind":"path","width":8,"height":6,"fill":"#4488cc","d":"M0 0 L8 0 L8 6 L0 6 Z"}},
+        {"op":"select","id":"mark"}
+    ]"##,
+    ]);
+    let read = || draw(&["inspect", PROJECT, "mark"])["keyframes"][0]["hints"].clone();
+    let png = || {
+        let output = workspace
+            .workspace_command("draw", &["render", PROJECT, "-", "--frame", "2"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let animate = |format| {
+        let output = workspace
+            .workspace_command("video", &["render", PROJECT, "-", "--format", format])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let help = draw(&["describe", "add-hint"]);
+    assert_eq!(help["shape_hints"]["maximum_hints"], 26);
+    let ops = draw(&["describe", "apply"])["operations"].clone();
+    for op in ["add_hint", "move_hint", "remove_hint", "clear_hints"] {
+        assert!(ops.as_array().unwrap().contains(&json!(op)));
+    }
+    let original = png();
+    let original_apng = animate("apng");
+    let original_lottie = animate("lottie");
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for args in [
+        &["add-hint", PROJECT, "mark", "--frame", "4"][..],
+        &[
+            "add-hint", PROJECT, "mark", "--frame", "0", "--start", "[1]",
+        ],
+        &[
+            "add-hint",
+            PROJECT,
+            "mark",
+            "--frame",
+            "0",
+            "--start",
+            "{\"x\":0,\"y\":0}",
+        ],
+        &[
+            "add-hint",
+            PROJECT,
+            "mark",
+            "--frame",
+            "0",
+            "--if-revision",
+            "0",
+        ],
+        &[
+            "move-hint",
+            PROJECT,
+            "mark",
+            "--frame",
+            "0",
+            "--hint",
+            "A",
+            "--side",
+            "end",
+            "--x",
+            "1",
+            "--y",
+            "0",
+        ],
+        &[
+            "move-hint",
+            PROJECT,
+            "mark",
+            "--frame",
+            "0",
+            "--hint",
+            "a",
+            "--side",
+            "middle",
+            "--x",
+            "1",
+            "--y",
+            "0",
+        ],
+        &[
+            "clear-hints",
+            PROJECT,
+            "mark",
+            "--frame",
+            "0",
+            "--frame",
+            "1",
+        ],
+    ] {
+        workspace.workspace_fails("draw", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    assert_eq!(
+        draw(&[
+            "add-hint",
+            PROJECT,
+            "@selection",
+            "--frame",
+            "0",
+            "--start",
+            "[0.1,0.02]",
+            "--if-revision",
+            "1"
+        ]),
+        json!({"revision":2,"action":"add-hint"})
+    );
+    let hint = read();
+    let start = &hint[0]["start"];
+    assert!((start[0].as_f64().unwrap() - 0.1).abs() < 1e-4);
+    assert!(start[1].as_f64().unwrap().abs() < 1e-4);
+    assert!(hint[0].get("end").is_none());
+    assert_eq!(png(), original);
+    draw(&[
+        "move-hint",
+        PROJECT,
+        "mark",
+        "--frame",
+        "0",
+        "--hint",
+        "a",
+        "--side",
+        "end",
+        "--x",
+        "8",
+        "--y",
+        "6",
+        "--if-revision",
+        "2",
+    ]);
+    let paired = read()[0].clone();
+    assert_eq!(paired["end"][0].as_f64(), Some(8.0));
+    assert_eq!(paired["end"][1].as_f64(), Some(6.0));
+    assert_ne!(png(), original);
+    assert_ne!(animate("apng"), original_apng);
+    let lottie = animate("lottie");
+    assert_ne!(lottie, original_lottie);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&lottie).unwrap()["assets"],
+        json!([])
+    );
+
+    draw(&[
+        "add-hint", PROJECT, "mark", "--frame", "0", "--start", "[8,0]",
+    ]);
+    draw(&[
+        "remove-hint",
+        PROJECT,
+        "mark",
+        "--frame",
+        "0",
+        "--hint",
+        "a",
+    ]);
+    assert_eq!(read()[0]["start"][0].as_f64(), Some(8.0));
+    assert_eq!(png(), original);
+    draw(&["clear-hints", PROJECT, "mark", "--frame", "0"]);
+    assert!(read().is_null());
+    draw(&["undo", PROJECT]);
+    assert_eq!(read()[0]["start"][0].as_f64(), Some(8.0));
+    draw(&["set", PROJECT, "mark", "--locked", "true"]);
+    let locked = fs::read(&path).unwrap();
+    workspace.workspace_fails("draw", &["clear-hints", PROJECT, "mark", "--frame", "0"]);
+    assert_eq!(fs::read(path).unwrap(), locked);
+}

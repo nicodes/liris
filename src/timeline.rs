@@ -9,6 +9,7 @@ mod cuts;
 mod lanes;
 mod shape;
 pub(crate) use lanes::VideoLane;
+pub(crate) use shape::{HintEdit, HintSide};
 pub(super) use shape::{ShapeCache, ShapeKey};
 
 #[derive(Clone, Copy, Deserialize)]
@@ -275,6 +276,8 @@ pub(super) struct Keyframe {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) shape: Option<ShapeKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) hints: Vec<shape::Hint>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -663,6 +666,9 @@ impl Document {
                 "a keyframe edit must set at least one supported property or easing".into(),
             );
         }
+        if key.shape.is_some() {
+            shape::protect_hinted_endpoints(&layer.keyframes, key.frame, key.shape.as_ref())?;
+        }
         match layer
             .keyframes
             .binary_search_by_key(&key.frame, |key| key.frame)
@@ -699,6 +705,9 @@ impl Document {
         let index = keys
             .binary_search_by_key(&frame, |key| key.frame)
             .map_err(|_| format!("layer {id:?} has no keyframe at {frame}"))?;
+        if keys[index].shape.is_some() && matches!(property, None | Some(KeyProperty::Shape)) {
+            shape::protect_hinted_endpoints(keys, frame, None)?;
+        }
         if let Some(property) = property {
             keys[index].remove(property)?;
             if !keys[index].is_empty() {
@@ -757,6 +766,7 @@ impl Document {
                 previous = Some(key.frame);
             }
         }
+        shape::validate_hints(&self.layers)?;
         self.validate_audio_links()
     }
 
@@ -787,7 +797,7 @@ impl Document {
     ) -> Result<(Self, Vec<(usize, Motion)>), String> {
         self.require_timeline()?.require_frame(frame)?;
         for layer in &self.layers {
-            layer.prepare_shape_keys();
+            layer.prepare_shape_keys()?;
         }
         let clips = self
             .groups

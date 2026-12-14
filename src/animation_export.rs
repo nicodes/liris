@@ -246,18 +246,12 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
         for key in layer.keyframes.iter().filter(|key| key.shape.is_some()) {
             if let Some(prior) = previous_shape {
                 let prior: &crate::timeline::Keyframe = prior;
-                if prior.shape != key.shape {
-                    mark_change(
-                        &mut changes,
-                        layer,
-                        from,
-                        to,
-                        prior.frame,
-                        key.frame,
-                        KeyProperty::Shape
-                            .easing(prior)
-                            .is_some_and(|curve| curve.is_hold()),
-                    );
+                let held = KeyProperty::Shape
+                    .easing(prior)
+                    .is_some_and(|curve| curve.is_hold());
+                let hinted = !held && prior.hints.iter().any(|hint| hint.is_complete());
+                if prior.shape != key.shape || (hinted && key.frame - prior.frame > 1) {
+                    mark_change(&mut changes, layer, from, to, prior.frame, key.frame, held);
                 }
             }
             if key.frame >= to {
@@ -764,5 +758,41 @@ mod tests {
             sample.next_frame(&mut expected).unwrap();
             assert_eq!(expected, rgba);
         }
+    }
+
+    #[test]
+    fn apng_identical_shape_keys_change_only_with_active_linear_hints() {
+        let mut doc = Document::new(24, 24).unwrap();
+        let shape = json!({"kind":"rectangle","width":16,"height":12,"fill":"#ff6535"});
+        doc.edit(&[
+            json!({"op":"create","kind":"rectangle","id":"badge","x":2,"y":4,"width":16,"height":12,"fill":"#ff6535"}),
+            json!({"op":"set_timeline","fps":12,"frames":5}),
+            json!({"op":"set_key","id":"badge","frame":0,"shape":shape}),
+            json!({"op":"set_key","id":"badge","frame":4,"shape":shape}),
+            json!({"op":"add_hint","id":"badge","frame":0,"start":[0,0]}),
+        ]).unwrap();
+        let render = |document: &Document| {
+            let bytes = document
+                .render_apng(AnimationOptions::default(), 0)
+                .unwrap();
+            png::Decoder::new(Cursor::new(bytes)).read_info().unwrap()
+        };
+        assert_eq!(render(&doc).info().animation_control.unwrap().num_frames, 1);
+
+        doc.edit(&[
+            json!({"op":"move_hint","id":"badge","frame":0,"hint":"a","side":"end","x":16,"y":12}),
+        ])
+        .unwrap();
+        let mut reader = render(&doc);
+        assert_eq!(reader.info().animation_control.unwrap().num_frames, 5);
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut rgba).unwrap();
+        let endpoint = rgba.clone();
+        reader.next_frame(&mut rgba).unwrap();
+        assert_ne!(rgba, endpoint);
+
+        doc.edit(&[json!({"op":"set_key","id":"badge","frame":0,"easing":{"shape":"hold"}})])
+            .unwrap();
+        assert_eq!(render(&doc).info().animation_control.unwrap().num_frames, 1);
     }
 }

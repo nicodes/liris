@@ -43,6 +43,10 @@ pub(super) const VERBS: &[&str] = &[
     "move-span",
     "split-layer",
     "remove-key",
+    "add-hint",
+    "move-hint",
+    "remove-hint",
+    "clear-hints",
     "sample",
     "apply",
     "undo",
@@ -176,10 +180,71 @@ pub(crate) fn shape_key_help() -> Value {
             "width":size,"height":size,"fill":{"type":"hex-rgb","required":true},
             "d":{"type":"closed-local-svg-contour","required_for":"path","maximum_segments":128,"maximum_bytes":16*1024}},
         "behavior":"Shape keys interpolate geometry, size and fill on solid vector layers. Raster layers, gradients and editable text are unsupported. Shape easing is independent from position and the other channels. The exact keyed shape is used at a key and held outside the shape key range.",
+        "hints":"Use add-hint, move-hint, remove-hint and clear-hints to align contours between shape keys.",
         "lottie":"Lottie vector export preserves supported shape tweens as editable contour and color properties. Geometry-only single-contour clips can also tween.",
         "set_example":{"op":"set_key","id":"badge","frame":3,"shape":{"kind":"rectangle","width":24,"height":12,"fill":"#336699"},"easing":{"shape":"ease-in-out"}},
         "remove_example":{"op":"remove_key","id":"badge","frame":3,"property":"shape"}
     })
+}
+
+pub(crate) fn hint_help() -> Value {
+    json!({
+        "behavior":"Hints guide contour correspondence between a shape key and its next shape key. Start and end coordinates are shape-local and snap to the nearest point on the corresponding contour. A hint affects the tween after both sides are placed.",
+        "inspection":"Inspect layers[].keyframes[].hints. A hint's letter is its position in the array, starting at a. Removing a hint reindexes the remaining letters.",
+        "maximum_hints":26,
+        "add_hint":{"op":"add_hint","id":"badge","frame":3,"start":[0,0],"end":[24,12]},
+        "move_hint":{"op":"move_hint","id":"badge","frame":3,"hint":"a","side":"start","x":0,"y":0},
+        "remove_hint":{"op":"remove_hint","id":"badge","frame":3,"hint":"a"},
+        "clear_hints":{"op":"clear_hints","id":"badge","frame":3}
+    })
+}
+
+pub(super) fn hint_edit(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err(format!("Expected a value for each {verb} option"));
+    }
+    let mut change = json!({"id":id});
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let text = pair[1].as_str();
+        let value = match (verb, flag) {
+            (_, "--frame") => json!(frame_number(text)?),
+            ("add-hint", "--start" | "--end") => {
+                let coordinates: [f64; 2] = serde_json::from_str(text)
+                    .map_err(|_| format!("Expected {flag} as a JSON coordinate pair [x,y]"))?;
+                if !coordinates.iter().all(|value| value.is_finite()) {
+                    return Err(format!("Expected finite coordinates for {flag}"));
+                }
+                json!(coordinates)
+            }
+            ("move-hint" | "remove-hint", "--hint") => {
+                if text.len() != 1 || !text.as_bytes()[0].is_ascii_lowercase() {
+                    return Err("Hint must be one letter from a to z".into());
+                }
+                json!(text)
+            }
+            ("move-hint", "--side") if matches!(text, "start" | "end") => json!(text),
+            ("move-hint", "--side") => return Err("Hint side must be start or end".into()),
+            ("move-hint", "--x" | "--y") => json!(crate::finite_number(text, flag)?),
+            _ => return Err(format!("Unknown {verb} option {flag}")),
+        };
+        let key = &flag[2..];
+        if change.get(key).is_some() {
+            return Err(format!("Repeated {flag}"));
+        }
+        change[key] = value;
+    }
+    let required = match verb {
+        "move-hint" => &["frame", "hint", "side", "x", "y"][..],
+        "remove-hint" => &["frame", "hint"],
+        _ => &["frame"],
+    };
+    for key in required {
+        if change.get(key).is_none() {
+            return Err(format!("{verb} requires --{key}"));
+        }
+    }
+    Ok(change)
 }
 
 pub(super) fn easing_help() -> Value {

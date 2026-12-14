@@ -597,6 +597,31 @@ enum Change {
         #[serde(default, deserialize_with = "present")]
         property: Option<KeyProperty>,
     },
+    AddHint {
+        id: String,
+        frame: u32,
+        #[serde(default, deserialize_with = "present")]
+        start: Option<[f64; 2]>,
+        #[serde(default, deserialize_with = "present")]
+        end: Option<[f64; 2]>,
+    },
+    MoveHint {
+        id: String,
+        frame: u32,
+        hint: String,
+        side: timeline::HintSide,
+        x: f64,
+        y: f64,
+    },
+    RemoveHint {
+        id: String,
+        frame: u32,
+        hint: String,
+    },
+    ClearHints {
+        id: String,
+        frame: u32,
+    },
     SetSpan {
         id: String,
         start: u32,
@@ -747,6 +772,10 @@ impl Change {
             | Self::Adjust { id, .. }
             | Self::SetKey { id, .. }
             | Self::RemoveKey { id, .. }
+            | Self::AddHint { id, .. }
+            | Self::MoveHint { id, .. }
+            | Self::RemoveHint { id, .. }
+            | Self::ClearHints { id, .. }
             | Self::SetSpan { id, .. }
             | Self::ClearSpan { id }
             | Self::MoveSpan { id, .. }
@@ -1400,6 +1429,7 @@ impl Document {
                         anchor_x,
                         anchor_y,
                         shape,
+                        hints: Vec::new(),
                         easing,
                     },
                 )?;
@@ -1409,6 +1439,34 @@ impl Document {
                 frame,
                 property,
             } => self.remove_key(&id, frame, property)?,
+            Change::AddHint {
+                id,
+                frame,
+                start,
+                end,
+            } => self.edit_hints(&id, frame, timeline::HintEdit::Add { start, end })?,
+            Change::MoveHint {
+                id,
+                frame,
+                hint,
+                side,
+                x,
+                y,
+            } => self.edit_hints(
+                &id,
+                frame,
+                timeline::HintEdit::Move {
+                    hint,
+                    side,
+                    point: [x, y],
+                },
+            )?,
+            Change::RemoveHint { id, frame, hint } => {
+                self.edit_hints(&id, frame, timeline::HintEdit::Remove(hint))?
+            }
+            Change::ClearHints { id, frame } => {
+                self.edit_hints(&id, frame, timeline::HintEdit::Clear)?
+            }
             Change::Boolean { id, mode, members } => self.combine(id, mode, members)?,
             Change::Paint(stroke) => self.paint_raster(stroke, processed_pixels)?,
             Change::Clone(stroke) => {

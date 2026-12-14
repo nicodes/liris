@@ -251,3 +251,150 @@ fn a_shape_key_on_a_clip_does_not_paint_until_the_base_clip_fill_is_enabled() {
         normal
     );
 }
+
+#[test]
+fn shape_hints_snap_and_activate_without_changing_exact_keys() {
+    let mut doc = scene();
+    doc.edit(&[
+        key(0, "rectangle", 40.0, 32.0, "#ff0000"),
+        key(8, "rectangle", 40.0, 32.0, "#0000ff"),
+    ])
+    .unwrap();
+    doc.edit(&[json!({"op":"select","id":"art"})]).unwrap();
+    let original = layer(&doc, 4);
+    doc.edit(&[json!({"op":"add_hint","id":"@selection","frame":0,"start":[4,1]})])
+        .unwrap();
+    let stored = doc.inspect()["layers"][0]["keyframes"][0]["hints"][0]["start"].clone();
+    assert!((stored[0].as_f64().unwrap() - 4.0).abs() < 1e-6);
+    assert_eq!(stored[1], 0.0);
+    assert_eq!(layer(&doc, 4)["kind"], original["kind"]);
+    assert!(doc.inspect()["layers"][0].get("shape_segments").is_none());
+    doc.edit(&[
+        json!({"op":"move_hint","id":"art","frame":0,"hint":"a","side":"end","x":40,"y":32}),
+        json!({"op":"add_hint","id":"art","frame":0}),
+    ])
+    .unwrap();
+    let mid = layer(&doc, 4);
+    assert_eq!(mid["kind"], "path");
+    assert_eq!(mid["fill"], "#800080");
+    let segments = &mid["shape_segments"][0];
+    assert_eq!(segments["from"], 0);
+    assert_eq!(segments["to"], 8);
+    assert_eq!(
+        segments["a"].as_array().unwrap().len(),
+        segments["b"].as_array().unwrap().len()
+    );
+    assert_eq!(
+        segments["b"].as_array().unwrap()[0..2],
+        [json!(40.0), json!(32.0)]
+    );
+    assert_eq!(layer(&doc, 0)["kind"], "rectangle");
+    assert_eq!(layer(&doc, 8)["kind"], "rectangle");
+    let mut reopened: crate::Document =
+        serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+    assert_eq!(reopened.inspect(), doc.inspect());
+    reopened
+        .edit(&[json!({"op":"remove_hint","id":"art","frame":0,"hint":"a"})])
+        .unwrap();
+    assert_eq!(
+        reopened.inspect()["layers"][0]["keyframes"][0]["hints"],
+        json!([{}])
+    );
+    assert_eq!(layer(&reopened, 4)["kind"], "rectangle");
+    reopened
+        .edit(&[json!({"op":"clear_hints","id":"art","frame":0})])
+        .unwrap();
+    assert!(
+        reopened.inspect()["layers"][0]["keyframes"][0]
+            .get("hints")
+            .is_none()
+    );
+}
+
+#[test]
+fn shape_hints_protect_endpoints_and_reject_invalid_edits_atomically() {
+    let mut doc = scene();
+    doc.edit(&[
+        key(0, "rectangle", 40.0, 32.0, "#ff0000"),
+        key(8, "rectangle", 40.0, 32.0, "#0000ff"),
+        json!({"op":"add_hint","id":"art","frame":0,"start":[0,0],"end":[0,0]}),
+        json!({"op":"add_hint","id":"art","frame":0,"start":[40,0],"end":[40,0]}),
+    ])
+    .unwrap();
+    let before = doc.inspect();
+    for edit in [
+        key(0, "rectangle", 41.0, 32.0, "#ff0000"),
+        key(8, "ellipse", 40.0, 32.0, "#0000ff"),
+        key(5, "rectangle", 40.0, 32.0, "#ff0000"),
+        json!({"op":"remove_key","id":"art","frame":8,"property":"shape"}),
+        json!({"op":"remove_key","id":"art","frame":0}),
+        json!({"op":"add_hint","id":"art","frame":8}),
+        json!({"op":"add_hint","id":"art","frame":0,"end":null}),
+        json!({"op":"add_hint","id":"art","frame":0,"start":[0,0]}),
+    ] {
+        assert!(doc.edit(std::slice::from_ref(&edit)).is_err(), "{edit}");
+        assert_eq!(doc.inspect(), before);
+    }
+    doc.edit(&[json!({"op":"add_hint","id":"art","frame":0,"start":[40,32],"end":[40,32]})])
+        .unwrap();
+    assert!(
+        doc.edit(&[
+            json!({"op":"move_hint","id":"art","frame":0,"hint":"b","side":"end","x":0,"y":32})
+        ])
+        .unwrap_err()
+        .contains("cyclic")
+    );
+    doc.edit(&[json!({"op":"set_key","id":"art","frame":0,"easing":{"shape":"hold"}})])
+        .unwrap();
+    assert_eq!(layer(&doc, 4)["kind"], "rectangle");
+    let mut malformed = serde_json::to_value(&doc).unwrap();
+    malformed["layers"][0]["keyframes"][0]["hints"][0]["start"] = json!([1, 1]);
+    assert!(
+        serde_json::from_value::<crate::Document>(malformed)
+            .unwrap_err()
+            .to_string()
+            .contains("contour")
+    );
+    let mut malformed = serde_json::to_value(&doc).unwrap();
+    malformed["layers"][0]["keyframes"][1]["hints"] = json!([{}]);
+    assert!(
+        serde_json::from_value::<crate::Document>(malformed)
+            .unwrap_err()
+            .to_string()
+            .contains("following")
+    );
+    doc.edit(&[json!({"op":"set","id":"art","locked":true})])
+        .unwrap();
+    assert!(
+        doc.edit(&[json!({"op":"clear_hints","id":"art","frame":0})])
+            .is_err()
+    );
+}
+
+#[test]
+fn shape_hint_letters_are_capped_and_empty_placements_reindex() {
+    let mut doc = scene();
+    doc.edit(&[
+        key(0, "rectangle", 40.0, 32.0, "#ff0000"),
+        key(8, "ellipse", 48.0, 30.0, "#0000ff"),
+    ])
+    .unwrap();
+    let add = json!({"op":"add_hint","id":"art","frame":0});
+    doc.edit(&vec![add.clone(); 26]).unwrap();
+    assert!(
+        doc.edit(std::slice::from_ref(&add))
+            .unwrap_err()
+            .contains("26")
+    );
+    doc.edit(&[
+        json!({"op":"move_hint","id":"art","frame":0,"hint":"z","side":"end","x":24,"y":-5}),
+        json!({"op":"remove_hint","id":"art","frame":0,"hint":"a"}),
+    ])
+    .unwrap();
+    let state = doc.inspect();
+    let hints = state["layers"][0]["keyframes"][0]["hints"]
+        .as_array()
+        .unwrap();
+    assert_eq!(hints.len(), 25);
+    assert_eq!(hints[24]["end"], json!([24.0, 0.0]));
+}
