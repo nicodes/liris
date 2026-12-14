@@ -881,6 +881,7 @@ dialog button{background:#ffffff0d}
 #sheet>#brush-overlay{position:absolute;inset:0;pointer-events:none}
 #stage[data-brush] :is(#sheet,#sheet g,#sheet [data-layer]){cursor:crosshair}
 #stage[data-brush]:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+[data-stroke-footprint]{color:#c7a8ff;fill:currentColor;opacity:.32}
 .brush-cursor-edge{stroke:#24232b;stroke-width:3}
 .brush-cursor-line{stroke:#fff;stroke-width:1.4}
 [data-brush-preview]>canvas{width:100%;height:100%;display:block}
@@ -906,8 +907,24 @@ dialog button{background:#ffffff0d}
 #photo-export-menu a:hover{background:var(--hover)}
 @container (max-width:350px){
   #editor[data-workspace="photo"] #stage .tools{padding:4px;gap:2px}
-  #editor[data-workspace="photo"] #stage .tools button{width:27px;height:32px}
+  #editor[data-workspace="photo"] #stage .tools button{width:25px;height:32px}
 }
+#photo-stroke-review{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:hidden;padding:16px}
+#photo-stroke-review[open]{display:flex;flex-direction:column;gap:6px}
+.photo-stroke-review-body{min-height:0;overflow:auto;overscroll-behavior:contain}
+.photo-stroke-review-body p{margin:7px 0;line-height:1.4}
+.photo-stroke-review-body dl{margin:7px 0;font-size:12px}
+.photo-stroke-review-body dl>div{display:grid;grid-template-columns:52px minmax(0,1fr);gap:7px}
+.photo-stroke-review-body dt{color:var(--muted)}
+.photo-stroke-review-body dd{margin:0;overflow-wrap:anywhere}
+#photo-stroke-review-preview{margin:8px 0;color:var(--muted);font-size:11px}
+#photo-stroke-review-thumbnail{display:block;width:100%;height:clamp(76px,29vh,160px);background:var(--input);border:1px solid var(--line);border-radius:5px}
+#photo-stroke-review-preview figcaption{margin-top:4px}
+#photo-stroke-review-status{color:#ffcad5;overflow-wrap:anywhere}
+.photo-stroke-review-actions{display:flex;flex-wrap:wrap;gap:6px;flex:none;justify-content:flex-end;border-top:1px solid var(--line);padding-top:8px}
+.photo-stroke-review-actions button{min-height:40px;padding:6px 9px}
+#photo-stroke-apply{color:var(--button);background:var(--primary)}
+#photo-stroke-apply:disabled{opacity:.45}
 #clone-tools{position:absolute;bottom:62px;left:50%;transform:translateX(-50%);z-index:4;display:flex;align-items:center;gap:6px;
   width:max-content;max-width:calc(100% - 16px);padding:4px;background:var(--surface);border:1px solid var(--line);border-radius:7px}
 #clone-tools button{min-height:32px;padding:4px 7px;white-space:nowrap;background:var(--input)}

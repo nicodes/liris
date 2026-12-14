@@ -604,6 +604,9 @@
 <symbol viewBox="0 0 24 24" id="photo-heal">
   <path d="m9 20 11-11a4.2 4.2 0 0 0-6-6L3 14a4.2 4.2 0 0 0 6 6Zm.5-11.5 6 6m-9-3 6 6m.2-6.5h.1m-2.1 2h.1"/>
 </symbol>
+<symbol viewBox="0 0 24 24" id="photo-spot">
+  <path d="M15 3a3.5 3.5 0 0 0 3.5 3.5A3.5 3.5 0 0 0 15 10a3.5 3.5 0 0 0-3.5-3.5A3.5 3.5 0 0 0 15 3ZM7 8a6 6 0 1 0 9 7m-8-2h.01m3 3h.01M20 13v4m-2-2h4"/>
+</symbol>
 <symbol viewBox="0 0 24 24" id="art-text">
   <path d="M4 7V4h16v3M12 4v16M8 20h8"/>
 </symbol>

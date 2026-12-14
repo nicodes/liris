@@ -6068,3 +6068,79 @@ fn studio_heal_matches_cli_pixels_and_guards_the_shared_stroke() {
         raster.body
     );
 }
+
+#[test]
+fn studio_repair_import_and_edit_match_cli_and_reject_invalid_batches() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let input = support::heal_png(true);
+    let imported = studio.post_png("/import-png", "Blemish.png", &input);
+    imported.assert_status(201);
+    let info = imported.json();
+    let url = info["url"].as_str().unwrap();
+    let setup = studio.get(&format!("{url}setup")).json();
+    let project = setup["project"].as_str().unwrap();
+    let apply = |revision, changes: Value| {
+        studio.post(
+            &format!("{url}apply"),
+            json!({"revision":revision,"changes":changes}),
+        )
+    };
+    let before = studio.get(&format!("{url}state")).json();
+    let before_bytes = fs::read(project).unwrap();
+    let edit = json!({"op":"repair","id":"@selection","points":[[20.5,20.5]],"size":12});
+    apply(1, json!([edit])).assert_status(409);
+    apply(
+        0,
+        json!([edit,{"op":"repair","id":"@selection","points":[[20.5,20.5]],"offset":[0,0]}]),
+    )
+    .assert_status(422);
+    assert_eq!(fs::read(project).unwrap(), before_bytes);
+    apply(0, json!([edit])).assert_status(200);
+    let after = studio.get(&format!("{url}state")).json();
+    let png = studio.get(&format!("{url}export.png"));
+    png.assert_status(200);
+    let pixels = resvg::tiny_skia::Pixmap::decode_png(&png.body).unwrap();
+    let spot = (20 * 40 + 20) * 4;
+    assert_eq!(&pixels.data()[spot..spot + 4], &[160, 160, 160, 255]);
+
+    studio
+        .post(&format!("{url}undo"), json!({"revision":1}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get(&format!("{url}state")).json()["layers"],
+        before["layers"]
+    );
+    let cli = workspace
+        .liris()
+        .args([
+            "photo",
+            "repair",
+            project,
+            "@selection",
+            "--points",
+            "[[20.5,20.5]]",
+            "--size",
+            "12",
+            "--if-revision",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(
+        studio.get(&format!("{url}state")).json()["layers"],
+        after["layers"]
+    );
+    assert_eq!(studio.get(&format!("{url}export.png")).body, png.body);
+    let id = before["layers"][0]["id"].as_str().unwrap();
+    apply(3, json!([{"op":"set","id":id,"locked":true}])).assert_status(200);
+    let locked = fs::read(project).unwrap();
+    apply(4, json!([edit])).assert_status(422);
+    assert_eq!(fs::read(project).unwrap(), locked);
+}

@@ -11008,3 +11008,108 @@ fn photo_heal_blends_local_tones_from_locked_sample_and_is_undoable() {
     photo(&["undo", PROJECT, "--if-revision", "3"]);
     assert_eq!(photo(&["inspect", PROJECT])["layers"], before["layers"]);
 }
+
+#[test]
+fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let source = support::heal_png(true);
+    fs::write(workspace.0.join("blemish.png"), &source).unwrap();
+    photo(&["import", PROJECT, "blemish.png", "--id", "target"]);
+    let help = photo(&["describe", "repair"]);
+    assert_eq!(help["batch_example"][0]["op"], "repair");
+    let options: Vec<_> = help["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        options,
+        [
+            "--points",
+            "--size",
+            "--hardness",
+            "--opacity",
+            "--flow",
+            "--spacing",
+            "--pressure",
+            "--if-revision"
+        ]
+    );
+    assert!(
+        photo(&["describe", "apply"])["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("repair"))
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let saved = fs::read(&path).unwrap();
+    let before = photo(&["inspect", PROJECT]);
+    let rendered = || {
+        let output = workspace
+            .workspace_command("photo", &["render", PROJECT, "-"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        decode_rgba_png(&output.stdout).2
+    };
+    let original = rendered();
+    let spot = (20 * 40 + 20) * 4;
+    assert_eq!(&original[spot..spot + 4], &[30, 30, 30, 255]);
+    let points = "[[20.5,20.5]]";
+    for (flag, value) in [
+        ("--source", "4,4"),
+        ("--offset", "2,2"),
+        ("--source-layer", "target"),
+        ("--color", "#ffffff"),
+        ("--mode", "normal"),
+        ("--if-revision", "1"),
+    ] {
+        workspace.workspace_fails(
+            "photo",
+            &["repair", PROJECT, "target", "--points", points, flag, value],
+        );
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+    let report = photo(&[
+        "repair",
+        PROJECT,
+        "@selection",
+        "--points",
+        points,
+        "--size",
+        "12",
+        "--hardness",
+        "1",
+        "--spacing",
+        "0.25",
+        "--pressure",
+        "none",
+        "--flow",
+        "1",
+        "--opacity",
+        "1",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(report, json!({"revision":1,"action":"repair"}));
+    let fixed = rendered();
+    assert_eq!(&fixed[spot..spot + 4], &[160, 160, 160, 255]);
+    assert_eq!(&fixed[..4], &original[..4]);
+    assert_eq!(fs::read(workspace.0.join("blemish.png")).unwrap(), source);
+    workspace.workspace_fails("photo", &["render", PROJECT, "blemish.png"]);
+    assert_eq!(fs::read(workspace.0.join("blemish.png")).unwrap(), source);
+    photo(&["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(photo(&["inspect", PROJECT])["layers"], before["layers"]);
+    assert_eq!(rendered(), original);
+    photo(&["set", PROJECT, "target", "--locked", "true"]);
+    let locked = fs::read(&path).unwrap();
+    workspace.workspace_fails("photo", &["repair", PROJECT, "target", "--points", points]);
+    assert_eq!(fs::read(&path).unwrap(), locked);
+}

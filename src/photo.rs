@@ -21,6 +21,7 @@ pub(super) const VERBS: &[&str] = &[
     "paint",
     "clone",
     "heal",
+    "repair",
     "inspect",
     "bounds",
     "select",
@@ -320,7 +321,7 @@ pub(super) fn add_layer(id: &str, flags: &[String]) -> Result<Value> {
     Ok(options)
 }
 
-pub(super) fn stamp_options(sampled: bool) -> Vec<Value> {
+pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
     let mut options = vec![
         json!({"name":"--points","type":"json-array","required":true,"minimum_items":1,"maximum_items":8192,
          "item":"[x,y] or [x,y,pressure]","pressure_minimum":0,"pressure_maximum":1,"pressure_default":1}),
@@ -330,13 +331,13 @@ pub(super) fn stamp_options(sampled: bool) -> Vec<Value> {
         json!({"name":"--flow","type":"number","minimum":0,"maximum":1,"default":1}),
         json!({"name":"--spacing","type":"number","minimum":0,"maximum":10,"default":0.1}),
     ];
-    if sampled {
+    if matches!(verb, "clone" | "heal") {
         options.extend([
             json!({"name":"--source","type":"comma-separated-number-pair","required":false}),
             json!({"name":"--offset","type":"comma-separated-number-pair","required":false}),
             json!({"name":"--source-layer","type":"raster-layer-id","required":false,"default":"target layer"}),
         ]);
-    } else {
+    } else if verb == "paint" {
         options.extend([
             json!({"name":"--color","type":"hex-rgb","default":"#000000"}),
             json!({"name":"--mode","type":"enum","values":["normal","erase"],"default":"normal"}),
@@ -349,6 +350,12 @@ pub(super) fn stamp_options(sampled: bool) -> Vec<Value> {
 pub(super) fn paint_example() -> Value {
     json!({"op":"paint","id":"@selection","points":[[10.5,12.5],[24.5,20.5,0.6]],"size":12,
            "hardness":0.8,"color":"#224477","pressure":"both"})
+}
+
+pub(super) const REPAIR_BEHAVIOR: &str = "Automatically repairs blemishes using nearby clean texture and structure from the active raster layer. Use @selection for the active target. The target must be unlocked. Each stroke is one undoable edit.";
+
+pub(super) fn repair_example() -> Value {
+    json!({"op":"repair","id":"@selection","points":[[20.5,20.5]],"size":12})
 }
 
 pub(super) fn sampled_stamp_example(verb: &str) -> Value {
@@ -382,7 +389,7 @@ pub(super) fn stamp(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
                 json!(finite_number(value, flag)?)
             }
             "--pressure" => json!(value),
-            "--color" | "--mode" if !sampled => json!(value),
+            "--color" | "--mode" if verb == "paint" => json!(value),
             "--source" | "--offset" if sampled => json!(numbers::<2>(value, flag)?),
             "--source-layer" if sampled => json!(value),
             _ => return Err(format!("Unknown {verb} option {flag}")),

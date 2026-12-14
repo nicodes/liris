@@ -394,13 +394,14 @@ pub(super) struct HealMask {
 }
 
 impl DabSettings {
-    pub(super) fn heal_mask(
+    pub(super) fn sampled_mask(
         &self,
         mut dabs: Vec<Dab>,
         target_size: [usize; 2],
         source_size: [usize; 2],
         offset: [i64; 2],
         processed_pixels: &mut u64,
+        operation: &str,
     ) -> Result<Option<HealMask>, String> {
         if self.flow == 0.0 || self.opacity == 0.0 {
             return Ok(None);
@@ -439,7 +440,7 @@ impl DabSettings {
         let (width, height) = ((right - left) as usize, (bottom - top) as usize);
         if (width + 2) * (height + 2) > MAX_HEAL_REGION {
             return Err(format!(
-                "healing area exceeds the {MAX_HEAL_REGION} pixel scratch limit"
+                "{operation} area exceeds the {MAX_HEAL_REGION} pixel scratch limit"
             ));
         }
         for dab in &mut dabs {

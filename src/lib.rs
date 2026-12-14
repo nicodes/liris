@@ -68,7 +68,8 @@ use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 use raster::{
-    Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, Raster, SampleMode, Stroke,
+    Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, Raster, RepairStroke, SampleMode,
+    Stroke,
 };
 pub use raster::{
     JPEG_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES,
@@ -633,6 +634,7 @@ enum Change {
     Paint(Stroke),
     Clone(CloneStroke),
     Heal(CloneStroke),
+    Repair(RepairStroke),
     AddRaster(BlankRaster),
     Adjust {
         id: String,
@@ -702,6 +704,7 @@ impl Change {
             | Self::Paint(Stroke { id, .. })
             | Self::Clone(CloneStroke { id, .. })
             | Self::Heal(CloneStroke { id, .. })
+            | Self::Repair(RepairStroke { id, .. })
             | Self::Adjust { id, .. }
             | Self::SetKey { id, .. }
             | Self::RemoveKey { id, .. }
@@ -1364,6 +1367,7 @@ impl Document {
             Change::Heal(stroke) => {
                 self.sample_raster(stroke, SampleMode::Heal, processed_pixels)?
             }
+            Change::Repair(stroke) => self.repair_raster(stroke, processed_pixels)?,
             Change::AddRaster(options) => self.add_blank_raster(options, processed_pixels)?,
             Change::Adjust { id, adjustment } => {
                 self.adjust_raster(&id, adjustment, processed_pixels)?

@@ -249,6 +249,7 @@ function toolbar() {
           + button('tool:eraser', 'photo-eraser', 'Eraser (E)', tool === 'eraser' ? 'active' : '')
           + button('tool:clone', 'photo-clone', 'Clone stamp (S)', tool === 'clone' ? 'active' : '')
           + button('tool:heal', 'photo-heal', 'Heal (J)', tool === 'heal' ? 'active' : '')
+          + button('tool:repair', 'photo-spot', 'Spot repair (Shift+J)', tool === 'repair' ? 'active' : '')
           + `<button type="button" id="brush-settings" class="icon" popovertarget="brush-options"
             aria-haspopup="dialog" aria-label="Brush settings" title="Brush settings">${icon('palette')}</button>`
         : '')
@@ -530,7 +531,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${photoBrushSettings()}${newRasterDialog()}${typeDialogs()}
+  </footer>${arrangeDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${newRasterDialog()}${typeDialogs()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -5787,7 +5788,7 @@ const photoBrush = {
   ...Object.fromEntries(Object.entries(photoBrushFields).map(([key, [, value]]) => [key, value])),
   color: '#000000', pressure: 'none',
 }
-const photoBrushTools = ['brush', 'eraser', 'clone', 'heal']
+const photoBrushTools = ['brush', 'eraser', 'clone', 'heal', 'repair']
 const isPhotoBrush = () => mode === 'photo' && photoBrushTools.includes(tool)
 const photoBrushMaxPoints = 8192
 const photoBrushSources = new Map()
@@ -5816,8 +5817,15 @@ function setRetouchStatus(message) {
 
 function syncRetouchSource(layer) {
   const state = activeRetouchSource()
-  $('#clone-settings').hidden = $('#clone-tools').hidden = !state
-  if (!state) return
+  const repairing = mode === 'photo' && tool === 'repair'
+  const set = $('#clone-set-source')
+  $('#clone-settings').hidden = !state
+  $('#clone-tools').hidden = !state && !repairing
+  set.hidden = repairing
+  if (!state) {
+    if (repairing) setRetouchStatus(layer ? 'Spot repair · Paint over a blemish.' : 'Select an unlocked, visible image layer.')
+    return
+  }
   const sourceList = $('#clone-source-layer')
   const images = doc.layers.filter(item => item.kind === 'raster')
   if (state.choice === layer?.id || !images.some(item => item.id === state.choice)) state.choice = ''
@@ -5832,7 +5840,6 @@ function syncRetouchSource(layer) {
   const anchor = state.anchor
   if (anchor && (anchor.destination !== layer?.id || anchor.source !== source?.id ||
     !pointInBrushImage(anchor.point, source)) || !layer) resetRetouchSource(state)
-  const set = $('#clone-set-source')
   set.disabled = !layer
   set.setAttribute('aria-pressed', String(Boolean(state.sampling)))
   set.textContent = state.sampling ? 'Cancel sampling' : 'Set source'
@@ -5896,11 +5903,197 @@ function retouchStrokeSource(state, layer, firstPoint) {
   return {state, anchor, source, offset, sampleShift}
 }
 
-async function commitPhotoStroke(payload, revision, retouch) {
-  if (await apply([payload], revision) && retouch?.state.aligned && retouch.state.anchor === retouch.anchor) {
+let pendingPhotoStroke
+
+function photoStrokeSnapshot(layer) {
+  const {asset, width, height} = layer.raster
+  return {id: layer.id, name: title(layer), asset, width, height}
+}
+
+function photoStrokeLabel(payload) {
+  if (payload.op === 'paint') return payload.mode === 'erase' ? 'Eraser' : 'Brush'
+  return {heal: 'Heal', clone: 'Clone', repair: 'Spot repair'}[payload.op]
+}
+
+function retainRetouchAlignment(retouch) {
+  if (retouch?.state.aligned && retouch.state.anchor === retouch.anchor) {
     retouch.state.offset = retouch.offset
     showPhotoBrushCursor()
   }
+}
+
+async function commitPhotoStroke(payload, revision, retouch, layer) {
+  if (pendingPhotoStroke) return
+  const candidate = {payload, revision, retouch, target: photoStrokeSnapshot(layer),
+    source: retouch ? photoStrokeSnapshot(retouch.source) : null}
+  let conflict = false
+  if (await apply([payload], revision, message => {
+    conflict = /^revision conflict\b/i.test(message)
+    if (!conflict) say(message)
+  })) {
+    retainRetouchAlignment(retouch)
+  } else if (conflict) {
+    pendingPhotoStroke = candidate
+    candidate.reviewed = doc.revision > revision ? doc.revision : null
+    $('#brush-options').hidePopover()
+    const dialog = $('#photo-stroke-review')
+    syncPhotoStrokeReview()
+    dialog.showModal()
+    $('#photo-stroke-review-heading').focus({preventScroll: true})
+  }
+}
+
+function photoStrokeReviewDialog() {
+  return `<dialog id="photo-stroke-review" aria-labelledby="photo-stroke-review-heading" aria-describedby="photo-stroke-review-description">
+    <h2 id="photo-stroke-review-heading" tabindex="-1">Review unsaved stroke</h2>
+    <div class="photo-stroke-review-body" role="region" aria-label="Stroke comparison" tabindex="0">
+      <p id="photo-stroke-review-description">The project changed before this stroke could be saved. Compare it with the saved target before applying.</p>
+      <p id="photo-stroke-review-status" role="status" hidden></p>
+      <dl>
+        <div><dt>Brush</dt><dd id="photo-stroke-review-tool"></dd></div>
+        <div><dt>Target</dt><dd id="photo-stroke-review-target"></dd></div>
+        <div id="photo-stroke-review-source-row" hidden><dt>Sample</dt><dd id="photo-stroke-review-source"></dd></div>
+      </dl>
+      <p id="photo-stroke-review-changes" role="status"></p>
+      <figure id="photo-stroke-review-preview" hidden>
+        <svg id="photo-stroke-review-thumbnail" role="img" aria-label="Saved target with pending stroke footprint"></svg>
+        <figcaption>Saved target · shaded stroke area</figcaption>
+      </figure>
+    </div>
+    <div class="photo-stroke-review-actions">
+      <button type="button" id="photo-stroke-discard">Discard stroke</button>
+      <button type="button" id="photo-stroke-refresh" hidden>Review latest</button>
+      <button type="button" class="cta" id="photo-stroke-apply">Apply stroke</button>
+    </div>
+  </dialog>`
+}
+
+function photoStrokeRetryProblem(candidate) {
+  const target = layers.get(candidate.target.id)
+  if (target?.kind !== 'raster') return 'The original target image is missing.'
+  if (target.raster.sequence) return 'The target is now an image sequence.'
+  if (lockedNodes.has(target.id)) return 'The target or its group is locked.'
+  let visible = target.visible
+  for (let parent = parents.get(target.id); parent; parent = parents.get(parent)) {
+    if (groups.get(parent)?.visible === false) visible = false
+  }
+  if (!visible) return 'The target or its group is hidden.'
+  if (candidate.target.width !== target.raster.width || candidate.target.height !== target.raster.height) {
+    return 'The target’s source pixel dimensions changed.'
+  }
+  if (candidate.source) {
+    const source = layers.get(candidate.source.id)
+    if (source?.kind !== 'raster' || !pngAssetPath(source.raster.asset)) return 'The original sample image is missing.'
+    if (source.raster.sequence || candidate.source.width !== source.raster.width
+      || candidate.source.height !== source.raster.height) return 'The original sample’s image type or pixel dimensions changed.'
+  }
+  return ''
+}
+
+function syncPhotoStrokeReview() {
+  const candidate = pendingPhotoStroke
+  if (!candidate) return
+  const {payload, target, source, reviewed, working, error} = candidate
+  const fresh = reviewed === doc.revision
+  const thumbnail = $('#photo-stroke-review-thumbnail')
+  const current = layers.get(target.id)
+  const currentAsset = current?.raster?.asset
+  const targetCompatible = current?.raster?.width === target.width && current?.raster?.height === target.height && !current.raster.sequence
+  const canShow = fresh && targetCompatible && pngAssetPath(currentAsset)
+  const previewKey = canShow ? currentAsset : ''
+  const targetName = current ? title(current) : target.name
+  const currentSample = source && layers.get(source.id)
+  $('#photo-stroke-review-tool').textContent = photoStrokeLabel(payload)
+  $('#photo-stroke-review-target').textContent = targetName === target.id ? target.id : `${targetName} (${target.id})`
+  $('#photo-stroke-review-source-row').hidden = !source
+  if (source) {
+    const sourceName = currentSample ? title(currentSample) : source.name
+    $('#photo-stroke-review-source').textContent = sourceName === source.id ? source.id : `${sourceName} (${source.id})`
+  }
+  const comparison = fresh ? [
+    `Revision ${candidate.revision} → ${reviewed}.`,
+    currentAsset ? `Target pixels ${currentAsset === target.asset ? 'unchanged' : 'changed'}.` : '',
+    currentSample?.raster?.asset ? `Sample pixels ${currentSample.raster.asset === source.asset ? 'unchanged' : 'changed'}.` : '',
+  ].filter(Boolean).join(' ') : reviewed == null ? '' : 'The saved revision changed again. Review the latest version before applying.'
+  $('#photo-stroke-review-changes').textContent = comparison
+  $('#photo-stroke-review-preview').hidden = !canShow
+  if (thumbnail.dataset.asset !== previewKey) {
+    thumbnail.dataset.asset = previewKey
+    thumbnail.replaceChildren()
+    if (canShow) {
+      const {width, height} = current.raster
+      thumbnail.setAttribute('viewBox', `0 0 ${width} ${height}`)
+      const image = svgEl('image', {width, height, href: pngAssetPath(currentAsset)})
+      thumbnail.append(image, photoStrokeFootprint(payload, width, height))
+    }
+  }
+  const problem = fresh ? photoStrokeRetryProblem(candidate) : ''
+  const status = $('#photo-stroke-review-status')
+  status.textContent = working || error || problem || (!fresh && reviewed == null ? 'Load the latest saved revision to review this stroke.' : '')
+  status.hidden = !status.textContent
+  $('#photo-stroke-discard').disabled = Boolean(working)
+  $('#photo-stroke-refresh').hidden = fresh
+  $('#photo-stroke-refresh').disabled = Boolean(working)
+  $('#photo-stroke-apply').disabled = !fresh || Boolean(working || problem || error)
+}
+
+function focusPhotoStrokeReview() {
+  $('.photo-stroke-review-body').scrollTop = 0
+  $('#photo-stroke-review-heading').focus({preventScroll: true})
+}
+
+async function refreshPhotoStrokeReview() {
+  const candidate = pendingPhotoStroke
+  if (!candidate || candidate.working || busy) return
+  candidate.error = ''
+  candidate.working = 'Loading latest revision…'
+  syncPhotoStrokeReview()
+  try {
+    await reloadState()
+    if (doc.revision <= candidate.revision) throw new Error('The latest saved revision is unavailable. Try again.')
+    candidate.reviewed = doc.revision
+  } catch (error) {
+    candidate.error = error.message || 'Could not load the saved revision. Try again.'
+  } finally {
+    candidate.working = ''
+    syncPhotoStrokeReview()
+    focusPhotoStrokeReview()
+  }
+}
+
+async function applyReviewedPhotoStroke() {
+  const candidate = pendingPhotoStroke
+  if (!candidate || candidate.working || candidate.error || busy || doc.revision !== candidate.reviewed
+      || photoStrokeRetryProblem(candidate)) return
+  candidate.working = 'Applying stroke…'
+  syncPhotoStrokeReview()
+  let failure = ''
+  const saved = await apply([candidate.payload], candidate.reviewed, message => { failure = message })
+  candidate.working = ''
+  if (saved) {
+    retainRetouchAlignment(candidate.retouch)
+    $('#photo-stroke-review').close()
+    return
+  }
+  // Keep the exact candidate and require a fresh review after any failed retry.
+  candidate.reviewed = null
+  candidate.error = failure || 'The stroke could not be applied. Review the latest saved version to try again.'
+  syncPhotoStrokeReview()
+  focusPhotoStrokeReview()
+}
+
+function setupPhotoStrokeReview() {
+  const dialog = $('#photo-stroke-review')
+  $('#photo-stroke-discard').addEventListener('click', () => dialog.close())
+  $('#photo-stroke-refresh').addEventListener('click', refreshPhotoStrokeReview)
+  $('#photo-stroke-apply').addEventListener('click', applyReviewedPhotoStroke)
+  dialog.addEventListener('cancel', event => { if (pendingPhotoStroke?.working) event.preventDefault() })
+  dialog.addEventListener('close', () => {
+    pendingPhotoStroke = null
+    $('#photo-stroke-review-thumbnail').removeAttribute('data-asset')
+    $('#photo-stroke-review-thumbnail').replaceChildren()
+    $('#stage').focus({preventScroll: true})
+  })
 }
 
 function photoBrushSettings() {
@@ -5950,6 +6143,7 @@ function brushPayload(layer, points, retouch) {
   const settings = {id: layer.id, points, size: photoBrush.size, hardness: photoBrush.hardness / 100,
     opacity: photoBrush.opacity / 100, flow: photoBrush.flow / 100, spacing: photoBrush.spacing / 100,
     pressure: photoBrush.pressure}
+  if (tool === 'repair') return {op: 'repair', ...settings}
   return retouch
     ? {op: retouchAction(), ...settings, offset: retouch.offset, ...(retouch.source.id === layer.id ? {} : {source_layer: retouch.source.id})}
     : {op: 'paint', ...settings, color: photoBrush.color, mode: tool === 'eraser' ? 'erase' : 'normal'}
@@ -6015,6 +6209,44 @@ function brushPressureFactors(settings, value) {
   return [sizing ? value : 1, strength ? value : 1]
 }
 
+function photoStrokeFootprint(payload, width, height) {
+  const image = svgEl('svg', {width, height, overflow: 'hidden', 'data-stroke-footprint': ''})
+  if (!payload.opacity || !payload.flow) return image
+  const stride = Math.ceil(payload.points.length / 256)
+  const points = payload.points.filter((_, index) => index % stride === 0 || index === payload.points.length - 1)
+  const radius = p => payload.size * brushPressureFactors(payload, p[2])[0] / 2
+  if (payload.pressure === 'size' || payload.pressure === 'both') {
+    const footprint = []
+    for (let index = 1; index < points.length; index++) {
+      const [x, y] = points[index - 1], [nextX, nextY] = points[index]
+      const length = Math.hypot(nextX - x, nextY - y)
+      if (!length) continue
+      const nx = (nextY - y) / length, ny = (x - nextX) / length
+      const a = radius(points[index - 1]), b = radius(points[index])
+      footprint.push(`M${x + nx * a} ${y + ny * a} L${nextX + nx * b} ${nextY + ny * b}
+        L${nextX - nx * b} ${nextY - ny * b} L${x - nx * a} ${y - ny * a} Z`)
+    }
+    for (const point of points) {
+      const r = radius(point)
+      if (r > 0) footprint.push(`M${point[0] - r} ${point[1]} a${r} ${r} 0 0 1 ${2 * r} 0 a${r} ${r} 0 0 1 ${-2 * r} 0 Z`)
+    }
+    image.append(svgEl('path', {d: footprint.join(' ')}))
+  } else if (points.length === 1) {
+    image.append(svgEl('circle', {cx: points[0][0], cy: points[0][1], r: payload.size / 2}))
+  } else {
+    image.append(svgEl('polyline', {points: points.map(([x, y]) => `${x},${y}`).join(' '),
+      fill: 'none', stroke: 'currentColor', 'stroke-width': payload.size, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}))
+  }
+  return image
+}
+
+function showSpotFootprint(overlay, matrix, stroke) {
+  const {width, height} = stroke.layer.raster
+  const transform = svgEl('g', {transform: svgMatrix(matrixValues(matrix)), 'data-spot-footprint': ''})
+  transform.append(photoStrokeFootprint(stroke.payload, width, height))
+  overlay.append(transform)
+}
+
 function showPhotoBrushCursor() {
   const overlay = $('#brush-overlay')
   if (!overlay) return
@@ -6026,6 +6258,8 @@ function showPhotoBrushCursor() {
   if (!matrix || !matrixValues(matrix).every(Number.isFinite)) return
   overlay.setAttribute('viewBox', `${board.x} ${board.y} ${board.width} ${board.height}`)
   showRetouchMarker(overlay, layer)
+  const stroke = drag?.brush
+  if (stroke?.payload.op === 'repair' && stroke.layer.id === layer.id) showSpotFootprint(overlay, matrix, stroke)
   if (activeRetouchSource()?.sampling || cursor?.id !== layer.id || !pointInBrushImage(cursor.point, layer) || brushSettingsProblem()) return
   const [x, y, value] = cursor.point
   const [diameter] = brushPressureFactors(photoBrush, value)
@@ -6037,22 +6271,22 @@ function showPhotoBrushCursor() {
 
 function updatePhotoBrushUI() {
   const painting = isPhotoBrush(), layer = painting && brushTarget(), stage = $('#stage')
-  const retouch = activeRetouchSource()
+  const retouch = activeRetouchSource(), repairing = mode === 'photo' && tool === 'repair'
   stage.toggleAttribute('data-brush', Boolean(layer))
   if (painting) {
     stage.tabIndex = 0
-    stage.setAttribute('aria-label', retouch ? `Photo ${retouchAction()} canvas` : 'Photo brush canvas')
+    stage.setAttribute('aria-label', repairing ? 'Photo spot repair canvas' : retouch ? `Photo ${retouchAction()} canvas` : 'Photo brush canvas')
     stage.setAttribute('aria-describedby', 'brush-keyboard-help')
   } else {
     stage.removeAttribute('tabindex')
     stage.removeAttribute('aria-label')
     stage.removeAttribute('aria-describedby')
   }
-  $('#brush-color-field').hidden = $('#brush-color').hidden = tool === 'eraser' || Boolean(retouch)
-  $('#brush-heading').textContent = tool === 'heal' ? 'Heal settings' : tool === 'clone' ? 'Clone settings' : 'Brush settings'
+  $('#brush-color-field').hidden = $('#brush-color').hidden = tool === 'eraser' || Boolean(retouch) || repairing
+  $('#brush-heading').textContent = repairing ? 'Spot repair settings' : tool === 'heal' ? 'Heal settings' : tool === 'clone' ? 'Clone settings' : 'Brush settings'
   const purpose = $('#retouch-purpose')
-  purpose.hidden = !retouch
-  purpose.textContent = tool === 'heal' ? 'Use sampled texture to repair a blemish while blending with nearby color and tone. The result appears after the stroke.'
+  purpose.hidden = !retouch && !repairing
+  purpose.textContent = repairing ? 'Click or drag over the blemish. Spot repair uses nearby texture and edges. The result appears after the stroke.' : tool === 'heal' ? 'Use sampled texture to repair a blemish while blending with nearby color and tone. The result appears after the stroke.'
     : 'Copy pixels directly from the sampled area.'
   syncRetouchSource(layer)
   const sequence = doc && mode === 'photo' && displayedLayer()?.raster?.sequence
@@ -6069,7 +6303,7 @@ function updatePhotoBrushUI() {
     brushSettingsProblem() || (!layer ? 'Select an unlocked, visible image layer to paint.' : '')) : ''
   $('#brush-problem').textContent = problem
   $('#brush-problem').hidden = !problem
-  if (layer && tool !== 'heal') {
+  if (layer && tool !== 'heal' && !repairing) {
     prepareBrushSource(layer).catch(() => {})
     const source = retouch && retouchSourceLayer(retouch, layer)
     if (source && source.id !== layer.id) prepareBrushSource(source).catch(() => {})
@@ -6078,6 +6312,7 @@ function updatePhotoBrushUI() {
 }
 
 function setupPhotoBrush() {
+  setupPhotoStrokeReview()
   for (const key of [...Object.keys(photoBrushFields), 'pressure', 'color']) {
     $('#brush-' + key).addEventListener('input', event => {
       photoBrush[key] = key === 'pressure' || key === 'color' ? event.target.value : event.target.valueAsNumber
@@ -6279,7 +6514,7 @@ function startPhotoStroke(event, stage) {
   event.preventDefault()
   photoBrushCursor = {id: layer.id, point}
   showPhotoBrushCursor()
-  if (stroke.payload.op === 'heal') return
+  if (stroke.payload.op === 'heal' || stroke.payload.op === 'repair') return
   Promise.all([prepareBrushSource(layer), retouch && prepareBrushSource(retouch.source)]).then(([base, source]) => {
     if (drag?.brush !== stroke) return
     const canvas = smallBrushCanvas(layer), mask = smallBrushCanvas(layer)
@@ -6343,7 +6578,7 @@ function endPhotoStroke(commit, event) {
   if (event?.pointerType === 'touch' || !commit) photoBrushCursor = null
   draw()
   if (commit && brushTarget()?.id === stroke.layer.id) {
-    commitPhotoStroke(stroke.payload, revision, stroke.retouch)
+    commitPhotoStroke(stroke.payload, revision, stroke.retouch, stroke.layer)
   }
 }
 
@@ -6379,7 +6614,7 @@ function photoBrushKey(event, key) {
     showPhotoBrushCursor()
   } else if (!event.repeat && pointInBrushImage(point, layer)) {
     const retouch = state && retouchStrokeSource(state, layer, point)
-    if (!state || retouch) commitPhotoStroke(brushPayload(layer, [[point[0], point[1], 1]], retouch), doc.revision, retouch)
+    if (!state || retouch) commitPhotoStroke(brushPayload(layer, [[point[0], point[1], 1]], retouch), doc.revision, retouch, layer)
   }
   return true
 }
@@ -11001,6 +11236,7 @@ function update(next) {
   if (prior && prior !== boardId) { zoom = 1; pan = [0, 0]; pen = null }
   updateRoute()
   indexScene()
+  syncPhotoStrokeReview()
   for (const [key, draft] of videoEaseDrafts) {
     const points = videoChannels.get(draft.id)?.[videoProperties.indexOf(draft.property)]
     if (!points?.some(([frame]) => frame === draft.from)) videoEaseDrafts.delete(key)
@@ -11542,6 +11778,8 @@ function cliCommands(cli, filePath, shell) {
           '--size', '16', '--if-revision', String(doc.revision)),
         command('heal', displayedLayer().id, '--points', '[[32.5,30.5],[44.5,30.5]]', '--source', '12.5,30.5',
           '--size', '18', '--if-revision', String(doc.revision)),
+        command('repair', displayedLayer().id, '--points', '[[32.5,30.5]]', '--size', '18',
+          '--if-revision', String(doc.revision)),
         command('paint', displayedLayer().id, '--points', '[[10.5,12.5],[24.5,20.5,0.6]]', '--size', '20',
           '--pressure', 'both', '--if-revision', String(doc.revision)),
         command('adjust', displayedLayer().id, '--exposure', '1', '--if-revision', String(doc.revision)),
@@ -11881,7 +12119,7 @@ document.addEventListener('keydown', event => {
   let action = {v: 'tool:select', a: 'tool:direct', p: 'tool:pen', h: 'tool:hand', r: 'tool:rectangle', e: 'tool:ellipse', z: 'tool:zoom',
     g: 'grid', b: 'bounds', '0': 'fit', '+': 'plus', '-': 'minus'}[key]
   if (supportsType() && key === 't') action = 'tool:text'
-  if (mode === 'photo') action = {p: 'tool:brush', e: 'tool:eraser', s: 'tool:clone', j: 'tool:heal'}[key] ?? action
+  if (mode === 'photo') action = {p: 'tool:brush', e: 'tool:eraser', s: 'tool:clone', j: event.shiftKey ? 'tool:repair' : 'tool:heal'}[key] ?? action
   if (event.ctrlKey || event.metaKey) action = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : undefined
   if (!event.altKey && action) {
     event.preventDefault()

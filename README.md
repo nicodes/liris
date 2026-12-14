@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 393a4340154980ad283feb6597d0e010afc5630aeec102974f4d04919dc7c7c1 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 498a0d021a592bb01a6b3135f9ced2aca66c184ec46ba9b199209a872a920b0f -->
 
 # Liris
 
@@ -334,6 +334,12 @@ Pass 1 to 8,192 points as `[x,y]` or `[x,y,pressure]` in the original image's pi
 
 A stroke may place up to 65,536 dabs. Paint counts the image, each clipped dab rectangle and any additional sampling for tiny brushes toward the shared limit of 36 million pixels for layer creation, painting and color adjustments per batch. In `photo apply`, use `add_raster` and `paint` with explicit layer IDs when creating and painting in a single batch. `@selection` refers to the selection before the batch. **Reset to original** clears all paint, erasures, clone strokes, repairs and color adjustments on the image.
 
+### Review a stroke after another edit
+
+If someone saves a change while you paint, Studio keeps the unsaved stroke in the open tab. The review dialog shows the saved image and shades the area you painted. Check the target and, for Clone or Heal, the sample. Applying the same stroke to changed pixels can produce a different result.
+
+Choose **Apply stroke** to retry on the reviewed revision or **Discard stroke** to leave the project as it is. If the project changes again, choose **Review latest** first. Studio blocks a retry when the target is locked, hidden, missing or incompatible. Closing or reloading the tab loses the pending stroke.
+
 ### Retouch with the clone stamp
 
 To work on a separate layer, select **New layer** in Photo and keep the transparent background. Press **S** to choose Clone stamp. In brush settings, choose the image under **Source layer**. To retouch an image directly, leave **Current layer** selected. Alt-click the patch to sample, or choose **Set source** and tap it. Paint over the area to repair. The cross shows where pixels come from. **Keep source aligned** retains the offset across strokes. Clear the checkbox to restart each stroke from the same source point.
@@ -348,6 +354,21 @@ liris photo render retouch.json repaired.png
 Choose exactly one of `--source X,Y` (the source pixel at the first point) or `--offset DX,DY` (source minus destination). Both positions use their own image's original pixel coordinates. Liris rounds the offset to the nearest pixel, with ties away from zero. The stamp reads pixels as they were at the start of the stroke, even when the stroke crosses its source. Layer transforms, layer opacity and blend modes do not change sampled pixels. Transparent or out-of-bounds samples leave the destination unchanged.
 
 Use the same size, pressure, hardness, flow, opacity and spacing as `paint`. The source supplies the color. A clone stroke counts the source and destination images separately toward the raster work limit, even for one layer. For batches use `{"op":"clone","id":"repairs","source_layer":"ink","source":[100,60],"points":[[100,135]],"size":28}`. To repeat a spot correction at a different position, change `points` and keep `source` fixed.
+
+### Remove a spot or scratch automatically
+
+Select an unlocked image in Photo and press **Shift+J** for **Spot repair**. Click a spot or drag along a scratch. Keep the brush a little wider than the mark. The overlay shows the path, and releasing the pointer applies the repair. Press Escape during a stroke to cancel.
+
+```sh
+liris photo new sample.json --width 160 --height 96 --background '#56775b'
+liris photo paint sample.json image --points '[[60,48],[80,48]]' --size 5 --color '#ffeed0'
+liris photo repair sample.json image --points '[[60,48],[80,48]]' --size 14 --if-revision 1
+liris photo render sample.json repaired-surface.png
+```
+
+Spot repair uses surrounding pixels on that image. It works best on small marks with clean texture nearby. Check edges and fine details after the repair. Undo the stroke and try **Heal** to choose a sample yourself if the result looks wrong. Keep enough clean pixels around each mark. The brush can follow a consistent row or column of pixels, or look for matching patches up to 64 pixels away. The repair area and its border must fit 524,288 pixels. Each stroke allows up to 12 million search steps within the shared batch limit. Use a smaller brush or shorter strokes if a repair exceeds those limits.
+
+Use the same size, hardness, pressure, spacing, flow and opacity settings as the paint brush. Omit color, mode and sample coordinates. In an edit batch, use `{"op":"repair","id":"image","points":[[60,48]],"size":14}`.
 
 ### Blend a sampled repair into an image
 

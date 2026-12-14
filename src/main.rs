@@ -595,13 +595,19 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "paint" => (
             vec![argument("id", "raster-layer-id", true)],
-            photo::stamp_options(false),
+            photo::stamp_options(verb),
             "ID --points JSON [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--color #RRGGBB] [--mode normal|erase] [--pressure none|size|opacity|both]",
             "drawing.json image-1 --points '[[10.5,12.5],[24.5,20.5,0.6]]' --size 12 --color '#224477' --pressure both".into(),
         ),
+        "repair" => (
+            vec![argument("id", "raster-layer-id", true)],
+            photo::stamp_options(verb),
+            "ID --points JSON [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
+            "drawing.json image-1 --points '[[20.5,20.5]]' --size 12".into(),
+        ),
         "clone" | "heal" => (
             vec![argument("id", "raster-layer-id", true)],
-            photo::stamp_options(true),
+            photo::stamp_options(verb),
             "ID --points JSON (--source X,Y | --offset DX,DY) [--source-layer ID] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
             "drawing.json retouch --points '[[25.5,30.5],[39.5,30.5]]' --source 15.5,30.5 --source-layer scan --size 12".into(),
         ),
@@ -1359,6 +1365,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["coordinates"] = json!(photo::PAINT_COORDINATES);
             description["batch_example"] = json!([photo::paint_example()]);
         }
+        "repair" => {
+            description["behavior"] = json!(photo::REPAIR_BEHAVIOR);
+            description["coordinates"] = json!(photo::PAINT_COORDINATES);
+            description["batch_example"] = json!([photo::repair_example()]);
+        }
         "clone" | "heal" => {
             description["exactly_one_of"] = json!(["--source", "--offset"]);
             description["behavior"] = json!(if verb == "heal" {
@@ -1912,6 +1923,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "paint",
                 "clone",
                 "heal",
+                "repair",
                 "add_raster",
                 "boolean",
                 "add_text",
@@ -2132,7 +2144,7 @@ fn help(workspace: Workspace) -> Value {
                 "Import opens a new project from PNG, JPEG or OpenRaster. Place adds an embedded PNG or JPEG. Export writes SVG or layered OpenRaster. Use describe import and describe export for formats and scope."
             );
             help["paint_options"] = json!(
-                "Use new --background transparent or add-layer to create a blank raster layer. Use paint for round brush or eraser strokes in source-image pixels. Use clone to copy sampled pixels, or heal to blend sampled detail toward nearby target tones. See paint --help, clone --help and heal --help for the brush settings."
+                "Use new --background transparent or add-layer to create a blank raster layer. Use paint for round brush or eraser strokes in source-image pixels. Use clone to copy sampled pixels, heal to blend sampled detail toward nearby target tones, or repair for automatic spot correction. See each command’s --help for brush settings."
             );
         }
         help["edit_options"] =
@@ -2338,7 +2350,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("outline-text", [id]) => json!({"id":id}),
         ("add-layer", [id, flags @ ..]) => return Ok(vec![photo::add_layer(id, flags)?]),
-        ("paint" | "clone" | "heal", [id, flags @ ..]) => photo::stamp(op, id, flags)?,
+        ("paint" | "clone" | "heal" | "repair", [id, flags @ ..]) => photo::stamp(op, id, flags)?,
         ("adjust", [id, flags @ ..]) => {
             json!({"id":id,"adjustment":photo::adjustment(flags)?})
         }
@@ -2748,6 +2760,7 @@ fn run() -> Result<Option<Value>> {
             | "paint"
             | "clone"
             | "heal"
+            | "repair"
             | "add-layer"
             | "add-text"
             | "text-on-path"

@@ -177,12 +177,13 @@ impl Document {
                 Mask::Clone(mask)
             }
             SampleMode::Heal => {
-                let Some(mask) = stroke.settings.heal_mask(
+                let Some(mask) = stroke.settings.sampled_mask(
                     dabs,
                     [width, height],
                     [source.width as usize, source.height as usize],
                     offset,
                     processed_pixels,
+                    "healing",
                 )?
                 else {
                     return Ok(());

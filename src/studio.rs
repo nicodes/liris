@@ -393,6 +393,13 @@ pub(super) fn help() -> Value {
         "filename_header":"X-Liris-Filename",
         "scope":crate::video::movie_import::timeline_import_help()
     });
+    help["repair_edits"] = json!({
+        "route":"POST [PROJECT_PREFIX]/apply",
+        "behavior":crate::photo::REPAIR_BEHAVIOR,
+        "example":crate::photo::repair_example(),
+        "coordinates":crate::photo::PAINT_COORDINATES,
+        "cli_describe":"liris photo describe repair"
+    });
     help["heal_edits"] = json!({
         "route":"POST [PROJECT_PREFIX]/apply",
         "behavior":crate::photo::HEAL_BEHAVIOR,

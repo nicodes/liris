@@ -1,3 +1,6 @@
+mod repair;
+pub(crate) use repair::RepairStroke;
+
 use std::{
     collections::{BTreeMap, HashSet},
     fmt::Write,
