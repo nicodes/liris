@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3a54cff011f802ebc8dbd7dce69562d6bc907f0a80a364ec3102efa6d656e5d9 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2bc3f830e1b87f9ae6f8d1ee3607095168ffa55cb1bf169d3adb3b195b983732 -->
 
 # Liris
 
@@ -642,6 +642,22 @@ printf 'Name\tCount\nCup\t4\n' | liris docs import cups.json - --format tsv
 D2 imports as literal text. Setting its input to the same expression in Liris makes it a formula, so the export contains 9. Delimited files store values and error codes. Keep the project to retain formulas and other sheets. Leading equals signs in imported text stay literal in Liris, but other spreadsheet apps may interpret them as formulas when opening an export. Plain numbers and booleans are recognized on import, so a field such as `001` becomes 1.
 
 Use UTF-8 files of up to 4 MiB. CSV detects commas, semicolons and tabs outside quoted fields and remembers the separator for CSV export. Check `csv_separator` in `docs inspect` to see which one was chosen. An initial separator directive such as `sep=;` overrides detection. TSV uses tabs. Enclose fields containing a separator or a line break in double quotes and double any quotation marks inside. Exports use CRLF line endings and include the rectangle from A1 through the last used row and column, up to 16,384 positions including blanks. File extensions select CSV or TSV. For a pipe, specify `--format csv` or `--format tsv`.
+
+### Add a list to an existing project
+
+In **Docs → Sheets**, choose **Add from file** to create a new sheet in your current project. In **Mail merge**, choose **Add recipients from file** to add the list and select it for your letter. Both accept CSV or TSV and leave the other sheets, paragraphs and artwork in place. Undo removes the whole import in one step.
+
+**Keep values as text** starts checked for recipients. It preserves customer numbers like `009` and amounts like `5.00`. When adding a regular sheet, this option starts unchecked so numbers and booleans can be used in calculations. Both modes keep incoming expressions such as `=B2*C2` as literal text.
+
+```sh
+liris docs new invitation.json
+liris docs add-paragraph invitation.json invite --text 'Welcome, {{Name}}. Your badge is {{Code}}.'
+printf 'Name\tCode\nJoão\t009\nMira\t012\n' | liris docs import-sheet invitation.json guests - --format tsv --as-text --name 'Guest list' --if-revision 1
+liris docs preview-merge invitation.json --sheet guests --record 1
+liris docs merge invitation.json invitations.docx --sheet guests
+```
+
+Use a new sheet ID and a unique name. The name defaults to the ID. Omit `--format` for a file ending in `.csv` or `.tsv`. Include it for stdin. The file and workbook limits also apply to added sheets.
 
 ### Link sheets and exchange XLSX workbooks
 

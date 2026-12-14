@@ -12,6 +12,7 @@ use crate::valid_layer_id;
 
 mod delimited;
 use delimited::CsvSeparator;
+pub(crate) use delimited::SheetImport;
 pub use delimited::{DELIMITED_IMPORT_MAX_BYTES, Delimiter};
 mod evaluate;
 mod formula;
@@ -437,32 +438,36 @@ impl Docs {
         }
         Ok(())
     }
-}
 
-impl Document {
-    pub(crate) fn add_sheet(&mut self, id: String, name: Option<String>) -> Result<(), String> {
-        if !valid_layer_id(&id) {
-            return Err(format!("invalid sheet ID {id:?}"));
+    fn push_sheet(&mut self, sheet: Sheet) -> Result<(), String> {
+        if !valid_layer_id(&sheet.id) {
+            return Err(format!("invalid sheet ID {:?}", sheet.id));
         }
-        let docs = self.docs.get_or_insert_with(Docs::default);
-        if docs.sheets.len() == GRID_MAX_SHEETS {
+        if self.sheets.len() == GRID_MAX_SHEETS {
             return Err(format!(
                 "document exceeds the {GRID_MAX_SHEETS} sheet limit"
             ));
         }
-        if docs.sheets.iter().any(|sheet| sheet.id == id) {
-            return Err(format!("duplicate sheet ID {id:?}"));
+        if self.sheets.iter().any(|existing| existing.id == sheet.id) {
+            return Err(format!("duplicate sheet ID {:?}", sheet.id));
         }
-        let name = name.unwrap_or_else(|| id.clone());
-        docs.check_name_available(&name, &id)?;
-        docs.sheets.push(Sheet {
-            id,
-            name,
-            cells: BTreeMap::new(),
-            csv_separator: CsvSeparator::default(),
-        });
-        docs.grid_dirty = true;
+        self.check_name_available(&sheet.name, &sheet.id)?;
+        self.sheets.push(sheet);
+        self.grid_dirty = true;
         Ok(())
+    }
+}
+
+impl Document {
+    pub(crate) fn add_sheet(&mut self, id: String, name: Option<String>) -> Result<(), String> {
+        self.docs
+            .get_or_insert_with(Docs::default)
+            .push_sheet(Sheet {
+                name: name.unwrap_or_else(|| id.clone()),
+                id,
+                cells: BTreeMap::new(),
+                csv_separator: CsvSeparator::default(),
+            })
     }
 
     pub(crate) fn rename_sheet(&mut self, id: &str, name: String) -> Result<(), String> {

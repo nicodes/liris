@@ -8804,3 +8804,186 @@ fn docs_mail_merge_previews_numbered_records_and_exports_without_editing_the_pro
         "Dear {{Full Name}}"
     );
 }
+
+#[test]
+fn docs_import_sheet_appends_a_guarded_undoable_sheet_with_optional_literal_fields() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "intro",
+        "--text",
+        "Existing template",
+    ]);
+    docs(&["add-sheet", PROJECT, "original"]);
+    docs(&["set-cell", PROJECT, "original", "A1", "--input", "=6*7"]);
+    fs::write(
+        workspace.0.join("labels.CsV"),
+        b"sep=;\r\n0012;5.00;TRUE;'seed;=2+3\r\n",
+    )
+    .unwrap();
+    let syntax = docs(&["describe", "import-sheet"]);
+    assert_eq!(syntax["maximum_input_bytes"], 4 * 1024 * 1024);
+    assert_eq!(
+        docs(&["help"])["commands"]["import-sheet"],
+        syntax["syntax"]
+    );
+    assert_eq!(
+        docs(&[
+            "import-sheet",
+            PROJECT,
+            "labels",
+            "labels.CsV",
+            "--as-text",
+            "--name",
+            "--if-revision",
+            "--if-revision",
+            "3"
+        ]),
+        json!({"revision":4,"action":"import-sheet","sheet":"labels"})
+    );
+    let read = |sheet, range| docs(&["read-range", PROJECT, sheet, range]);
+    let labels = read("labels", "A1:E1");
+    let values: Vec<_> = labels["rows"][0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|cell| cell["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(values, ["0012", "5.00", "TRUE", "'seed", "=2+3"]);
+    let initial = docs(&["inspect", PROJECT]);
+    assert_eq!(initial["docs"]["sheets"][1]["name"], "--if-revision");
+    assert_eq!(
+        initial["docs"]["paragraphs"][0]["text"],
+        "Existing template"
+    );
+    assert_eq!(
+        read("original", "A1")["rows"][0][0]["value"].as_f64(),
+        Some(42.0)
+    );
+    docs(&["export", PROJECT, "literal.csv", "--sheet", "labels"]);
+    assert_eq!(
+        fs::read(workspace.0.join("literal.csv")).unwrap(),
+        b"0012;5.00;TRUE;'seed;=2+3\r\n"
+    );
+
+    let mut child = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "import-sheet",
+                PROJECT,
+                "tabular",
+                "-",
+                "--format",
+                "tsv",
+                "--if-revision",
+                "4",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"0012\t5.00\tTRUE\t=2+3\r\n")
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["revision"],
+        5
+    );
+    let typed = read("tabular", "A1:D1");
+    assert_eq!(typed["rows"][0][0]["value"].as_f64(), Some(12.0));
+    assert_eq!(typed["rows"][0][1]["value"].as_f64(), Some(5.0));
+    assert_eq!(typed["rows"][0][2]["value"], true);
+    assert_eq!(typed["rows"][0][3]["value"], "=2+3");
+    assert_eq!(
+        docs(&["inspect", PROJECT])["docs"]["sheets"][2]["name"],
+        "tabular"
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    fs::write(workspace.0.join("bad.csv"), b"\"unterminated").unwrap();
+    fs::File::create(workspace.0.join("oversized.csv"))
+        .unwrap()
+        .set_len(4 * 1024 * 1024 + 1)
+        .unwrap();
+    let invalid: &[&[&str]] = &[
+        &["import-sheet", PROJECT, "new", "-"],
+        &[
+            "import-sheet",
+            PROJECT,
+            "new",
+            "labels.CsV",
+            "--format",
+            "tsv",
+        ],
+        &[
+            "import-sheet",
+            PROJECT,
+            "new",
+            "labels.CsV",
+            "--as-text",
+            "true",
+        ],
+        &[
+            "import-sheet",
+            PROJECT,
+            "new",
+            "labels.CsV",
+            "--as-text",
+            "--as-text",
+        ],
+        &[
+            "import-sheet",
+            PROJECT,
+            "new",
+            "labels.CsV",
+            "--if-revision",
+            "4",
+        ],
+        &["import-sheet", PROJECT, "new", "bad.csv"],
+        &["import-sheet", PROJECT, "new", "oversized.csv"],
+        &["import-sheet", PROJECT, "original", "labels.CsV"],
+        &[
+            "import-sheet",
+            PROJECT,
+            "new",
+            "labels.CsV",
+            "--name",
+            "ORIGINAL",
+        ],
+        &["import-sheet", "missing.json", "new", "labels.CsV"],
+    ];
+    for args in invalid {
+        workspace.workspace_fails("docs", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    assert!(!workspace.0.join("missing.json").exists());
+    docs(&["undo", PROJECT, "--if-revision", "5"]);
+    docs(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(
+        docs(&["inspect", PROJECT])["docs"]["sheets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    docs(&["redo", PROJECT, "--if-revision", "7"]);
+    assert_eq!(read("labels", "A1:E1")["rows"], labels["rows"]);
+    docs(&["redo", PROJECT, "--if-revision", "8"]);
+    assert_eq!(read("tabular", "A1:D1")["rows"], typed["rows"]);
+}

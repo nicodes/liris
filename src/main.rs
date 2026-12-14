@@ -322,6 +322,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             if verb == "rename-sheet" { "ID --name NAME" } else { "ID [--name NAME]" },
             "story.json budget --name 'Trip budget'".into(),
         ),
+        "import-sheet" => (
+            vec![argument("id","new-sheet-id",true), argument("source","csv-tsv-file-or-stdin",true)],
+            vec![
+                json!({"name":"--format","type":"enum","values":["csv","tsv"],"required":false,"required_for_stdin":true}),
+                option("name","sheet-name",false),
+                json!({"name":"--as-text","type":"flag","required":false,"default":false}),
+            ],
+            "ID FILE|- [--format csv|tsv] [--name NAME] [--as-text]",
+            "story.json contacts contacts.csv --name Contacts --as-text".into(),
+        ),
         "remove-sheet" => (
             vec![argument("id", "sheet-id", true)],
             vec![],
@@ -1322,6 +1332,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "liris docs import budget.json budget.xlsx"
             ]);
         }
+        "import-sheet" => {
+            description["behavior"] = json!(docs_cli::IMPORT_SHEET_SCOPE);
+            description["maximum_input_bytes"] = json!(liris::DELIMITED_IMPORT_MAX_BYTES);
+            description["response"] = json!(["revision", "action", "sheet"]);
+        }
         "preview-merge" | "merge" => {
             description["mail_merge"] = json!(docs_cli::MERGE_SCOPE);
             if verb == "preview-merge" {
@@ -1825,6 +1840,7 @@ fn help(workspace: Workspace) -> Value {
         help["inline_formatting"] = docs_cli::inline_format_help();
         help["spreadsheet"] = docs_cli::spreadsheet_help();
         help["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
+        help["import_sheet"] = json!(docs_cli::IMPORT_SHEET_SCOPE);
         help["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
         help["mail_merge"] = json!(docs_cli::MERGE_SCOPE);
         help["paragraph_options"] = json!(
@@ -2385,6 +2401,9 @@ fn run() -> Result<Option<Value>> {
     }
     let op = input.remove(0);
     let project = ProjectFile::new(input.remove(0));
+    if op == "import-sheet" {
+        return docs_cli::import_sheet(&project, &input).map(Some);
+    }
     let mut expected = None;
     let revision_index = if matches!(op.as_str(), "align" | "distribute") {
         (arrange_cli::option_start(&input)..input.len())

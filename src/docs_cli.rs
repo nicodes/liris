@@ -8,8 +8,8 @@ use std::{
 use liris::{
     DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, Document, GRID_MAX_CELLS,
     GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS,
-    GRID_MAX_TOTAL_INPUT_BYTES, MergeFormat, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES,
-    XLSX_IMPORT_MAX_BYTES,
+    GRID_MAX_TOTAL_INPUT_BYTES, MergeFormat, ProjectEdit, ProjectFile, Snapshot,
+    TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
 };
 use serde_json::{Value, json};
 
@@ -18,6 +18,7 @@ use crate::Result;
 pub(super) const VERBS: &[&str] = &[
     "new",
     "import",
+    "import-sheet",
     "inspect",
     "add-paragraph",
     "set-paragraph",
@@ -205,6 +206,7 @@ pub(super) fn new(args: &[String]) -> Result<Document> {
 pub(super) const IMPORT_FORMATS: &[&str] = &["txt", "docx", "csv", "tsv", "xlsx"];
 pub(super) const EXPORT_FORMATS: &[&str] = &["txt", "md", "docx", "csv", "tsv", "xlsx"];
 pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Styling, macros and external workbook resources are outside XLSX interchange.";
+pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
 pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
 pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";
 
@@ -266,6 +268,19 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         "txt" => TXT_IMPORT_MAX_BYTES,
         _ => DELIMITED_IMPORT_MAX_BYTES,
     };
+    let bytes = read_source(source, limit, format)?;
+    if let Some(delimiter) = delimiter(format) {
+        Document::from_delimited(&bytes, delimiter, FIRST_SHEET_NAME)
+    } else {
+        match format {
+            "docx" => Document::from_docx(&bytes),
+            "xlsx" => Document::from_xlsx(&bytes),
+            _ => Document::from_txt(&bytes),
+        }
+    }
+}
+
+fn read_source(source: &str, limit: usize, format: &str) -> Result<Vec<u8>> {
     let read = |source: &mut dyn Read| -> Result<Vec<u8>> {
         let mut data = Vec::new();
         source
@@ -280,22 +295,60 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         }
         Ok(data)
     };
-    let bytes = if source == "-" {
-        read(&mut io::stdin().lock())?
+    if source == "-" {
+        read(&mut io::stdin().lock())
     } else {
         let mut file =
             File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
-        read(&mut file)?
+        read(&mut file)
+    }
+}
+
+pub(super) fn import_sheet(project: &ProjectFile, args: &[String]) -> Result<Value> {
+    let [id, source, flags @ ..] = args else {
+        return Err("Expected liris docs import-sheet PROJECT ID FILE|-".into());
     };
-    if let Some(delimiter) = delimiter(format) {
-        Document::from_delimited(&bytes, delimiter, FIRST_SHEET_NAME)
-    } else {
-        match format {
-            "docx" => Document::from_docx(&bytes),
-            "xlsx" => Document::from_xlsx(&bytes),
-            _ => Document::from_txt(&bytes),
+    let mut format = None;
+    let mut name = None;
+    let mut revision = None;
+    let mut as_text = false;
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        let mut value = || {
+            flags
+                .next()
+                .map(String::as_str)
+                .ok_or_else(|| format!("Missing value for {flag}"))
+        };
+        match flag.as_str() {
+            "--format" if format.is_none() => format = Some(value()?),
+            "--name" if name.is_none() => name = Some(value()?),
+            "--if-revision" if revision.is_none() => {
+                let input = value()?;
+                revision = input
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|_| input.bytes().all(|byte| byte.is_ascii_digit()));
+                if revision.is_none() {
+                    return Err("Invalid revision".into());
+                }
+            }
+            "--as-text" if !as_text => as_text = true,
+            _ => return Err(format!("Unknown or repeated import-sheet option {flag}")),
         }
     }
+    let format = format
+        .or_else(|| extension(source))
+        .ok_or("Specify --format csv or tsv for this input")?;
+    let delimiter = delimiter(format).ok_or("Sheet import supports --format csv or tsv")?;
+    check_structured_extension(source, format)?;
+    let bytes = read_source(source, DELIMITED_IMPORT_MAX_BYTES, format)?;
+    let edit = ProjectEdit::import_sheet(&bytes, delimiter, id, name, as_text)
+        .map_err(|error| error.to_string())?;
+    let snapshot = project
+        .update(revision, edit)
+        .map_err(|error| error.to_string())?;
+    Ok(json!({"revision":snapshot.revision,"action":"import-sheet","sheet":id}))
 }
 
 pub(super) fn paragraph_fields(id: &str, flags: &[String], adding: bool) -> Result<Value> {

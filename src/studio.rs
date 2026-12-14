@@ -183,6 +183,10 @@ fn docs_routes_help() -> Value {
         "export_docx":"GET [PROJECT_PREFIX]/export.docx?revision=N",
         "import_csv":"POST /import-csv",
         "import_tsv":"POST /import-tsv",
+        "import_sheet_csv":"POST [PROJECT_PREFIX]/import-sheet.csv?id=ID&revision=N[&name=NAME][&as_text=true]",
+        "import_sheet_tsv":"POST [PROJECT_PREFIX]/import-sheet.tsv?id=ID&revision=N[&name=NAME][&as_text=true]",
+        "import_sheet_scope":crate::docs_cli::IMPORT_SHEET_SCOPE,
+        "import_sheet_response":["revision","action","sheet"],
         "export_csv":"GET [PROJECT_PREFIX]/export.csv?revision=N[&sheet=ID]",
         "export_tsv":"GET [PROJECT_PREFIX]/export.tsv?revision=N[&sheet=ID]",
         "csv_media_type":CSV,
@@ -961,6 +965,26 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
+            Post::ImportSheet(format, project, options) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = ProjectEdit::import_sheet(
+                    &body,
+                    format,
+                    &options.id,
+                    options.name.as_deref(),
+                    options.as_text,
+                )
+                .map_err(ApiError::edit)?;
+                let snapshot = ProjectFile::new(path)
+                    .update(Some(options.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({
+                        "revision":snapshot.revision,"action":"import-sheet","sheet":options.id
+                    }),
+                ))
+            }
             Post::ImportDelimited(format) => {
                 let suffix = match format {
                     Delimiter::Csv => ".csv",
@@ -1110,6 +1134,7 @@ enum Post {
     ImportDocx,
     ImportXlsx,
     ImportDelimited(Delimiter),
+    ImportSheet(Delimiter, Option<String>, SheetImport),
     ImportObj,
     PlaceObj(Option<String>, u64),
     SetTexture(Option<String>, TextureUpload),
@@ -1174,6 +1199,17 @@ impl Post {
                         format,
                         id.map(str::to_owned),
                         parse_place_query(query)?,
+                    ));
+                }
+                if let Some(format) = match operation {
+                    "import-sheet.csv" => Some(Delimiter::Csv),
+                    "import-sheet.tsv" => Some(Delimiter::Tsv),
+                    _ => None,
+                } {
+                    return Ok(Self::ImportSheet(
+                        format,
+                        id.map(str::to_owned),
+                        parse_import_sheet_query(query)?,
                     ));
                 }
                 if operation == "place-wav" {
@@ -1631,20 +1667,75 @@ struct TextureUpload {
     tile: u32,
 }
 
-fn decode_texture_query_field(field: &str) -> ApiResult<String> {
+struct SheetImport {
+    id: String,
+    revision: u64,
+    name: Option<String>,
+    as_text: bool,
+}
+
+fn parse_import_sheet_query(query: Option<&str>) -> ApiResult<SheetImport> {
+    let invalid = || {
+        ApiError::invalid(
+            "Sheet import requires id=ID and revision=N, with optional name and as_text=true|false",
+        )
+    };
+    let mut id = None;
+    let mut revision = None;
+    let mut name = None;
+    let mut as_text = None;
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = decode_form_query_field(key, "sheet import")?;
+        let value = decode_form_query_field(value, "sheet import")?;
+        match key.as_str() {
+            "id" if id.is_none() => {
+                let mut chars = value.bytes();
+                if !chars
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                    || !chars.all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                    })
+                {
+                    return Err(invalid());
+                }
+                id = Some(value);
+            }
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(value.parse().map_err(|_| invalid())?);
+            }
+            "name" if name.is_none() => name = Some(value),
+            "as_text" if as_text.is_none() => {
+                as_text = Some(value.parse().map_err(|_| invalid())?);
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(SheetImport {
+        id: id.ok_or_else(invalid)?,
+        revision: revision.ok_or_else(invalid)?,
+        name,
+        as_text: as_text.unwrap_or(false),
+    })
+}
+
+fn decode_form_query_field(field: &str, context: &str) -> ApiResult<String> {
     if field.split('%').skip(1).any(|escape| {
         !escape
             .as_bytes()
             .get(..2)
             .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
     }) {
-        return Err(ApiError::invalid("Invalid percent escape in texture query"));
+        return Err(ApiError::invalid(format!(
+            "Invalid percent escape in {context} query"
+        )));
     }
     let encoded = field.replace('+', " ");
     percent_decode_str(&encoded)
         .decode_utf8()
         .map(Cow::into_owned)
-        .map_err(|_| ApiError::invalid("Expected UTF-8 texture query parameters"))
+        .map_err(|_| ApiError::invalid(format!("Expected UTF-8 {context} query parameters")))
 }
 
 fn parse_texture_query(query: Option<&str>) -> ApiResult<TextureUpload> {
@@ -1654,8 +1745,8 @@ fn parse_texture_query(query: Option<&str>) -> ApiResult<TextureUpload> {
     let mut tile = None;
     for pair in query.ok_or_else(required)?.split('&') {
         let (name, value) = pair.split_once('=').ok_or_else(required)?;
-        let name = decode_texture_query_field(name)?;
-        let value = decode_texture_query_field(value)?;
+        let name = decode_form_query_field(name, "texture")?;
+        let value = decode_form_query_field(value, "texture")?;
         match name.as_str() {
             "revision" if revision.is_none() => {
                 revision = Some(
@@ -2004,7 +2095,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
     // Empty text and delimited files produce an empty paragraph or sheet.
     let minimum = usize::from(!matches!(
         action,
-        Post::ImportTxt | Post::ImportDelimited(_)
+        Post::ImportTxt | Post::ImportDelimited(_) | Post::ImportSheet(..)
     ));
     let (media, limit, error) = match action {
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
@@ -2014,7 +2105,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             TXT_IMPORT_MAX_BYTES,
             "Choose a UTF-8 TXT file of at most 1 MiB",
         ),
-        Post::ImportDelimited(format) => (
+        Post::ImportDelimited(format) | Post::ImportSheet(format, ..) => (
             if *format == Delimiter::Csv { CSV } else { TSV },
             DELIMITED_IMPORT_MAX_BYTES,
             "Choose a UTF-8 CSV or TSV file of at most 4 MiB",

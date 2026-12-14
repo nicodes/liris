@@ -6,11 +6,11 @@ use super::{Document, valid_layer_id};
 
 mod docx;
 mod grid;
-pub(crate) use grid::Input as GridInput;
 pub use grid::{
     DELIMITED_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS, GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES,
     GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_TOTAL_INPUT_BYTES,
 };
+pub(crate) use grid::{Input as GridInput, SheetImport};
 pub use grid::{MergeFormat, XLSX_IMPORT_MAX_BYTES};
 mod inline;
 pub use docx::DOCX_IMPORT_MAX_BYTES;

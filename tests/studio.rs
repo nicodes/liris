@@ -4616,3 +4616,122 @@ fn studio_mail_merge_routes_match_cli_and_guard_cached_preview_and_downloads() {
         .get("/merge.docx?revision=2&sheet=contacts")
         .assert_status(422);
 }
+
+#[test]
+fn studio_import_sheet_requires_revision_and_preserves_project_isolation() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_paragraph","id":"intro","text":"Existing paragraph"},
+                {"op":"add_sheet","id":"before"}
+            ]}),
+        )
+        .assert_status(200);
+    let upload = |route: &str, media: &str, bytes: &[u8]| {
+        studio.raw(&format!(
+            "POST {route} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, bytes.len()
+        ),bytes)
+    };
+    let before = fs::read(&studio.project).unwrap();
+    let csv = b"0012,TRUE,5.00,'pear,=HYPERLINK(1)\r\n";
+    for route in [
+        "/import-sheet.csv?id=labels",
+        "/import-sheet.csv?revision=1",
+        "/import-sheet.csv?id=labels&revision=1&as_text=1",
+        "/import-sheet.csv?id=labels&revision=1&name=Broken%FF",
+        "/import-sheet.csv?id=labels&revision=1&name=Broken%2",
+        "/import-sheet.csv?id=labels&revision=1&as_text=true&as_te%78t=false",
+        "/import-sheet.csv?id=labels&revision=1&surprise=1",
+    ] {
+        upload(route, "text/csv", csv).assert_status(400);
+    }
+    upload("/import-sheet.csv?id=labels&revision=0", "text/csv", csv).assert_status(409);
+    upload(
+        "/import-sheet.csv?id=labels&revision=1",
+        "text/tab-separated-values",
+        csv,
+    )
+    .assert_status(400);
+    upload(
+        "/import-sheet.csv?id=labels&revision=1",
+        "text/csv",
+        b"\"unfinished",
+    )
+    .assert_status(422);
+    upload("/import-sheet.csv?id=before&revision=1", "text/csv", csv).assert_status(422);
+    studio.raw(&format!(
+        "POST /import-sheet.csv?id=labels&revision=1 HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: text/csv\r\nContent-Length: 4194305\r\n\r\n",
+        studio.authority
+    ),b"").assert_status(400);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+
+    let imported = upload(
+        "/import-sheet.csv?id=labels&revision=1&name=Mira+%2B+%E9%9B%AA&as_text=true",
+        "text/csv; charset=utf-8",
+        csv,
+    );
+    imported.assert_status(200);
+    assert_eq!(
+        imported.json(),
+        json!({"revision":2,"action":"import-sheet","sheet":"labels"})
+    );
+    let state = studio.get("/state").json();
+    let sheet = &state["docs"]["sheets"][1];
+    assert_eq!(sheet["id"], "labels");
+    assert_eq!(sheet["name"], "Mira + 雪");
+    assert_eq!(sheet["cells"]["A1"]["value"], "0012");
+    assert_eq!(sheet["cells"]["B1"]["value"], "TRUE");
+    assert_eq!(sheet["cells"]["C1"]["value"], "5.00");
+    assert_eq!(sheet["cells"]["D1"]["value"], "'pear");
+    assert_eq!(sheet["cells"]["E1"]["value"], "=HYPERLINK(1)");
+    assert_eq!(state["docs"]["paragraphs"][0]["text"], "Existing paragraph");
+    let cli = workspace
+        .liris()
+        .args(["docs", "read-range", "main.json", "labels", "A1:E1"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap()["rows"][0][0]["value"],
+        "0012"
+    );
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["docs"]["sheets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let new_project = studio.post("/new", json!({"name":"Separate","width":64,"height":32}));
+    new_project.assert_status(201);
+    let info = new_project.json();
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let imported = upload(
+        &format!("{prefix}/import-sheet.tsv?id=typed&revision=0&as_text=false"),
+        "text/tab-separated-values",
+        b"0012\tTRUE",
+    );
+    imported.assert_status(200);
+    let other = studio.get(&format!("{prefix}/state")).json();
+    assert_eq!(other["revision"], 1);
+    assert_eq!(other["docs"]["sheets"][0]["name"], "typed");
+    assert_eq!(
+        other["docs"]["sheets"][0]["cells"]["A1"]["value"].as_f64(),
+        Some(12.0)
+    );
+    assert_eq!(other["docs"]["sheets"][0]["cells"]["B1"]["value"], true);
+    assert_eq!(studio.get("/state").json()["revision"], 3);
+}

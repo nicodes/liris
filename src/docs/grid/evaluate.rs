@@ -509,16 +509,20 @@ pub(super) fn literal(input: &str) -> Scalar {
     if let Some(text) = input.strip_prefix('\'') {
         return Scalar::Text(text.into());
     }
+    inferred_scalar(input).unwrap_or_else(|| Scalar::Text(input.into()))
+}
+
+pub(super) fn inferred_scalar(input: &str) -> Option<Scalar> {
     let trimmed = input.trim();
     if let Ok(number) = trimmed.parse::<f64>()
         && number.is_finite()
     {
-        return Scalar::Number(number);
+        return Some(Scalar::Number(number));
     }
     if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
-        return Scalar::Bool(trimmed.eq_ignore_ascii_case("true"));
+        return Some(Scalar::Bool(trimmed.eq_ignore_ascii_case("true")));
     }
-    Scalar::Text(input.into())
+    None
 }
 
 fn collect_spills(evaluation: &mut Evaluation<'_>) -> Result<Spills, String> {

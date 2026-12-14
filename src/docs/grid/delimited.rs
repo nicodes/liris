@@ -2,10 +2,12 @@
 
 use super::{
     Address, CalculatedCells, Cell, GRID_MAX_CELLS, GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES,
-    GRID_MAX_ROWS, GRID_MAX_TOTAL_INPUT_BYTES, Scalar, validate_input,
+    GRID_MAX_ROWS, GRID_MAX_TOTAL_INPUT_BYTES, Scalar, Sheet, evaluate::inferred_scalar,
+    validate_input, validate_name,
 };
-use crate::{Document, MAX_FILE_BYTES};
+use crate::{Document, MAX_FILE_BYTES, valid_layer_id};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Maximum input size for UTF-8 CSV or TSV.
 pub const DELIMITED_IMPORT_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -165,16 +167,34 @@ fn check_field_length(len: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn literal_input(mut value: String) -> String {
-    if value.starts_with(['=', '\'']) || value.trim() != value {
+fn literal_input(mut value: String, as_text: bool) -> String {
+    let needs_escape = if as_text {
+        inferred_scalar(&value).is_some()
+    } else {
+        value.trim() != value
+    };
+    if value.starts_with(['=', '\'']) || needs_escape {
         value.insert(0, '\'');
     }
     value
 }
 
-impl Document {
-    /// Imports one editable sheet from a UTF-8 CSV or TSV file.
-    pub fn from_delimited(bytes: &[u8], format: Delimiter, name: &str) -> Result<Self, String> {
+/// A parsed, validated CSV or TSV sheet awaiting attachment to a project.
+pub struct SheetImport(Sheet);
+
+impl SheetImport {
+    pub(crate) fn new(
+        bytes: &[u8],
+        format: Delimiter,
+        id: &str,
+        name: Option<&str>,
+        as_text: bool,
+    ) -> Result<Self, String> {
+        if !valid_layer_id(id) {
+            return Err(format!("invalid sheet ID {id:?}"));
+        }
+        let name = name.unwrap_or(id);
+        validate_name(name)?;
         if bytes.len() > DELIMITED_IMPORT_MAX_BYTES {
             return Err("delimited input exceeds 4 MiB".into());
         }
@@ -190,14 +210,7 @@ impl Document {
             remaining: &remaining[consumed..],
             separator: separator.byte(),
         };
-        let mut doc = Self::new_docs()?;
-        doc.add_sheet(FIRST_SHEET_ID.to_owned(), Some(name.to_owned()))?;
-        let docs = doc.docs.as_mut().expect("new Docs project");
-        let sheet = &mut docs.sheets[0];
-        if format == Delimiter::Csv {
-            sheet.csv_separator = separator;
-        }
-        let cells = &mut sheet.cells;
+        let mut cells = BTreeMap::new();
         let mut input_bytes = 0;
         let mut row = 0;
         while !reader.remaining.is_empty() {
@@ -217,7 +230,7 @@ impl Document {
                     .field()
                     .map_err(|error| format!("delimited cell {address}: {error}"))?;
                 if !value.is_empty() {
-                    let input = literal_input(value);
+                    let input = literal_input(value, as_text);
                     validate_input(&input)
                         .map_err(|error| format!("delimited cell {address}: {error}"))?;
                     input_bytes += input.len();
@@ -238,9 +251,32 @@ impl Document {
             }
             row += 1;
         }
-        docs.grid_dirty = true;
-        docs.calculate_grid()?;
-        Ok(doc)
+        Ok(Self(Sheet {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            cells,
+            csv_separator: if format == Delimiter::Csv {
+                separator
+            } else {
+                CsvSeparator::Comma
+            },
+        }))
+    }
+}
+
+impl Document {
+    /// Imports one editable sheet from a UTF-8 CSV or TSV file.
+    pub fn from_delimited(bytes: &[u8], format: Delimiter, name: &str) -> Result<Self, String> {
+        let imported = SheetImport::new(bytes, format, FIRST_SHEET_ID, Some(name), false)?;
+        let mut document = Self::new_docs()?;
+        document.apply_sheet_import(imported)?;
+        Ok(document)
+    }
+
+    pub(crate) fn apply_sheet_import(&mut self, imported: SheetImport) -> Result<(), String> {
+        let docs = self.docs.get_or_insert_with(Default::default);
+        docs.push_sheet(imported.0)?;
+        docs.calculate_grid()
     }
 
     /// Exports calculated values for a selected sheet, or the first sheet by default.

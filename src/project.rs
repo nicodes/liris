@@ -17,6 +17,7 @@ use crate::{
     MergeFormat,
     animation_export::AnimationPlan,
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
+    docs::SheetImport,
     raster::{AssetRecord, Assets, Placement},
     sculpt::{MeshPool, MeshRecord, ObjPlacement, SculptRenderOptions, TexturePlacement},
     typography::{FontPool, FontRecord, LayoutValidation, MAX_LAYOUT_WORK},
@@ -348,11 +349,25 @@ pub enum ProjectEdit {
     PlaceWav(WavPlacement),
     PlaceObj(ObjPlacement),
     SetTexture(TexturePlacement),
+    ImportSheet(SheetImport),
     Undo,
     Redo,
 }
 
 impl ProjectEdit {
+    /// Parses a CSV or TSV sheet to append in one project revision.
+    pub fn import_sheet(
+        bytes: &[u8],
+        format: Delimiter,
+        id: &str,
+        name: Option<&str>,
+        as_text: bool,
+    ) -> Result<Self, ProjectError> {
+        SheetImport::new(bytes, format, id, name, as_text)
+            .map(Self::ImportSheet)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
     /// Prepares a normalized PNG assignment for one Sculpt material and UDIM tile.
     pub fn set_texture(bytes: &[u8], material: &str, tile: u32) -> Result<Self, ProjectError> {
         TexturePlacement::new(bytes, material, tile)
@@ -654,6 +669,16 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_texture(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::ImportSheet(imported) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_sheet_import(imported)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past
@@ -1149,6 +1174,181 @@ mod tests {
 
     fn batch(edits: Vec<Value>) -> ProjectEdit {
         ProjectEdit::Batch(EditBatch::try_from(edits).unwrap())
+    }
+
+    #[test]
+    fn attaches_delimited_sheet_as_one_persisted_revision_and_recalculates_dependents() {
+        let workspace = TestDirectory::new();
+        let project = ProjectFile::new(workspace.0.join("attach.json"));
+        let mut document = Document::new(128, 96).unwrap();
+        document.edit(&[
+            serde_json::json!({"op":"create","id":"swatch","kind":"rectangle","x":4,"y":3,"width":23,"height":19}),
+            serde_json::json!({"op":"add_paragraph","id":"heading","text":"Keep this"}),
+            serde_json::json!({"op":"add_sheet","id":"calc"}),
+            serde_json::json!({"op":"set_cell","sheet":"calc","cell":"A1","input":"=SUM(Incoming!B2:B3)"}),
+        ]).unwrap();
+        let original = project.create(document).unwrap();
+        let edit = || {
+            ProjectEdit::import_sheet(
+                b"Name;Value\r\nAda;3\r\nKai;5\r\n",
+                Delimiter::Csv,
+                "incoming",
+                Some("Incoming"),
+                false,
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            project.update(Some(1), edit()),
+            Err(ProjectError::Conflict {
+                current_revision: 0
+            })
+        ));
+        let attached = project.update(Some(0), edit()).unwrap();
+        assert_eq!(attached.revision, 1);
+        let view = attached.document.inspect();
+        assert_eq!(
+            view["docs"]["sheets"][0]["cells"]["A1"]["value"].as_f64(),
+            Some(8.0)
+        );
+        assert_eq!(view["docs"]["sheets"][1]["csv_separator"], "semicolon");
+        assert_eq!(
+            attached.document.svg().unwrap(),
+            original.document.svg().unwrap()
+        );
+        assert_eq!(
+            attached.document.export_txt().unwrap(),
+            original.document.export_txt().unwrap()
+        );
+        assert_eq!(project.read().unwrap().document.inspect(), view);
+        let undone = project.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undone.document.inspect(), original.document.inspect());
+        let redone = project.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), view);
+        assert_eq!(redone.revision, 3);
+    }
+
+    #[test]
+    fn attached_delimited_text_retains_original_literals() {
+        let workspace = TestDirectory::new();
+        let project = ProjectFile::new(workspace.0.join("strings.json"));
+        project.create(Document::new(13, 17).unwrap()).unwrap();
+        let bytes =
+            "009\t5.00\tTRUE\t=C2*D2\t'word\t plain \t\t\"two\nlines\"\t東京\r\n".as_bytes();
+        let attached = project
+            .update(
+                Some(0),
+                ProjectEdit::import_sheet(bytes, Delimiter::Tsv, "recipients", None, true).unwrap(),
+            )
+            .unwrap();
+        let state = attached.document.inspect();
+        let sheet = &state["docs"]["sheets"][0];
+        assert_eq!(sheet["name"], "recipients");
+        assert_eq!(sheet["csv_separator"], "comma");
+        for (address, text) in [
+            ("A1", "009"),
+            ("B1", "5.00"),
+            ("C1", "TRUE"),
+            ("D1", "=C2*D2"),
+            ("E1", "'word"),
+            ("F1", " plain "),
+            ("H1", "two\nlines"),
+            ("I1", "東京"),
+        ] {
+            assert_eq!(sheet["cells"][address]["value"], text);
+        }
+        assert_eq!(sheet["cells"]["F1"]["input"], " plain ");
+        assert!(sheet["cells"].get("G1").is_none());
+        assert_eq!(
+            project
+                .read()
+                .unwrap()
+                .document
+                .export_delimited(Delimiter::Tsv, Some("recipients"))
+                .unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
+    fn attach_rejects_duplicates_and_combined_budgets_without_a_new_revision() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("bounded.json");
+        let project = ProjectFile::new(&path);
+        let mut document = Document::new_docs().unwrap();
+        document.edit(&[
+            serde_json::json!({"op":"add_sheet","id":"base","name":"Contacts"}),
+            serde_json::json!({"op":"set_cell","sheet":"base","cell":"A1","input":"=SEQUENCE(16384,1)"}),
+        ]).unwrap();
+        project.create(document).unwrap();
+        let saved = fs::read(&path).unwrap();
+        for (id, name, expected) in [
+            ("base", None, "duplicate sheet ID"),
+            ("fresh", Some(" contacts "), "duplicate sheet name"),
+            ("added", None, "limit"),
+        ] {
+            let edit =
+                ProjectEdit::import_sheet(b"Too many", Delimiter::Csv, id, name, false).unwrap();
+            let error = project.update(Some(0), edit).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+            assert_eq!(fs::read(&path).unwrap(), saved);
+        }
+        for (bytes, id, name) in [
+            (b"x".as_slice(), "@selection", None),
+            (b"x", "valid", Some(" ")),
+            (b"\"unclosed", "valid", None),
+        ] {
+            assert!(matches!(
+                ProjectEdit::import_sheet(bytes, Delimiter::Csv, id, name, false),
+                Err(ProjectError::InvalidEdit(_))
+            ));
+        }
+        assert_eq!(project.read().unwrap().revision, 0);
+    }
+
+    #[test]
+    fn attached_sheet_respects_total_input_bytes_and_sheet_count() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("full-text.json");
+        let project = ProjectFile::new(&path);
+        let mut document = Document::new_docs().unwrap();
+        let row = vec!["x".repeat(crate::GRID_MAX_INPUT_BYTES); crate::GRID_MAX_COLUMNS as usize];
+        document
+            .edit(&[
+                serde_json::json!({"op":"add_sheet","id":"base"}),
+                serde_json::json!({"op":"set_range","sheet":"base","start":"A1","values":[row]}),
+            ])
+            .unwrap();
+        project.create(document).unwrap();
+        let saved = fs::read(path).unwrap();
+        let attached =
+            ProjectEdit::import_sheet(b"x", Delimiter::Csv, "next", None, false).unwrap();
+        assert!(
+            project
+                .update(Some(0), attached)
+                .unwrap_err()
+                .to_string()
+                .contains("input limit")
+        );
+        assert_eq!(fs::read(&project.path).unwrap(), saved);
+
+        let path = workspace.0.join("full-sheet-count.json");
+        let project = ProjectFile::new(&path);
+        let mut document = Document::new_docs().unwrap();
+        let sheets = (0..crate::GRID_MAX_SHEETS)
+            .map(|index| serde_json::json!({"op":"add_sheet","id":format!("sheet-{index}")}))
+            .collect::<Vec<_>>();
+        document.edit(&sheets).unwrap();
+        project.create(document).unwrap();
+        let attached = ProjectEdit::import_sheet(b"", Delimiter::Csv, "next", None, false).unwrap();
+        assert!(
+            project
+                .update(Some(0), attached)
+                .unwrap_err()
+                .to_string()
+                .contains("sheet limit")
+        );
+        assert_eq!(project.read().unwrap().revision, 0);
     }
 
     fn raster_png() -> Vec<u8> {

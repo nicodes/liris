@@ -512,6 +512,7 @@ function mount() {
   $('#open-doc-file').addEventListener('change', importDocs)
   $('#open-delimited-file').addEventListener('change', importDelimited)
   setupDocsMerge()
+  setupSheetAttachment()
   setupSheetExport()
   $('#sculpt-texture-file').addEventListener('change', uploadSculptTexture)
   $('#open-obj-file').addEventListener('change', event => importObj(event, false))
@@ -5098,6 +5099,169 @@ async function exportSheet(format) {
   }
 }
 
+let sheetAttachment, sheetAttaching = false
+
+function sheetAttachmentDialog() {
+  return `<dialog id="sheet-attach-dialog" aria-labelledby="sheet-attach-heading">
+    <form id="sheet-attach-form">
+      <h2 id="sheet-attach-heading">Add sheet from file</h2>
+      <p id="sheet-attach-description">Add a CSV or TSV to this project.</p>
+      <label for="sheet-attach-file">CSV or TSV file</label>
+      <input id="sheet-attach-file" type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" required>
+      <label for="sheet-attach-name">Sheet name</label>
+      <input id="sheet-attach-name" type="text" name="name" required>
+      <label class="sheet-attach-option" for="sheet-attach-text">
+        <input id="sheet-attach-text" type="checkbox" aria-describedby="sheet-attach-text-help">
+        <span>Keep values as text<small id="sheet-attach-text-help">Preserves leading zeroes and decimal spelling, such as 009 and 5.00.</small></span>
+      </label>
+      <p id="sheet-attach-error" role="alert" hidden></p>
+      <div class="sheet-dialog-actions">
+        <button type="button" data-action="sheet-attach-cancel">Cancel</button>
+        <button type="button" id="sheet-attach-review" data-action="sheet-attach-review" hidden>Use current revision</button>
+        <button type="submit" class="cta" id="sheet-attach-submit">Add sheet</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function openSheetAttachment(recipients) {
+  if (mode !== 'docs' || busy || importing || sheetWorking || sheetAttaching) return
+  if (workbookSheets().length >= 16) {
+    say('This project already has 16 sheets.')
+    return
+  }
+  const dialog = $('#sheet-attach-dialog')
+  $('#sheet-attach-form').reset()
+  $('#sheet-attach-text').checked = recipients
+  $('#sheet-attach-heading').textContent = recipients ? 'Add recipients from file' : 'Add sheet from file'
+  $('#sheet-attach-description').textContent = recipients
+    ? 'Add a CSV or TSV to this project. Use the first nonblank row for field names.'
+    : 'Add a CSV or TSV to this project.'
+  sheetAttachment = {recipients, revision: doc.revision}
+  sheetAttachmentError('')
+  syncSheetAttachment()
+  dialog.showModal()
+  $('#sheet-attach-file').focus()
+}
+
+function sheetAttachmentError(message) {
+  const output = $('#sheet-attach-error')
+  output.textContent = message
+  output.hidden = !message
+}
+
+function syncSheetAttachment() {
+  if (!sheetAttachment) return
+  const stale = sheetAttachment.revision !== doc.revision || sheetAttachment.conflict
+  $('#sheet-attach-review').hidden = !stale || sheetAttaching
+  $('#sheet-attach-submit').disabled = sheetAttaching || stale
+  $('#sheet-attach-submit').textContent = sheetAttaching ? 'Adding…' : 'Add sheet'
+  $('#sheet-attach-form [data-action="sheet-attach-cancel"]').disabled = sheetAttaching
+  for (const id of ['#sheet-attach-file', '#sheet-attach-name', '#sheet-attach-text']) $(id).disabled = sheetAttaching
+  if (stale && !sheetAttaching) {
+    sheetAttachmentError('The project changed. Use the current revision to keep your file and review the import.')
+  }
+}
+
+function attachmentFormat(file) {
+  return file.name.match(/\.(csv|tsv)$/i)?.[1].toLowerCase()
+    || ['csv', 'tsv'].find(format => delimitedTypes[format] === file.type)
+}
+
+function setupSheetAttachment() {
+  const dialog = $('#sheet-attach-dialog')
+  dialog.addEventListener('cancel', event => { if (sheetAttaching) event.preventDefault() })
+  dialog.addEventListener('close', () => { sheetAttachment = null })
+  $('#sheet-attach-form').addEventListener('submit', attachSheet)
+  $('#sheet-attach-file').addEventListener('change', event => {
+    const file = event.target.files[0]
+    if (!file || !sheetAttachment) return
+    const name = $('#sheet-attach-name')
+    if (!name.value || name.value === sheetAttachment.suggestedName) {
+      const original = file.name.replace(/\.(csv|tsv)$/i, '').replace(/\p{Cc}/gu, ' ').trim() || 'Imported sheet'
+      const encoder = new TextEncoder()
+      const letters = [...original].slice(0, 246)
+      while (encoder.encode(letters.join('')).length > 246) letters.pop()
+      const base = letters.join('').trimEnd()
+      const used = new Set(workbookSheets().map(sheet => sheet.name.trim().toLowerCase()))
+      let title = base, suffix = 2
+      while (used.has(title.toLowerCase())) title = base + ' (' + suffix++ + ')'
+      name.value = sheetAttachment.suggestedName = title
+    }
+    if (sheetAttachment.revision === doc.revision && !sheetAttachment.conflict) sheetAttachmentError('')
+    if (!attachmentFormat(file)) sheetAttachmentError('Choose a CSV or TSV file.')
+    else if (file.size > delimitedMaxBytes) sheetAttachmentError('Choose a file of at most 4 MiB.')
+  })
+}
+
+async function attachSheet(event) {
+  event.preventDefault()
+  if (!sheetAttachment || sheetAttaching || busy || importing || sheetAttachment.conflict || sheetAttachment.revision !== doc.revision) return
+  const {recipients, revision} = sheetAttachment
+  const file = $('#sheet-attach-file').files[0]
+  const format = file && attachmentFormat(file), name = $('#sheet-attach-name').value.trim()
+  if (!format) return sheetAttachmentError('Choose a CSV or TSV file.')
+  if (file.size > delimitedMaxBytes) return sheetAttachmentError('Choose a file of at most 4 MiB.')
+  if (!name || new TextEncoder().encode(name).length > 256 || /\p{Cc}/u.test(name)) {
+    return sheetAttachmentError('Enter a sheet name of at most 256 UTF-8 bytes without control characters.')
+  }
+  if (workbookSheets().length >= 16) return sheetAttachmentError('This project already has 16 sheets.')
+  let number = 1
+  while (workbookSheets().some(sheet => sheet.id === 'sheet-' + number)) number++
+  const id = 'sheet-' + number
+  const query = new URLSearchParams({id, revision, name})
+  if ($('#sheet-attach-text').checked) query.set('as_text', 'true')
+  sheetAttaching = true
+  syncSheetAttachment()
+  sheetAttachmentError('')
+  let added = false
+  try {
+    const response = await fetch(`${projectPrefix}/import-sheet.${format}?${query}`, {method: 'POST',
+      headers: {'Content-Type': delimitedTypes[format]}, body: file})
+    if (response.status === 409) sheetAttachment.conflict = true
+    const result = await jsonReply(response)
+    added = true
+    if (result.sheet !== id) throw new Error('Studio returned an unexpected sheet ID.')
+    await reloadState()
+    $('#sheet-attach-dialog').close()
+    if (recipients && mergeVisible()) {
+      stopMergeRequests()
+      mergeSheet = id
+      mergePreview = null
+      loadMerge(1, true)
+      $('#merge-sheet').focus()
+    } else if (mode === 'docs' && docsView === 'sheets') {
+      switchSheet(id)
+      $('#sheet-grid').focus({preventScroll: true})
+    }
+    say(`Added “${name}”.`)
+  } catch (error) {
+    if (added) {
+      $('#sheet-attach-dialog').close()
+      say('The sheet was added. Refresh Studio to see the saved workbook.')
+    } else sheetAttachmentError(error.message || 'Could not add this sheet.')
+  } finally {
+    sheetAttaching = false
+    syncSheetAttachment()
+  }
+}
+
+async function reviewSheetAttachment() {
+  if (!sheetAttachment || sheetAttaching) return
+  const target = sheetAttachment
+  try {
+    await reloadState()
+    if (sheetAttachment !== target) return
+    target.conflict = false
+    target.revision = doc.revision
+    sheetAttachmentError('')
+    syncSheetAttachment()
+    $('#sheet-attach-submit').focus()
+  } catch (error) {
+    sheetAttachmentError(error.message)
+  }
+}
+
 function sheetStage() {
   return `<div id="sheets-stage" aria-label="Workbook" hidden>
     <div id="sheet-toolbar">
@@ -5125,7 +5289,8 @@ function sheetStage() {
       <p>Enter values, formulas, or paste a range from another sheet.</p>
       <div class="sheet-empty-actions">
         <button type="button" class="cta" data-action="sheet-add">${icon('plus')}New sheet</button>
-        <button type="button" data-action="sheet-open-delimited">${icon('folder-open')}Open CSV, TSV or XLSX…</button>
+        <button type="button" data-action="sheet-attach">${icon('plus')}Add from file…</button>
+        <button type="button" data-action="sheet-open-delimited">${icon('folder-open')}Open as new project…</button>
       </div></div>
     </div>
     <div id="sheet-grid" role="grid" aria-label="Worksheet cells" aria-rowcount="${sheetRows + 1}" aria-colcount="${sheetColumns + 1}"
@@ -5180,8 +5345,9 @@ function syncSheetsWorkspace() {
   $('#document-editor').hidden = inSheets
   $('#sheets-stage').hidden = !inSheets
   $('#docs-export').hidden = mode !== 'docs' || inSheets
-  $('#sheet-open-toolbar').hidden = !inSheets || !doc || !currentSheet()
+  $('#sheet-file-tools').hidden = !inSheets || !doc || !currentSheet()
   syncSheetExport()
+  syncSheetAttachment()
   syncMerge()
   $('.bar [data-action=panel]').hidden = inSheets
   for (const view of ['document', 'sheets']) {
@@ -5317,8 +5483,9 @@ function renderSheets() {
   grid.dataset.sheetId = sheetId
   $('#sheet-grid').hidden = $('#sheet-toolbar').hidden = $('#sheet-footer').hidden = !sheet
   $('#sheet-empty').hidden = Boolean(sheet)
-  $('#sheet-open-toolbar').hidden = !sheet
+  $('#sheet-file-tools').hidden = !sheet
   syncSheetExport()
+  syncSheetAttachment()
   const tablist = $('#sheet-tabs')
   const tabs = all.map(item => `<button type="button" data-action="sheet-select:${escape(item.id)}"
     aria-pressed="${item.id === sheetId}" title="${escape(item.name)}">${escape(item.name)}</button>`).join('')
@@ -5778,12 +5945,12 @@ function docsMergePanel() {
         <label for="merge-sheet">Recipient sheet</label>
         <select id="merge-sheet"></select>
         <p>Use the first nonblank row for field names.</p>
+        <button type="button" data-action="sheet-attach:recipients">${icon('plus')}Add recipients from file…</button>
       </div>
       <div id="merge-no-source" class="merge-empty" hidden>
         <p>Add a sheet with column headers and one row per recipient.</p>
         <button type="button" data-action="docs-view:sheets">${icon('grid-2x2')}Go to Sheets</button>
-        <button type="button" data-action="sheet-open-delimited">${icon('folder-open')}Open spreadsheet…</button>
-        <small>Opening a file starts a new project.</small>
+        <button type="button" data-action="sheet-attach:recipients">${icon('plus')}Add recipients from file…</button>
       </div>
       <p id="merge-status" role="status"></p>
       <p id="merge-error" role="alert" hidden></p>
@@ -6028,7 +6195,7 @@ function mergeAction(action) {
         loadMerge(previous?.record ?? 1, !previous)
       }
       if (mergeSheet) $('#merge-sheet').focus()
-      else $('#merge-no-source button').focus()
+      else $('#merge-no-source [data-action="sheet-attach:recipients"]').focus()
     } else {
       syncMerge()
       $('#merge-toggle').focus({preventScroll: true})
@@ -6078,7 +6245,10 @@ function docsStage() {
       <button type="button" data-action="docs-view:document" aria-pressed="true">${icon('file-text')}Document</button>
       <button type="button" data-action="docs-view:sheets" aria-pressed="false">${icon('grid-2x2')}Sheets</button>
       <span class="spacer"></span>
-      <button type="button" id="sheet-open-toolbar" data-action="sheet-open-delimited" hidden>${icon('folder-open')}Open CSV, TSV or XLSX…</button>
+      <div id="sheet-file-tools" hidden>
+        <button type="button" id="sheet-add-toolbar" data-action="sheet-attach">${icon('plus')}Add from file…</button>
+        <button type="button" id="sheet-open-toolbar" data-action="sheet-open-delimited">${icon('folder-open')}Open as new project…</button>
+      </div>
     </div>
     <div id="document-editor">
     <div class="docs-toolbar"><div class="docs-status">
@@ -6109,6 +6279,7 @@ function docsStage() {
     </div>
     </div>
     ${sheetStage()}
+    ${sheetAttachmentDialog()}
   </section>`
 }
 
@@ -9046,6 +9217,7 @@ function cliCommands(cli, filePath, shell) {
     const sheet = currentSheet()
     return [
       commandFor('docs', 'import', 'imported-sheet.json', 'source.csv'),
+      command('import-sheet', 'new-sheet', 'source.csv', '--name', 'Imported sheet', '--if-revision', String(doc.revision)),
       commandFor('docs', 'import', 'imported-workbook.json', 'source.xlsx'),
       ...(sheet ? [
         command('read-range', sheet.id, selectedSheetRange()),
@@ -9065,6 +9237,7 @@ function cliCommands(cli, filePath, shell) {
     command('export', 'document.txt', '--format', 'txt'),
     command('export', 'document.md', '--format', 'md'),
     command('export', 'document.docx', '--format', 'docx'),
+    command('import-sheet', 'recipients', 'recipients.csv', '--name', 'Recipients', '--as-text', '--if-revision', String(doc.revision)),
     ...((mergeSheet || workbookSheets()[0]?.id) ? [
       command('preview-merge', '--sheet', mergeSheet || workbookSheets()[0].id, '--record', '1'),
       command('merge', 'letters.docx', '--sheet', mergeSheet || workbookSheets()[0].id),
@@ -9243,6 +9416,9 @@ document.addEventListener('click', async event => {
   else if (action.startsWith('sculpt-')) sculptAction(action, value)
   else if (action.startsWith('merge-')) mergeAction(action)
   else if (action === 'docs-view') changeDocsView(value)
+  else if (action === 'sheet-attach') openSheetAttachment(value === 'recipients')
+  else if (action === 'sheet-attach-cancel' && !sheetAttaching) $('#sheet-attach-dialog').close()
+  else if (action === 'sheet-attach-review') reviewSheetAttachment()
   else if (action === 'sheet-open-delimited') openDelimited()
   else if (action.startsWith('sheet-')) sheetAction(action, value)
   else if (action.startsWith('docs-')) docsAction(action, value, control)

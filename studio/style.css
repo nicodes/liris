@@ -1101,3 +1101,27 @@ dialog button{background:#ffffff0d}
   .docs-toolbar button{padding-inline:5px;white-space:nowrap}
   #docs-hint{display:none}
 }
+
+#sheet-file-tools{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:4px}
+#docs-views #sheet-add-toolbar{background:#3b3146;color:#f8eaff;white-space:nowrap}
+.merge-source button[data-action="sheet-attach:recipients"]{margin-top:7px;background:#3c3546;padding:5px 8px;
+  min-height:30px;border:1px solid #5b4e66;border-radius:5px;font-size:11px}
+#sheet-attach-dialog{width:min(380px,calc(100vw - 24px));padding:17px}
+#sheet-attach-form{display:grid;gap:7px}
+#sheet-attach-form h2{margin:0}
+#sheet-attach-form p{margin:0;line-height:1.45}
+#sheet-attach-form #sheet-attach-description{color:#c0bac7;margin-bottom:3px}
+#sheet-attach-form>label{font-weight:600}
+#sheet-attach-form :is(input[type=text],input[type=file]){width:100%;min-width:0;
+  border:1px solid #514a5a;border-radius:5px;background:#15161a;color:#f4f5f6;padding:7px;font:inherit}
+#sheet-attach-form input::file-selector-button{font:inherit;border:0;border-radius:4px;
+  background:#463850;color:#f2e5fa;margin-right:7px;padding:4px 8px;cursor:pointer}
+.sheet-attach-option{display:flex;align-items:flex-start;gap:7px;padding-top:5px}
+.sheet-attach-option input{accent-color:#b09aff;margin:2px 0 0}
+.sheet-attach-option small{display:block;font-weight:400;color:#c0bac7;line-height:1.45;margin-top:3px}
+#sheet-attach-error{color:#ffd3da;background:#442d3c;border-radius:5px;padding:6px 8px}
+#sheet-attach-dialog .sheet-dialog-actions{flex-wrap:wrap;margin-top:5px}
+@container(max-width:510px){
+  #docs-views:has(#sheet-file-tools:not([hidden])){flex-wrap:wrap}
+  #sheet-file-tools{flex:1 0 100%;justify-content:flex-start}
+}
