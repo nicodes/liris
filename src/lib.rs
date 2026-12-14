@@ -454,6 +454,10 @@ enum Change {
         members: Vec<String>,
     },
     SetFrame(frame::SetFrame),
+    SetFrameItem(frame::SetFrameItem),
+    ClearFrameItem {
+        id: String,
+    },
     ClearFrame {
         id: String,
     },
@@ -809,6 +813,8 @@ impl Change {
             | Self::Duplicate { id, .. }
             | Self::Reorder { id, .. }
             | Self::Group { id, .. }
+            | Self::SetFrameItem(frame::SetFrameItem { id, .. })
+            | Self::ClearFrameItem { id }
             | Self::Ungroup { id, .. }
             | Self::Transform { id, .. }
             | Self::Clip { id, .. }
@@ -1002,6 +1008,10 @@ impl Document {
                     _ => {}
                 }
                 let affects_frames = change.affects_frames();
+                let absolute_anchor = match &change {
+                    Change::SetFrameItem(args) => args.absolute_anchor(&candidate)?,
+                    _ => None,
+                };
                 candidate.apply(
                     change,
                     &mut processed_pixels,
@@ -1009,7 +1019,13 @@ impl Document {
                     &mut format_work,
                 )?;
                 candidate.validate_hierarchy()?;
-                if affects_frames && candidate.reflow_frames(&mut frame_work)? {
+                let reflowed = affects_frames && candidate.reflow_frames(&mut frame_work)?;
+                let restored = if let Some(anchor) = absolute_anchor {
+                    anchor.restore(&mut candidate)?
+                } else {
+                    false
+                };
+                if reflowed || restored {
                     candidate.validate_hierarchy()?;
                 }
                 Ok(())
@@ -1425,6 +1441,8 @@ impl Document {
             }
             Change::Group { id, members } => self.group(id, members)?,
             Change::SetFrame(args) => self.set_frame(args)?,
+            Change::SetFrameItem(args) => self.set_frame_item(args)?,
+            Change::ClearFrameItem { id } => self.clear_frame_item(&id)?,
             Change::ClearFrame { id } => self.clear_frame(&id)?,
             Change::Ungroup { id } => self.ungroup(&id)?,
             Change::Transform { id, matrix } => self.transform(&id, matrix)?,

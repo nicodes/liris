@@ -1512,6 +1512,7 @@ mod tests {
         let placed=file.update(Some(0),batch(vec![
             json!({"op":"set_frame","id":"child","x":4,"y":6,"width":20,"height":20,"hug_width":true,"gap":2}),
             json!({"op":"set_frame","id":"outer","x":4,"y":6,"width":20,"height":20,"direction":"column","hug_height":true}),
+            json!({"op":"set_frame_item","id":"a","fill_width":true,"min_width":2}),
         ])).unwrap();
         assert_eq!(placed.document.bounds("child").unwrap().width, 14.0);
         let cleared = file

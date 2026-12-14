@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cb0fa28f4b8af8ca546b3e2828b9717c3f597901b8286cbb342461f41a3a1220 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 822dd5bde240e89cd48e4401be196db828b905ba57fb7ffdfe1d9c388e56d40a -->
 
 # Liris
 
@@ -180,7 +180,7 @@ Arrangement moves items in document coordinates using geometric bounds before an
 
 ## Lay out a frame in Canvas
 
-In **Layers**, choose **Select multiple**, pick at least two unlocked siblings and choose **Create frame**. To use an existing group, select it and open **Frame**. Change the direction, alignment, gap or padding and choose **Apply layout**. Drag the lower right corner to resize fixed dimensions or choose **Hug** to size an axis automatically. Children keep their own sizes.
+In **Layers**, choose **Select multiple**, pick at least two unlocked siblings and choose **Create frame**. To use an existing group, select it and open **Frame**. Change the direction, alignment, gap or padding and choose **Apply layout**. Drag the lower right corner to resize fixed dimensions or choose **Hug** to size an axis automatically. Children keep their own sizes by default.
 
 Use the three layers from the previous example. The first command groups the layers and lays them out in one edit. The next two commands change the frame and widen a child. Its neighbors move automatically.
 
@@ -199,6 +199,30 @@ Choose `--direction row|column`. Use `--justify start|center|end` for a fixed ga
 Frames follow the group's back-to-front member order. Hidden members and dedicated clip masks take no space. Layout uses geometric bounds in group-local coordinates. Nested frames reflow from the inside out, so changing a child can resize its ancestors. A frame adds no background or clip to the artwork. An artboard still controls the export viewport. Animation runs on top of the saved layout.
 
 `set-frame` patches a saved layout. For a group without a frame supply x, y, width and height. `clear-frame` leaves the group and its arranged children in place. A surrounding layout can then reposition that group by its artwork bounds. Both commands accept `@selection` for the selected layer's immediate parent. In a batch, `set_frame` replaces the entire layout. Use `liris canvas describe set-frame` for the fields and defaults.
+
+### Stretch individual items
+
+In **Frame → Item sizing**, choose a direct child. Set its width or height to **Fill**, add optional limits, then choose **Apply item**. **Reset item** restores ordinary flow at the current size. Choose **Absolute** to keep the current position and size while other items reflow around the available space. An absolute item reserves no space.
+
+The previous example left the group intact. Give it a frame again and stretch the middle and last blocks. The middle block stops growing at 112 pixels. Any remaining width goes to the last block.
+
+```sh
+liris canvas set-frame row.json tiles --x 10 --y 10 --width 340 --height 100 --padding 12 --gap 10
+liris canvas set-frame-item row.json middle --fill-width true --max-width 112
+liris canvas set-frame-item row.json end --fill-width true --min-width 80
+liris draw bounds row.json end
+liris canvas set-frame row.json tiles --width 320
+liris canvas set-frame-item row.json middle --max-width none
+liris canvas clear-frame-item row.json end
+liris canvas set-frame-item row.json end --absolute true
+liris canvas inspect row.json
+```
+
+Fill works on rectangles, ellipses and nested frames with translation only. A nested frame must have Hug turned off on the axis it fills. Enabling Fill along the flow freezes the parent's hugged dimension at its current size. Across the flow, hugged frames measure the children with fixed sizes first. A filled child must have positive space or a positive minimum. In a tight frame minimums can push content outside the frame.
+
+Fixed gaps reserve space before distribution. Automatic spacing divides the space left after sizing. Each filled axis accepts a nonnegative minimum and a positive maximum. Use `none` to remove a limit. Turning off Fill clears limits on that axis. When switching a stretching item to absolute positioning, also turn off its filled axes.
+
+`set-frame-item` edits individual settings. Batch changes use `set_frame_item` to replace settings and `clear_frame_item` to remove them. Both accept `@selection` for the selected child. Use `liris canvas describe set-frame-item` for an example.
 
 ## Combine two shapes
 

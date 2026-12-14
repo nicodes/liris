@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write,
 };
 
@@ -78,6 +78,12 @@ pub(super) struct Group {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) frame: Option<crate::frame::Frame>,
+    #[serde(
+        default,
+        deserialize_with = "crate::frame::deserialize_items",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub(super) frame_items: BTreeMap<String, crate::frame::FrameItem>,
     #[serde(
         default,
         deserialize_with = "presentation::deserialize_name",
@@ -176,6 +182,26 @@ impl<'a> Hierarchy<'a> {
                 }
                 if parents.insert(member.as_str(), index).is_some() {
                     return Err(format!("duplicate group membership for {member:?}"));
+                }
+            }
+            if !group.frame_items.is_empty() {
+                let frame = group
+                    .frame
+                    .ok_or("frame item rules require a parent frame")?;
+                for (member, rule) in &group.frame_items {
+                    if parents.get(member.as_str()) != Some(&index)
+                        || group.clip.as_ref() == Some(member)
+                    {
+                        return Err(format!(
+                            "frame item rule must refer to a direct non-mask child: {member:?}"
+                        ));
+                    }
+                    if rule.fill(frame.main()) && frame.hug(frame.main()) {
+                        return Err(
+                            "a frame cannot hug its main axis while a child fills it".into()
+                        );
+                    }
+                    rule.validate_target(document, nodes[member.as_str()])?;
                 }
             }
             if let Some(clip) = &group.clip
@@ -369,12 +395,18 @@ impl Document {
             }
         }
         *siblings = new_siblings;
+        if let Some(parent) = parent {
+            for member in &members {
+                self.groups[parent].frame_items.remove(member);
+            }
+        }
         self.groups.push(Group {
             id,
             members,
             transform: Matrix::IDENTITY,
             clip: None,
             frame: None,
+            frame_items: BTreeMap::new(),
             name: None,
             blend: Blend::PassThrough,
             opacity: 1.0,
@@ -450,6 +482,7 @@ impl Document {
                 .position(|member| member == id)
                 .expect("group belongs to its parent");
             siblings.splice(position..=position, members);
+            self.groups[parent].frame_items.remove(id);
         }
         self.groups.remove(index);
         Ok(())

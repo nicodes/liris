@@ -297,6 +297,7 @@ impl Importer<'_, '_> {
             transform: Matrix::IDENTITY,
             clip: mask_id,
             frame: None,
+            frame_items: Default::default(),
             name,
             blend,
             opacity: paint.opacity,

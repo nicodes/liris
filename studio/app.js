@@ -1098,7 +1098,7 @@ function reviewNodeAppearance(form, discard) {
 
 const canvasFrameDrafts = new Map()
 window.addEventListener('beforeunload', event => {
-  if (!canvasFrameDrafts.size) return
+  if (!canvasFrameDrafts.size && !canvasFrameItemDrafts.size) return
   event.preventDefault()
   event.returnValue = ''
 })
@@ -1155,11 +1155,11 @@ function missingCanvasFrameDrafts() {
 }
 
 function recoverCanvasFrameDrafts() {
-  const missing = missingCanvasFrameDrafts()
-  return missing.length ? `<details class="block">
-    <summary>Drafts from removed frames</summary>
+  const missing = missingCanvasFrameDrafts(), itemDrafts = missingCanvasFrameItemDrafts()
+  return missing.length || itemDrafts.length ? `<details class="block">
+    <summary>Drafts from removed frames or items</summary>
     <label class="canvas-frame-field">Saved draft text<textarea readonly rows="4">${escape(JSON.stringify(Object.fromEntries(
-      missing.map(([id,draft])=>[id,draft.fields])),null,2))}</textarea></label>
+      [...missing,...itemDrafts].map(([id,draft])=>[id,draft.fields])),null,2))}</textarea></label>
     <button type="button" data-action="canvas-frame-discard-missing">Discard these drafts</button>
   </details>` : ''
 }
@@ -1168,6 +1168,194 @@ function canvasFrameGapHint(values) {
   if (!['between','around','evenly'].includes(values.justify)) return ''
   const axis = values.direction === 'row' ? 'width' : 'height'
   return values['hug_' + axis] ? `Gap contributes to the hugged ${axis}.` : `Distributes extra ${axis} automatically.`
+}
+
+const canvasFrameItemDrafts = new Map(), canvasFrameItemPicks = new Map(), canvasFrameItemsOpen = new Set()
+let canvasFrameItemError = ''
+const frameItemDraftKey = (parent, child) => JSON.stringify([parent,child])
+const frameItemMembers = group => group.members.filter(id => id !== group.clip)
+const frameItemCurrent = group => {
+  const members = frameItemMembers(group), selected = canvasFrameItemPicks.get(group.id)
+  return members.includes(selected) ? selected : members[0]
+}
+
+function canvasFrameItemCanFill(id,axis) {
+  const layer = layers.get(id), group = groups.get(id), node = layer || group
+  const [a,b,c,d] = node?.transform ?? [1,0,0,1]
+  return a === 1 && b === 0 && c === 0 && d === 1 &&
+    (layer?.kind === 'rectangle' || layer?.kind === 'ellipse' || Boolean(group?.frame && (!axis || !group.frame['hug_'+axis])))
+}
+
+function savedCanvasFrameItem(group,id) {
+  return group.frame_items && Object.hasOwn(group.frame_items,id) ? group.frame_items[id] : undefined
+}
+
+function canvasFrameItemValues(group,id,draft) {
+  return {fill_width:false,fill_height:false,absolute:false,
+    ...savedCanvasFrameItem(group,id),...draft?.fields}
+}
+
+function canvasFrameItemHint(group,id,values) {
+  if (values.absolute) return 'This item keeps its current position and size when the frame reflows.'
+  if (!canvasFrameItemCanFill(id)) return 'Fill requires an unscaled rectangle, ellipse, or nested frame.'
+  const nested = groups.get(id)?.frame
+  if (nested?.hug_width && nested?.hug_height) return 'Set a fixed axis on the nested frame before enabling Fill.'
+  const axis = group.frame.direction === 'column' ? 'height' : 'width'
+  if (values['fill_'+axis] && group.frame['hug_'+axis])
+    return `Fill fixes the parent’s ${axis} at ${Number(group.frame[axis].toPrecision(6))} px.`
+  return ''
+}
+
+function canvasFrameItemInspector(group) {
+  if (!group.frame) return ''
+  const members = frameItemMembers(group), id = frameItemCurrent(group)
+  const key = frameItemDraftKey(group.id,id), draft = canvasFrameItemDrafts.get(key)
+  const saved = savedCanvasFrameItem(group,id), values = canvasFrameItemValues(group,id,draft)
+  const stale = draft && draft.revision !== doc.revision
+  const locked = id && lockedNodes.has(id)
+  const canFill = canvasFrameItemCanFill(id)
+  const hint = id ? canvasFrameItemHint(group,id,values) : ''
+  const axes = ['width','height']
+  const controls = axis => {
+    const label = axis === 'width' ? 'Width' : 'Height'
+    const axisCanFill = canFill && canvasFrameItemCanFill(id,axis)
+    const limits = ['min','max'].map(which => {
+      const name = which+'_'+axis
+      const prefix = which === 'min' ? 'Minimum' : 'Maximum'
+      return `<label class="canvas-frame-field">${which === 'min' ? 'Min' : 'Max'}
+        <input type="number" name="${name}" id="canvas-frame-item-${name}" aria-label="${prefix} ${axis}"
+          placeholder="None" min="0" step="any" value="${escape(values[name] ?? '')}" ${values.absolute || !values['fill_'+axis] ? 'disabled' : ''}></label>`
+    }).join('')
+    return `<div class="canvas-frame-item-axis">
+      <label class="canvas-frame-field">${label}<select name="fill_${axis}" id="canvas-frame-item-${axis}" aria-label="Item ${axis} sizing"
+        ${!axisCanFill || values.absolute ? 'disabled' : ''}>
+        <option value="false" ${values['fill_'+axis] ? '' : 'selected'}>Fixed</option>
+        <option value="true" ${values['fill_'+axis] ? 'selected' : ''}>Fill</option>
+      </select></label>
+      ${values['fill_'+axis] && !values.absolute ? limits : ''}
+    </div>`
+  }
+  return `<details class="canvas-frame-items" data-frame-items="${escape(group.id)}" ${canvasFrameItemsOpen.has(group.id) ? 'open' : ''}>
+    <summary>Item sizing</summary>
+    ${id ? `<label class="canvas-frame-field canvas-frame-members">Direct item<select id="canvas-frame-item-member">
+      ${members.map(member=>`<option value="${escape(member)}" ${member===id?'selected':''}>${escape(nodeTitle(arrangeNode(member)))}</option>`).join('')}
+    </select></label>
+    <form id="canvas-frame-item-form" data-parent="${escape(group.id)}" data-id="${escape(id)}" data-revision="${draft?.revision ?? doc.revision}">
+      <fieldset ${locked ? 'disabled' : ''}>
+        <label class="canvas-frame-absolute"><input type="checkbox" name="absolute" id="canvas-frame-item-absolute"
+          ${values.absolute ? 'checked' : ''}> Absolute <span>Skip layout</span></label>
+        ${axes.map(controls).join('')}
+        <p class="muted" id="canvas-frame-item-hint" ${hint ? '' : 'hidden'}>${hint}</p>
+        <div class="canvas-frame-actions">
+          <button type="submit" id="canvas-frame-item-apply" class="cta" ${!draft || stale ? 'disabled' : ''}>Apply item</button>
+          <button type="button" id="canvas-frame-item-reset" data-action="canvas-frame-item-reset" ${!saved || draft ? 'disabled' : ''}>Reset item</button>
+          <button type="button" id="canvas-frame-item-discard" data-action="canvas-frame-item-discard" ${draft ? '' : 'hidden'}>Discard</button>
+          ${stale ? '<button type="button" id="canvas-frame-item-review" data-action="canvas-frame-item-review">Review latest</button>' : ''}
+        </div>
+      </fieldset>
+      <p class="muted" id="canvas-frame-item-status" role="status" ${locked || stale || canvasFrameItemError ? '' : 'hidden'}>${escape(canvasFrameItemError || (locked
+        ? 'Unlock this item and its children to edit sizing.'
+        : stale ? `Project changed. Saved sizing is ${saved?.absolute ? 'Absolute' : (saved?.fill_width ? 'Fill' : 'Fixed')+' width, '+(saved?.fill_height ? 'Fill' : 'Fixed')+' height'}.` : ''))}</p>
+    </form>` : '<p class="muted">This frame has no items available for layout.</p>'}
+  </details>`
+}
+
+function canvasFrameItemTarget(form) {
+  if (mode !== 'canvas' || busy || drag || pen || !form) return null
+  const {parent,id} = form.dataset, group = groups.get(parent)
+  if (!group?.frame || focusedGroup !== parent || !frameItemMembers(group).includes(id) || lockedNodes.has(id)) return null
+  return {group,id,key:frameItemDraftKey(parent,id)}
+}
+
+function rememberCanvasFrameItem(field) {
+  if (field.id === 'canvas-frame-item-member') {
+    if (!busy && groups.get(focusedGroup)?.frame) {
+      canvasFrameItemPicks.set(focusedGroup,field.value)
+      canvasFrameItemError = ''
+      panels()
+    }
+    return true
+  }
+  const form = field.closest('#canvas-frame-item-form')
+  if (!form || !field.name) return false
+  const target = canvasFrameItemTarget(form)
+  if (!target) return true
+  const {key} = target
+  const draft = canvasFrameItemDrafts.get(key) ?? {revision:Number(form.dataset.revision),fields:{}}
+  draft.fields[field.name] = field.name === 'absolute' ? field.checked : field.name.startsWith('fill_') ? field.value === 'true' : field.value
+  canvasFrameItemDrafts.set(key,draft)
+  canvasFrameItemError = ''
+  if (field.name === 'absolute' || field.name.startsWith('fill_')) panels()
+  else {
+    if (draft.revision === doc.revision) {
+      $('#canvas-frame-item-status').hidden = true
+      $('#canvas-frame-item-apply').disabled = false
+    }
+    $('#canvas-frame-item-reset').disabled = true
+    $('#canvas-frame-item-discard').hidden = false
+  }
+  return true
+}
+
+function canvasFrameItemChange(group,id,draft) {
+  const values = canvasFrameItemValues(group,id,draft)
+  if (values.absolute) return {op:'set_frame_item',id,absolute:true}
+  const change = {op:'set_frame_item',id,fill_width:values.fill_width,fill_height:values.fill_height}
+  if (['width','height'].some(axis=>change['fill_'+axis] && !canvasFrameItemCanFill(id,axis)))
+    throw Error('Fill needs supported artwork or a fixed axis on a nested frame.')
+  for (const axis of ['width','height']) {
+    if (!values['fill_'+axis]) continue
+    for (const which of ['min','max']) {
+      const name = which+'_'+axis, value = values[name]
+      if (value == null || value === '') continue
+      const number = Number(value)
+      if (!Number.isFinite(number) || number < 0 || which === 'max' && number === 0)
+        throw Error('Use nonnegative minimums and positive maximums.')
+      change[name] = number
+    }
+    if (change['min_'+axis] > change['max_'+axis]) throw Error(`Minimum ${axis} must be at most its maximum.`)
+  }
+  return change
+}
+
+async function saveCanvasFrameItem(form,reset = false) {
+  const target = canvasFrameItemTarget(form)
+  if (!target || Number(form.dataset.revision) !== doc.revision) return
+  const {group,id,key} = target, draft = canvasFrameItemDrafts.get(key)
+  if (reset ? draft || !savedCanvasFrameItem(group,id) : !draft) return
+  let change
+  try {
+    change = reset ? {op:'clear_frame_item',id} : canvasFrameItemChange(group,id,draft)
+  } catch (error) {
+    canvasFrameItemError = error.message
+    panels()
+    return
+  }
+  canvasFrameItemError = ''
+  if (await apply([change], Number(form.dataset.revision), error=>{canvasFrameItemError=error}))
+    canvasFrameItemDrafts.delete(key)
+  if (mode === 'canvas') { panels(); draw() }
+}
+
+function canvasFrameItemAction(action) {
+  const form = $('#canvas-frame-item-form'), target = canvasFrameItemTarget(form)
+  if (!target) return
+  if (action === 'canvas-frame-item-reset') { saveCanvasFrameItem(form,true); return }
+  const draft = canvasFrameItemDrafts.get(target.key)
+  if (!draft) return
+  if (action === 'canvas-frame-item-discard') canvasFrameItemDrafts.delete(target.key)
+  if (action === 'canvas-frame-item-review') draft.revision = doc.revision
+  canvasFrameItemError = ''
+  panels()
+  const focus = $('#canvas-frame-item-apply:enabled') ?? $('#canvas-frame-item-member')
+  focus?.focus({preventScroll:true})
+}
+
+function missingCanvasFrameItemDrafts() {
+  return [...canvasFrameItemDrafts].filter(([key])=>{
+    const [parent,id] = JSON.parse(key), group = groups.get(parent)
+    return !group?.frame || !frameItemMembers(group).includes(id)
+  })
 }
 
 function canvasFrameInspector(group) {
@@ -1187,6 +1375,7 @@ function canvasFrameInspector(group) {
   return `<section class="block canvas-frame-inspector" aria-label="Frame layout">
     <h3 id="canvas-frame-heading" tabindex="-1">${escape(nodeTitle(group))}</h3>
     <p class="muted">${group.frame ? group.members.length + ' direct items' : 'Add layout to this group to arrange its direct items.'}</p>
+    ${canvasFrameItemInspector(group)}
     <form id="canvas-frame-form" data-id="${escape(group.id)}" data-revision="${draft?.revision ?? doc.revision}">
       <fieldset ${locked ? 'disabled' : ''}>
         <div class="canvas-frame-section" role="group" aria-label="Position and size">
@@ -3703,7 +3892,7 @@ function chooseTimelineZip(opener) {
 }
 
 function hasMediaImportDrafts() {
-  return [boardDrafts, canvasFrameDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
+  return [boardDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts].some(drafts => drafts.size > 0)
     || Boolean(adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft)
 }
@@ -13437,7 +13626,12 @@ function panels() {
   const adjustmentForm = focused?.closest('[data-raster-adjust]')
   const adjustmentFocus = adjustmentForm ? focused.id || focused.value : null
   const hintFocus = focused?.id === 'video-keep-area' ? focused.id : focused?.closest('[data-video-hints], [data-video-path]') && focused.id
-  const frameFocus = focused?.closest('#canvas-frame-form') && focused.id
+  const frameItemDetails = right.querySelector('.canvas-frame-items')
+  if (frameItemDetails) {
+    if (frameItemDetails.open) canvasFrameItemsOpen.add(frameItemDetails.dataset.frameItems)
+    else canvasFrameItemsOpen.delete(frameItemDetails.dataset.frameItems)
+  }
+  const frameFocus = focused?.closest('#canvas-frame-form, .canvas-frame-items') && focused.id
   const videoForm = focused?.closest('[data-video-settings], [data-video-key], [data-video-span], [data-video-shape]')
   const videoField = videoForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
   const linkPickerLayer = focused?.id === 'video-link-clip' ? focused.closest('#video-link')?.dataset.layerId : null
@@ -15113,7 +15307,7 @@ function focusLeaf(id) {
 function focusGroup(id) {
   if (busy || drag || pen || !groups.has(id)) return
   focusedGroup = id
-  canvasFrameError = ''
+  canvasFrameError = canvasFrameItemError = ''
   tab = mode === 'canvas' ? 'frame' : 'design'
   panels()
   draw()
@@ -15206,7 +15400,7 @@ document.addEventListener('paste', event => {
 })
 
 document.addEventListener('input', event => {
-  if (rememberCanvasFrame(event.target)) return
+  if (rememberCanvasFrameItem(event.target) || rememberCanvasFrame(event.target)) return
   if (event.target.id === 'photo-mask-feather-slider') {
     const slider = event.target
     $('#photo-mask-feather').value = slider.value
@@ -15337,6 +15531,11 @@ document.addEventListener('submit', async event => {
       boardDrafts.delete(board.id)
       panels()
     }
+    return
+  }
+  if (form.id === 'canvas-frame-item-form') {
+    event.preventDefault()
+    saveCanvasFrameItem(form)
     return
   }
   if (form.id === 'canvas-frame-form') {
@@ -15777,8 +15976,10 @@ document.addEventListener('click', async event => {
   else if (action === 'canvas-frame-resize') showCanvasFrameSizing()
   else if (action === 'canvas-frame-discard-missing') {
     for (const [id] of missingCanvasFrameDrafts()) canvasFrameDrafts.delete(id)
+    for (const [key] of missingCanvasFrameItemDrafts()) canvasFrameItemDrafts.delete(key)
     panels()
   }
+  else if (action.startsWith('canvas-frame-item-')) canvasFrameItemAction(action)
   else if (['canvas-frame-clear','canvas-frame-discard','canvas-frame-review'].includes(action)) canvasFrameAction(action)
   else if (action === 'group-create') createGroup()
   else if (action === 'boolean') combineShapes(value, control.closest('aside'))
@@ -16260,7 +16461,7 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
-const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input, textarea, select:not(#video-link-clip)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
+const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input, textarea, select:not(#video-link-clip,#canvas-frame-item-member)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
 
 async function refresh() {
   if (busy || drag || videoPathDrag || polling || document.hidden || editingField()) return

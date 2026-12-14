@@ -1747,3 +1747,18 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #canvas-frame-gap-hint{margin:0 0 2px;font-size:10px;line-height:1.25}
 .canvas-frame-sizes{grid-template-columns:1fr}
 .canvas-frame-size{grid-template-columns:minmax(0,1fr) minmax(98px,1fr);align-items:end;gap:6px}
+
+.canvas-frame-items{margin:8px 0 10px;padding:6px 7px;border:1px solid var(--line);border-radius:7px;background:var(--input)}
+.canvas-frame-items summary{cursor:pointer;font-size:11px;font-weight:650}
+.canvas-frame-items[open] summary{margin-bottom:6px}
+.canvas-frame-members{margin-bottom:7px}
+.canvas-frame-items :is(select,input[type=number]){width:100%;min-width:0;padding:5px 4px;border:1px solid var(--line);
+  border-radius:5px;background:var(--bg);color:var(--ink);font:11px Inter,sans-serif}
+.canvas-frame-items fieldset{min-width:0;border:0;padding:0;margin:0}
+.canvas-frame-absolute{display:flex;align-items:center;gap:5px;font-size:11px;margin:7px 0}
+.canvas-frame-absolute input{margin:0;accent-color:var(--primary)}
+.canvas-frame-absolute span{margin-left:auto;color:var(--muted);font-size:10px}
+.canvas-frame-item-axis{display:grid;grid-template-columns:minmax(62px,1.2fr) repeat(2,minmax(0,1fr));gap:4px;margin-top:5px}
+#canvas-frame-item-hint,#canvas-frame-item-status{font-size:10px;line-height:1.35;margin:7px 0 0}
+.canvas-frame-items input[type=number]{appearance:textfield}
+.canvas-frame-items input[type=number]::-webkit-inner-spin-button{appearance:none}

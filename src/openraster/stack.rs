@@ -179,6 +179,7 @@ impl Importer<'_, '_> {
             transform: Matrix::IDENTITY,
             clip: None,
             frame: None,
+            frame_items: Default::default(),
             blend: if isolated { mode } else { Blend::PassThrough },
         });
         Ok(id)

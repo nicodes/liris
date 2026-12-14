@@ -914,6 +914,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             (args, options, syntax, example.into())
         }
         "clear-frame" => (vec![group()], vec![], "ID", "drawing.json cards".into()),
+        "set-frame-item" => (
+            vec![argument("child", "frame-child-id-or-selection", true)],
+            canvas::FRAME_ITEM_FLAGS.iter().map(|(name, kind)| option(name, kind, false)).collect(),
+            "CHILD_ID [--fill-width BOOL] [--fill-height BOOL] [--min-width N|none] [--max-width N|none] [--min-height N|none] [--max-height N|none] [--absolute BOOL]",
+            "drawing.json card --fill-width true --min-width 40 --max-width 160".into(),
+        ),
+        "clear-frame-item" => (
+            vec![argument("child", "frame-child-id-or-selection", true)],
+            vec![], "CHILD_ID", "drawing.json card".into(),
+        ),
         "set-keep-area" => (
             vec![layer()],
             vec![option("enabled","boolean",true)],
@@ -1278,6 +1288,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "set"
             | "set-board"
             | "set-frame"
+            | "set-frame-item"
             | "set-clip"
             | "set-paragraph"
             | "set-mesh"
@@ -1460,6 +1471,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "clear-frame" => json!([{"op":"clear_frame","id":"cards"}]),
                 _ => json!([example]),
             };
+        }
+        "set-frame-item" | "clear-frame-item" => {
+            let help = canvas::frame_item_help();
+            description["batch_example"] = if verb == "set-frame-item" {
+                json!([help["set_example"]])
+            } else {
+                json!([{"op":"clear_frame_item","id":"card"}])
+            };
+            description["frame_item"] = help;
         }
         "fit-board" => {
             description["behavior"] = json!(
@@ -2225,6 +2245,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "fit_board",
                 "set_frame",
                 "clear_frame",
+                "set_frame_item",
+                "clear_frame_item",
                 "align",
                 "distribute",
                 "set_timeline",
@@ -2438,6 +2460,7 @@ fn help(workspace: Workspace) -> Value {
             json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
     } else if workspace == Workspace::Canvas {
         help["frames"] = canvas::frame_help();
+        help["frame_items"] = canvas::frame_item_help();
         help["coordinates"] =
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
@@ -2777,7 +2800,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
                 "Expected liris canvas fit-board PROJECT BOARD_ID [--target ID|@selection]".into(),
             );
         }
-        ("remove-board" | "clear-frame", [id]) => json!({"id":id}),
+        ("remove-board" | "clear-frame" | "clear-frame-item", [id]) => json!({"id":id}),
         _ => {
             let command = audio::sequence_command(op).ok_or_else(|| {
                 format!(
@@ -3167,6 +3190,7 @@ fn run() -> Result<Option<Value>> {
             | "reorder-board"
             | "fit-board"
             | "set-frame"
+            | "set-frame-item"
             | "add-paragraph"
             | "set-paragraph"
             | "merge"
@@ -3438,7 +3462,7 @@ fn run() -> Result<Option<Value>> {
         ("add-frame", _) => ProjectEdit::Batch(
             EditBatch::try_from(canvas::add_frame(args)?).map_err(|error| error.to_string())?,
         ),
-        ("set-frame", _) => {
+        ("set-frame" | "set-frame-item", _) => {
             let snapshot = project.read().map_err(|error| error.to_string())?;
             if expected.is_some_and(|expected| expected != snapshot.revision) {
                 return Err(liris::ProjectError::Conflict {
@@ -3447,10 +3471,12 @@ fn run() -> Result<Option<Value>> {
                 .to_string());
             }
             expected = Some(snapshot.revision);
-            ProjectEdit::Batch(
-                EditBatch::try_from(canvas::set_frame(&snapshot, args)?)
-                    .map_err(|error| error.to_string())?,
-            )
+            let changes = if op == "set-frame" {
+                canvas::set_frame(&snapshot, args)?
+            } else {
+                canvas::set_frame_item(&snapshot, args)?
+            };
+            ProjectEdit::Batch(EditBatch::try_from(changes).map_err(|error| error.to_string())?)
         }
         ("place-mov", _) => video::movie_import::place(args)?,
         ("place-midi", _) => audio::midi_import::place(args)?,

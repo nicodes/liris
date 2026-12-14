@@ -378,7 +378,7 @@ fn distribute_axis(
     }
 }
 
-fn parent_offset(parent: Matrix, [x, y]: [f64; 2]) -> Result<[f64; 2], String> {
+pub(super) fn parent_offset(parent: Matrix, [x, y]: [f64; 2]) -> Result<[f64; 2], String> {
     // Solve the linear half of the parent transform. Its origin never participates.
     let [a, b, c, d, ..] = parent.0;
     let scale_x = a.abs().max(b.abs());

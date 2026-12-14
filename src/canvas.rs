@@ -18,6 +18,8 @@ pub(super) const VERBS: &[&str] = &[
     "add-frame",
     "set-frame",
     "clear-frame",
+    "set-frame-item",
+    "clear-frame-item",
     "align",
     "distribute",
     "add-text",
@@ -281,20 +283,98 @@ pub(super) fn set_frame(snapshot: &Snapshot, args: &[String]) -> Result<Vec<Valu
     let state = snapshot.document.inspect();
     let group = if id == "@selection" {
         let selected = state["selection"].as_str().ok_or("No layer is selected")?;
-        state["groups"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|group| {
-                group["members"].as_array().is_some_and(|members| {
-                    members
-                        .iter()
-                        .any(|member| member.as_str() == Some(selected))
-                })
-            })
-            .ok_or("The selected layer has no parent group")?
+        parent_group(&state, selected).ok_or("The selected layer has no parent group")?
     } else {
         crate::find_entry(&state["groups"], id).ok_or_else(|| format!("Unknown group {id}"))?
     };
     Ok(vec![frame_edit(id, flags, group.get("frame"))?])
+}
+
+fn parent_group<'a>(state: &'a Value, child: &str) -> Option<&'a Value> {
+    state["groups"].as_array()?.iter().find(|group| {
+        group["members"]
+            .as_array()
+            .is_some_and(|members| members.iter().any(|member| member.as_str() == Some(child)))
+    })
+}
+
+pub(super) const FRAME_ITEM_FLAGS: &[(&str, &str)] = &[
+    ("fill-width", "true|false"),
+    ("fill-height", "true|false"),
+    ("min-width", "number-or-none"),
+    ("max-width", "number-or-none"),
+    ("min-height", "number-or-none"),
+    ("max-height", "number-or-none"),
+    ("absolute", "true|false"),
+];
+
+pub(super) fn frame_item_help() -> Value {
+    json!({
+        "state":"groups[].frame_items[CHILD_ID]",
+        "target":"Use a direct child ID or @selection for the selected layer.",
+        "fill":"Fill sizes translation-only rectangles, ellipses and nested frames on the selected axes. Nested frames must have hugging off on a filled axis. Minimums are nonnegative, maximums positive, and limits apply only to filled axes. Use none to remove a limit. Turning fill off clears limits on that axis.",
+        "absolute":"Absolute children keep their positions outside the layout flow and cannot fill either axis.",
+        "apply":"set_frame_item replaces the settings. Omitted booleans default to false and omitted limits are unset. clear_frame_item restores ordinary flow.",
+        "set_example":{"op":"set_frame_item","id":"card","fill_width":true,"min_width":40,"max_width":160}
+    })
+}
+
+pub(super) fn set_frame_item(snapshot: &Snapshot, args: &[String]) -> Result<Vec<Value>> {
+    let [id, flags @ ..] = args else {
+        return Err("Expected a frame child ID and one or more item options".into());
+    };
+    if flags.is_empty() || !flags.len().is_multiple_of(2) {
+        return Err("Provide a value for each frame item option".into());
+    }
+    let state = snapshot.document.inspect();
+    let child = crate::resolve(&state, id)?;
+    let parent = parent_group(&state, child)
+        .filter(|group| group.get("frame").is_some())
+        .ok_or_else(|| format!("{child:?} is not a direct member of a frame"))?;
+    let mut item = parent["frame_items"][child]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let mut patch = serde_json::Map::new();
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let value = pair[1].as_str();
+        let parsed = match flag {
+            "--fill-width" | "--fill-height" | "--absolute" => json!(
+                value
+                    .parse::<bool>()
+                    .map_err(|_| format!("{flag} requires true or false"))?
+            ),
+            "--min-width" | "--max-width" | "--min-height" | "--max-height" if value == "none" => {
+                Value::Null
+            }
+            "--min-width" | "--max-width" | "--min-height" | "--max-height" => {
+                json!(frame_number(value)?)
+            }
+            _ => return Err(format!("Unknown frame item option {flag}")),
+        };
+        let key = flag[2..].replace('-', "_");
+        if patch.insert(key, parsed).is_some() {
+            return Err(format!("Duplicate frame item option {flag}"));
+        }
+    }
+    for (fill, min, max) in [
+        ("fill_width", "min_width", "max_width"),
+        ("fill_height", "min_height", "max_height"),
+    ] {
+        if patch.get(fill).and_then(Value::as_bool) == Some(false) {
+            item.remove(min);
+            item.remove(max);
+        }
+    }
+    for (key, value) in patch {
+        if value.is_null() {
+            item.remove(&key);
+        } else {
+            item.insert(key, value);
+        }
+    }
+    item.insert("op".into(), json!("set_frame_item"));
+    item.insert("id".into(), json!(id));
+    Ok(vec![Value::Object(item)])
 }

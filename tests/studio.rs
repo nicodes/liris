@@ -7625,3 +7625,82 @@ fn studio_canvas_frames_share_native_layout_and_atomic_history() {
     assert!(cleared["groups"][0].get("frame").is_none());
     assert_eq!(cleared["layers"], baked);
 }
+
+#[test]
+fn studio_canvas_frame_item_replacement_is_atomic_and_visible_to_cli() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"fixed","kind":"rectangle","x":0,"y":0,"width":20,"height":10,"fill":"#112233"},
+        {"op":"create","id":"card","kind":"ellipse","x":0,"y":0,"width":12,"height":10,"fill":"#112233"},
+        {"op":"group","id":"cards","members":["fixed","card"]},
+        {"op":"set_frame","id":"cards","x":0,"y":0,"width":100,"height":40,"gap":10},
+        {"op":"set_frame_item","id":"card","fill_width":true,"min_width":40,"max_width":60}
+    ]})).assert_status(200);
+    let before = studio.get("/state").json();
+    assert_eq!(
+        before["groups"][0]["frame_items"]["card"]["max_width"].as_f64(),
+        Some(60.0)
+    );
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"clear_frame_item","id":"card"},
+                {"op":"set_frame_item","id":"card","max_width":50}
+            ]}),
+        )
+        .assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"clear_frame_item","id":"card"}
+            ]}),
+        )
+        .assert_status(409);
+    assert_eq!(studio.get("/state").json(), before);
+    let output = workspace
+        .liris()
+        .args([
+            "canvas",
+            "set-frame-item",
+            "main.json",
+            "card",
+            "--max-width",
+            "none",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let after = studio.get("/state").json();
+    assert_eq!(
+        after["groups"][0]["frame_items"]["card"]["fill_width"],
+        true
+    );
+    assert!(
+        after["groups"][0]["frame_items"]["card"]
+            .get("max_width")
+            .is_none()
+    );
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"set_frame_item","id":"card","absolute":true}
+            ]}),
+        )
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(
+        state["groups"][0]["frame_items"]["card"],
+        json!({"absolute":true})
+    );
+}

@@ -13547,3 +13547,92 @@ fn canvas_frame_cli_groups_and_patches_layout_in_guarded_history() {
         frame.clone()
     );
 }
+
+#[test]
+fn canvas_frame_item_patches_fill_limits_and_absolute_history() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "120", "--height", "100"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"fixed","kind":"rectangle","x":0,"y":0,"width":20,"height":10,"fill":"#112233"},
+        {"op":"create","id":"card","kind":"ellipse","x":0,"y":0,"width":12,"height":10,"fill":"#112233"},
+        {"op":"group","id":"cards","members":["fixed","card"]},
+        {"op":"set_frame","id":"cards","x":0,"y":0,"width":100,"height":40,"gap":10},
+        {"op":"select","id":"card"}
+    ]"##,
+    ]);
+    assert_eq!(
+        canvas(&["describe", "set-frame-item"])["batch_example"][0]["op"],
+        "set_frame_item"
+    );
+    let inspect = || canvas(&["inspect", PROJECT]);
+    let card_bounds = || workspace.ok(&["bounds", PROJECT, "card"]);
+    canvas(&[
+        "set-frame-item",
+        PROJECT,
+        "@selection",
+        "--fill-width",
+        "true",
+        "--min-width",
+        "40",
+        "--max-width",
+        "60",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(card_bounds()["width"].as_f64(), Some(60.0));
+    assert_eq!(
+        inspect()["groups"][0]["frame_items"]["card"]["min_width"].as_f64(),
+        Some(40.0)
+    );
+    canvas(&["set-frame-item", PROJECT, "card", "--max-width", "none"]);
+    let filled = inspect();
+    let item = &filled["groups"][0]["frame_items"]["card"];
+    assert_eq!(item["fill_width"], true);
+    assert!(item.get("max_width").is_none());
+    assert_eq!(card_bounds()["width"].as_f64(), Some(70.0));
+    for flags in [
+        vec!["--absolute", "true"],
+        vec!["--min-width", "80", "--max-width", "70"],
+        vec!["--fill-width", "false", "--if-revision", "2"],
+    ] {
+        let mut args = vec!["set-frame-item", PROJECT, "card"];
+        args.extend(flags);
+        workspace.workspace_fails("canvas", &args);
+    }
+    assert_eq!(inspect(), filled);
+    canvas(&[
+        "set-frame-item",
+        PROJECT,
+        "card",
+        "--fill-width",
+        "false",
+        "--absolute",
+        "true",
+    ]);
+    let absolute = inspect();
+    let item = &absolute["groups"][0]["frame_items"]["card"];
+    assert_eq!(item["absolute"], true);
+    assert!(item.get("min_width").is_none());
+    let bounds_before = card_bounds();
+    canvas(&["set-frame", PROJECT, "cards", "--gap", "22"]);
+    let bounds_after = card_bounds();
+    assert_eq!(bounds_after["x"], bounds_before["x"]);
+    assert_eq!(bounds_after["width"], bounds_before["width"]);
+    canvas(&[
+        "clear-frame-item",
+        PROJECT,
+        "@selection",
+        "--if-revision",
+        "5",
+    ]);
+    assert!(inspect()["groups"][0].get("frame_items").is_none());
+    canvas(&["undo", PROJECT]);
+    assert_eq!(
+        inspect()["groups"][0]["frame_items"]["card"]["absolute"],
+        true
+    );
+}
