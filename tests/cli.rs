@@ -9869,3 +9869,135 @@ fn video_linked_clips_follow_edits_and_reject_independent_changes() {
     assert_eq!(mixed["audio"]["clips"][0]["gain_db"], -6.0);
     assert_eq!(mixed["audio"]["clips"][0]["linked_layer"], "video");
 }
+
+#[test]
+fn video_ripple_previews_and_commits_sequence_trims_with_shifted_layers() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let source = workspace.0.join("frames");
+    fs::create_dir(&source).unwrap();
+    for frame in 0..4 {
+        fs::write(
+            source.join(format!("take{frame}.png")),
+            support::photo_png([frame * 60, 20, 90, 255]),
+        )
+        .unwrap();
+    }
+    video(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "9"]);
+    video(&[
+        "place-sequence",
+        PROJECT,
+        "middle",
+        "frames",
+        "--start",
+        "2",
+    ]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"later","kind":"rectangle","x":1,"y":1,"width":4,"height":4,"fill":"#227799"},
+        {"op":"set_span","id":"later","start":6,"end":8},
+        {"op":"set_key","id":"later","frame":7,"x":3},
+        {"op":"select","id":"middle"}
+    ]"##,
+    ]);
+    let describe = video(&["describe", "ripple"]);
+    assert_eq!(
+        describe["batch_example"][0],
+        json!({"op":"ripple","id":"middle","edge":"out","frames":-2})
+    );
+    assert_eq!(video(&["help"])["commands"]["ripple"], describe["syntax"]);
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let cut = r#"{"op":"ripple","id":"@selection","edge":"in","frames":1}"#;
+    let preview = video(&["preview-edit", PROJECT, cut, "--if-revision", "3"]);
+    assert_eq!(preview["revision"], 3);
+    assert_eq!(preview["applied_frames"], 1);
+    assert_eq!(preview["timeline"], json!({"before":9,"after":8}));
+    assert_eq!(preview["layers"][0]["id"], "middle");
+    assert_eq!(
+        preview["layers"][0]["after"],
+        json!({"start":2,"end":5,"source_in":1,"source_out":4})
+    );
+    assert_eq!(preview["layers"][1]["id"], "later");
+    assert_eq!(preview["layers"][1]["after"], json!({"start":5,"end":7}));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    for args in [
+        &["preview-edit", PROJECT, cut, "--if-revision", "2"][..],
+        &[
+            "ripple",
+            PROJECT,
+            "middle",
+            "--edge",
+            "out",
+            "--frames",
+            "-1",
+            "--if-revision",
+            "2",
+        ],
+        &["ripple", PROJECT, "middle", "--edge", "out", "--edge", "in"],
+        &[
+            "ripple", PROJECT, "middle", "--frames", "1", "--frames", "0",
+        ],
+        &[
+            "ripple", PROJECT, "middle", "--edge", "mid", "--frames", "1",
+        ],
+        &[
+            "ripple",
+            PROJECT,
+            "middle",
+            "--edge",
+            "out",
+            "--frames",
+            "2147483648",
+        ],
+        &[
+            "ripple", PROJECT, "later", "--edge", "out", "--frames", "-1",
+        ],
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"ripple","id":"middle","edge":"in","frames":1},{"op":"ripple","id":"missing","edge":"out","frames":-1}]"#,
+        ],
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"set","id":"later","locked":true},{"op":"ripple","id":"middle","edge":"out","frames":-1}]"#,
+        ],
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"set_span","id":"later","start":5,"end":8},{"op":"ripple","id":"middle","edge":"out","frames":-1}]"#,
+        ],
+    ] {
+        workspace.workspace_fails("video", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    video(&[
+        "ripple",
+        PROJECT,
+        "@selection",
+        "--frames",
+        "1",
+        "--edge",
+        "in",
+        "--if-revision",
+        "3",
+    ]);
+    let changed = video(&["inspect", PROJECT]);
+    assert_eq!(changed["timeline"]["frames"], 8);
+    assert_eq!(changed["layers"][1]["keyframes"][0]["frame"], 6);
+    video(&["undo", PROJECT]);
+    let restored = video(&["inspect", PROJECT]);
+    assert_eq!(restored["timeline"]["frames"], 9);
+    assert_eq!(restored["layers"][1]["keyframes"][0]["frame"], 7);
+    video(&[
+        "ripple", PROJECT, "middle", "--edge", "out", "--frames", "-1",
+    ]);
+    assert_eq!(
+        video(&["inspect", PROJECT])["layers"][0]["span"],
+        json!({"start":2,"end":5})
+    );
+}

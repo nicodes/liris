@@ -27,6 +27,7 @@ pub(super) const VERBS: &[&str] = &[
     "link",
     "unlink",
     "slip",
+    "ripple",
     "roll",
     "slide",
     "preview-edit",
@@ -179,14 +180,43 @@ pub(super) fn span_edit(verb: &str, args: &[String]) -> Result<Value> {
 pub(super) fn cut_help() -> Value {
     json!({
         "layers":"Use unlocked PNG sequence layers. Roll and slide require distinct sibling layers with abutting spans in the specified order. Use @selection for the active layer ID.",
-        "frames":"Specify a signed integer frame delta. Zero is valid. The edit clamps to available source frames, nonempty ranges, and timeline and key bounds.",
+        "frames":"Specify a signed integer frame delta. Zero is valid. Slip, roll and slide clamp to source, timeline and key bounds. Ripple clamps to available source footage and at least one remaining frame, and rejects conflicting edits.",
         "slip":{"op":"slip","id":"middle","frames":2},
+        "ripple":{"op":"ripple","id":"middle","edge":"out","frames":-2},
+        "ripple_timing":{
+            "in":"Positive frames remove head footage while keeping the layer start fixed. Negative frames restore head footage.",
+            "out":"Positive frames extend the tail, and negative frames trim it.",
+            "shift":"The timeline duration changes by the same amount as the edited layer. Later explicit spans, their keys, and later independent audio shift from the original edited edge. Linked audio follows its picture.",
+            "guards":"Locks, overlaps in removed time, and edits exceeding other timing limits cause the whole edit to fail."
+        },
         "roll":{"op":"roll","left":"left","right":"middle","frames":-2},
         "slide":{"op":"slide","left":"left","id":"middle","right":"right","frames":2},
         "preview":{"deltas":["requested_frames","applied_frames","min_frames","max_frames"],
+            "ripple":{"timeline":{"before":"frame count","after":"frame count"},"order":"Primary layer first, followed by moved layers. Source offsets appear only for image sequences.","independent_audio":"Unlinked audio entries have linked_layer: null. Audio positions and lengths use sample frames."},
             "layers":[{"id":"layer-id","before":{"start":"timeline frame","end":"exclusive timeline frame","source_in":"source frame","source_out":"exclusive source frame"},
                       "after":{"start":"timeline frame","end":"exclusive timeline frame","source_in":"source frame","source_out":"exclusive source frame"}}]}
     })
+}
+
+pub(super) fn ripple_edit(args: &[String]) -> Result<Value> {
+    let [id, first, a, second, b] = args else {
+        return Err("Expected liris video ripple PROJECT LAYER --edge in|out --frames N".into());
+    };
+    let (edge, frames) = match (first.as_str(), second.as_str()) {
+        ("--edge", "--frames") => (a, b),
+        ("--frames", "--edge") => (b, a),
+        _ => return Err("Expected one --edge and one --frames option".into()),
+    };
+    if !matches!(edge.as_str(), "in" | "out") {
+        return Err("Ripple edge must be in or out".into());
+    }
+    Ok(json!({"id":id,"edge":edge,"frames":cut_delta(frames)?}))
+}
+
+fn cut_delta(frames: &str) -> Result<i32> {
+    frames
+        .parse()
+        .map_err(|_| "Expected a signed integer frame delta".into())
 }
 
 pub(super) fn cut_edit(verb: &str, args: &[String]) -> Result<Value> {
@@ -208,11 +238,7 @@ pub(super) fn cut_edit(verb: &str, args: &[String]) -> Result<Value> {
     if flag != "--frames" {
         return Err(format!("Expected --frames N for {verb}"));
     }
-    fields["frames"] = json!(
-        frames
-            .parse::<i32>()
-            .map_err(|_| "Expected a signed integer frame delta")?
-    );
+    fields["frames"] = json!(cut_delta(frames)?);
     Ok(fields)
 }
 

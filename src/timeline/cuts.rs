@@ -4,12 +4,16 @@ use serde_json::Value;
 use super::{LayerSpan, Timeline, layer_sequence};
 use crate::{Change, Document, audio::LinkedAudioEdit, groups::Hierarchy};
 
+mod ripple;
+
 #[derive(Clone, Copy, Serialize)]
 struct CutPosition {
     start: u32,
     end: u32,
-    source_in: u32,
-    source_out: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_in: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_out: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -19,9 +23,15 @@ struct LayerCut {
     #[serde(skip)]
     index: usize,
     #[serde(skip)]
-    origin: i64,
+    origin: Option<i64>,
     #[serde(skip)]
-    shift_keys: bool,
+    key_shift: i64,
+}
+
+#[derive(Serialize)]
+struct TimelineEdit {
+    before: u32,
+    after: u32,
 }
 
 #[derive(Serialize)]
@@ -31,6 +41,8 @@ struct CutPlan {
     min_frames: i32,
     max_frames: i32,
     layers: Vec<LayerCut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<TimelineEdit>,
     #[serde(skip)]
     audio: Vec<LinkedAudioEdit>,
 }
@@ -45,22 +57,22 @@ struct Track<'a> {
 }
 
 impl Track<'_> {
-    fn position(start: i64, end: i64, origin: i64) -> CutPosition {
+    fn position(start: i64, end: i64, origin: Option<i64>) -> CutPosition {
         CutPosition {
             start: start as u32,
             end: end as u32,
-            source_in: (start - origin) as u32,
-            source_out: (end - origin) as u32,
+            source_in: origin.map(|origin| (start - origin) as u32),
+            source_out: origin.map(|origin| (end - origin) as u32),
         }
     }
 
-    fn edit(&self, start: i64, end: i64, origin: i64, shift_keys: bool) -> LayerCut {
+    fn edit(&self, start: i64, end: i64, origin: i64, key_shift: i64) -> LayerCut {
         LayerCut {
-            before: Self::position(self.start, self.end, self.origin),
-            after: Self::position(start, end, origin),
+            before: Self::position(self.start, self.end, Some(self.origin)),
+            after: Self::position(start, end, Some(origin)),
             index: self.index,
-            origin,
-            shift_keys,
+            origin: Some(origin),
+            key_shift,
         }
     }
 }
@@ -96,6 +108,7 @@ impl Delta {
             min_frames: self.min,
             max_frames: self.max,
             layers,
+            timeline: None,
             audio: Vec::new(),
         }
     }
@@ -106,7 +119,7 @@ impl Delta {
 }
 
 impl Document {
-    /// Previews one slip, roll, or slide without changing the document.
+    /// Previews one slip, roll, slide, or ripple without changing the document.
     pub fn preview_edit(&self, change: Value) -> Result<Value, String> {
         let change = Change::deserialize(change).map_err(|error| error.to_string())?;
         let plan = self.plan_cut(&change)?;
@@ -133,18 +146,27 @@ impl Document {
                 start: edit.after.start,
                 end: edit.after.end,
             });
-            layer
-                .raster
-                .as_mut()
-                .and_then(|raster| raster.sequence.as_mut())
-                .expect("planned PNG sequence layer")
-                .start = edit.origin;
-            if edit.shift_keys {
+            if let Some(origin) = edit.origin {
+                layer
+                    .raster
+                    .as_mut()
+                    .and_then(|raster| raster.sequence.as_mut())
+                    .expect("planned image sequence layer")
+                    .start = origin;
+            }
+            if edit.key_shift != 0 {
                 for key in &mut layer.keyframes {
                     // The planner bounds the first and last frame, keeping all keys in range.
-                    key.frame = (i64::from(key.frame) + i64::from(plan.applied_frames)) as u32;
+                    key.frame = (i64::from(key.frame) + edit.key_shift) as u32;
                 }
             }
+        }
+        if let Some(edit) = plan.timeline {
+            let timeline = self.require_timeline()?;
+            self.set_timeline(Timeline {
+                frames: edit.after,
+                ..timeline
+            })?;
         }
         for audio in plan.audio {
             self.apply_linked_audio(Some(audio));
@@ -175,6 +197,9 @@ impl Document {
     }
 
     fn plan_cut(&self, change: &Change) -> Result<CutPlan, String> {
+        if let Change::Ripple { id, edge, frames } = change {
+            return self.plan_ripple(id, *edge, *frames);
+        }
         let (ids, requested): (&[&str], i32) = match change {
             Change::Slip { id, frames } => (&[id], *frames),
             Change::Roll {
@@ -188,7 +213,7 @@ impl Document {
                 right,
                 frames,
             } => (&[left, id, right], *frames),
-            _ => return Err("preview only supports slip, roll, and slide edits".into()),
+            _ => return Err("preview only supports slip, roll, slide, and ripple edits".into()),
         };
         let timeline = self.require_timeline()?;
         let tracks = ids
@@ -201,7 +226,7 @@ impl Document {
                 requested,
                 track.origin - track.start,
                 track.source_end - track.end,
-                |delta| vec![track.edit(track.start, track.end, track.origin - delta, false)],
+                |delta| vec![track.edit(track.start, track.end, track.origin - delta, 0)],
             ),
             [left, right] => self.plan_paired_cut(
                 requested,
@@ -210,8 +235,8 @@ impl Document {
                 |delta| {
                     let cut = left.end + delta;
                     vec![
-                        left.edit(left.start, cut, left.origin, false),
-                        right.edit(cut, right.end, right.origin, false),
+                        left.edit(left.start, cut, left.origin, 0),
+                        right.edit(cut, right.end, right.origin, 0),
                     ]
                 },
             ),
@@ -228,9 +253,9 @@ impl Document {
                     let start = middle.start + delta;
                     let end = middle.end + delta;
                     vec![
-                        left.edit(left.start, start, left.origin, false),
-                        middle.edit(start, end, middle.origin + delta, true),
-                        right.edit(end, right.end, right.origin, false),
+                        left.edit(left.start, start, left.origin, 0),
+                        middle.edit(start, end, middle.origin + delta, delta),
+                        right.edit(end, right.end, right.origin, 0),
                     ]
                 })
             }
@@ -274,9 +299,7 @@ impl Document {
                 start: edit.after.start,
                 end: edit.after.end,
             };
-            if let Some(audio) =
-                self.plan_linked_audio(edit.index, Some(span), Some(edit.origin))?
-            {
+            if let Some(audio) = self.plan_linked_audio(edit.index, Some(span), edit.origin)? {
                 result.push(audio);
             }
         }

@@ -1184,7 +1184,7 @@ dialog button{background:#ffffff0d}
 #video-cut-layer{overflow-wrap:anywhere}
 .video-cut-header button{padding:3px;flex:none}
 .video-cut-header button .i{width:16px;height:16px}
-.video-cut-modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;padding:3px;
+.video-cut-modes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:3px;
   border:1px solid #4e4558;border-radius:7px;background:#1a191e}
 .video-cut-modes button{justify-content:center;color:#c8bfce;padding:5px 8px}
 .video-cut-modes button[aria-pressed="true"]{background:#4a3960;color:#f6ebff}
@@ -1247,3 +1247,22 @@ dialog button{background:#ffffff0d}
 .video-cut-audio{margin-top:6px;font-size:11px;color:#ded0ec}
 .video-cut-audio summary{padding:4px 0;cursor:pointer}
 .video-cut-audio .video-cut-ranges{margin-top:3px}
+
+#video-cut-ripple-fields{display:grid;gap:5px}
+#video-cut-ripple-fields label{display:grid;grid-template-columns:minmax(0,1fr) min(155px,60%);align-items:center;gap:7px;font-size:11px;font-weight:600}
+#video-settings-discard{padding:6px 8px;margin-top:6px;background:var(--input);font-size:11px}
+#video-ripple-duration{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap;
+  padding:5px 7px;margin-bottom:5px;border:1px solid #50405e;border-radius:5px;color:#e8dcf2;background:#31283b;font-size:11px}
+#video-ripple-duration small{font-size:10px;color:#cabbdb}
+.video-ripple-strip{display:grid;gap:2px;margin:5px 0}
+.video-ripple-strip>div{position:relative;height:4px;border-radius:2px;overflow:hidden;background:#18161d}
+.video-ripple-strip>div:first-child{opacity:.62}
+.video-ripple-strip .video-cut-band{position:absolute;inset-block:0;min-width:1px}
+#video-ripple-layers{margin-top:5px;color:#ded0ec;font-size:11px}
+#video-ripple-layers summary{padding:4px 0;cursor:pointer}
+#video-ripple-layers .video-cut-ranges{margin-top:4px}
+
+#video-cut-dialog:has(#video-cut-ripple-fields:not([hidden])) .video-cut-actions{
+  position:sticky;bottom:-15px;z-index:1;margin:0 -15px -15px;padding:8px 15px;
+  border-top:1px solid #494052;background:#212229
+}

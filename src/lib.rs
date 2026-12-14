@@ -617,6 +617,11 @@ enum Change {
         right: String,
         frames: i32,
     },
+    Ripple {
+        id: String,
+        edge: timeline::RippleEdge,
+        frames: i32,
+    },
     Paint(Stroke),
     Clone(CloneStroke),
     AddRaster(BlankRaster),
@@ -697,7 +702,8 @@ impl Change {
             | Self::Link { id, .. }
             | Self::Unlink { id }
             | Self::Slip { id, .. }
-            | Self::Slide { id, .. } => Some(id),
+            | Self::Slide { id, .. }
+            | Self::Ripple { id, .. } => Some(id),
             Self::AddText(_)
             | Self::AddRaster(_)
             | Self::Align(_)
@@ -1351,9 +1357,10 @@ impl Document {
             Change::SplitLayer { id, new_id, frame } => self.split_layer(&id, new_id, frame)?,
             Change::Link { id, clip } => self.link_audio(&id, &clip)?,
             Change::Unlink { id } => self.unlink_audio(&id)?,
-            Change::Slip { .. } | Change::Roll { .. } | Change::Slide { .. } => {
-                self.apply_cut(&change)?
-            }
+            Change::Slip { .. }
+            | Change::Roll { .. }
+            | Change::Slide { .. }
+            | Change::Ripple { .. } => self.apply_cut(&change)?,
             Change::AddBoard {
                 id,
                 name,

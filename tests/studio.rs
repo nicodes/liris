@@ -5277,3 +5277,78 @@ fn studio_linked_clips_follow_span_edits_and_revision_guards() {
     apply(2, json!([{"op":"clear_span","id":"video"}])).assert_status(200);
     assert_eq!(read()["audio"]["clips"], initial["audio"]["clips"]);
 }
+
+#[test]
+fn studio_ripple_preview_is_read_only_and_reports_independent_audio_shift() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":12,"frames":9}]}),
+        )
+        .assert_status(200);
+    let frames: Vec<_> = (0..4)
+        .map(|frame| {
+            json!({
+                "name":format!("take{frame}.png"),
+                "png":STANDARD.encode(support::photo_png([frame * 60,20,90,255]))
+            })
+        })
+        .collect();
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":1,"id":"middle","start":2,"frames":frames}),
+        )
+        .assert_status(200);
+    studio
+        .post_wav(
+            "/place-wav?id=tone&revision=2&start=24000",
+            "tone.wav",
+            &support::pulse_wav(2, 48_000),
+        )
+        .assert_status(200);
+    let before = fs::read(&studio.project).unwrap();
+    let change = json!({"op":"ripple","id":"@selection","edge":"out","frames":-1});
+    let preview = studio.post("/preview-edit", json!({"revision":3,"change":change}));
+    preview.assert_status(200);
+    let preview = preview.json();
+    assert_eq!(preview["revision"], 3);
+    assert_eq!(preview["timeline"], json!({"before":9,"after":8}));
+    assert_eq!(
+        preview["layers"][0]["after"],
+        json!({"start":2,"end":5,"source_in":0,"source_out":3})
+    );
+    let audio = &preview["audio"][0];
+    assert_eq!(audio["id"], "tone");
+    assert_eq!(audio.get("linked_layer"), Some(&Value::Null));
+    assert_eq!(audio["before"]["start"], 24_000);
+    assert_eq!(audio["after"]["start"], 20_000);
+    assert_eq!(audio["before"]["length"], audio["after"]["length"]);
+    studio
+        .post("/preview-edit", json!({"revision":2,"change":change}))
+        .assert_status(409);
+    for bad in [
+        json!({"op":"ripple","id":"middle","edge":"out","frames":1.5}),
+        json!({"op":"ripple","id":["middle"],"edge":"out","frames":-1}),
+        json!({"op":"ripple","id":"middle","edge":"out","frames":-1,"timeline":{"after":1}}),
+    ] {
+        studio
+            .post("/preview-edit", json!({"revision":3,"change":bad}))
+            .assert_status(422);
+    }
+    studio
+        .post("/apply", json!({"revision":2,"changes":[change]}))
+        .assert_status(409);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    studio
+        .post("/apply", json!({"revision":3,"changes":[change]}))
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(state["revision"], 4);
+    assert_eq!(state["timeline"]["frames"], 8);
+    assert_eq!(state["audio"]["clips"][0]["start"], 20_000);
+}

@@ -839,6 +839,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "LAYER",
             "scene.json video".into(),
         ),
+        "ripple" => (
+            vec![layer()],
+            vec![
+                json!({"name":"--edge","type":"enum","values":["in","out"],"required":true}),
+                option("frames","signed-frame-delta",true),
+            ],
+            "ID --edge in|out --frames N",
+            "scene.json middle --edge out --frames -2".into(),
+        ),
         "slip" => (
             vec![layer()],
             vec![option("frames","signed-frame-delta",true)],
@@ -1667,14 +1676,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["batch_example"] = json!([link[verb]]);
             description["selection_alias"] = json!("@selection");
         }
-        "slip" | "roll" | "slide" | "preview-edit" => {
+        "slip" | "roll" | "slide" | "ripple" | "preview-edit" => {
             let cut = video::cut_help();
             if verb == "preview-edit" {
                 description["behavior"] = json!(
-                    "Returns the requested and clamped deltas and each layer's before and after ranges without changing the project. Add --if-revision to check a saved revision."
+                    "Previews slip, roll, slide, or ripple without changing the project. Returns requested and clamped deltas and before and after ranges, including timeline duration for ripple. Add --if-revision to check a saved revision."
                 );
             } else {
                 let behavior = match verb {
+                    "ripple" => {
+                        "Trims or extends one sequence edge and shifts later timed layers and audio by the duration change."
+                    }
                     "slip" => {
                         "Shifts the source in and out frames together while the layer's timeline span and keys stay fixed."
                     }
@@ -1874,6 +1886,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "link",
                 "unlink",
                 "slip",
+                "ripple",
                 "roll",
                 "slide",
                 "remove_key",
@@ -1914,6 +1927,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 | "move-span"
                 | "split-layer"
                 | "slip"
+                | "ripple"
                 | "roll"
                 | "slide"
                 | "preview-edit"
@@ -2326,6 +2340,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("set-timeline", flags) => props(flags)?,
         ("set-span" | "clear-span" | "move-span" | "split-layer", _) => video::span_edit(op, a)?,
         ("slip" | "roll" | "slide", _) => video::cut_edit(op, a)?,
+        ("ripple", _) => video::ripple_edit(a)?,
         ("link" | "unlink", _) => video::link_edit(op, a)?,
         ("set-key" | "remove-key", [id, flags @ ..]) => {
             let mut properties = props(flags)?;

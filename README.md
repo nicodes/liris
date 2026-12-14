@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 193aa2bfd16da54776930003cb3cbfd170fe8da4be9fe66b74c4a0f2b98a54bd -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 43947f02899bcabf348745b27f74ddbc9cb067220fadef298e2add57f4e88149 -->
 
 # Liris
 
@@ -613,6 +613,20 @@ liris video inspect review.json
 In the preview, `layers` uses video frames and `audio` gives each affected clip’s timeline start, source offset and length in sample frames. Inspect `audio.clips[].linked_layer` to find the current pairs. Use the preview revision when saving an edit.
 
 Choose **Unlink** before changing the frame rate, editing sound timing separately or deleting either member. Gain, mute and fades still work in Audio. A lock on either member protects timing for both. To link again, align the start, source offset and length to the picture and select the clip in **Linked audio**. A sequence accepts one matching clip. Linking never moves audio to fit.
+
+### Ripple trim a shot
+
+To tighten the cut above, remove one frame from the end of `take`. The next shot and its sound move one frame earlier. The preview shows the old and new timeline lengths in `timeline`, along with the affected `layers` and `audio`.
+
+```sh
+liris video preview-edit review.json '{"op":"ripple","id":"take","edge":"out","frames":-1}'
+liris video ripple review.json take --edge out --frames -1 --if-revision 4
+liris video undo review.json
+```
+
+In Video, select a sequence and choose **Footage edits…** then **Ripple**. On the **In** edge, positive frames trim the beginning and negative frames restore earlier footage. The shot stays at the same timeline start. On the **Out** edge, negative frames trim the end and positive frames extend it. Check `applied_frames` before saving. Liris limits the change to available footage and keeps at least one frame.
+
+Timed layers starting at or after the original edge move with their keys and linked sound. Independent audio starting there or later moves too. Liris preserves timeline padding. A trim that would remove part of another timed layer or audio clip is refused. Locked items and keys that would fall outside the timeline can also block the edit.
 
 ## Inspect a mesh in Sculpt
 

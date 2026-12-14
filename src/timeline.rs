@@ -7,6 +7,13 @@ use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
 
 mod cuts;
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RippleEdge {
+    In,
+    Out,
+}
+
 /// Inclusive timeline frames and their corresponding half-open PCM sample range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct VideoAudioRange {

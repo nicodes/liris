@@ -176,6 +176,75 @@ impl Document {
         }))
     }
 
+    pub(crate) fn plan_independent_audio_ripple(
+        &self,
+        boundary: u32,
+        deleted: Option<LayerSpan>,
+        shift: i64,
+    ) -> Result<Vec<LinkedAudioEdit>, String> {
+        let Some(audio) = self.audio.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if shift == 0 {
+            return Ok(Vec::new());
+        }
+        let fps = self.require_timeline()?.fps;
+        let floor =
+            |frame| crate::timeline::frame_sample(frame, audio.sample_rate, fps).floor() as i64;
+        let boundary = floor(i64::from(boundary));
+        let deleted =
+            deleted.map(|span| (floor(i64::from(span.start)), floor(i64::from(span.end))));
+        let mut edits = Vec::new();
+        for (index, clip) in audio
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, clip)| clip.linked_layer.is_none())
+        {
+            let start = i64::from(clip.start);
+            if deleted.is_some_and(|(begin, end)| start < end && i64::from(clip.end()) > begin) {
+                return Err(format!(
+                    "audio clip {:?} overlaps the deleted ripple interval",
+                    clip.id
+                ));
+            }
+            if start < boundary {
+                continue;
+            }
+            clip.require_unlocked()?;
+            let estimate =
+                (f64::from(clip.start) * fps / f64::from(audio.sample_rate)).floor() as i64;
+            // floor-projecting a frame may put its sample fractionally before
+            // that frame when converting back. Recover the precise boundary.
+            let frame = if floor(estimate + 1) <= start {
+                estimate + 1
+            } else {
+                estimate
+            };
+            let target = frame + shift;
+            let sample = floor(target) + (start - floor(frame));
+            if target < 0
+                || sample < 0
+                || sample + i64::from(clip.length) > i64::from(AUDIO_MAX_END)
+            {
+                return Err(format!(
+                    "ripple would move audio clip {:?} outside valid sample bounds",
+                    clip.id
+                ));
+            }
+            let before = Timing::of(clip);
+            edits.push(LinkedAudioEdit {
+                before,
+                after: Timing {
+                    start: sample as u32,
+                    ..before
+                },
+                index,
+            });
+        }
+        Ok(edits)
+    }
+
     pub(crate) fn linked_audio_preview(&self, edit: &LinkedAudioEdit) -> Value {
         let audio = self.audio.as_ref().expect("planned linked audio session");
         let clip = &audio.clips[edit.index];

@@ -186,6 +186,7 @@ fn cut_preview_help() -> Value {
         "route":"POST [PROJECT_PREFIX]/preview-edit",
         "maximum_json_bytes":EDIT_LIMIT,
         "request":{"revision":"integer","change":{"op":"slip","id":"layer","frames":2}},
+        "ripple_request":{"revision":4,"change":{"op":"ripple","id":"layer","edge":"out","frames":-2}},
         "scope":crate::video::cut_help(),
         "linked_clips":crate::video::link_help()
     })

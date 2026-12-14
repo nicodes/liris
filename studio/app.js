@@ -2577,6 +2577,7 @@ const videoCutModes = {
   slip: 'Choose a different part of the source. The clip stays in place.',
   roll: 'Move one cut between the selected clip and its neighbor. The outer edges stay fixed.',
   slide: 'Move the selected clip and its keys. Both neighboring clips adjust to meet it.',
+  ripple: 'Change the clip’s duration. Media starting at or after the original edge shifts with it.',
 }
 let videoCut
 
@@ -2596,6 +2597,12 @@ function videoCutDialog() {
       <div id="video-cut-slide-fields" hidden>
         <label for="video-cut-left">Earlier clip<select id="video-cut-left"></select></label>
         <label for="video-cut-right">Later clip<select id="video-cut-right"></select></label>
+      </div>
+      <div id="video-cut-ripple-fields" hidden>
+        <label for="video-cut-edge">Ripple edge<select id="video-cut-edge" aria-describedby="video-cut-edge-hint">
+          <option value="out">Out · source tail</option><option value="in">In · source head</option>
+        </select></label>
+        <p id="video-cut-edge-hint" class="muted"></p>
       </div>
       <div class="video-cut-delta">
         <label for="video-cut-frames">Shift in frames</label>
@@ -2686,10 +2693,42 @@ function videoCutRequest() {
     change = {op: 'slide', left, id, right, frames}
     ids = [left, id, right]
   }
+  if (mode === 'ripple') {
+    const edge = $('#video-cut-edge').value
+    if (edge !== 'in' && edge !== 'out') return {problem: 'Choose the source head or tail.'}
+    change = {op: 'ripple', id, edge, frames}
+  }
   const pending = ids.map(id => layers.get(id)).find(item =>
     item && (videoSpanDrafts.has(item.id) || videoSpanHasKeyDraft(item)))
   if (pending) return {problem: `Save or discard the timing or keyframe draft for ${title(pending)} before editing its footage.`}
   return {change}
+}
+
+function videoCutAffectedDraft(result) {
+  if (!result?.applied_frames) return ''
+  for (const {id} of result.layers) {
+    const layer = layers.get(id)
+    if (layer && (videoSpanDrafts.has(id) || videoSpanHasKeyDraft(layer))) {
+      return `Save or discard the timing or keyframe draft for ${title(layer)} before applying.`
+    }
+  }
+  for (const {id} of result.audio ?? []) {
+    const clip = audioClips().find(item => item.id === id)
+    if (clip && clipHasDraft(clip)) return `Save or discard the Audio draft for ${audioName(clip)} before applying.`
+  }
+  const timeline = result.timeline
+  if (timeline && timeline.before !== timeline.after && videoSettingsDraft) {
+    return 'Save or discard the timeline settings draft before applying Ripple.'
+  }
+  if (timeline && timeline.after < timeline.before) {
+    for (const draft of videoKeyDrafts.values()) {
+      if (draft.frame >= timeline.after) {
+        const layer = layers.get(draft.id)
+        return `Save or discard the keyframe draft on ${layer ? title(layer) : draft.id} at frame ${draft.frame} before shortening the timeline.`
+      }
+    }
+  }
+  return ''
 }
 
 const signedVideoCut = value => value < 0 ? `−${-value}` : value > 0 ? `+${value}` : '0'
@@ -2704,45 +2743,64 @@ function renderVideoCutPreview(result) {
     return
   }
   const source = videoCut.mode === 'slip'
-  const first = source ? 0 : Math.min(...result.layers.map(item => Math.min(item.before.start, item.after.start)))
-  const last = source ? layers.get(videoCut.id).raster.sequence.frames.length
-    : Math.max(...result.layers.map(item => Math.max(item.before.end, item.after.end)))
-  const bars = state => result.layers.map((item, i) => {
-    const timing = item[state]
+  const ripple = videoCut.mode === 'ripple'
+  const {layers: affected, timeline, audio = []} = result
+  let first = 0, last = 1
+  if (source) last = layers.get(videoCut.id).raster.sequence.frames.length
+  else if (ripple && timeline) last = Math.max(timeline.before, timeline.after)
+  else {
+    first = Math.min(...affected.map(item => Math.min(item.before.start, item.after.start)))
+    last = Math.max(...affected.map(item => Math.max(item.before.end, item.after.end)))
+  }
+  const band = (timing, color) => {
     const start = source ? timing.source_in : timing.start
     const end = source ? timing.source_out : timing.end
-    return `<span class="video-cut-band band-${i}" style="left:${100 * (start - first) / (last - first)}%;width:${100 * (end - start) / (last - first)}%"></span>`
-  }).join('')
-  const stripLabel = source ? 'Source' : 'Timeline'
-  const pair = (before, after) => before === after ? escape(before)
-    : `<span class="muted">${escape(before)}</span><span aria-hidden="true"> → </span><strong>${escape(after)}</strong>`
-  const audio = result.audio ?? []
-  const wasAudioOpen = output.querySelector('.video-cut-audio')?.open
-  const clipName = id => {
-    const clip = audioClips().find(clip => clip.id === id)
-    return clip ? audioName(clip) : id
+    return `<span class="video-cut-band band-${color}" style="left:${100 * (start - first) / (last - first)}%;width:${100 * (end - start) / (last - first)}%"></span>`
   }
-  const audioPreview = audio.length ? `<details class="video-cut-audio" ${wasAudioOpen ? 'open' : ''}>
-    <summary>${audio.length} paired audio ${audio.length === 1 ? 'clip' : 'clips'}</summary>
-    <div class="video-cut-ranges">${audio.map(({id, before, after}) => `<section>
-      <h3>${escape(clipName(id))}<small>Samples</small></h3>
-      <dl><dt>Timeline</dt><dd>${pair(videoCutRange(before.start, before.start + before.length), videoCutRange(after.start, after.start + after.length))}</dd>
-      <dt>Source</dt><dd>${pair(videoCutRange(before.offset, before.offset + before.length), videoCutRange(after.offset, after.offset + after.length))}</dd></dl>
-    </section>`).join('')}</div>
-  </details>` : ''
-  output.innerHTML = `<div class="video-cut-strips" aria-hidden="true">
-    <span>${stripLabel} before</span><div>${bars('before')}</div><span>${stripLabel} after</span><div>${bars('after')}</div>
-    </div>
-    <div class="video-cut-ranges">${result.layers.map((item, i) => {
-      const layer = layers.get(item.id)
-      const role = item.id === videoCut.id ? 'Selected' : i === 0 ? 'Earlier' : 'Later'
-      const {before, after} = item
-      return `<section>
-        <h3><i class="video-cut-band band-${i}" aria-hidden="true"></i>${escape(layer ? title(layer) : item.id)}<small>${role}</small></h3>
-        <dl><dt>Timeline</dt><dd>${pair(videoCutRange(before.start, before.end), videoCutRange(after.start, after.end))}</dd>
-        <dt>Source</dt><dd>${pair(videoCutRange(before.source_in, before.source_out), videoCutRange(after.source_in, after.source_out))}</dd></dl>
+  const colorIndex = i => i % 3
+  const stripLabel = source ? 'Source' : 'Timeline'
+  const strips = ripple ? '' : `<div class="video-cut-strips" aria-hidden="true">
+    <span>${stripLabel} before</span><div>${affected.map((item, i) => band(item.before, colorIndex(i))).join('')}</div>
+    <span>${stripLabel} after</span><div>${affected.map((item, i) => band(item.after, colorIndex(i))).join('')}</div>
+    </div>`
+  const pair = (before, after) => before === after ? escape(before)
+    : `<span class="muted">${escape(before)}</span><span aria-hidden="true"> → </span><span class="sheet-sr"> to </span><strong>${escape(after)}</strong>`
+  const audioPreview = audio.length ? `<details class="video-cut-audio" ${videoCut.audioOpen ? 'open' : ''}>
+    <summary>${audio.length} ${ripple ? 'affected audio' : 'paired audio'} ${audio.length === 1 ? 'clip' : 'clips'}</summary>
+    <div class="video-cut-ranges">${audio.map(({id, linked_layer, before, after}) => {
+      const clip = audioClips().find(clip => clip.id === id)
+      const label = ripple ? linked_layer ? 'Paired · samples' : 'Independent · samples' : 'Samples'
+      return `<section data-audio-id="${escape(id)}">
+        <h3>${escape(clip ? audioName(clip) : id)}<small>${label}</small></h3>
+        <dl><dt>Timeline</dt><dd>${pair(videoCutRange(before.start, before.start + before.length), videoCutRange(after.start, after.start + after.length))}</dd>
+        <dt>Source</dt><dd>${pair(videoCutRange(before.offset, before.offset + before.length), videoCutRange(after.offset, after.offset + after.length))}</dd></dl>
       </section>`
-    }).join('')}</div>${audioPreview}<p class="muted">Ranges show the first and last included ${audio.length ? 'frames or samples' : 'frames'}.</p>`
+    }).join('')}</div>
+  </details>` : ''
+  const layerCard = (item, i) => {
+    const layer = layers.get(item.id), color = colorIndex(i)
+    const role = item.id === videoCut.id ? 'Selected' : ripple ? 'Shifted' : i === 0 ? 'Earlier' : 'Later'
+    const {before, after} = item
+    const hasSource = [before.source_in, before.source_out, after.source_in, after.source_out].every(Number.isInteger)
+    return `<section data-layer-id="${escape(item.id)}">
+      <h3><i class="video-cut-band band-${color}" aria-hidden="true"></i>${escape(layer ? title(layer) : item.id)}<small>${role}</small></h3>
+      ${ripple ? `<div class="video-ripple-strip" title="Before above, after below" aria-hidden="true"><div>${band(before, color)}</div><div>${band(after, color)}</div></div>` : ''}
+      <dl><dt>Timeline</dt><dd>${pair(videoCutRange(before.start, before.end), videoCutRange(after.start, after.end))}</dd>
+      ${hasSource ? `<dt>Source</dt><dd>${pair(videoCutRange(before.source_in, before.source_out), videoCutRange(after.source_in, after.source_out))}</dd>` : ''}</dl>
+    </section>`
+  }
+  const downstream = affected.length - 1
+  const layersPreview = ripple ? `<div class="video-cut-ranges">${layerCard(affected[0], 0)}</div>
+    ${downstream ? `<details id="video-ripple-layers" ${videoCut.rippleLayersOpen ? 'open' : ''}>
+      <summary>${downstream} shifted ${downstream === 1 ? 'layer' : 'layers'}</summary>
+      <div class="video-cut-ranges">${affected.slice(1).map((item, i) => layerCard(item, i + 1)).join('')}</div>
+    </details>` : ''}` : `<div class="video-cut-ranges">${affected.map(layerCard).join('')}</div>`
+  const duration = ripple && timeline ? `<div id="video-ripple-duration">
+    <span>Timeline length</span><span>${pair(String(timeline.before), String(timeline.after))} frames
+    ${timeline.after !== timeline.before ? `<small>(${signedVideoCut(timeline.after - timeline.before)})</small>` : ''}</span>
+  </div>` : ''
+  output.innerHTML = duration + strips + layersPreview + audioPreview +
+    `<p class="muted">Ranges show the first and last included ${audio.length ? 'frames or samples' : 'frames'}.</p>`
 }
 
 function syncVideoCut() {
@@ -2751,10 +2809,11 @@ function syncVideoCut() {
   const {change, problem} = videoCutRequest()
   const approved = target.result && target.signature === JSON.stringify(change) && !stale
   const result = approved ? target.result : null
+  const draftProblem = videoCutAffectedDraft(result)
   const status = $('#video-cut-status')
   const limits = result ? `Allowed range ${signedVideoCut(result.min_frames)} to ${signedVideoCut(result.max_frames)}.` : ''
   status.textContent = stale ? 'Project changed. Review the latest cut before applying.'
-    : target.applying ? 'Applying footage edit…' : problem || (target.controller || target.timer ? 'Checking cut…'
+    : target.applying ? 'Applying footage edit…' : problem || draftProblem || (target.controller || target.timer ? 'Checking cut…'
       : result ? (result.applied_frames !== result.requested_frames
         ? `Limited to ${videoCutShift(result.applied_frames)}. ${limits}`
         : result.applied_frames ? `Shift ${videoCutShift(result.applied_frames)}. ${limits}` : `No change. ${limits}`) : '')
@@ -2765,6 +2824,10 @@ function syncVideoCut() {
   $('#video-cut-description').textContent = videoCutModes[target.mode]
   $('#video-cut-roll-field').hidden = target.mode !== 'roll'
   $('#video-cut-slide-fields').hidden = target.mode !== 'slide'
+  $('#video-cut-ripple-fields').hidden = target.mode !== 'ripple'
+  $('#video-cut-edge-hint').textContent = $('#video-cut-edge').value === 'in'
+    ? 'Positive trims the head. Negative restores earlier frames. The timeline start stays fixed.'
+    : 'Positive extends the tail. Negative trims it.'
   $('[data-action="video-cut-review"]').hidden = !stale
   $('[data-action="video-cut-review"]').disabled = target.applying || target.reviewing
   const form = $('#video-cut-form')
@@ -2775,7 +2838,9 @@ function syncVideoCut() {
   for (const input of form.querySelectorAll('input, select, [data-action="video-cut-close"], [data-action^="video-cut-step:"]')) {
     input.disabled = target.applying || (input.tagName === 'SELECT' && ![...input.options].some(option => option.value))
   }
-  $('#video-cut-apply').disabled = Boolean(!result?.applied_frames || target.applying || busy || drag)
+  const applyButton = $('#video-cut-apply')
+  applyButton.textContent = target.mode === 'ripple' ? 'Apply ripple' : 'Apply shift'
+  applyButton.disabled = Boolean(!result?.applied_frames || draftProblem || target.applying || busy || drag)
   if (target.displayed !== result) {
     renderVideoCutPreview(result)
     target.displayed = result
@@ -2835,6 +2900,7 @@ function openVideoCut() {
   stopVideo()
   videoCut = {id: layer.id, mode: 'slip', revision: doc.revision, replacements: new Set()}
   $('#video-cut-frames').value = 0
+  $('#video-cut-edge').value = 'out'
   for (const selector of ['#video-cut-left', '#video-cut-right', '#video-cut-roll-neighbor']) $(selector).replaceChildren()
   updateVideoCutOptions()
   scheduleVideoCutPreview(0)
@@ -2848,7 +2914,7 @@ async function applyVideoCut(event) {
   const target = videoCut
   if (mode !== 'video' || !target || target.applying || busy || drag || target.conflict || target.revision !== doc.revision) return
   const {change} = videoCutRequest()
-  if (!target.result?.applied_frames || target.signature !== JSON.stringify(change)) return
+  if (!target.result?.applied_frames || target.signature !== JSON.stringify(change) || videoCutAffectedDraft(target.result)) return
   target.applying = true
   syncVideoCut()
   let error
@@ -2903,6 +2969,11 @@ async function videoCutAction(action, value) {
 
 function setupVideoCut() {
   const dialog = $('#video-cut-dialog'), form = $('#video-cut-form')
+  dialog.addEventListener('toggle', event => {
+    if (!videoCut || !event.target.isConnected) return
+    if (event.target.id === 'video-ripple-layers') videoCut.rippleLayersOpen = event.target.open
+    if (event.target.matches('.video-cut-audio')) videoCut.audioOpen = event.target.open
+  }, true)
   dialog.addEventListener('cancel', event => { if (videoCut?.applying) event.preventDefault() })
   dialog.addEventListener('close', () => {
     if (videoCut) stopVideoCutPreview(videoCut)
@@ -3343,7 +3414,11 @@ function videoAction(action, value, control) {
   else if (action === 'video-next') seekVideo(adjacentVideoKeys()[1])
   else if (action === 'video-previous') seekVideo(adjacentVideoKeys()[0])
   else if (action === 'video-remove') removeVideoKey()
-  else if (action === 'video-review-settings' && videoSettingsDraft) {
+  else if (action === 'video-discard-settings' && videoSettingsDraft && !busy) {
+    videoSettingsDraft = null
+    panels()
+    $('[data-video-settings] input[name="frames"]')?.focus({preventScroll: true})
+  } else if (action === 'video-review-settings' && videoSettingsDraft) {
     videoSettingsDraft.revision = doc.revision
     panels()
   } else if (action === 'video-review-key' || action === 'video-discard-key') {
@@ -3488,7 +3563,7 @@ function videoSpanInspector() {
   const source = layer.raster?.sequence, limit = sequencePlacementRange(layer)
   return `<section class="block video-span-panel" id="video-span-panel" aria-label="Layer timing">
     <div class="video-span-heading"><h3>Layer timing</h3>
-      ${source ? '<button type="button" data-action="video-cut-open">Slip, roll, slide…</button>' : ''}
+      ${source ? '<button type="button" data-action="video-cut-open" title="Slip, roll, slide, or ripple">Footage edits…</button>' : ''}
     </div>
     ${source ? `<p id="video-sequence-info" class="muted">Image sequence · ${source.frames.length} source frames · ${layer.raster.width} × ${layer.raster.height} px</p>` : ''}
     <p id="video-span-summary" class="muted"></p>
@@ -3686,6 +3761,7 @@ function videoInspector() {
         <label class="field">Frames<input aria-label="Total frames" type="number" name="frames" min="1" max="1000000" step="1" value="${escape(draft?.frames ?? saved.frames)}" required></label>
       </div>
       <button type="submit" class="cta">${doc.timeline ? 'Apply timeline' : 'Create timeline'}</button>
+      <button type="button" id="video-settings-discard" data-action="video-discard-settings" ${draft ? '' : 'hidden'}>Discard draft</button>
     </form>
     ${revision !== doc.revision ? '<p class="muted" role="status">Timeline changed while editing.</p><button type="button" data-action="video-review-settings">Use latest revision</button>' : ''}
     ${linked ? '<p id="video-linked-fps" class="muted">Unlink all paired clips to change the frame rate.</p>' : ''}
@@ -4004,6 +4080,7 @@ function rememberVideoEdit(input) {
     videoSettingsDraft = {revision: Number(settings.dataset.revision),
       fps: fps.disabled ? videoSettingsDraft?.fps ?? String(doc.timeline.fps) : fps.value,
       frames: settings.elements.frames.value}
+    $('#video-settings-discard').hidden = false
     return true
   }
   const form = input.closest('[data-video-key]')
@@ -10437,6 +10514,8 @@ function cliCommands(cli, filePath, shell) {
       ...importMovie,
       ...(doc.timeline.frames >= 2 ? [command('place-sequence', uniqueLayerId('sequence'), 'frames', '--start',
         String(Math.min(videoFrame, doc.timeline.frames - 2)), '--x', '0', '--y', '0', '--if-revision', revision)] : []),
+      ...(layer?.raster?.sequence ? [command('ripple', layer.id, '--edge', 'out', '--frames', '1',
+        '--if-revision', revision)] : []),
       ...(layer?.raster?.sequence ? (linkedAudio
         ? [command('unlink', layer.id, '--if-revision', revision)]
         : [command('link', layer.id, candidate?.id ?? 'soundtrack', '--if-revision', revision)]) : []),
