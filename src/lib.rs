@@ -12,6 +12,8 @@ mod audio;
 mod boolean;
 mod bounded_output;
 mod bounds;
+mod color_tokens;
+use color_tokens::{ColorToken, PaintField};
 mod docs;
 mod gradient;
 mod groups;
@@ -114,6 +116,7 @@ pub struct Document {
     groups: Vec<Group>,
     artboards: Option<Vec<Artboard>>,
     interactions: Vec<Interaction>,
+    color_tokens: Vec<ColorToken>,
     openraster: Option<OpenRasterInfo>,
     timeline: Option<Timeline>,
     selection: Option<String>,
@@ -138,6 +141,8 @@ struct DocumentData {
     artboards: Option<Vec<Artboard>>,
     #[serde(default)]
     interactions: Vec<Interaction>,
+    #[serde(default)]
+    color_tokens: Vec<ColorToken>,
     #[serde(default, deserialize_with = "present")]
     openraster: Option<OpenRasterInfo>,
     #[serde(default, deserialize_with = "present")]
@@ -207,6 +212,7 @@ impl DocumentData {
             groups: data.groups,
             artboards: data.artboards,
             interactions: data.interactions,
+            color_tokens: data.color_tokens,
             openraster: data.openraster,
             timeline: data.timeline,
             selection: data.selection,
@@ -238,6 +244,8 @@ struct DocumentView<'a> {
     artboards: Option<&'a [Artboard]>,
     #[serde(skip_serializing_if = "<[Interaction]>::is_empty")]
     interactions: &'a [Interaction],
+    #[serde(skip_serializing_if = "<[ColorToken]>::is_empty")]
+    color_tokens: &'a [ColorToken],
     #[serde(skip_serializing_if = "Option::is_none")]
     openraster: Option<&'a OpenRasterInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -283,6 +291,18 @@ struct Layer {
     width: f64,
     height: f64,
     fill: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    fill_token: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    stroke_token: Option<String>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -791,6 +811,31 @@ enum Change {
         id: String,
         index: usize,
     },
+    AddColor {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        value: String,
+    },
+    SetColor {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        value: Option<String>,
+    },
+    RemoveColor {
+        id: String,
+    },
+    BindColor {
+        id: String,
+        field: PaintField,
+        token: String,
+    },
+    UnbindColor {
+        id: String,
+        field: PaintField,
+    },
 }
 
 impl Change {
@@ -865,7 +910,9 @@ impl Change {
             | Self::Slide { id, .. }
             | Self::Ripple { id, .. }
             | Self::SetInteraction(Interaction { id, .. })
-            | Self::ClearInteraction { id, .. } => Some(id),
+            | Self::ClearInteraction { id, .. }
+            | Self::BindColor { id, .. }
+            | Self::UnbindColor { id, .. } => Some(id),
             Self::AddText(_)
             | Self::AddRaster(_)
             | Self::SetFrame(_)
@@ -903,7 +950,10 @@ impl Change {
             | Self::SetBoard { .. }
             | Self::FitBoard { .. }
             | Self::RemoveBoard { .. }
-            | Self::ReorderBoard { .. } => None,
+            | Self::ReorderBoard { .. }
+            | Self::AddColor { .. }
+            | Self::SetColor { .. }
+            | Self::RemoveColor { .. } => None,
         }
     }
 }
@@ -952,6 +1002,7 @@ impl Document {
             groups: Vec::new(),
             artboards: None,
             interactions: Vec::new(),
+            color_tokens: Vec::new(),
             openraster: None,
             timeline: None,
             selection: None,
@@ -1093,6 +1144,7 @@ impl Document {
             groups: &self.groups,
             artboards: self.artboards.as_deref(),
             interactions: &self.interactions,
+            color_tokens: &self.color_tokens,
             openraster: self.openraster.as_ref(),
             timeline: self.timeline,
             selection: self.selection.as_deref(),
@@ -1264,6 +1316,8 @@ impl Document {
                     width,
                     height,
                     fill,
+                    fill_token: None,
+                    stroke_token: None,
                     gradient,
                     fill_rule,
                     stroke,
@@ -1385,19 +1439,20 @@ impl Document {
                     layer.blend = blend;
                 }
                 if let Some(fill) = fill {
-                    layer.fill = fill;
+                    layer.write_solid_paint(PaintField::Fill, fill);
                     layer.gradient = None;
                 }
                 if let Some(gradient) = gradient {
                     gradient.validate()?;
                     layer.fill = gradient.stops()[0].color.clone();
                     layer.gradient = Some(gradient);
+                    layer.fill_token = None;
                 }
                 if let Some(fill_rule) = fill_rule {
                     layer.fill_rule = fill_rule;
                 }
                 if let Some(stroke) = stroke {
-                    layer.stroke = stroke;
+                    layer.write_solid_paint(PaintField::Stroke, stroke);
                 }
                 if let Some(stroke_width) = stroke_width {
                     layer.stroke_width = stroke_width;
@@ -1692,6 +1747,11 @@ impl Document {
             Change::SetInteraction(interaction) => self.set_interaction(interaction)?,
             Change::ClearInteraction { board, id } => self.clear_interaction(&board, &id)?,
             Change::ReorderBoard { id, index } => self.reorder_board(&id, index)?,
+            Change::AddColor { id, name, value } => self.add_color(id, name, value)?,
+            Change::SetColor { id, name, value } => self.set_color(&id, name, value)?,
+            Change::RemoveColor { id } => self.remove_color(&id)?,
+            Change::BindColor { id, field, token } => self.bind_color(&id, field, token)?,
+            Change::UnbindColor { id, field } => self.unbind_color(&id, field)?,
         }
         Ok(())
     }
@@ -1752,6 +1812,7 @@ impl Document {
         self.validate_dash_work()?;
         self.validate_artboards()?;
         self.validate_interactions(&ids)?;
+        self.validate_color_tokens()?;
         if let Some(info) = &self.openraster {
             info.validate()?;
         }
@@ -1825,6 +1886,14 @@ impl Layer {
                 "layer {:?} cannot use pass-through blend mode",
                 self.id
             ));
+        }
+        if matches!(self.kind, Shape::Raster)
+            && (self.fill_token.is_some() || self.stroke_token.is_some())
+        {
+            return Err("raster layers cannot bind color tokens".into());
+        }
+        if self.gradient.is_some() && self.fill_token.is_some() {
+            return Err("gradient fills cannot bind color tokens".into());
         }
         if let Some(gradient) = &self.gradient {
             if matches!(self.kind, Shape::Raster) {

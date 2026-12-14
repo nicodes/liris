@@ -569,6 +569,8 @@ impl Document {
             width: layout.width,
             height: layout.height,
             fill: args.fill,
+            fill_token: None,
+            stroke_token: None,
             gradient: None,
             fill_rule: FillRule::Nonzero,
             stroke: default_stroke(),
@@ -633,9 +635,9 @@ impl Document {
         let layer = &mut self.layers[index];
         layer.d = Some(layout.path);
         layer.typography = Some(text);
-        layer.fill = args.fill;
+        layer.write_solid_paint(crate::PaintField::Fill, args.fill);
         layer.gradient = None;
-        layer.stroke = default_stroke();
+        layer.write_solid_paint(crate::PaintField::Stroke, default_stroke());
         layer.stroke_width = default_stroke_width();
         layer.stroke_style = StrokeStyle::default();
         layer.fill_rule = FillRule::Nonzero;
@@ -723,7 +725,7 @@ impl Document {
             return Err(format!("layer {id:?} is not editable text"));
         }
         if empty {
-            layer.stroke = default_stroke();
+            layer.write_solid_paint(crate::PaintField::Stroke, default_stroke());
         }
         Ok(())
     }

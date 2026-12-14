@@ -14088,3 +14088,107 @@ fn canvas_export_prototype_writes_all_boards_without_overwrite() {
     assert!(!workspace.0.join("missing.html").exists());
     assert_eq!(canvas(&["inspect", PROJECT]), before);
 }
+
+#[test]
+fn canvas_color_tokens_report_usage_and_keep_native_paint() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "50", "--height", "50"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"create","id":"button","kind":"rectangle","x":0,"y":0,"width":20,"height":10}]"#,
+    ]);
+    assert_eq!(canvas(&["colors", PROJECT])["color_tokens"], json!([]));
+    canvas(&[
+        "add-color",
+        PROJECT,
+        "accent",
+        "--value",
+        "#3167ab",
+        "--name",
+        "Accent",
+    ]);
+    canvas(&[
+        "bind-color",
+        PROJECT,
+        "button",
+        "--field",
+        "fill",
+        "--token",
+        "accent",
+        "--if-revision",
+        "2",
+    ]);
+    let listed = canvas(&["colors", PROJECT]);
+    assert_eq!(listed["revision"], 3);
+    assert_eq!(
+        listed["usage"]["accent"],
+        json!([{"id":"button","field":"fill"}])
+    );
+    let layer = || workspace.ok(&["inspect", PROJECT, "button"]);
+    assert_eq!(layer()["fill_token"], "accent");
+    workspace.ok(&["set", PROJECT, "button", "--locked", "true"]);
+    canvas(&[
+        "set-color",
+        PROJECT,
+        "accent",
+        "--value",
+        "#aabbcc",
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(
+        layer()["fill"].as_str().unwrap().to_ascii_lowercase(),
+        "#aabbcc"
+    );
+    workspace.workspace_fails(
+        "canvas",
+        &["unbind-color", PROJECT, "button", "--field", "fill"],
+    );
+    workspace.workspace_fails(
+        "canvas",
+        &["set-color", PROJECT, "accent", "--value", "#1234"],
+    );
+    workspace.workspace_fails(
+        "canvas",
+        &["remove-color", PROJECT, "accent", "--if-revision", "4"],
+    );
+    assert_eq!(canvas(&["colors", PROJECT])["revision"], 5);
+    workspace.ok(&["set", PROJECT, "button", "--locked", "false"]);
+    workspace.ok(&["set", PROJECT, "button", "--fill", "#ABC"]);
+    assert_eq!(layer()["fill_token"], "accent");
+    workspace.ok(&["set", PROJECT, "button", "--fill", "#000000"]);
+    assert!(layer().get("fill_token").is_none());
+    canvas(&[
+        "bind-color",
+        PROJECT,
+        "button",
+        "--field",
+        "fill",
+        "--token",
+        "accent",
+    ]);
+    canvas(&["unbind-color", PROJECT, "button", "--field", "fill"]);
+    assert!(layer().get("fill_token").is_none());
+    assert_eq!(
+        layer()["fill"].as_str().unwrap().to_ascii_lowercase(),
+        "#aabbcc"
+    );
+    canvas(&[
+        "bind-color",
+        PROJECT,
+        "button",
+        "--field",
+        "fill",
+        "--token",
+        "accent",
+    ]);
+    canvas(&["remove-color", PROJECT, "accent"]);
+    assert!(layer().get("fill_token").is_none());
+    assert_eq!(
+        layer()["fill"].as_str().unwrap().to_ascii_lowercase(),
+        "#aabbcc"
+    );
+    assert_eq!(canvas(&["colors", PROJECT])["color_tokens"], json!([]));
+}

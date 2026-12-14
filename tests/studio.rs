@@ -7913,3 +7913,71 @@ fn studio_can_download_pinned_prototype_html_with_cli_parity() {
         .assert_status(400);
     assert_eq!(studio.get("/state").json(), state);
 }
+
+#[test]
+fn studio_canvas_color_tokens_share_guarded_cli_and_native_edits() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"box","kind":"rectangle","x":5,"y":5,"width":10,"height":10,"stroke_width":2},
+        {"op":"add_color","id":"ink","value":"#123456"},
+        {"op":"bind_color","id":"box","field":"stroke","token":"ink"},
+        {"op":"set","id":"box","visible":false,"locked":true}
+    ]})).assert_status(200);
+    let before = studio.get("/state").json();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_color","id":"ink","value":"#abcdef"},
+                {"op":"unbind_color","id":"box","field":"stroke"}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), before);
+    let cli = workspace
+        .liris()
+        .args([
+            "canvas",
+            "set-color",
+            "main.json",
+            "ink",
+            "--value",
+            "#abcdef",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let after = studio.get("/state").json();
+    assert_eq!(after["revision"], 2);
+    assert_eq!(after["layers"][0]["stroke_token"], "ink");
+    assert_eq!(
+        after["layers"][0]["stroke"]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase(),
+        "#abcdef"
+    );
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"remove_color","id":"ink"}]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[{"op":"remove_color","id":"ink"}]}),
+        )
+        .assert_status(200);
+    let removed = studio.get("/state").json();
+    assert!(removed["layers"][0].get("stroke_token").is_none());
+    assert_eq!(removed["layers"][0]["stroke"], after["layers"][0]["stroke"]);
+}

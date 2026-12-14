@@ -2076,7 +2076,7 @@ function fillEditor(layer) {
   const gradient = draft?.gradient ?? layer.gradient
   const stale = draft && draft.revision !== doc.revision
   const validation = gradientStatus(draft)
-  return `<section class="block fill-editor" aria-label="Fill"><h3>Fill</h3>
+  return `<section class="block fill-editor" aria-label="Fill"><h3>Fill</h3>${paintTokenTag(layer,'fill')}
     <form data-gradient-form="${layer.id}" data-revision="${draft?.revision ?? doc.revision}">
       <fieldset ${layer.locked ? 'disabled' : ''}>
         <label class="gradient-field" for="fill-kind">Type<select id="fill-kind" name="kind">
@@ -2948,7 +2948,7 @@ function properties(layer) {
     <div class="pair">${field(layer, 'x', 'X')}${field(layer, 'y', 'Y')}</div>
     <div class="pair">${field(layer, 'width', 'W', 'min="0.001"')}${field(layer, 'height', 'H', 'min="0.001"')}</div></div>
     ${affineEditor(layer)}
-    ${raster || layer.stroke === undefined ? '' : `<div class="block"><h3>Stroke</h3>${paint(layer, 'stroke', 'Stroke')}
+    ${raster || layer.stroke === undefined ? '' : `<div class="block"><h3>Stroke</h3>${paintTokenTag(layer,'stroke')}${paint(layer, 'stroke', 'Stroke')}
     <div class="pair">${field(layer, 'stroke_width', 'Width', 'min="0.001"')}</div>
     ${mode === 'draw' ? strokeStyleForm(layer) : ''}</div>`}`
 }
@@ -3377,6 +3377,247 @@ function setupPrototypePreview() {
   new ResizeObserver(fitPrototypePreview).observe($('#prototype-preview-viewport'))
 }
 
+const projectColorDrafts = new Map(), projectColorBindingDrafts = new Map()
+let projectColorPick, projectColorLayer, projectColorField = 'fill', projectColorsOpen = false, projectColorError = ''
+const projectColorHex = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i
+const projectColorId = /^[a-z_][a-z0-9_.-]*$/i
+const projectColors = () => doc.color_tokens ?? []
+const colorBindingKey = (layer,field) => JSON.stringify([layer,field])
+function projectColorUsage() {
+  const usage = new Map()
+  for (const layer of doc.layers) {
+    for (const id of [layer.fill_token,layer.stroke_token]) {
+      if (id) usage.set(id,(usage.get(id) ?? 0)+1)
+    }
+  }
+  return usage
+}
+
+window.addEventListener('beforeunload',event=>{
+  if (!projectColorDrafts.size && !projectColorBindingDrafts.size) return
+  event.preventDefault()
+  event.returnValue = ''
+})
+
+function paintTokenTag(layer,field) {
+  if (mode !== 'draw') return ''
+  const token = projectColors().find(item=>item.id===layer[field+'_token'])
+  return token ? `<p class="paint-token-tag"><span style="--token-color:${projectColorHex.test(token.value)?token.value:'#808080'}"></span>
+    Linked to ${escape(token.name)}</p>` : ''
+}
+
+function defaultProjectColorId() {
+  let number = 1
+  const ids = new Set(projectColors().map(token=>token.id))
+  while (ids.has('color-'+number)) number++
+  return 'color-'+number
+}
+
+function projectColorBindingOptions(colors) {
+  const eligible = doc.layers.filter(layer=>layer.kind!=='raster')
+  const layer = eligible.find(layer=>layer.id===(projectColorLayer ?? doc.selection)) ?? eligible[0]
+  if (!layer) return '<p class="muted">Add vector artwork to link a fill or stroke.</p>'
+  const field = projectColorField, saved = layer[field+'_token']
+  const draft = projectColorBindingDrafts.get(colorBindingKey(layer.id,field))
+  const token = draft?.token ?? saved ?? ''
+  const stale = draft && draft.revision!==doc.revision
+  const locked = lockedNodes.has(layer.id)
+  return `<form id="project-color-binding" data-id="${escape(layer.id)}" data-field="${field}" data-revision="${draft?.revision ?? doc.revision}">
+    <h4>Link a paint</h4>
+    <div class="project-color-pair">
+      <label class="project-color-field">Layer<select id="project-color-layer">
+        ${eligible.map(item=>`<option value="${escape(item.id)}" ${item.id===layer.id?'selected':''}>${escape(title(item))}</option>`).join('')}
+      </select></label>
+      <label class="project-color-field">Paint<select id="project-color-field">
+        <option value="fill" ${field==='fill'?'selected':''}>Fill</option><option value="stroke" ${field==='stroke'?'selected':''}>Stroke</option>
+      </select></label>
+    </div>
+    <label class="project-color-field">Project color<select id="project-color-bind-token" name="token" required ${locked?'disabled':''}>
+      <option value="">Choose a color</option>
+      ${token && !colors.some(item=>item.id===token)?'<option value="" selected disabled>Color was removed</option>':''}
+      ${colors.map(item=>`<option value="${escape(item.id)}" ${token===item.id?'selected':''}>${escape(item.name)}</option>`).join('')}
+    </select></label>
+    <div class="project-color-actions">
+      <button type="submit" id="project-color-bind" ${locked || !token || token===saved || stale?'disabled':''}>Link paint</button>
+      <button type="button" id="project-color-unbind" data-action="project-color-unbind" ${locked || !saved || draft?'disabled':''}>Unlink</button>
+      <button type="button" id="project-color-bind-discard" data-action="project-color-bind-discard" ${draft?'':'hidden'}>Discard</button>
+      ${stale?'<button type="button" id="project-color-bind-review" data-action="project-color-bind-review">Review latest</button>':''}
+    </div>
+    ${field==='fill' && layer.gradient && !locked ? '<p class="muted">Linking this fill replaces its gradient with a solid color.</p>' : ''}
+    ${locked?'<p class="muted">Unlock this layer to change its links.</p>':stale?`<p class="muted" role="status">Saved link ${escape(colors.find(item=>item.id===saved)?.name ?? 'None')}. Review before applying.</p>`:''}
+  </form>`
+}
+
+function missingProjectColorDrafts(colors = projectColors()) {
+  const ids = new Set(colors.map(item=>item.id))
+  return {colors:[...projectColorDrafts.keys()].filter(id=>id && !ids.has(id)),
+    links:[...projectColorBindingDrafts].filter(([key,draft])=>!layers.has(JSON.parse(key)[0]) ||
+      draft.token && !ids.has(draft.token)).map(([key])=>key)}
+}
+
+function projectColorsInspector() {
+  const colors = projectColors()
+  const retained = projectColorPick === '' || colors.some(token=>token.id===projectColorPick) || projectColorDrafts.has(projectColorPick)
+  const id = retained ? projectColorPick : colors[0]?.id ?? ''
+  const saved = colors.find(item=>item.id===id), draft = projectColorDrafts.get(id)
+  const missing = Boolean(id && !saved), stale = draft && draft.revision!==doc.revision
+  const fields = {...(saved || {id:defaultProjectColorId(),name:'',value:'#3167ab'}),...draft?.fields}
+  const color = projectColorHex.test(fields.value) ? fields.value : '#808080'
+  const picker = color.length===4 ? '#'+[...color.slice(1)].map(digit=>digit+digit).join('') : color
+  const usages = projectColorUsage(), usage = usages.get(id) ?? 0
+  const recovery = missingProjectColorDrafts(colors)
+  return `<details class="block canvas-colors" ${projectColorsOpen?'open':''}>
+    <summary id="project-color-summary">Project colors <span>${colors.length || ''}</span></summary>
+    ${colors.length?`<div class="project-color-swatches" role="group" aria-label="Project color swatches">
+      ${colors.map(item=>`<button type="button" data-action="project-color-pick:${escape(item.id)}"
+        aria-label="${escape(item.name)}" aria-pressed="${id===item.id}"
+        title="${escape(item.name)} · ${usages.get(item.id) ?? 0} linked paints"
+        style="--token-color:${projectColorHex.test(item.value)?item.value:'#808080'}"></button>`).join('')}
+    </div>`:''}
+    <div class="project-color-token-row">
+      <label class="project-color-field">Color<select id="project-color-token">
+        <option value="">New color</option>
+        ${colors.map(item=>`<option value="${escape(item.id)}" ${item.id===id?'selected':''}>${escape(item.name)}</option>`).join('')}
+        ${missing?'<option disabled selected>Removed color</option>':''}
+      </select></label>
+      <button type="button" id="project-color-new" data-action="project-color-new">New</button>
+    </div>
+    <form id="project-color-form" data-id="${escape(id)}" data-revision="${draft?.revision ?? doc.revision}">
+      <div class="project-color-pair">
+        <label class="project-color-field">ID<input id="project-color-id" name="tokenId" value="${escape(fields.id)}" spellcheck="false" ${id?'readonly':'required'}></label>
+        <label class="project-color-field">Name<input id="project-color-name" name="name" value="${escape(fields.name)}" placeholder="Optional"></label>
+      </div>
+      <div class="project-color-value-row">
+        <label class="project-color-field">Hex color<input type="text" id="project-color-value" name="value" value="${escape(fields.value)}" maxlength="7" spellcheck="false" required></label>
+        <input type="color" id="project-color-picker" value="${picker}" aria-label="Pick project color">
+      </div>
+      ${saved ? `<p class="muted project-color-usage">${usage} linked ${usage===1?'paint':'paints'}.${usage?' Removing this color keeps the saved paint values.':''}</p>` : ''}
+      <div class="project-color-actions">
+        <button type="submit" id="project-color-save" ${missing || stale || saved&&!draft?'disabled':''}>${saved?'Save color':'Add color'}</button>
+        ${saved?`<button type="button" id="project-color-remove" data-action="project-color-remove" title="Keeps each linked paint’s current color" ${draft?'disabled':''}>Remove</button>`:''}
+        <button type="button" id="project-color-discard" data-action="project-color-discard" ${draft||missing?'':'hidden'}>Discard</button>
+        ${stale&&!missing?'<button type="button" id="project-color-review" data-action="project-color-review">Review latest</button>':''}
+      </div>
+      ${stale&&saved?`<p class="muted" role="status">Saved color ${escape(saved.name)} ${escape(saved.value)}. Review before applying.</p>`:''}
+      ${missing?'<p class="muted">This color was removed. Discard the draft before adding it again.</p>':''}
+    </form>
+    ${colors.length?projectColorBindingOptions(colors):''}
+    ${recovery.colors.length || recovery.links.length ? '<button type="button" data-action="project-color-discard-missing">Discard unavailable drafts</button>' : ''}
+    <p id="project-color-status" class="muted" role="status" ${projectColorError?'':'hidden'}>${escape(projectColorError)}</p>
+  </details>`
+}
+
+function updateProjectColorDraft(input) {
+  if (!input.closest('.canvas-colors')) return false
+  if (busy || mode !== 'canvas') return true
+  if (['project-color-token','project-color-layer','project-color-field'].includes(input.id)) {
+    if (input.id==='project-color-token') projectColorPick=input.value
+    if (input.id==='project-color-layer') projectColorLayer=input.value
+    if (input.id==='project-color-field') projectColorField=input.value
+    projectColorError=''
+    panels()
+    return true
+  }
+  const form = input.form
+  if (form?.id==='project-color-form') {
+    const {id,revision}=form.dataset, draft = projectColorDrafts.get(id) ?? {revision:Number(revision),fields:{}}
+    if (input.id==='project-color-picker') {
+      form.elements.value.value=input.value
+      input=form.elements.value
+    }
+    if (!['tokenId','name','value'].includes(input.name)) return true
+    draft.fields[input.name==='tokenId'?'id':input.name]=input.value
+    projectColorDrafts.set(id,draft)
+    $('#project-color-discard').hidden=false
+    const remove=$('#project-color-remove')
+    if(remove) remove.disabled=true
+    $('#project-color-save').disabled=draft.revision!==doc.revision || Boolean(id&&!projectColors().some(token=>token.id===id))
+    if(input.name==='value' && projectColorHex.test(input.value))
+      $('#project-color-picker').value=input.value.length===4?'#'+[...input.value.slice(1)].map(ch=>ch+ch).join(''):input.value
+  } else if (form?.id==='project-color-binding' && input.name==='token') {
+    const {id,field,revision}=form.dataset,key=colorBindingKey(id,field)
+    const draft=projectColorBindingDrafts.get(key) ?? {revision:Number(revision)}
+    draft.token=input.value
+    projectColorBindingDrafts.set(key,draft)
+    $('#project-color-bind-discard').hidden=false
+    $('#project-color-unbind').disabled=true
+    $('#project-color-bind').disabled=!input.value || draft.revision!==doc.revision ||
+      layers.get(id)?.[field+'_token']===input.value
+  }
+  projectColorError=''
+  $('#project-color-status').hidden=true
+  return true
+}
+
+async function applyProjectColor(form, remove = false) {
+  if (mode!=='canvas' || busy || drag || !form) return
+  const id=form.dataset.id, revision=Number(form.dataset.revision)
+  if (revision!==doc.revision) return
+  let change, draftKey
+  const binding=form.getAttribute('id')==='project-color-binding'
+  if (binding) {
+    const field=form.dataset.field, layer=layers.get(id), token=form.elements.token.value
+    if (!layer || lockedNodes.has(id) || (!remove && !projectColors().some(item=>item.id===token))) return
+    draftKey=colorBindingKey(id,field)
+    change=remove?{op:'unbind_color',id,field}:{op:'bind_color',id,field,token}
+  } else {
+    draftKey=id
+    const saved=projectColors().find(token=>token.id===id)
+    if (id && !saved) return
+    if (remove) change={op:'remove_color',id}
+    else {
+      const nextId=id||form.elements.namedItem('tokenId').value.trim(), value=form.elements.value.value.trim(), name=form.elements.name.value.trim()
+      if (!projectColorId.test(nextId) || !projectColorHex.test(value) || !id && projectColors().some(token=>token.id===nextId)) {
+        projectColorError='Use a unique ID beginning with a letter or underscore, and a hex color such as #3167ab.'
+        panels()
+        return
+      }
+      if (validateNodeAppearance({name})) {
+        projectColorError='Use up to 512 UTF-8 bytes in the color name without control characters.'
+        panels()
+        return
+      }
+      change=id?{op:'set_color',id,...projectColorDrafts.get(id)?.fields}:{op:'add_color',id:nextId,value,...(name?{name}:{})}
+      if (change.value!==undefined) change.value=value
+      if (change.name!==undefined) change.name=name
+    }
+  }
+  projectColorError=''
+  if(await apply([change],revision,error=>{projectColorError=error})) {
+    if(binding) projectColorBindingDrafts.delete(draftKey)
+    else {
+      projectColorDrafts.delete(draftKey)
+      projectColorPick=remove?undefined:change.id
+    }
+  }
+  if(mode==='canvas') panels()
+}
+
+function projectColorAction(action,value,control) {
+  if(mode!=='canvas'||busy)return
+  const form=control.closest('form'), id=form?.dataset.id
+  if(action==='project-color-pick'||action==='project-color-new') projectColorPick=action==='project-color-new'?'':value
+  else if(action==='project-color-remove'||action==='project-color-unbind') {applyProjectColor(form,true);return}
+  else if(action==='project-color-discard') {projectColorDrafts.delete(id);if(!projectColors().some(token=>token.id===id)) projectColorPick=undefined}
+  else if(action==='project-color-review') {
+    const draft=projectColorDrafts.get(id)
+    if(draft) draft.revision=doc.revision
+  } else if(action==='project-color-bind-review'||action==='project-color-bind-discard') {
+    const key=colorBindingKey(id,form.dataset.field), draft=projectColorBindingDrafts.get(key)
+    if(action==='project-color-bind-discard') projectColorBindingDrafts.delete(key)
+    else if(draft) draft.revision=doc.revision
+  } else if(action==='project-color-discard-missing') {
+    const missing = missingProjectColorDrafts()
+    for (const key of missing.links) projectColorBindingDrafts.delete(key)
+    for (const id of missing.colors) projectColorDrafts.delete(id)
+    if (missing.colors.includes(projectColorPick)) projectColorPick=undefined
+  }
+  projectColorError=''
+  panels()
+  if(action==='project-color-new') $('#project-color-id')?.focus()
+  if(action==='project-color-pick') $('#project-color-token')?.focus()
+}
+
 function boardInspector(board) {
   const boards = artboards(), index = boards.findIndex(item => item.id === board.id), last = boards.length - 1
   const draft = boardDrafts.get(board.id)
@@ -3388,6 +3629,7 @@ function boardInspector(board) {
   const ordinal = (key, glyph, label, disabled) =>
     button(key, glyph, label).replace('<button ', disabled ? '<button disabled ' : '<button ')
   return `<div class="panelhead"><h3>Artboard</h3>${button('add-board', 'plus', 'Add artboard')}</div>
+    ${projectColorsInspector()}
     ${prototypeEditor(board)}
     <section class="block board-editor">
       <div class="line board-editor-name">${icon('frame')}<strong>${escape(board.name)}</strong><span class="spacer"></span>
@@ -4386,7 +4628,7 @@ function chooseTimelineZip(opener) {
 }
 
 function hasMediaImportDrafts() {
-  return [boardDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
+  return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts].some(drafts => drafts.size > 0)
     || Boolean(adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft)
 }
@@ -14120,6 +14362,9 @@ function panels() {
   const adjustmentForm = focused?.closest('[data-raster-adjust]')
   const adjustmentFocus = adjustmentForm ? focused.id || focused.value : null
   const hintFocus = focused?.id === 'video-keep-area' ? focused.id : focused?.closest('[data-video-hints], [data-video-path]') && focused.id
+  const colorDetails = right.querySelector('.canvas-colors')
+  if (colorDetails) projectColorsOpen = colorDetails.open
+  const colorFocus = focused?.closest('.canvas-colors') && focused.id
   const prototypeDetails = right.querySelector('.canvas-prototype')
   if (prototypeDetails) prototypeSections.set(prototypeDetails.dataset.prototypeBoard,prototypeDetails.open)
   const prototypeFocus = focused?.closest('.canvas-prototype') && focused.id
@@ -14236,6 +14481,7 @@ function panels() {
   }
   if (frameFocus) $('#' + frameFocus)?.focus({preventScroll:true})
   if (prototypeFocus) $('#' + prototypeFocus)?.focus({preventScroll:true})
+  if (colorFocus) $('#' + colorFocus)?.focus({preventScroll:true})
   if (hintFocus) $('#' + hintFocus)?.focus({preventScroll: true})
   if (linkPickerLayer && $('#video-link')?.dataset.layerId === linkPickerLayer) {
     $('#video-link-clip')?.focus({preventScroll: true})
@@ -15901,7 +16147,7 @@ document.addEventListener('paste', event => {
 })
 
 document.addEventListener('input', event => {
-  if (editPrototypeField(event.target) || rememberCanvasFrameItem(event.target) || rememberCanvasFrame(event.target)) return
+  if (updateProjectColorDraft(event.target) || editPrototypeField(event.target) || rememberCanvasFrameItem(event.target) || rememberCanvasFrame(event.target)) return
   if (event.target.id === 'photo-mask-feather-slider') {
     const slider = event.target
     $('#photo-mask-feather').value = slider.value
@@ -16032,6 +16278,11 @@ document.addEventListener('submit', async event => {
       boardDrafts.delete(board.id)
       panels()
     }
+    return
+  }
+  if (form.matches('#project-color-form,#project-color-binding')) {
+    event.preventDefault()
+    applyProjectColor(form)
     return
   }
   if (form.id === 'prototype-form') {
@@ -16480,6 +16731,7 @@ document.addEventListener('click', async event => {
     syncArrange()
     $('#arrange-apply:not(:disabled), #arrange-operation')?.focus({preventScroll: true})
   } else if (action === 'canvas-frame-create') createCanvasFrame()
+  else if (action.startsWith('project-color-')) projectColorAction(action,value,control)
   else if (action === 'prototype-preview') startPrototypePreview(control)
   else if (action === 'prototype-download') downloadPrototypePlayer()
   else if (['prototype-clear','prototype-discard','prototype-review','prototype-discard-missing'].includes(action)) prototypeAuthorAction(action)
@@ -16971,7 +17223,7 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
-const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input:not(#canvas-frame-wrap), textarea, select:not(#video-link-clip,#canvas-frame-item-member,#canvas-frame-lines,#prototype-layer,#prototype-action,#prototype-target)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
+const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input:not(#canvas-frame-wrap), textarea, select:not(#video-link-clip,#canvas-frame-item-member,#canvas-frame-lines,#prototype-layer,#prototype-action,#prototype-target,#project-color-token,#project-color-layer,#project-color-field,#project-color-bind-token)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
 
 async function refresh() {
   if (busy || drag || videoPathDrag || polling || document.hidden || editingField()) return

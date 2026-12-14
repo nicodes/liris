@@ -301,6 +301,7 @@ fn set_pose(
     layer.width = width;
     layer.height = height;
     layer.fill = fill;
+    layer.fill_token = None;
     layer.view_width = d.as_ref().map(|_| width);
     layer.view_height = d.as_ref().map(|_| height);
     layer.d = d;

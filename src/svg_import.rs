@@ -816,6 +816,8 @@ fn to_layer(
             || paint.fill.clone(),
             |gradient| gradient.stops()[0].color.clone(),
         ),
+        fill_token: None,
+        stroke_token: None,
         gradient,
         fill_rule: paint.fill_rule,
         stroke: stroke.to_owned(),

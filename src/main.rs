@@ -946,6 +946,29 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "OUTPUT.html|- [--start BOARD]",
             "drawing.json preview.html --start main".into(),
         ),
+        "colors" => (vec![],vec![],"","drawing.json".into()),
+        "add-color" => (
+            vec![argument("id","new-color-token-id",true)],
+            vec![option("value","#RGB|#RRGGBB",true),option("name","string",false)],
+            "ID --value HEX [--name NAME]","drawing.json accent --value '#3167ab' --name Accent".into(),
+        ),
+        "set-color" => (
+            vec![argument("id","color-token-id",true)],
+            vec![option("value","#RGB|#RRGGBB",false),option("name","string",false)],
+            "ID [--name NAME] [--value HEX]","drawing.json accent --value '#369'".into(),
+        ),
+        "remove-color" => (
+            vec![argument("id","color-token-id",true)],vec![],"ID","drawing.json accent".into(),
+        ),
+        "bind-color" => (
+            vec![layer()],
+            vec![option("field","fill|stroke",true),option("token","color-token-id",true)],
+            "LAYER --field fill|stroke --token ID","drawing.json button --field fill --token accent".into(),
+        ),
+        "unbind-color" => (
+            vec![layer()],vec![option("field","fill|stroke",true)],
+            "LAYER --field fill|stroke","drawing.json button --field fill".into(),
+        ),
         "set-keep-area" => (
             vec![layer()],
             vec![option("enabled","boolean",true)],
@@ -1280,6 +1303,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "import"
             | "selection"
             | "inspect"
+            | "colors"
             | "bounds"
             | "points"
             | "export"
@@ -1311,6 +1335,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "set-board"
             | "set-frame"
             | "set-frame-item"
+            | "set-color"
             | "set-clip"
             | "set-paragraph"
             | "set-mesh"
@@ -1502,6 +1527,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 json!([{"op":"clear_frame_item","id":"card"}])
             };
             description["frame_item"] = help;
+        }
+        "colors" | "add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color" => {
+            description["color_tokens"] = canvas::color_help();
         }
         "export-prototype" => {
             description["prototype_export"] = canvas::prototype_export_help();
@@ -2286,6 +2314,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "clear_frame_item",
                 "set_interaction",
                 "clear_interaction",
+                "add_color",
+                "set_color",
+                "remove_color",
+                "bind_color",
+                "unbind_color",
                 "align",
                 "distribute",
                 "set_timeline",
@@ -2502,6 +2535,7 @@ fn help(workspace: Workspace) -> Value {
         help["frame_items"] = canvas::frame_item_help();
         help["prototype"] = canvas::prototype_help();
         help["prototype_export"] = canvas::prototype_export_help();
+        help["color_tokens"] = canvas::color_help();
         help["coordinates"] =
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
@@ -2835,6 +2869,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("align" | "distribute", _) => arrange_cli::parse(op, a)?,
         ("set-interaction" | "clear-interaction", _) => canvas::interaction(op, a)?,
+        ("add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color", _) => {
+            canvas::color_change(op, a)?
+        }
         ("fit-board", [id]) => json!({"id":id}),
         ("fit-board", [id, flag, target]) if flag == "--target" => json!({"id":id,"target":target}),
         ("fit-board", _) => {
@@ -3233,6 +3270,10 @@ fn run() -> Result<Option<Value>> {
             | "fit-board"
             | "set-frame"
             | "set-frame-item"
+            | "add-color"
+            | "set-color"
+            | "bind-color"
+            | "unbind-color"
             | "add-paragraph"
             | "set-paragraph"
             | "merge"
@@ -3308,6 +3349,7 @@ fn run() -> Result<Option<Value>> {
         || matches!(
             op.as_str(),
             "selection"
+                | "colors"
                 | "inspect"
                 | "bounds"
                 | "points"
@@ -3463,6 +3505,7 @@ fn run() -> Result<Option<Value>> {
         }
         let document = snapshot.document.inspect();
         return match (op.as_str(), args) {
+            ("colors", []) => Ok(Some(canvas::colors(&snapshot))),
             ("inspect", []) => {
                 let mut info = document;
                 info["revision"] = json!(revision);

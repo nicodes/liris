@@ -535,9 +535,9 @@ impl Document {
                     unreachable!()
                 };
                 let mut layer = self.layers.remove(layer_index);
-                layer.fill = "none".into();
+                layer.write_solid_paint(crate::PaintField::Fill, "none".into());
                 layer.gradient = None;
-                layer.stroke = "none".into();
+                layer.write_solid_paint(crate::PaintField::Stroke, "none".into());
                 self.layers.insert(back, layer);
                 let group = &mut self.groups[index];
                 group.members.remove(position);

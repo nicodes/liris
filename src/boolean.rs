@@ -88,6 +88,8 @@ impl Document {
             width: path.width,
             height: path.height,
             fill: paint.fill.clone(),
+            fill_token: paint.fill_token.clone(),
+            stroke_token: paint.stroke_token.clone(),
             gradient: None,
             fill_rule: paint.fill_rule,
             stroke: paint.stroke.clone(),

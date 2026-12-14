@@ -1809,3 +1809,21 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   margin:0;min-height:30px;font-size:11px;gap:5px;padding:5px 7px}
 #prototype-download{border:1px solid var(--line);background:var(--input)}
 .prototype-download-help,#prototype-download-status{font-size:10px;line-height:1.35;margin:5px 0}
+
+.canvas-colors summary{cursor:pointer;font-size:12px;font-weight:650}
+.canvas-colors summary span{float:right;color:var(--muted);font-size:11px}
+.project-color-swatches{display:flex;gap:5px;flex-wrap:wrap;max-height:76px;overflow:auto;margin:7px 0}
+.project-color-swatches button{width:22px;height:22px;padding:0;background:var(--token-color);border:1px solid #8888a0;border-radius:4px}
+.project-color-swatches button[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:-2px}
+.project-color-token-row,.project-color-value-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;align-items:end;margin:5px 0}
+.project-color-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin:5px 0}
+.project-color-field{display:grid;gap:2px;color:var(--muted);min-width:0;font-size:11px}
+.project-color-field :is(input,select){width:100%;min-width:0;padding:5px 4px;border:1px solid var(--line);border-radius:5px;color:var(--ink);background:var(--input);font:inherit}
+#project-color-picker{width:31px;height:28px;padding:1px;border:1px solid var(--line);border-radius:4px;background:var(--input)}
+.project-color-actions{display:flex;gap:4px;flex-wrap:wrap;margin:6px 0}
+.project-color-actions button,#project-color-new{font-size:11px;padding:5px 7px;min-height:28px}
+#project-color-binding{margin-top:9px;border-top:1px solid var(--line);padding-top:6px}
+#project-color-binding h4{margin:0}
+.project-color-usage,#project-color-status{font-size:10px;margin:4px 0}
+.paint-token-tag{font-size:11px;color:var(--muted);display:flex;gap:5px;align-items:center;margin:4px 0}
+.paint-token-tag span{width:11px;height:11px;border:1px solid var(--line);border-radius:3px;background:var(--token-color)}

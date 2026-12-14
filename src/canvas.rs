@@ -24,6 +24,12 @@ pub(super) const VERBS: &[&str] = &[
     "clear-interaction",
     "preview",
     "export-prototype",
+    "colors",
+    "add-color",
+    "set-color",
+    "remove-color",
+    "bind-color",
+    "unbind-color",
     "align",
     "distribute",
     "add-text",
@@ -617,4 +623,89 @@ pub(super) fn export_prototype(snapshot: &Snapshot, args: &[String]) -> Result<O
     Ok(Some(
         json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":"html"}),
     ))
+}
+
+pub(super) fn color_help() -> Value {
+    json!({
+        "state":"color_tokens, layers[].fill_token, layers[].stroke_token",
+        "list_response":{"revision":"integer","color_tokens":"array","usage":"token ID mapped to [{id,field}]"},
+        "fields":["fill","stroke"],
+        "value":"#RGB or #RRGGBB",
+        "behavior":"Editing a token updates bound paint, including on hidden or locked layers. Binding and unbinding require an unlocked layer. Different direct paint detaches the binding. Removing a token or unbinding retains the displayed paint.",
+        "examples":[
+            {"op":"add_color","id":"accent","name":"Accent","value":"#3167ab"},
+            {"op":"bind_color","id":"button","field":"fill","token":"accent"}
+        ]
+    })
+}
+
+pub(super) fn colors(snapshot: &Snapshot) -> Value {
+    use std::collections::BTreeMap;
+
+    let mut state = snapshot.document.inspect();
+    let tokens = state["color_tokens"]
+        .take()
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut usage: BTreeMap<&str, Vec<Value>> = tokens
+        .iter()
+        .filter_map(|token| token["id"].as_str().map(|id| (id, Vec::new())))
+        .collect();
+    for layer in state["layers"].as_array().into_iter().flatten() {
+        for (field, attribute) in [("fill", "fill_token"), ("stroke", "stroke_token")] {
+            if let Some(bindings) = layer[attribute].as_str().and_then(|id| usage.get_mut(id)) {
+                bindings.push(json!({"id":layer["id"],"field":field}));
+            }
+        }
+    }
+    json!({"revision":snapshot.revision,"color_tokens":tokens,"usage":usage})
+}
+
+pub(super) fn color_change(verb: &str, args: &[String]) -> Result<Value> {
+    let [id, flags @ ..] = args else {
+        return Err("Provide a token or layer ID".into());
+    };
+    if !flags.len().is_multiple_of(2) {
+        return Err("Provide a value for each color option".into());
+    }
+    let mut data = json!({"id":id});
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let value = pair[1].as_str();
+        let key = match (verb, flag) {
+            ("add-color" | "set-color", "--name") => "name",
+            ("add-color" | "set-color", "--value")
+                if matches!(value.len(), 4 | 7)
+                    && value.starts_with('#')
+                    && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit) =>
+            {
+                "value"
+            }
+            ("add-color" | "set-color", "--value") => {
+                return Err("--value requires #RGB or #RRGGBB".into());
+            }
+            ("bind-color" | "unbind-color", "--field") if matches!(value, "fill" | "stroke") => {
+                "field"
+            }
+            ("bind-color" | "unbind-color", "--field") => {
+                return Err("--field requires fill or stroke".into());
+            }
+            ("bind-color", "--token") => "token",
+            _ => return Err(format!("Unknown option {flag} for {verb}")),
+        };
+        if data.get(key).is_some() {
+            return Err(format!("Duplicate color option {flag}"));
+        }
+        data[key] = json!(value);
+    }
+    match verb {
+        "add-color" if data.get("value").is_none() => Err("add-color requires --value".into()),
+        "set-color" if flags.is_empty() => Err("set-color requires --name or --value".into()),
+        "bind-color" if data.get("token").is_none() => Err("bind-color requires --token".into()),
+        "bind-color" | "unbind-color" if data.get("field").is_none() => {
+            Err(format!("{verb} requires --field"))
+        }
+        _ => Ok(data),
+    }
 }

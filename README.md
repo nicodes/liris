@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ccb658554c3ba5fecb4003156b0c7dce32c8527e5fb3d1b69ab13845281d9542 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 15a5079f9e663f38ba5680b7dbc07acc42bfcdf2a407c3399cff01fe0824005a -->
 
 # Liris
 
@@ -367,6 +367,26 @@ liris canvas export-prototype tour.json tour.html --start main
 ```
 
 The CLI starts on the first board by default. Use `-` as the output for HTML on stdout. To export a specific revision, add `--if-revision N`. Each board renders at 1× with the ordinary PNG limits. The player supports up to 64 artboards, 64 million total output pixels and 32 MiB of HTML. Rendering also limits cumulative source image pixels to 240 million and generated SVG work to 256 MiB.
+
+## Reuse project colors
+
+In Canvas, open **Artboard → Project colors**. Add a color with a stable ID, a display name and a hex value. Choose a layer, its fill or stroke, and the project color to link. Draw shows the linked color beside the paint. Editing the project color updates every linked paint, including those on hidden and locked layers.
+
+Reuse the two buttons from the prototype example. Link both fills, check where the color is used, and change them together. Then unlink one and remove the color.
+
+```sh
+liris canvas add-color tour.json accent --name 'Primary button' --value '#3167ab'
+liris canvas bind-color tour.json open --field fill --token accent
+liris canvas bind-color tour.json home --field fill --token accent
+liris canvas colors tour.json
+liris canvas set-color tour.json accent --value '#62b694'
+liris canvas unbind-color tour.json home --field fill
+liris canvas remove-color tour.json accent
+```
+
+Use `--field stroke` for an outline. Colors accept `#RGB` or `#RRGGBB`. Name and value can change independently. To change a link, unlock the layer first. Replacing a linked paint with a different color detaches that paint. Unlinking or removing a color keeps the displayed value.
+
+A linked fill replaces a gradient. Applying a gradient detaches the fill. Duplicated layers inherit links. Shape keys still provide their own animated fills. SVG and PNG use the resolved paints. The native project retains the bindings.
 
 ## Render a PNG
 
