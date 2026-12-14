@@ -1,13 +1,13 @@
 use std::{
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::Path,
 };
 
 use liris::{
-    DOCX_IMPORT_MAX_BYTES, Document, GRID_MAX_CELLS, GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES,
-    GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_TOTAL_INPUT_BYTES, ProjectFile, Snapshot,
-    TXT_IMPORT_MAX_BYTES,
+    DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, Document, GRID_MAX_CELLS,
+    GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS,
+    GRID_MAX_TOTAL_INPUT_BYTES, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES,
 };
 use serde_json::{Value, json};
 
@@ -117,38 +117,78 @@ pub(super) fn new(args: &[String]) -> Result<Document> {
     Document::new_docs()
 }
 
+pub(super) const IMPORT_FORMATS: &[&str] = &["txt", "docx", "csv", "tsv"];
+pub(super) const EXPORT_FORMATS: &[&str] = &["txt", "md", "docx", "csv", "tsv"];
+pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
+pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";
+
+fn delimiter(format: &str) -> Option<Delimiter> {
+    match format {
+        "csv" => Some(Delimiter::Csv),
+        "tsv" => Some(Delimiter::Tsv),
+        _ => None,
+    }
+}
+
+fn extension(path: &str) -> Option<&'static str> {
+    let ext = Path::new(path).extension()?;
+    EXPORT_FORMATS
+        .iter()
+        .copied()
+        .find(|format| ext.eq_ignore_ascii_case(format))
+}
+
+fn check_delimited_extension(path: &str, format: &str) -> Result<()> {
+    if let Some(extension) = extension(path)
+        && extension != format
+        && (delimiter(extension).is_some() || delimiter(format).is_some())
+    {
+        return Err(format!(
+            "--format {format} conflicts with the .{extension} extension"
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
-    let (source, docx) = match args {
+    let (source, format) = match args {
         [source] => (
             source,
-            Path::new(source)
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("docx")),
+            extension(source)
+                .filter(|format| IMPORT_FORMATS.contains(format))
+                .unwrap_or("txt"),
         ),
         [source, flag, format]
-            if flag == "--format" && matches!(format.as_str(), "txt" | "docx") =>
+            if flag == "--format" && IMPORT_FORMATS.contains(&format.as_str()) =>
         {
-            (source, format == "docx")
+            (source, format.as_str())
         }
-        _ => return Err("Expected liris docs import PROJECT SOURCE|- [--format txt|docx]".into()),
+        _ => {
+            return Err(
+                "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|csv|tsv]".into(),
+            );
+        }
     };
+    check_delimited_extension(source, format)?;
     project
         .check_new_destination()
         .map_err(|error| error.to_string())?;
+    let limit = match format {
+        "docx" => DOCX_IMPORT_MAX_BYTES,
+        "txt" => TXT_IMPORT_MAX_BYTES,
+        _ => DELIMITED_IMPORT_MAX_BYTES,
+    };
     let read = |source: &mut dyn Read| -> Result<Vec<u8>> {
-        let limit = if docx {
-            DOCX_IMPORT_MAX_BYTES
-        } else {
-            TXT_IMPORT_MAX_BYTES
-        };
         let mut data = Vec::new();
         source
             .take((limit + 1) as u64)
             .read_to_end(&mut data)
             .map_err(|error| error.to_string())?;
         if data.len() > limit {
-            let format = if docx { "DOCX" } else { "TXT" };
-            return Err(format!("{format} input exceeds {limit} bytes"));
+            return Err(format!(
+                "{} input exceeds {limit} bytes",
+                format.to_ascii_uppercase()
+            ));
         }
         Ok(data)
     };
@@ -159,7 +199,9 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
             File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
         read(&mut file)?
     };
-    if docx {
+    if let Some(delimiter) = delimiter(format) {
+        Document::from_delimited(&bytes, delimiter, FIRST_SHEET_NAME)
+    } else if format == "docx" {
         Document::from_docx(&bytes)
     } else {
         Document::from_txt(&bytes)
@@ -255,33 +297,56 @@ pub(super) fn paragraph_index(value: &str) -> Result<u32> {
 }
 
 pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
-    let syntax = "Expected liris docs export PROJECT OUTPUT|- --format txt|md|docx";
-    let [target, flag, format] = args else {
+    let syntax =
+        "Expected liris docs export PROJECT OUTPUT|- [--format txt|md|docx|csv|tsv] [--sheet ID]";
+    let [target, flags @ ..] = args else {
         return Err(syntax.into());
     };
-    if flag != "--format" || !matches!(format.as_str(), "txt" | "md" | "docx") {
+    if !flags.len().is_multiple_of(2) {
         return Err(syntax.into());
+    }
+    let mut format = None;
+    let mut sheet = None;
+    for pair in flags.chunks_exact(2) {
+        match pair[0].as_str() {
+            "--format" if format.is_none() && EXPORT_FORMATS.contains(&pair[1].as_str()) => {
+                format = Some(pair[1].as_str());
+            }
+            "--sheet" if sheet.is_none() => sheet = Some(pair[1].as_str()),
+            _ => return Err(syntax.into()),
+        }
+    }
+    let format = format
+        .or_else(|| extension(target).filter(|name| delimiter(name).is_some()))
+        .ok_or(syntax)?;
+    check_delimited_extension(target, format)?;
+    let delimited = delimiter(format);
+    if sheet.is_some() && delimited.is_none() {
+        return Err("--sheet applies only to CSV and TSV output".into());
     }
 
     if target == "-" {
-        let bytes = match format.as_str() {
-            "docx" => snapshot.document.export_docx()?,
-            "md" => snapshot.document.export_md()?.into_bytes(),
-            _ => snapshot.document.export_txt()?.into_bytes(),
+        let bytes = if let Some(delimiter) = delimited {
+            snapshot.document.export_delimited(delimiter, sheet)?
+        } else {
+            match format {
+                "docx" => snapshot.document.export_docx()?,
+                "md" => snapshot.document.export_md()?.into_bytes(),
+                _ => snapshot.document.export_txt()?.into_bytes(),
+            }
         };
-        let mut stdout = io::stdout().lock();
-        stdout
-            .write_all(&bytes)
-            .and_then(|()| stdout.flush())
-            .map_err(|error| error.to_string())?;
-        return Ok(None);
+        return crate::write_binary_stdout(&bytes);
     }
 
     let path = Path::new(target);
-    let bytes = match format.as_str() {
-        "docx" => snapshot.write_docx(path),
-        "md" => snapshot.write_md(path),
-        _ => snapshot.write_txt(path),
+    let bytes = if let Some(delimiter) = delimited {
+        snapshot.write_delimited(path, delimiter, sheet)
+    } else {
+        match format {
+            "docx" => snapshot.write_docx(path),
+            "md" => snapshot.write_md(path),
+            _ => snapshot.write_txt(path),
+        }
     }
     .map_err(|error| error.to_string())?;
     Ok(Some(

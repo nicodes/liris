@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AnimationExport, AnimationOptions, Change, Document, DocumentData, DocumentView,
+    AnimationExport, AnimationOptions, Change, Delimiter, Document, DocumentData, DocumentView,
     animation_export::AnimationPlan,
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     raster::{AssetRecord, Assets, Placement},
@@ -112,6 +112,24 @@ impl Snapshot {
             .map_err(ProjectError::InvalidDocument)?;
         store(path, text.as_bytes(), false)?;
         Ok(text.len())
+    }
+
+    /// Writes one sheet's calculated values as CSV or TSV without replacing a file.
+    pub fn write_delimited(
+        &self,
+        path: &Path,
+        format: Delimiter,
+        sheet: Option<&str>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_delimited(format, sheet)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
     }
 
     /// Writes a Markdown export without replacing an existing file.
@@ -1035,6 +1053,40 @@ fn same_sequence_entry(first: &Metadata, second: &Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delimited_snapshot_export_is_sheet_specific_and_does_not_clobber() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("table.json"));
+        let original = file
+            .create(Document::from_delimited(b"2,4\n", Delimiter::Csv, "Source").unwrap())
+            .unwrap();
+        let changed = file.update(Some(0), batch(vec![
+            json!({"op":"add_sheet","id":"result","name":"Result"}),
+            json!({"op":"set_range","sheet":"result","start":"A1","values":[["=SEQUENCE(1,2,10,2)"]]}),
+        ])).unwrap();
+        let output = workspace.0.join("result.tsv");
+        assert_eq!(
+            changed
+                .write_delimited(&output, Delimiter::Tsv, Some("result"))
+                .unwrap(),
+            7
+        );
+        assert_eq!(fs::read(&output).unwrap(), b"10\t12\r\n");
+        assert!(matches!(
+            original.write_delimited(&output, Delimiter::Csv, None),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&output).unwrap(), b"10\t12\r\n");
+        let missing = workspace.0.join("missing.csv");
+        assert!(
+            changed
+                .write_delimited(&missing, Delimiter::Csv, Some("missing"))
+                .is_err()
+        );
+        assert!(!missing.exists());
+        assert_eq!(file.read().unwrap().revision, 1);
+    }
     use serde_json::json;
 
     struct TestDirectory(PathBuf);

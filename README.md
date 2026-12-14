@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 24efb2384f371606f2b78d318b0978d139407e41f5a0ca508130d0d51272a7be -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e0c50fcd7abc6bd3c3097876146e6fb07901997f7df43d9e9877824f69ec61e1 -->
 
 # Liris
 
@@ -624,6 +624,24 @@ The initial total in D4 is 15.75. The formula in F2 fills three rows and two col
 Use stable sheet IDs in commands. `read-range` returns a revision and rectangular rows with `null` for empty cells. `docs inspect` lists populated cells by address in `docs.sheets`. Each saved input has a calculated `value` or an `error`. An array's first cell reports `spill_range`, and the other cells have `spill_from` instead of an input. For batch writes, pass a rectangular JSON array to `--values` or read it from stdin with `--values -`. An empty string or JSON null clears a cell. Prefix text with an apostrophe to keep a literal such as `001` or `=A1`.
 
 Formulas support same-sheet A1 references, ranges, arithmetic, comparisons, concatenation with `&`, `SUM`, `MIN`, `MAX`, `COUNT`, `AVERAGE`, `IF`, `IFERROR` and `SEQUENCE`. The document can hold 16 sheets with addresses from A1 through IV65536. Each read or edit spans up to 16,384 cells. All sheets together can hold 16,384 populated cells including array outputs, with 4,096 UTF-8 bytes per input and 1 MiB each for total input and calculated text. Calculation depth and work are bounded. Sheets share project history with paragraphs and artwork. TXT, Markdown and DOCX exports contain only the paragraphs.
+
+### Open CSV or TSV and export a sheet
+
+Choose **Open CSV or TSV** from the project menu or **Docs → Sheets**. Each file opens as a new project with one sheet, `sheet-1`. **Export sheet** downloads the active sheet's saved values. The CLI uses the first sheet unless you pass `--sheet ID`.
+
+```sh
+printf 'Item,Units,Price,Total\r\n"Tea, iced",4,2.25,=B2*C2\r\n' > drinks.csv
+liris docs import drinks.json drinks.csv
+liris docs read-range drinks.json sheet-1 A1:D2
+liris docs set-cell drinks.json sheet-1 D2 --input '=B2*C2'
+liris docs export drinks.json drinks.tsv --sheet sheet-1
+liris docs export drinks.json - --format csv
+printf 'Name\tCount\nCup\t4\n' | liris docs import cups.json - --format tsv
+```
+
+D2 imports as literal text. Setting its input to the same expression in Liris makes it a formula, so the export contains 9. Delimited files store values and error codes. Keep the project to retain formulas and other sheets. Leading equals signs in imported text stay literal in Liris, but other spreadsheet apps may interpret them as formulas when opening an export. Plain numbers and booleans are recognized on import, so a field such as `001` becomes 1.
+
+Use UTF-8 files of up to 4 MiB. CSV detects commas, semicolons and tabs outside quoted fields and remembers the separator for CSV export. Check `csv_separator` in `docs inspect` to see which one was chosen. An initial separator directive such as `sep=;` overrides detection. TSV uses tabs. Enclose fields containing a separator or a line break in double quotes and double any quotation marks inside. Exports use CRLF line endings and include the rectangle from A1 through the last used row and column, up to 16,384 positions including blanks. File extensions select CSV or TSV. For a pipe, specify `--format csv` or `--format tsv`.
 
 ### Format part of a paragraph
 

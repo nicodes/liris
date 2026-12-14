@@ -4319,11 +4319,14 @@ fn docs_docx_interchange_supports_files_pipes_and_format_override() {
     let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
     let fail = |args: &[&str]| workspace.workspace_fails("docs", args);
     let info = docs(&["describe", "import"]);
-    assert_eq!(info["options"][0]["values"], json!(["txt", "docx"]));
+    assert_eq!(
+        info["options"][0]["values"],
+        json!(["txt", "docx", "csv", "tsv"])
+    );
     assert!(info["docx_scope"].as_str().unwrap().contains("direct bold"));
     assert_eq!(
         docs(&["describe", "export"])["options"][0]["values"],
-        json!(["txt", "md", "docx"])
+        json!(["txt", "md", "docx", "csv", "tsv"])
     );
 
     docs(&["new", PROJECT]);
@@ -8292,4 +8295,142 @@ fn docs_spreadsheets_recalculate_spills_and_keep_shared_history() {
         json!([[null]])
     );
     assert_eq!(docs(&["inspect", PROJECT, "notes"])["text"], "Trip notes");
+}
+
+#[test]
+fn docs_delimited_import_export_preserves_literals_and_calculates_exports() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let input = b"=1+2,'quote,\" space \",TRUE\r\n\"a\"\"b\r\nc\",3\n";
+    fs::write(workspace.0.join("budget.CsV"), input).unwrap();
+    let import = docs(&["describe", "import"]);
+    assert_eq!(
+        import["limits"]["maximum_delimited_input_bytes"],
+        4 * 1024 * 1024
+    );
+    assert_eq!(docs(&["import", PROJECT, "budget.CsV"])["revision"], 0);
+    let initial = docs(&["inspect", PROJECT]);
+    let sheet = &initial["docs"]["sheets"][0];
+    assert_eq!(sheet["name"], "Sheet 1");
+    assert_eq!(sheet["id"], "sheet-1");
+    assert_eq!(sheet["cells"]["A1"]["value"], "=1+2");
+    assert_eq!(sheet["cells"]["B1"]["value"], "'quote");
+    assert_eq!(sheet["cells"]["C1"]["value"], " space ");
+    assert_eq!(sheet["cells"]["D1"]["value"], true);
+    assert_eq!(sheet["cells"]["A2"]["value"], "a\"b\r\nc");
+    assert_eq!(sheet["cells"]["B2"]["value"].as_f64(), Some(3.0));
+    assert!(sheet["cells"].get("A3").is_none());
+
+    docs(&[
+        "set-cell",
+        PROJECT,
+        "sheet-1",
+        "C2",
+        "--input",
+        "=B2*2",
+        "--if-revision",
+        "0",
+    ]);
+    docs(&["set-cell", PROJECT, "sheet-1", "D2", "--input", "=1/0"]);
+    docs(&["add-sheet", PROJECT, "other"]);
+    docs(&["set-cell", PROJECT, "other", "A1", "--input", "-5"]);
+    assert_eq!(docs(&["export", PROJECT, "render.CSV"])["format"], "csv");
+    let csv = fs::read(workspace.0.join("render.CSV")).unwrap();
+    assert_eq!(
+        csv,
+        b"=1+2,'quote, space ,TRUE\r\n\"a\"\"b\r\nc\",3,6,#DIV/0!\r\n"
+    );
+    let output = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "export", PROJECT, "-", "--sheet", "other", "--format", "tsv",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"-5\r\n");
+
+    let mut child = workspace
+        .workspace_command("docs", &["import", "pipe.json", "-", "--format", "tsv"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"A\tB\r1\t2\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(docs(&["export", "pipe.json", "pipe.tsv"])["format"], "tsv");
+    assert_eq!(
+        fs::read(workspace.0.join("pipe.tsv")).unwrap(),
+        b"A\tB\r\n1\t2\r\n"
+    );
+
+    fs::write(
+        workspace.0.join("regional.csv"),
+        b"sep=;\nleft;right\n1;2\n",
+    )
+    .unwrap();
+    docs(&["import", "regional.json", "regional.csv"]);
+    let regional = docs(&["read-range", "regional.json", "sheet-1", "A1:B2"]);
+    assert_eq!(regional["rows"][0][0]["value"], "left");
+    assert_eq!(regional["rows"][0][1]["value"], "right");
+    docs(&["export", "regional.json", "regional-output.csv"]);
+    assert_eq!(
+        fs::read(workspace.0.join("regional-output.csv")).unwrap(),
+        b"left;right\r\n1;2\r\n"
+    );
+
+    let project_path = workspace.0.join(PROJECT);
+    let persisted = fs::read(&project_path).unwrap();
+    fs::write(workspace.0.join("malformed.csv"), b"\"open").unwrap();
+    fs::File::create(workspace.0.join("large.csv"))
+        .unwrap()
+        .set_len(4 * 1024 * 1024 + 1)
+        .unwrap();
+    let fail: &[&[&str]] = &[
+        &["import", PROJECT, "budget.CsV"],
+        &["import", "failed.json", "budget.CsV", "--format", "txt"],
+        &["import", "failed.json", "budget.CsV", "--format", "tsv"],
+        &["import", "failed.json", "malformed.csv"],
+        &["import", "failed.json", "large.csv"],
+        &["export", PROJECT, "render.CSV"],
+        &["export", PROJECT, "new.tsv", "--format", "csv"],
+        &["export", PROJECT, "new.tsv", "--format", "docx"],
+        &["export", PROJECT, "new.docx", "--format", "csv"],
+        &[
+            "export", PROJECT, "new.txt", "--format", "txt", "--sheet", "other",
+        ],
+        &["export", PROJECT, "new.csv", "--sheet", "missing"],
+        &["export", PROJECT, "-"],
+    ];
+    for args in fail {
+        workspace.workspace_fails("docs", args);
+        assert_eq!(fs::read(&project_path).unwrap(), persisted);
+    }
+    assert_eq!(fs::read(workspace.0.join("render.CSV")).unwrap(), csv);
+    for name in ["failed.json", "new.tsv", "new.txt", "new.docx", "new.csv"] {
+        assert!(!workspace.0.join(name).exists());
+    }
+    docs(&["set-cell", PROJECT, "other", "IV65536", "--input", "far"]);
+    workspace.workspace_fails(
+        "docs",
+        &["export", PROJECT, "dense.csv", "--sheet", "other"],
+    );
+    assert!(!workspace.0.join("dense.csv").exists());
 }

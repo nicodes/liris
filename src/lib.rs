@@ -48,8 +48,9 @@ use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
 pub use bounds::Bounds;
 pub use docs::{
-    DOCX_IMPORT_MAX_BYTES, GRID_MAX_CELLS, GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS,
-    GRID_MAX_SHEETS, GRID_MAX_TOTAL_INPUT_BYTES, TXT_IMPORT_MAX_BYTES,
+    DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS, GRID_MAX_COLUMNS,
+    GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_TOTAL_INPUT_BYTES,
+    TXT_IMPORT_MAX_BYTES,
 };
 use docs::{Docs, GridInput, Marks, ParagraphStyle, Run};
 use groups::{Group, Matrix};

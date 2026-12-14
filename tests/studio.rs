@@ -4322,3 +4322,121 @@ fn studio_spreadsheet_batches_share_cli_calculation_and_atomic_history() {
         .assert_status(200);
     assert_eq!(studio.get("/state").json()["docs"], before["docs"]);
 }
+
+#[test]
+fn studio_delimited_routes_use_revision_guards_and_match_cli_bytes() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let upload = |route: &str, media: &str, filename: &str, body: &[u8]| {
+        studio.raw(&format!(
+            "POST {route} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nX-Liris-Filename: {filename}\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, body.len()
+        ), body)
+    };
+    let imported = upload(
+        "/import-csv",
+        "text/csv",
+        "Trip%20funds.CSV",
+        b"a,2\n=\"oops",
+    );
+    imported.assert_status(422);
+    upload(
+        "/import-csv",
+        "text/tab-separated-values",
+        "wrong.csv",
+        b"a,b",
+    )
+    .assert_status(400);
+    upload(
+        "/import-tsv?revision=0",
+        "text/tab-separated-values",
+        "wrong.tsv",
+        b"a\tb",
+    )
+    .assert_status(400);
+    studio.raw(&format!(
+        "POST /import-csv HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: text/csv\r\nContent-Length: 4194305\r\n\r\n",
+        studio.authority,
+    ), b"").assert_status(400);
+    let imported = upload(
+        "/import-csv",
+        "text/csv",
+        "Trip%20funds.CSV",
+        b"a,2\n=unsafe,3\n",
+    );
+    imported.assert_status(201);
+    let info = imported.json();
+    assert_eq!(info["name"], "Trip funds");
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let get = |endpoint: &str| studio.get(&format!("{prefix}{endpoint}"));
+    let state = get("/state").json();
+    assert_eq!(state["revision"], 0);
+    assert_eq!(
+        state["docs"]["sheets"][0]["cells"]["A2"]["value"],
+        "=unsafe"
+    );
+
+    studio.post(&format!("{prefix}/apply"),json!({"revision":0,"changes":[
+        {"op":"add_sheet","id":"totals"},
+        {"op":"set_range","sheet":"totals","start":"A1","values":[[3,4],["=SUM(A1:B1)",false]]}
+    ]})).assert_status(200);
+    let tsv = get("/export.tsv?sheet=to%74als&revision=1");
+    tsv.assert_status(200);
+    assert!(
+        tsv.headers
+            .contains("content-type: text/tab-separated-values; charset=utf-8")
+    );
+    assert!(tsv.headers.contains("trip-funds-totals.tsv"));
+    assert_eq!(tsv.body, b"3\t4\r\n7\tFALSE\r\n");
+    let setup = get("/setup").json();
+    let path = setup["project"].as_str().unwrap();
+    let cli = workspace
+        .liris()
+        .args([
+            "docs", "export", path, "-", "--format", "tsv", "--sheet", "totals",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, tsv.body);
+    let csv = get("/export.csv?revision=1");
+    csv.assert_status(200);
+    assert!(
+        csv.headers
+            .contains("content-type: text/csv; charset=utf-8")
+    );
+    assert_eq!(csv.body, b"a,2\r\n=unsafe,3\r\n");
+
+    for query in [
+        "",
+        "?sheet=totals",
+        "?revision=1&sheet=totals&sheet=totals",
+        "?revision=1&sheet=%0A",
+        "?revision=1&other=yes",
+    ] {
+        get(&format!("/export.tsv{query}")).assert_status(400);
+    }
+    get("/export.csv?revision=0").assert_status(409);
+    get("/export.csv?revision=1&sheet=missing").assert_status(422);
+    let tsv_project = upload(
+        "/import-tsv",
+        "text/tab-separated-values; charset=UTF-8",
+        "Other.tsv",
+        b"a\tb\r\n",
+    );
+    tsv_project.assert_status(201);
+    let tsv_info = tsv_project.json();
+    let other_prefix = tsv_info["url"].as_str().unwrap().trim_end_matches('/');
+    assert_eq!(
+        studio
+            .get(&format!("{other_prefix}/export.csv?revision=0"))
+            .body,
+        b"a,b\r\n"
+    );
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+}

@@ -28,10 +28,10 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
-    AnimationOptions, Artboard, DOCX_IMPORT_MAX_BYTES, Document, EditBatch, JPEG_IMPORT_MAX_BYTES,
-    MAX_FILE_BYTES, OBJ_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE,
-    ProjectEdit, ProjectError, ProjectFile, SculptRenderOptions, TXT_IMPORT_MAX_BYTES,
-    WAV_IMPORT_MAX_BYTES, WavDepth,
+    AnimationOptions, Artboard, DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter,
+    Document, EditBatch, JPEG_IMPORT_MAX_BYTES, MAX_FILE_BYTES, OBJ_IMPORT_MAX_BYTES,
+    ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile,
+    SculptRenderOptions, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES, WavDepth,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -56,6 +56,10 @@ const NEW_LIMIT: usize = 4096;
 const MAX_FILENAME_BYTES: usize = 255;
 const JSON: &str = "application/json";
 const TXT: &str = "text/plain";
+const CSV: &str = "text/csv";
+const TSV: &str = "text/tab-separated-values";
+const CSV_UTF8: &str = "text/csv; charset=utf-8";
+const TSV_UTF8: &str = "text/tab-separated-values; charset=utf-8";
 const TXT_UTF8: &str = "text/plain; charset=utf-8";
 const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const MARKDOWN: &str = "text/markdown; charset=utf-8";
@@ -93,7 +97,7 @@ struct Studio {
     png_exports: Arc<Semaphore>,
     asset_reads: Arc<Semaphore>,
     wav_bounces: Arc<Semaphore>,
-    docx_exports: Arc<Semaphore>,
+    docs_exports: Arc<Semaphore>,
     mesh_reads: Arc<Semaphore>,
 }
 
@@ -143,6 +147,41 @@ fn wav_bounce_capabilities() -> Value {
         "maximum_output_sample_frames_by_bit_depth":crate::audio::depth_frame_limits(),
         "maximum_sample_endpoint":liris::AUDIO_MAX_END,
         "maximum_output_bytes":MAX_FILE_BYTES
+    })
+}
+
+fn spreadsheet_edits_help() -> Value {
+    json!({
+        "route":"POST [PROJECT_PREFIX]/apply",
+        "state":"GET [PROJECT_PREFIX]/state",
+        "capabilities":crate::docs_cli::spreadsheet_help(),
+        "add_example":{"op":"add_sheet","id":"budget","name":"Trip budget"},
+        "set_example":{"op":"set_cell","sheet":"budget","cell":"D2","input":"=B2*C2"},
+        "range_example":{"op":"set_range","sheet":"budget","start":"A1","values":[["Item","Qty"],["Pass",3]]}
+    })
+}
+
+fn docs_routes_help() -> Value {
+    json!({
+        "import":"POST /import-txt",
+        "text":"GET [PROJECT_PREFIX]/export.txt?revision=N",
+        "markdown":"GET [PROJECT_PREFIX]/export.md?revision=N",
+        "maximum_upload_bytes":TXT_IMPORT_MAX_BYTES,
+        "import_docx":"POST /import-docx",
+        "export_docx":"GET [PROJECT_PREFIX]/export.docx?revision=N",
+        "import_csv":"POST /import-csv",
+        "import_tsv":"POST /import-tsv",
+        "export_csv":"GET [PROJECT_PREFIX]/export.csv?revision=N[&sheet=ID]",
+        "export_tsv":"GET [PROJECT_PREFIX]/export.tsv?revision=N[&sheet=ID]",
+        "csv_media_type":CSV,
+        "tsv_media_type":TSV,
+        "maximum_delimited_upload_bytes":DELIMITED_IMPORT_MAX_BYTES,
+        "delimited_scope":crate::docs_cli::DELIMITED_SCOPE,
+        "docx_media_type":DOCX,
+        "maximum_docx_upload_bytes":DOCX_IMPORT_MAX_BYTES,
+        "docx_scope":crate::docs_cli::DOCX_SCOPE,
+        "inline_formatting":crate::docs_cli::inline_format_help(),
+        "format_text":{"op":"format_text","id":"title","start":0,"end":5,"bold":true}
     })
 }
 
@@ -242,27 +281,8 @@ pub(super) fn help() -> Value {
             "maximum_upload_bytes":OBJ_IMPORT_MAX_BYTES,
             "scope":crate::sculpt_cli::SCOPE
         },
-        "spreadsheet_edits":{
-            "route":"POST [PROJECT_PREFIX]/apply",
-            "state":"GET [PROJECT_PREFIX]/state",
-            "capabilities":crate::docs_cli::spreadsheet_help(),
-            "add_example":{"op":"add_sheet","id":"budget","name":"Trip budget"},
-            "set_example":{"op":"set_cell","sheet":"budget","cell":"D2","input":"=B2*C2"},
-            "range_example":{"op":"set_range","sheet":"budget","start":"A1","values":[["Item","Qty"],["Pass",3]]}
-        },
-        "docs_routes":{
-            "import":"POST /import-txt",
-            "text":"GET [PROJECT_PREFIX]/export.txt?revision=N",
-            "markdown":"GET [PROJECT_PREFIX]/export.md?revision=N",
-            "maximum_upload_bytes":TXT_IMPORT_MAX_BYTES,
-            "import_docx":"POST /import-docx",
-            "export_docx":"GET [PROJECT_PREFIX]/export.docx?revision=N",
-            "docx_media_type":DOCX,
-            "maximum_docx_upload_bytes":DOCX_IMPORT_MAX_BYTES,
-            "docx_scope":crate::docs_cli::DOCX_SCOPE,
-            "inline_formatting":crate::docs_cli::inline_format_help(),
-            "format_text":{"op":"format_text","id":"title","start":0,"end":5,"bold":true}
-        },
+        "spreadsheet_edits":spreadsheet_edits_help(),
+        "docs_routes":docs_routes_help(),
         "paint_edits":{
             "route":"POST [PROJECT_PREFIX]/apply",
             "example":crate::photo::paint_example(),
@@ -396,7 +416,7 @@ impl Studio {
                 png_exports: Arc::new(Semaphore::new(1)),
                 asset_reads: Arc::new(Semaphore::new(4)),
                 wav_bounces: Arc::new(Semaphore::new(1)),
-                docx_exports: Arc::new(Semaphore::new(1)),
+                docs_exports: Arc::new(Semaphore::new(1)),
                 mesh_reads: Arc::new(Semaphore::new(1)),
             },
             options.port,
@@ -619,6 +639,38 @@ impl Studio {
         attachment(media, body, &filename)
     }
 
+    fn export_delimited(
+        &self,
+        project: Option<&str>,
+        format: Delimiter,
+        revision: u64,
+        sheet: Option<&str>,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let (media, extension) = match format {
+            Delimiter::Csv => (CSV_UTF8, ".csv"),
+            Delimiter::Tsv => (TSV_UTF8, ".tsv"),
+        };
+        let bytes = snapshot
+            .document
+            .export_delimited(format, sheet)
+            .map_err(render_error)?;
+        // Query validation gives an ASCII sheet ID. Bound the suffix independently of its stored length.
+        let sheet_suffix = sheet.map(|id| &id[..id.len().min(96)]);
+        let filename = export_filename(&info.filename, sheet_suffix, extension);
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(media, body, &filename)
+    }
+
     fn export_ora(
         &self,
         project: Option<&str>,
@@ -837,6 +889,19 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
+            Post::ImportDelimited(format) => {
+                let suffix = match format {
+                    Delimiter::Csv => ".csv",
+                    Delimiter::Tsv => ".tsv",
+                };
+                let document =
+                    Document::from_delimited(&body, format, crate::docs_cli::FIRST_SHEET_NAME)
+                        .map_err(render_error)?;
+                let info = self
+                    .library
+                    .create(imported_title(filename, suffix), document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
             Post::ImportTxt | Post::ImportDocx => {
                 let (document, suffix) = match action {
                     Post::ImportDocx => (Document::from_docx(&body), ".docx"),
@@ -970,6 +1035,7 @@ enum Post {
     ImportWav,
     ImportTxt,
     ImportDocx,
+    ImportDelimited(Delimiter),
     ImportObj,
     PlaceObj(Option<String>, u64),
     SetTexture(Option<String>, TextureUpload),
@@ -998,6 +1064,11 @@ impl Post {
             "/import-png" => Err(ApiError::invalid("PNG import does not take query options")),
             "/import-txt" if query.is_none() => Ok(Self::ImportTxt),
             "/import-txt" => Err(ApiError::invalid("TXT import does not take query options")),
+            "/import-csv" if query.is_none() => Ok(Self::ImportDelimited(Delimiter::Csv)),
+            "/import-tsv" if query.is_none() => Ok(Self::ImportDelimited(Delimiter::Tsv)),
+            "/import-csv" | "/import-tsv" => Err(ApiError::invalid(
+                "Delimited import does not take query options",
+            )),
             "/import-docx" if query.is_none() => Ok(Self::ImportDocx),
             "/import-docx" => Err(ApiError::invalid("DOCX import does not take query options")),
             "/import-obj" if query.is_none() => Ok(Self::ImportObj),
@@ -1299,6 +1370,41 @@ fn required_revision(query: Option<&str>, operation: &str) -> ApiResult<u64> {
         return Err(invalid());
     }
     value.parse().map_err(|_| invalid())
+}
+
+fn delimited_query(query: Option<&str>) -> ApiResult<(u64, Option<String>)> {
+    let invalid = || ApiError::invalid("Expected revision=N and an optional sheet=ID");
+    let mut revision = None;
+    let mut sheet = None;
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = percent_decode_str(key)
+            .decode_utf8()
+            .map_err(|_| invalid())?;
+        let value = percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| invalid())?;
+        match key.as_ref() {
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(value.parse().map_err(|_| invalid())?);
+            }
+            "sheet" if sheet.is_none() => {
+                let mut bytes = value.bytes();
+                if !bytes
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                    || !bytes.all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+                {
+                    return Err(invalid());
+                }
+                sheet = Some(value.into_owned());
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok((revision.ok_or_else(invalid)?, sheet))
 }
 
 fn requested_board(query: Option<&str>) -> ApiResult<Option<Cow<'_, str>>> {
@@ -1746,8 +1852,11 @@ fn permitted(studio: &Studio, headers: &HeaderMap, mutates: bool) -> bool {
 }
 
 async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> ApiResult<Bytes> {
-    // An empty TXT file is a valid import containing one empty paragraph.
-    let minimum = usize::from(!matches!(action, Post::ImportTxt));
+    // Empty text and delimited files produce an empty paragraph or sheet.
+    let minimum = usize::from(!matches!(
+        action,
+        Post::ImportTxt | Post::ImportDelimited(_)
+    ));
     let (media, limit, error) = match action {
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
         Post::ImportSvg => (SVG, IMPORT_LIMIT, "Choose an SVG file of at most 4 MiB"),
@@ -1755,6 +1864,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             TXT,
             TXT_IMPORT_MAX_BYTES,
             "Choose a UTF-8 TXT file of at most 1 MiB",
+        ),
+        Post::ImportDelimited(format) => (
+            if *format == Delimiter::Csv { CSV } else { TSV },
+            DELIMITED_IMPORT_MAX_BYTES,
+            "Choose a UTF-8 CSV or TSV file of at most 4 MiB",
         ),
         Post::ImportObj | Post::PlaceObj(..) => (
             TXT,
@@ -1953,9 +2067,33 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return blocking(move || studio.asset(project.as_deref(), &hash, media, slot))
                     .await;
             }
+            if matches!(endpoint, "export.csv" | "export.tsv") {
+                let format = if endpoint == "export.csv" {
+                    Delimiter::Csv
+                } else {
+                    Delimiter::Tsv
+                };
+                let (revision, sheet) = delimited_query(parts.uri.query())?;
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another document. Try again.")
+                    })?;
+                return blocking(move || {
+                    studio.export_delimited(
+                        project.as_deref(),
+                        format,
+                        revision,
+                        sheet.as_deref(),
+                        slot,
+                    )
+                })
+                .await;
+            }
             let docx_slot = if endpoint == "export.docx" {
                 Some(
-                    Arc::clone(&studio.docx_exports)
+                    Arc::clone(&studio.docs_exports)
                         .try_acquire_owned()
                         .map_err(|_| {
                             ApiError::unavailable("Studio is exporting another DOCX. Try again.")

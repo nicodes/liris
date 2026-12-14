@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 use super::{Docs, Document};
 use crate::valid_layer_id;
 
+mod delimited;
+use delimited::CsvSeparator;
+pub use delimited::{DELIMITED_IMPORT_MAX_BYTES, Delimiter};
 mod evaluate;
 mod formula;
 
@@ -212,6 +215,8 @@ pub(super) struct Sheet {
     id: String,
     name: String,
     cells: BTreeMap<Address, String>,
+    #[serde(default, skip_serializing_if = "CsvSeparator::is_comma")]
+    csv_separator: CsvSeparator,
 }
 
 #[derive(Deserialize)]
@@ -372,7 +377,7 @@ impl Docs {
                 .iter()
                 .enumerate()
                 .map(|(index, sheet)| match &calculated {
-                    Ok(cells) => json!({"id":sheet.id,"name":sheet.name,"cells":cells[index]}),
+                    Ok(cells) => json!({"id":sheet.id,"name":sheet.name,"csv_separator":sheet.csv_separator,"cells":cells[index]}),
                     Err(error) => {
                         let cells: BTreeMap<_, _> = sheet
                             .cells
@@ -396,7 +401,7 @@ impl Docs {
                                 )
                             })
                             .collect();
-                        json!({"id":sheet.id,"name":sheet.name,"cells":cells,"error":error})
+                        json!({"id":sheet.id,"name":sheet.name,"csv_separator":sheet.csv_separator,"cells":cells,"error":error})
                     }
                 })
                 .collect(),
@@ -444,6 +449,7 @@ impl Document {
             id,
             name,
             cells: BTreeMap::new(),
+            csv_separator: CsvSeparator::default(),
         });
         docs.grid_dirty = true;
         Ok(())

@@ -96,7 +96,10 @@ function changeView(nextMode, nextId, method) {
     audioDownload?.abort()
     if ($('#audio-bounce-export').matches(':popover-open')) $('#audio-bounce-export').hidePopover()
   }
-  if (mode === 'docs') docsDownload?.abort()
+  if (mode === 'docs') {
+    docsDownload?.abort()
+    closeSheetExport()
+  }
   if (mode === 'photo' && nextMode !== 'photo') {
     oraDownload?.abort()
     const menu = $('#photo-export-menu')
@@ -309,6 +312,7 @@ function mount() {
         <button type="button" data-action="audio-open">${icon('waves')}Open WAV as project…</button>
         <button type="button" data-action="audio-place">${icon('plus')}Place WAV…</button>
         <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX as project…</button>
+        <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV or TSV as project…</button>
         <small class="muted docs-file-scope">${docxScope}</small>
         <button type="button" data-action="sculpt-open">${icon('boxes')}Open OBJ as project…</button>
         <button type="button" data-action="sculpt-place">${icon('plus')}Place OBJ…</button>
@@ -324,6 +328,7 @@ function mount() {
     <input id="open-obj-file" type="file" accept=".obj,model/obj" hidden>
     <input id="place-obj-file" type="file" accept=".obj,model/obj" hidden>
     <input id="open-doc-file" type="file" accept=".txt,.docx,text/plain,${docxMime}" hidden>
+    <input id="open-delimited-file" type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" hidden>
     <div class="spacer"></div>
     <div class="chip"><i></i><span id="connection">Saved locally</span></div>${separator}
     <div class="ctrl">${button('undo', 'undo-2', 'Undo (Ctrl Z)')}${button('redo', 'redo-2', 'Redo (Ctrl Shift Z)')}</div>
@@ -344,6 +349,17 @@ function mount() {
         <button type="button" data-action="docs-download:docx">Download DOCX</button>
         <p class="muted docs-file-scope">DOCX keeps inline formatting. TXT and Markdown export the text without inline marks.</p>
         <p class="muted" id="docs-export-note">Downloads the saved revision.</p>
+      </section>
+      <button type="button" class="cta" id="sheet-export" popovertarget="sheet-export-menu" aria-label="Export sheet"
+        aria-haspopup="dialog" hidden>${icon('download')}Export sheet</button>
+      <section id="sheet-export-menu" popover role="dialog" aria-labelledby="sheet-export-heading">
+        <h2 id="sheet-export-heading">Export sheet</h2>
+        <p id="sheet-export-name" class="muted"></p>
+        <button type="button" data-action="sheet-export:csv">${icon('download')}Download CSV</button>
+        <button type="button" data-action="sheet-export:tsv">${icon('download')}Download TSV</button>
+        <p id="sheet-export-note" class="muted">Exports calculated values from the saved sheet.</p>
+        <p id="sheet-export-status" role="status" hidden></p>
+        <p id="sheet-export-error" role="alert" hidden></p>
       </section>
       <button type="button" class="cta" id="audio-bounce" popovertarget="audio-bounce-export" aria-haspopup="dialog" aria-label="Bounce WAV mix" hidden>${icon('download')}Bounce WAV</button>
       <section id="audio-bounce-export" class="video-wav" popover role="dialog" aria-labelledby="audio-bounce-title">
@@ -492,6 +508,8 @@ function mount() {
   $('#open-wav-file').addEventListener('change', event => loadWav(event, false))
   $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
   $('#open-doc-file').addEventListener('change', importDocs)
+  $('#open-delimited-file').addEventListener('change', importDelimited)
+  setupSheetExport()
   $('#sculpt-texture-file').addEventListener('change', uploadSculptTexture)
   $('#open-obj-file').addEventListener('change', event => importObj(event, false))
   $('#place-obj-file').addEventListener('change', event => importObj(event, true))
@@ -4901,6 +4919,9 @@ async function downloadDocs(format) {
 
 const sheetColumns = 256, sheetRows = 65_536
 const sheetCellWidth = 118, sheetCellHeight = 28, sheetRowHead = 47
+const delimitedTypes = {csv: 'text/csv', tsv: 'text/tab-separated-values'}
+const delimitedMaxBytes = 4 * 1024 * 1024
+let sheetDownload
 const sheetRangeLimit = 16_384, sheetInputLimit = 4096
 const sheetDrafts = new Map(), sheetPositions = new Map()
 let docsView = 'document', sheetId = '', sheetActive = [0, 0], sheetAnchor = [0, 0]
@@ -4948,6 +4969,116 @@ function restoreSheetRoute() {
   }
 }
 
+function openDelimited() {
+  if (busy || importing || drag) return
+  const menu = $('#project-menu')
+  if (menu.matches(':popover-open')) menu.hidePopover()
+  $('#open-delimited-file').click()
+}
+
+async function importDelimited(event) {
+  const input = event.currentTarget, file = input.files[0]
+  input.value = ''
+  if (!file || busy || importing) return
+  const extension = file.name.match(/\.(csv|tsv)$/i)?.[1].toLowerCase()
+  const format = extension || Object.keys(delimitedTypes).find(key => file.type === delimitedTypes[key])
+  if (!format) { say('Choose a CSV or TSV file.'); return }
+  if (file.size > delimitedMaxBytes) { say('Choose a CSV or TSV file of at most 4 MiB.'); return }
+  importing = true
+  try {
+    const created = await request('/import-' + format, {method: 'POST',
+      headers: {'Content-Type': delimitedTypes[format], 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file})
+    if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
+    location.assign(created.url + '#workspace=docs&view=sheets&sheet=sheet-1')
+  } catch (error) {
+    say(error.message || 'Could not open the file.')
+  } finally {
+    importing = false
+  }
+}
+
+function syncSheetExport() {
+  const trigger = $('#sheet-export'), menu = $('#sheet-export-menu')
+  const active = mode === 'docs' && docsView === 'sheets'
+  const sheet = active && doc && currentSheet()
+  trigger.hidden = !active
+  trigger.disabled = !sheet
+  if (!sheet) {
+    closeSheetExport()
+    return
+  }
+  if (sheetDownload && sheetDownload.id !== sheet.id) closeSheetExport()
+  if (menu.matches(':popover-open')) {
+    $('#sheet-export-name').textContent = sheet.name
+    const draft = [...sheetDrafts.values()].some(item => item.sheet === sheet.id)
+    $('#sheet-export-note').textContent = draft
+      ? 'Exports calculated values. Unsaved edits are excluded.'
+      : 'Exports calculated values from the saved sheet.'
+    for (const option of menu.querySelectorAll('button')) option.disabled = Boolean(sheetDownload)
+  }
+}
+
+function closeSheetExport() {
+  sheetDownload?.controller.abort()
+  const menu = $('#sheet-export-menu')
+  if (menu?.matches(':popover-open')) menu.hidePopover()
+}
+
+function setupSheetExport() {
+  const menu = $('#sheet-export-menu')
+  menu.addEventListener('beforetoggle', event => {
+    if (event.newState === 'closed') sheetDownload?.controller.abort()
+    else {
+      $('#sheet-export-status').hidden = $('#sheet-export-error').hidden = true
+      $('#sheet-export-name').textContent = currentSheet()?.name ?? ''
+    }
+  })
+  menu.addEventListener('toggle', syncSheetExport)
+}
+
+async function exportSheet(format) {
+  const sheet = currentSheet()
+  if (mode !== 'docs' || docsView !== 'sheets' || !sheet || sheetDownload || busy || !Object.hasOwn(delimitedTypes, format)) return
+  const {id} = sheet, revision = doc.revision, controller = new AbortController()
+  const menu = $('#sheet-export-menu')
+  const status = $('#sheet-export-status'), error = $('#sheet-export-error')
+  sheetDownload = {id, controller}
+  error.hidden = true
+  status.textContent = 'Preparing ' + format.toUpperCase() + '…'
+  status.hidden = false
+  syncSheetExport()
+  try {
+    const query = new URLSearchParams({revision, sheet: id})
+    const response = await fetch(`${projectPrefix}/export.${format}?${query}`, {signal: controller.signal})
+    if (!response.ok) await jsonReply(response)
+    if (response.headers.get('Content-Type')?.split(';')[0] !== delimitedTypes[format]) {
+      throw new Error('Studio did not return a valid ' + format.toUpperCase() + ' download.')
+    }
+    const blob = await response.blob()
+    if (controller.signal.aborted || mode !== 'docs' || docsView !== 'sheets' || currentSheet()?.id !== id) return
+    const attachment = response.headers.get('Content-Disposition')?.match(/^attachment; filename="([a-z0-9._-]+)"$/i)?.[1]
+    const filename = attachment?.endsWith('.' + format) ? attachment
+      : project.filename.replace(/\.[^.]+$/, '').slice(0, 96) + '-' + id.slice(0, 96) + '.' + format
+    saveDownload(blob, filename)
+    sheetDownload = null
+    if (menu.matches(':popover-open')) menu.hidePopover()
+    $('#sheet-export').focus({preventScroll: true})
+  } catch (failure) {
+    if (!controller.signal.aborted) {
+      error.textContent = failure.message || 'Could not export this sheet.'
+      error.hidden = false
+      if (!menu.matches(':popover-open')) say(error.textContent)
+    }
+  } finally {
+    if (sheetDownload?.controller === controller) sheetDownload = null
+    status.hidden = true
+    syncSheetExport()
+    if (!error.hidden && menu.matches(':popover-open')) {
+      menu.querySelector('[data-action="sheet-export:' + format + '"]')?.focus({preventScroll: true})
+    }
+  }
+}
+
 function sheetStage() {
   return `<div id="sheets-stage" aria-label="Workbook" hidden>
     <div id="sheet-toolbar">
@@ -4972,7 +5103,10 @@ function sheetStage() {
     <div id="sheet-empty" hidden>
       <div>${icon('grid-2x2')}<h2>Start a worksheet</h2>
       <p>Enter values, formulas, or paste a range from another sheet.</p>
-      <button type="button" class="cta" data-action="sheet-add">${icon('plus')}New sheet</button></div>
+      <div class="sheet-empty-actions">
+        <button type="button" class="cta" data-action="sheet-add">${icon('plus')}New sheet</button>
+        <button type="button" data-action="sheet-open-delimited">${icon('folder-open')}Open CSV or TSV…</button>
+      </div></div>
     </div>
     <div id="sheet-grid" role="grid" aria-label="Worksheet cells" aria-rowcount="${sheetRows + 1}" aria-colcount="${sheetColumns + 1}"
       aria-multiselectable="true" tabindex="0">
@@ -5026,6 +5160,8 @@ function syncSheetsWorkspace() {
   $('#document-editor').hidden = inSheets
   $('#sheets-stage').hidden = !inSheets
   $('#docs-export').hidden = mode !== 'docs' || inSheets
+  $('#sheet-open-toolbar').hidden = !inSheets || !doc || !currentSheet()
+  syncSheetExport()
   $('.bar [data-action=panel]').hidden = inSheets
   for (const view of ['document', 'sheets']) {
     $(`[data-action="docs-view:${view}"]`).setAttribute('aria-pressed', String(view === docsView))
@@ -5034,6 +5170,7 @@ function syncSheetsWorkspace() {
 
 function changeDocsView(next, method = 'pushState') {
   if (mode !== 'docs' || !['document', 'sheets'].includes(next)) return
+  if (next === 'document') closeSheetExport()
   if (next === 'sheets') {
     docsDownload?.abort()
     if ($('#docs-export-menu').matches(':popover-open')) $('#docs-export-menu').hidePopover()
@@ -5159,6 +5296,8 @@ function renderSheets() {
   grid.dataset.sheetId = sheetId
   $('#sheet-grid').hidden = $('#sheet-toolbar').hidden = $('#sheet-footer').hidden = !sheet
   $('#sheet-empty').hidden = Boolean(sheet)
+  $('#sheet-open-toolbar').hidden = !sheet
+  syncSheetExport()
   const tablist = $('#sheet-tabs')
   const tabs = all.map(item => `<button type="button" data-action="sheet-select:${escape(item.id)}"
     aria-pressed="${item.id === sheetId}" title="${escape(item.name)}">${escape(item.name)}</button>`).join('')
@@ -5178,6 +5317,7 @@ function renderSheets() {
 
 function switchSheet(id) {
   if (sheetWorking || !workbookSheets().some(sheet => sheet.id === id)) return
+  if (id !== sheetId) closeSheetExport()
   sheetPositions.set(sheetId, {active: sheetActive, anchor: sheetAnchor})
   sheetId = id
   const position = sheetPositions.get(id)
@@ -5495,6 +5635,7 @@ async function submitSheetDialog(event) {
 function sheetAction(action, value) {
   if (mode !== 'docs' || docsView !== 'sheets') return
   if (action === 'sheet-select') switchSheet(value)
+  else if (action === 'sheet-export') exportSheet(value)
   else if (action === 'sheet-add' || action === 'sheet-rename' || action === 'sheet-remove') openSheetDialog(action.slice(6))
   else if (action === 'sheet-cancel' && !sheetWorking) $('#sheet-dialog').close()
   else if (action === 'sheet-commit') commitSheetInput()
@@ -5607,6 +5748,8 @@ function docsStage() {
     <div id="docs-views" role="group" aria-label="Docs views">
       <button type="button" data-action="docs-view:document" aria-pressed="true">${icon('file-text')}Document</button>
       <button type="button" data-action="docs-view:sheets" aria-pressed="false">${icon('grid-2x2')}Sheets</button>
+      <span class="spacer"></span>
+      <button type="button" id="sheet-open-toolbar" data-action="sheet-open-delimited" hidden>${icon('folder-open')}Open CSV or TSV…</button>
     </div>
     <div id="document-editor">
     <div class="docs-toolbar"><div class="docs-status">
@@ -8568,10 +8711,15 @@ function cliCommands(cli, filePath, shell) {
   ].join('\n')
   if (mode === 'docs' && docsView === 'sheets') {
     const sheet = currentSheet()
-    return sheet ? [
-      command('read-range', sheet.id, selectedSheetRange()),
-      command('set-cell', sheet.id, sheetAddress(sheetActive), '--input', '=SUM(B1:B3)', '--if-revision', String(doc.revision)),
-    ].join('\n') : command('add-sheet', 'sheet-1', '--name', 'Sheet 1', '--if-revision', String(doc.revision))
+    return [
+      commandFor('docs', 'import', 'imported-sheet.json', 'source.csv'),
+      ...(sheet ? [
+        command('read-range', sheet.id, selectedSheetRange()),
+        command('set-cell', sheet.id, sheetAddress(sheetActive), '--input', '=SUM(B1:B3)', '--if-revision', String(doc.revision)),
+        command('export', 'worksheet.csv', '--format', 'csv', '--sheet', sheet.id),
+        command('export', 'worksheet.tsv', '--format', 'tsv', '--sheet', sheet.id),
+      ] : [command('add-sheet', 'sheet-1', '--name', 'Sheet 1', '--if-revision', String(doc.revision))]),
+    ].join('\n')
   }
   if (mode === 'docs') return [
     commandFor('docs', 'new', 'new-document.json'),
@@ -8755,6 +8903,7 @@ document.addEventListener('click', async event => {
   }
   else if (action.startsWith('sculpt-')) sculptAction(action, value)
   else if (action === 'docs-view') changeDocsView(value)
+  else if (action === 'sheet-open-delimited') openDelimited()
   else if (action.startsWith('sheet-')) sheetAction(action, value)
   else if (action.startsWith('docs-')) docsAction(action, value, control)
   else if (action.startsWith('gradient-')) gradientAction(action, value, control)
