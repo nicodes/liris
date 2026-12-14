@@ -154,6 +154,11 @@ pub(super) fn help() -> Value {
             "stroke_style":crate::stroke_style_help()
         },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N",
+        "timeline_edits":{
+            "route":"POST [PROJECT_PREFIX]/apply",
+            "set_key_example":{"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6},
+            "remove_key_example":{"op":"remove_key","id":"badge","frame":15,"property":"anchor_x"}
+        },
         "video_audio_export":"GET [PROJECT_PREFIX]/video.wav?revision=N[&from=N&to=N]",
         "animation_export":"GET [PROJECT_PREFIX]/export.apng?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
         "audio_routes":{

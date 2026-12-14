@@ -2,7 +2,7 @@ use std::io::{self, Write};
 
 use serde::Serialize;
 
-use super::{Document, MAX_FILE_BYTES, png_render::PngPlan, timeline::Keyframe};
+use super::{Document, MAX_FILE_BYTES, png_render::PngPlan, timeline::KeyProperty};
 
 /// Maximum number of frames in one APNG or PNG sequence export.
 pub const ANIMATION_MAX_FRAMES: u32 = 600;
@@ -198,17 +198,18 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
     let mut changes = vec![false; frames];
     // A channel may be sparse. Only pairs of keys on the same channel
     // determine its slope. Mark each frame reached along a changing pair.
-    let channels: [fn(&Keyframe) -> Option<f64>; 3] = [|key| key.x, |key| key.y, |key| key.opacity];
     let hidden = document.nonrendering_group_members();
     for layer in document
         .layers
         .iter()
         .filter(|layer| !hidden.contains(layer.id.as_str()))
     {
-        for channel in channels {
+        for channel in KeyProperty::ALL {
             let mut previous: Option<(u32, f64)> = None;
             for key in &layer.keyframes {
-                let Some(value) = channel(key) else { continue };
+                let Some(value) = channel.get(key) else {
+                    continue;
+                };
                 if let Some((start, prior)) = previous
                     && prior != value
                 {
@@ -457,6 +458,25 @@ mod tests {
             twelfths += 12 * u32::from(control.delay_num) / u32::from(control.delay_den);
         }
         assert_eq!(twelfths, 24);
+    }
+
+    #[test]
+    fn motion_only_apng_holds_and_restores_after_zero_scale() {
+        let mut doc = Document::new(24, 24).unwrap();
+        doc.edit(&[
+            json!({"op":"create","kind":"rectangle","id":"badge","x":2,"y":4,"width":16,"height":12,"fill":"#ff6535"}),
+            json!({"op":"set_timeline","fps":12,"frames":24}),
+            json!({"op":"set_key","id":"badge","frame":3,"scale_x":1}),
+            json!({"op":"set_key","id":"badge","frame":15,"scale_x":-2}),
+        ]).unwrap();
+        let bytes = doc.render_apng(AnimationOptions::default(), 0).unwrap();
+        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+        assert_eq!(reader.info().animation_control.unwrap().num_frames, 13);
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        for frame in 3..=15 {
+            reader.next_frame(&mut rgba).unwrap();
+            assert_eq!(rgba.chunks_exact(4).any(|pixel| pixel[3] > 0), frame != 7);
+        }
     }
 
     #[test]

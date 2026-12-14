@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f87b48df9e760260eef52dbb21b4cdfe7293a596125deb53082707bfb7ccac2b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e2d9c933d37a880904f62bec72b8dbf8b1480c7b7e3bbfc110efa489e6081478 -->
 
 # Liris
 
@@ -246,7 +246,7 @@ Pass one option per adjustment. Exposure accepts −20 to 20 stops. Posterize ac
 
 ## Animate a layer in Video
 
-In Studio open **Video** and create a timeline. Select a layer, choose a frame and key its position or opacity. Play the animation or drag the playhead to preview it. Export the current frame as a PNG. Switching back to Draw or Photo returns to the base artwork.
+In Studio open **Video** and create a timeline. Select a layer, choose a frame and key its position, opacity or transform. Play the animation or drag the playhead to preview it. Export the current frame as a PNG. Switching back to Draw or Photo returns to the base artwork.
 
 The following example takes two seconds at 12 frames per second. Frames start at zero. The orange badge moves and fades from frame 3 through frame 15.
 
@@ -267,6 +267,23 @@ At frame 9 the badge is at (56,36) with opacity 0.625. Each channel interpolates
 Use `set-key` to change one or more channels on a frame. Omit `--property` from `remove-key` to remove all keys for the layer at that frame. Set a rate from 1 to 240 fps, including fractional rates such as 29.97, and a length from 1 to 1,000,000 frames. Shortening a timeline past a key fails. Frame count and key indices stay fixed when changing only the rate.
 
 These timeline commands also work in Draw. Use `sample` and `render --frame` for an evaluated frame. Ordinary inspection, SVG export and PNG rendering without a frame use base artwork. Save the project file to keep the animation.
+
+### Animate rotation, scale and the pivot
+
+Open **Transform** in the Video keyframe controls. Use **Rotation** for clockwise degrees and **Scale X** and **Scale Y** for percentages. The anchor marker shows the pivot. To spin the moving badge through one full turn while changing its proportions, add these keys to the previous example.
+
+```sh
+liris video set-key scene.json badge --frame 3 --rotation -90 --scale-x 0.5 --scale-y 1.5
+liris video set-key scene.json badge --frame 15 --rotation 270 --scale-x 2.5 --scale-y 0.5
+liris video sample scene.json --frame 9
+liris video render scene.json spin.png --frame 9
+```
+
+The CLI takes scale ratios. A value of 1 keeps the original size, a negative value mirrors that axis and zero hides the layer at that frame. A collapsed clipping mask hides its whole group. Rotation follows the angles you enter, including full turns. At frame 9 the sample reports 90 degrees and scales of 1.5 and 1 under the layer's `motion` field.
+
+Use `--anchor-x` and `--anchor-y` to set pivot offsets in local document units from the layer's sampled X and Y. The defaults are half the layer's width and height. For an imported path these dimensions can describe its SVG viewport. The animation scales and then rotates around the pivot before applying existing layer and group transforms.
+
+To remove just the horizontal scale key, use `liris video remove-key scene.json badge --frame 15 --property scale-x`. In JSON batches, use `scale_x`, `scale_y`, `anchor_x` and `anchor_y` alongside `rotation`. Editing one property leaves the other keys on that frame intact.
 
 ### Export an animation
 

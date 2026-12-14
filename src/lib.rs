@@ -453,6 +453,16 @@ enum Change {
         y: Option<f64>,
         #[serde(default, deserialize_with = "present")]
         opacity: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        rotation: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        scale_x: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        scale_y: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        anchor_x: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        anchor_y: Option<f64>,
     },
     RemoveKey {
         id: String,
@@ -1026,6 +1036,11 @@ impl Document {
                 x,
                 y,
                 opacity,
+                rotation,
+                scale_x,
+                scale_y,
+                anchor_x,
+                anchor_y,
             } => {
                 self.set_key(
                     &id,
@@ -1034,6 +1049,11 @@ impl Document {
                         x,
                         y,
                         opacity,
+                        rotation,
+                        scale_x,
+                        scale_y,
+                        anchor_x,
+                        anchor_y,
                     },
                 )?;
             }

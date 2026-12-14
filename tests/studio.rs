@@ -3012,3 +3012,137 @@ fn studio_stroke_style_batches_match_cli_scaled_previews_and_preserve_history() 
         .assert_status(200);
     assert_eq!(studio.get("/export.png?scale=2").body, png.body);
 }
+
+#[test]
+fn studio_transform_keys_flip_and_collapse_scaled_frames_and_share_cli_edits() {
+    use resvg::tiny_skia::Pixmap;
+
+    let workspace = Workspace::new();
+    workspace.draw(&["new", "main.json", "--width", "144", "--height", "96"]);
+    let studio = workspace.serve(&["main.json"]);
+    let edit = studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","kind":"rectangle","id":"badge","x":40,"y":25,"width":16,"height":10,"fill":"#ff6535"},
+        {"op":"set_timeline","fps":12,"frames":5},
+        {"op":"set_key","id":"badge","frame":0,"scale_x":1,"anchor_x":0,"anchor_y":0},
+        {"op":"set_key","id":"badge","frame":4,"scale_x":-1}
+    ]}));
+    edit.assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(
+        state["layers"][0]["keyframes"][1]["scale_x"].as_f64(),
+        Some(-1.0)
+    );
+    assert!(state["layers"][0].get("motion").is_none());
+    let frame = |index| {
+        let reply = studio.get(&format!("/export.png?scale=2&frame={index}"));
+        reply.assert_status(200);
+        reply.body
+    };
+    let normal = frame(0);
+    let flipped = frame(4);
+    let collapsed = frame(2);
+    let normal_pixels = Pixmap::decode_png(&normal).unwrap();
+    let flipped_pixels = Pixmap::decode_png(&flipped).unwrap();
+    assert_eq!(
+        (flipped_pixels.width(), flipped_pixels.height()),
+        (288, 192)
+    );
+    assert_eq!(normal_pixels.pixel(82, 52).unwrap().alpha(), 255);
+    assert_eq!(normal_pixels.pixel(50, 52).unwrap().alpha(), 0);
+    assert_eq!(flipped_pixels.pixel(50, 52).unwrap().alpha(), 255);
+    assert_eq!(flipped_pixels.pixel(82, 52).unwrap().alpha(), 0);
+    assert!(
+        Pixmap::decode_png(&collapsed)
+            .unwrap()
+            .data()
+            .iter()
+            .all(|&byte| byte == 0)
+    );
+    let cli = workspace
+        .liris()
+        .args([
+            "video",
+            "render",
+            "main.json",
+            "-",
+            "--scale",
+            "2",
+            "--frame",
+            "4",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, flipped);
+    let cli = workspace
+        .liris()
+        .args(["video", "sample", "main.json", "--frame", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let sample = serde_json::from_slice::<Value>(&cli.stdout).unwrap();
+    assert_eq!(sample["layers"][0]["visible"], false);
+    assert_eq!(sample["layers"][0]["motion"]["scale_x"].as_f64(), Some(0.0));
+    assert_eq!(
+        sample["layers"][0]["motion"]["anchor_x"].as_f64(),
+        Some(0.0)
+    );
+    let apng = studio.get("/export.apng?revision=1&scale=2&from=1&to=3");
+    apng.assert_status(200);
+    let (_, frames) = support::read_apng(&apng.body);
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[1].size, (288, 192));
+    assert!(frames[1].pixels.iter().all(|&byte| byte == 0));
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_key","id":"badge","frame":2,"rotation":90}]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_key","id":"badge","frame":2,"scale_y":2},
+                {"op":"set_key","id":"badge","frame":3,"anchor_x":null}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), state);
+    let updated = workspace
+        .liris()
+        .args([
+            "draw",
+            "remove-key",
+            "main.json",
+            "badge",
+            "--frame",
+            "4",
+            "--property",
+            "scale-x",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        updated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
+    assert_eq!(frame(4), normal);
+    studio.get("/export.apng?revision=1").assert_status(409);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(frame(4), flipped);
+}

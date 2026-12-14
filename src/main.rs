@@ -622,25 +622,36 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "--fps FPS --frames N",
             "scene.json --fps 12 --frames 24".into(),
         ),
-        "set-key" => (
-            vec![layer()],
-            vec![
-                frame(true),
-                option("x", "number", false),
-                option("y", "number", false),
-                option("opacity", "unit-interval", false),
-            ],
-            "ID --frame N [--x X] [--y Y] [--opacity 0..1]",
-            "scene.json badge --frame 3 --x 8 --y 12 --opacity 1".into(),
-        ),
+        "set-key" => {
+            let mut options = vec![frame(true)];
+            options.extend(video::KEY_PROPERTIES.iter().map(|&property| {
+                option(
+                    property,
+                    if property == "opacity" {
+                        "unit-interval"
+                    } else {
+                        "number"
+                    },
+                    false,
+                )
+            }));
+            (
+                vec![layer()],
+                options,
+                "ID --frame N [--x X] [--y Y] [--opacity 0..1] [--rotation DEGREES] [--scale-x RATIO] [--scale-y RATIO] [--anchor-x X] [--anchor-y Y]",
+                "scene.json badge --frame 3 --x 8 --y 12 --rotation 90 --scale-x -1".into(),
+            )
+        }
         "remove-key" => (
             vec![layer()],
             vec![
                 frame(true),
-                json!({"name":"--property","type":"enum","required":false,"values":["x","y","opacity"]}),
+                json!({"name":"--property","type":"enum","required":false,
+                    "values":video::KEY_PROPERTIES.iter().copied().chain(video::KEY_PROPERTY_ALIASES.iter().map(|&(_, field)| field)).collect::<Vec<_>>(),
+                    "canonical_json_names":video::KEY_PROPERTY_ALIASES.iter().copied().collect::<std::collections::BTreeMap<_,_>>() }),
             ],
-            "ID --frame N [--property x|y|opacity]",
-            "scene.json badge --frame 15 --property opacity".into(),
+            "ID --frame N [--property x|y|opacity|rotation|scale-x|scale-y|anchor-x|anchor-y]",
+            "scene.json badge --frame 15 --property scale-x".into(),
         ),
         "sample" => (
             vec![],
@@ -1156,24 +1167,37 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "set-key" => {
             description["minimum_edit_options"] = json!(1);
-            description["key_properties"] = json!(["--x", "--y", "--opacity"]);
+            description["key_properties"] = json!(
+                video::KEY_PROPERTIES
+                    .iter()
+                    .map(|name| format!("--{name}"))
+                    .collect::<Vec<_>>()
+            );
             description["behavior"] = json!(
                 "Sets or merges properties on a zero-based frame. Positions use layer coordinates before the existing transform. Each keyed channel interpolates linearly and holds its first and last values. Other channels use the base layer values."
             );
+            description["motion"] = json!({
+                "rotation":"Unwrapped clockwise degrees. Default 0.",
+                "scale":"Signed ratios, where 1 is native size and 0 hides the sampled layer.",
+                "anchor":"Local offsets from the sampled x and y. Defaults to half the layer width and height.",
+                "order":"Scale then rotate around the anchor, then apply the existing base transform."
+            });
             description["batch_example"] = json!([
-                {"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1}
+                {"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1},
+                {"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6}
             ]);
         }
         "remove-key" => {
-            description["behavior"] =
-                json!("Removes the whole key at the frame unless --property names one channel.");
+            description["behavior"] = json!(
+                "Removes the whole key at the frame unless --property names one channel. Scale and anchor property names accept hyphens or underscores."
+            );
             description["batch_example"] = json!([
-                {"op":"remove_key","id":"badge","frame":15,"property":"opacity"}
+                {"op":"remove_key","id":"badge","frame":15,"property":"scale_x"}
             ]);
         }
         "sample" => {
             description["behavior"] = json!(
-                "Returns the evaluated layer properties along with timeline metadata, frame, and revision. Requires an existing timeline and a frame below its frame count."
+                "Returns the evaluated layer properties along with timeline metadata, frame, and revision. A layer with transform keys also reports its sampled rotation, scale_x, scale_y, anchor_x, and anchor_y in motion. Requires an existing timeline and a frame below its frame count."
             );
         }
         "inspect" if workspace.supports_timeline() => {
@@ -1332,7 +1356,7 @@ fn help(workspace: Workspace) -> Value {
     }
     if workspace.supports_timeline() {
         help["timeline_options"] = json!(
-            "Set the frame rate and count with set-timeline. Set or remove layer keys, then sample or render --frame N. Use render --format apng or sequence for a frame range. Default inspect and exports use the base artwork."
+            "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale and anchor. Use sample or render --frame N to evaluate the result. Use render --format apng or sequence for a frame range. Default inspect and exports use the base artwork."
         );
     }
     if workspace == Workspace::Video {
@@ -1424,7 +1448,7 @@ fn props(args: &[String]) -> Result<Value> {
             "stroke-width" => "stroke_width",
             "stroke-style" => "stroke_style",
             "gain-db" => "gain_db",
-            _ => k,
+            _ => video::key_field(k),
         };
         if p.get(key).is_some() {
             return Err(format!("Repeated --{k}"));
@@ -1444,7 +1468,8 @@ fn props(args: &[String]) -> Result<Value> {
                     .map_err(|_| format!("Expected true or false for {k}"))?
             ),
             "index" | "segment" | "point" | "x" | "y" | "width" | "height" | "opacity"
-            | "stroke-width" | "fps" | "frames" | "frame" | "gain-db" | "start" | "end" => {
+            | "stroke-width" | "fps" | "frames" | "frame" | "gain-db" | "start" | "end"
+            | "rotation" | "scale-x" | "scale-y" | "anchor-x" | "anchor-y" => {
                 let n = v
                     .parse::<serde_json::Number>()
                     .map_err(|_| format!("Expected a number for {k}"))?;
@@ -1627,6 +1652,11 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("set-timeline", flags) => props(flags)?,
         ("set-key" | "remove-key", [id, flags @ ..]) => {
             let mut properties = props(flags)?;
+            if op == "remove-key"
+                && let Some(property) = properties["property"].as_str()
+            {
+                properties["property"] = json!(video::key_field(property));
+            }
             properties["id"] = json!(id);
             properties
         }
@@ -2016,7 +2046,7 @@ fn run() -> Result<Option<Value>> {
                 return Err(format!("Unknown sample option {flag}"));
             }
             let frame = video::frame_number(value)?;
-            let mut sample = snapshot.document.at_frame(frame)?.inspect();
+            let mut sample = snapshot.document.sample_frame(frame)?;
             sample["frame"] = json!(frame);
             sample["revision"] = json!(revision);
             return Ok(Some(sample));

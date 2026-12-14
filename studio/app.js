@@ -34,11 +34,10 @@ const artboards = () => doc.artboards || [{
 const activeBoard = () => artboards().find(board => board.id === boardId) || artboards()[0]
 const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo', video: 'Video', audio: 'Audio', docs: 'Docs', sculpt: 'Sculpt'}
 const workspaceTitle = () => workspaceNames[mode]
-let videoFrame = 0, playback = null, videoSettingsDraft = null, videoKeyDraft = null
+let videoFrame = 0, playback = null, videoSettingsDraft = null, videoAnchorPoint
 let videoMuted = false, videoSoundStatus = '', videoWavDownload = null
 const videoWavTouched = {from: false, to: false}
 let videoChannels = new Map()
-const videoProperties = ['x', 'y', 'opacity']
 const videoLayer = () => focusedGroup ? null : layers.get(doc.selection)
 const rasterNodes = new Map()
 const pngAssetPath = id => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id)
@@ -1589,11 +1588,11 @@ function videoTransport() {
   </section>`
 }
 
-function sampleVideoLayer(layer) {
+function sampleVideoLayer(layer, draft) {
   const channels = videoChannels.get(layer.id)
-  if (!doc.timeline || !channels) return layer
+  if (!doc.timeline || (!channels && !draft)) return layer
   const result = {...layer}
-  for (const [index, points] of channels.entries()) {
+  for (const [index, points] of (channels || []).entries()) {
     if (!points.length) continue
     let first = 0, last = points.length - 1
     const key = videoProperties[index]
@@ -1606,9 +1605,44 @@ function sampleVideoLayer(layer) {
     }
     const [before, a] = points[first], [after, b] = points[last]
     const mix = (videoFrame - before) / (after - before)
-    result[key] = a * (1 - mix) + b * mix
+    const negative = value => value < 0 || Object.is(value, -0)
+    let value
+    if (negative(a) !== negative(b)) {
+      const left = a * (after - videoFrame), right = b * (videoFrame - before)
+      value = Number.isFinite(left) && Number.isFinite(right)
+        ? (left + right) / (after - before) : a * (1 - mix) + b * mix
+    } else value = a + (b - a) * mix
+    result[key] = Math.max(Math.min(a, b), Math.min(Math.max(a, b), value))
+  }
+  if (draft?.revision === doc.revision) {
+    for (const [key, {checked, value}] of Object.entries(draft.fields)) {
+      if (!checked || value === undefined) continue
+      const number = videoValueFromField(value, key)
+      if (number != null) result[key] = number
+    }
   }
   return result
+}
+
+function videoLayerPose(layer) {
+  if (!videoMotionProperties.some(key => layer[key] !== undefined)) return layer
+  const sx = videoChannelValue(layer, 'scale_x'), sy = videoChannelValue(layer, 'scale_y')
+  if (sx === 0 || sy === 0) return {...layer, visible: false, videoCollapsed: true}
+  const angle = videoChannelValue(layer, 'rotation') % 360
+  if (sx === 1 && sy === 1 && angle === 0) return layer
+  const x = layer.x + videoChannelValue(layer, 'anchor_x')
+  const y = layer.y + videoChannelValue(layer, 'anchor_y')
+  const quarter = angle / 90
+  const index = (quarter + 4) % 4
+  const radians = angle * Math.PI / 180
+  const sin = Number.isInteger(quarter) ? [0, 1, 0, -1][index] : Math.sin(radians)
+  const cos = Number.isInteger(quarter) ? [1, 0, -1, 0][index] : Math.cos(radians)
+  const a = sx * cos, b = sx * sin, c = -sy * sin, d = sy * cos
+  const local = [a, b, c, d, (1 - a) * x - c * y, (1 - d) * y - b * x]
+  if (!local.every(Number.isFinite)) return {...layer, visible: false, videoCollapsed: true}
+  const transform = matrixValues(new DOMMatrix(layer.transform || undefined).multiply(new DOMMatrix(local)))
+  if (!transform.every(Number.isFinite)) return {...layer, visible: false, videoCollapsed: true}
+  return {...layer, transform}
 }
 
 function selectedVideoKeys() {
@@ -1799,7 +1833,16 @@ function renderVideoMarkers() {
 
 function renderVideoKeys() {
   const panel = $('#video-key-panel')
-  if (panel) panel.innerHTML = videoKeyInspector()
+  if (!panel) return
+  const focused = document.activeElement
+  const previous = focused?.closest('[data-video-key]')
+  const field = previous && (focused.name || (focused.type === 'submit' ? 'submit' : ''))
+  panel.innerHTML = videoKeyInspector()
+  const next = panel.querySelector('[data-video-key]')
+  if (field && next?.dataset.videoKey === previous.dataset.videoKey && next.dataset.frame === previous.dataset.frame) {
+    next.querySelector(field === 'submit' ? '[type=submit]:enabled'
+      : `[name="${CSS.escape(field)}"]:enabled`)?.focus({preventScroll: true})
+  }
 }
 
 function seekVideo(frame) {
@@ -1824,7 +1867,11 @@ function stopVideo(updateControls = true) {
     session.gain.disconnect()
   }
   $('#editor')?.removeAttribute('data-playing')
-  if (updateControls && mode === 'video') { updateVideoTransport(); renderVideoKeys() }
+  if (updateControls && mode === 'video') {
+    updateVideoTransport()
+    renderVideoKeys()
+    draw()
+  }
 }
 
 async function toggleVideo() {
@@ -1926,11 +1973,20 @@ function videoAction(action, value) {
   else if (action === 'video-review-settings' && videoSettingsDraft) {
     videoSettingsDraft.revision = doc.revision
     panels()
-  } else if (action === 'video-review-key' && currentVideoKeyDraft()) {
-    videoKeyDraft.revision = doc.revision
+  } else if (action === 'video-review-key' || action === 'video-discard-key') {
+    const draft = currentVideoKeyDraft()
+    if (!draft || busy || playback) return
+    if (action === 'video-review-key') draft.revision = doc.revision
+    else videoKeyDrafts.delete(videoKeyId(draft.id, draft.frame))
     renderVideoKeys()
+    draw()
+    $('[data-video-key] [type=submit]:enabled')?.focus({preventScroll: true})
   }
 }
+
+document.addEventListener('toggle', event => {
+  if (event.target.matches('.video-motion') && event.target.isConnected) videoMotionOpen = event.target.open
+}, true)
 
 function videoInspector() {
   const saved = doc.timeline || {fps: 24, frames: 120}
@@ -1950,45 +2006,83 @@ function videoInspector() {
   </section><div id="video-key-panel">${videoKeyInspector()}</div>`
 }
 
+const videoMotionProperties = ['rotation', 'scale_x', 'scale_y', 'anchor_x', 'anchor_y']
+const videoProperties = ['x', 'y', 'opacity', ...videoMotionProperties]
+const videoPropertyLabels = {
+  x: 'X position', y: 'Y position', opacity: 'Opacity %', rotation: 'Rotation °',
+  scale_x: 'Scale X %', scale_y: 'Scale Y %', anchor_x: 'Anchor X', anchor_y: 'Anchor Y',
+}
+const videoPercentKeys = new Set(['opacity', 'scale_x', 'scale_y'])
+const videoKeyDrafts = new Map()
+let videoMotionOpen = false
+
+const videoKeyId = (layerId, frame) => layerId + ':' + frame
 function currentVideoKeyDraft() {
-  return videoKeyDraft && videoKeyDraft.id === videoLayer()?.id && videoKeyDraft.frame === videoFrame ? videoKeyDraft : null
+  const layer = videoLayer()
+  return layer && videoKeyDrafts.get(videoKeyId(layer.id, videoFrame))
+}
+
+function videoChannelValue(layer, property) {
+  if (layer[property] !== undefined) return layer[property]
+  if (property === 'anchor_x') return layer.width / 2
+  if (property === 'anchor_y') return layer.height / 2
+  return property === 'rotation' ? 0 : 1
+}
+
+function videoFieldValue(value, property) {
+  return videoPercentKeys.has(property) ? Number((value * 100).toPrecision(15)) : value
+}
+
+function videoValueFromField(value, property) {
+  if (value === '' || !Number.isFinite(Number(value))) return null
+  const number = Number(value)
+  if (property === 'opacity' && (number < 0 || number > 100)) return null
+  return videoPercentKeys.has(property) ? number / 100 : number
 }
 
 function videoKeyInspector() {
   const layer = videoLayer()
   if (!doc.timeline || !layer) {
     return `<section class="block video-keys"><h3>Keyframes</h3><p class="muted">${doc.timeline
-      ? 'Select a layer to animate its position or opacity.' : 'Create a timeline to add keyframes.'}</p></section>`
+      ? 'Select a layer to animate its position, opacity, or transform.' : 'Create a timeline to add keyframes.'}</p></section>`
   }
   const sample = sampleVideoLayer(layer)
   const keyframe = layer.keyframes?.find(item => item.frame === videoFrame)
   const draft = currentVideoKeyDraft()
-  const revision = draft?.revision ?? doc.revision
-  const name = property => ({x: 'X position', y: 'Y position', opacity: 'Opacity %'})[property]
-  const keyed = property => draft?.checked[property] ?? (keyframe?.[property] !== undefined)
+  const revision = draft?.revision ?? doc.revision, stale = revision !== doc.revision
+  const keyed = property => draft?.fields[property]?.checked ?? (keyframe?.[property] !== undefined)
+  const channel = property => `<div class="video-channel">
+    <label class="field">${videoPropertyLabels[property]}<input type="number" name="${property}" step="any"
+      ${property === 'opacity' ? 'min="0" max="100"' : ''} value="${escape(draft?.fields[property]?.value
+        ?? videoFieldValue(videoChannelValue(sample, property), property))}" required></label>
+    <input type="checkbox" name="key-${property}" aria-label="Key ${videoPropertyLabels[property]} at this frame" ${keyed(property) ? 'checked' : ''}>
+  </div>`
   return `<section class="block video-keys" aria-label="Layer keyframes">
     <h3>${escape(title(layer))}</h3>
     <p class="muted">Frame ${videoFrame} · ${keyframe ? 'Keyframe' : 'No key on this frame'}</p>
     ${layer.locked ? '<p class="muted">Unlock this layer in Draw or Photo to edit keys.</p>' : ''}
     <form data-video-key="${layer.id}" data-frame="${videoFrame}" data-revision="${revision}" novalidate>
       <fieldset ${playback || layer.locked ? 'disabled' : ''}>
-        ${videoProperties.map(property => `
-          <div class="video-channel">
-            <label class="field">${name(property)}<input type="number" name="${property}" step="any"
-              ${property === 'opacity' ? 'min="0" max="100"' : ''} value="${escape(draft?.values[property]
-                ?? (property === 'opacity' ? sample[property] * 100 : sample[property]))}" required></label>
-            <input type="checkbox" name="key-${property}" aria-label="Key ${name(property)} at this frame" ${keyed(property) ? 'checked' : ''}>
-          </div>`).join('')}
-        <button type="submit" class="cta" ${videoProperties.some(keyed) ? '' : 'disabled'}>Set keyframe</button>
+        ${videoProperties.slice(0, 3).map(channel).join('')}
+        <details class="video-motion" ${videoMotionOpen ? 'open' : ''}>
+          <summary>Transform${videoMotionProperties.some(keyed) ? '<span>Keyed</span>' : ''}</summary>
+          ${videoMotionProperties.map(channel).join('')}
+          <p class="muted">Anchor offsets start at the layer origin. The default pivot is its center.</p>
+        </details>
+        <div class="video-key-actions">
+          <button type="submit" class="cta" ${stale || !videoProperties.some(keyed) ? 'disabled' : ''}>Set keyframe</button>
+          <button type="button" data-action="video-discard-key" ${draft ? '' : 'hidden'}>Discard draft</button>
+        </div>
+        <p class="muted" data-video-draft ${draft && !stale ? '' : 'hidden'}>Draft preview. Playback and exports use saved keys.</p>
         ${keyframe ? `<div class="video-remove">
           <label>Remove <select name="remove"><option value="">All channels</option>
             ${videoProperties.filter(property => keyframe[property] !== undefined)
-              .map(property => `<option value="${property}">${name(property)}</option>`).join('')}</select></label>
-          <button type="button" data-action="video-remove">Remove key</button>
+              .map(property => `<option value="${property}">${videoPropertyLabels[property]}</option>`).join('')}</select></label>
+          <button type="button" data-action="video-remove" ${stale ? 'disabled' : ''}>Remove key</button>
         </div>` : ''}
       </fieldset>
     </form>
-    ${revision !== doc.revision ? '<p class="muted" role="status">The project changed. Review this frame before applying.</p><button type="button" data-action="video-review-key">Use latest revision</button>' : ''}
+    ${stale ? '<p class="muted" role="status">The project changed. Review your draft with the latest untouched channels.</p><button type="button" data-action="video-review-key">Review latest</button>' : ''}
   </section>`
 }
 
@@ -2001,12 +2095,23 @@ function rememberVideoEdit(input) {
   }
   const form = input.closest('[data-video-key]')
   if (!form || input.name === 'remove') return false
-  if (videoProperties.includes(input.name)) form.elements['key-' + input.name].checked = true
-  const checked = Object.fromEntries(videoProperties.map(key => [key, form.elements['key-' + key].checked]))
-  const values = Object.fromEntries(videoProperties.map(key => [key, form.elements[key].value]))
-  videoKeyDraft = {id: form.dataset.videoKey, frame: Number(form.dataset.frame),
-    revision: Number(form.dataset.revision), checked, values}
-  form.querySelector('[type=submit]').disabled = !Object.values(checked).some(Boolean)
+  const isCheckbox = input.name.startsWith('key-')
+  const key = isCheckbox ? input.name.slice(4) : input.name
+  if (!videoProperties.includes(key) || busy || playback) return true
+  const id = form.dataset.videoKey, frame = Number(form.dataset.frame)
+  const keyId = videoKeyId(id, frame), checkbox = form.elements['key-' + key]
+  if (!isCheckbox) checkbox.checked = true
+  const draft = videoKeyDrafts.get(keyId) ?? {id, frame, revision: Number(form.dataset.revision), fields: {}}
+  const entry = draft.fields[key] ?? {}
+  entry.checked = checkbox.checked
+  if (!isCheckbox) entry.value = input.value
+  draft.fields[key] = entry
+  videoKeyDrafts.set(keyId, draft)
+  const stale = draft.revision !== doc.revision
+  form.querySelector('[type=submit]').disabled = stale || !videoProperties.some(key => form.elements['key-' + key].checked)
+  form.querySelector('[data-video-draft]').hidden = stale
+  form.querySelector('[data-action="video-discard-key"]').hidden = false
+  draw()
   return true
 }
 
@@ -2031,29 +2136,43 @@ async function applyVideoKey(form) {
     || layer.id !== form.dataset.videoKey || Number(form.dataset.frame) !== videoFrame) return
   if (revision !== doc.revision) { say('Review the latest frame before applying'); return }
   const change = {op: 'set_key', id: layer.id, frame: videoFrame}
-  for (const key of videoProperties) {
-    if (!form.elements['key-' + key].checked) continue
-    const input = form.elements[key]
-    const value = input.valueAsNumber
-    if (!input.checkValidity() || !Number.isFinite(value)) { input.reportValidity(); return }
-    change[key] = key === 'opacity' ? value / 100 : value
-  }
-  if (Object.keys(change).length === 3) return
   const pending = currentVideoKeyDraft()
-  videoKeyDraft = null
-  if (!await apply([change], revision)) {
-    if (pending) videoKeyDraft ||= pending
-    if (mode === 'video') renderVideoKeys()
+  for (const key of videoProperties) {
+    if (!form.elements['key-' + key].checked || pending && !Object.hasOwn(pending.fields, key)) continue
+    const input = form.elements[key]
+    const value = videoValueFromField(input.value, key)
+    if (value == null || !input.checkValidity()) { input.reportValidity(); return }
+    change[key] = value
   }
+  if (Object.keys(change).length === 3) {
+    if (pending) {
+      videoKeyDrafts.delete(videoKeyId(layer.id, videoFrame))
+      renderVideoKeys()
+      draw()
+    }
+    return
+  }
+  const id = videoKeyId(layer.id, videoFrame)
+  videoKeyDrafts.delete(id)
+  form.querySelector('fieldset').disabled = true
+  if (!await apply([change], revision) && pending && !videoKeyDrafts.has(id)) videoKeyDrafts.set(id, pending)
+  if (mode === 'video') { renderVideoKeys(); draw() }
 }
 
-function removeVideoKey() {
+async function removeVideoKey() {
   const form = $('[data-video-key]'), layer = videoLayer()
   if (!form || !layer || layer.locked || playback || busy || drag) return
   const revision = Number(form.dataset.revision)
   if (revision !== doc.revision) { say('Review the latest frame before removing a key'); return }
-  const property = form.elements.remove.value
-  apply([{op: 'remove_key', id: layer.id, frame: videoFrame, ...(property ? {property} : {})}], revision)
+  const property = form.elements.remove.value, frame = videoFrame
+  const id = videoKeyId(layer.id, frame), pending = currentVideoKeyDraft()
+  form.querySelector('fieldset').disabled = true
+  if (await apply([{op: 'remove_key', id: layer.id, frame, ...(property ? {property} : {})}], revision) && pending) {
+    if (property) delete pending.fields[property]
+    if (!property || !Object.keys(pending.fields).length) videoKeyDrafts.delete(id)
+    else pending.revision = revision + 1
+  }
+  if (mode === 'video') { renderVideoKeys(); draw() }
 }
 
 const AUDIO_MAX_FRAME = 8_388_597
@@ -4451,6 +4570,7 @@ function scene(art, draft) {
   const draftStroke = lineDraft && lineDraft.revision === doc.revision &&
     strokeStyleValue({...strokeStyleFields(layers.get(paintId)), ...lineDraft.fields}).style
   const dashBudget = {remaining: strokeDashPreviewBudget}
+  const poseDraft = mode === 'video' && !playback ? currentVideoKeyDraft() : null
   const layerAtFrame = id => {
     let layer = draft?.id === id ? draft : layers.get(id)
     if (id === paintId) {
@@ -4458,7 +4578,7 @@ function scene(art, draft) {
         : {...layer, gradient: paintDraft.gradient, fill: paintDraft.gradient.stops[0].color}
       if (draftStroke) layer = {...layer, stroke_style: draftStroke}
     }
-    return mode === 'video' ? sampleVideoLayer(layer) : layer
+    return mode === 'video' ? videoLayerPose(sampleVideoLayer(layer, poseDraft?.id === id ? poseDraft : null)) : layer
   }
   const filled = (layer, attrs = {}) => {
     const gradient = layer.gradient
@@ -4491,6 +4611,8 @@ function scene(art, draft) {
       targets.set(id, shape)
       return composite(place(shape, transformFor(layer)), layer)
     }
+    const mask = group.clip && layerAtFrame(group.clip)
+    if (mask?.videoCollapsed) return null
     const groupTransform = transformFor(group)
     const container = svgEl('g', groupTransform ? {transform: svgMatrix(groupTransform)} : {})
     container.dataset.group = id
@@ -4507,8 +4629,7 @@ function scene(art, draft) {
       const item = render(child)
       if (item) body.append(item)
     }
-    if (group.clip) {
-      const mask = layerAtFrame(group.clip)
+    if (mask) {
       const clipId = `studio-clip-${defs.childElementCount}`
       const clip = svgEl('clipPath', {id: clipId, clipPathUnits: 'userSpaceOnUse'})
       const shape = artwork(mask, {fill: '#000', opacity: 1, stroke: 'none', 'clip-rule': mask.fill_rule || 'nonzero'})
@@ -4676,6 +4797,19 @@ function pathNodes(segments, map, unit, active, editable) {
 
 function drawPathOverlay() {
   const overlay = $('#point-overlay'), hints = $('#tool-hint')
+  if (mode === 'video' && videoAnchorPoint) {
+    const board = activeBoard()
+    const unit = board.width / $('#sheet').getBoundingClientRect().width
+    if (!Number.isFinite(unit) || !unit) { overlay.replaceChildren(); return }
+    const {x, y} = videoAnchorPoint
+    const pivot = svgEl('g', {transform: `translate(${x} ${y})`, 'data-video-anchor': '', 'data-x': x, 'data-y': y})
+    const size = 7 * unit
+    pivot.append(svgEl('circle', {r: 4 * unit}), svgEl('path', {d: `M${-size} 0H${size} M0 ${-size}V${size}`}))
+    overlay.setAttribute('viewBox', `${board.x} ${board.y} ${board.width} ${board.height}`)
+    overlay.replaceChildren(pivot)
+    hints.hidden = true
+    return
+  }
   if (mode !== 'draw') {
     overlay.replaceChildren()
     hints.hidden = true
@@ -4779,6 +4913,17 @@ function draw() {
   const layer = drag?.creating ? preview : item && {...item, ...preview,
     ...(pointPath ? {d: pathString(pointPath)} : {})}
   const targets = scene(art, layer)
+  videoAnchorPoint = null
+  const animationLayer = mode === 'video' && videoLayer()
+  if (!playback && animationLayer && targets.has(animationLayer.id)) {
+    const sample = sampleVideoLayer(animationLayer, currentVideoKeyDraft())
+    if (videoMotionProperties.some(key => sample[key] !== undefined)) {
+      const pivot = worldMatrices.get(animationLayer.id).transformPoint({
+        x: sample.x + videoChannelValue(sample, 'anchor_x'), y: sample.y + videoChannelValue(sample, 'anchor_y'),
+      })
+      if (Number.isFinite(pivot.x) && Number.isFinite(pivot.y)) videoAnchorPoint = pivot
+    }
+  }
   const mask = layer && groups.get(parents.get(layer.id))?.clip === layer.id
   const target = targets.get(focusedGroup || layer?.id)
   if (mask && target) {
@@ -5338,6 +5483,12 @@ function update(next) {
   if (prior && prior !== boardId) { zoom = 1; pan = [0, 0]; pen = null }
   updateRoute()
   indexScene()
+  for (const [key, draft] of videoKeyDrafts) {
+    if (!layers.has(draft.id) || draft.frame >= (doc.timeline?.frames ?? 0)) {
+      videoKeyDrafts.delete(key)
+      say('A frame with unapplied key edits was removed')
+    }
+  }
   for (const id of strokePathLengths.keys()) if (!layers.has(id)) strokePathLengths.delete(id)
   for (const id of strokeDrafts.keys()) {
     if (!layers.has(id)) {

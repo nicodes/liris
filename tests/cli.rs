@@ -5845,3 +5845,259 @@ fn shared_stroke_style_flags_persist_replace_and_render_at_scale() {
     workspace.ok(&["redo", PROJECT, "--if-revision", "5"]);
     assert_eq!(render("1"), replacement);
 }
+
+#[test]
+fn video_transform_keys_sample_independently_and_compose_with_base_matrix() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("video", args);
+    let describe = video(&["describe", "set-key"]);
+    for flag in [
+        "--rotation",
+        "--scale-x",
+        "--scale-y",
+        "--anchor-x",
+        "--anchor-y",
+    ] {
+        assert!(
+            describe["key_properties"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(flag))
+        );
+    }
+    let remove = video(&["describe", "remove-key"]);
+    let spellings = remove["options"][1]["values"].as_array().unwrap();
+    assert!(spellings.contains(&json!("scale-x")) && spellings.contains(&json!("scale_x")));
+    video(&["new", PROJECT, "--width", "144", "--height", "96"]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"badge","kind":"rectangle","x":20,"y":22,"width":16,"height":10,"fill":"#d91864"},
+        {"op":"transform","id":"badge","matrix":[2,0,0,1,4,3]},
+        {"op":"set_timeline","fps":12,"frames":8}
+    ]"##,
+    ]);
+    workspace.ok(&[
+        "set-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "1",
+        "--rotation",
+        "350",
+        "--if-revision",
+        "1",
+    ]);
+    video(&[
+        "set-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "5",
+        "--rotation",
+        "550",
+        "--if-revision",
+        "2",
+    ]);
+    let sample = |frame: &str| video(&["sample", PROJECT, "--frame", frame]);
+    let render = |frame: Option<&str>| {
+        let output = match frame {
+            Some(frame) => {
+                workspace.workspace_command("video", &["render", PROJECT, "-", "--frame", frame])
+            }
+            None => workspace.workspace_command("video", &["render", PROJECT, "-"]),
+        }
+        .output()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let bounds = |bytes: &[u8]| {
+        let (width, _, rendered) = decode_rgba_png(bytes);
+        let inspected = rendered
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] == 255)
+            .map(|(index, _)| (index % width as usize, index / width as usize));
+        inspected.fold(
+            [usize::MAX, usize::MAX, 0, 0],
+            |[left, top, right, bottom], (x, y)| {
+                [left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)]
+            },
+        )
+    };
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let base = video(&["inspect", PROJECT]);
+    assert!(base["layers"][0].get("motion").is_none());
+    let middle = sample("3");
+    assert_eq!(middle["revision"], 3);
+    assert_eq!(middle["frame"], 3);
+    assert_eq!(
+        middle["layers"][0]["keyframes"],
+        base["layers"][0]["keyframes"]
+    );
+    let motion = &middle["layers"][0]["motion"];
+    for (field, value) in [
+        ("rotation", 450.0),
+        ("scale_x", 1.0),
+        ("scale_y", 1.0),
+        ("anchor_x", 8.0),
+        ("anchor_y", 5.0),
+    ] {
+        assert_eq!(motion[field].as_f64(), Some(value));
+    }
+    assert_eq!(
+        sample("0")["layers"][0]["motion"]["rotation"].as_f64(),
+        Some(350.0)
+    );
+    assert_eq!(
+        sample("7")["layers"][0]["motion"]["rotation"].as_f64(),
+        Some(550.0)
+    );
+    assert_eq!(bounds(&render(None)), [44, 25, 76, 35]);
+    assert_eq!(bounds(&render(Some("3"))), [50, 22, 70, 38]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+
+    video(&[
+        "set-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "1",
+        "--anchor-x",
+        "2",
+        "--scale-y",
+        "-1",
+        "--if-revision",
+        "3",
+    ]);
+    video(&[
+        "set-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "5",
+        "--anchor-x",
+        "6",
+        "--anchor-y",
+        "3",
+        "--if-revision",
+        "4",
+    ]);
+    let motion = sample("3")["layers"][0]["motion"].clone();
+    for (field, value) in [
+        ("rotation", 450.0),
+        ("scale_y", -1.0),
+        ("anchor_x", 4.0),
+        ("anchor_y", 3.0),
+    ] {
+        assert_eq!(motion[field].as_f64(), Some(value));
+    }
+    video(&[
+        "remove-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "5",
+        "--property",
+        "anchor-x",
+        "--if-revision",
+        "5",
+    ]);
+    assert_eq!(
+        sample("3")["layers"][0]["motion"]["anchor_x"].as_f64(),
+        Some(2.0)
+    );
+    video(&[
+        "remove-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "5",
+        "--property",
+        "anchor_y",
+        "--if-revision",
+        "6",
+    ]);
+    assert_eq!(
+        sample("3")["layers"][0]["motion"]["anchor_y"].as_f64(),
+        Some(5.0)
+    );
+    assert_eq!(
+        sample("3")["layers"][0]["motion"]["rotation"].as_f64(),
+        Some(450.0)
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for args in [
+        &[
+            "set-key",
+            PROJECT,
+            "badge",
+            "--frame",
+            "5",
+            "--scale-x",
+            "NaN",
+        ][..],
+        &[
+            "set-key",
+            PROJECT,
+            "badge",
+            "--frame",
+            "5",
+            "--anchor-y",
+            "1e999",
+        ],
+        &[
+            "set-key",
+            PROJECT,
+            "badge",
+            "--frame",
+            "5",
+            "--rotation",
+            "200",
+            "--if-revision",
+            "5",
+        ],
+        &[
+            "set-key",
+            PROJECT,
+            "badge",
+            "--frame",
+            "8",
+            "--rotation",
+            "200",
+        ],
+        &[
+            "set-key",
+            PROJECT,
+            "badge",
+            "--frame",
+            "5",
+            "--rotation",
+            "1",
+            "--rotation",
+            "2",
+        ],
+        &[
+            "remove-key",
+            PROJECT,
+            "badge",
+            "--frame",
+            "1",
+            "--property",
+            "scale-z",
+        ],
+        &["sample", PROJECT, "--frame", "8"],
+    ] {
+        fail(args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
