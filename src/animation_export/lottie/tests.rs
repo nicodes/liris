@@ -148,15 +148,149 @@ fn lottie_handles_cancellation_bounds_and_visible_unsupported_shapes() {
     assert!(doc.render_lottie(invalid, LottieMode::Frames).is_err());
     doc.edit(&[json!({"op":"group","id":"group","members":["card","ink"]})])
         .unwrap();
+    doc.edit(&[json!({"op":"set","id":"group","blend":"multiply"})])
+        .unwrap();
     assert!(
         doc.render_lottie(AnimationOptions::default(), LottieMode::Vector)
             .unwrap_err()
-            .contains("groups or clipping")
+            .contains("non-normal group blending")
     );
     doc.edit(&[json!({"op":"set","id":"group","visible":false})])
         .unwrap();
     assert!(
         doc.render_lottie(AnimationOptions::default(), LottieMode::Vector)
             .is_ok()
+    );
+}
+
+#[test]
+fn nested_lottie_groups_preserve_composite_opacity_transforms_and_paint_order() {
+    let mut doc = scene();
+    doc.edit(&[
+        json!({"op":"create","kind":"ellipse","id":"top","x":8,"y":6,"width":12,"height":12,"fill":"#fb2"}),
+        json!({"op":"group","id":"inner","members":["card","ink"]}),
+        json!({"op":"set","id":"inner","opacity":0.5,"name":"Inner group"}),
+        json!({"op":"transform","id":"inner","matrix":[1,0,0,1,-60,-5]}),
+        json!({"op":"group","id":"outer","members":["inner","top"]}),
+        json!({"op":"set","id":"outer","opacity":0.75}),
+        json!({"op":"transform","id":"outer","matrix":[0,1,-1,0,130,50]}),
+        json!({"op":"set_span","id":"ink","start":2,"end":6}),
+        json!({"op":"set_key","id":"ink","frame":2,"x":18}),
+        json!({"op":"set_key","id":"ink","frame":5,"x":24}),
+    ]).unwrap();
+    let options = AnimationOptions {
+        from: Some(1),
+        to: Some(6),
+        ..Default::default()
+    };
+    let output = decode(&doc, options, LottieMode::Vector);
+    let root = &output["layers"][0];
+    assert_eq!(root["ty"], 0);
+    assert_eq!(root["nm"], "outer");
+    assert_eq!(root["ks"]["o"]["k"], 75.0);
+    assert_eq!(root["ks"]["r"]["k"], 90.0);
+    let asset = |layer: &Value| {
+        output["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|asset| asset["id"] == layer["refId"])
+            .unwrap()
+    };
+    let children = &asset(root)["layers"];
+    assert_eq!(children[0]["nm"], "top");
+    assert_eq!(children[1]["nm"], "Inner group");
+    assert_eq!(children[1]["ks"]["o"]["k"], 50.0);
+    let inner = &asset(&children[1])["layers"];
+    assert_eq!(inner[0]["nm"], "ink");
+    assert_eq!(inner[0]["ip"], 1);
+    assert_eq!(inner[0]["op"], 5);
+    assert_eq!(inner[0]["ks"]["p"]["k"][0]["s"], json!([18.0, 7.0, 0.0]));
+    assert_eq!(inner[1]["nm"], "card");
+    assert!(inner[2]["ks"]["p"]["k"][0].as_f64().unwrap() != 0.0);
+    assert_eq!(inner[0]["ks"]["o"]["k"], 100.0);
+}
+
+#[test]
+fn lottie_group_masks_keep_animated_contours_and_hide_collapsed_frames() {
+    let mut doc = scene();
+    doc.edit(&[
+        json!({"op":"create","kind":"path","id":"mask","x":20,"y":9,"width":16,"height":16,
+            "d":"M0 0 Q4 8 8 8 C12 8 16 4 16 0 L16 16 L0 16 Z","fill":"#fff"}),
+        json!({"op":"group","id":"group","members":["card","ink","mask"]}),
+        json!({"op":"clip","id":"group","mask":"mask"}),
+        json!({"op":"set_span","id":"mask","start":2,"end":7}),
+        json!({"op":"set_key","id":"mask","frame":2,"x":20,"scale_x":1}),
+        json!({"op":"set_key","id":"mask","frame":6,"x":24,"scale_x":-1}),
+    ])
+    .unwrap();
+    let options = AnimationOptions {
+        from: Some(1),
+        to: Some(7),
+        ..Default::default()
+    };
+    let output = decode(&doc, options, LottieMode::Vector);
+    let group = &output["layers"][0];
+    assert_eq!(group["ip"], 1);
+    assert_eq!(group["op"], 6);
+    assert_eq!(group["hasMask"], true);
+    let mask = &group["masksProperties"][0];
+    assert_eq!(mask["mode"], "a");
+    assert_eq!(mask["pt"]["a"], 1);
+    assert_eq!(mask["pt"]["k"][0]["t"], 1);
+    assert_eq!(mask["pt"]["k"][0]["s"][0]["v"][0], json!([21.0, 10.0]));
+    assert_eq!(
+        mask["pt"]["k"][0]["s"][0]["o"][0],
+        json!([8.0 / 3.0, 16.0 / 3.0])
+    );
+    assert_eq!(group["ks"]["o"]["k"][2]["s"], json!([0.0]));
+    assert_eq!(group["ks"]["o"]["k"][2]["t"], 3);
+    assert!(
+        output["assets"][0]["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|layer| layer["nm"] != "mask")
+    );
+    doc.edit(&[json!({"op":"set","id":"mask","fill":"#aaa"})])
+        .unwrap();
+    assert!(
+        doc.render_lottie(options, LottieMode::Vector)
+            .unwrap_err()
+            .contains("painted clipping masks")
+    );
+    assert!(doc.render_lottie(options, LottieMode::Frames).is_ok());
+}
+
+#[test]
+fn lottie_group_rejects_unbounded_precomposition_and_compound_clip() {
+    let mut doc = scene();
+    doc.edit(&[
+        json!({"op":"group","id":"group","members":["card","ink"]}),
+        json!({"op":"clip","id":"group","mask":"ink"}),
+    ])
+    .unwrap();
+    let options = AnimationOptions::default();
+    assert!(
+        doc.render_lottie(options, LottieMode::Vector)
+            .unwrap_err()
+            .contains("even-odd")
+    );
+    doc.edit(&[json!({"op":"set","id":"ink","fill_rule":"nonzero"})])
+        .unwrap();
+    assert!(
+        doc.render_lottie(options, LottieMode::Vector)
+            .unwrap_err()
+            .contains("compound clip")
+    );
+    doc.edit(&[
+        json!({"op":"unclip","id":"group"}),
+        json!({"op":"transform","id":"group","matrix":[0.000001,0,0,0.000001,0,0]}),
+    ])
+    .unwrap();
+    assert!(
+        doc.render_lottie(options, LottieMode::Vector)
+            .unwrap_err()
+            .contains("precomposition bounds")
     );
 }

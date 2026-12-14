@@ -1,22 +1,21 @@
+mod groups;
 mod shapes;
 
-use std::collections::HashSet;
-
-use serde_json::{Value, json};
-
+use super::{
+    AnimationExport, AnimationOptions, Layers, LimitedOutput, check, fixed_transform, write_error,
+};
 use crate::{Document, Layer, Matrix, Shape};
-
-use super::{AnimationExport, AnimationOptions, Layers, LimitedOutput, check, fixed_transform};
+use serde_json::{Value, json};
+use std::io::Write;
 
 const MAX_LAYER_FRAMES: u64 = 240_000;
 const MAX_KEY_SCANS: u64 = 16_000_000;
 const MAX_PATH_BYTES: usize = 512 * 1024;
 const MAX_PATH_WORK: usize = 8 * 1024 * 1024;
 const MAX_VECTOR_LAYERS: usize = 4096;
-// Keep geometry in the ordinary finite range of SVG and Canvas players.
 const MAX_COORDINATE: f64 = 1e12;
 
-pub(super) fn write_layers(
+pub(super) fn write_scene(
     document: &Document,
     options: AnimationOptions<'_>,
     s: AnimationExport,
@@ -32,118 +31,190 @@ pub(super) fn write_layers(
         )
         .ok_or("unknown Lottie artboard")?;
     let scale = f64::from(options.scale);
-    let stage_position = [-board.x * scale, -board.y * scale, 0.0];
-    require_numbers(stage_position)?;
-    let grouped: HashSet<_> = document
-        .groups
-        .iter()
-        .flat_map(|group| group.members.iter().map(String::as_str))
-        .collect();
-    let hidden = document.nonrendering_group_members();
+    let position = [-board.x * scale, -board.y * scale, 0.0];
+    require_numbers(position)?;
+    let root_transform = fixed_transform(position, [scale * 100.0, scale * 100.0, 100.0], 0.0);
+    let mut budget = Budget::default();
+    if !document.groups.is_empty() {
+        return groups::write(
+            groups::Request {
+                document,
+                options,
+                summary: s,
+                root_transform,
+                viewport: [
+                    board.x,
+                    board.y,
+                    board.x + f64::from(s.width) / scale,
+                    board.y + f64::from(s.height) / scale,
+                ],
+            },
+            output,
+            &mut budget,
+            cancelled,
+        );
+    }
+    write!(output, "],\"layers\":[").map_err(write_error)?;
     let mut layers = Layers::new(output);
     let mut index = 2;
-    let mut count = 0;
-    let mut work = 0;
-    let mut key_scans = 0;
-    let mut paths = 0;
     for layer in document.layers.iter().rev() {
-        check(cancelled)?;
-        let mut start = s.from;
-        let mut end = s.to + 1;
+        write_shape(
+            &mut layers,
+            layer,
+            &mut index,
+            &mut budget,
+            Range::full(s),
+            cancelled,
+        )?;
+    }
+    write_end(&mut layers, root_transform, options.background, s, index)
+}
+
+#[derive(Clone, Copy)]
+struct Range {
+    start: u32,
+    end: u32,
+    origin: u32,
+}
+
+impl Range {
+    fn full(s: AnimationExport) -> Self {
+        Self {
+            start: s.from,
+            end: s.to + 1,
+            origin: s.from,
+        }
+    }
+    fn intersect(self, layer: &Layer) -> Self {
         if let Some(span) = layer.span {
-            start = start.max(span.start);
-            end = end.min(span.end);
+            Self {
+                start: self.start.max(span.start),
+                end: self.end.min(span.end),
+                ..self
+            }
+        } else {
+            self
         }
-        if start >= end || !layer.visible || hidden.contains(layer.id.as_str()) {
-            continue;
-        }
-        if layer.opacity == 0.0
-            && layer
-                .keyframes
-                .iter()
-                .all(|key| key.opacity.unwrap_or(0.0) == 0.0)
-        {
-            continue;
-        }
-        if grouped.contains(layer.id.as_str()) {
-            return Err(unsupported(layer, "groups or clipping masks"));
-        }
-        if matches!(layer.kind, Shape::Raster) {
-            return Err(unsupported(layer, "raster artwork or layer masks"));
-        }
-        if layer.gradient.is_some() {
-            return Err(unsupported(layer, "gradient fills"));
-        }
-        if layer.typography.is_some() {
-            return Err(unsupported(layer, "editable text (outline it first)"));
-        }
-        if !layer.blend.is_normal() {
-            return Err(unsupported(layer, "non-normal blend modes"));
-        }
-        if layer.fill == "none" && (layer.stroke == "none" || layer.stroke_width == 0.0) {
-            continue;
-        }
-        count += 1;
-        if count > MAX_VECTOR_LAYERS {
+    }
+}
+
+#[derive(Default)]
+struct Budget {
+    count: usize,
+    work: u64,
+    key_scans: u64,
+    paths: usize,
+}
+impl Budget {
+    fn layer(&mut self, layer: &Layer, range: Range) -> Result<(), String> {
+        self.count += 1;
+        if self.count > MAX_VECTOR_LAYERS {
             return Err(format!(
                 "Lottie vector export exceeds {MAX_VECTOR_LAYERS} drawable layers"
             ));
         }
-        work += if layer.keyframes.is_empty() {
+        self.work += if layer.keyframes.is_empty() {
             1
         } else {
-            u64::from(end - start)
+            u64::from(range.end - range.start)
         };
-        if work > MAX_LAYER_FRAMES {
+        if self.work > MAX_LAYER_FRAMES {
             return Err("Lottie vector animation exceeds the layer sampling budget".into());
         }
-        key_scans += u64::from(end - start) * layer.keyframes.len() as u64;
-        if key_scans > MAX_KEY_SCANS {
+        self.key_scans += u64::from(range.end - range.start) * layer.keyframes.len() as u64;
+        if self.key_scans > MAX_KEY_SCANS {
             return Err("Lottie vector export exceeds its keyframe lookup budget; use frames mode for a shorter range".into());
         }
         if let Some(path) = &layer.d {
             let bytes = path.as_str().len();
-            paths += bytes;
-            if bytes > MAX_PATH_BYTES || paths > MAX_PATH_WORK {
+            self.paths += bytes;
+            if bytes > MAX_PATH_BYTES || self.paths > MAX_PATH_WORK {
                 return Err(unsupported(
                     layer,
                     "path geometry exceeding its export budget",
                 ));
             }
         }
-        let motion = motion(layer, start, end, s.from, cancelled)?;
-        let geometry = shapes::layer_items(layer)?;
-        let name = layer.name.as_deref().unwrap_or(&layer.id);
-        let parent = if layer.transform.is_some() {
-            index + 1
-        } else {
-            1
-        };
-        layers.write(&json!({
-            "ddd":0,"ind":index,"ty":4,"nm":name,"parent":parent,"sr":1,"ks":motion,"ao":0,
-            "shapes":geometry,"ip":start-s.from,"op":end-s.from,"st":0,"bm":0,
-        }))?;
-        index += 1;
-        if let Some(matrix) = layer.transform {
-            let transform = affine(matrix)
-                .ok_or_else(|| unsupported(layer, "sheared or extreme affine transforms"))?;
-            layers.write(&null(index, Some(1), "Base transform", s.frames, transform))?;
-            index += 1;
-        }
+        Ok(())
     }
-    if let Some(background) = options.background {
+}
+
+fn write_shape(
+    layers: &mut Layers<'_>,
+    layer: &Layer,
+    index: &mut u32,
+    budget: &mut Budget,
+    range: Range,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), String> {
+    check(cancelled)?;
+    let range = range.intersect(layer);
+    if range.start >= range.end || !layer.visible {
+        return Ok(());
+    }
+    if layer.opacity == 0.0
+        && layer
+            .keyframes
+            .iter()
+            .all(|key| key.opacity.unwrap_or(0.0) == 0.0)
+    {
+        return Ok(());
+    }
+    if matches!(layer.kind, Shape::Raster) {
+        return Err(unsupported(layer, "raster artwork or layer masks"));
+    }
+    if layer.typography.is_some() {
+        return Err(unsupported(layer, "editable text (outline it first)"));
+    }
+    if !layer.blend.is_normal() {
+        return Err(unsupported(layer, "non-normal blend modes"));
+    }
+    if layer.fill == "none" && (layer.stroke == "none" || layer.stroke_width == 0.0) {
+        return Ok(());
+    }
+    budget.layer(layer, range)?;
+    let motion = motion(layer, range.start, range.end, range.origin, cancelled)?;
+    let geometry = shapes::layer_items(layer, range.start..range.end, range.origin, cancelled)?;
+    let name = layer.name.as_deref().unwrap_or(&layer.id);
+    let parent = if layer.transform.is_some() {
+        *index + 1
+    } else {
+        1
+    };
+    layers.write(&json!({
+        "ddd":0,"ind":*index,"ty":4,"nm":name,"parent":parent,"sr":1,"ks":motion,"ao":0,
+        "shapes":geometry,"ip":range.start-range.origin,"op":range.end-range.origin,"st":0,"bm":0,
+    }))?;
+    *index += 1;
+    if let Some(matrix) = layer.transform {
+        let transform = affine(matrix)
+            .ok_or_else(|| unsupported(layer, "sheared or extreme affine transforms"))?;
+        layers.write(&null(
+            *index,
+            Some(1),
+            "Base transform",
+            range.end - range.origin,
+            transform,
+        ))?;
+        *index += 1;
+    }
+    Ok(())
+}
+
+fn write_end(
+    layers: &mut Layers<'_>,
+    root_transform: Value,
+    background: Option<&str>,
+    s: AnimationExport,
+    index: u32,
+) -> Result<(), String> {
+    if let Some(background) = background {
         layers.write(&json!({
             "ddd":0,"ind":index,"ty":1,"nm":"Background","sc":background,"sw":s.width,"sh":s.height,
             "sr":1,"ks":fixed_transform([0.0;3],[100.0;3],0.0),"ao":0,"ip":0,"op":s.frames,"st":0,"bm":0,
         }))?;
     }
-    layers.write(&null(
-        1,
-        None,
-        "Stage",
-        s.frames,
-        fixed_transform(stage_position, [scale * 100.0, scale * 100.0, 100.0], 0.0),
-    ))
+    layers.write(&null(1, None, "Stage", s.frames, root_transform))
 }
 
 fn null(index: u32, parent: Option<u32>, name: &str, frames: u32, transform: Value) -> Value {

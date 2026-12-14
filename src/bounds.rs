@@ -189,32 +189,40 @@ fn layer_extent(layer: &Layer, parent: Matrix) -> Result<Extent, String> {
             let sx = width / layer.view_width.expect("validated path width");
             let sy = height / layer.view_height.expect("validated path height");
             let geometry = world.compose(Matrix([sx, 0.0, 0.0, sy, x, y]))?;
-            let path = layer.d.as_ref().expect("validated path");
-            let (mut current, mut start) = ([0.0; 2], [0.0; 2]);
-            for segment in path.segments() {
-                if segment.command == b'Z' {
-                    // The closing line connects anchors already included by drawing segments.
-                    current = start;
-                    continue;
-                }
-                let mut points = [[0.0; 2]; 4];
-                let count = segment.coordinates.len() / 2 + 1;
-                for (index, pair) in segment.coordinates.chunks_exact(2).enumerate() {
-                    points[index + 1] = [pair[0].value, pair[1].value];
-                }
-                if segment.command == b'M' {
-                    start = points[1];
-                    current = start;
-                    continue;
-                }
-                points[0] = current;
-                current = points[count - 1];
-                for coordinate in &mut points[..count] {
-                    *coordinate = point(geometry, *coordinate);
-                }
-                extent.include_segment(&points[..count])?;
-            }
+            return path_extent(layer, geometry);
         }
+    }
+    Ok(extent)
+}
+
+// Measure raw SVG path geometry in the supplied coordinate space, before
+// strokes and style effects.
+pub(super) fn path_extent(layer: &Layer, geometry: Matrix) -> Result<Extent, String> {
+    let mut extent = Extent::empty();
+    let path = layer.d.as_ref().expect("validated path");
+    let (mut current, mut start) = ([0.0; 2], [0.0; 2]);
+    for segment in path.segments() {
+        if segment.command == b'Z' {
+            // The closing line connects anchors already included by drawing segments.
+            current = start;
+            continue;
+        }
+        let mut points = [[0.0; 2]; 4];
+        let count = segment.coordinates.len() / 2 + 1;
+        for (index, pair) in segment.coordinates.chunks_exact(2).enumerate() {
+            points[index + 1] = [pair[0].value, pair[1].value];
+        }
+        if segment.command == b'M' {
+            start = points[1];
+            current = start;
+            continue;
+        }
+        points[0] = current;
+        current = points[count - 1];
+        for coordinate in &mut points[..count] {
+            *coordinate = point(geometry, *coordinate);
+        }
+        extent.include_segment(&points[..count])?;
     }
     Ok(extent)
 }

@@ -11427,7 +11427,12 @@ fn lottie_cli_exports_vector_and_explicit_png_frames_with_no_overwrite() {
         "apply",
         PROJECT,
         r##"[
-        {"op":"create","id":"mark","kind":"rectangle","x":0,"y":0,"width":2,"height":2,"fill":"#2299cc"},
+        {"op":"create","id":"mark","kind":"rectangle","x":0,"y":0,"width":2,"height":2,
+         "gradient":{"kind":"linear","x1":0,"y1":0,"x2":1,"y2":0,
+          "stops":[{"offset":0,"color":"#ff0000"},{"offset":1,"color":"#0000ff","opacity":0.5}]}},
+        {"op":"create","id":"orb","kind":"ellipse","x":4,"y":3,"width":2,"height":2,
+         "gradient":{"kind":"radial","cx":0.5,"cy":0.5,"r":0.5,
+          "stops":[{"offset":0,"color":"#ffffff"},{"offset":1,"color":"#000000"}]}},
         {"op":"set_timeline","fps":12,"frames":4},
         {"op":"set_key","id":"mark","frame":0,"x":0},
         {"op":"set_key","id":"mark","frame":3,"x":6}
@@ -11466,13 +11471,38 @@ fn lottie_cli_exports_vector_and_explicit_png_frames_with_no_overwrite() {
     assert_eq!(vector["ip"].as_f64(), Some(0.0));
     assert_eq!(vector["op"].as_f64(), Some(2.0));
     assert_eq!(vector["fr"].as_f64(), Some(12.0));
-    assert!(
-        vector["layers"]
+    let gradient = |id: &str| {
+        let layer = vector["layers"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|layer| layer["ty"] == 4)
+            .find(|layer| layer["nm"] == id)
+            .expect("editable shape layer");
+        assert_eq!(layer["ty"], 4);
+        layer["shapes"][0]["it"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["ty"] == "gf")
+            .expect("editable gradient fill")
+    };
+    let linear = gradient("mark");
+    assert_eq!(linear["t"], 1);
+    assert_eq!(linear["g"]["p"], 2);
+    let stops: Vec<_> = linear["g"]["k"]["k"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_f64().unwrap())
+        .collect();
+    assert_eq!(
+        stops,
+        [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.5]
     );
+    let radial = gradient("orb");
+    assert_eq!(radial["t"], 2);
+    assert_eq!(radial["g"]["p"], 2);
+    assert_eq!(vector["assets"], json!([]));
     let pipe = workspace
         .workspace_command(
             "video",
@@ -11547,6 +11577,32 @@ fn lottie_cli_exports_vector_and_explicit_png_frames_with_no_overwrite() {
         vector_bytes
     );
     assert_eq!(fs::read(&path).unwrap(), before);
+
+    draw(&[
+        "set",
+        PROJECT,
+        "mark",
+        "--gradient",
+        r##"{"kind":"linear","spread":"repeat","x2":0.5,"stops":[{"offset":0,"color":"#f00"},{"offset":1,"color":"#00f"}]}"##,
+    ]);
+    let repeated = workspace.run(&["render", PROJECT, "repeat.json", "--format", "lottie"]);
+    assert!(!repeated.status.success());
+    let failure = String::from_utf8_lossy(&repeated.stderr);
+    assert!(
+        failure.contains("gradient") && failure.contains("frames mode"),
+        "{failure}"
+    );
+    assert!(!workspace.0.join("repeat.json").exists());
+    draw(&[
+        "render",
+        PROJECT,
+        "repeat.json",
+        "--format",
+        "lottie",
+        "--lottie-mode",
+        "frames",
+    ]);
+    draw(&["undo", PROJECT]);
 
     fs::write(
         workspace.0.join("raster.png"),

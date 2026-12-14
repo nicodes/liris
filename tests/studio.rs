@@ -6354,8 +6354,20 @@ fn studio_lottie_payload_modes_match_cli_and_enforce_revision_and_options() {
     workspace.draw(&["new", "main.json", "--width", "8", "--height", "6"]);
     let studio = workspace.serve(&["main.json", "--title", "Character motion"]);
     studio.post("/apply",json!({"revision":0,"changes":[
-        {"op":"create","id":"mark","kind":"rectangle","x":0,"y":0,"width":2,"height":2,"fill":"#2299cc"},
-        {"op":"set_timeline","fps":12,"frames":4}
+        {"op":"create","id":"mark","kind":"rectangle","x":0,"y":0,"width":2,"height":2,
+         "gradient":{"kind":"linear","x1":0,"y1":0,"x2":1,"y2":0,
+          "stops":[{"offset":0,"color":"#2299cc"},{"offset":1,"color":"#f40"}]}},
+        {"op":"create","id":"accent","kind":"ellipse","x":0,"y":0,"width":2,"height":2,"fill":"#fde"},
+        {"op":"group","id":"inner","members":["mark","accent"]},
+        {"op":"transform","id":"inner","matrix":[1,0,0,1,2,1]},
+        {"op":"create","id":"window","kind":"rectangle","x":1,"y":0,"width":5,"height":5,"fill":"#fff"},
+        {"op":"group","id":"outer","members":["inner","window"]},
+        {"op":"clip","id":"outer","mask":"window"},
+        {"op":"transform","id":"outer","matrix":[0,1,-1,0,5,0]},
+        {"op":"set_timeline","fps":12,"frames":4},
+        {"op":"set_key","id":"mark","frame":0,"x":0},
+        {"op":"set_key","id":"mark","frame":3,"x":3},
+        {"op":"set_span","id":"accent","start":2,"end":4}
     ]})).assert_status(200);
     let saved = fs::read(&studio.project).unwrap();
     for mode in ["vector", "frames"] {
@@ -6367,7 +6379,53 @@ fn studio_lottie_payload_modes_match_cli_and_enforce_revision_and_options() {
                 .headers
                 .contains("character-motion-main.lottie.json")
         );
-        assert_eq!(response.json()["op"].as_f64(), Some(2.0));
+        let document = response.json();
+        assert_eq!(document["ip"].as_f64(), Some(0.0));
+        assert_eq!(document["op"].as_f64(), Some(2.0));
+        assert_eq!(document["w"], 16);
+        assert_eq!(document["h"], 12);
+        if mode == "vector" {
+            let find_layer = |layers: &Value, name: &str| {
+                layers
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .position(|layer| layer["nm"] == name)
+                    .unwrap_or_else(|| panic!("missing Lottie layer {name} in {layers}"))
+            };
+            let root = &document["layers"];
+            let outer = &root[find_layer(root, "outer")];
+            let assets = document["assets"].as_array().unwrap();
+            assert_eq!(outer["ty"], 0);
+            assert_eq!(outer["ks"]["r"]["k"].as_f64(), Some(90.0));
+            let clip = &outer["masksProperties"][0];
+            assert_eq!(clip["mode"], "a");
+            assert_eq!(clip["pt"]["k"]["c"], true);
+            assert_eq!(clip["pt"]["k"]["v"].as_array().unwrap().len(), 4);
+            let outer_layers = &assets
+                .iter()
+                .find(|asset| asset["id"] == outer["refId"])
+                .unwrap()["layers"];
+            let inner = &outer_layers[find_layer(outer_layers, "inner")];
+            assert_eq!(inner["ty"], 0);
+            let inner_layers = &assets
+                .iter()
+                .find(|asset| asset["id"] == inner["refId"])
+                .unwrap()["layers"];
+            let mark = &inner_layers[find_layer(inner_layers, "mark")];
+            assert_eq!(mark["ty"], 4);
+            assert_eq!(mark["ks"]["p"]["a"], 1);
+            assert!(
+                mark["shapes"][0]["it"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|paint| paint["ty"] == "gf" && paint["g"]["p"] == 2)
+            );
+            let accent = &inner_layers[find_layer(inner_layers, "accent")];
+            assert_eq!(accent["ip"].as_f64(), Some(1.0));
+            assert_eq!(accent["op"].as_f64(), Some(2.0));
+        }
         let output = workspace
             .liris()
             .args([
@@ -6434,10 +6492,20 @@ fn studio_lottie_payload_modes_match_cli_and_enforce_revision_and_options() {
             &support::photo_png([200, 30, 100, 255]),
         )
         .assert_status(200);
-    studio
-        .get("/export.lottie.json?revision=2")
-        .assert_status(422);
-    studio
-        .get("/export.lottie.json?revision=2&lottie_mode=frames")
-        .assert_status(200);
+    let incompatible = studio.get("/export.lottie.json?revision=2");
+    incompatible.assert_status(422);
+    let error = incompatible.json();
+    let error = error["error"].as_str().unwrap();
+    assert!(
+        error.contains("raster") && error.contains("use frames mode"),
+        "{error}"
+    );
+    let fallback = studio.get("/export.lottie.json?revision=2&lottie_mode=frames");
+    fallback.assert_status(200);
+    assert!(
+        fallback.json()["assets"][0]["p"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
 }

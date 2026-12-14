@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use serde_json::{Value, json};
 
 use crate::{
@@ -7,7 +9,14 @@ use crate::{
 
 use super::{require_numbers, unsupported};
 
-pub(super) fn layer_items(layer: &Layer) -> Result<Vec<Value>, String> {
+mod gradient;
+
+pub(super) fn layer_items(
+    layer: &Layer,
+    frames: Range<u32>,
+    origin: u32,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Vec<Value>, String> {
     require_numbers([layer.width, layer.height, layer.stroke_width])
         .map_err(|_| unsupported(layer, "extreme geometry"))?;
     let mut items = Vec::new();
@@ -42,13 +51,16 @@ pub(super) fn layer_items(layer: &Layer) -> Result<Vec<Value>, String> {
     if layer.stroke != "none" && layer.stroke_width > 0.0 {
         items.push(stroke(layer)?);
     }
-    if layer.fill != "none" {
+    if layer.gradient.is_some() || layer.fill != "none" {
         let rule = if matches!(layer.fill_rule, FillRule::Evenodd) {
             2
         } else {
             1
         };
-        items.push(json!({"ty":"fl","nm":"Fill","c":fixed(color(&layer.fill)?),"o":fixed(100),"r":rule,"bm":0}));
+        items.push(match &layer.gradient {
+            Some(paint) => gradient::fill(layer, paint, rule, frames, origin, cancelled)?,
+            None => json!({"ty":"fl","nm":"Fill","c":fixed(color(&layer.fill)?),"o":fixed(100),"r":rule,"bm":0}),
+        });
     }
     items.push(json!({"ty":"tr","p":fixed([0,0]),"a":fixed([0,0]),"s":fixed(path_scale),"r":fixed(0),"o":fixed(100),"sk":fixed(0),"sa":fixed(0)}));
     Ok(vec![

@@ -62,8 +62,7 @@ impl Document {
         write!(output, "{},\"assets\":[", header.trim_end_matches('}')).map_err(write_error)?;
         match mode {
             LottieMode::Vector => {
-                write!(output, "],\"layers\":[").map_err(write_error)?;
-                vector::write_layers(self, options, summary, &mut output, &mut cancelled)?;
+                vector::write_scene(self, options, summary, &mut output, &mut cancelled)?;
             }
             LottieMode::Frames => write_frames(self, &mut plan, &mut output, &mut cancelled)?,
         }

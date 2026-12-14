@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9e71c943583bd32aaa8fdc8adfc7dc32004c934e074ddefc658cf42f20cd006c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 522f1ab224c0eea86d342a0bc6076e11f550214a903a87f281d2bb8557119f28 -->
 
 # Liris
 
@@ -546,7 +546,9 @@ liris video render scene.json painted.json --format lottie --lottie-mode frames 
 
 Use a `.json` destination or `-` for JSON on standard output. Frame numbers are zero-based and inclusive. The exported range starts at time zero, keeps its source frame rate and ends just after the last selected frame. For example, frames 6 through 9 become four frames with an exclusive out point of 4. Set looping in the player.
 
-Vector mode supports ungrouped rectangles, ellipses and paths with solid paints and normal blending. Motion includes position, opacity, rotation, scale and pivot. Liris samples animated properties at the original frame rate. Playback between frames can differ from the original curves. For editable text, convert it to outlines first. Groups, clipping masks, gradients, raster layers, unsupported transforms and blend modes require rendered frames. Liris reports unsupported artwork instead of automatically changing modes.
+Vector mode keeps rectangles, ellipses and paths editable, including solid fills, linear gradients and circular radial gradients. It preserves nested groups, group opacity and animated clips made from one unpainted rectangle, ellipse or single-contour path with a nonzero fill rule. Motion includes position, opacity, rotation, scale and pivot. Liris samples animated properties at the original frame rate. Playback between frames can differ from the original curves.
+
+Convert editable text to outlines first. Use rendered frames for raster layers, painted or compound clips, even-odd path clips, repeated or reflected gradients, elliptical radial gradients, unsupported transforms and non-normal blending. Liris reports unsupported artwork instead of automatically changing modes.
 
 Rendered frames preserve the visible composite at the chosen scale. Identical images share one embedded PNG. This mode loses shape editability and can produce large files. Both modes use the animation range and pixel limits above, with a 32 MiB JSON limit. For complex artwork, shorten the range or reduce the scale.
 

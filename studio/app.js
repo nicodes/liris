@@ -10918,7 +10918,7 @@ function updatePngSize() {
   if (lottie) {
     $('#lottie-mode-note').textContent = lottieMode === 'frames'
       ? 'Embeds a PNG for each frame. Works with complex artwork and produces larger files with no editable shapes.'
-      : 'Keeps compatible shapes editable. Choose Rendered frames for unsupported layers, effects or appearance.'
+      : 'Keeps compatible shapes, gradients and clipped groups editable. Choose Rendered frames for unsupported artwork.'
   }
   $('#sprite-size').hidden = true
   if (interchange) {
