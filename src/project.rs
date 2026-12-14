@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::{
     AnimationExport, AnimationOptions, Change, Delimiter, Document, DocumentData, DocumentView,
+    MergeFormat,
     animation_export::AnimationPlan,
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     raster::{AssetRecord, Assets, Placement},
@@ -140,6 +141,26 @@ impl Snapshot {
         let bytes = self
             .document
             .export_xlsx()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes merged letters without replacing an existing file.
+    pub fn write_merge(
+        &self,
+        path: &Path,
+        sheet: &str,
+        from: Option<usize>,
+        to: Option<usize>,
+        format: MergeFormat,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_merge(sheet, from, to, format)
             .map_err(ProjectError::InvalidDocument)?;
         store(path, &bytes, false)?;
         Ok(bytes.len())

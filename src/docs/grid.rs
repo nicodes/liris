@@ -15,6 +15,8 @@ use delimited::CsvSeparator;
 pub use delimited::{DELIMITED_IMPORT_MAX_BYTES, Delimiter};
 mod evaluate;
 mod formula;
+mod merge;
+pub use merge::MergeFormat;
 mod xlsx;
 pub use xlsx::XLSX_IMPORT_MAX_BYTES;
 

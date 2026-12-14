@@ -4,8 +4,8 @@ use roxmltree::{Document as Xml, Node, ParsingOptions};
 
 use super::{
     Docs, Document, MAX_DOCS_RUNS, MAX_PARAGRAPH_BYTES, MAX_PARAGRAPHS, Marks, Paragraph,
-    ParagraphStyle, Run, TXT_IMPORT_MAX_BYTES, check_limit, paragraph_limit, runs_limit,
-    validate_text,
+    ParagraphStyle, Run, SOFT_LINE_BREAK, TXT_IMPORT_MAX_BYTES, check_limit, paragraph_limit,
+    runs_limit, validate_text,
 };
 
 mod package;
@@ -156,13 +156,17 @@ fn import_paragraph(node: Node<'_, '_>, ns: &str, id: String) -> Result<Paragrap
     let mut text = String::new();
     let mut runs = Vec::new();
     let mut end = 0;
+    let mut page_break_after = false;
     for (index, child) in elements(node).enumerate() {
         let child = child?;
+        if page_break_after {
+            return Err("unsupported DOCX content after a paragraph page break".into());
+        }
         if index == 0 && child.has_tag_name((ns, "pPr")) {
             style = paragraph_style(child, ns)?;
         } else if child.has_tag_name((ns, "r")) {
             let previous_bytes = text.len();
-            let marks = import_run(child, ns, &mut text)?;
+            let marks = import_run(child, ns, &mut text, &mut page_break_after)?;
             let start = end;
             end += text[previous_bytes..].chars().count();
             Run::append(&mut runs, start, end, marks);
@@ -177,6 +181,7 @@ fn import_paragraph(node: Node<'_, '_>, ns: &str, id: String) -> Result<Paragrap
         text,
         style,
         runs,
+        page_break_after,
     })
 }
 
@@ -269,15 +274,38 @@ const RUN_FORMAT: &[&str] = &[
     "snapToGrid",
 ];
 
-fn import_run(node: Node<'_, '_>, ns: &str, text: &mut String) -> Result<Marks, String> {
+fn import_run(
+    node: Node<'_, '_>,
+    ns: &str,
+    text: &mut String,
+    page_break_after: &mut bool,
+) -> Result<Marks, String> {
     let mut marks = Marks::default();
     for (index, child) in elements(node).enumerate() {
         let child = child?;
+        if *page_break_after {
+            return Err("unsupported DOCX content after a paragraph page break".into());
+        }
         if index == 0 && child.has_tag_name((ns, "rPr")) {
             marks = run_marks(child, ns)?;
         } else if child.has_tag_name((ns, "tab")) {
             require_leaf(child)?;
             append_text(text, "\t")?;
+        } else if child.has_tag_name((ns, "br")) {
+            require_leaf(child)?;
+            if child
+                .attribute((ns, "clear"))
+                .is_some_and(|clear| clear != "none")
+            {
+                return Err("unsupported DOCX line break clearance".into());
+            }
+            match child.attribute((ns, "type")) {
+                None | Some("textWrapping") => {
+                    append_text(text, SOFT_LINE_BREAK.encode_utf8(&mut [0; 4]))?;
+                }
+                Some("page") => *page_break_after = true,
+                _ => return Err("unsupported DOCX break type".into()),
+            }
         } else if child.has_tag_name((ns, "t")) {
             for nested in child.children() {
                 if nested.is_element() {
@@ -417,6 +445,10 @@ fn document_xml(docs: &Docs) -> Result<String, String> {
             previous_byte = end_byte;
         }
         nodes += write_run(&mut xml, &paragraph.text[previous_byte..], Marks::default())?;
+        if paragraph.page_break_after {
+            xml.push_str("<w:r><w:br w:type=\"page\"/></w:r>");
+            nodes += 2;
+        }
         xml.push_str("</w:p>");
         if xml.len() > MAX_STORY_XML || nodes > MAX_STORY_NODES as usize {
             return Err("DOCX paragraph markup exceeds the XML export limit".into());
@@ -460,20 +492,26 @@ fn write_run(xml: &mut String, text: &str, marks: Marks) -> Result<usize, String
         }
         xml.push_str("</w:rPr>");
     }
-    for (index, text) in text.split('\t').enumerate() {
-        if index > 0 {
-            xml.push_str("<w:tab/>");
-            nodes += 1;
-        }
-        if !text.is_empty() {
-            xml.push_str("<w:t xml:space=\"preserve\">");
-            escape_xml_text(xml, text)?;
-            xml.push_str("</w:t>");
-            nodes += 2;
-        }
+    let mut start = 0;
+    for (index, ch) in text.match_indices(['\t', SOFT_LINE_BREAK]) {
+        nodes += write_text(xml, &text[start..index])?;
+        xml.push_str(if ch == "\t" { "<w:tab/>" } else { "<w:br/>" });
+        nodes += 1;
+        start = index + ch.len();
     }
+    nodes += write_text(xml, &text[start..])?;
     xml.push_str("</w:r>");
     Ok(nodes)
+}
+
+fn write_text(xml: &mut String, text: &str) -> Result<usize, String> {
+    if text.is_empty() {
+        return Ok(0);
+    }
+    xml.push_str("<w:t xml:space=\"preserve\">");
+    escape_xml_text(xml, text)?;
+    xml.push_str("</w:t>");
+    Ok(2)
 }
 
 fn escape_xml_text(xml: &mut String, text: &str) -> Result<(), String> {
@@ -609,7 +647,8 @@ mod tests {
             "<doc:p><doc:r><doc:drawing/></doc:r></doc:p>",
             "<doc:p><doc:ins><doc:r><doc:t>Tracked</doc:t></doc:r></doc:ins></doc:p>",
             "<doc:p><doc:commentRangeStart/></doc:p>",
-            "<doc:p><doc:r><doc:br/></doc:r></doc:p>",
+            r#"<doc:p><doc:r><doc:br doc:type="column"/></doc:r></doc:p>"#,
+            r#"<doc:p><doc:r><doc:t>before</doc:t><doc:br doc:type="page"/><doc:t>after</doc:t></doc:r></doc:p>"#,
             "<doc:p><doc:r><doc:t>before<doc:br/>after</doc:t></doc:r></doc:p>",
             "<doc:p><doc:pPr><doc:numPr/></doc:pPr></doc:p>",
             "<doc:p><doc:r><doc:rPr><doc:vanish/></doc:rPr><doc:t>hidden</doc:t></doc:r></doc:p>",

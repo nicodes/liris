@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bd008a86f7e866d26ff5abe5034d7071e41c0a7ddf1c9c18523d1b5e691fb6ac -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3a54cff011f802ebc8dbd7dce69562d6bc907f0a80a364ec3102efa6d656e5d9 -->
 
 # Liris
 
@@ -687,6 +687,28 @@ liris docs format-text story.json ending --start 4 --end 8 --clear true
 ```
 
 When you replace text without specifying runs, the CLI preserves formatting on the unchanged prefix and suffix. Replacement text inherits formatting from the preceding character or, at the beginning, the first replaced character. For several separate changes, use explicit runs to control the result. TXT and Markdown exports omit inline marks.
+
+### Make personalized letters from a sheet
+
+Use a saved sheet as a recipient list in the same project as your letter. In **Docs → Document**, choose **Mail merge**, select the sheet and use **Insert field** to put a placeholder at the cursor. Save the paragraph and step through the recipients. The preview and downloads use saved values, including formula results. If another writer changes the project, refresh the preview before downloading.
+
+```sh
+printf 'Name,Item,Total\r\nMira,"Coffee, dark",15.75\r\nJoão,Tea,9\r\n' > recipients.csv
+liris docs import letters.json recipients.csv
+liris docs add-paragraph letters.json title --style heading-1 --text 'Receipt for {{Name}}'
+liris docs add-paragraph letters.json body --text 'Thank you, {{Name}}! You ordered {{Item}}.'
+liris docs format-text letters.json body --start 11 --end 19 --bold true
+liris docs add-paragraph letters.json due --style quote --text 'Due ${{Total}}'
+liris docs preview-merge letters.json --sheet sheet-1 --record 2
+liris docs merge letters.json receipts.docx --sheet sheet-1 --if-revision 4
+liris docs merge letters.json - --sheet sheet-1 --format txt --from 2 --to 2
+```
+
+The first nonblank row supplies the field names. Matching ignores capitalization and surrounding spaces. Each subsequent row with data under at least one header is a record. Blank field values insert empty text. Duplicate headers and unknown fields cause an error. Values are inserted once, so braces in a recipient's name stay literal.
+
+The preview includes the record count, source row, available fields, styled paragraphs and revision. To download what you reviewed, use that revision with `--if-revision`. Both commands leave the template and source sheet unchanged. Record numbers start at 1 and both range limits are inclusive. Omit the limits to include everyone.
+
+DOCX preserves the style at the first opening brace and starts each letter on a new page. TXT and Markdown omit inline marks. Downloads require at least one field. The merged document must fit the document limits, including 4,096 paragraphs and 1 MiB of text. Split large lists into smaller ranges.
 
 ### Exchange a DOCX file
 

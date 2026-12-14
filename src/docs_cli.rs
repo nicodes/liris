@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{self, Read},
     path::Path,
@@ -7,7 +8,8 @@ use std::{
 use liris::{
     DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, Document, GRID_MAX_CELLS,
     GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS,
-    GRID_MAX_TOTAL_INPUT_BYTES, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
+    GRID_MAX_TOTAL_INPUT_BYTES, MergeFormat, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES,
+    XLSX_IMPORT_MAX_BYTES,
 };
 use serde_json::{Value, json};
 
@@ -29,6 +31,8 @@ pub(super) const VERBS: &[&str] = &[
     "set-range",
     "clear-range",
     "read-range",
+    "preview-merge",
+    "merge",
     "export",
     "apply",
     "undo",
@@ -108,6 +112,87 @@ pub(super) fn read_range(snapshot: &Snapshot, args: &[String]) -> Result<Value> 
     let mut result = snapshot.document.sheet_range(sheet, range)?;
     result["revision"] = json!(snapshot.revision);
     Ok(result)
+}
+
+pub(super) const MERGE_FORMATS: &[&str] = &["docx", "txt", "md"];
+pub(super) const MERGE_SCOPE: &str = "Merge saved Docs paragraphs with the calculated values of a sheet. The first nonblank row supplies field names for {{Name}} tokens. Record numbers start at 1 and skip blank rows. Range endpoints are inclusive. Preview and export leave the project unchanged.";
+
+pub(super) fn record_number(value: &str) -> Result<usize> {
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|record| *record > 0 && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .ok_or_else(|| "Expected a positive, one-based merge record number".into())
+}
+
+fn merge_options<'a>(flags: &'a [String], allowed: &[&str]) -> Result<BTreeMap<&'a str, &'a str>> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each merge option".into());
+    }
+    let mut options = BTreeMap::new();
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let key = flag
+            .strip_prefix("--")
+            .filter(|key| allowed.contains(key))
+            .ok_or_else(|| format!("Unknown merge option {flag}"))?;
+        if options.insert(key, pair[1].as_str()).is_some() {
+            return Err(format!("Repeated {flag}"));
+        }
+    }
+    if options.get("sheet").is_none_or(|sheet| sheet.is_empty()) {
+        return Err("Provide --sheet ID".into());
+    }
+    Ok(options)
+}
+
+pub(super) fn preview_merge(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let options = merge_options(args, &["sheet", "record"])?;
+    let sheet = options["sheet"];
+    let record = options
+        .get("record")
+        .copied()
+        .map(record_number)
+        .transpose()?
+        .unwrap_or(1);
+    let mut preview = snapshot.document.preview_merge(sheet, record)?;
+    preview["revision"] = json!(snapshot.revision);
+    Ok(preview)
+}
+
+pub(super) fn merge(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err("Expected liris docs merge PROJECT OUTPUT|- --sheet ID".into());
+    };
+    let options = merge_options(flags, &["sheet", "from", "to", "format"])?;
+    let explicit = options.get("format").copied();
+    let suffix = extension(target);
+    let format_name = explicit
+        .or(suffix)
+        .ok_or("Specify --format docx, txt, or md")?;
+    if explicit.is_some() && suffix.is_some_and(|suffix| suffix != format_name) {
+        return Err(format!(
+            "--format {format_name} conflicts with the output extension"
+        ));
+    }
+    let format = MergeFormat::parse(format_name)?;
+    let sheet = options["sheet"];
+    let from = options
+        .get("from")
+        .copied()
+        .map(record_number)
+        .transpose()?;
+    let to = options.get("to").copied().map(record_number).transpose()?;
+    if target == "-" {
+        let bytes = snapshot.document.export_merge(sheet, from, to, format)?;
+        return crate::write_binary_stdout(&bytes);
+    }
+    let bytes = snapshot
+        .write_merge(Path::new(target), sheet, from, to, format)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":target,"format":format_name,"sheet":sheet,"bytes":bytes}),
+    ))
 }
 
 pub(super) fn new(args: &[String]) -> Result<Document> {

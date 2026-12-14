@@ -511,6 +511,7 @@ function mount() {
   $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
   $('#open-doc-file').addEventListener('change', importDocs)
   $('#open-delimited-file').addEventListener('change', importDelimited)
+  setupDocsMerge()
   setupSheetExport()
   $('#sculpt-texture-file').addEventListener('change', uploadSculptTexture)
   $('#open-obj-file').addEventListener('change', event => importObj(event, false))
@@ -4629,10 +4630,10 @@ function docsPaper() {
       aria-describedby="docs-hint" placeholder="¶" rows="1" spellcheck="true" ${docsPreview ? 'hidden' : ''}></textarea><div class="docs-text-preview" ${docsPreview ? '' : 'hidden'}>${
       formattedDocText(draft?.text ?? item?.text ?? '', draft?.runs ?? paragraphRuns(item)) || '<span class="docs-placeholder">¶</span>'}</div>
   </div>`
-  return items.map((item, index) => item.id === paragraphId ? renderEditor() : `<button type="button"
+  return items.map((item, index) => (item.id === paragraphId ? renderEditor() : `<button type="button"
     class="docs-line" data-style="${escape(docsDrafts.get(item.id)?.style ?? item.style)}"
     data-action="docs-edit:${escape(item.id)}"
-    aria-label="Edit paragraph ${index + 1}${docsDrafts.has(item.id) ? ', unsaved draft' : ''}">${formattedDocText(docsDrafts.get(item.id)?.text ?? item.text, docsDrafts.get(item.id)?.runs ?? paragraphRuns(item)) || '<span class="docs-placeholder" aria-hidden="true">¶</span>'}</button>`).join('')
+    aria-label="Edit paragraph ${index + 1}${docsDrafts.has(item.id) ? ', unsaved draft' : ''}">${formattedDocText(docsDrafts.get(item.id)?.text ?? item.text, docsDrafts.get(item.id)?.runs ?? paragraphRuns(item)) || '<span class="docs-placeholder" aria-hidden="true">¶</span>'}</button>`) + docsPageBreak(item)).join('')
     + (!item && draft ? renderEditor() : '')
     + (!items.length && !draft ? `<div class="docs-empty">
       <h2>Start writing</h2><p>Opening a file creates a separate project.</p>
@@ -4675,6 +4676,7 @@ function syncDocsControls() {
   $('#docs-export').disabled = !doc.docs || Boolean(docsDownload)
   $('#docs-export-note').textContent = docsDrafts.size ? 'Downloads exclude unsaved drafts.' : 'Downloads the saved revision.'
   syncDocsFormat()
+  syncMerge()
 }
 
 function renderDocs() {
@@ -4754,7 +4756,13 @@ async function docsApply(changes, revision, after) {
   if (editor) editor.readOnly = true
   syncDocsControls()
   try {
-    if (await apply(changes, revision, message => { docsMessage = message; say(message) })) after()
+    if (await apply(changes, revision, message => { docsMessage = message; say(message) })) {
+      after()
+      if (mergeVisible() && mergeSheet) {
+        const previous = mergePreview?.sheet === mergeSheet ? mergePreview : null
+        loadMerge(previous?.record ?? 1, !previous)
+      }
+    }
   } finally {
     docsWorking = false
     if (mode === 'docs') panels()
@@ -5174,6 +5182,7 @@ function syncSheetsWorkspace() {
   $('#docs-export').hidden = mode !== 'docs' || inSheets
   $('#sheet-open-toolbar').hidden = !inSheets || !doc || !currentSheet()
   syncSheetExport()
+  syncMerge()
   $('.bar [data-action=panel]').hidden = inSheets
   for (const view of ['document', 'sheets']) {
     $(`[data-action="docs-view:${view}"]`).setAttribute('aria-pressed', String(view === docsView))
@@ -5755,6 +5764,314 @@ function setupSheets() {
   })
 }
 
+let mergeOpen = false, mergeSheet = '', mergePreview, mergePaintedPreview, mergeRead, mergeDownload
+let mergeError = '', mergeNotice = '', mergeSheetOptions = '', mergeFieldOptions = ''
+
+function docsMergePanel() {
+  return `<aside id="merge-panel" aria-labelledby="merge-heading" hidden>
+    <header class="merge-header">
+      <div><h2 id="merge-heading">Mail merge</h2><p>Make a letter for each row in a worksheet.</p></div>
+      <button type="button" data-action="merge-toggle" aria-label="Close mail merge">${icon('x')}</button>
+    </header>
+    <div class="merge-scroll">
+      <div class="merge-source" id="merge-source">
+        <label for="merge-sheet">Recipient sheet</label>
+        <select id="merge-sheet"></select>
+        <p>Use the first nonblank row for field names.</p>
+      </div>
+      <div id="merge-no-source" class="merge-empty" hidden>
+        <p>Add a sheet with column headers and one row per recipient.</p>
+        <button type="button" data-action="docs-view:sheets">${icon('grid-2x2')}Go to Sheets</button>
+        <button type="button" data-action="sheet-open-delimited">${icon('folder-open')}Open spreadsheet…</button>
+        <small>Opening a file starts a new project.</small>
+      </div>
+      <p id="merge-status" role="status"></p>
+      <p id="merge-error" role="alert" hidden></p>
+      <button type="button" id="merge-refresh" data-action="merge-refresh" hidden>Refresh saved preview</button>
+      <div id="merge-template-empty" class="merge-empty" hidden>
+        <p>Add a paragraph to start your letter template.</p>
+        <button type="button" id="merge-add-paragraph" data-action="docs-add">${icon('plus')}Add paragraph</button>
+      </div>
+      <div id="merge-field-tools" hidden>
+        <label for="merge-field">Template field</label>
+        <div class="merge-row"><select id="merge-field"></select>
+        <button type="button" data-action="merge-insert">Insert field</button></div>
+        <p id="merge-field-hint"></p>
+      </div>
+      <div id="merge-letter" hidden>
+        <div class="merge-preview-heading"><h3>Saved letter preview</h3><small id="merge-total"></small></div>
+        <div class="merge-row merge-recipient">
+          <button type="button" data-action="merge-prev" aria-label="Previous recipient">${icon('chevron-left')}</button>
+          <label for="merge-record">Recipient</label>
+          <input id="merge-record" type="number" min="1" step="1" value="1">
+          <button type="button" data-action="merge-next" aria-label="Next recipient">${icon('chevron-right')}</button>
+        </div>
+        <article id="merge-paper" aria-label="Merged letter"></article>
+      </div>
+      <form id="merge-export-form" hidden>
+        <h3>Download letters</h3>
+        <div class="merge-export-fields">
+          <label for="merge-format">Format<select id="merge-format"><option value="docx">DOCX</option><option value="txt">Plain text</option><option value="md">Markdown</option></select></label>
+          <label for="merge-scope">Recipients<select id="merge-scope"><option value="all">All</option><option value="current">Current</option><option value="range">Range</option></select></label>
+        </div>
+        <div class="merge-export-fields" id="merge-bounds" hidden>
+          <label for="merge-from">First<input id="merge-from" type="number" min="1" step="1" value="1" required></label>
+          <label for="merge-to">Last<input id="merge-to" type="number" min="1" step="1" value="1" required></label>
+        </div>
+        <div class="merge-row">
+          <button type="submit" class="cta" id="merge-download">${icon('download')}Download</button>
+          <button type="button" data-action="merge-cancel" id="merge-cancel" hidden>Cancel</button>
+        </div>
+        <p id="merge-format-note"></p>
+      </form>
+    </div>
+  </aside>`
+}
+
+const mergeVisible = () => mergeOpen && mode === 'docs' && docsView === 'document'
+const mergeCurrent = () => mergePreview?.sheet === mergeSheet && mergePreview.revision === doc.revision
+
+function stopMergeRequests() {
+  mergeRead?.abort()
+  mergeDownload?.abort()
+  mergeRead = mergeDownload = null
+}
+
+function docsPageBreak(item) {
+  return item.page_break_after ? '<div class="docs-page-break" role="separator" aria-label="Page break"><span aria-hidden="true">Page break</span></div>' : ''
+}
+
+function syncMerge() {
+  const panel = $('#merge-panel')
+  if (!panel || !doc) return
+  const visible = mergeVisible()
+  panel.hidden = !visible
+  $('#merge-toggle').setAttribute('aria-expanded', String(visible))
+  if (!visible) {
+    stopMergeRequests()
+    return
+  }
+  const sheets = workbookSheets()
+  const current = sheets.some(sheet => sheet.id === mergeSheet)
+  const preview = mergePreview?.sheet === mergeSheet ? mergePreview : null
+  const stale = Boolean(preview && !mergeCurrent())
+  const available = Boolean(current && preview && !stale && !mergeRead && !mergeDownload)
+  const draft = docsDrafts.get(paragraphId)
+  const options = JSON.stringify(sheets.map(({id, name}) => [id, name]))
+  const source = $('#merge-sheet')
+  if (options !== mergeSheetOptions) {
+    source.replaceChildren(new Option('Choose a worksheet…', ''),
+      ...sheets.map(sheet => new Option(sheet.name, sheet.id)))
+    mergeSheetOptions = options
+  }
+  source.value = current ? mergeSheet : ''
+  source.disabled = Boolean(mergeDownload)
+  $('#merge-source').hidden = !sheets.length
+  $('#merge-no-source').hidden = sheets.length > 0
+  if (preview !== mergePaintedPreview) {
+    $('#merge-paper').innerHTML = preview?.paragraphs.map(item => `<p class="docs-line merge-line" data-style="${escape(item.style)}">${formattedDocText(item.text, paragraphRuns(item))}</p>${docsPageBreak(item)}`).join('') || '<p class="merge-blank">Add a paragraph to write your letter.</p>'
+    mergePaintedPreview = preview
+  }
+  $('#merge-paper').classList.toggle('merge-stale', stale)
+  $('#merge-letter').hidden = !current || !preview
+  $('#merge-total').textContent = preview ? `${preview.records} ${preview.records === 1 ? 'recipient' : 'recipients'} · row ${preview.row}` : ''
+  const record = $('#merge-record')
+  record.max = preview?.records ?? 1
+  if (document.activeElement !== record) record.value = preview?.record ?? 1
+  record.disabled = !available
+  $('[data-action="merge-prev"]').disabled = !available || preview.record <= 1
+  $('[data-action="merge-next"]').disabled = !available || preview.record >= preview.records
+  const fields = preview?.fields ?? []
+  const fieldsKey = JSON.stringify(fields)
+  const field = $('#merge-field')
+  if (fieldsKey !== mergeFieldOptions) {
+    const chosen = field.value
+    field.replaceChildren(...fields.map(name => new Option(name, name)))
+    if (fields.includes(chosen)) field.value = chosen
+    mergeFieldOptions = fieldsKey
+  }
+  const hasEditor = Boolean($('#docs-text'))
+  $('#merge-field-tools').hidden = !current || !fields.length
+  field.disabled = !available
+  $('[data-action="merge-insert"]').disabled = !available || !hasEditor || docsWorking || docsComposing
+    || Boolean(draft && draft.revision !== doc.revision)
+  $('#merge-template-empty').hidden = hasEditor
+  $('#merge-add-paragraph').disabled = docsWorking || busy
+  $('#merge-field-hint').textContent = hasEditor
+    ? 'Inserts at the caret in your paragraph draft.' : 'Add a paragraph to insert a field.'
+  $('#merge-export-form').hidden = !current || !preview
+  $('#merge-download').disabled = !available || !preview.paragraphs.length || preview.has_fields === false
+  $('#merge-cancel').hidden = !mergeDownload
+  const range = $('#merge-scope').value === 'range'
+  $('#merge-bounds').hidden = !range
+  for (const id of ['#merge-from', '#merge-to']) {
+    const input = $(id)
+    input.max = preview?.records ?? 1
+    input.disabled = !range || Boolean(mergeDownload)
+  }
+  $('#merge-format').disabled = $('#merge-scope').disabled = Boolean(mergeDownload)
+  $('#merge-format-note').textContent = preview?.has_fields === false
+    ? 'Insert a field and save the paragraph to download letters.'
+    : $('#merge-format').value === 'docx' ? 'DOCX keeps inline styling and starts each letter on a new page.'
+      : 'Plain text and Markdown omit inline styling.'
+  const status = $('#merge-status')
+  status.textContent = mergeRead ? 'Loading saved letter…' : mergeDownload ? 'Preparing letters…' : stale
+    ? 'Project changed. Refresh the saved preview before continuing.' :
+      [mergeNotice, docsDrafts.size || sheetDrafts.size ? 'Preview and downloads exclude unsaved drafts.' : ''].filter(Boolean).join(' ')
+  status.hidden = !status.textContent
+  $('#merge-error').textContent = mergeError
+  $('#merge-error').hidden = !mergeError
+  $('#merge-refresh').hidden = !current || Boolean(mergeRead || mergeDownload) || !(stale || mergeError || !preview)
+}
+
+async function loadMerge(record = 1, resetRange = false) {
+  if (!mergeVisible() || mergeDownload || !workbookSheets().some(item => item.id === mergeSheet)) return
+  const revision = doc.revision, sheet = mergeSheet
+  mergeRead?.abort()
+  const controller = new AbortController()
+  mergeRead = controller
+  mergeError = mergeNotice = ''
+  syncMerge()
+  const query = new URLSearchParams({revision, sheet, record})
+  try {
+    const response = await fetch(`${projectPrefix}/merge.json?${query}`, {signal: controller.signal, cache: 'no-store'})
+    const data = await jsonReply(response)
+    if (controller.signal.aborted || !mergeVisible() || mergeSheet !== sheet) return
+    mergePreview = data
+    $('#merge-record').value = data.record
+    if (resetRange) {
+      $('#merge-from').value = 1
+      $('#merge-to').value = data.records
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) mergeError = error.message || 'Could not preview this letter.'
+  } finally {
+    if (mergeRead === controller) {
+      mergeRead = null
+      syncMerge()
+    }
+  }
+}
+
+async function downloadMerge(event) {
+  event.preventDefault()
+  if (!mergeVisible() || !mergeCurrent() || mergePreview.has_fields === false || !mergePreview.paragraphs.length
+    || mergeRead || mergeDownload) return
+  const {revision, sheet, records, record} = mergePreview
+  const format = $('#merge-format').value, scope = $('#merge-scope').value
+  const types = {docx: docxMime, txt: 'text/plain', md: 'text/markdown'}
+  if (!Object.hasOwn(types, format)) return
+  const query = new URLSearchParams({revision, sheet})
+  if (scope !== 'all') {
+    const from = scope === 'current' ? record : $('#merge-from').valueAsNumber
+    const to = scope === 'current' ? record : $('#merge-to').valueAsNumber
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from || to > records) {
+      mergeError = `Choose a range from 1 to ${records}.`
+      syncMerge()
+      return
+    }
+    query.set('from', from)
+    query.set('to', to)
+  }
+  const controller = new AbortController()
+  mergeDownload = controller
+  mergeError = mergeNotice = ''
+  syncMerge()
+  try {
+    const response = await fetch(`${projectPrefix}/merge.${format}?${query}`, {signal: controller.signal, cache: 'no-store'})
+    if (!response.ok) await jsonReply(response)
+    if (response.headers.get('Content-Type')?.split(';')[0] !== types[format]) throw new Error('Studio returned an invalid download.')
+    const blob = await response.blob()
+    if (controller.signal.aborted || !mergeVisible()) return
+    if (doc.revision !== revision) {
+      mergeError = 'Project changed before the download finished. Refresh the saved preview.'
+      return
+    }
+    const filename = response.headers.get('Content-Disposition')?.match(/^attachment; filename="([\w.-]+)"$/i)?.[1]
+    saveDownload(blob, filename || project.filename.replace(/\.[^.]+$/, '') + '-merge.' + format)
+    mergeNotice = 'Letters downloaded.'
+  } catch (error) {
+    if (!controller.signal.aborted) mergeError = error.message || 'Could not download letters.'
+  } finally {
+    if (mergeDownload === controller) {
+      mergeDownload = null
+      syncMerge()
+    }
+  }
+}
+
+function insertMergeField() {
+  const name = $('#merge-field').value, draft = docsDrafts.get(paragraphId)
+  let editor = $('#docs-text')
+  if (!mergeCurrent() || !editor || docsWorking || docsComposing || busy
+    || !mergePreview.fields.includes(name) || (draft && draft.revision !== doc.revision)) return
+  const {selectionStart, selectionEnd} = editor
+  if (docsPreview) {
+    docsPreview = false
+    renderDocs()
+    editor = $('#docs-text')
+  }
+  editor.setRangeText(`{{${name}}}`, selectionStart, selectionEnd, 'end')
+  writeDocsDraft('text', editor.value)
+  editor.focus({preventScroll: true})
+  editor.scrollIntoView({block: 'nearest'})
+}
+
+function mergeAction(action) {
+  if (action === 'merge-toggle') {
+    mergeOpen = !mergeOpen
+    if (mergeOpen) {
+      if (!workbookSheets().some(sheet => sheet.id === mergeSheet)) mergeSheet = workbookSheets()[0]?.id ?? ''
+      syncMerge()
+      if (mergeSheet && !mergeCurrent()) {
+        const previous = mergePreview?.sheet === mergeSheet ? mergePreview : null
+        loadMerge(previous?.record ?? 1, !previous)
+      }
+      if (mergeSheet) $('#merge-sheet').focus()
+      else $('#merge-no-source button').focus()
+    } else {
+      syncMerge()
+      $('#merge-toggle').focus({preventScroll: true})
+    }
+    return
+  }
+  if (!mergeVisible()) return
+  if (action === 'merge-refresh') loadMerge(1, true)
+  else if (action === 'merge-insert') insertMergeField()
+  else if (action === 'merge-cancel') mergeDownload?.abort()
+  else if (mergeCurrent() && !mergeRead && !mergeDownload) {
+    if (action === 'merge-prev' && mergePreview.record > 1) loadMerge(mergePreview.record - 1)
+    if (action === 'merge-next' && mergePreview.record < mergePreview.records) loadMerge(mergePreview.record + 1)
+  }
+}
+
+function setupDocsMerge() {
+  $('#merge-sheet').addEventListener('change', event => {
+    mergeSheet = event.target.value
+    stopMergeRequests()
+    mergePreview = null
+    mergeError = mergeNotice = ''
+    syncMerge()
+    if (mergeSheet) loadMerge(1, true)
+  })
+  const record = $('#merge-record')
+  const chooseRecord = () => {
+    const value = record.valueAsNumber
+    if (Number.isInteger(value) && record.validity.valid && mergeCurrent()) {
+      if (value !== mergePreview.record) loadMerge(value)
+    } else record.value = mergePreview?.record ?? 1
+  }
+  record.addEventListener('change', chooseRecord)
+  record.addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    chooseRecord()
+  })
+  $('#merge-scope').addEventListener('change', syncMerge)
+  $('#merge-format').addEventListener('change', syncMerge)
+  $('#merge-export-form').addEventListener('submit', downloadMerge)
+}
+
 function docsStage() {
   return `<section id="docs-stage" aria-label="Docs workspace" hidden>
     <div id="docs-views" role="group" aria-label="Docs views">
@@ -5767,6 +6084,7 @@ function docsStage() {
     <div class="docs-toolbar"><div class="docs-status">
       <span id="docs-state" role="status">Saved</span>
       <span id="docs-hint">Enter starts a new paragraph · Ctrl/⌘+S saves</span></div>
+      <button type="button" id="merge-toggle" data-action="merge-toggle" aria-controls="merge-panel" aria-expanded="false">Mail merge</button>
       <button type="button" data-action="docs-discard" id="docs-discard" hidden>Discard draft</button>
       <button type="button" class="cta" data-action="docs-save" id="docs-save">Save draft</button>
     </div>
@@ -5785,7 +6103,10 @@ function docsStage() {
       <div id="docs-saved-text"></div>
       <button type="button" data-action="docs-review" id="docs-review"></button>
     </aside>
-    <div class="docs-scroll"><article id="docs-paper" aria-label="Document page"></article></div>
+    <div id="document-body">
+      <div class="docs-scroll"><article id="docs-paper" aria-label="Document page"></article></div>
+      ${docsMergePanel()}
+    </div>
     </div>
     ${sheetStage()}
   </section>`
@@ -8744,6 +9065,10 @@ function cliCommands(cli, filePath, shell) {
     command('export', 'document.txt', '--format', 'txt'),
     command('export', 'document.md', '--format', 'md'),
     command('export', 'document.docx', '--format', 'docx'),
+    ...((mergeSheet || workbookSheets()[0]?.id) ? [
+      command('preview-merge', '--sheet', mergeSheet || workbookSheets()[0].id, '--record', '1'),
+      command('merge', 'letters.docx', '--sheet', mergeSheet || workbookSheets()[0].id),
+    ] : []),
   ].join('\n')
   if (mode === 'audio') {
     const clip = currentAudioClip(), revision = String(doc.revision)
@@ -8916,6 +9241,7 @@ document.addEventListener('click', async event => {
     $('#png-export').showPopover()
   }
   else if (action.startsWith('sculpt-')) sculptAction(action, value)
+  else if (action.startsWith('merge-')) mergeAction(action)
   else if (action === 'docs-view') changeDocsView(value)
   else if (action === 'sheet-open-delimited') openDelimited()
   else if (action.startsWith('sheet-')) sheetAction(action, value)

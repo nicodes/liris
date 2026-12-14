@@ -346,6 +346,24 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SHEET RANGE",
             "story.json budget A1:D4".into(),
         ),
+        "preview-merge" => (
+            vec![],
+            vec![option("sheet", "sheet-id", true),
+                 json!({"name":"--record","type":"one-based-record","required":false,"default":1})],
+            "--sheet ID [--record N]",
+            "template.json --sheet contacts --record 2".into(),
+        ),
+        "merge" => (
+            vec![argument("output", "docx-txt-md-file-or-stdout", true)],
+            vec![
+                option("sheet", "sheet-id", true),
+                json!({"name":"--format","type":"enum","values":docs_cli::MERGE_FORMATS,"required":false,"required_for_stdout":true}),
+                option("from", "one-based-record", false),
+                option("to", "one-based-record", false),
+            ],
+            "OUTPUT|- --sheet ID [--format docx|txt|md] [--from N] [--to N]",
+            "template.json letters.docx --sheet contacts --from 2 --to 5".into(),
+        ),
         "add-paragraph" => (
             vec![argument("id", "new-paragraph-id", true)],
             vec![
@@ -1304,6 +1322,26 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "liris docs import budget.json budget.xlsx"
             ]);
         }
+        "preview-merge" | "merge" => {
+            description["mail_merge"] = json!(docs_cli::MERGE_SCOPE);
+            if verb == "preview-merge" {
+                description["response"] = json!([
+                    "revision",
+                    "sheet",
+                    "fields",
+                    "records",
+                    "record",
+                    "row",
+                    "paragraphs"
+                ]);
+            } else {
+                description["behavior"] = json!(
+                    "Defaults to all records. The .docx, .txt and .md suffixes select format case-insensitively. Use an explicit --format for stdout. File output refuses existing destinations."
+                );
+                description["file_response"] =
+                    json!(["revision", "output", "format", "sheet", "bytes"]);
+            }
+        }
         "add-paragraph" => {
             description["behavior"] = json!(
                 "Appends a normal paragraph by default. Use --after to insert after an existing paragraph and --style to set its style. Use --runs JSON to supply direct formatting ranges."
@@ -1788,6 +1826,7 @@ fn help(workspace: Workspace) -> Value {
         help["spreadsheet"] = docs_cli::spreadsheet_help();
         help["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
         help["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
+        help["mail_merge"] = json!(docs_cli::MERGE_SCOPE);
         help["paragraph_options"] = json!(
             "Use paragraph IDs to inspect, insert, edit, move, or remove text. Use format-text to edit direct marks in a character range. Export to TXT, Markdown, or DOCX."
         );
@@ -2364,6 +2403,7 @@ fn run() -> Result<Option<Value>> {
             | "fit-board"
             | "add-paragraph"
             | "set-paragraph"
+            | "merge"
             | "add-sheet"
             | "rename-sheet"
             | "format-text"
@@ -2380,7 +2420,7 @@ fn run() -> Result<Option<Value>> {
         (1..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
-    } else if op == "remove-texture" {
+    } else if matches!(op.as_str(), "remove-texture" | "preview-merge") {
         (0..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
@@ -2403,23 +2443,25 @@ fn run() -> Result<Option<Value>> {
         input.drain(i..i + 2);
     }
     let args = &input[..];
-    let read_only = matches!(
-        op.as_str(),
-        "selection"
-            | "inspect"
-            | "bounds"
-            | "points"
-            | "export"
-            | "export-texture"
-            | "mesh"
-            | "render"
-            | "sample"
-            | "bounce"
-            | "boards"
-            | "read-range"
-    );
+    let merge_read = matches!(op.as_str(), "preview-merge" | "merge");
+    let read_only = merge_read
+        || matches!(
+            op.as_str(),
+            "selection"
+                | "inspect"
+                | "bounds"
+                | "points"
+                | "export"
+                | "export-texture"
+                | "mesh"
+                | "render"
+                | "sample"
+                | "bounce"
+                | "boards"
+                | "read-range"
+        );
     let creates_project = matches!(op.as_str(), "new" | "import");
-    if expected.is_some() && (read_only || creates_project) {
+    if expected.is_some() && ((read_only && !merge_read) || creates_project) {
         return Err("Revision checks apply to edits only".into());
     }
     if creates_project {
@@ -2468,6 +2510,21 @@ fn run() -> Result<Option<Value>> {
     if read_only {
         let snapshot = project.read().map_err(|e| e.to_string())?;
         let revision = snapshot.revision;
+        if merge_read {
+            if let Some(expected) = expected
+                && expected != revision
+            {
+                return Err(liris::ProjectError::Conflict {
+                    current_revision: revision,
+                }
+                .to_string());
+            }
+            return if op == "preview-merge" {
+                docs_cli::preview_merge(&snapshot, args).map(Some)
+            } else {
+                docs_cli::merge(&snapshot, args)
+            };
+        }
         if op == "read-range" {
             return docs_cli::read_range(&snapshot, args).map(Some);
         }

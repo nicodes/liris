@@ -7,11 +7,11 @@ use super::{Document, valid_layer_id};
 mod docx;
 mod grid;
 pub(crate) use grid::Input as GridInput;
-pub use grid::XLSX_IMPORT_MAX_BYTES;
 pub use grid::{
     DELIMITED_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS, GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES,
     GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_TOTAL_INPUT_BYTES,
 };
+pub use grid::{MergeFormat, XLSX_IMPORT_MAX_BYTES};
 mod inline;
 pub use docx::DOCX_IMPORT_MAX_BYTES;
 use inline::{
@@ -22,6 +22,7 @@ pub(crate) use inline::{Marks, Run};
 /// Maximum supported size of a plain text import, in bytes.
 pub const TXT_IMPORT_MAX_BYTES: usize = 1024 * 1024;
 const MAX_PARAGRAPHS: usize = 4096;
+const SOFT_LINE_BREAK: char = '\u{2028}';
 const MAX_PARAGRAPH_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -53,6 +54,8 @@ struct Paragraph {
         skip_serializing_if = "Vec::is_empty"
     )]
     runs: Vec<Run>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    page_break_after: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -204,6 +207,7 @@ impl Document {
                 text: text.to_owned(),
                 style: ParagraphStyle::Normal,
                 runs: Vec::new(),
+                page_break_after: false,
             });
         }
         Ok(document)
@@ -212,11 +216,20 @@ impl Document {
     /// Exports plain text with CRLF separators and preserves whitespace.
     pub fn export_txt(&self) -> Result<String, String> {
         let mut output = String::new();
-        for (index, paragraph) in self.docs()?.paragraphs.iter().enumerate() {
-            if index > 0 {
-                output.push_str("\r\n");
+        let mut separator = "";
+        for paragraph in &self.docs()?.paragraphs {
+            output.push_str(separator);
+            for (index, line) in paragraph.text.split(SOFT_LINE_BREAK).enumerate() {
+                if index > 0 {
+                    output.push_str("\r\n");
+                }
+                output.push_str(line);
             }
-            output.push_str(&paragraph.text);
+            separator = if paragraph.page_break_after {
+                "\r\n\r\n"
+            } else {
+                "\r\n"
+            };
         }
         Ok(output)
     }
@@ -234,7 +247,15 @@ impl Document {
                 output.push_str("\n\n");
             }
             output.push_str(paragraph.style.markdown_prefix());
-            write_markdown_text(&mut output, &paragraph.text);
+            for (index, line) in paragraph.text.split(SOFT_LINE_BREAK).enumerate() {
+                if index > 0 {
+                    output.push_str("  \n");
+                    if matches!(paragraph.style, ParagraphStyle::Quote) {
+                        output.push_str("> ");
+                    }
+                }
+                write_markdown_text(&mut output, line);
+            }
         }
         output.push('\n');
         Ok(output)
@@ -278,6 +299,7 @@ impl Document {
             text,
             style,
             runs: canonicalize(runs)?,
+            page_break_after: false,
         };
         paragraph.validate_runs()?;
         docs.paragraphs.insert(position, paragraph);

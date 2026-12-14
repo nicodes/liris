@@ -4505,3 +4505,114 @@ fn studio_xlsx_routes_guard_and_round_trip_a_whole_workbook() {
     );
     assert_eq!(studio.get("/state").json()["revision"], 1);
 }
+
+#[test]
+fn studio_mail_merge_routes_match_cli_and_guard_cached_preview_and_downloads() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "Welcome Letters"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"add_sheet","id":"contacts"},
+        {"op":"set_range","sheet":"contacts","start":"A1","values":[["Name","Seats"],["Lea",2],["Min",3]]},
+        {"op":"add_paragraph","id":"line","text":"Dear {{Name}}, seats: {{Seats}}"}
+    ]})).assert_status(200);
+    let persisted = fs::read(&studio.project).unwrap();
+    let preview = studio.get("/merge.json?record=2&sheet=co%6Etacts&revision=1");
+    preview.assert_status(200);
+    let preview = preview.json();
+    assert_eq!(preview["revision"], 1);
+    assert_eq!(preview["records"], 2);
+    assert_eq!(preview["row"], 3);
+    assert_eq!(preview["paragraphs"][0]["text"], "Dear Min, seats: 3");
+
+    for (format, media) in [
+        (
+            "docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        ("txt", "text/plain; charset=utf-8"),
+        ("md", "text/markdown; charset=utf-8"),
+    ] {
+        let download = studio.get(&format!(
+            "/merge.{format}?revision=1&sheet=contacts&from=2&to=2"
+        ));
+        download.assert_status(200);
+        assert!(download.headers.contains(&format!("content-type: {media}")));
+        assert!(
+            download
+                .headers
+                .contains(&format!("welcome-letters-merge.{format}"))
+        );
+        let cli = workspace
+            .liris()
+            .args([
+                "docs",
+                "merge",
+                "main.json",
+                "-",
+                "--sheet",
+                "contacts",
+                "--format",
+                format,
+                "--from",
+                "2",
+                "--to",
+                "2",
+                "--if-revision",
+                "1",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(download.body, cli.stdout);
+    }
+    for invalid in [
+        "/merge.json?sheet=contacts",
+        "/merge.json?revision=1&record=1",
+        "/merge.json?revision=1&sheet=contacts&record=0",
+        "/merge.json?revision=1&sheet=contacts&from=1",
+        "/merge.json?revision=1&sheet=contacts&record=1&%72ecord=1",
+        "/merge.txt?revision=1&sheet=contacts&record=1",
+        "/merge.txt?revision=1&sheet=%0A",
+    ] {
+        studio.get(invalid).assert_status(400);
+    }
+    studio
+        .get("/merge.json?revision=0&sheet=contacts")
+        .assert_status(409);
+    studio
+        .get("/merge.docx?revision=0&sheet=contacts")
+        .assert_status(409);
+    studio
+        .get("/merge.docx?revision=1&sheet=contacts&from=2&to=1")
+        .assert_status(422);
+    studio
+        .get("/merge.json?revision=1&sheet=contacts&record=3")
+        .assert_status(422);
+    studio
+        .get("/merge.json?revision=1&sheet=missing")
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), persisted);
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_paragraph","id":"line","text":"Dear {{Unknown}}"}
+            ]}),
+        )
+        .assert_status(200);
+    studio
+        .get("/merge.json?revision=1&sheet=contacts")
+        .assert_status(409);
+    studio
+        .get("/merge.json?revision=2&sheet=contacts")
+        .assert_status(422);
+    studio
+        .get("/merge.docx?revision=2&sheet=contacts")
+        .assert_status(422);
+}

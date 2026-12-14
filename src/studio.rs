@@ -29,7 +29,7 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
     AnimationOptions, Artboard, DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter,
-    Document, EditBatch, JPEG_IMPORT_MAX_BYTES, MAX_FILE_BYTES, OBJ_IMPORT_MAX_BYTES,
+    Document, EditBatch, JPEG_IMPORT_MAX_BYTES, MAX_FILE_BYTES, MergeFormat, OBJ_IMPORT_MAX_BYTES,
     ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile,
     SculptRenderOptions, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES, WavDepth,
     XLSX_IMPORT_MAX_BYTES,
@@ -163,6 +163,16 @@ fn spreadsheet_edits_help() -> Value {
     })
 }
 
+fn merge_routes_help() -> Value {
+    json!({
+        "preview":"GET [PROJECT_PREFIX]/merge.json?revision=N&sheet=ID[&record=N]",
+        "docx":"GET [PROJECT_PREFIX]/merge.docx?revision=N&sheet=ID[&from=N][&to=N]",
+        "txt":"GET [PROJECT_PREFIX]/merge.txt?revision=N&sheet=ID[&from=N][&to=N]",
+        "markdown":"GET [PROJECT_PREFIX]/merge.md?revision=N&sheet=ID[&from=N][&to=N]",
+        "scope":crate::docs_cli::MERGE_SCOPE
+    })
+}
+
 fn docs_routes_help() -> Value {
     json!({
         "import":"POST /import-txt",
@@ -290,6 +300,7 @@ pub(super) fn help() -> Value {
         },
         "spreadsheet_edits":spreadsheet_edits_help(),
         "docs_routes":docs_routes_help(),
+        "merge_routes":merge_routes_help(),
         "paint_edits":{
             "route":"POST [PROJECT_PREFIX]/apply",
             "example":crate::photo::paint_example(),
@@ -655,6 +666,49 @@ impl Studio {
         // accumulate rendered image buffers while another export renders.
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(media, body, &filename)
+    }
+
+    fn merge_document(
+        &self,
+        project: Option<&str>,
+        request: MergeQuery,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if request.revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        match request.output {
+            MergeOutput::Preview { record } => {
+                let mut preview = snapshot
+                    .document
+                    .preview_merge(&request.sheet, record)
+                    .map_err(render_error)?;
+                preview["revision"] = json!(snapshot.revision);
+                let bytes = serde_json::to_vec(&preview).map_err(ApiError::unavailable)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                Ok(response(StatusCode::OK, JSON, body))
+            }
+            MergeOutput::File { format, from, to } => {
+                let bytes = snapshot
+                    .document
+                    .export_merge(&request.sheet, from, to, format)
+                    .map_err(render_error)?;
+                let (media, extension) = match format {
+                    MergeFormat::Docx => (DOCX, "-merge.docx"),
+                    MergeFormat::Txt => (TXT_UTF8, "-merge.txt"),
+                    MergeFormat::Md => (MARKDOWN, "-merge.md"),
+                };
+                let filename = export_filename(&info.filename, None, extension);
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                attachment(media, body, &filename)
+            }
+        }
     }
 
     fn export_delimited(
@@ -1394,6 +1448,79 @@ fn required_revision(query: Option<&str>, operation: &str) -> ApiResult<u64> {
     value.parse().map_err(|_| invalid())
 }
 
+enum MergeOutput {
+    Preview {
+        record: usize,
+    },
+    File {
+        format: MergeFormat,
+        from: Option<usize>,
+        to: Option<usize>,
+    },
+}
+
+struct MergeQuery {
+    revision: u64,
+    sheet: String,
+    output: MergeOutput,
+}
+
+fn merge_query(query: Option<&str>, format: Option<MergeFormat>) -> ApiResult<MergeQuery> {
+    let invalid = || {
+        ApiError::invalid(
+            "Expected unique mail merge query options including revision=N and sheet=ID",
+        )
+    };
+    let mut revision = None;
+    let mut sheet = None;
+    let mut record = None;
+    let mut from = None;
+    let mut to = None;
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = percent_decode_str(key)
+            .decode_utf8()
+            .map_err(|_| invalid())?;
+        let value = percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| invalid())?;
+        let number = || crate::docs_cli::record_number(&value).map_err(ApiError::invalid);
+        match key.as_ref() {
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(value.parse().map_err(|_| invalid())?);
+            }
+            "sheet" if sheet.is_none() => {
+                let mut bytes = value.bytes();
+                if !bytes
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                    || !bytes.all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+                {
+                    return Err(invalid());
+                }
+                sheet = Some(value.into_owned());
+            }
+            "record" if format.is_none() && record.is_none() => record = Some(number()?),
+            "from" if format.is_some() && from.is_none() => from = Some(number()?),
+            "to" if format.is_some() && to.is_none() => to = Some(number()?),
+            _ => return Err(invalid()),
+        }
+    }
+    let output = match format {
+        Some(format) => MergeOutput::File { format, from, to },
+        None => MergeOutput::Preview {
+            record: record.unwrap_or(1),
+        },
+    };
+    Ok(MergeQuery {
+        revision: revision.ok_or_else(invalid)?,
+        sheet: sheet.ok_or_else(invalid)?,
+        output,
+    })
+}
+
 fn delimited_query(query: Option<&str>) -> ApiResult<(u64, Option<String>)> {
     let invalid = || ApiError::invalid("Expected revision=N and an optional sheet=ID");
     let mut revision = None;
@@ -2092,6 +2219,23 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     })?
                     .map_err(ApiError::unavailable)?;
                 return blocking(move || studio.asset(project.as_deref(), &hash, media, slot))
+                    .await;
+            }
+            if let Some(suffix) = endpoint.strip_prefix("merge.")
+                && matches!(suffix, "json" | "docx" | "txt" | "md")
+            {
+                let format = (suffix != "json")
+                    .then(|| MergeFormat::parse(suffix))
+                    .transpose()
+                    .map_err(ApiError::invalid)?;
+                let request = merge_query(parts.uri.query(), format)?;
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another document. Try again.")
+                    })?;
+                return blocking(move || studio.merge_document(project.as_deref(), request, slot))
                     .await;
             }
             if matches!(endpoint, "export.csv" | "export.tsv") {

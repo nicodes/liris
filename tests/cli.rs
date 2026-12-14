@@ -8639,3 +8639,168 @@ fn docs_xlsx_interchange_keeps_named_sheets_cached_values_and_live_formulas() {
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("sheet name"));
     assert!(!workspace.0.join("no.xlsx").exists());
 }
+
+#[test]
+fn docs_mail_merge_previews_numbered_records_and_exports_without_editing_the_project() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    fs::write(
+        workspace.0.join("contacts.csv"),
+        b"\r\nFull Name,Qty,Cost\r\nAna,3,1\r\n\r\nBo,4,2\r\n",
+    )
+    .unwrap();
+    docs(&["import", PROJECT, "contacts.csv"]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r##"[
+            {"op":"add_paragraph","id":"greeting","style":"heading-1","text":"Dear {{Full Name}}","runs":[{"start":5,"end":18,"bold":true}]},
+            {"op":"add_paragraph","id":"body","text":"Total {{Cost}}"},
+            {"op":"set_cell","sheet":"sheet-1","cell":"C3","input":"=B3*2"},
+            {"op":"set_cell","sheet":"sheet-1","cell":"C5","input":"=B5*2"}
+        ]"##,
+    ]);
+    let help = docs(&["help"]);
+    for verb in ["preview-merge", "merge"] {
+        let details = docs(&["describe", verb]);
+        assert_eq!(help["commands"][verb], details["syntax"]);
+        assert!(
+            details["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["name"] == "--if-revision")
+        );
+    }
+    let default = docs(&["preview-merge", PROJECT, "--sheet", "sheet-1"]);
+    assert_eq!(default["record"], 1);
+    assert_eq!(default["row"], 3);
+    assert_eq!(default["paragraphs"][0]["text"], "Dear Ana");
+    let preview = docs(&[
+        "preview-merge",
+        PROJECT,
+        "--sheet",
+        "sheet-1",
+        "--record",
+        "2",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(preview["revision"], 1);
+    assert_eq!(preview["sheet"], "sheet-1");
+    assert_eq!(preview["fields"], json!(["Full Name", "Qty", "Cost"]));
+    assert_eq!(preview["records"], 2);
+    assert_eq!(preview["record"], 2);
+    assert_eq!(preview["row"], 5);
+    let greeting = &preview["paragraphs"][0];
+    assert_eq!(greeting["id"], "greeting");
+    assert_eq!(greeting["style"], "heading-1");
+    assert_eq!(greeting["text"], "Dear Bo");
+    assert_eq!(greeting["runs"], json!([{"start":5,"end":7,"bold":true}]));
+    assert_eq!(preview["paragraphs"][1]["text"], "Total 8");
+
+    let project = workspace.0.join(PROJECT);
+    let bytes = fs::read(&project).unwrap();
+    let rendered = docs(&[
+        "merge",
+        PROJECT,
+        "letters.TXT",
+        "--sheet",
+        "sheet-1",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(rendered["revision"], 1);
+    assert_eq!(rendered["format"], "txt");
+    let txt = fs::read(workspace.0.join("letters.TXT")).unwrap();
+    assert_eq!(txt, b"Dear Ana\r\nTotal 6\r\n\r\nDear Bo\r\nTotal 8");
+    let stdout = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "merge", PROJECT, "-", "--sheet", "sheet-1", "--format", "md", "--from", "2",
+                "--to", "2",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        stdout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout.stderr)
+    );
+    let md = String::from_utf8(stdout.stdout).unwrap();
+    assert!(md.contains("# Dear Bo"));
+    assert!(md.contains("Total 8"));
+    assert!(!md.contains("Ana"));
+
+    docs(&["merge", PROJECT, "letters.docx", "--sheet", "sheet-1"]);
+    docs(&["import", "reopened.json", "letters.docx"]);
+    let reopened = docs(&["inspect", "reopened.json"]);
+    let paragraphs = reopened["docs"]["paragraphs"].as_array().unwrap();
+    assert_eq!(paragraphs[0]["text"], "Dear Ana");
+    assert_eq!(
+        paragraphs[0]["runs"],
+        json!([{"start":5,"end":8,"bold":true}])
+    );
+    assert_eq!(paragraphs[1]["page_break_after"], true);
+    assert_eq!(paragraphs[2]["text"], "Dear Bo");
+
+    let invalid: &[&[&str]] = &[
+        &["merge", PROJECT, "letters.TXT", "--sheet", "sheet-1"],
+        &[
+            "merge",
+            PROJECT,
+            "miss.txt",
+            "--sheet",
+            "sheet-1",
+            "--if-revision",
+            "0",
+        ],
+        &[
+            "merge", PROJECT, "miss.txt", "--sheet", "sheet-1", "--format", "md",
+        ],
+        &[
+            "merge", PROJECT, "miss.txt", "--sheet", "sheet-1", "--from", "2", "--to", "1",
+        ],
+        &[
+            "merge", PROJECT, "miss.txt", "--sheet", "sheet-1", "--to", "3",
+        ],
+        &["merge", PROJECT, "miss.txt", "--sheet", "missing"],
+        &["merge", PROJECT, "-", "--sheet", "sheet-1"],
+        &[
+            "preview-merge",
+            PROJECT,
+            "--sheet",
+            "sheet-1",
+            "--record",
+            "0",
+        ],
+        &[
+            "preview-merge",
+            PROJECT,
+            "--sheet",
+            "sheet-1",
+            "--record",
+            "3",
+        ],
+        &[
+            "preview-merge",
+            PROJECT,
+            "--sheet",
+            "sheet-1",
+            "--if-revision",
+            "0",
+        ],
+    ];
+    for args in invalid {
+        workspace.workspace_fails("docs", args);
+        assert_eq!(fs::read(&project).unwrap(), bytes);
+    }
+    assert!(!workspace.0.join("miss.txt").exists());
+    assert_eq!(fs::read(workspace.0.join("letters.TXT")).unwrap(), txt);
+    assert_eq!(
+        docs(&["inspect", PROJECT, "greeting"])["text"],
+        "Dear {{Full Name}}"
+    );
+}
