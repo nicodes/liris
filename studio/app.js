@@ -78,6 +78,9 @@ function updateRoute(method = 'replaceState') {
 }
 
 function changeView(nextMode, nextId, method) {
+  clearOnionPreview()
+  const onionPopover = $('#onion-options')
+  if (onionPopover.matches(':popover-open')) onionPopover.hidePopover()
   if (drag?.brush) endPhotoStroke(false)
   photoBrushCursor = null
   resetRetouchSources()
@@ -531,6 +534,7 @@ function mount() {
     <div id="stage" class="grid"><div id="plot"><div id="sheet" data-tool="select">
       <div class="boardlabel"><span>${escape(project.name)}</span><span id="dimensions"></span></div>
       <svg id="art" role="img" aria-label="${escape(project.name)} artboard"></svg>
+      <img id="onion-overlay" alt="" aria-hidden="true" hidden>
       <svg id="point-overlay" aria-hidden="true"></svg>
       <svg id="type-baseline-overlay" aria-hidden="true"></svg>
       <svg id="brush-overlay" aria-hidden="true"></svg>
@@ -540,6 +544,8 @@ function mount() {
     <div id="clone-tools" hidden><button type="button" id="clone-set-source" data-action="clone-source" aria-pressed="false">Set source</button>
       <button type="button" id="photo-mask-pixels" data-action="photo-mask-target:pixels" hidden>Edit pixels</button>
       <span id="clone-status" role="status"></span></div>
+    <button type="button" id="draw-open-onion" data-action="onion-toggle" hidden
+      title="Open this artboard in Video with onion skin (Alt+Shift+O)">${icon('onion-skin')}Onion skin in Video</button>
     <div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
     ${audioStage()}
     ${docsStage()}
@@ -627,6 +633,7 @@ function mount() {
   setupVideoCut()
   setupMoviePlacement()
   setupVideoLanes()
+  setupOnionPreview()
   setupVideoSequence()
   setupVideoWav()
   setupAudioBounce()
@@ -904,6 +911,7 @@ function list() {
       <button type="button" class="pick" ${primary} ${mode === 'video' && group ? 'disabled' : ''} title="${tooltip}">${icon(grouping ? (on ? 'check' : 'square') : group ? 'folder-open' : mask ? 'scan' : glyph(node))}
         <span>${label}</span>${mask ? '<small class="mask-badge">Mask</small>' : node.typography ? '<small class="mask-badge">Text</small>' : ''}</button>
       ${layer && mode !== 'video' ? toggle(layer, 'locked') + toggle(layer, 'visible') : ''}
+      ${layer && mode === 'video' && doc.timeline && onionEnabled ? onionLayerButton(layer) : ''}
     </div>${expanded ? group.members.slice().reverse().map(child => row(child, depth + 1)).join('') : ''}`
   }
   return `<div class="layerlist">${roots.slice().reverse().map(id => row(id)).join('')}</div>`
@@ -2406,6 +2414,229 @@ function syncBoard() {
   updatePngSize()
 }
 
+const onionDefaults = {
+  before: 2, after: 2, opacity: .35, tint: true, fade: true, outlines: false, keys_only: false,
+  before_color: '#4285ff', after_color: '#16b877',
+}
+const onionSettingsKey = 'liris.onion.settings'
+let onionEnabled = false, onionRequest, lastOnionStatus
+let onionSettings = {...onionDefaults}
+
+function onionControls() {
+  return `<div class="onion-actions">
+    <button type="button" id="onion-toggle" data-action="onion-toggle" aria-pressed="false"
+      aria-label="Onion skin" aria-keyshortcuts="Alt+Shift+O" title="Onion skin (Alt+Shift+O)">${icon('onion-skin')}Onion skin</button>
+    <button type="button" id="onion-settings" popovertarget="onion-options" aria-haspopup="dialog"
+      aria-label="Onion skin options" title="Onion skin options">${icon('chevron-down')}</button>
+    <section id="onion-options" popover role="dialog" aria-labelledby="onion-heading">
+      <h2 id="onion-heading">Onion skin</h2>
+      <p class="muted">Compare nearby frames while paused. Layer toggles control which artwork appears in the preview.</p>
+      <fieldset class="onion-form">
+        <legend class="visually-hidden">Ghost frames</legend>
+        <div class="onion-neighbors">
+          <label><span><i class="onion-swatch past"></i>Before</span><input id="onion-before" name="before" type="number" min="0" max="12" step="1" value="2" required></label>
+          <label><span><i class="onion-swatch future"></i>After</span><input id="onion-after" name="after" type="number" min="0" max="12" step="1" value="2" required></label>
+        </div>
+        <label class="onion-opacity" for="onion-opacity">Opacity <output id="onion-opacity-value" for="onion-opacity">35%</output></label>
+        <input id="onion-opacity" name="opacity" type="range" min="0" max="100" value="35">
+        <div class="onion-checks">
+          <label><input id="onion-tint" name="tint" type="checkbox" checked> Tint</label>
+          <label><input id="onion-fade" name="fade" type="checkbox" checked> Fade</label>
+          <label><input id="onion-outlines" name="outlines" type="checkbox"> Outlines</label>
+          <label><input id="onion-keys-only" name="keys_only" type="checkbox"> Keyframes only</label>
+        </div>
+        <div class="onion-colors" id="onion-colors">
+          <label>Past color <input id="onion-before-color" name="before_color" type="color" value="#4285ff"></label>
+          <label>Future color <input id="onion-after-color" name="after_color" type="color" value="#16b877"></label>
+        </div>
+      </fieldset>
+      <button type="button" id="onion-solo-layer" data-action="onion-solo">Solo selected layer</button>
+      <p id="onion-status" class="muted" role="status" hidden></p>
+      <button type="button" id="onion-retry" data-action="onion-retry" hidden>Retry preview</button>
+    </section>
+  </div>`
+}
+
+function onionLayerEligible(layer) {
+  if (!layer || layer.locked) return false
+  for (let parent = parents.get(layer.id); parent; parent = parents.get(parent)) {
+    if (groups.get(parent)?.locked) return false
+  }
+  return true
+}
+
+function onionLayerButton(layer) {
+  const name = escape(title(layer)), eligible = onionLayerEligible(layer)
+  const hint = eligible ? 'Alt-click to solo or restore all.' : 'Locked artwork is excluded.'
+  return `<button type="button" class="icon onion-layer" data-action="onion-layer:${escape(layer.id)}"
+    aria-label="Onion skin for ${name}" aria-pressed="${eligible && layer.onion !== false}" aria-description="${hint}"
+    title="Onion skin for ${name}. ${hint}" ${eligible ? '' : 'disabled'}>${icon(eligible ? 'onion-skin' : 'lock')}</button>`
+}
+
+function validOnionRange(settings) {
+  return ['before', 'after'].every(key => Number.isInteger(settings[key]) && settings[key] >= 0 && settings[key] <= 12)
+    && settings.before + settings.after > 0
+}
+
+function loadOnionSettings() {
+  try {
+    const data = JSON.parse(localStorage.getItem(onionSettingsKey))
+    if (!data || !validOnionRange(data)) return
+    for (const [key, fallback] of Object.entries(onionDefaults)) {
+      const value = data[key]
+      if (typeof value !== typeof fallback) continue
+      if (key.endsWith('_color') && !/^#[0-9a-f]{6}$/i.test(value)) continue
+      if (key === 'opacity' && (!Number.isFinite(value) || value < 0 || value > 1)) continue
+      onionSettings[key] = value
+    }
+  } catch { /* Browser settings are optional. */ }
+}
+
+function updateOnionControls() {
+  const working = mode === 'video' && Boolean(doc?.timeline)
+  $('#draw-open-onion').hidden = !(mode === 'draw' && doc?.timeline)
+  const toggle = $('#onion-toggle')
+  toggle.setAttribute('aria-pressed', String(onionEnabled))
+  toggle.disabled = !working
+  for (const [key, value] of Object.entries(onionSettings)) {
+    const input = $('#onion-options [name="' + key + '"]')
+    if (input.type === 'checkbox') input.checked = value
+    else if (!(Number.isNaN(value) && input.validity.badInput)) {
+      const display = key === 'opacity' ? Math.round(value * 100) : Number.isNaN(value) ? '' : value
+      if (input.value !== String(display)) input.value = display
+    }
+  }
+  $('#onion-opacity-value').textContent = `${Math.round(onionSettings.opacity * 100)}%`
+  for (const side of ['before', 'after']) {
+    $('#onion-options').style.setProperty('--onion-' + side, onionSettings[side + '_color'])
+    $('#onion-' + side + '-color').disabled = !onionSettings.tint
+  }
+  syncOnionSolo()
+}
+
+function syncOnionSolo() {
+  const button = $('#onion-solo-layer')
+  const layer = doc && videoLayer()
+  button.disabled = !onionLayerEligible(layer)
+  const alone = layer && onionLayerEligible(layer) && layer.onion !== false
+    && !doc.layers.some(item => item.id !== layer.id && onionLayerEligible(item) && item.onion !== false)
+  button.textContent = alone ? 'Restore all layers' : 'Solo selected layer'
+  if (layer) button.title = `${button.textContent} · ${title(layer)}`
+  else button.removeAttribute('title')
+}
+
+function toggleOnion() {
+  if (!doc?.timeline || !['draw', 'video'].includes(mode) || drag || busy) return
+  if (mode === 'draw') {
+    onionEnabled = true
+    changeView('video', activeBoard().id, 'pushState')
+    $('#onion-toggle').focus({preventScroll: true})
+  } else {
+    onionEnabled = !onionEnabled
+    panels()
+    syncOnionPreview()
+  }
+}
+
+function editOnionLayer(id, solo) {
+  if (mode !== 'video' || !doc.timeline || busy || drag || !onionLayerEligible(layers.get(id))) return
+  apply([{op: 'set_onion', id, ...(solo ? {solo: true} : {})}], doc.revision)
+}
+
+function onionStatus(message = '', error = false) {
+  if (lastOnionStatus?.message === message && lastOnionStatus.error === error) return
+  lastOnionStatus = {message, error}
+  const status = $('#onion-status')
+  if (status.textContent !== message) status.textContent = message
+  status.hidden = !message
+  status.classList.toggle('error', error)
+  $('#onion-retry').hidden = !error
+  $('#onion-settings').classList.toggle('onion-error', error)
+}
+
+function clearOnionPreview() {
+  if (!onionRequest) return
+  const previous = onionRequest
+  onionRequest = null
+  clearTimeout(previous.timer)
+  previous.controller.abort()
+  const overlay = $('#onion-overlay')
+  overlay.hidden = true
+  overlay.removeAttribute('src')
+  if (previous.url) URL.revokeObjectURL(previous.url)
+}
+
+function syncOnionPreview() {
+  const showing = onionEnabled && mode === 'video' && doc?.timeline && !document.hidden
+  const problem = !showing ? '' : playback ? 'Onion skin appears when playback is paused.'
+    : !validOnionRange(onionSettings) ? 'Enter 0–12 frames on each side, with at least one side above zero.' : ''
+  if (!showing || playback || problem) {
+    clearOnionPreview()
+    onionStatus(problem)
+    return
+  }
+  const query = new URLSearchParams({revision: doc.revision, board: activeBoard().id, frame: videoFrame,
+    overlay_only: true, ...onionSettings})
+  const endpoint = projectPrefix + '/onion.png?' + query
+  if (onionRequest?.endpoint === endpoint) return
+  clearOnionPreview()
+  const next = {endpoint, controller: new AbortController()}
+  onionRequest = next
+  onionStatus('Loading onion skin…')
+  next.timer = setTimeout(() => readOnionPreview(next), 110)
+}
+
+async function readOnionPreview(current) {
+  const {signal} = current.controller
+  const stillCurrent = () => onionRequest === current && !signal.aborted
+  const overlay = $('#onion-overlay')
+  try {
+    const response = await fetch(current.endpoint, {cache: 'no-store', signal})
+    if (!stillCurrent()) return
+    if (response.status === 409) {
+      onionStatus('The project changed. Review the latest saved revision or retry the preview.', true)
+      refresh()
+      return
+    }
+    if (!response.ok) await jsonReply(response)
+    const blob = await response.blob()
+    if (!stillCurrent()) return
+    if (!await validImageExport(blob, 'still')) throw new Error('Studio did not receive an onion skin PNG.')
+    if (!stillCurrent()) return
+    current.url = URL.createObjectURL(blob)
+    overlay.src = current.url
+    await overlay.decode()
+    if (!stillCurrent()) return
+    overlay.hidden = false
+    onionStatus()
+  } catch (error) {
+    if (!stillCurrent()) return
+    overlay.hidden = true
+    overlay.removeAttribute('src')
+    if (current.url) { URL.revokeObjectURL(current.url); current.url = null }
+    onionStatus(error.message || 'Could not render the onion skin.', true)
+  }
+}
+
+function setupOnionPreview() {
+  loadOnionSettings()
+  updateOnionControls()
+  $('#onion-options').addEventListener('input', event => {
+    const input = event.target, key = input.name
+    if (!Object.hasOwn(onionSettings, key)) return
+    onionSettings[key] = input.type === 'checkbox' ? input.checked
+      : input.type === 'color' ? input.value : key === 'opacity' ? input.valueAsNumber / 100 : input.valueAsNumber
+    if (validOnionRange(onionSettings)) {
+      try { localStorage.setItem(onionSettingsKey, JSON.stringify(onionSettings)) } catch { /* Optional. */ }
+    }
+    updateOnionControls()
+    syncOnionPreview()
+  })
+  document.addEventListener('visibilitychange', () => syncOnionPreview())
+  window.addEventListener('pagehide', clearOnionPreview)
+  window.addEventListener('pageshow', () => syncOnionPreview())
+}
+
 function videoTransport() {
   return `<section id="video-transport" aria-label="Timeline transport" hidden>
     <div id="video-empty-timeline" hidden>
@@ -2439,6 +2670,7 @@ function videoTransport() {
         <span id="video-sound-status" class="muted" role="status"></span>
         <button type="button" id="video-wav-settings" popovertarget="video-wav-export" aria-haspopup="dialog"
           aria-label="Export Video WAV">${icon('download')}Export WAV</button>
+        ${onionControls()}
       </div>
       <div class="video-media-actions">
         <button type="button" id="video-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV…</button>
@@ -10185,6 +10417,7 @@ function panels() {
   $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
   syncArrange()
   syncTypeDialog()
+  updateOnionControls()
 }
 
 function svgEl(name, attrs) {
@@ -10683,6 +10916,7 @@ function view() {
 }
 
 function draw() {
+  syncOnionPreview()
   if (mode === 'sculpt') { loadSculptGeometry(); return }
   if (mode === 'audio' || mode === 'docs') return
   updatePhotoBrushUI()
@@ -12069,6 +12303,8 @@ function cliCommands(cli, filePath, shell) {
     const movieQuality = Number.isInteger(movie.quality) && movie.quality >= 1 && movie.quality <= 100 ? movie.quality : 90
     return [
       ...importVideo,
+      command('onion', 'onion-overlay.png', '--frame', String(videoFrame), '--overlay-only', 'true',
+        ...(doc.artboards ? ['--board', activeBoard().id] : [])),
       command('lanes', '--if-revision', revision),
       command('export-otio', timelinePackageFilename('otio'), '--if-revision', revision),
       command('export-fcpxml', timelinePackageFilename('fcpxml'), '--if-revision', revision),
@@ -12232,6 +12468,10 @@ document.addEventListener('click', async event => {
     if (value !== mode) changeView(value, activeBoard().id, 'pushState')
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
+  else if (action === 'onion-toggle') toggleOnion()
+  else if (action === 'onion-layer') editOnionLayer(value, event.altKey)
+  else if (action === 'onion-solo') editOnionLayer(videoLayer()?.id, true)
+  else if (action === 'onion-retry') { clearOnionPreview(); syncOnionPreview() }
   else if (action === 'video-open-mov') chooseMov()
   else if (action === 'video-open-timeline') chooseTimelineZip(control)
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
@@ -12471,6 +12711,12 @@ document.addEventListener('keydown', event => {
     event.preventDefault()
     const board = activeBoard()
     openTypeEditor({x: board.x + board.width / 2, y: board.y + board.height / 2})
+    return
+  }
+  if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey &&
+    (event.code === 'KeyO' || key === 'o') && doc.timeline && ['draw', 'video'].includes(mode)) {
+    event.preventDefault()
+    if (!event.repeat) toggleOnion()
     return
   }
   if (photoBrushKey(event, key)) return

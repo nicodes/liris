@@ -46,7 +46,7 @@ impl Timeline {
         Ok(())
     }
 
-    fn require_frame(self, frame: u32) -> Result<(), String> {
+    pub(super) fn require_frame(self, frame: u32) -> Result<(), String> {
         if frame >= self.frames {
             return Err(format!(
                 "frame {frame} is outside the timeline (0–{})",
@@ -75,7 +75,7 @@ impl LayerSpan {
         Ok(())
     }
 
-    fn contains(self, frame: u32) -> bool {
+    pub(super) fn contains(self, frame: u32) -> bool {
         self.start <= frame && frame < self.end
     }
 }

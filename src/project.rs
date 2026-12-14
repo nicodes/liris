@@ -9,6 +9,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+use crate::OnionOptions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -335,6 +336,23 @@ impl Snapshot {
         }
         directory.completed = true;
         Ok(summary)
+    }
+
+    /// Writes the editor's onion-skin preview without replacing an existing file.
+    pub fn write_onion(
+        &self,
+        path: &Path,
+        options: OnionOptions<'_>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .render_onion(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
     }
 
     /// Writes a self-contained Lottie animation without replacing an existing file.
@@ -2380,6 +2398,48 @@ mod tests {
         let invalid = workspace.0.join("error.gif");
         assert!(snapshot.write_gif(&invalid, options, 65537).is_err());
         assert!(!invalid.exists());
+    }
+
+    #[test]
+    fn onion_snapshot_history_and_png_writer_preserve_previous_content() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("layers.json");
+        let file = ProjectFile::new(&path);
+        let mut doc = Document::new(10, 10).unwrap();
+        doc.edit(&[
+            json!({"op":"set_timeline","fps":12,"frames":3}),
+            json!({"op":"create","id":"mark","kind":"rectangle","x":1,"y":1,"width":3,"height":3}),
+        ])
+        .unwrap();
+        let seed = file.create(doc).unwrap();
+        let current = file
+            .update(
+                Some(0),
+                batch(vec![json!({"op":"set_onion","id":"mark","enabled":false})]),
+            )
+            .unwrap();
+        let snapshot = file.read().unwrap();
+        assert_eq!(snapshot.document.inspect(), current.document.inspect());
+        assert_eq!(snapshot.document.inspect()["layers"][0]["onion"], false);
+        let undone = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undone.document.inspect(), seed.document.inspect());
+        let redo = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), current.document.inspect());
+        let png = workspace.0.join("onion.png");
+        let options = OnionOptions {
+            frame: 1,
+            ..Default::default()
+        };
+        let bytes = redo.write_onion(&png, options).unwrap();
+        assert_eq!(bytes, fs::read(&png).unwrap().len());
+        assert_eq!(
+            fs::read(&png).unwrap(),
+            redo.document.render_onion(options).unwrap()
+        );
+        assert!(matches!(
+            undone.write_onion(&png, options),
+            Err(ProjectError::AlreadyExists(_))
+        ));
     }
 
     #[test]

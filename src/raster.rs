@@ -350,6 +350,7 @@ impl Raster {
             transform: None,
             opacity: 1.0,
             visible: true,
+            onion: true,
             locked: false,
         }
     }

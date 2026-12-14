@@ -103,6 +103,7 @@ impl Document {
             span: None,
             opacity: paint.opacity,
             visible: true,
+            onion: paint.onion,
             locked: false,
         };
         layer.validate()?;

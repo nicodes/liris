@@ -11656,3 +11656,168 @@ fn lottie_cli_exports_vector_and_explicit_png_frames_with_no_overwrite() {
     assert_eq!(&pixels[..4], &[200, 30, 100, 255]);
     assert_eq!(fs::read(&path).unwrap(), raster_project);
 }
+
+#[test]
+fn onion_cli_renders_neighbors_and_persists_guarded_toggle_and_solo() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "12", "--height", "5"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"mark","kind":"rectangle","x":0,"y":0,"width":2,"height":2,"fill":"#ee2222"},
+        {"op":"create","id":"other","kind":"rectangle","x":0,"y":3,"width":2,"height":2,"fill":"#ffffff"},
+        {"op":"set_timeline","fps":12,"frames":3},
+        {"op":"set_key","id":"mark","frame":0,"x":0},
+        {"op":"set_key","id":"mark","frame":2,"x":8},
+        {"op":"select","id":"mark"}
+    ]"##,
+    ]);
+    let describe = draw(&["describe", "onion"]);
+    assert_eq!(describe["onion"]["set_example"]["op"], "set_onion");
+    assert!(
+        draw(&["describe", "apply"])["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("set_onion"))
+    );
+    let flags = [
+        "--frame",
+        "1",
+        "--before",
+        "1",
+        "--after",
+        "1",
+        "--opacity",
+        "1",
+        "--fade",
+        "false",
+        "--keys-only",
+        "true",
+        "--before-color",
+        "#0000ff",
+        "--after-color",
+        "#00ff00",
+        "--overlay-only",
+        "true",
+    ];
+    let to_file = |target| {
+        let mut args = vec!["onion", PROJECT, target];
+        args.extend(flags);
+        draw(&args)
+    };
+    let report = to_file("ghosts.png");
+    assert_eq!(report["revision"], 1);
+    assert_eq!(report["frame"], 1);
+    assert_eq!(report["overlay_only"], true);
+    let png = fs::read(workspace.0.join("ghosts.png")).unwrap();
+    assert_eq!(report["bytes"], png.len());
+    let (width, height, pixels) = decode_rgba_png(&png);
+    assert_eq!((width, height), (12, 5));
+    assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
+    assert_eq!(&pixels[16..20], &[0, 0, 0, 0]);
+    assert_eq!(&pixels[32..36], &[0, 255, 0, 255]);
+    let mut args = vec!["onion", PROJECT, "-"];
+    args.extend(flags);
+    let raw = workspace
+        .workspace_command("video", &args)
+        .output()
+        .unwrap();
+    assert!(
+        raw.status.success(),
+        "{}",
+        String::from_utf8_lossy(&raw.stderr)
+    );
+    assert_eq!(raw.stdout, png);
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for args in [
+        &["onion", PROJECT, "ghosts.png", "--frame", "1"][..],
+        &["onion", PROJECT, "failed.png"],
+        &[
+            "onion",
+            PROJECT,
+            "failed.png",
+            "--frame",
+            "1",
+            "--scale",
+            "0",
+        ],
+        &[
+            "onion",
+            PROJECT,
+            "failed.png",
+            "--frame",
+            "1",
+            "--before",
+            "0",
+            "--after",
+            "0",
+        ],
+        &[
+            "onion",
+            PROJECT,
+            "failed.png",
+            "--frame",
+            "1",
+            "--after",
+            "13",
+        ],
+        &[
+            "onion",
+            PROJECT,
+            "failed.png",
+            "--frame",
+            "1",
+            "--opacity",
+            "NaN",
+        ],
+        &[
+            "onion",
+            PROJECT,
+            "failed.png",
+            "--frame",
+            "1",
+            "--before-color",
+            "#abc",
+        ],
+        &[
+            "onion",
+            PROJECT,
+            "failed.png",
+            "--frame",
+            "1",
+            "--overlay-only",
+            "1",
+        ],
+        &[
+            "onion",
+            PROJECT,
+            "failed.png",
+            "--frame",
+            "1",
+            "--frame",
+            "2",
+        ],
+        &["set-onion", PROJECT, "mark", "--solo", "--enabled", "true"],
+        &["set-onion", PROJECT, "mark", "--if-revision", "0"],
+    ] {
+        workspace.workspace_fails("draw", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    assert_eq!(fs::read(workspace.0.join("ghosts.png")).unwrap(), png);
+    assert!(!workspace.0.join("failed.png").exists());
+
+    draw(&["set-onion", PROJECT, "@selection", "--if-revision", "1"]);
+    assert_eq!(draw(&["inspect", PROJECT, "mark"])["onion"], false);
+    draw(&["set-onion", PROJECT, "mark", "--solo", "--if-revision", "2"]);
+    let solo = draw(&["inspect", PROJECT]);
+    assert_eq!(solo["layers"][0]["onion"], true);
+    assert_eq!(solo["layers"][1]["onion"], false);
+    draw(&["set-onion", PROJECT, "mark", "--solo", "--if-revision", "3"]);
+    assert_eq!(draw(&["inspect", PROJECT, "other"])["onion"], true);
+    draw(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(draw(&["inspect", PROJECT, "other"])["onion"], false);
+}

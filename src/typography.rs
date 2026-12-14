@@ -582,6 +582,7 @@ impl Document {
             transform: None,
             opacity: 1.0,
             visible: true,
+            onion: true,
             locked: false,
             keyframes: Vec::new(),
             span: None,

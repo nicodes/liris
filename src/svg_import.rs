@@ -829,6 +829,7 @@ fn to_layer(
         span: None,
         opacity: paint.opacity,
         visible: paint.visible && paint.displayed,
+        onion: true,
         locked: false,
     })
 }

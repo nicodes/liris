@@ -1,5 +1,6 @@
 pub(crate) mod lottie;
 pub(crate) mod movie_import;
+pub(crate) mod onion;
 pub(crate) mod quicktime;
 pub(crate) mod sequence;
 pub(crate) mod sprite_sheet;
@@ -24,6 +25,8 @@ pub(super) const VERBS: &[&str] = &[
     "delete",
     "reorder",
     "set-timeline",
+    "set-onion",
+    "onion",
     "set-key",
     "place-sequence",
     "place-mov",

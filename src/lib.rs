@@ -21,7 +21,9 @@ mod mov_import;
 pub use mov_import::MOV_IMPORT_MAX_BYTES;
 mod fcpxml;
 mod interchange;
+mod onion;
 mod openraster;
+pub use onion::{ONION_MAX_NEIGHBORS, OnionOptions};
 mod otio;
 pub use interchange::INTERCHANGE_MAX_BYTES;
 pub use openraster::ORA_MAX_BYTES;
@@ -309,6 +311,8 @@ struct Layer {
     transform: Option<Matrix>,
     opacity: f64,
     visible: bool,
+    #[serde(default = "default_visibility", skip_serializing_if = "onion::enabled")]
+    onion: bool,
     locked: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keyframes: Vec<Keyframe>,
@@ -601,6 +605,13 @@ enum Change {
         id: String,
         start: u32,
     },
+    SetOnion {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        enabled: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        solo: Option<bool>,
+    },
     SplitLayer {
         id: String,
         new_id: String,
@@ -736,6 +747,7 @@ impl Change {
             | Self::ClearSpan { id }
             | Self::MoveSpan { id, .. }
             | Self::SplitLayer { id, .. }
+            | Self::SetOnion { id, .. }
             | Self::Link { id, .. }
             | Self::Unlink { id }
             | Self::Slip { id, .. }
@@ -965,6 +977,7 @@ impl Document {
             state["docs"]["sheets"] = sheets;
         }
         for (index, layer) in self.layers.iter().enumerate() {
+            state["layers"][index]["onion"] = Value::Bool(layer.onion);
             if let Some(raster) = &layer.raster
                 && raster.sampled_frame.is_some()
             {
@@ -1096,6 +1109,7 @@ impl Document {
                     span: None,
                     opacity,
                     visible,
+                    onion: true,
                     locked,
                 })?;
             }
@@ -1409,6 +1423,7 @@ impl Document {
             }
             Change::ClearSpan { id } => self.clear_span(&id)?,
             Change::MoveSpan { id, start } => self.move_span(&id, start)?,
+            Change::SetOnion { id, enabled, solo } => self.set_onion(&id, enabled, solo)?,
             Change::SplitLayer { id, new_id, frame } => self.split_layer(&id, new_id, frame)?,
             Change::Link { id, clip } => self.link_audio(&id, &clip)?,
             Change::Unlink { id } => self.unlink_audio(&id)?,

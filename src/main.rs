@@ -88,6 +88,8 @@ const DRAW_VERBS: &[&str] = &[
     "align",
     "distribute",
     "set-timeline",
+    "set-onion",
+    "onion",
     "set-key",
     "set-span",
     "clear-span",
@@ -832,6 +834,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "BOARD_ID [--target ID|@selection]",
             "drawing.json main --target @selection".into(),
         ),
+        "set-onion" => (
+            vec![layer()],
+            vec![option("enabled","boolean",false),json!({"name":"--solo","type":"switch","required":false})],
+            "ID [--enabled true|false | --solo]",
+            "drawing.json mark --solo".into(),
+        ),
+        "onion" => (
+            vec![argument("output","png-file-or-stdout",true)],
+            video::onion::options_help(),
+            video::onion::SYNTAX,
+            "drawing.json ghosts.png --frame 5 --before 2 --after 1".into(),
+        ),
         "set-timeline" => (
             vec![],
             vec![
@@ -1108,6 +1122,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "export-texture"
             | "mesh"
             | "render"
+            | "onion"
             | "sample"
             | "bounce"
             | "boards"
@@ -1752,6 +1767,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ]);
             }
         }
+        "set-onion" => {
+            description["behavior"] = json!(
+                "Toggles inclusion in onion previews by default. Explicit --enabled sets inclusion. --solo isolates the layer or restores inclusion for eligible layers when it is already solo."
+            );
+            description["mutually_exclusive"] = json!(["--enabled", "--solo"]);
+            description["selection_alias"] = json!("@selection");
+            description["batch_example"] = json!([video::onion::help()["set_example"]]);
+        }
+        "onion" => {
+            description["onion"] = video::onion::help();
+        }
         "set-timeline" => {
             description["behavior"] = json!("Sets the project frame rate and total frame count.");
             description["batch_example"] = json!([{"op":"set_timeline","fps":12,"frames":24}]);
@@ -1991,6 +2017,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "align",
                 "distribute",
                 "set_timeline",
+                "set_onion",
                 "set_key",
                 "set_span",
                 "clear_span",
@@ -2117,6 +2144,7 @@ fn help(workspace: Workspace) -> Value {
     }
     if workspace.supports_timeline() {
         help["layer_timing"] = video::span_help();
+        help["onion"] = video::onion::help();
         help["timeline_options"] = json!(
             "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale and anchor. Add --ease or --easing to change interpolation independently by channel. Use sample or render --frame N to evaluate the result. Use render --format apng, gif, or sequence for a frame range. Default inspect and exports use the base artwork."
         );
@@ -2462,6 +2490,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("fade-clip", [id, flags @ ..]) => audio::fade(id, flags)?,
         ("remove-clip", [id]) => json!({"id":id}),
         ("set-timeline", flags) => props(flags)?,
+        ("set-onion", [id, flags @ ..]) => video::onion::edit(id, flags)?,
         ("set-span" | "clear-span" | "move-span" | "split-layer", _) => video::span_edit(op, a)?,
         ("slip" | "roll" | "slide", _) => video::cut_edit(op, a)?,
         ("ripple", _) => video::ripple_edit(a)?,
@@ -2929,6 +2958,7 @@ fn run() -> Result<Option<Value>> {
                 | "export-texture"
                 | "mesh"
                 | "render"
+                | "onion"
                 | "sample"
                 | "bounce"
                 | "boards"
@@ -2996,6 +3026,9 @@ fn run() -> Result<Option<Value>> {
                 "preview-merge" => docs_cli::preview_merge(&snapshot, args).map(Some),
                 _ => docs_cli::merge(&snapshot, args),
             };
+        }
+        if op == "onion" {
+            return video::onion::render(&snapshot, args);
         }
         if op == "read-range" {
             return docs_cli::read_range(&snapshot, args).map(Some);

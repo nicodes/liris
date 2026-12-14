@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 522f1ab224c0eea86d342a0bc6076e11f550214a903a87f281d2bb8557119f28 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f008b9e1f45635663cba21a85d3cdf9e80751620af1db8ba9dd09fbb779b36ff -->
 
 # Liris
 
@@ -499,6 +499,25 @@ liris video clear-span scene.json badge
 Trimming keeps every key. Moving shifts the range and all its keys together, including keys outside the visible range. Both the range and the keys must fit within the timeline. Clearing the range shows the layer throughout the timeline and keeps its current keys.
 
 Split a top-level layer strictly inside its range. The original ends just before the cut. The new layer starts at the cut, sits immediately above the original and becomes selected. Both keep the original animation so a cut between keys preserves interpolation. Untimed views and exports include both layers. A clipping mask outside its range hides the entire clipped group in timed views.
+
+### Compare poses with onion skin
+
+Pause on a frame in Video and choose **Onion skin** or press **Alt+Shift+O**. In Draw, **Onion skin in Video** opens the same artboard and enables the preview. Blue shows earlier poses and green shows later ones. The preview hides during playback. Regular exports leave it out.
+
+Open the arrow beside **Onion skin** to adjust the frame range, opacity and colors. **Outlines** shows the inner edge of the combined silhouette. **Keyframes only** includes neighboring frames where an eligible layer has a key or starts a visible range. Your preview settings stay in this browser.
+
+Use the onion button beside a layer to include or exclude it. Alt-click the button or choose **Solo selected layer** to isolate a layer. Repeat to restore all unlocked layers. Hidden and locked artwork stays out of the ghosts. Lock a background to keep it visible at the current frame without tinting the whole scene. Layer choices are saved in the project and support undo.
+
+```sh
+liris draw onion scene.json poses.png --frame 9
+liris video onion scene.json pose-outlines.png --frame 9 --before 5 --after 1 --outlines true --overlay-only true
+liris draw set-onion scene.json badge --enabled false
+liris draw set-onion scene.json badge --enabled true
+```
+
+Both commands work in Draw and Video. Use `-` as the destination for raw PNG bytes. A file destination must be new. The preview includes the current frame by default. Use `--overlay-only true` for a transparent overlay. Choose 0 to 12 frames on each side, with at least one side above zero. Defaults are two per side at 0.35 opacity, divided by distance. Use `--fade false` for uniform opacity, `--tint false` for the original colors or `--before-color` and `--after-color` with quoted `#RRGGBB` values. Other options include `--keys-only true`, `--board ID` and `--scale N`.
+
+Omit `--enabled` to toggle a layer or use `--solo` to isolate or restore. In an edit batch use `{"op":"set_onion","id":"badge","enabled":false}` or `{"op":"set_onion","id":"badge","solo":true}`.
 
 ### Export an animation
 

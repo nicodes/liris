@@ -601,6 +601,10 @@
 <symbol viewBox="0 0 24 24" id="photo-clone">
   <path d="M4 20h16M6 17h12v-3H6Zm2-3v-2c0-1 2-2 2-3V6a2 2 0 0 1 4 0v3c0 1 2 2 2 3v2"/>
 </symbol>
+<symbol viewBox="0 0 24 24" id="onion-skin">
+  <path d="M9 4H6a2 2 0 0 0-2 2v9m11-9h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-3"/>
+  <rect x="8" y="7" width="8" height="9" rx="1.5"/>
+</symbol>
 <symbol viewBox="0 0 24 24" id="photo-heal">
   <path d="m9 20 11-11a4.2 4.2 0 0 0-6-6L3 14a4.2 4.2 0 0 0 6 6Zm.5-11.5 6 6m-9-3 6 6m.2-6.5h.1m-2.1 2h.1"/>
 </symbol>

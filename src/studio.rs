@@ -371,6 +371,11 @@ pub(super) fn help() -> Value {
         "inspection":"GET [PROJECT_PREFIX]/state",
         "scope":crate::video::link_help()
     });
+    help["onion"] = json!({
+        "route":"GET [PROJECT_PREFIX]/onion.png?revision=N&frame=N[&board=ID][&scale=N][&before=N][&after=N][&opacity=A][&tint=BOOL][&fade=BOOL][&outlines=BOOL][&keys_only=BOOL][&before_color=%23RRGGBB][&after_color=%23RRGGBB][&overlay_only=BOOL]",
+        "edits":"POST [PROJECT_PREFIX]/apply",
+        "scope":crate::video::onion::help()
+    });
     help["lottie_export"] = json!({
         "route":"GET [PROJECT_PREFIX]/export.lottie.json?revision=N[&board=ID][&scale=N][&background=%23RRGGBB][&from=N][&to=N][&lottie_mode=vector|frames]",
         "scope":crate::video::lottie::help()
@@ -696,6 +701,75 @@ impl Studio {
             reply.headers_mut().insert(ETAG, tag);
         }
         Ok(reply)
+    }
+
+    fn export_onion(
+        &self,
+        project: Option<&str>,
+        query: Option<&str>,
+        slot: OwnedSemaphorePermit,
+        cancelled: &AtomicBool,
+    ) -> ApiResult<Reply> {
+        let query = query
+            .ok_or_else(|| ApiError::invalid("Onion rendering requires revision and frame"))?;
+        let mut fields = Vec::new();
+        let mut revision = None;
+        for pair in query.split('&') {
+            let (key, value) = pair
+                .split_once('=')
+                .ok_or_else(|| ApiError::invalid("Expected onion query keys and values"))?;
+            let key = percent_decode_str(key)
+                .decode_utf8()
+                .map_err(|_| ApiError::invalid("Invalid onion query key"))?;
+            let value = percent_decode_str(value)
+                .decode_utf8()
+                .map_err(|_| ApiError::invalid("Invalid onion query value"))?;
+            if key == "revision" {
+                if revision.is_some() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(ApiError::invalid(
+                        "Expected exactly one nonnegative onion revision",
+                    ));
+                }
+                revision = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| ApiError::invalid("Invalid onion revision"))?,
+                );
+            } else {
+                fields.push((key, value));
+            }
+        }
+        let revision =
+            revision.ok_or_else(|| ApiError::invalid("Onion rendering requires revision"))?;
+        let options = crate::video::onion::parse(
+            fields
+                .iter()
+                .map(|(key, value)| (key.as_ref(), value.as_ref())),
+        )
+        .map_err(ApiError::invalid)?;
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        if let Some(board) = options.board {
+            require_export_board(&snapshot.document, board)?;
+        }
+        let board = options.board;
+        let bytes = snapshot
+            .document
+            .render_onion_with_cancel(options, || cancelled.load(Ordering::Relaxed))
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            PNG,
+            body,
+            &export_filename(&info.filename, board, "-onion.png"),
+        )
     }
 
     fn export_image(
@@ -2672,6 +2746,21 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
                 return blocking(move || {
                     studio.export_ora(project.as_deref(), revision, slot, &cancelled)
+                })
+                .await;
+            }
+            if endpoint == "onion.png" {
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another PNG. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                let query = parts.uri.query().map(str::to_owned);
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    studio.export_onion(project.as_deref(), query.as_deref(), slot, &cancelled)
                 })
                 .await;
             }

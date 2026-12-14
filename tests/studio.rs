@@ -1471,19 +1471,21 @@ fn disconnecting_an_animated_export_client_releases_the_shared_render_slot() {
             thread::sleep(Duration::from_millis(5));
         }
     };
-    for format in ["apng", "gif", "mov", "sprite-sheet.zip", "lottie.json"] {
-        let query = match format {
-            "sprite-sheet.zip" => "&to=23&columns=5",
-            "lottie.json" => "&lottie_mode=frames&to=15",
-            _ => "",
-        };
+    for (endpoint, query) in [
+        ("export.apng", ""),
+        ("export.gif", ""),
+        ("export.mov", ""),
+        ("export.sprite-sheet.zip", "&to=23&columns=5"),
+        ("export.lottie.json", "&lottie_mode=frames&to=15"),
+        ("onion.png", "&frame=300&before=12&after=12"),
+    ] {
         let until = Instant::now() + IO_TIMEOUT;
         let client = loop {
             wait_for_free();
             let mut client = TcpStream::connect(&studio.authority).unwrap();
             write!(
                 client,
-                "GET /export.{format}?revision=1{query} HTTP/1.1\r\nHost: {}\r\n\r\n",
+                "GET /{endpoint}?revision=1{query} HTTP/1.1\r\nHost: {}\r\n\r\n",
                 studio.authority,
             )
             .unwrap();
@@ -1497,7 +1499,7 @@ fn disconnecting_an_animated_export_client_releases_the_shared_render_slot() {
             drop(client);
             assert!(
                 Instant::now() < until,
-                "{format} export never acquired the render slot"
+                "{endpoint} never acquired the render slot"
             );
         };
         client.shutdown(Shutdown::Both).unwrap();
@@ -6508,4 +6510,107 @@ fn studio_lottie_payload_modes_match_cli_and_enforce_revision_and_options() {
             .unwrap()
             .starts_with("data:image/png;base64,")
     );
+}
+
+#[test]
+fn studio_onion_preview_matches_cli_and_guards_persisted_layer_switch() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let new = studio.post("/new", json!({"name":"Study","width":12,"height":5}));
+    new.assert_status(201);
+    let info = new.json();
+    let url = info["url"].as_str().unwrap();
+    let setup = studio.get(&format!("{url}setup")).json();
+    let project = setup["project"].as_str().unwrap();
+    studio.post(&format!("{url}apply"),json!({"revision":0,"changes":[
+        {"op":"create","id":"mark","kind":"rectangle","x":0,"y":0,"width":2,"height":2,"fill":"#ee2222"},
+        {"op":"set_timeline","fps":12,"frames":3},
+        {"op":"set_key","id":"mark","frame":0,"x":0},
+        {"op":"set_key","id":"mark","frame":2,"x":8}
+    ]})).assert_status(200);
+    let before = fs::read(project).unwrap();
+    let onion=studio.get(&format!("{url}onion.png?revision=1&frame=1&board=main&scale=2&before=1&after=1&opacity=0.5&keys_only=true&before_color=%230000ff&after_color=%2300ff00&overlay_only=true"));
+    onion.assert_status(200);
+    assert!(onion.headers.contains("content-type: image/png"));
+    assert!(onion.headers.contains("study-main-onion.png"));
+    let output = workspace
+        .liris()
+        .args([
+            "video",
+            "onion",
+            project,
+            "-",
+            "--frame",
+            "1",
+            "--board",
+            "main",
+            "--scale",
+            "2",
+            "--before",
+            "1",
+            "--after",
+            "1",
+            "--opacity",
+            "0.5",
+            "--keys-only",
+            "true",
+            "--before-color",
+            "#0000ff",
+            "--after-color",
+            "#00ff00",
+            "--overlay-only",
+            "true",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(onion.body, output.stdout);
+    let current = studio.get(&format!("{url}onion.png?revision=1&frame=1"));
+    current.assert_status(200);
+    let pixels = resvg::tiny_skia::Pixmap::decode_png(&current.body).unwrap();
+    assert_eq!(pixels.data()[16..20], [238, 34, 34, 255]);
+    for query in [
+        "",
+        "?frame=1",
+        "?revision=1",
+        "?revision=1&frame=1&overlay-only=true",
+        "?revision=1&frame=1&%66rame=0",
+        "?revision=1&frame=1&before=-1",
+        "?revision=1&frame=1&tint=none",
+        "?revision=1&frame=1&after_color=%2312",
+        "?revision=1&frame=1&before=0&after=0",
+    ] {
+        studio
+            .get(&format!("{url}onion.png{query}"))
+            .assert_status(400);
+    }
+    studio
+        .get(&format!("{url}onion.png?revision=0&frame=1"))
+        .assert_status(409);
+    studio
+        .get(&format!("{url}onion.png?revision=1&frame=1&board=missing"))
+        .assert_status(404);
+    assert_eq!(fs::read(project).unwrap(), before);
+    studio
+        .post(
+            &format!("{url}apply"),
+            json!({"revision":1,"changes":[
+                {"op":"set_onion","id":"mark","enabled":false}
+            ]}),
+        )
+        .assert_status(200);
+    let hidden = studio.get(&format!(
+        "{url}onion.png?revision=2&frame=1&overlay_only=true"
+    ));
+    hidden.assert_status(200);
+    let hidden = resvg::tiny_skia::Pixmap::decode_png(&hidden.body).unwrap();
+    assert!(hidden.data().iter().all(|byte| *byte == 0));
+    studio
+        .get("/onion.png?revision=0&frame=1")
+        .assert_status(422);
 }
