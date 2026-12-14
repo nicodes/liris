@@ -1446,6 +1446,34 @@ mod tests {
     }
 
     #[test]
+    fn sheet_formatting_is_undoable_without_touching_values() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("format-grid.json"));
+        let mut doc = Document::new_docs().unwrap();
+        doc.edit(&[
+            json!({"op":"add_sheet","id":"grid"}),
+            json!({"op":"set_cell","sheet":"grid","cell":"A1","input":"3.14159"}),
+        ])
+        .unwrap();
+        let before = file.create(doc).unwrap();
+        let after=file.update(Some(0),batch(vec![
+            json!({"op":"format_range","sheet":"grid","range":"A1:B2","number_format":"percent","decimals":1,"bold":true}),
+        ])).unwrap();
+        assert_eq!(
+            after.document.sheet_range("grid", "A1").unwrap()["rows"][0][0]["display"],
+            "314.2%"
+        );
+        assert_eq!(
+            file.read().unwrap().document.inspect(),
+            after.document.inspect()
+        );
+        let undo = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undo.document.inspect(), before.document.inspect());
+        let redo = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), after.document.inspect());
+    }
+
+    #[test]
     fn sculpt_texture_brush_undo_restores_just_the_prior_tile() {
         let workspace = TestDirectory::new();
         let file = ProjectFile::new(workspace.0.join("painted-texture.json"));

@@ -7302,3 +7302,62 @@ fn studio_sculpt_texture_paint_matches_cli_assets_and_rolls_back_batches() {
         digest
     );
 }
+
+#[test]
+fn studio_docs_format_range_guards_shared_style_edits() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_sheet","id":"budget"},
+        {"op":"set_cell","sheet":"budget","cell":"A1","input":"0.25"},
+        {"op":"format_range","sheet":"budget","range":"A1:B1","number_format":"percent","decimals":0,"italic":true}
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    let sheet = &state["docs"]["sheets"][0];
+    assert_eq!(sheet["cells"]["A1"]["display"], "25%");
+    assert_eq!(sheet["styles"]["B1"]["italic"], true);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"format_range","sheet":"budget","range":"A1:B1","clear":true}
+            ]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"format_range","sheet":"budget","range":"A1:B1","clear":true},
+                {"op":"format_range","sheet":"budget","range":"A1","decimals":10}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), state);
+    let output = workspace
+        .liris()
+        .args([
+            "docs",
+            "format-range",
+            "main.json",
+            "budget",
+            "A1:B1",
+            "--clear",
+            "true",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        studio.get("/state").json()["docs"]["sheets"][0]
+            .get("styles")
+            .is_none()
+    );
+}

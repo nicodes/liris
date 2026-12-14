@@ -31,6 +31,7 @@ pub(super) const VERBS: &[&str] = &[
     "set-cell",
     "set-range",
     "clear-range",
+    "format-range",
     "read-range",
     "preview-merge",
     "merge",
@@ -73,8 +74,83 @@ pub(super) fn spreadsheet_help() -> Value {
         "input":"Use strings for text, numbers, booleans or formulas beginning with =. Prefix an apostrophe to force literal text, including a leading = or another apostrophe. An empty string clears a cell. Accepted range values are strings, numbers, booleans and null.",
         "functions":["SUM","AVERAGE","MIN","MAX","COUNT","IF","IFERROR","SEQUENCE"],
         "references":"Use A1 or absolute $ references on the current sheet. Refer to another sheet by its name, for example Source!A1 or 'Mira''s Café'!$B$2. Quote names with spaces or dashes and double apostrophes within quoted names. Plain names with underscores can remain unquoted. Sheet qualification also works for ranges and A1# spill references.",
+        "formatting":sheet_format_help(),
         "computed_values":"Inspect docs.sheets to find sheets and their sparse cell maps. Use read-range for rectangular rows with null for blank cells. The range limit counts every cell in the rectangle, including blanks. Computed errors have null value and an error code. Spill children have spill_from and omit input."
     })
+}
+
+pub(super) const SHEET_FORMAT_FLAGS: &[(&str, &str)] = &[
+    ("bold", "true|false"),
+    ("italic", "true|false"),
+    ("underline", "true|false"),
+    ("strike", "true|false"),
+    ("color", "#RRGGBB|auto"),
+    ("fill", "#RRGGBB|auto"),
+    ("align", "auto|left|center|right"),
+    ("number-format", "general|number|percent|currency"),
+    ("decimals", "integer-0-through-9"),
+    ("clear", "true"),
+];
+
+pub(super) fn sheet_format_help() -> Value {
+    json!({
+        "operation":"format_range",
+        "behavior":"Patches the specified style fields on each cell in the range, including blank cells. Use clear:true alone to restore defaults. Style edits leave inputs and calculated values intact.",
+        "state":"Inspect docs.sheets[].styles or read-range.styles for sparse nondefault styles keyed by address. Formatted numeric cells also expose display text alongside value.",
+        "decimals":"0 through 9, default 2. Specifying decimals on a general cell applies number formatting.",
+        "xlsx_limits":{"maximum_distinct_nondefault_cell_styles":4095,"maximum_distinct_custom_fills":4094},
+        "interchange":"Formatting is stored in the native project and preserved on XLSX export. CSV and TSV omit it.",
+        "example":{"op":"format_range","sheet":"budget","range":"B2:B4","bold":true,"number_format":"currency","decimals":0}
+    })
+}
+
+fn format_range(sheet: &str, range: &str, flags: &[String]) -> Result<Value> {
+    if flags.is_empty() || !flags.len().is_multiple_of(2) {
+        return Err("format-range requires at least one style flag and value".into());
+    }
+    let mut data = json!({"sheet":sheet,"range":range});
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let value = pair[1].as_str();
+        let key = flag.strip_prefix("--").unwrap_or(flag).replace('-', "_");
+        if data.get(&key).is_some() {
+            return Err(format!("Duplicate {flag}"));
+        }
+        let parsed = match flag {
+            "--bold" | "--italic" | "--underline" | "--strike" => match value {
+                "true" => json!(true),
+                "false" => json!(false),
+                _ => return Err(format!("{flag} requires true or false")),
+            },
+            "--clear" if value == "true" && flags.len() == 2 => json!(true),
+            "--clear" => {
+                return Err("--clear requires true and cannot be combined with style flags".into());
+            }
+            "--color" | "--fill"
+                if value == "auto"
+                    || (value.len() == 7
+                        && value.starts_with('#')
+                        && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)) =>
+            {
+                json!(value)
+            }
+            "--align" if matches!(value, "auto" | "left" | "center" | "right") => json!(value),
+            "--number-format" if matches!(value, "general" | "number" | "percent" | "currency") => {
+                json!(value)
+            }
+            "--decimals" => {
+                let decimals = value
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|n| *n <= 9)
+                    .ok_or("--decimals requires an integer from 0 through 9")?;
+                json!(decimals)
+            }
+            _ => return Err(format!("Invalid style flag or value for {flag}")),
+        };
+        data[key] = parsed;
+    }
+    Ok(data)
 }
 
 pub(super) fn sheet_change(verb: &str, args: &[String]) -> Result<Value> {
@@ -101,6 +177,7 @@ pub(super) fn sheet_change(verb: &str, args: &[String]) -> Result<Value> {
             }
             Ok(json!({"sheet":sheet,"start":start,"values":values}))
         }
+        ("format-range", [sheet, range, flags @ ..]) => format_range(sheet, range, flags),
         ("clear-range", [sheet, range]) => Ok(json!({"sheet":sheet,"range":range})),
         _ => Err(format!("Invalid arguments. Run liris docs {verb} --help")),
     }
@@ -205,7 +282,7 @@ pub(super) fn new(args: &[String]) -> Result<Document> {
 
 pub(super) const IMPORT_FORMATS: &[&str] = &["txt", "docx", "csv", "tsv", "xlsx"];
 pub(super) const EXPORT_FORMATS: &[&str] = &["txt", "md", "docx", "csv", "tsv", "xlsx"];
-pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Styling, macros and external workbook resources are outside XLSX interchange.";
+pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Macros and external workbook resources are outside XLSX interchange.";
 pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
 pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
 pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";

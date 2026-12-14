@@ -15,7 +15,11 @@ use delimited::CsvSeparator;
 pub(crate) use delimited::SheetImport;
 pub use delimited::{DELIMITED_IMPORT_MAX_BYTES, Delimiter};
 mod evaluate;
+mod format;
 mod formula;
+use format::CellStyle;
+pub(crate) use format::FormatRange;
+pub use format::{GRID_MAX_DECIMALS, GRID_MAX_STYLED_CELLS};
 mod merge;
 pub use merge::MergeFormat;
 mod xlsx;
@@ -220,6 +224,12 @@ pub(super) struct Sheet {
     id: String,
     name: String,
     cells: BTreeMap<Address, String>,
+    #[serde(
+        default,
+        deserialize_with = "format::deserialize_styles",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    styles: BTreeMap<Address, CellStyle>,
     #[serde(default, skip_serializing_if = "CsvSeparator::is_comma")]
     csv_separator: CsvSeparator,
 }
@@ -294,6 +304,7 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     let mut input_count = 0;
+    let mut style_count = 0;
     let mut input_bytes = 0;
     for sheet in sheets {
         if !valid_layer_id(&sheet.id) || !ids.insert(sheet.id.as_str()) {
@@ -304,6 +315,18 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
             return Err(format!("duplicate sheet name {:?}", sheet.name));
         }
         input_count += sheet.cells.len();
+        style_count += sheet.styles.len();
+        if style_count > GRID_MAX_STYLED_CELLS {
+            return Err(format!(
+                "document exceeds the {GRID_MAX_STYLED_CELLS} styled cell limit"
+            ));
+        }
+        for style in sheet.styles.values() {
+            style.validate()?;
+            if *style == CellStyle::default() {
+                return Err("stored grid styles must be nondefault".into());
+            }
+        }
         for input in sheet.cells.values() {
             if input.is_empty() || input.len() > GRID_MAX_INPUT_BYTES {
                 return Err(
@@ -387,33 +410,53 @@ impl Docs {
             self.sheets
                 .iter()
                 .enumerate()
-                .map(|(index, sheet)| match &calculated {
-                    Ok(cells) => json!({"id":sheet.id,"name":sheet.name,"csv_separator":sheet.csv_separator,"cells":cells[index]}),
-                    Err(error) => {
-                        let cells: BTreeMap<_, _> = sheet
-                            .cells
-                            .iter()
-                            .map(|(&address, input)| {
-                                let formula = input.starts_with('=');
-                                let value = if formula {
-                                    Scalar::Empty
-                                } else {
-                                    evaluate::literal(input)
-                                };
-                                (
-                                    address,
-                                    Cell {
-                                        input: Some(input.clone()),
-                                        value,
-                                        error: formula.then_some(Error::Calc),
-                                        spill_from: None,
-                                        spill_range: None,
-                                    },
-                                )
-                            })
-                            .collect();
-                        json!({"id":sheet.id,"name":sheet.name,"csv_separator":sheet.csv_separator,"cells":cells,"error":error})
+                .map(|(index, sheet)| {
+                    let fallback;
+                    let (cells, error) = match &calculated {
+                        Ok(cells) => (&cells[index], None),
+                        Err(error) => {
+                            fallback = sheet
+                                .cells
+                                .iter()
+                                .map(|(&address, input)| {
+                                    let formula = input.starts_with('=');
+                                    let value = if formula {
+                                        Scalar::Empty
+                                    } else {
+                                        evaluate::literal(input)
+                                    };
+                                    (
+                                        address,
+                                        Cell {
+                                            input: Some(input.clone()),
+                                            value,
+                                            error: formula.then_some(Error::Calc),
+                                            spill_from: None,
+                                            spill_range: None,
+                                        },
+                                    )
+                                })
+                                .collect();
+                            (&fallback, Some(error))
+                        }
+                    };
+                    let views = cells
+                        .iter()
+                        .map(|(&address, cell)| (address, sheet.view_cell(address, cell)))
+                        .collect::<BTreeMap<_, _>>();
+                    let mut info = json!({
+                        "id": sheet.id,
+                        "name": sheet.name,
+                        "csv_separator": sheet.csv_separator,
+                        "cells": views,
+                    });
+                    if let Some(error) = error {
+                        info["error"] = json!(error);
                     }
+                    if !sheet.styles.is_empty() {
+                        info["styles"] = json!(sheet.styles);
+                    }
+                    info
                 })
                 .collect(),
         ))
@@ -466,6 +509,7 @@ impl Document {
                 name: name.unwrap_or_else(|| id.clone()),
                 id,
                 cells: BTreeMap::new(),
+                styles: BTreeMap::new(),
                 csv_separator: CsvSeparator::default(),
             })
     }
@@ -558,13 +602,27 @@ impl Document {
         let index = docs.sheet_index(id)?;
         let range = Range::parse(range)?;
         let calculated = docs.calculated_grid()?;
+        let sheet = &docs.sheets[index];
         let cells: Vec<_> = range
             .cells()
-            .map(|address| calculated[index].get(&address))
+            .map(|address| {
+                calculated[index]
+                    .get(&address)
+                    .map(|cell| sheet.view_cell(address, cell))
+            })
             .collect();
-        Ok(
-            json!({"sheet":id,"range":range.canonical(),"rows":cells.chunks(range.cols()).collect::<Vec<_>>() }),
-        )
+        let mut output = json!({
+            "sheet":id,"range":range.canonical(),"rows":cells.chunks(range.cols()).collect::<Vec<_>>()
+        });
+        let styles = sheet
+            .styles
+            .range(range.start..=range.end)
+            .filter(|(address, _)| range.contains(**address))
+            .collect::<BTreeMap<_, _>>();
+        if !styles.is_empty() {
+            output["styles"] = json!(styles);
+        }
+        Ok(output)
     }
 }
 

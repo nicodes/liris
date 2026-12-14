@@ -255,6 +255,7 @@ impl SheetImport {
             id: id.to_owned(),
             name: name.to_owned(),
             cells,
+            styles: BTreeMap::new(),
             csv_separator: if format == Delimiter::Csv {
                 separator
             } else {

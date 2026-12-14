@@ -12957,3 +12957,130 @@ fn sculpt_create_and_paint_texture_support_guarded_linear_light_strokes() {
     );
     assert_eq!(fs::read(workspace.0.join("saved.png")).unwrap(), saved);
 }
+
+#[test]
+fn docs_format_range_preserves_values_styles_blanks_and_undo() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"add_sheet","id":"budget"},{"op":"set_cell","sheet":"budget","cell":"A1","input":"-1234.55"}]"#,
+    ]);
+    let help = docs(&["describe", "format-range"]);
+    assert_eq!(help["batch_example"][0]["op"], "format_range");
+    assert_eq!(
+        help["spreadsheet"]["formatting"]["xlsx_limits"]["maximum_distinct_custom_fills"],
+        4094
+    );
+    docs(&[
+        "format-range",
+        PROJECT,
+        "budget",
+        "A1:B1",
+        "--bold",
+        "true",
+        "--color",
+        "#abcdef",
+        "--number-format",
+        "currency",
+        "--if-revision",
+        "1",
+    ]);
+    let read = || docs(&["read-range", PROJECT, "budget", "A1:B1"]);
+    let formatted = read();
+    assert_eq!(formatted["styles"]["B1"]["color"], "#ABCDEF");
+    assert_eq!(formatted["rows"][0][0]["value"].as_f64(), Some(-1234.55));
+    assert_eq!(formatted["rows"][0][0]["display"], "-$1,234.55");
+    assert!(formatted["rows"][0][1].is_null());
+    for flags in [
+        vec!["--bold", "true", "--if-revision", "1"],
+        vec!["--clear", "true", "--bold", "false"],
+        vec!["--decimals", "10"],
+        vec!["--bold", "true", "--bold", "false"],
+    ] {
+        let mut args = vec!["format-range", PROJECT, "budget", "A1:B1"];
+        args.extend(flags);
+        workspace.workspace_fails("docs", &args);
+    }
+    assert_eq!(read(), formatted);
+    docs(&[
+        "format-range",
+        PROJECT,
+        "budget",
+        "A1:B1",
+        "--bold",
+        "false",
+    ]);
+    assert!(read()["styles"]["A1"].get("bold").is_none());
+    docs(&[
+        "format-range",
+        PROJECT,
+        "budget",
+        "A1:B1",
+        "--clear",
+        "true",
+    ]);
+    assert!(read().get("styles").is_none());
+    docs(&["undo", PROJECT]);
+    assert_eq!(read()["rows"][0][0]["display"], "-$1,234.55");
+}
+
+#[test]
+fn docs_xlsx_exports_shared_styles_on_blank_cells_and_spill_outputs() {
+    use std::io::{Cursor, Read};
+
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"add_sheet","id":"budget"},
+        {"op":"add_sheet","id":"other"},
+        {"op":"set_cell","sheet":"budget","cell":"A1","input":"=SEQUENCE(1,2)"},
+        {"op":"format_range","sheet":"budget","range":"A1:C1","bold":true,"fill":"#ABCDEF","number_format":"currency"},
+        {"op":"format_range","sheet":"other","range":"A1","bold":true,"fill":"#ABCDEF","number_format":"currency"},
+        {"op":"format_range","sheet":"other","range":"A2","color":"#001122","align":"right","number_format":"percent","decimals":0}
+    ]"##,
+    ]);
+    let output = workspace
+        .workspace_command("docs", &["export", PROJECT, "-", "--format", "xlsx"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut zip = zip::ZipArchive::new(Cursor::new(output.stdout)).unwrap();
+    let mut part = |name| {
+        let mut text = String::new();
+        zip.by_name(name)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        text
+    };
+    let styles = part("xl/styles.xml");
+    assert!(styles.contains(r#"<cellXfs count="3">"#));
+    assert!(styles.contains(r#"<fonts count="3">"#));
+    assert!(styles.contains(r#"<fills count="3">"#));
+    assert!(styles.contains(r#"formatCode="&quot;$&quot;#,##0.00""#));
+    assert!(styles.contains(r#"formatCode="0%""#));
+    assert!(styles.contains(r#"<alignment horizontal="right"/>"#));
+    assert!(styles.contains(r#"<fgColor rgb="FFABCDEF"/>"#));
+    assert!(styles.contains(r#"<color rgb="FF001122"/>"#));
+    let sheet = part("xl/worksheets/sheet1.xml");
+    assert!(sheet.contains(r#"<c r="A1" s="1" cm="1">"#));
+    assert!(sheet.contains(r#"<c r="B1" s="1"><v>2</v></c>"#));
+    assert!(sheet.contains(r#"<c r="C1" s="1"/>"#));
+    let other = part("xl/worksheets/sheet2.xml");
+    assert!(other.contains(r#"<c r="A1" s="1"/>"#));
+    assert!(other.contains(r#"<c r="A2" s="2"/>"#));
+    assert!(part("[Content_Types].xml").contains("spreadsheetml.styles+xml"));
+    let rels = part("xl/_rels/workbook.xml.rels");
+    assert!(rels.contains(r#"Id="rId3""#) && rels.contains(r#"Id="rId4""#));
+}

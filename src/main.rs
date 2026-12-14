@@ -379,6 +379,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SHEET START --values JSON|-",
             "story.json budget A1 --values '[[\"Item\",\"Qty\"],[\"Pass\",3]]'".into(),
         ),
+        "format-range" => (
+            vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
+            docs_cli::SHEET_FORMAT_FLAGS.iter().map(|(name, typ)| option(name, typ, false)).collect(),
+            "SHEET RANGE [--bold BOOL] [--italic BOOL] [--underline BOOL] [--strike BOOL] [--color COLOR] [--fill COLOR] [--align ALIGN] [--number-format FORMAT] [--decimals N] [--clear true]",
+            "story.json budget B2:B4 --number-format currency --bold true".into(),
+        ),
         "clear-range" | "read-range" => (
             vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
             vec![],
@@ -1656,7 +1662,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 json!([{"op":"set_paragraph","id":"title","text":"Morning at the lake"}]);
         }
         "add-sheet" | "rename-sheet" | "remove-sheet" | "set-cell" | "set-range"
-        | "clear-range" | "read-range" => {
+        | "clear-range" | "format-range" | "read-range" => {
             description["spreadsheet"] = docs_cli::spreadsheet_help();
             match verb {
                 "add-sheet" => {
@@ -1683,12 +1689,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     );
                     description["batch_example"] = json!([{"op":"set_range","sheet":"budget","start":"A1","values":[["Item","Qty"],["Pass",3]]}]);
                 }
+                "format-range" => {
+                    description["batch_example"] =
+                        json!([docs_cli::sheet_format_help()["example"]]);
+                }
                 "clear-range" => {
                     description["batch_example"] =
                         json!([{"op":"clear_range","sheet":"budget","range":"A1:D4"}]);
                 }
                 _ => {
-                    description["response"] = json!({"revision":"integer","sheet":"sheet-id","range":"cell-range","rows":[["cell-object-or-null"]]});
+                    description["response"] = json!({"revision":"integer","sheet":"sheet-id","range":"cell-range","rows":[["cell-object-or-null"]],"styles":"optional-sparse-map-by-cell-address"});
                 }
             }
         }
@@ -2166,6 +2176,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "set_cell",
                 "set_range",
                 "clear_range",
+                "format_range",
                 "set_mesh",
                 "remove_mesh",
                 "create_texture",
@@ -2591,7 +2602,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         (
             "add-sheet" | "rename-sheet" | "remove-sheet" | "set-cell" | "set-range"
-            | "clear-range",
+            | "clear-range" | "format-range",
             _,
         ) => docs_cli::sheet_change(op, a)?,
         ("add-paragraph" | "set-paragraph", [id, flags @ ..]) => {
@@ -3012,7 +3023,7 @@ fn run() -> Result<Option<Value>> {
         (arrange_cli::option_start(&input)..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
-    } else if matches!(op.as_str(), "set-cell" | "set-range") {
+    } else if matches!(op.as_str(), "set-cell" | "set-range" | "format-range") {
         (2..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 52a9f687f0d642675e7f0d650ee5ba9ceac9348452c675500e7739b174f7a904 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 81bf118168b091e0444d9ea1776d75426f81381926fab1ab57b305b30d89e06d -->
 
 # Liris
 
@@ -1067,6 +1067,23 @@ Use stable sheet IDs in commands. `read-range` returns a revision and rectangula
 
 Formulas support same-sheet and cross-sheet A1 references, ranges, arithmetic, comparisons, concatenation with `&`, `SUM`, `MIN`, `MAX`, `COUNT`, `AVERAGE`, `IF`, `IFERROR` and `SEQUENCE`. The document can hold 16 sheets with addresses from A1 through IV65536. Each read or edit spans up to 16,384 cells. All sheets together can hold 16,384 populated cells including array outputs, with 4,096 UTF-8 bytes per input and 1 MiB each for total input and calculated text. Calculation depth and work are bounded. Sheets share project history with paragraphs and artwork. TXT, Markdown and DOCX exports contain only the paragraphs.
 
+### Format a range
+
+Drag across a range, extend a selection with Shift and the arrow keys, or type a range in the address box. Choose **Format** or press Ctrl+Shift+F with the grid focused. On a Mac use Command+Shift+F. Only the properties you change apply to the whole selection. If another writer saves first, review the updated formatting before applying your changes.
+
+```sh
+liris docs format-range supplies.json orders A1:D1 --bold true --fill '#124b42' --color '#f7ffe5' --align center
+liris docs format-range supplies.json orders C2:D4 --number-format currency --decimals 2
+liris docs format-range supplies.json orders D4 --underline true
+liris docs read-range supplies.json orders C2:D4
+```
+
+D4 displays `$18.00` and keeps its value of 18 and its formula. A formatted number has a `display` string alongside its `value`. The optional `styles` map in `read-range` or an inspected sheet includes only addresses with formatting, including styled blank cells and array outputs. Calculations, delimited exports and mail merge use the underlying values.
+
+Set `--bold`, `--italic`, `--underline` or `--strike` to `true` or `false`. Use `#RRGGBB` or `auto` for text color and fill. Alignment accepts `left`, `center`, `right` or `auto`. Choose `number`, `percent` or `currency` for fixed decimals, percentages or dollar amounts. Precision defaults to two places and accepts zero through nine. Setting decimals alone changes general numbers to fixed decimals. Use `--number-format general` to reset the number format and precision.
+
+Use `--clear true` alone to remove all formatting from a range. The separate `clear-range` command removes contents and leaves styles in place. A workbook can hold 16,384 styled cells across all sheets. A batch of `format_range` operations may visit up to 65,536 positions, counting overlapping ranges each time.
+
 ### Open CSV or TSV and export a sheet
 
 Choose a CSV or TSV file from the project menu or **Docs → Sheets**. Each file opens as a new project with one sheet, `sheet-1`. **Export sheet** downloads the active sheet's saved values. The CLI uses the first sheet unless you pass `--sheet ID`.
@@ -1121,7 +1138,7 @@ A1 totals 18 before export. Renaming the source sheet updates the formula. Editi
 
 Open an XLSX file in Studio from the project menu or **Docs → Sheets**. The workbook opens as a new project with sheet IDs `sheet-1`, `sheet-2` and so on in workbook order. Choose **Export sheet → Download XLSX workbook** to write all saved sheets. On the CLI, use a file ending in `.xlsx` or pass `--format xlsx` when reading or writing a pipe. The `--sheet` option applies to CSV and TSV only.
 
-XLSX exchange covers sheet names, cell values and supported formulas. Liris expands ordinary shared formulas and recalculates from their inputs when opening a workbook. Number and date formats, styling, charts and layout are omitted. Dates stored as numbers remain serial numbers. Workbooks with macros, external workbook links or unsupported formulas cannot be opened. Input is limited to 16 MiB compressed, 32 MiB expanded and the native grid limits. Export requires Excel-compatible sheet names of up to 31 UTF-16 units. Keep the original file when it contains features outside this scope.
+XLSX exchange covers sheet names, cell values and supported formulas. Liris expands ordinary shared formulas and recalculates from their inputs when opening a workbook. Direct cell formatting includes bold, italic, single underline, strikethrough, RGB text and solid fills, horizontal alignment and supported fixed decimal, percent and dollar formats. XLSX supports up to 4,095 distinct nondefault cell formats and 4,094 custom fills on export and 4,096 entries per style table on import. Theme colors, row and column styling, dates, other custom formats, charts and layout are omitted. Dates stored as numbers remain serial numbers. Workbooks with macros, external workbook links or unsupported formulas cannot be opened. Input is limited to 16 MiB compressed, 32 MiB expanded and the native grid limits. Export requires Excel-compatible sheet names of up to 31 UTF-16 units. Keep the original file when it contains features outside this scope.
 
 ### Format part of a paragraph
 

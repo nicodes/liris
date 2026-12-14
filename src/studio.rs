@@ -161,6 +161,7 @@ fn spreadsheet_edits_help() -> Value {
         "capabilities":crate::docs_cli::spreadsheet_help(),
         "add_example":{"op":"add_sheet","id":"budget","name":"Trip budget"},
         "set_example":{"op":"set_cell","sheet":"budget","cell":"D2","input":"=B2*C2"},
+        "formatting":crate::docs_cli::sheet_format_help(),
         "range_example":{"op":"set_range","sheet":"budget","start":"A1","values":[["Item","Qty"],["Pass",3]]}
     })
 }

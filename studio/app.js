@@ -371,7 +371,7 @@ function mount() {
         <button type="button" data-action="sheet-export:csv">${icon('download')}Download CSV</button>
         <button type="button" data-action="sheet-export:tsv">${icon('download')}Download TSV</button>
         <button type="button" data-action="sheet-export:xlsx">${icon('download')}Download XLSX workbook</button>
-        <p class="muted">XLSX preserves all sheets and formulas. Formatting, charts and macros are omitted.</p>
+        <p class="muted">XLSX preserves sheets, supported formulas, text emphasis, horizontal alignment, RGB text and fill colors, and basic number formats. Charts and macros are omitted.</p>
         <p id="sheet-export-note" class="muted">CSV and TSV export calculated values from the saved sheet.</p>
         <p id="sheet-export-status" role="status" hidden></p>
         <p id="sheet-export-error" role="alert" hidden></p>
@@ -9196,6 +9196,218 @@ async function reviewSheetAttachment() {
   }
 }
 
+const sheetFormatDefaults = {
+  bold: false, italic: false, underline: false, strike: false, color: 'auto', fill: 'auto',
+  align: 'auto', number_format: 'general', decimals: 2,
+}
+const sheetFormatMarks = {bold: 'Bold', italic: 'Italic', underline: 'Underline', strike: 'Strikethrough'}
+const sheetColor = /^#[a-f\d]{6}$/i
+let sheetFormatTarget
+
+function sheetFormatDialog() {
+  const formats = {general: 'General', number: 'Number', percent: 'Percentage', currency: 'Currency'}
+  return `<dialog id="sheet-format-dialog" aria-labelledby="sheet-format-title">
+    <form id="sheet-format-form">
+      <h2 id="sheet-format-title">Format cells</h2>
+      <p id="sheet-format-range"></p>
+      <fieldset id="sheet-format-fields">
+        <div class="sheet-format-marks" role="group" aria-label="Text emphasis">
+          ${Object.entries(sheetFormatMarks).map(([key,label]) => `<button type="button" id="sheet-format-${key}"
+            data-sheet-mark="${key}" aria-pressed="false" aria-label="${label}" title="${label}">${key === 'strike' ? 'S' : label[0]}</button>`).join('')}
+        </div>
+        <div class="sheet-format-pair">
+          ${[['color','Text color'],['fill','Cell fill']].map(([key,label]) => `<div class="sheet-format-color">
+            <label for="sheet-format-${key}">${label}</label>
+            <div><input id="sheet-format-${key}" name="${key}" type="color">
+              <button type="button" data-sheet-auto="${key}" aria-label="Reset ${label.toLowerCase()} to automatic">Auto</button>
+              <span id="sheet-format-${key}-state"></span></div>
+          </div>`).join('')}
+        </div>
+        <div class="sheet-format-pair">
+          <label>Alignment<select id="sheet-format-align" name="align"><option value="" disabled>Mixed</option>
+            ${['auto','left','center','right'].map(value => `<option value="${value}">${value[0].toUpperCase() + value.slice(1)}</option>`).join('')}</select></label>
+          <label>Number format<select id="sheet-format-number" name="number_format"><option value="" disabled>Mixed</option>
+            ${Object.entries(formats).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
+        </div>
+        <label class="sheet-format-decimals">Decimal places<input type="number" id="sheet-format-decimals" name="decimals" min="0" max="9" step="1" inputmode="numeric"></label>
+      </fieldset>
+      <p id="sheet-format-status" role="status" hidden></p>
+      <div class="sheet-format-actions">
+        <button type="button" id="sheet-format-clear">Clear formatting</button>
+        <button type="button" id="sheet-format-review" hidden>Review latest</button>
+        <button type="button" id="sheet-format-cancel">Cancel</button>
+        <button type="submit" id="sheet-format-apply" class="cta">Apply</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function sheetStyleDisplay(style) {
+  if (!style) return ''
+  const color = sheetColor.test(style.color) ? style.color : ''
+  const fill = sheetColor.test(style.fill) ? style.fill : ''
+  const align = ['left','center','right'].includes(style.align) ? style.align : ''
+  let automatic = ''
+  if (fill && !color) {
+    const [r,g,b] = fill.slice(1).match(/../g).map(byte => {
+      const value = parseInt(byte, 16) / 255
+      return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4
+    })
+    automatic = .2126 * r + .7152 * g + .0722 * b > .179 ? '#151a18' : '#ffffff'
+  }
+  return [color || automatic ? `--cell-color:${color || automatic}` : '', fill ? `--cell-fill:${fill}` : '',
+    align ? `text-align:${align}` : '', style.bold ? 'font-weight:700' : '', style.italic ? 'font-style:italic' : '',
+    style.underline || style.strike ? `text-decoration:${[style.underline && 'underline', style.strike && 'line-through'].filter(Boolean).join(' ')}` : '',
+  ].filter(Boolean).join(';')
+}
+
+function sheetFormatAggregate(sheet, {left, top, right, bottom}) {
+  const values = {}
+  const keys = Object.keys(sheetFormatDefaults)
+  for (let row = top; row <= bottom; row++) {
+    for (let col = left; col <= right; col++) {
+      const style = sheet.styles?.[sheetAddress([col, row])]
+      for (const key of keys) {
+        if (values[key] === null) continue
+        const value = style?.[key] ?? sheetFormatDefaults[key]
+        if (!Object.hasOwn(values, key)) values[key] = value
+        else if (values[key] !== value) values[key] = null
+      }
+    }
+  }
+  return values
+}
+
+function sheetFormatHasDraft(target) {
+  const {left, top, right, bottom} = target.bounds
+  return [...sheetDrafts.values()].some(draft => {
+    if (draft.sheet !== target.id) return false
+    const [x, y] = parseSheetAddress(draft.cell)
+    return x >= left && x <= right && y >= top && y <= bottom
+  })
+}
+
+function paintSheetFormatDialog() {
+  const target = sheetFormatTarget
+  if (!target) return
+  const form = $('#sheet-format-form'), {base, patch} = target
+  const sheet = workbookSheets().find(item => item.id === target.id)
+  const invalid = mode !== 'docs' || docsView !== 'sheets' || !sheet || sheetId !== target.id
+  const stale = target.revision !== doc.revision
+  const draft = sheetFormatHasDraft(target)
+  const pending = sheetWorking || busy
+  const value = key => patch[key] ?? base[key]
+  $('#sheet-format-range').textContent = `${sheet?.name ?? target.name} · ${target.range}`
+  for (const key of Object.keys(sheetFormatMarks)) {
+    $('#sheet-format-' + key).setAttribute('aria-pressed', value(key) === null ? 'mixed' : String(value(key)))
+  }
+  for (const key of ['color','fill']) {
+    const current = value(key)
+    form.elements[key].value = sheetColor.test(current) ? current : key === 'fill' ? '#ffffff' : '#151a18'
+    $('#sheet-format-' + key + '-state').textContent = current === null ? 'Mixed' : ''
+    form.querySelector(`[data-sheet-auto="${key}"]`).setAttribute('aria-pressed', String(current === 'auto'))
+  }
+  form.elements.align.value = value('align') ?? ''
+  const format = value('number_format') === 'general' && Object.hasOwn(patch, 'decimals') ? 'number' : value('number_format')
+  form.elements.number_format.value = format ?? ''
+  if (document.activeElement !== form.elements.decimals)
+    form.elements.decimals.value = format === 'general' ? '' : value('decimals') ?? ''
+  form.elements.decimals.placeholder = format === 'general' ? 'Auto' : value('decimals') === null ? 'Mixed' : ''
+  $('#sheet-format-fields').disabled = invalid || pending || draft
+  const message = target.message || (invalid ? 'The selected sheet is no longer available.'
+    : draft ? 'Save or discard the pending cell edits in this range before formatting.'
+      : stale ? 'The project changed. Review the saved formatting before applying.' : '')
+  const status = $('#sheet-format-status')
+  status.textContent = message
+  status.hidden = !message
+  $('#sheet-format-review').hidden = !stale || invalid || draft
+  $('#sheet-format-review').disabled = pending
+  $('#sheet-format-cancel').disabled = pending
+  $('#sheet-format-apply').disabled = invalid || stale || draft || pending || !Object.keys(patch).length
+  $('#sheet-format-clear').disabled = invalid || stale || draft || pending ||
+    !Object.keys(sheetFormatDefaults).some(key => base[key] !== sheetFormatDefaults[key])
+}
+
+function openSheetFormat() {
+  const sheet = currentSheet()
+  if (!sheet || sheetWorking || busy || sheetFormatTarget) return
+  const bounds = sheetBounds(), {left, top, right, bottom} = bounds
+  if ((right - left + 1) * (bottom - top + 1) > sheetRangeLimit) {
+    sheetMessage = 'Select up to 16,384 cells to format at once.'
+    syncSheetEditor()
+    return
+  }
+  sheetFormatTarget = {id: sheet.id, name: sheet.name, bounds, range: selectedSheetRange(), revision: doc.revision,
+    base: sheetFormatAggregate(sheet, bounds), patch: {}, message: ''}
+  paintSheetFormatDialog()
+  $('#sheet-format-dialog').showModal()
+}
+
+async function saveSheetFormat(clear = false) {
+  const target = sheetFormatTarget
+  if (!target || sheetWorking || busy || target.revision !== doc.revision ||
+    target.id !== currentSheet()?.id || sheetFormatHasDraft(target)) return
+  if (!clear && !Object.keys(target.patch).length) return
+  const change = {op:'format_range', sheet:target.id, range:target.range, ...(clear ? {clear:true} : target.patch)}
+  if (await sheetEdit([change], target.revision)) $('#sheet-format-dialog').close()
+  else {
+    target.message = sheetMessage || 'Could not format this range.'
+    paintSheetFormatDialog()
+  }
+}
+
+function setupSheetFormat() {
+  const dialog = $('#sheet-format-dialog'), form = $('#sheet-format-form')
+  $('#sheet-format-open').addEventListener('click', openSheetFormat)
+  $('#sheet-format-cancel').addEventListener('click', () => dialog.close())
+  $('#sheet-format-clear').addEventListener('click', () => saveSheetFormat(true))
+  form.addEventListener('submit', event => { event.preventDefault(); saveSheetFormat() })
+  form.addEventListener('click', event => {
+    const target = sheetFormatTarget
+    const mark = event.target.closest('[data-sheet-mark]')?.dataset.sheetMark
+    const auto = event.target.closest('[data-sheet-auto]')?.dataset.sheetAuto
+    if (!target || !mark && !auto) return
+    target.message = ''
+    if (mark) target.patch[mark] = (target.patch[mark] ?? target.base[mark]) !== true
+    else target.patch[auto] = 'auto'
+    paintSheetFormatDialog()
+  })
+  form.addEventListener('input', ({target: field}) => {
+    const target = sheetFormatTarget
+    if (!target || field.name !== 'decimals' || !field.checkValidity()) return
+    target.message = ''
+    if (!field.value) delete target.patch.decimals
+    else {
+      target.patch.decimals = field.valueAsNumber
+      if (target.patch.number_format === 'general') delete target.patch.number_format
+    }
+    paintSheetFormatDialog()
+  })
+  form.addEventListener('change', ({target: field}) => {
+    const target = sheetFormatTarget
+    if (!target || field.name === 'decimals' || !Object.hasOwn(sheetFormatDefaults, field.name)) return
+    target.message = ''
+    target.patch[field.name] = field.value
+    if (field.name === 'number_format' && field.value === 'general') delete target.patch.decimals
+    paintSheetFormatDialog()
+  })
+  $('#sheet-format-review').addEventListener('click', () => {
+    const target = sheetFormatTarget, sheet = currentSheet()
+    if (!target || sheet?.id !== target.id || busy || sheetWorking) return
+    target.revision = doc.revision
+    target.base = sheetFormatAggregate(sheet, target.bounds)
+    target.message = 'Saved formatting refreshed. Your chosen changes are ready to apply.'
+    paintSheetFormatDialog()
+    $('#sheet-format-apply:not(:disabled)')?.focus()
+  })
+  dialog.addEventListener('cancel', event => { if (busy || sheetWorking) event.preventDefault() })
+  dialog.addEventListener('close', () => {
+    sheetFormatTarget = null
+    if (mode === 'docs' && docsView === 'sheets') $('#sheet-format-open').focus({preventScroll:true})
+  })
+  dialog.addEventListener('keydown', event => event.stopPropagation())
+}
+
 function sheetStage() {
   return `<div id="sheets-stage" aria-label="Workbook" hidden>
     <div id="sheet-toolbar">
@@ -9205,6 +9417,7 @@ function sheetStage() {
       <textarea id="sheet-formula" rows="1" placeholder="Enter a value or formula" title="Enter saves · For other sheets use =Source!A1 or ='Sales-2026'!A1" aria-describedby="sheet-formula-help" spellcheck="false" autocomplete="off"></textarea>
       <span id="sheet-formula-help" class="sheet-sr">Enter saves. Alt+Enter inserts a line break. Reference another sheet with =Source!A1. Underscores can be used directly. Put names with spaces or dashes in single quotes, as in ='Sales-2026'!A1.</span>
       <button type="button" id="sheet-commit" data-action="sheet-commit" title="Save cell (Enter)" aria-label="Save cell">${icon('check')}<span>Apply</span></button>
+      <button type="button" id="sheet-format-open" aria-label="Format selected cells" aria-haspopup="dialog" title="Format selected cells (Ctrl or ⌘ Shift F)">${icon('type')}<span>Format</span></button>
       <button type="button" id="sheet-open-paste" data-action="sheet-paste" title="Paste cells" aria-label="Paste cells">${icon('clipboard')}</button>
     </div>
     <div id="sheet-notice" hidden>
@@ -9245,6 +9458,7 @@ function sheetStage() {
       </div>
     </footer>
   </div>
+  ${sheetFormatDialog()}
   <dialog id="sheet-dialog" aria-labelledby="sheet-dialog-heading">
     <form id="sheet-dialog-form">
       <h2 id="sheet-dialog-heading">New sheet</h2>
@@ -9303,10 +9517,10 @@ function changeDocsView(next, method = 'pushState') {
   updateRoute(method)
 }
 
-function sheetCellDisplay(cell) {
+function sheetCellDisplay(cell, formatted = true) {
   if (cell?.error) return cell.error
   if (typeof cell?.value === 'boolean') return cell.value ? 'TRUE' : 'FALSE'
-  return cell?.value ?? ''
+  return (formatted ? cell?.display : undefined) ?? cell?.value ?? ''
 }
 
 function renderSheetGrid() {
@@ -9336,12 +9550,14 @@ function renderSheetGrid() {
       const selected = col >= left && col <= right && row >= top && row <= bottom
       const active = col === sheetActive[0] && row === sheetActive[1]
       const draft = sheetDrafts.has(sheetDraftKey(sheet.id, address))
+      const style = sheet.styles?.[address]
+      const styled = sheetStyleDisplay(style)
       const display = escape(sheetCellDisplay(cell))
       const title = cell?.spill_from ? `Spilled from ${cell.spill_from}` : cell?.spill_range ? `Spills into ${cell.spill_range}` : ''
-      cells.push(`<div class="sheet-cell${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}
+      cells.push(`<div class="sheet-cell${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}${sheetColor.test(style?.fill) ? ' sheet-custom-fill' : ''}
         ${typeof cell?.value === 'number' ? ' sheet-number' : ''}" id="sheet-cell-${address}" data-cell="${address}"
         role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}"
-        ${title ? `title="${escape(title)}"` : ''} style="left:${sheetRowHead + col * sheetCellWidth}px">${display}${cell?.spill_from || cell?.spill_range ? '<i class="sheet-spill" aria-hidden="true"></i>' : ''}</div>`)
+        ${title ? `title="${escape(title)}"` : ''} style="left:${sheetRowHead + col * sheetCellWidth}px;${styled}">${display}${cell?.spill_from || cell?.spill_range ? '<i class="sheet-spill" aria-hidden="true"></i>' : ''}</div>`)
     }
     rows.push(`<div class="sheet-data-row" role="row" aria-rowindex="${row + 2}" style="top:${y}px">${cells.join('')}</div>`)
   }
@@ -9387,7 +9603,7 @@ function syncSheetEditor() {
   $('#sheet-discard').hidden = !draft
   $('#sheet-review').disabled = $('#sheet-discard').disabled = sheetWorking
   $('#sheet-commit').disabled = !draft || Boolean(stale) || sheetWorking
-  $('#sheet-open-paste').disabled = sheetWorking
+  $('#sheet-open-paste').disabled = $('#sheet-format-open').disabled = sheetWorking
 }
 
 function renderSheets() {
@@ -9435,6 +9651,7 @@ function renderSheets() {
     if (changed) revealSheetCell()
     queueSheetGrid()
   } else $('#sheet-notice').hidden = true
+  paintSheetFormatDialog()
 }
 
 function switchSheet(id) {
@@ -9655,7 +9872,7 @@ function copySheetCells(event) {
     const items = []
     for (let col = left; col <= right; col++) {
       const cell = sheetCell(sheet, sheetAddress([col, row]))
-      items.push(sheetTsvCell(cell?.input ?? sheetCellDisplay(cell)))
+      items.push(sheetTsvCell(cell?.input ?? sheetCellDisplay(cell, false)))
     }
     lines.push(items.join('\t'))
   }
@@ -9667,6 +9884,12 @@ function sheetGridKey(event) {
   const {key} = event
   const delta = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
     PageUp: [0, -20], PageDown: [0, 20]}[key]
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && key.toLowerCase() === 'f') {
+    event.preventDefault()
+    event.stopPropagation()
+    openSheetFormat()
+    return
+  }
   if (event.ctrlKey || event.metaKey || event.altKey) return
   if (delta) {
     event.preventDefault()
@@ -9793,6 +10016,7 @@ function sheetAction(action, value) {
 }
 
 function setupSheets() {
+  setupSheetFormat()
   const grid = $('#sheet-grid'), formula = $('#sheet-formula'), address = $('#sheet-address')
   grid.addEventListener('scroll', queueSheetGrid, {passive: true})
   let viewport
@@ -9808,7 +10032,38 @@ function setupSheets() {
     if (wasVisible) revealSheetCell()
     queueSheetGrid()
   }).observe(grid)
+  let rangeDrag, ignoreClick = false
+  grid.addEventListener('pointerdown', event => {
+    const cell = event.target.closest('[data-cell]')
+    if (!cell || sheetWorking || event.pointerType !== 'mouse' || event.button !== 0 || event.shiftKey) return
+    rangeDrag = {pointer: event.pointerId, sheet: sheetId, start: parseSheetAddress(cell.dataset.cell),
+      x: event.clientX, y: event.clientY}
+  })
+  grid.addEventListener('pointermove', event => {
+    const gesture = rangeDrag
+    if (!gesture || gesture.pointer !== event.pointerId || gesture.sheet !== sheetId || !event.buttons) return
+    if (!gesture.active) {
+      if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) < 4) return
+      gesture.active = true
+      grid.setPointerCapture(event.pointerId)
+      chooseSheetCell(gesture.start, false, true)
+    }
+    const cell = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-cell]')
+    if (!cell || !grid.contains(cell)) return
+    const address = parseSheetAddress(cell.dataset.cell)
+    if (!sameCell(address, sheetActive)) chooseSheetCell(address, true)
+  })
+  const finishDrag = event => {
+    if (rangeDrag?.pointer !== event.pointerId) return
+    if (rangeDrag.active) {
+      ignoreClick = true
+      setTimeout(() => { ignoreClick = false }, 0)
+    }
+    rangeDrag = null
+  }
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) grid.addEventListener(type, finishDrag)
   grid.addEventListener('click', event => {
+    if (ignoreClick) { ignoreClick = false; return }
     const cell = event.target.closest('[data-cell]')
     if (cell && !sheetWorking) chooseSheetCell(parseSheetAddress(cell.dataset.cell), event.shiftKey, true)
   })
@@ -9861,7 +10116,10 @@ function setupSheets() {
   $('#sheet-paste-dialog').addEventListener('cancel', event => { if (sheetWorking) event.preventDefault() })
   $('#sheet-paste-form').addEventListener('submit', submitSheetPaste)
   window.addEventListener('beforeunload', event => {
-    if (sheetDrafts.size) { event.preventDefault(); event.returnValue = '' }
+    if (sheetDrafts.size || sheetFormatTarget && Object.keys(sheetFormatTarget.patch).length) {
+      event.preventDefault()
+      event.returnValue = ''
+    }
   })
 }
 
@@ -13997,6 +14255,8 @@ function cliCommands(cli, filePath, shell) {
       commandFor('docs', 'import', 'imported-workbook.json', 'source.xlsx'),
       ...(sheet ? [
         command('read-range', sheet.id, selectedSheetRange()),
+        command('format-range', sheet.id, selectedSheetRange(), '--bold', 'true', '--number-format', 'currency',
+          '--decimals', '2', '--if-revision', String(doc.revision)),
         command('set-cell', sheet.id, sheetAddress(sheetActive), '--input', '=SUM(B1:B3)', '--if-revision', String(doc.revision)),
         command('export', 'worksheet.csv', '--format', 'csv', '--sheet', sheet.id),
         command('export', 'worksheet.tsv', '--format', 'tsv', '--sheet', sheet.id),

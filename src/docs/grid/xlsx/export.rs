@@ -1,12 +1,16 @@
+mod styles;
+
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     io::{Cursor, Write as _},
 };
 
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use super::super::{CalculatedCells, Cell, Error, Scalar};
+use super::super::{Address, CalculatedCells, Cell, Error, Scalar, format::CellStyle};
 use crate::{Document, MAX_FILE_BYTES};
+use styles::Styles;
 
 const XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -43,8 +47,10 @@ impl Document {
 
         let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
         let mut has_dynamic = false;
+        let mut styles = Styles::default();
         for (index, cells) in docs.calculated_grid()?.iter().enumerate() {
-            let (sheet, dynamic) = worksheet(cells, &docs.sheets[index].name)?;
+            let sheet = &docs.sheets[index];
+            let (sheet, dynamic) = worksheet(cells, &sheet.name, &sheet.styles, &mut styles)?;
             has_dynamic |= dynamic;
             entry(
                 &mut archive,
@@ -73,6 +79,18 @@ impl Document {
             )
             .unwrap();
             entry(&mut archive, "xl/metadata.xml", &array_metadata())?;
+        }
+        if let Some(xml) = styles.xml() {
+            types.push_str(&format!(
+                r#"<Override PartName="/xl/styles.xml" ContentType="{MIME}.styles+xml"/>"#
+            ));
+            write!(
+                rels,
+                r#"<Relationship Id="rId{}" Type="{REL}/styles" Target="styles.xml"/>"#,
+                count + 1 + usize::from(has_dynamic)
+            )
+            .unwrap();
+            entry(&mut archive, "xl/styles.xml", &xml)?;
         }
         types.push_str("</Types>");
         rels.push_str("</Relationships>");
@@ -115,11 +133,17 @@ fn array_metadata() -> String {
     )
 }
 
-fn worksheet(cells: &CalculatedCells, sheet_name: &str) -> Result<(String, bool), String> {
+fn worksheet<'a>(
+    cells: &CalculatedCells,
+    sheet_name: &str,
+    styles: &'a BTreeMap<Address, CellStyle>,
+    style_table: &mut Styles<'a>,
+) -> Result<(String, bool), String> {
     let mut xml = format!(r#"{XML}<worksheet xmlns="{MAIN}"><sheetData>"#);
     let mut previous_row = None;
     let mut any_dynamic = false;
-    for (&address, cell) in cells {
+    let addresses: BTreeSet<_> = cells.keys().chain(styles.keys()).copied().collect();
+    for address in addresses {
         let row = address.row() + 1;
         if previous_row != Some(row) {
             if previous_row.is_some() {
@@ -128,6 +152,17 @@ fn worksheet(cells: &CalculatedCells, sheet_name: &str) -> Result<(String, bool)
             write!(xml, "<row r=\"{row}\">").unwrap();
             previous_row = Some(row);
         }
+        write!(xml, "<c r=\"{address}\"").unwrap();
+        if let Some(style) = styles.get(&address) {
+            let index = style_table.index(style)?;
+            if index != 0 {
+                write!(xml, r#" s="{index}""#).unwrap();
+            }
+        }
+        let Some(cell) = cells.get(&address) else {
+            xml.push_str("/>");
+            continue;
+        };
         let formula = cell
             .input
             .as_deref()
@@ -143,7 +178,6 @@ fn worksheet(cells: &CalculatedCells, sheet_name: &str) -> Result<(String, bool)
             .as_ref()
             .is_some_and(|formula| formula.root_sequence || cell.spill_range.is_some());
         any_dynamic |= dynamic;
-        write!(xml, "<c r=\"{address}\"").unwrap();
         cell_attributes(&mut xml, cell, formula.is_some());
         if dynamic {
             xml.push_str(" cm=\"1\"");

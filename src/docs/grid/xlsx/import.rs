@@ -4,21 +4,24 @@ use roxmltree::Node;
 
 use super::super::{
     Address, Document, GRID_MAX_CELLS, GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS,
-    GRID_MAX_SHEETS, GRID_MAX_TOTAL_INPUT_BYTES, Range, Scalar, evaluate,
+    GRID_MAX_SHEETS, GRID_MAX_STYLED_CELLS, GRID_MAX_TOTAL_INPUT_BYTES, Range, Scalar, evaluate,
+    format::CellStyle,
     formula::{self, Expr},
     validate_input,
 };
 
 mod package;
+mod styles;
 mod worksheet;
 use package::{MAX_MANIFEST, MAX_PART, Package, REL_NS, STRICT_REL_NS, parse_xml};
-use worksheet::{parse_sheet, shared_strings};
+use styles::Styles;
+use worksheet::{Totals, parse_sheet, shared_strings};
 
 const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const STRICT_NS: &str = "http://purl.oclc.org/ooxml/spreadsheetml/main";
 
 impl Document {
-    /// Opens a data-only XLSX workbook as editable native sheets.
+    /// Opens an XLSX workbook as editable native cells and supported styles.
     pub fn from_xlsx(bytes: &[u8]) -> Result<Self, String> {
         let mut package = Package::open(bytes)?;
         let roots = package.relationships("")?;
@@ -62,10 +65,18 @@ impl Document {
             return Err("multiple XLSX shared string tables".into());
         }
 
+        let mut style_parts = parts.values().filter(|part| part.kind == "styles");
+        let styles = match style_parts.next() {
+            Some(part) => Styles::parse(&package.read(&part.target, MAX_PART)?, ns)?,
+            None => Styles::default(),
+        };
+        if style_parts.next().is_some() {
+            return Err("multiple XLSX stylesheet relationships".into());
+        }
+
         let mut document = Self::new_docs()?;
         let mut seen_targets = HashSet::new();
-        let mut input_bytes = 0;
-        let mut input_cells = 0;
+        let mut totals = Totals::default();
         for (index, sheet) in sheets.children().filter(Node::is_element).enumerate() {
             if index == GRID_MAX_SHEETS {
                 return Err(format!("XLSX exceeds the {GRID_MAX_SHEETS} sheet limit"));
@@ -87,9 +98,11 @@ impl Document {
             }
             document.add_sheet(format!("sheet-{}", index + 1), Some(name.to_owned()))?;
             let source = package.read(&part.target, MAX_PART)?;
-            let cells = parse_sheet(&source, ns, &strings, &mut input_bytes, &mut input_cells)
+            let imported = parse_sheet(&source, ns, &strings, &styles, &mut totals)
                 .map_err(|error| format!("XLSX sheet {name:?}: {error}"))?;
-            document.docs.as_mut().expect("new Docs project").sheets[index].cells = cells;
+            let sheet = &mut document.docs.as_mut().expect("new Docs project").sheets[index];
+            sheet.cells = imported.cells;
+            sheet.styles = imported.styles;
         }
         if seen_targets.is_empty() {
             return Err("XLSX workbook contains no worksheets".into());
@@ -117,10 +130,20 @@ fn child<'a, 'input>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::io::{Cursor, Write};
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
     fn workbook(cells: &str, shared: &str, macro_enabled: bool) -> Vec<u8> {
+        workbook_with_styles(cells, shared, macro_enabled, None)
+    }
+
+    fn workbook_with_styles(
+        cells: &str,
+        shared: &str,
+        macro_enabled: bool,
+        styles: Option<&str>,
+    ) -> Vec<u8> {
         let mime = if macro_enabled {
             "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
         } else {
@@ -132,8 +155,15 @@ mod tests {
         let roots = format!(
             r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="main" Type="{REL_NS}/officeDocument" Target="xl/book.xml"/></Relationships>"#
         );
+        let style_relationship = if styles.is_some() {
+            format!(
+                r#"<Relationship Id="styles" Type="{REL_NS}/styles" Target="/xl/types/cell-style.xml"/>"#
+            )
+        } else {
+            String::new()
+        };
         let rels = format!(
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="first" Type="{REL_NS}/worksheet" Target="a.xml"/><Relationship Id="strings" Type="{REL_NS}/sharedStrings" Target="words.xml"/><Relationship Id="second" Type="{REL_NS}/worksheet" Target="/xl/b.xml"/></Relationships>"#
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="first" Type="{REL_NS}/worksheet" Target="a.xml"/><Relationship Id="strings" Type="{REL_NS}/sharedStrings" Target="words.xml"/><Relationship Id="second" Type="{REL_NS}/worksheet" Target="/xl/b.xml"/>{style_relationship}</Relationships>"#
         );
         let book = format!(
             r#"<workbook xmlns="{NS}" xmlns:r="{REL_NS}"><sheets><sheet name="Café" sheetId="7" r:id="first"/><sheet name="Mix &amp; café" sheetId="2" r:id="second"/></sheets></workbook>"#
@@ -159,9 +189,90 @@ mod tests {
             .unwrap();
             zip.write_all(xml.as_bytes()).unwrap();
         }
+        if let Some(styles) = styles {
+            zip.start_file("xl/types/cell-style.xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(styles.as_bytes()).unwrap();
+        }
         zip.finish().unwrap().into_inner()
     }
 
+    #[test]
+    fn imports_direct_cell_styles_on_values_blank_cells_and_spill_children() {
+        let styles = format!(
+            r#"<styleSheet xmlns="{NS}">
+            <numFmts count="3">
+              <numFmt numFmtId="164" formatCode="&quot;$&quot;#,##0.000"/>
+              <numFmt numFmtId="165" formatCode="0.0%"/>
+              <numFmt numFmtId="166" formatCode="yyyy-mm-dd"/>
+            </numFmts>
+            <fonts count="2"><font/><font><b/><i val="true"/><u val="single"/><strike/><color rgb="ff22abec"/></font></fonts>
+            <fills count="2"><fill><patternFill patternType="none"/></fill>
+              <fill><patternFill patternType="solid"><fgColor rgb="FFAABBCC"/></patternFill></fill></fills>
+            <cellXfs count="5"><xf/><xf fontId="1" fillId="1" numFmtId="164"><alignment horizontal="center"/></xf>
+            <xf numFmtId="165"/><xf numFmtId="166"/><xf fontId="1" applyFont="0" fillId="1" applyFill="0"/></cellXfs>
+            </styleSheet>"#
+        );
+        let rows = r#"<row r="1">
+          <c r="A1" s="1"><v>-1234.55</v></c>
+          <c r="B1" s="1"/>
+          <c r="C1" s="2"><f t="array" ref="C1:D1">_xlfn.SEQUENCE(1,2,0.1,0.05)</f><v>777</v></c>
+          <c r="D1" s="2"><v>999</v></c>
+          <c r="E1" s="3"><v>45000</v></c>
+          <c r="F1" s="4"><v>11</v></c>
+          </row>"#;
+        let bytes = workbook_with_styles(rows, "", false, Some(&styles));
+        let doc = Document::from_xlsx(&bytes).unwrap();
+        let range = doc.sheet_range("sheet-1", "A1:F1").unwrap();
+        assert_eq!(range["rows"][0][0]["display"], "-$1,234.550");
+        assert!(range["rows"][0][1].is_null());
+        assert_eq!(
+            range["styles"]["A1"],
+            json!({"bold":true,"italic":true,"underline":true,"strike":true,"color":"#22ABEC","fill":"#AABBCC","align":"center","number_format":"currency","decimals":3})
+        );
+        assert_eq!(range["styles"]["B1"], range["styles"]["A1"]);
+        assert_eq!(range["rows"][0][3]["spill_from"], "C1");
+        assert_eq!(range["rows"][0][3]["display"], "15.0%");
+        assert_eq!(
+            range["styles"]["D1"],
+            json!({"number_format":"percent","decimals":1})
+        );
+        assert!(range["styles"].get("E1").is_none());
+        assert!(range["styles"].get("F1").is_none());
+        assert_eq!(range["rows"][0][4]["value"], 45000.0);
+        let reopened = Document::from_xlsx(&doc.export_xlsx().unwrap()).unwrap();
+        assert_eq!(reopened.sheet_range("sheet-1", "A1:F1").unwrap(), range);
+    }
+
+    #[test]
+    fn rejects_malformed_style_tables_and_out_of_range_references() {
+        let row = r#"<row><c r="A1" s="1"><v>42</v></c></row>"#;
+        for body in [
+            r#"<cellXfs><xf/></cellXfs>"#,
+            r#"<cellXfs><xf/><xf fontId="1"/></cellXfs>"#,
+            r#"<cellXfs><xf/><xf fillId="1"/></cellXfs>"#,
+            r#"<cellXfs><xf/><xf numFmtId="164"/></cellXfs>"#,
+            r#"<cellXfs><xf/><xf xfId="1"/></cellXfs>"#,
+            r#"<cellXfs count="3"><xf/><xf/></cellXfs>"#,
+            r#"<cellXfs><xf/><xf/></cellXfs><cellXfs><xf/></cellXfs>"#,
+            r#"<numFmts><numFmt numFmtId="164" formatCode="0"/><numFmt numFmtId="164" formatCode="0.00"/></numFmts><cellXfs><xf/><xf/></cellXfs>"#,
+        ] {
+            let styles = format!(r#"<styleSheet xmlns="{NS}">{body}</styleSheet>"#);
+            assert!(
+                Document::from_xlsx(&workbook_with_styles(row, "", false, Some(&styles))).is_err(),
+                "{body}"
+            );
+        }
+        assert!(Document::from_xlsx(&workbook(row, "", false)).is_err());
+        let zero = r#"<row><c r="A1" s="0"><v>42</v></c></row>"#;
+        assert_eq!(
+            Document::from_xlsx(&workbook(zero, "", false))
+                .unwrap()
+                .sheet_range("sheet-1", "A1")
+                .unwrap()["rows"][0][0]["value"],
+            42.0
+        );
+    }
     #[test]
     fn imports_editable_ordered_workbook_with_literal_values_and_live_spills() {
         let bytes = workbook(

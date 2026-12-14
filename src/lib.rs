@@ -61,8 +61,8 @@ use boolean::BooleanMode;
 pub use bounds::Bounds;
 pub use docs::{
     DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS, GRID_MAX_COLUMNS,
-    GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_TOTAL_INPUT_BYTES, MergeFormat,
-    TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
+    GRID_MAX_DECIMALS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_STYLED_CELLS,
+    GRID_MAX_TOTAL_INPUT_BYTES, MergeFormat, TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
 };
 use docs::{Docs, GridInput, Marks, ParagraphStyle, Run};
 use groups::{Group, Matrix};
@@ -515,6 +515,7 @@ enum Change {
         start: String,
         values: Vec<Vec<GridInput>>,
     },
+    FormatRange(docs::FormatRange),
     ClearRange {
         sheet: String,
         range: String,
@@ -821,6 +822,7 @@ impl Change {
             | Self::SetCell { .. }
             | Self::SetRange { .. }
             | Self::ClearRange { .. }
+            | Self::FormatRange(_)
             | Self::AddParagraph { .. }
             | Self::SetParagraph { .. }
             | Self::FormatText { .. }
@@ -917,6 +919,7 @@ impl Document {
         let mut candidate = self.clone();
         let mut processed_pixels = 0;
         let mut text_work = 0;
+        let mut format_work = 0;
         for (index, change) in changes.into_iter().enumerate() {
             let result = change.and_then(|mut change| {
                 if let Some(id) = change.layer_or_group_id_mut()
@@ -959,7 +962,12 @@ impl Document {
                     }
                     _ => {}
                 }
-                candidate.apply(change, &mut processed_pixels, &mut text_work)?;
+                candidate.apply(
+                    change,
+                    &mut processed_pixels,
+                    &mut text_work,
+                    &mut format_work,
+                )?;
                 candidate.validate_hierarchy()
             });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
@@ -1127,6 +1135,7 @@ impl Document {
         change: Change,
         processed_pixels: &mut u64,
         text_work: &mut usize,
+        format_work: &mut usize,
     ) -> Result<(), String> {
         match change {
             Change::AddText(args) => self.add_text(args, text_work)?,
@@ -1402,6 +1411,7 @@ impl Document {
                 start,
                 values,
             } => self.set_range(&sheet, &start, values)?,
+            Change::FormatRange(edit) => self.format_range(edit, format_work)?,
             Change::ClearRange { sheet, range } => self.clear_range(&sheet, &range)?,
             Change::AddParagraph {
                 id,

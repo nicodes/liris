@@ -1592,3 +1592,33 @@ dialog button{background:#ffffff0d}
 #sculpt-paint-status{color:var(--ink)}
 @media(max-height:490px){#sculpt-paint-viewport{height:clamp(115px,44dvh,220px)}}
 #sculpt-texture-editor:has(#sculpt-texture-create-form:not([hidden])){width:min(390px,calc(100vw - 20px))}
+
+#sheet-format-open{height:28px;min-width:28px;gap:4px;padding:4px 6px;color:#254e40;background:#e0ece4;font-size:11px}
+#sheet-format-open .i{width:13px;height:13px}
+.sheet-cell{color:var(--cell-color,var(--sheet-ink))}
+.sheet-cell.sheet-error{color:var(--cell-color,#a32531)}
+.sheet-cell.sheet-custom-fill{background:var(--cell-fill)}
+.sheet-cell.sheet-custom-fill.sheet-selected:not(.sheet-active){box-shadow:inset 0 0 0 1px #459980}
+.sheet-cell.sheet-custom-fill.sheet-active{box-shadow:inset 0 0 0 2px #238971,inset 0 0 0 3px #e0fff4}
+#sheet-format-dialog{width:min(410px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:15px}
+#sheet-format-title{font-size:16px;margin-bottom:4px}
+#sheet-format-range{font:11px var(--mono);color:var(--muted);overflow-wrap:anywhere;margin:0 0 10px}
+#sheet-format-fields{display:grid;min-width:0;gap:9px;margin:0;padding:0;border:0}
+.sheet-format-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.sheet-format-marks,.sheet-format-actions,.sheet-format-color>div{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.sheet-format-marks button{min-width:36px;height:32px;padding:4px;font-size:13px;background:var(--input);border:1px solid var(--line)}
+.sheet-format-marks button[aria-pressed=true]{color:var(--button);background:var(--primary)}
+.sheet-format-marks button[aria-pressed=mixed]{border-style:dashed;color:var(--accent);border-color:var(--accent)}
+#sheet-format-bold{font-weight:750}#sheet-format-italic{font-style:italic}
+#sheet-format-underline{text-decoration:underline}#sheet-format-strike{text-decoration:line-through}
+#sheet-format-fields label,.sheet-format-color span{display:block;font-size:11px;color:var(--muted)}
+.sheet-format-color>div{margin-top:4px}
+.sheet-format-color input{width:31px;height:28px;padding:1px;border:1px solid var(--line);border-radius:4px;background:var(--input)}
+#sheet-format-fields :is(select,input[type=number]){display:block;width:100%;min-width:0;margin-top:3px;padding:6px;font:inherit;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:4px}
+.sheet-format-decimals{max-width:130px}
+.sheet-format-actions{justify-content:flex-end;margin-top:10px}
+.sheet-format-actions button,.sheet-format-color button{padding:5px 7px;font-size:11px;min-height:30px}
+#sheet-format-clear{margin-right:auto}
+#sheet-format-status{font-size:11px;margin:8px 0 0}
+@media(max-width:380px){#sheet-format-open span{display:none}}
+.sheet-format-color button[aria-pressed=true]{color:var(--button);background:var(--primary)}

@@ -65,13 +65,26 @@ pub(super) fn shared_strings(xml: &str, ns: &str) -> Result<Vec<String>, String>
     Ok(strings)
 }
 
+#[derive(Default)]
+pub(super) struct Totals {
+    input_bytes: usize,
+    input_cells: usize,
+    styled_cells: usize,
+}
+
+#[derive(Default)]
+pub(super) struct ImportedSheet {
+    pub(super) cells: BTreeMap<Address, String>,
+    pub(super) styles: BTreeMap<Address, CellStyle>,
+}
+
 pub(super) fn parse_sheet(
     xml: &str,
     ns: &str,
     strings: &[String],
-    input_bytes: &mut usize,
-    input_cells: &mut usize,
-) -> Result<BTreeMap<Address, String>, String> {
+    styles: &Styles,
+    totals: &mut Totals,
+) -> Result<ImportedSheet, String> {
     let xml = parse_xml(xml, MAX_NODES)?;
     let root = xml.root_element();
     if !root.has_tag_name((ns, "worksheet")) {
@@ -159,8 +172,18 @@ pub(super) fn parse_sheet(
         }
     }
 
-    let mut result = BTreeMap::new();
+    let mut result = ImportedSheet::default();
     for (address, node) in physical {
+        if let Some(style) = styles
+            .cell(node)
+            .map_err(|error| format!("cell {address}: {error}"))?
+        {
+            totals.styled_cells += 1;
+            if totals.styled_cells > GRID_MAX_STYLED_CELLS {
+                return Err("XLSX exceeds the native styled cell limit".into());
+            }
+            result.styles.insert(address, style.clone());
+        }
         let input = read_cell(
             node,
             ns,
@@ -172,14 +195,16 @@ pub(super) fn parse_sheet(
         .map_err(|error| format!("cell {address}: {error}"))?;
         if let Some(input) = input {
             validate_input(&input).map_err(|error| format!("cell {address}: {error}"))?;
-            *input_cells += 1;
-            *input_bytes += input.len();
-            if *input_cells > GRID_MAX_CELLS || *input_bytes > GRID_MAX_TOTAL_INPUT_BYTES {
+            totals.input_cells += 1;
+            totals.input_bytes += input.len();
+            if totals.input_cells > GRID_MAX_CELLS
+                || totals.input_bytes > GRID_MAX_TOTAL_INPUT_BYTES
+            {
                 return Err(
                     "XLSX exceeds the native populated cell or grid input byte limit".into(),
                 );
             }
-            result.insert(address, input);
+            result.cells.insert(address, input);
         }
     }
     Ok(result)
