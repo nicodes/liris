@@ -371,6 +371,10 @@ pub(super) fn help() -> Value {
         "scope":crate::video::link_help()
     });
     help["quicktime_export"] = quicktime_help();
+    help["quicktime_placement"] = json!({
+        "route":"POST [PROJECT_PREFIX]/place-mov?revision=N&id=ID[&start=N][&from=N][&to=N][&silent=true]",
+        "options":crate::video::movie_import::placement_help()
+    });
     help["quicktime_import"] = json!({
         "route":"POST /import-mov",
         "media_type":crate::video::movie_import::MEDIA_TYPE,
@@ -1004,6 +1008,25 @@ impl Studio {
                     self.library.create(name, document)?,
                 ))
             }
+            Post::PlaceMov(project, options) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = ProjectEdit::place_mov(
+                    &body,
+                    &options.id,
+                    options.start,
+                    options.from,
+                    options.to,
+                    options.silent,
+                )
+                .map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(options.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"place-mov"}),
+                ))
+            }
             Post::PlaceSequence(project) => {
                 let upload: crate::video::sequence::Upload =
                     decode(&body, "Expected PNG sequence placement details")?;
@@ -1229,6 +1252,7 @@ enum Post {
     ImportRaster(RasterInput),
     PlaceRaster(RasterInput, Option<String>, PlaceOptions),
     PlaceSequence(Option<String>),
+    PlaceMov(Option<String>, MovPlacement),
     PreviewEdit(Option<String>),
     ImportWav,
     ImportMov,
@@ -1321,6 +1345,12 @@ impl Post {
                     }
                     return Ok(Self::PreviewEdit(id.map(str::to_owned)));
                 }
+                if operation == "place-mov" {
+                    return Ok(Self::PlaceMov(
+                        id.map(str::to_owned),
+                        parse_mov_placement(query)?,
+                    ));
+                }
                 if operation == "place-sequence" {
                     if query.is_some() {
                         return Err(ApiError::invalid("Sequence placement takes JSON options"));
@@ -1351,6 +1381,62 @@ impl Post {
             }
         }
     }
+}
+
+struct MovPlacement {
+    revision: u64,
+    id: String,
+    start: u32,
+    from: u32,
+    to: Option<u32>,
+    silent: bool,
+}
+
+fn parse_mov_placement(query: Option<&str>) -> ApiResult<MovPlacement> {
+    let missing = || ApiError::invalid("MOV placement requires revision and id");
+    let mut revision = None;
+    let mut id = None;
+    let mut start = None;
+    let mut from = None;
+    let mut to = None;
+    let mut silent = false;
+    let frame = |value: &str| crate::video::frame_number(value).map_err(ApiError::invalid);
+    for pair in query.ok_or_else(missing)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(missing)?;
+        let key = percent_decode_str(key)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid MOV placement query key"))?;
+        let value = percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid MOV placement query value"))?;
+        match key.as_ref() {
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(
+                    value
+                        .parse()
+                        .map_err(|_| ApiError::invalid("Invalid revision"))?,
+                );
+            }
+            "id" if id.is_none() && !value.is_empty() => id = Some(value.into_owned()),
+            "start" if start.is_none() => start = Some(frame(&value)?),
+            "from" if from.is_none() => from = Some(frame(&value)?),
+            "to" if to.is_none() => to = Some(frame(&value)?),
+            "silent" if !silent && value == "true" => silent = true,
+            _ => {
+                return Err(ApiError::invalid(format!(
+                    "Unknown, repeated, or invalid MOV placement query key {key:?}"
+                )));
+            }
+        }
+    }
+    Ok(MovPlacement {
+        revision: revision.ok_or_else(missing)?,
+        id: id.ok_or_else(missing)?,
+        start: start.unwrap_or(0),
+        from: from.unwrap_or(0),
+        to,
+        silent,
+    })
 }
 
 struct WavPlacement {
@@ -2279,7 +2365,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             PNG_IMPORT_MAX_BYTES,
             "Choose a valid PNG upload within the input byte limit",
         ),
-        Post::ImportMov => (
+        Post::ImportMov | Post::PlaceMov(..) => (
             crate::video::movie_import::MEDIA_TYPE,
             liris::MOV_IMPORT_MAX_BYTES,
             "Choose a QuickTime file of at most 32 MiB",

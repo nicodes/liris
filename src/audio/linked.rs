@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{AUDIO_MAX_CLIPS, AUDIO_MAX_END, Audio, Clip, validate_id};
+use super::{AUDIO_MAX_CLIPS, AUDIO_MAX_END, Audio, Clip, WavePool, validate_id};
 use crate::{Document, Layer, timeline::LayerSpan};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -96,6 +96,54 @@ impl Document {
         if track.source_frames.abs_diff(nominal) <= 1 {
             self.link_audio(id, "soundtrack")?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn append_placed_mov_audio(
+        &mut self,
+        layer_index: usize,
+        source: Audio,
+        assets: &WavePool,
+    ) -> Result<(), String> {
+        let sample_rate = source.sample_rate;
+        let [mut clip]: [Clip; 1] = source
+            .clips
+            .try_into()
+            .map_err(|_| "placed MOV requires one aligned soundtrack")?;
+        let layer = &self.layers[layer_index];
+        if clip.linked_layer.as_deref() != Some(layer.id.as_str()) {
+            return Err("placed MOV requires an aligned soundtrack".into());
+        }
+        let span = layer.span.ok_or("placed movie has no timed span")?;
+        let timing = project(
+            &clip,
+            layer,
+            span,
+            None,
+            self.require_timeline()?.fps,
+            sample_rate,
+        )?;
+        clip.id.clone_from(&layer.id);
+        timing.apply(&mut clip);
+        clip.validate()?;
+        let audio = self.audio.get_or_insert_with(|| Audio {
+            sample_rate,
+            clips: Vec::new(),
+        });
+        if audio.sample_rate != sample_rate {
+            return Err(format!(
+                "MOV audio sample rate {sample_rate} does not match project rate {}; use silent placement",
+                audio.sample_rate
+            ));
+        }
+        if audio.clips.len() == AUDIO_MAX_CLIPS {
+            return Err(format!("document exceeds the {AUDIO_MAX_CLIPS} clip limit"));
+        }
+        if audio.clips.iter().any(|existing| existing.id == clip.id) {
+            return Err(format!("duplicate audio clip ID {:?}", clip.id));
+        }
+        self.audio_assets.merge(assets);
+        audio.clips.push(clip);
         Ok(())
     }
 

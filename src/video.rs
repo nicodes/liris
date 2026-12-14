@@ -24,6 +24,7 @@ pub(super) const VERBS: &[&str] = &[
     "set-timeline",
     "set-key",
     "place-sequence",
+    "place-mov",
     "link",
     "unlink",
     "slip",

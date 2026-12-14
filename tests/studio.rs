@@ -5352,3 +5352,104 @@ fn studio_ripple_preview_is_read_only_and_reports_independent_audio_shift() {
     assert_eq!(state["timeline"]["frames"], 8);
     assert_eq!(state["audio"]["clips"][0]["start"], 20_000);
 }
+
+#[test]
+fn studio_place_mov_writes_guarded_linked_picture_and_sound_to_project_prefix() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","kind":"rectangle","id":"badge","x":1,"y":2,"width":8,"height":6,"fill":"#2244aa"},
+        {"op":"set_timeline","fps":12,"frames":4}
+    ]})).assert_status(200);
+    studio
+        .post_wav(
+            "/place-wav?id=tone&revision=1&start=0",
+            "tone.wav",
+            &support::pulse_wav(2, 48_000),
+        )
+        .assert_status(200);
+    let movie = studio.get("/export.mov?revision=2");
+    movie.assert_status(200);
+    let created = studio.post("/new", json!({"name":"Cut","width":64,"height":32}));
+    created.assert_status(201);
+    let info = created.json();
+    let url = info["url"].as_str().unwrap();
+    studio
+        .post(
+            &format!("{url}apply"),
+            json!({"revision":0,"changes":[
+                {"op":"set_timeline","fps":12,"frames":3}
+            ]}),
+        )
+        .assert_status(200);
+    let upload = |query: &str, media: &str, bytes: &[u8], size: usize| {
+        studio.raw(&format!(
+            "POST {url}place-mov?{query} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nContent-Length: {size}\r\n\r\n",
+            studio.authority),
+            bytes,
+        )
+    };
+    let root = fs::read(&studio.project).unwrap();
+    let state = || studio.get(&format!("{url}state")).json();
+    let initial = state();
+    for query in [
+        "id=take",
+        "revision=1",
+        "revision=1&id=take&silent=false",
+        "revision=1&id=take&from=+1",
+        "revision=1&id=take&from=0&%66rom=1",
+        "revision=1&id=take&url=file:///etc/passwd",
+    ] {
+        upload(query, "video/quicktime", &movie.body, movie.body.len()).assert_status(400);
+    }
+    upload(
+        "revision=1&id=take",
+        "video/quicktime",
+        b"",
+        32 * 1024 * 1024 + 1,
+    )
+    .assert_status(400);
+    upload("revision=1&id=take", "application/octet-stream", b"bad", 3).assert_status(400);
+    upload("revision=1&id=take", "video/quicktime", b"bad", 3).assert_status(422);
+    upload(
+        "revision=0&id=take",
+        "video/quicktime",
+        &movie.body,
+        movie.body.len(),
+    )
+    .assert_status(409);
+    assert_eq!(state(), initial);
+    let result = upload(
+        "revision=1&id=take&start=4&from=1&to=2",
+        "video/quicktime",
+        &movie.body,
+        movie.body.len(),
+    );
+    result.assert_status(200);
+    assert_eq!(result.json(), json!({"revision":2,"action":"place-mov"}));
+    let placed = state();
+    assert_eq!(placed["layers"][0]["span"], json!({"start":4,"end":6}));
+    assert_eq!(placed["audio"]["clips"][0]["linked_layer"], "take");
+    assert_eq!(placed["audio"]["clips"][0]["offset"], 4_000);
+    upload(
+        "revision=2&id=tail&from=2&to=2&silent=true",
+        "video/quicktime",
+        &movie.body,
+        movie.body.len(),
+    )
+    .assert_status(200);
+    assert_eq!(state()["audio"]["clips"], placed["audio"]["clips"]);
+    assert_eq!(state()["selection"], "tail");
+    upload(
+        "revision=3&id=one&from=2&to=2",
+        "video/quicktime",
+        &movie.body,
+        movie.body.len(),
+    )
+    .assert_status(200);
+    let one = state();
+    assert_eq!(one["layers"][2]["span"], json!({"start":0,"end":1}));
+    assert_eq!(one["audio"]["clips"][1]["linked_layer"], "one");
+    assert_eq!(fs::read(&studio.project).unwrap(), root);
+}

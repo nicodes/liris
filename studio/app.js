@@ -574,6 +574,7 @@ function mount() {
   })
   setupPngExport()
   setupVideoCut()
+  setupMoviePlacement()
   setupVideoSequence()
   setupVideoWav()
   setupAudioBounce()
@@ -2252,12 +2253,13 @@ function videoTransport() {
       <div class="video-sound-preview">
         <button type="button" data-action="video-mute" aria-label="Mute preview audio" aria-pressed="false">${icon('waves')}Sound</button>
         <span id="video-sound-status" class="muted" role="status"></span>
+        <button type="button" id="video-wav-settings" popovertarget="video-wav-export" aria-haspopup="dialog"
+          aria-label="Export Video WAV">${icon('download')}Export WAV</button>
       </div>
       <div class="video-media-actions">
         <button type="button" id="video-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV…</button>
+        <button type="button" id="video-place-mov" data-action="video-place-mov-open" title="Place a MOV on the current timeline">${icon('plus')}Place MOV…</button>
         <button type="button" data-action="video-sequence-open" aria-label="Place PNG sequence">${icon('file-image')}Place PNGs</button>
-        <button type="button" id="video-wav-settings" popovertarget="video-wav-export" aria-haspopup="dialog"
-          aria-label="Export Video WAV">${icon('download')}Export WAV</button>
       </div>
     </div>
     <section id="video-wav-export" class="video-wav" popover role="dialog" aria-labelledby="video-wav-title">
@@ -2281,6 +2283,7 @@ function videoTransport() {
       </form>
     </section>
     ${videoSequenceDialog()}
+    ${moviePlacementDialog()}
     ${videoCutDialog()}
     <div id="video-span-row" hidden>
       <button type="button" id="video-span-shortcut" data-action="video-span-controls" aria-label="Edit selected layer timing">
@@ -2342,6 +2345,216 @@ async function importMov(event) {
     importing = false
     for (const control of controls) control.disabled = false
   }
+}
+
+let moviePlacement
+
+function moviePlacementDialog() {
+  return `<dialog id="video-place-mov-dialog" aria-labelledby="video-place-mov-heading">
+    <form id="video-place-mov-form" novalidate>
+      <h2 id="video-place-mov-heading">Place MOV</h2>
+      <p id="video-place-mov-scope" class="muted"></p>
+      <label for="video-place-mov-file">Movie file</label>
+      <input id="video-place-mov-file" type="file" accept=".mov,video/quicktime" required>
+      <div class="video-place-mov-fields">
+        <label for="video-place-mov-id">Layer ID<input id="video-place-mov-id" type="text" spellcheck="false" required></label>
+        <label for="video-place-mov-start">Timeline start<input id="video-place-mov-start" type="number" min="0" max="999999" step="1" required></label>
+      </div>
+      <div class="video-place-mov-presets" role="group" aria-label="Timeline placement">
+        <button type="button" data-action="video-place-mov-current">Use playhead</button>
+        <button type="button" data-action="video-place-mov-append">Append</button>
+      </div>
+      <div class="video-place-mov-range-row">
+        <label for="video-place-mov-range">Source range</label>
+        <select id="video-place-mov-range">
+          <option value="full">Full movie</option><option value="excerpt">Excerpt</option>
+        </select>
+      </div>
+      <div id="video-place-mov-excerpt" class="video-place-mov-fields" hidden>
+        <label for="video-place-mov-from">First frame<input id="video-place-mov-from" type="number" min="0" max="127" step="1" value="0"></label>
+        <label for="video-place-mov-to">Last frame (inclusive)<input id="video-place-mov-to" type="number" min="0" max="127" step="1" placeholder="End of source"></label>
+      </div>
+      <label class="video-place-mov-audio" for="video-place-mov-silent"><input id="video-place-mov-silent" type="checkbox" aria-describedby="video-place-mov-audio-hint">Place without audio</label>
+      <p class="muted" id="video-place-mov-audio-hint">Compatible audio is linked to the picture. Select “Place without audio” to skip the soundtrack.</p>
+      <p id="video-place-mov-status" role="status"></p>
+      <p id="video-place-mov-error" role="alert" hidden></p>
+      <div class="video-sequence-actions">
+        <button type="button" data-action="video-place-mov-cancel">Cancel</button>
+        <button type="button" data-action="video-place-mov-review" hidden>Review latest</button>
+        <button class="cta" type="submit" id="video-place-mov-submit">Place MOV</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function nextMovieLayerId() {
+  return uniqueLayerId('movie', new Set(audioClips().map(clip => clip.id)))
+}
+
+function moviePlacementInput() {
+  const file = $('#video-place-mov-file').files[0]
+  const id = $('#video-place-mov-id').value.trim()
+  const start = $('#video-place-mov-start').valueAsNumber
+  const excerpt = $('#video-place-mov-range').value === 'excerpt'
+  const fromField = $('#video-place-mov-from'), toField = $('#video-place-mov-to')
+  const from = excerpt && (fromField.value || fromField.validity.badInput) ? fromField.valueAsNumber : 0
+  const to = excerpt && (toField.value || toField.validity.badInput) ? toField.valueAsNumber : null
+  const count = to === null ? 0 : to - from + 1
+  let problem = ''
+  if (!doc.timeline) problem = 'Create a timeline before placing footage.'
+  else if (!file) problem = 'Choose a Motion JPEG MOV, up to 32 MiB.'
+  else if ((!/\.mov$/i.test(file.name) && file.type !== movImportMedia) || !file.size || file.size > movImportMaxBytes) {
+    problem = 'Choose a nonempty MOV file of at most 32 MiB.'
+  } else if (!/^[a-z_][a-z0-9_.-]*$/i.test(id)) problem = 'Use a layer ID starting with a letter or underscore, with letters, numbers, periods, hyphens, or underscores.'
+  else if (layers.has(id) || groups.has(id)) problem = 'That layer ID is already in use.'
+  else if (moviePlacement?.append && start >= 1_000_000) problem = 'The timeline is full. Choose an earlier start frame.'
+  else if (!Number.isInteger(start) || start < 0 || start >= 1_000_000) problem = 'Enter a whole start frame from 0 to 999,999.'
+  else if (!Number.isInteger(from) || from < 0 || from > 127
+      || to !== null && (!Number.isInteger(to) || to < from || to > 127)) {
+    problem = 'Enter an inclusive source range from 0 to 127.'
+  } else if (count && start + count > 1_000_000) problem = 'The excerpt would extend beyond the maximum timeline length.'
+  return {file, id, start, excerpt, from, to, count, problem, silent: $('#video-place-mov-silent').checked}
+}
+
+function syncMoviePlacement() {
+  const opener = $('#video-place-mov')
+  opener.disabled = !doc.timeline || busy || Boolean(moviePlacement?.placing)
+  if (!moviePlacement) return
+  const {placing, reviewing, revision, conflict, error, append, appendNotice} = moviePlacement
+  const {start, excerpt, count, problem} = moviePlacementInput()
+  const stale = conflict || revision !== doc.revision
+  const form = $('#video-place-mov-form')
+  const note = $('#video-place-mov-scope')
+  const fps = doc.timeline?.fps
+  note.textContent = fps
+    ? `Timeline: ${doc.timeline.frames.toLocaleString()} frames at ${Number(fps.toFixed(8))} fps. Place a Motion JPEG MOV of 1–128 frames at the same rate.`
+    : 'Create a video timeline to place a MOV.'
+  note.title = fps ? `Exact timeline rate: ${fps} fps` : ''
+  $('#video-place-mov-excerpt').hidden = !excerpt
+  for (const input of form.querySelectorAll('input, select')) input.disabled = Boolean(placing || reviewing)
+  for (const button of form.querySelectorAll('[data-action="video-place-mov-current"], [data-action="video-place-mov-append"]')) {
+    button.disabled = Boolean(placing || reviewing || !doc.timeline
+      || button.dataset.action.endsWith('append') && doc.timeline.frames >= 1_000_000)
+  }
+  $('[data-action="video-place-mov-cancel"]').disabled = Boolean(placing)
+  const review = $('[data-action="video-place-mov-review"]')
+  review.hidden = !stale
+  review.disabled = Boolean(placing || reviewing)
+  const submit = $('#video-place-mov-submit')
+  submit.disabled = Boolean(stale || problem || placing || reviewing || busy)
+  submit.textContent = placing ? 'Placing…' : 'Place MOV'
+  const status = $('#video-place-mov-status')
+  const placement = count ? `${count} ${count === 1 ? 'frame' : 'frames'} at ${start}–${start + count - 1} on the timeline.`
+    : `Starts at frame ${start}. The timeline extends if needed.`
+  const appendStatus = appendNotice || (append ? `Append at frame ${start}.` : '')
+  status.textContent = placing ? 'Reading and placing movie…' : reviewing ? 'Reading latest timeline…'
+    : stale ? 'The project changed. Review the latest timeline to keep your selected file and settings.'
+      : [appendStatus, problem || placement].filter(Boolean).join(' ')
+  const failure = $('#video-place-mov-error')
+  failure.textContent = error || ''
+  failure.hidden = !error || stale
+}
+
+function openMoviePlacement() {
+  if (mode !== 'video' || !doc.timeline || busy || importing || drag || moviePlacement) return
+  stopVideo()
+  $('#video-place-mov-form').reset()
+  $('#video-place-mov-start').value = videoFrame
+  $('#video-place-mov-id').value = nextMovieLayerId()
+  moviePlacement = {revision: doc.revision}
+  syncMoviePlacement()
+  $('#video-place-mov-dialog').showModal()
+  $('#video-place-mov-file').focus()
+}
+
+async function placeMovie(event) {
+  event.preventDefault()
+  const target = moviePlacement
+  if (mode !== 'video' || !target || target.conflict || target.revision !== doc.revision || target.placing
+    || target.reviewing || busy || importing || drag) return
+  const {file, id, start, from, to, excerpt, problem, silent} = moviePlacementInput()
+  if (problem) { syncMoviePlacement(); return }
+  const query = new URLSearchParams({revision: target.revision, id, start})
+  if (excerpt && from) query.set('from', from)
+  if (excerpt && to !== null) query.set('to', to)
+  if (silent) query.set('silent', 'true')
+  target.placing = true
+  target.error = ''
+  syncMoviePlacement()
+  let placed = false
+  try {
+    const response = await fetch(projectPrefix + '/place-mov?' + query, {method: 'POST',
+      headers: {'Content-Type': movImportMedia}, body: file})
+    if (response.status === 409) target.conflict = true
+    await jsonReply(response)
+    placed = true
+    await reloadState()
+    $('#video-place-mov-dialog').close()
+    if (mode === 'video') seekVideo(start)
+    say(`Placed MOV at frame ${start}.`)
+  } catch (error) {
+    if (placed) {
+      $('#video-place-mov-dialog').close()
+      say('The movie was placed. Refresh Studio to see the saved layer.')
+    } else target.error = error.message || 'Could not place the movie.'
+  } finally {
+    target.placing = false
+    syncMoviePlacement()
+  }
+}
+
+async function moviePlacementAction(action) {
+  if (action === 'video-place-mov-open') { openMoviePlacement(); return }
+  const target = moviePlacement
+  if (!target || target.placing) return
+  if (action === 'video-place-mov-cancel') $('#video-place-mov-dialog').close()
+  else if (action === 'video-place-mov-current' || action === 'video-place-mov-append') {
+    if (!doc.timeline) return
+    target.append = action.endsWith('append')
+    target.appendNotice = ''
+    $('#video-place-mov-start').value = target.append ? doc.timeline.frames : videoFrame
+    target.error = ''
+    syncMoviePlacement()
+  } else if (action === 'video-place-mov-review' && !target.reviewing) {
+    target.reviewing = true
+    syncMoviePlacement()
+    try {
+      await reloadState()
+      if (target !== moviePlacement) return
+      if (target.append && doc.timeline) {
+        const input = $('#video-place-mov-start'), previous = input.valueAsNumber
+        input.value = doc.timeline.frames
+        if (previous !== doc.timeline.frames) {
+          target.appendNotice = `The timeline end moved. Append now starts at frame ${doc.timeline.frames}.`
+        }
+      }
+      target.revision = doc.revision
+      target.conflict = false
+      target.error = ''
+    } catch (error) {
+      if (target === moviePlacement) say(error.message)
+    } finally {
+      target.reviewing = false
+      syncMoviePlacement()
+      if (target === moviePlacement) $('#video-place-mov-submit').focus()
+    }
+  }
+}
+
+function setupMoviePlacement() {
+  const dialog = $('#video-place-mov-dialog'), form = $('#video-place-mov-form')
+  dialog.addEventListener('cancel', event => { if (moviePlacement?.placing) event.preventDefault() })
+  dialog.addEventListener('close', () => { moviePlacement = null })
+  form.addEventListener('input', event => {
+    if (!moviePlacement) return
+    if (event.target.id === 'video-place-mov-start') {
+      moviePlacement.append = false
+      moviePlacement.appendNotice = ''
+    }
+    moviePlacement.error = ''
+    syncMoviePlacement()
+  })
+  form.addEventListener('submit', placeMovie)
 }
 
 const sequenceMaxFiles = 128, sequenceMaxBytes = 16 * 1024 * 1024
@@ -3108,6 +3321,7 @@ function updateVideoTransport() {
   const layer = videoLayer()
   syncVideoSpan(layer, timeline && layer ? videoLayerSpan(layer) : null)
   syncSequencePlacement()
+  syncMoviePlacement()
   syncVideoCut()
 }
 
@@ -3379,7 +3593,8 @@ document.addEventListener('visibilitychange', () => {
 
 function videoAction(action, value, control) {
   if (mode !== 'video') return
-  if (action.startsWith('video-cut-')) videoCutAction(action, value)
+  if (action.startsWith('video-place-mov-')) moviePlacementAction(action)
+  else if (action.startsWith('video-cut-')) videoCutAction(action, value)
   else if (action === 'video-sequence-open') openVideoSequence()
   else if (action === 'video-sequence-cancel' && !sequencePlacing) $('#video-sequence-dialog').close()
   else if (action === 'video-sequence-review') reviewVideoSequence()
@@ -10512,6 +10727,8 @@ function cliCommands(cli, filePath, shell) {
     const movieQuality = Number.isInteger(movie.quality) && movie.quality >= 1 && movie.quality <= 100 ? movie.quality : 90
     return [
       ...importMovie,
+      command('place-mov', nextMovieLayerId(), 'source.mov', '--start', String(videoFrame),
+        '--from', '0', '--to', '1', '--silent', '--if-revision', revision),
       ...(doc.timeline.frames >= 2 ? [command('place-sequence', uniqueLayerId('sequence'), 'frames', '--start',
         String(Math.min(videoFrame, doc.timeline.frames - 2)), '--x', '0', '--y', '0', '--if-revision', revision)] : []),
       ...(layer?.raster?.sequence ? [command('ripple', layer.id, '--edge', 'out', '--frames', '1',

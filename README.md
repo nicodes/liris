@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 43947f02899bcabf348745b27f74ddbc9cb067220fadef298e2add57f4e88149 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5caf3a349fae279052afb70aa6f1c492bf65fe821bf4401d4f9539f0ca0ee888 -->
 
 # Liris
 
@@ -627,6 +627,23 @@ liris video undo review.json
 In Video, select a sequence and choose **Footage edits…** then **Ripple**. On the **In** edge, positive frames trim the beginning and negative frames restore earlier footage. The shot stays at the same timeline start. On the **Out** edge, negative frames trim the end and positive frames extend it. Check `applied_frames` before saving. Liris limits the change to available footage and keeps at least one frame.
 
 Timed layers starting at or after the original edge move with their keys and linked sound. Independent audio starting there or later moves too. Liris preserves timeline padding. A trim that would remove part of another timed layer or audio clip is refused. Locked items and keys that would fall outside the timeline can also block the edit.
+
+### Place a movie in the current project
+
+Use **Place MOV** in Video to add a shot to an existing timeline. Choose **Append** to start at the end, **Use playhead** to start at the current frame or enter a frame number. To use part of the movie, choose **Excerpt** and enter the first and last source frames. Both are included. Frame numbers start at zero.
+
+The example below appends the last two frames of the three-frame movie to the edit above. The second command overlays the same movie without sound starting at frame 1.
+
+```sh
+liris video place-mov review.json reprise cut.mov --start 3 --from 1 --to 2 --if-revision 6
+liris video place-mov review.json overlay cut.mov --start 1 --silent
+liris video inspect review.json
+liris video undo review.json
+```
+
+Placement selects a new top layer at native size in the upper left. The timeline grows to fit. Existing shots stay in place and their sound mixes with the new clip. A multi-frame movie keeps its full source for later trims and slips, even when you place just one frame. Use a unique ID for the layer and its linked audio clip. Undo removes both together.
+
+The movie must match the timeline frame rate. For example, 29.97 and 30000/1001 are different rates. An included soundtrack must match the project sample rate and line up with the full video within one sample frame. For incompatible timing or sound from a one-frame movie, choose **Place without audio** or use `--silent`. The same QuickTime format and file limits apply. Use `-` for standard input.
 
 ## Inspect a mesh in Sculpt
 

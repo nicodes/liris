@@ -18,6 +18,7 @@ use crate::{
     animation_export::AnimationPlan,
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     docs::SheetImport,
+    mov_import::MovPlacement,
     raster::{AssetRecord, Assets, Placement, SequencePlacement},
     sculpt::{MeshPool, MeshRecord, ObjPlacement, SculptRenderOptions, TexturePlacement},
     typography::{FontPool, FontRecord, LayoutValidation, MAX_LAYOUT_WORK},
@@ -366,6 +367,7 @@ pub enum ProjectEdit {
     Batch(EditBatch),
     PlacePng(Placement),
     PlaceSequence(SequencePlacement),
+    PlaceMov(Box<MovPlacement>),
     PlaceWav(WavPlacement),
     PlaceObj(ObjPlacement),
     SetTexture(TexturePlacement),
@@ -419,6 +421,21 @@ impl ProjectEdit {
     ) -> Result<Self, ProjectError> {
         SequencePlacement::new(frames, id, start, x, y)
             .map(Self::PlaceSequence)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares a source range from an embedded MOV for placement in the timeline.
+    pub fn place_mov(
+        bytes: &[u8],
+        id: &str,
+        start: u32,
+        from: u32,
+        to: Option<u32>,
+        silent: bool,
+    ) -> Result<Self, ProjectError> {
+        MovPlacement::new(bytes, id, start, from, to, silent)
+            .map(Box::new)
+            .map(Self::PlaceMov)
             .map_err(ProjectError::InvalidEdit)
     }
 
@@ -682,6 +699,16 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_sequence(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlaceMov(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_mov_placement(*placement)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past
@@ -1841,6 +1868,84 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("missing raster asset"));
+    }
+
+    #[test]
+    fn place_mov_revision_is_atomic_and_undoable_with_same_id_soundtrack() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("placed-movie.json");
+        let file = ProjectFile::new(&path);
+        let mut source = Document::new(8, 6).unwrap();
+        source
+            .edit(&[json!({"op":"set_timeline","fps":24,"frames":2})])
+            .unwrap();
+        let frame_count = 4000_u32;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + frame_count * 4).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        for value in [16_u32, 0x20001, 48_000, 192_000, 0x100004] {
+            wav.extend_from_slice(&value.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(frame_count * 4).to_le_bytes());
+        wav.resize(44 + frame_count as usize * 4, 0);
+        source
+            .apply_wav(WavPlacement::new(&wav, "sample", 0).unwrap())
+            .unwrap();
+        let bytes = source
+            .render_mov(AnimationOptions::default(), 90, true)
+            .unwrap();
+
+        let mut destination = Document::new(12, 10).unwrap();
+        destination
+            .edit(&[json!({"op":"set_timeline","fps":24,"frames":3})])
+            .unwrap();
+        destination
+            .apply_wav(WavPlacement::new(&wav, "collision", 0).unwrap())
+            .unwrap();
+        let original = file.create(destination).unwrap().document.inspect();
+        let original_file = fs::read(&path).unwrap();
+        let duplicate = ProjectEdit::place_mov(&bytes, "collision", 4, 0, None, false).unwrap();
+        assert!(
+            file.update(Some(0), duplicate)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate audio")
+        );
+        let edit = || ProjectEdit::place_mov(&bytes, "video", 4, 0, None, false).unwrap();
+        assert!(matches!(
+            file.update(Some(1), edit()),
+            Err(ProjectError::Conflict {
+                current_revision: 0
+            })
+        ));
+        assert_eq!(fs::read(&path).unwrap(), original_file);
+
+        let placed = file.update(Some(0), edit()).unwrap();
+        let state = placed.document.inspect();
+        assert_eq!(placed.revision, 1);
+        assert_eq!(state["timeline"]["frames"], 6);
+        assert_eq!(state["selection"], "video");
+        assert_eq!(state["audio"]["clips"][1]["linked_layer"], "video");
+        assert_eq!(state["audio"]["clips"][1]["start"], 8000);
+        let data: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(data["audio_assets"].as_array().unwrap().len(), 1);
+        assert_eq!(file.read().unwrap().document.inspect(), state);
+        assert_eq!(
+            file.update(Some(1), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .inspect(),
+            original
+        );
+        assert_eq!(
+            file.update(Some(2), ProjectEdit::Redo)
+                .unwrap()
+                .document
+                .inspect(),
+            state
+        );
     }
 
     #[test]

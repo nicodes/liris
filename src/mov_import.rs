@@ -1,6 +1,8 @@
 //! Bounded import of self-contained QuickTime JPEG and PCM footage.
 
 mod atom;
+mod placement;
+pub(crate) use placement::MovPlacement;
 mod samples;
 
 use std::ops::Range;
@@ -34,6 +36,10 @@ struct Track {
 impl Document {
     /// Imports a fixed-rate Motion JPEG movie with an optional stereo PCM16 soundtrack.
     pub fn from_mov(bytes: &[u8], id: &str) -> Result<Self, String> {
+        Self::read_mov(bytes, id, true)
+    }
+
+    fn read_mov(bytes: &[u8], id: &str, include_audio: bool) -> Result<Self, String> {
         if bytes.len() > MOV_IMPORT_MAX_BYTES {
             return Err("MOV input exceeds 32 MiB".into());
         }
@@ -123,7 +129,7 @@ impl Document {
             .map(|frame| &bytes[frame.clone()])
             .collect::<Vec<_>>();
         doc.apply_sequence(SequencePlacement::from_mov(&frames, id, (width, height))?)?;
-        if let Some(audio) = audio {
+        if let Some(audio) = audio.filter(|_| include_audio) {
             let Codec::Pcm16(rate) = audio.codec else {
                 return Err("invalid MOV audio track".into());
             };
@@ -363,7 +369,7 @@ mod tests {
     use super::*;
     use crate::{AnimationOptions, audio::WavPlacement};
 
-    fn source(frames: u32, audio: bool) -> Document {
+    pub(super) fn source(frames: u32, audio: bool) -> Document {
         let mut doc = Document::new(16, 12).unwrap();
         let mut changes = vec![
             json!({"op":"create","id":"tile","kind":"rectangle","x":1,"y":1,"width":6,"height":6,"fill":"#df2814"}),

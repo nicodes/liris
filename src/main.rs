@@ -817,6 +817,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "--fps FPS --frames N",
             "scene.json --fps 12 --frames 24".into(),
         ),
+        "place-mov" => (
+            vec![argument("id","new-layer-id",true),argument("source","quicktime-file-or-stdin",true)],
+            vec![
+                json!({"name":"--start","type":"zero-based-frame","required":false,"default":0}),
+                json!({"name":"--from","type":"zero-based-frame","required":false,"default":0}),
+                option("to","inclusive-source-frame",false),
+                json!({"name":"--silent","type":"switch","required":false,"default":false}),
+            ],
+            video::movie_import::PLACE_SYNTAX,
+            "scene.json footage clip.mov --start 12 --from 3 --to 10".into(),
+        ),
         "place-sequence" => (
             vec![argument("id","new-layer-id",true),argument("directory","png-sequence-directory",true)],
             vec![
@@ -1663,6 +1674,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["behavior"] = json!("Sets the project frame rate and total frame count.");
             description["batch_example"] = json!([{"op":"set_timeline","fps":12,"frames":24}]);
         }
+        "place-mov" => {
+            description["quicktime_placement"] = video::movie_import::placement_help();
+        }
         "place-sequence" => {
             description["sequence"] = video::sequence::help();
             description["directory_scope"] = json!(
@@ -2014,6 +2028,7 @@ fn help(workspace: Workspace) -> Value {
         help["linked_clips"] = video::link_help();
         help["quicktime"] = video::quicktime::help();
         help["quicktime_import"] = video::movie_import::help();
+        help["quicktime_placement"] = video::movie_import::placement_help();
         help["sound_options"] = json!(
             "Use bounce to export the project's audio mix for an inclusive video frame range. Choose 16-bit PCM, 24-bit PCM, or 32-bit float with --bit-depth."
         );
@@ -2707,6 +2722,8 @@ fn run() -> Result<Option<Value>> {
         (0..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
+    } else if op == "place-mov" {
+        (2..input.len()).find(|&i| input[i] == "--if-revision")
     } else if matches!(op.as_str(), "place" | "place-sequence") {
         let start = if workspace == Workspace::Sculpt { 1 } else { 2 };
         (start..input.len())
@@ -2916,6 +2933,7 @@ fn run() -> Result<Option<Value>> {
         ("redo", []) => ProjectEdit::Redo,
         ("set-texture", _) => sculpt_cli::set_texture(args)?,
         ("place-sequence", _) => video::sequence::place(args)?,
+        ("place-mov", _) => video::movie_import::place(args)?,
         ("place", _) if workspace == Workspace::Sculpt => sculpt_cli::place(args)?,
         ("place", _) if workspace == Workspace::Audio => audio::place(args)?,
         ("place", _) => photo::place(args)?,

@@ -31,12 +31,14 @@ pub(super) struct Timeline {
     pub(super) frames: u32,
 }
 
+pub(super) const MAX_TIMELINE_FRAMES: u32 = 1_000_000;
+
 impl Timeline {
     fn validate(self) -> Result<(), String> {
         if !(1.0..=240.0).contains(&self.fps) {
             return Err("timeline fps must be finite and between 1 and 240".into());
         }
-        if !(1..=1_000_000).contains(&self.frames) {
+        if !(1..=MAX_TIMELINE_FRAMES).contains(&self.frames) {
             return Err("timeline frame count must be between 1 and 1,000,000".into());
         }
         Ok(())

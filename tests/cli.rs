@@ -10001,3 +10001,186 @@ fn video_ripple_previews_and_commits_sequence_trims_with_shifted_layers() {
         json!({"start":2,"end":5})
     );
 }
+
+#[test]
+fn video_place_mov_keeps_handles_and_linked_sound_in_one_revision() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", "source.json", "--width", "24", "--height", "16"]);
+    video(&[
+        "apply",
+        "source.json",
+        r##"[
+        {"op":"create","id":"badge","kind":"rectangle","x":1,"y":1,"width":5,"height":4,"fill":"#4499bb"},
+        {"op":"set_timeline","fps":12,"frames":4},
+        {"op":"set_key","id":"badge","frame":0,"x":1},
+        {"op":"set_key","id":"badge","frame":3,"x":12}
+    ]"##,
+    ]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", "source.json", "tone", "tone.wav", "--start", "0"],
+    );
+    video(&["render", "source.json", "source.MOV"]);
+    video(&["render", "source.json", "single.mov", "--to", "0"]);
+    video(&["new", PROJECT, "--width", "32", "--height", "20"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "3"]);
+    let help = video(&["describe", "place-mov"]);
+    assert_eq!(
+        help["quicktime_placement"]["maximum_input_bytes"],
+        32 * 1024 * 1024
+    );
+    let path = workspace.0.join(PROJECT);
+    let initial = fs::read(&path).unwrap();
+    for args in [
+        &[
+            "place-mov",
+            PROJECT,
+            "take",
+            "source.MOV",
+            "--if-revision",
+            "0",
+        ][..],
+        &[
+            "place-mov",
+            PROJECT,
+            "take",
+            "source.MOV",
+            "--from",
+            "2",
+            "--to",
+            "1",
+        ],
+        &["place-mov", PROJECT, "take", "single.mov"],
+        &[
+            "place-mov",
+            PROJECT,
+            "take",
+            "source.MOV",
+            "--silent",
+            "--silent",
+        ],
+        &["place-mov", PROJECT, "take", "source.MOV", "--start", "-1"],
+        &[
+            "place-mov",
+            PROJECT,
+            "take",
+            "source.MOV",
+            "--start",
+            "1",
+            "--start",
+            "2",
+        ],
+    ] {
+        workspace.workspace_fails("video", args);
+        assert_eq!(fs::read(&path).unwrap(), initial);
+    }
+    let result = video(&[
+        "place-mov",
+        PROJECT,
+        "take",
+        "source.MOV",
+        "--to",
+        "2",
+        "--from",
+        "1",
+        "--start",
+        "4",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(result, json!({"revision":2,"action":"place-mov"}));
+    let state = video(&["inspect", PROJECT]);
+    assert_eq!(state["timeline"]["frames"], 6);
+    assert_eq!(state["selection"], "take");
+    let layer = &state["layers"][0];
+    assert_eq!(layer["span"], json!({"start":4,"end":6}));
+    assert_eq!(layer["raster"]["sequence"]["start"], 3);
+    assert_eq!(
+        layer["raster"]["sequence"]["frames"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(layer["width"], 24.0);
+    assert_eq!(layer["height"], 16.0);
+    let sound = &state["audio"]["clips"][0];
+    assert_eq!(sound["id"], "take");
+    assert_eq!(sound["linked_layer"], "take");
+    assert_eq!(sound["start"], 16_000);
+    assert_eq!(sound["offset"], 4_000);
+    assert_eq!(sound["length"], 8_000);
+    video(&["undo", PROJECT]);
+    let undone = video(&["inspect", PROJECT]);
+    assert_eq!(undone["timeline"]["frames"], 3);
+    assert_eq!(undone["layers"], json!([]));
+    assert!(undone.get("audio").is_none());
+
+    let mut child = workspace
+        .workspace_command(
+            "video",
+            &[
+                "place-mov",
+                PROJECT,
+                "silent",
+                "-",
+                "--silent",
+                "--from",
+                "1",
+                "--to",
+                "1",
+                "--if-revision",
+                "3",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&fs::read(workspace.0.join("source.MOV")).unwrap())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let silent = video(&["inspect", PROJECT]);
+    assert_eq!(silent["selection"], "silent");
+    assert_eq!(silent["layers"][0]["span"], json!({"start":0,"end":1}));
+    assert!(silent.get("audio").is_none());
+    video(&["new", "other.json", "--width", "24", "--height", "16"]);
+    video(&["set-timeline", "other.json", "--fps", "24", "--frames", "3"]);
+    let other = workspace.0.join("other.json");
+    let different_fps = fs::read(&other).unwrap();
+    workspace.workspace_fails(
+        "video",
+        &["place-mov", "other.json", "take", "source.MOV", "--silent"],
+    );
+    assert_eq!(fs::read(&other).unwrap(), different_fps);
+
+    video(&["set-timeline", "other.json", "--fps", "12", "--frames", "3"]);
+    fs::write(workspace.0.join("other.wav"), support::pulse_wav(2, 44_100)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", "other.json", "tone", "other.wav", "--start", "0"],
+    );
+    let different_sample_rate = fs::read(&other).unwrap();
+    workspace.workspace_fails("video", &["place-mov", "other.json", "take", "source.MOV"]);
+    assert_eq!(fs::read(&other).unwrap(), different_sample_rate);
+    video(&["place-mov", "other.json", "take", "source.MOV", "--silent"]);
+    assert_eq!(
+        video(&["inspect", "other.json"])["audio"]["clips"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
