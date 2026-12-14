@@ -189,7 +189,7 @@ function indexScene() {
   for (const id of rasterNodes.keys()) if (layers.get(id)?.kind !== 'raster') rasterNodes.delete(id)
   videoChannels = new Map(doc.layers.filter(layer => layer.keyframes?.length).map(layer => [
     layer.id, videoProperties.map(key => layer.keyframes.filter(item => item[key] !== undefined)
-      .map(item => [item.frame, item[key]])),
+      .map(item => [item.frame, item[key], item.easing?.[key]])),
   ]))
 }
 
@@ -1588,7 +1588,7 @@ function videoTransport() {
   </section>`
 }
 
-function sampleVideoLayer(layer, draft) {
+function sampleVideoLayer(layer, draft, previewEasing = false) {
   const channels = videoChannels.get(layer.id)
   if (!doc.timeline || (!channels && !draft)) return layer
   const result = {...layer}
@@ -1603,13 +1603,17 @@ function sampleVideoLayer(layer, draft) {
       if (points[mid][0] <= videoFrame) first = mid
       else last = mid
     }
-    const [before, a] = points[first], [after, b] = points[last]
-    const mix = (videoFrame - before) / (after - before)
+    const [before, a, saved] = points[first], [after, b] = points[last]
+    const curve = previewEasing ? videoEasePreview(layer, key, before, after, saved) : saved
+    if (curve === 'hold') { result[key] = a; continue }
+    const time = (videoFrame - before) / (after - before)
+    const eased = videoEasedTime(curve, time)
+    const mix = eased ?? time
     const negative = value => value < 0 || Object.is(value, -0)
     let value
     if (negative(a) !== negative(b)) {
       const left = a * (after - videoFrame), right = b * (videoFrame - before)
-      value = Number.isFinite(left) && Number.isFinite(right)
+      value = eased == null && Number.isFinite(left) && Number.isFinite(right)
         ? (left + right) / (after - before) : a * (1 - mix) + b * mix
     } else value = a + (b - a) * mix
     result[key] = Math.max(Math.min(a, b), Math.min(Math.max(a, b), value))
@@ -1831,7 +1835,14 @@ function renderVideoMarkers() {
   }
 }
 
+function rememberVideoDetails() {
+  const motion = $('.video-motion'), easing = $('.video-easing')
+  if (motion) videoMotionOpen = motion.open
+  if (easing) videoEaseOpen = easing.open
+}
+
 function renderVideoKeys() {
+  rememberVideoDetails()
   const panel = $('#video-key-panel')
   if (!panel) return
   const focused = document.activeElement
@@ -1951,9 +1962,10 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { stopVideo(); stopAudio() }
 })
 
-function videoAction(action, value) {
+function videoAction(action, value, control) {
   if (mode !== 'video') return
-  if (action === 'video-settings') {
+  if (action.startsWith('video-ease-')) videoEaseAction(action, control)
+  else if (action === 'video-settings') {
     stopVideo()
     tab = 'design'
     $('#inspector').classList.add('show')
@@ -1985,6 +1997,7 @@ function videoAction(action, value) {
 }
 
 document.addEventListener('toggle', event => {
+  if (event.target.matches('.video-easing') && event.target.isConnected) videoEaseOpen = event.target.open
   if (event.target.matches('.video-motion') && event.target.isConnected) videoMotionOpen = event.target.open
 }, true)
 
@@ -2040,13 +2053,236 @@ function videoValueFromField(value, property) {
   return videoPercentKeys.has(property) ? number / 100 : number
 }
 
+const videoEaseDrafts = new Map(), videoEaseChannels = new Map()
+let videoEaseOpen = false
+const videoEasePresets = {
+  linear: ['Linear'],
+  hold: ['Hold'],
+  'ease-in': ['Ease in', [1 / 3, 0, 5 / 6, 5 / 6]],
+  'ease-out': ['Ease out', [1 / 6, 1 / 6, 2 / 3, 1]],
+  'ease-in-out': ['Ease in and out', [1 / 3, 0, 2 / 3, 1]],
+  custom: ['Custom curve'],
+}
+const videoEaseHandleNames = ['x1', 'y1', 'x2', 'y2']
+const videoLinearHandles = [1 / 3, 1 / 3, 2 / 3, 2 / 3]
+const videoEaseId = (id, property, from) => `${id}:${property}:${from}`
+const videoCurveControls = curve => Array.isArray(curve) ? curve : videoEasePresets[curve]?.[1]
+
+function videoCubic(time, a, b) {
+  const u = 1 - time
+  return time * (3 * u * (u * a + time * b) + time * time)
+}
+
+function videoEasedTime(curve, time) {
+  if (curve === 'hold') return time === 1 ? 1 : 0
+  const coords = videoCurveControls(curve)
+  if (!coords) return null
+  const [x1, y1, x2, y2] = coords
+  if (x1 === y1 && x2 === y2) return null
+  if (time === 0 || time === 1) return time
+  let low = 0, high = 1
+  for (let iteration = 0; iteration < 52; iteration++) {
+    const mid = (low + high) * .5
+    const x = videoCubic(mid, x1, x2)
+    if (x === time) return videoCubic(mid, y1, y2)
+    if (x < time) low = mid
+    else high = mid
+  }
+  return videoCubic((low + high) * .5, y1, y2)
+}
+
+function videoEaseProperty(layer) {
+  return videoEaseChannels.get(layer.id) ?? videoProperties.find((_, index) =>
+    (videoChannels.get(layer.id)?.[index].length ?? 0) >= 2) ?? 'x'
+}
+
+function videoEaseSegment(layer, property) {
+  const points = videoChannels.get(layer.id)?.[videoProperties.indexOf(property)]
+  if (!points || points.length < 2 || videoFrame < points[0][0] || videoFrame > points.at(-1)[0]) return null
+  let first = 0, last = points.length - 1
+  while (last - first > 1) {
+    const middle = (first + last) >> 1
+    if (points[middle][0] <= videoFrame) first = middle
+    else last = middle
+  }
+  return {id: layer.id, property, from: points[first][0], to: points[last][0], curve: points[first][2] || 'linear'}
+}
+
+function videoEaseDraftCurve(draft) {
+  if (draft.mode !== 'custom') return draft.mode
+  const controls = draft.handles.map(Number)
+  return controls.every((value, i) => draft.handles[i] !== '' && Number.isFinite(value) && value >= 0 && value <= 1)
+    ? controls : null
+}
+
+function videoEasePreview(layer, property, from, to, saved) {
+  if (playback || layer.id !== doc.selection) return saved
+  const draft = videoEaseDrafts.get(videoEaseId(layer.id, property, from))
+  if (draft?.revision !== doc.revision || draft.to !== to) return saved
+  return videoEaseDraftCurve(draft) ?? saved
+}
+
+function videoCurveGraphic(curve, time) {
+  const controls = videoCurveControls(curve)
+  const x = value => 20 + value * 104, y = value => 69 - value * 59
+  const chartPoint = (a, b) => `${x(a)} ${y(b)}`
+  const progress = videoEasedTime(curve, time) ?? time
+  const path = curve === 'hold' ? 'M20 69 H124 V10'
+    : controls ? `M20 69 C${chartPoint(controls[0], controls[1])} ${chartPoint(controls[2], controls[3])} 124 10`
+      : 'M20 69 L124 10'
+  const guides = controls && curve && Array.isArray(curve) ? `
+    <path class="video-curve-handles" d="M20 69 L${chartPoint(controls[0], controls[1])} M124 10 L${chartPoint(controls[2], controls[3])}"/>
+    <circle class="video-curve-control" cx="${x(controls[0])}" cy="${y(controls[1])}" r="2"/>
+    <circle class="video-curve-control" cx="${x(controls[2])}" cy="${y(controls[3])}" r="2"/>` : ''
+  return `<svg viewBox="0 0 132 85" role="img" aria-label="Easing curve showing time and progress">
+    <path class="video-curve-axes" d="M20 10 V69 H124"/>
+    <path class="video-curve-baseline" d="M20 69 L124 10"/>
+    ${guides}<path class="video-curve-plot" d="${path}"/>
+    ${!playback ? `<circle class="video-curve-playhead" cx="${x(time)}" cy="${y(progress)}" r="3"/>` : ''}
+    <text x="14" y="12" text-anchor="end">1</text><text x="14" y="71" text-anchor="end">0</text>
+    <text x="124" y="80" text-anchor="end">Time</text>
+  </svg>`
+}
+
+function videoEasingInspector(layer) {
+  const property = videoEaseProperty(layer), segment = videoEaseSegment(layer, property)
+  const channel = `<label class="video-easing-field" for="video-easing-channel">Channel
+    <select id="video-easing-channel" ${playback ? 'disabled' : ''}>
+      ${videoProperties.map(key => `<option value="${key}" ${key === property ? 'selected' : ''}>${videoPropertyLabels[key]}</option>`).join('')}
+    </select></label>`
+  if (!segment) return `<details class="video-easing" ${videoEaseOpen ? 'open' : ''}>
+    <summary>Easing</summary>${channel}<p class="muted">Move between two keys on this channel to edit their easing.</p>
+  </details>`
+  const draft = videoEaseDrafts.get(videoEaseId(layer.id, property, segment.from))
+  const changedEnd = draft && draft.to !== segment.to
+  const stale = draft && (draft.revision !== doc.revision || changedEnd)
+  const intended = draft ? videoEaseDraftCurve(draft) : segment.curve
+  const curve = stale ? segment.curve : intended ?? segment.curve
+  const mode = draft?.mode ?? (Array.isArray(segment.curve) ? 'custom' : segment.curve)
+  const handles = draft?.handles ?? (videoCurveControls(segment.curve) || videoLinearHandles)
+  return `<details class="video-easing" ${videoEaseOpen ? 'open' : ''}>
+    <summary>Easing</summary>${channel}
+    <form data-video-easing="${layer.id}" data-property="${property}" data-from="${segment.from}" data-to="${segment.to}"
+      data-revision="${draft?.revision ?? doc.revision}" novalidate>
+      <p class="muted" id="video-easing-segment">Frame ${segment.from} → ${segment.to}</p>
+      <fieldset ${playback || layer.locked ? 'disabled' : ''}>
+        <label class="video-easing-field" for="video-easing-preset">Curve<select id="video-easing-preset" name="preset">
+          ${Object.entries(videoEasePresets).map(([value, [label]]) =>
+            `<option value="${value}" ${mode === value ? 'selected' : ''}>${label}</option>`).join('')}
+        </select></label>
+        <div data-video-ease-graph>${videoCurveGraphic(curve, (videoFrame - segment.from) / (segment.to - segment.from))}</div>
+        <div class="video-ease-handles" ${mode === 'custom' ? '' : 'hidden'}>
+          ${videoEaseHandleNames.map((name, index) => `<label>${name.toUpperCase()}
+            <input name="${name}" type="number" min="0" max="1" step="any" value="${escape(handles[index])}" required></label>`).join('')}
+        </div>
+        <div class="video-key-actions"><button type="submit" class="cta" ${!draft || stale || !intended ? 'disabled' : ''}>Apply easing</button>
+          <button type="button" data-action="video-ease-discard" ${draft ? '' : 'hidden'}>Discard</button></div>
+      </fieldset>
+      <p class="muted" data-video-ease-note ${draft && !stale ? '' : 'hidden'}>Draft curve. Playback and exports use saved easing.</p>
+      <p class="video-ease-error" role="alert" data-video-ease-error ${intended == null ? '' : 'hidden'}>Enter four values from 0 to 1.</p>
+      ${stale ? `<div class="video-ease-conflict" role="status">
+        <p>${changedEnd ? 'The destination key changed. Review the new segment before applying.'
+          : 'The project changed. Review the saved curve before applying your draft.'}</p>
+        <button type="button" data-action="video-ease-review" ${layer.locked || playback ? 'disabled' : ''}>Review latest</button>
+      </div>` : ''}
+    </form>
+  </details>`
+}
+
+function videoEaseFormTarget(form) {
+  if (mode !== 'video' || playback || busy || drag) return null
+  const layer = videoLayer()
+  if (!layer || layer.locked || layer.id !== form?.dataset.videoEasing) return null
+  const segment = videoEaseSegment(layer, form.dataset.property)
+  if (!segment || segment.from !== Number(form.dataset.from) || segment.to !== Number(form.dataset.to)) return null
+  return segment
+}
+
+function rememberVideoEase(input) {
+  if (input.id === 'video-easing-channel') {
+    const layer = videoLayer()
+    if (layer && !playback && videoProperties.includes(input.value)) {
+      videoEaseChannels.set(layer.id, input.value)
+      renderVideoKeys()
+      $('#video-easing-channel')?.focus({preventScroll: true})
+    }
+    return true
+  }
+  const form = input.closest('[data-video-easing]')
+  if (!form) return false
+  const segment = videoEaseFormTarget(form)
+  if (!segment) return true
+  const key = videoEaseId(segment.id, segment.property, segment.from)
+  let draft = videoEaseDrafts.get(key)
+  if (!draft) {
+    draft = {...segment, revision: Number(form.dataset.revision), mode: Array.isArray(segment.curve) ? 'custom' : segment.curve,
+      handles: (videoCurveControls(segment.curve) ?? videoLinearHandles).map(String)}
+    videoEaseDrafts.set(key, draft)
+  }
+  if (input.name === 'preset') {
+    draft.mode = input.value
+    if (draft.mode !== 'custom') {
+      const controls = videoCurveControls(draft.mode)
+      if (controls) draft.handles = controls.map(String)
+    }
+    renderVideoKeys()
+    $('#video-easing-preset')?.focus({preventScroll: true})
+  } else if (videoEaseHandleNames.includes(input.name)) {
+    draft.handles[videoEaseHandleNames.indexOf(input.name)] = input.value
+    const intended = videoEaseDraftCurve(draft)
+    const stale = draft.revision !== doc.revision || draft.to !== segment.to
+    form.querySelector('[data-video-ease-graph]').innerHTML =
+      videoCurveGraphic(stale ? segment.curve : intended ?? segment.curve, (videoFrame - segment.from) / (segment.to - segment.from))
+    form.querySelector('[data-video-ease-error]').hidden = intended != null
+    form.querySelector('[data-video-ease-note]').hidden = stale
+    form.querySelector('[type=submit]').disabled = stale || !intended
+    form.querySelector('[data-action="video-ease-discard"]').hidden = false
+  }
+  draw()
+  return true
+}
+
+function videoEaseAction(action, control) {
+  const form = control.closest('[data-video-easing]')
+  const segment = videoEaseFormTarget(form)
+  if (!segment) return
+  const key = videoEaseId(segment.id, segment.property, segment.from)
+  const draft = videoEaseDrafts.get(key)
+  if (!draft) return
+  if (action === 'video-ease-discard') videoEaseDrafts.delete(key)
+  else {
+    draft.to = segment.to
+    draft.revision = doc.revision
+  }
+  renderVideoKeys()
+  draw()
+  const target = action === 'video-ease-discard' ? '#video-easing-preset' : '[data-video-easing] [type=submit]:enabled'
+  $(target)?.focus({preventScroll: true})
+}
+
+async function applyVideoEase(form) {
+  const segment = videoEaseFormTarget(form)
+  if (!segment) return
+  const key = videoEaseId(segment.id, segment.property, segment.from)
+  const draft = videoEaseDrafts.get(key)
+  if (!draft) return
+  if (!draft) return
+  if (draft.revision !== doc.revision || draft.to !== segment.to) { say('Review the latest segment before applying easing'); return }
+  const curve = videoEaseDraftCurve(draft)
+  if (!curve) return
+  form.querySelector('fieldset').disabled = true
+  if (await apply([{op: 'set_key', id: segment.id, frame: segment.from, easing: {[segment.property]: curve}}],
+    draft.revision) && videoEaseDrafts.get(key) === draft) videoEaseDrafts.delete(key)
+  if (mode === 'video') { renderVideoKeys(); draw() }
+}
+
 function videoKeyInspector() {
   const layer = videoLayer()
   if (!doc.timeline || !layer) {
     return `<section class="block video-keys"><h3>Keyframes</h3><p class="muted">${doc.timeline
       ? 'Select a layer to animate its position, opacity, or transform.' : 'Create a timeline to add keyframes.'}</p></section>`
   }
-  const sample = sampleVideoLayer(layer)
+  const sample = sampleVideoLayer(layer, null, !playback)
   const keyframe = layer.keyframes?.find(item => item.frame === videoFrame)
   const draft = currentVideoKeyDraft()
   const revision = draft?.revision ?? doc.revision, stale = revision !== doc.revision
@@ -2083,6 +2319,7 @@ function videoKeyInspector() {
       </fieldset>
     </form>
     ${stale ? '<p class="muted" role="status">The project changed. Review your draft with the latest untouched channels.</p><button type="button" data-action="video-review-key">Review latest</button>' : ''}
+    ${videoEasingInspector(layer)}
   </section>`
 }
 
@@ -4382,6 +4619,7 @@ function renderSculpt() {
 }
 
 function panels() {
+  rememberVideoDetails()
   const left = $('#layers'), right = $('#inspector')
   const focused = document.activeElement
   const previousFill = right.querySelector('[data-gradient-form]')
@@ -4578,7 +4816,7 @@ function scene(art, draft) {
         : {...layer, gradient: paintDraft.gradient, fill: paintDraft.gradient.stops[0].color}
       if (draftStroke) layer = {...layer, stroke_style: draftStroke}
     }
-    return mode === 'video' ? videoLayerPose(sampleVideoLayer(layer, poseDraft?.id === id ? poseDraft : null)) : layer
+    return mode === 'video' ? videoLayerPose(sampleVideoLayer(layer, poseDraft?.id === id ? poseDraft : null, !playback && videoLayer()?.id === id)) : layer
   }
   const filled = (layer, attrs = {}) => {
     const gradient = layer.gradient
@@ -4916,7 +5154,7 @@ function draw() {
   videoAnchorPoint = null
   const animationLayer = mode === 'video' && videoLayer()
   if (!playback && animationLayer && targets.has(animationLayer.id)) {
-    const sample = sampleVideoLayer(animationLayer, currentVideoKeyDraft())
+    const sample = sampleVideoLayer(animationLayer, currentVideoKeyDraft(), !playback)
     if (videoMotionProperties.some(key => sample[key] !== undefined)) {
       const pivot = worldMatrices.get(animationLayer.id).transformPoint({
         x: sample.x + videoChannelValue(sample, 'anchor_x'), y: sample.y + videoChannelValue(sample, 'anchor_y'),
@@ -5483,6 +5721,11 @@ function update(next) {
   if (prior && prior !== boardId) { zoom = 1; pan = [0, 0]; pen = null }
   updateRoute()
   indexScene()
+  for (const [key, draft] of videoEaseDrafts) {
+    const points = videoChannels.get(draft.id)?.[videoProperties.indexOf(draft.property)]
+    if (!points?.some(([frame]) => frame === draft.from)) videoEaseDrafts.delete(key)
+  }
+  for (const id of videoEaseChannels.keys()) if (!layers.has(id)) videoEaseChannels.delete(id)
   for (const [key, draft] of videoKeyDrafts) {
     if (!layers.has(draft.id) || draft.frame >= (doc.timeline?.frames ?? 0)) {
       videoKeyDrafts.delete(key)
@@ -5722,7 +5965,7 @@ document.addEventListener('input', event => {
   if (rememberSculptEdit(event.target)) return
   const input = event.target
   if (rememberAudioEdit(input)) return
-  if (rememberVideoEdit(input)) return
+  if (rememberVideoEase(input) || rememberVideoEdit(input)) return
   const adjust = input.closest('[data-raster-adjust]')
   if (adjust && Object.hasOwn(adjustmentFields, input.name)) {
     adjustmentValues[input.name] = input.value
@@ -5768,6 +6011,11 @@ document.addEventListener('submit', async event => {
   if (form.dataset.audioEdit) {
     event.preventDefault()
     editAudioClip(form)
+    return
+  }
+  if (form.matches('[data-video-easing]')) {
+    event.preventDefault()
+    applyVideoEase(form)
     return
   }
   if (form.hasAttribute('data-video-settings') || form.hasAttribute('data-video-key')) {
@@ -6008,7 +6256,7 @@ document.addEventListener('click', async event => {
   else if (action.startsWith('gradient-')) gradientAction(action, value, control)
   else if (action.startsWith('stroke-')) strokeAction(action, value, control)
   else if (action.startsWith('audio-')) audioAction(action, value)
-  else if (action.startsWith('video-')) videoAction(action, value)
+  else if (action.startsWith('video-')) videoAction(action, value, control)
   else if (action === 'fit-board') fitBoard(value)
   else if (action === 'review-node-appearance' || action === 'discard-node-appearance') {
     reviewNodeAppearance(control.closest('[data-node-appearance]'), action === 'discard-node-appearance')

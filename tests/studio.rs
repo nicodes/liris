@@ -3146,3 +3146,101 @@ fn studio_transform_keys_flip_and_collapse_scaled_frames_and_share_cli_edits() {
         .assert_status(200);
     assert_eq!(frame(4), flipped);
 }
+
+#[test]
+fn studio_key_easing_batches_drive_preview_exports_and_share_cli_undo() {
+    use resvg::tiny_skia::Pixmap;
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","id":"badge","kind":"rectangle","x":4,"y":3,"width":8,"height":8,"fill":"#ff6535"},
+        {"op":"set_timeline","fps":12,"frames":9},
+        {"op":"set_key","id":"badge","frame":0,"x":4,"y":3,"easing":{"x":"hold"}},
+        {"op":"set_key","id":"badge","frame":8,"x":44,"y":19}
+    ]})).assert_status(200);
+    let held = studio.get("/export.png?frame=4");
+    held.assert_status(200);
+    let pixmap = Pixmap::decode_png(&held.body).unwrap();
+    assert_eq!(pixmap.pixel(7, 13).unwrap().alpha(), 255);
+    assert_eq!(pixmap.pixel(27, 13).unwrap().alpha(), 0);
+    let state = studio.get("/state").json();
+    assert_eq!(state["layers"][0]["keyframes"][0]["easing"]["x"], "hold");
+    let source = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_key","id":"badge","frame":0,"easing":{"x":"ease-out"}},
+                {"op":"set_key","id":"badge","frame":0,"easing":{"y":[0,0,1.1,1]}}
+            ]}),
+        )
+        .assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"set_key","id":"badge","frame":0,"easing":{"x":"ease-in"}}
+            ]}),
+        )
+        .assert_status(409);
+    assert_eq!(fs::read(&studio.project).unwrap(), source);
+
+    let edit = workspace
+        .liris()
+        .args([
+            "draw",
+            "set-key",
+            "main.json",
+            "badge",
+            "--frame",
+            "0",
+            "--easing",
+            r#"{"x":"ease-out"}"#,
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        edit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edit.stderr)
+    );
+    let sample = workspace
+        .liris()
+        .args(["video", "sample", "main.json", "--frame", "4"])
+        .output()
+        .unwrap();
+    assert!(sample.status.success());
+    let sample = serde_json::from_slice::<Value>(&sample.stdout).unwrap();
+    assert!(sample["layers"][0]["x"].as_f64().unwrap() > 24.0);
+    assert_eq!(sample["layers"][0]["y"].as_f64(), Some(11.0));
+    let motion = studio.get("/export.png?frame=4");
+    motion.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args(["video", "render", "main.json", "-", "--frame", "4"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(motion.body, cli.stdout);
+    assert_ne!(motion.body, held.body);
+
+    studio.get("/export.apng?revision=1").assert_status(409);
+    let apng = studio.get("/export.apng?revision=2&from=4&to=4");
+    apng.assert_status(200);
+    let (_, frames) = support::read_apng(&apng.body);
+    let mut png = png::Decoder::new(std::io::Cursor::new(motion.body))
+        .read_info()
+        .unwrap();
+    let mut data = vec![0; png.output_buffer_size().unwrap()];
+    let frame = png.next_frame(&mut data).unwrap();
+    assert_eq!(frames[0].pixels, data[..frame.buffer_size()]);
+
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(studio.get("/export.png?frame=4").body, held.body);
+}

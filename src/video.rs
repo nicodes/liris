@@ -50,7 +50,61 @@ pub(super) fn key_field(property: &str) -> &str {
         .unwrap_or(property)
 }
 
-pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_timeline","fps":12,"frames":24},{"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1},{"op":"set_key","id":"badge","frame":15,"x":104,"y":60,"opacity":0.25,"rotation":90,"scale_x":1.25}]"#;
+pub(super) const EASING_PRESETS: &[&str] =
+    &["linear", "hold", "ease-in", "ease-out", "ease-in-out"];
+
+pub(super) fn easing_help() -> Value {
+    json!({
+        "presets": EASING_PRESETS,
+        "cubic_bezier": {"coordinates":["x1","y1","x2","y2"],"minimum":0,"maximum":1,"example":[0.7,0,0.85,1]},
+        "channels": KEY_PROPERTIES.iter().map(|name| key_field(name)).collect::<Vec<_>>(),
+        "segment":"From the edited key to the next key of the same channel.",
+        "shorthand":"--ease applies to channels whose values are supplied in the same command.",
+        "per_channel":"--easing accepts an object with curves for supplied or already keyed channels.",
+        "update":"Omitting a channel curve preserves it. Linear clears it. Deleting a channel removes its curve."
+    })
+}
+
+pub(super) fn apply_ease_shorthand(properties: &mut Value) -> Result<()> {
+    let fields = properties
+        .as_object_mut()
+        .expect("parsed key fields are an object");
+    let Some(ease) = fields.remove("ease") else {
+        return Ok(());
+    };
+    if fields.contains_key("easing") {
+        return Err("--ease and --easing are mutually exclusive".into());
+    }
+    let channels: Vec<_> = KEY_PROPERTIES
+        .iter()
+        .map(|name| key_field(name))
+        .filter(|&name| fields.contains_key(name))
+        .collect();
+    if channels.is_empty() {
+        return Err("--ease requires at least one keyframe channel value".into());
+    }
+
+    let value = ease.as_str().expect("parsed --ease is a string");
+    let easing = if EASING_PRESETS.contains(&value) {
+        ease
+    } else {
+        let curve: [f64; 4] = serde_json::from_str(value).map_err(|_| {
+            format!(
+                "Expected --ease {} or a JSON array [x1,y1,x2,y2]",
+                EASING_PRESETS.join("|")
+            )
+        })?;
+        json!(curve)
+    };
+    let per_channel = channels
+        .into_iter()
+        .map(|name| (name.to_owned(), easing.clone()))
+        .collect();
+    fields.insert("easing".into(), Value::Object(per_channel));
+    Ok(())
+}
+
+pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_timeline","fps":12,"frames":24},{"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1},{"op":"set_key","id":"badge","frame":15,"x":104,"y":60,"opacity":0.25,"rotation":90,"scale_x":1.25,"easing":{"rotation":"ease-out"}}]"#;
 
 pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     let [target, flags @ ..] = args else {

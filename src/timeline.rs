@@ -44,7 +44,135 @@ impl Timeline {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub(super) enum TimingCurve {
+    Preset(EasingPreset),
+    Cubic([f64; 4]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum EasingPreset {
+    Linear,
+    Hold,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+}
+
+impl TimingCurve {
+    fn is_linear_preset(self) -> bool {
+        self == Self::Preset(EasingPreset::Linear)
+    }
+
+    pub(super) fn is_hold(self) -> bool {
+        self == Self::Preset(EasingPreset::Hold)
+    }
+
+    fn controls(self) -> Option<[f64; 4]> {
+        match self {
+            Self::Preset(EasingPreset::Linear | EasingPreset::Hold) => None,
+            Self::Preset(EasingPreset::EaseIn) => Some([1.0 / 3.0, 0.0, 5.0 / 6.0, 5.0 / 6.0]),
+            Self::Preset(EasingPreset::EaseOut) => Some([1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0, 1.0]),
+            Self::Preset(EasingPreset::EaseInOut) => Some([1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0]),
+            Self::Cubic(controls) => Some(controls),
+        }
+    }
+
+    fn eased(self, time: f64) -> Option<f64> {
+        let [x1, y1, x2, y2] = self.controls()?;
+        if x1 == y1 && x2 == y2 {
+            return None;
+        }
+        let cubic = |t: f64, a: f64, b: f64| {
+            let u = 1.0 - t;
+            t * (3.0 * u * (u * a + t * b) + t * t)
+        };
+        // Unit-square controls yield a monotone time coordinate even if x1 > x2.
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..52 {
+            let mid = (lo + hi) * 0.5;
+            let x = cubic(mid, x1, x2);
+            if x == time {
+                return Some(cubic(mid, y1, y2));
+            }
+            if x < time {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(cubic((lo + hi) * 0.5, y1, y2))
+    }
+}
+
+fn omit_curve(value: &Option<TimingCurve>) -> bool {
+    value.is_none_or(TimingCurve::is_linear_preset)
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct KeyEasing {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    x: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    y: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    opacity: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    rotation: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    scale_x: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    scale_y: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    anchor_x: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    anchor_y: Option<TimingCurve>,
+}
+
+fn omit_easing(easing: &Option<Box<KeyEasing>>) -> bool {
+    easing.as_deref().is_none_or(|easing| {
+        KeyProperty::ALL
+            .into_iter()
+            .all(|property| omit_curve(property.curve(easing)))
+    })
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Keyframe {
     pub(super) frame: u32,
@@ -96,6 +224,12 @@ pub(super) struct Keyframe {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) anchor_y: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_easing"
+    )]
+    pub(super) easing: Option<Box<KeyEasing>>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -144,30 +278,90 @@ impl KeyProperty {
         }
     }
 
-    fn target(self, key: &mut Keyframe) -> (&'static str, &mut Option<f64>) {
+    fn curve(self, easing: &KeyEasing) -> &Option<TimingCurve> {
         match self {
-            Self::X => ("x", &mut key.x),
-            Self::Y => ("y", &mut key.y),
-            Self::Opacity => ("opacity", &mut key.opacity),
-            Self::Rotation => ("rotation", &mut key.rotation),
-            Self::ScaleX => ("scale_x", &mut key.scale_x),
-            Self::ScaleY => ("scale_y", &mut key.scale_y),
-            Self::AnchorX => ("anchor_x", &mut key.anchor_x),
-            Self::AnchorY => ("anchor_y", &mut key.anchor_y),
+            Self::X => &easing.x,
+            Self::Y => &easing.y,
+            Self::Opacity => &easing.opacity,
+            Self::Rotation => &easing.rotation,
+            Self::ScaleX => &easing.scale_x,
+            Self::ScaleY => &easing.scale_y,
+            Self::AnchorX => &easing.anchor_x,
+            Self::AnchorY => &easing.anchor_y,
+        }
+    }
+
+    fn curve_mut(self, easing: &mut KeyEasing) -> &mut Option<TimingCurve> {
+        match self {
+            Self::X => &mut easing.x,
+            Self::Y => &mut easing.y,
+            Self::Opacity => &mut easing.opacity,
+            Self::Rotation => &mut easing.rotation,
+            Self::ScaleX => &mut easing.scale_x,
+            Self::ScaleY => &mut easing.scale_y,
+            Self::AnchorX => &mut easing.anchor_x,
+            Self::AnchorY => &mut easing.anchor_y,
+        }
+    }
+
+    pub(super) fn easing(self, key: &Keyframe) -> Option<TimingCurve> {
+        key.easing.as_deref().and_then(|easing| *self.curve(easing))
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Y => "y",
+            Self::Opacity => "opacity",
+            Self::Rotation => "rotation",
+            Self::ScaleX => "scale_x",
+            Self::ScaleY => "scale_y",
+            Self::AnchorX => "anchor_x",
+            Self::AnchorY => "anchor_y",
+        }
+    }
+
+    fn target(self, key: &mut Keyframe) -> &mut Option<f64> {
+        match self {
+            Self::X => &mut key.x,
+            Self::Y => &mut key.y,
+            Self::Opacity => &mut key.opacity,
+            Self::Rotation => &mut key.rotation,
+            Self::ScaleX => &mut key.scale_x,
+            Self::ScaleY => &mut key.scale_y,
+            Self::AnchorX => &mut key.anchor_x,
+            Self::AnchorY => &mut key.anchor_y,
         }
     }
 }
 
 impl Keyframe {
-    fn is_empty(self) -> bool {
+    fn is_empty(&self) -> bool {
         KeyProperty::ALL
             .iter()
-            .all(|property| property.get(&self).is_none())
+            .all(|property| property.get(self).is_none())
     }
 
-    fn validate(self, layer: &Layer) -> Result<(), String> {
+    fn validate(&self, layer: &Layer) -> Result<(), String> {
         if self.is_empty() {
             return Err("a keyframe must set at least one supported property".into());
+        }
+        for property in KeyProperty::ALL {
+            if let Some(curve) = property.easing(self) {
+                let name = property.name();
+                if property.get(self).is_none() {
+                    return Err(format!("keyframe easing requires an existing {name} key"));
+                }
+                if curve.controls().is_some_and(|controls| {
+                    controls
+                        .into_iter()
+                        .any(|value| !(0.0..=1.0).contains(&value))
+                }) {
+                    return Err(format!(
+                        "keyframe {name} easing controls must be finite and between 0 and 1"
+                    ));
+                }
+            }
         }
         for (name, value) in [
             ("rotation", self.rotation),
@@ -205,15 +399,40 @@ impl Keyframe {
     fn merge(&mut self, incoming: Self) {
         for property in KeyProperty::ALL {
             if let Some(value) = property.get(&incoming) {
-                *property.target(self).1 = Some(value);
+                *property.target(self) = Some(value);
+            }
+            if let Some(curve) = property.easing(&incoming) {
+                let easing = self.easing.get_or_insert_with(Default::default);
+                *property.curve_mut(easing) = Some(curve);
             }
         }
     }
 
+    fn clear_linear_easing(&mut self) {
+        if let Some(easing) = &mut self.easing {
+            for property in KeyProperty::ALL {
+                let curve = property.curve_mut(easing);
+                if omit_curve(curve) {
+                    *curve = None;
+                }
+            }
+        }
+        if omit_easing(&self.easing) {
+            self.easing = None;
+        }
+    }
+
     fn remove(&mut self, property: KeyProperty) -> Result<(), String> {
-        let (name, value) = property.target(self);
+        let name = property.name();
+        let value = property.target(self);
         if value.take().is_none() {
             return Err(format!("keyframe {} has no {name} key", self.frame));
+        }
+        if let Some(easing) = &mut self.easing {
+            *property.curve_mut(easing) = None;
+        }
+        if omit_easing(&self.easing) {
+            self.easing = None;
         }
         Ok(())
     }
@@ -280,13 +499,32 @@ impl Document {
         let index = self.unlocked_index(id)?;
         self.require_timeline()?.require_frame(key.frame)?;
         let layer = &mut self.layers[index];
-        key.validate(layer)?;
+        if key.is_empty()
+            && KeyProperty::ALL
+                .into_iter()
+                .all(|property| property.easing(&key).is_none())
+        {
+            return Err(
+                "a keyframe edit must set at least one supported property or easing".into(),
+            );
+        }
         match layer
             .keyframes
             .binary_search_by_key(&key.frame, |key| key.frame)
         {
-            Ok(index) => layer.keyframes[index].merge(key),
-            Err(index) => layer.keyframes.insert(index, key),
+            Ok(index) => {
+                let mut merged = layer.keyframes[index].clone();
+                merged.merge(key);
+                merged.validate(layer)?;
+                merged.clear_linear_easing();
+                layer.keyframes[index] = merged;
+            }
+            Err(index) => {
+                let mut key = key;
+                key.validate(layer)?;
+                key.clear_linear_easing();
+                layer.keyframes.insert(index, key);
+            }
         }
         Ok(())
     }
@@ -376,8 +614,7 @@ impl Document {
             }
             let split = layer.keyframes.partition_point(|key| key.frame <= frame);
             let (before, after) = layer.keyframes.split_at(split);
-            let value =
-                |property: KeyProperty| sample(before, after, frame, |key| property.get(key));
+            let value = |property: KeyProperty| sample(before, after, frame, property);
             let motion = Motion::sampled(value, layer.width, layer.height);
             layer.x = value(KeyProperty::X).unwrap_or(layer.x);
             layer.y = value(KeyProperty::Y).unwrap_or(layer.y);
@@ -489,22 +726,34 @@ fn sample(
     before: &[Keyframe],
     after: &[Keyframe],
     frame: u32,
-    property: impl Fn(&Keyframe) -> Option<f64>,
+    property: KeyProperty,
 ) -> Option<f64> {
-    let value = |key: &Keyframe| property(key).map(|value| (key.frame, value));
-    let previous = before.iter().rev().find_map(value);
-    if let Some((last, value)) = previous
+    let previous = before.iter().rev().find_map(|key| {
+        property
+            .get(key)
+            .map(|value| (key.frame, value, property.easing(key)))
+    });
+    if let Some((last, value, _)) = previous
         && last == frame
     {
         return Some(value);
     }
-    let next = after.iter().find_map(value);
+    let next = after
+        .iter()
+        .find_map(|key| property.get(key).map(|value| (key.frame, value)));
     match (previous, next) {
-        (Some((from, a)), Some((to, b))) => {
+        (Some((from, a, curve)), Some((to, b))) => {
+            if a == b || curve.is_some_and(TimingCurve::is_hold) {
+                return Some(a);
+            }
             let t = f64::from(frame - from) / f64::from(to - from);
+            let eased = curve.and_then(|curve| curve.eased(t));
+            let t = eased.unwrap_or(t);
             // Opposite-signed values may have a nonrepresentable difference.
             let value = if a.is_sign_negative() == b.is_sign_negative() {
                 (b - a).mul_add(t, a)
+            } else if eased.is_some() {
+                a.mul_add(1.0 - t, b * t)
             } else {
                 // Integer distance weights preserve exact zero crossings such as 1 → -2.
                 let left = a * f64::from(to - frame);
@@ -517,7 +766,7 @@ fn sample(
             };
             Some(value.clamp(a.min(b), a.max(b)))
         }
-        (Some((_, value)), None) | (None, Some((_, value))) => Some(value),
+        (Some((_, value, _)), None) | (None, Some((_, value))) => Some(value),
         (None, None) => None,
     }
 }
@@ -890,6 +1139,98 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(doc.at_frame(1).unwrap().inspect()["layers"][0]["x"], 0.0);
+    }
+
+    #[test]
+    fn outgoing_easing_matches_sampled_reference_positions() {
+        for (curve, positions) in [
+            (
+                json!("ease-in"),
+                [26.916079925513657, 50.84191940389838, 81.18650548902977],
+            ),
+            (
+                json!("ease-out"),
+                [46.81349451097021, 77.15808059610163, 101.08392007448634],
+            ),
+            (json!("ease-in-out"), [31.0, 64.0, 97.0]),
+            (json!("hold"), [16.0, 16.0, 16.0]),
+            (
+                json!([0.7, 0, 0.85, 1]),
+                [20.587619569169437, 37.08872461082512, 71.65329002274514],
+            ),
+        ] {
+            let mut doc = document();
+            doc.edit(&[
+                timeline(),
+                json!({"op":"set_key","id":"badge","frame":3,"x":8,"scale_x":1,"easing":{"x":curve}}),
+                json!({"op":"set_key","id":"badge","frame":7,"y":20}),
+                json!({"op":"set_key","id":"badge","frame":15,"x":104,"scale_x":-2}),
+            ]).unwrap();
+            for (frame, expected) in [6, 9, 12].into_iter().zip(positions) {
+                let layer = &doc.sample_frame(frame).unwrap()["layers"][0];
+                let x = layer["x"].as_f64().unwrap();
+                assert!(
+                    (x + 8.0 - expected).abs() < 1e-8,
+                    "{curve}: frame {frame}: {x}"
+                );
+                assert_eq!(layer["y"], 20.0);
+            }
+            let layer = &doc.sample_frame(7).unwrap()["layers"][0];
+            assert_eq!(layer["motion"]["scale_x"], 0.0);
+            assert_eq!(layer["visible"], false);
+            assert_eq!(doc.sample_frame(0).unwrap()["layers"][0]["x"], 8.0);
+            assert_eq!(doc.sample_frame(15).unwrap()["layers"][0]["x"], 104.0);
+        }
+    }
+
+    #[test]
+    fn easing_edits_merge_remove_and_validate_atomically() {
+        let mut doc = document();
+        doc.edit(&[
+            timeline(),
+            json!({"op":"set_key","id":"badge","frame":3,"x":8,"y":9,"easing":{"x":"ease-in","y":"ease-out"}}),
+            json!({"op":"set_key","id":"badge","frame":3,"x":10}),
+            json!({"op":"set_key","id":"badge","frame":3,"easing":{"y":"hold"}}),
+        ]).unwrap();
+        let saved = doc.inspect();
+        assert_eq!(
+            saved["layers"][0]["keyframes"][0],
+            json!({"frame":3,"x":10.0,"y":9.0,"easing":{"x":"ease-in","y":"hold"}})
+        );
+        let reopened: Document = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(reopened.inspect(), saved);
+        for (frame, easing) in [
+            (3, json!({"x":"unknown"})),
+            (3, json!({"x":[0,0,1.01,1]})),
+            (3, json!({"x":[0,0,1]})),
+            (3, json!({"x":null})),
+            (3, json!(null)),
+            (3, json!({"width":"hold"})),
+            (3, json!({"rotation":"linear"})),
+            (4, json!({"x":"hold"})),
+        ] {
+            assert!(
+                doc.edit(&[
+                    json!({"op":"set_key","id":"badge","frame":3,"x":11}),
+                    json!({"op":"set_key","id":"badge","frame":frame,"easing":easing}),
+                ])
+                .is_err(),
+                "{easing}"
+            );
+            assert_eq!(doc.inspect(), saved);
+        }
+        let mut malformed = saved.clone();
+        malformed["layers"][0]["keyframes"][0]["easing"]["scale_x"] = json!("hold");
+        assert!(serde_json::from_value::<Document>(malformed).is_err());
+        doc.edit(&[
+            json!({"op":"remove_key","id":"badge","frame":3,"property":"y"}),
+            json!({"op":"set_key","id":"badge","frame":3,"easing":{"x":"linear"}}),
+        ])
+        .unwrap();
+        assert_eq!(
+            doc.inspect()["layers"][0]["keyframes"][0],
+            json!({"frame":3,"x":10.0})
+        );
     }
 
     #[test]

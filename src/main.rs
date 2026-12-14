@@ -635,11 +635,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     false,
                 )
             }));
+            options.push(option("ease", "preset-or-cubic-bezier", false));
+            options.push(option("easing", "channel-easing-json-object", false));
             (
                 vec![layer()],
                 options,
-                "ID --frame N [--x X] [--y Y] [--opacity 0..1] [--rotation DEGREES] [--scale-x RATIO] [--scale-y RATIO] [--anchor-x X] [--anchor-y Y]",
-                "scene.json badge --frame 3 --x 8 --y 12 --rotation 90 --scale-x -1".into(),
+                "ID --frame N [--x X] [--y Y] [--opacity 0..1] [--rotation DEGREES] [--scale-x RATIO] [--scale-y RATIO] [--anchor-x X] [--anchor-y Y] [--ease CURVE | --easing JSON]",
+                "scene.json badge --frame 3 --x 8 --y 12 --rotation 90 --scale-x -1 --ease ease-out".into(),
             )
         }
         "remove-key" => (
@@ -1167,6 +1169,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "set-key" => {
             description["minimum_edit_options"] = json!(1);
+            description["mutually_exclusive"] = json!(["--ease", "--easing"]);
+            description["easing"] = video::easing_help();
             description["key_properties"] = json!(
                 video::KEY_PROPERTIES
                     .iter()
@@ -1174,7 +1178,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     .collect::<Vec<_>>()
             );
             description["behavior"] = json!(
-                "Sets or merges properties on a zero-based frame. Positions use layer coordinates before the existing transform. Each keyed channel interpolates linearly and holds its first and last values. Other channels use the base layer values."
+                "Sets or merges properties on a zero-based frame. Positions use layer coordinates before the existing transform. Each channel uses the current key’s easing until its next key. Linear is the default. Before the first key and after the last key, values hold. Other channels use the base layer values."
             );
             description["motion"] = json!({
                 "rotation":"Unwrapped clockwise degrees. Default 0.",
@@ -1183,13 +1187,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "order":"Scale then rotate around the anchor, then apply the existing base transform."
             });
             description["batch_example"] = json!([
-                {"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1},
+                {"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1,"easing":{"x":"ease-in","y":"hold"}},
                 {"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6}
             ]);
         }
         "remove-key" => {
             description["behavior"] = json!(
-                "Removes the whole key at the frame unless --property names one channel. Scale and anchor property names accept hyphens or underscores."
+                "Removes the whole key at the frame unless --property names one channel. Scale and anchor property names accept hyphens or underscores. Removing a channel also removes its easing."
             );
             description["batch_example"] = json!([
                 {"op":"remove_key","id":"badge","frame":15,"property":"scale_x"}
@@ -1356,7 +1360,7 @@ fn help(workspace: Workspace) -> Value {
     }
     if workspace.supports_timeline() {
         help["timeline_options"] = json!(
-            "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale and anchor. Use sample or render --frame N to evaluate the result. Use render --format apng or sequence for a frame range. Default inspect and exports use the base artwork."
+            "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale and anchor. Add --ease or --easing to change interpolation independently by channel. Use sample or render --frame N to evaluate the result. Use render --format apng or sequence for a frame range. Default inspect and exports use the base artwork."
         );
     }
     if workspace == Workspace::Video {
@@ -1454,8 +1458,10 @@ fn props(args: &[String]) -> Result<Value> {
             return Err(format!("Repeated --{k}"));
         }
         p[key] = match k {
-            "fill" | "fill-rule" | "stroke" | "d" | "name" | "blend" | "property" => json!(v),
-            "gradient" | "stroke-style" => {
+            "fill" | "fill-rule" | "stroke" | "d" | "name" | "blend" | "property" | "ease" => {
+                json!(v)
+            }
+            "gradient" | "stroke-style" | "easing" => {
                 let object = serde_json::from_str::<Value>(v)
                     .map_err(|error| format!("Invalid --{k} JSON: {error}"))?;
                 if !object.is_object() {
@@ -1652,6 +1658,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("set-timeline", flags) => props(flags)?,
         ("set-key" | "remove-key", [id, flags @ ..]) => {
             let mut properties = props(flags)?;
+            if op == "set-key" {
+                video::apply_ease_shorthand(&mut properties)?;
+            }
             if op == "remove-key"
                 && let Some(property) = properties["property"].as_str()
             {

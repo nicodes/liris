@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e2d9c933d37a880904f62bec72b8dbf8b1480c7b7e3bbfc110efa489e6081478 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a5f0430ed9276c9d1a391cce1495d2d79a2d67495c4dea43aa97f8f88b141722 -->
 
 # Liris
 
@@ -262,7 +262,7 @@ liris video remove-key scene.json badge --frame 15 --property opacity
 liris video undo scene.json
 ```
 
-At frame 9 the badge is at (56,36) with opacity 0.625. Each channel interpolates linearly between its own keys and holds the closest value beyond them. A channel without keys uses its base value. X and Y use the layer's local coordinates before its transform. The CLI accepts opacity from 0 to 1. Studio displays it as a percentage.
+At frame 9 the badge is at (56,36) with opacity 0.625. By default, each channel interpolates linearly between its own keys and holds the closest value beyond them. A channel without keys uses its base value. X and Y use the layer's local coordinates before its transform. The CLI accepts opacity from 0 to 1. Studio displays it as a percentage.
 
 Use `set-key` to change one or more channels on a frame. Omit `--property` from `remove-key` to remove all keys for the layer at that frame. Set a rate from 1 to 240 fps, including fractional rates such as 29.97, and a length from 1 to 1,000,000 frames. Shortening a timeline past a key fails. Frame count and key indices stay fixed when changing only the rate.
 
@@ -284,6 +284,23 @@ The CLI takes scale ratios. A value of 1 keeps the original size, a negative val
 Use `--anchor-x` and `--anchor-y` to set pivot offsets in local document units from the layer's sampled X and Y. The defaults are half the layer's width and height. For an imported path these dimensions can describe its SVG viewport. The animation scales and then rotates around the pivot before applying existing layer and group transforms.
 
 To remove just the horizontal scale key, use `liris video remove-key scene.json badge --frame 15 --property scale-x`. In JSON batches, use `scale_x`, `scale_y`, `anchor_x` and `anchor_y` alongside `rotation`. Editing one property leaves the other keys on that frame intact.
+
+### Control timing between keyframes
+
+In Studio, select the layer in Video, move to the first key or a frame between the two keys and open **Easing**. Choose a channel and check the frame range above the curve. Choose a preset or enter two control points for a custom curve. The graph and artwork preview your changes. Select **Apply easing** to use the new timing in playback and exports.
+
+Easing applies from a key to the next key on that same property. For example, you can hold rotation until frame 15 while the position moves smoothly from frame 3. Other properties keep their own timing.
+
+```sh
+liris video set-key scene.json badge --frame 3 --x 8 --y 12 --ease ease-in-out
+liris video set-key scene.json badge --frame 3 --easing '{"rotation":"hold","opacity":[0.7,0,0.85,1]}'
+liris video sample scene.json --frame 6
+liris video render scene.json timed.png --format apng
+```
+
+Use `--ease` for all values supplied by the same command. Use `--easing` instead for a map of specific channels. A map can also update an existing key without resending its value. Use the same `easing` object in a `set_key` batch edit. Omitting a curve preserves its current setting. Setting `linear` clears it. Removing a key removes its outgoing curve.
+
+Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]` between 0 and 1. The horizontal axis represents elapsed time and the vertical axis represents progress toward the next value.
 
 ### Export an animation
 

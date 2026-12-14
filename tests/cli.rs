@@ -6101,3 +6101,183 @@ fn video_transform_keys_sample_independently_and_compose_with_base_matrix() {
         assert_eq!(fs::read(&path).unwrap(), before);
     }
 }
+
+#[test]
+fn video_easing_edits_target_sparse_channels_and_preserve_key_history() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("video", args);
+    let help = video(&["describe", "set-key"]);
+    assert_eq!(help["mutually_exclusive"], json!(["--ease", "--easing"]));
+    assert_eq!(
+        help["easing"]["presets"],
+        json!(["linear", "hold", "ease-in", "ease-out", "ease-in-out"])
+    );
+    assert!(
+        help["easing"]["channels"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("anchor_y"))
+    );
+    video(&["new", PROJECT, "--width", "144", "--height", "96"]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"badge","kind":"rectangle","x":4,"y":3,"width":16,"height":12,"fill":"#d91864"},
+        {"op":"set_timeline","fps":12,"frames":10},
+        {"op":"set_key","id":"badge","frame":4,"y":21},
+        {"op":"set_key","id":"badge","frame":8,"x":84,"rotation":180}
+    ]"##,
+    ]);
+    workspace.ok(&[
+        "set-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "0",
+        "--x",
+        "20",
+        "--rotation",
+        "0",
+        "--ease",
+        "hold",
+        "--if-revision",
+        "1",
+    ]);
+    let sample = |frame| video(&["sample", PROJECT, "--frame", frame]);
+    let x = |frame| sample(frame)["layers"][0]["x"].as_f64().unwrap();
+    let easing = || video(&["inspect", PROJECT, "badge"])["keyframes"][0]["easing"].clone();
+    assert_eq!(easing(), json!({"x":"hold","rotation":"hold"}));
+    assert_eq!(x("4"), 20.0);
+    assert_eq!(x("8"), 84.0);
+    assert_eq!(sample("4")["layers"][0]["y"].as_f64(), Some(21.0));
+
+    video(&[
+        "set-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "0",
+        "--easing",
+        r#"{"x":[0,0,1,0]}"#,
+        "--if-revision",
+        "2",
+    ]);
+    let key = easing();
+    assert_eq!(
+        key["x"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(Value::as_f64)
+            .collect::<Vec<_>>(),
+        [Some(0.0), Some(0.0), Some(1.0), Some(0.0)]
+    );
+    assert_eq!(key["rotation"], "hold");
+    assert!((x("4") - 28.0).abs() < 1e-8);
+    assert_eq!(
+        sample("4")["layers"][0]["motion"]["rotation"].as_f64(),
+        Some(0.0)
+    );
+
+    video(&[
+        "set-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "0",
+        "--x",
+        "12",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(easing(), key);
+    assert!((x("4") - 21.0).abs() < 1e-8);
+    video(&[
+        "set-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "0",
+        "--rotation",
+        "0",
+        "--ease",
+        "[0,0,1,0]",
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(easing()["rotation"], key["x"]);
+    assert!(
+        (sample("4")["layers"][0]["motion"]["rotation"]
+            .as_f64()
+            .unwrap()
+            - 22.5)
+            .abs()
+            < 1e-8
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for flags in [
+        &["--ease", "hold"][..],
+        &[
+            "--ease",
+            "hold",
+            "--easing",
+            r#"{"x":"linear"}"#,
+            "--x",
+            "3",
+        ],
+        &["--ease", "bad", "--x", "3"],
+        &["--ease", "[0,0,1]", "--x", "3"],
+        &["--ease", "[0,2,1,1]", "--x", "3"],
+        &["--easing", "[]"],
+        &["--easing", r#"{"y":"hold"}"#],
+        &["--easing", r#"{"anchor-z":"hold"}"#],
+        &["--easing", r#"{"x":null}"#],
+        &["--easing", r#"{"x":"linear"}"#, "--if-revision", "4"],
+    ] {
+        let mut args = vec!["set-key", PROJECT, "badge", "--frame", "0"];
+        args.extend_from_slice(flags);
+        fail(&args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    let batch = r#"[{"op":"set_key","id":"badge","frame":0,"easing":{"x":"linear"}},{"op":"set_key","id":"badge","frame":4,"easing":{"rotation":"hold"}}]"#;
+    fail(&["apply", PROJECT, batch]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    video(&[
+        "set-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "0",
+        "--easing",
+        r#"{"x":"linear"}"#,
+        "--if-revision",
+        "5",
+    ]);
+    assert!(easing().get("x").is_none());
+    assert_eq!(x("4"), 48.0);
+    video(&[
+        "remove-key",
+        PROJECT,
+        "badge",
+        "--frame",
+        "0",
+        "--property",
+        "rotation",
+        "--if-revision",
+        "6",
+    ]);
+    assert!(
+        video(&["inspect", PROJECT, "badge"])["keyframes"][0]
+            .get("easing")
+            .is_none()
+    );
+    video(&["undo", PROJECT, "--if-revision", "7"]);
+    assert_eq!(easing()["rotation"], key["x"]);
+    video(&["undo", PROJECT, "--if-revision", "8"]);
+    assert!((x("4") - 21.0).abs() < 1e-8);
+}

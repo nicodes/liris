@@ -205,15 +205,15 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
         .filter(|layer| !hidden.contains(layer.id.as_str()))
     {
         for channel in KeyProperty::ALL {
-            let mut previous: Option<(u32, f64)> = None;
+            let mut previous: Option<(u32, f64, bool)> = None;
             for key in &layer.keyframes {
                 let Some(value) = channel.get(key) else {
                     continue;
                 };
-                if let Some((start, prior)) = previous
+                if let Some((start, prior, held)) = previous
                     && prior != value
                 {
-                    let begin = (start + 1).max(from + 1);
+                    let begin = (if held { key.frame } else { start + 1 }).max(from + 1);
                     let end = key.frame.min(to);
                     if begin <= end {
                         changes[(begin - from) as usize..=(end - from) as usize].fill(true);
@@ -222,7 +222,11 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
                 if key.frame >= to {
                     break;
                 }
-                previous = Some((key.frame, value));
+                previous = Some((
+                    key.frame,
+                    value,
+                    channel.easing(key).is_some_and(|curve| curve.is_hold()),
+                ));
             }
         }
     }
@@ -476,6 +480,30 @@ mod tests {
         for frame in 3..=15 {
             reader.next_frame(&mut rgba).unwrap();
             assert_eq!(rgba.chunks_exact(4).any(|pixel| pixel[3] > 0), frame != 7);
+        }
+    }
+
+    #[test]
+    fn hold_easing_only_adds_an_apng_frame_at_the_next_key() {
+        let mut doc = Document::new(24, 24).unwrap();
+        doc.edit(&[
+            json!({"op":"create","kind":"rectangle","id":"badge","x":2,"y":4,"width":16,"height":12,"fill":"#ff6535"}),
+            json!({"op":"set_timeline","fps":12,"frames":24}),
+            json!({"op":"set_key","id":"badge","frame":3,"opacity":1,"easing":{"opacity":"hold"}}),
+            json!({"op":"set_key","id":"badge","frame":15,"opacity":0}),
+        ]).unwrap();
+        let bytes = doc.render_apng(AnimationOptions::default(), 0).unwrap();
+        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+        assert_eq!(reader.info().animation_control.unwrap().num_frames, 2);
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        for (numerator, denominator, visible) in [(5, 4, true), (3, 4, false)] {
+            reader.next_frame(&mut rgba).unwrap();
+            let control = reader.info().frame_control.unwrap();
+            assert_eq!(
+                (control.delay_num, control.delay_den),
+                (numerator, denominator)
+            );
+            assert_eq!(rgba.chunks_exact(4).any(|pixel| pixel[3] > 0), visible);
         }
     }
 

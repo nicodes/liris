@@ -57,7 +57,7 @@ pub use sculpt::{
     SCULPT_TEXTURE_MAX_TILE, SculptRenderOptions, TexturePlacement, is_valid_sculpt_material_name,
 };
 pub use timeline::VideoAudioRange;
-use timeline::{KeyProperty, Keyframe, Timeline};
+use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "DocumentData")]
@@ -463,6 +463,8 @@ enum Change {
         anchor_x: Option<f64>,
         #[serde(default, deserialize_with = "present")]
         anchor_y: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        easing: Option<Box<KeyEasing>>,
     },
     RemoveKey {
         id: String,
@@ -1041,6 +1043,7 @@ impl Document {
                 scale_y,
                 anchor_x,
                 anchor_y,
+                easing,
             } => {
                 self.set_key(
                     &id,
@@ -1054,6 +1057,7 @@ impl Document {
                         scale_y,
                         anchor_x,
                         anchor_y,
+                        easing,
                     },
                 )?;
             }
