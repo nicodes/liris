@@ -13,8 +13,10 @@ mod boolean;
 mod bounded_output;
 mod bounds;
 mod color_tokens;
+pub use color_tokens::{
+    COLOR_EXPORT_MAX_BYTES, ColorFormat, MAX_COLOR_MODE_VALUES, MAX_COLOR_MODES,
+};
 use color_tokens::{ColorMode, ColorToken, PaintField};
-pub use color_tokens::{MAX_COLOR_MODE_VALUES, MAX_COLOR_MODES};
 mod docs;
 mod gradient;
 mod groups;

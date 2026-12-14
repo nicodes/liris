@@ -8041,3 +8041,56 @@ fn studio_canvas_color_modes_apply_project_wide_and_roll_back_invalid_batch() {
         .assert_status(409);
     assert_eq!(studio.get("/state").json(), after);
 }
+
+#[test]
+fn studio_canvas_palette_exports_match_cli_and_are_revision_guarded() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "Palette Study"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_color","id":"accent","name":"Brand / Accent","value":"#010203"},
+                {"op":"add_color_mode","id":"dark","name":"Dark"},
+                {"op":"set_color","id":"accent","value":"#aabbcc","mode":"dark"}
+            ]}),
+        )
+        .assert_status(200);
+    let before = studio.get("/state").json();
+    for (path, format, media) in [
+        ("colors.json", "dtcg", "application/json"),
+        ("colors.css", "css", "text/css; charset=utf-8"),
+    ] {
+        let result = studio.get(&format!("/{path}?revision=1&collection=Brand+Kit"));
+        result.assert_status(200);
+        assert!(result.headers.contains(&format!("content-type: {media}")));
+        assert!(result.headers.contains(&format!("palette-study-{path}")));
+        let cli = workspace
+            .liris()
+            .args([
+                "canvas",
+                "export-colors",
+                "main.json",
+                "-",
+                "--format",
+                format,
+                "--collection",
+                "Brand Kit",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(result.body, cli.stdout);
+    }
+    studio.get("/colors.css?revision=0").assert_status(409);
+    studio.get("/colors.json").assert_status(400);
+    studio
+        .get("/colors.json?revision=1&collection=one&collection=two")
+        .assert_status(400);
+    assert_eq!(studio.get("/state").json(), before);
+}

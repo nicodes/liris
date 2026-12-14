@@ -1831,3 +1831,7 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .project-color-modes{display:grid;gap:8px;padding:0 0 10px;border-bottom:1px solid var(--line)}
 .project-color-modes .project-color-actions{margin-top:0}
 .project-color-modes .project-color-pair:has(> :only-child){grid-template-columns:minmax(0,1fr)}
+
+#project-color-export{margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+#project-color-export p{margin:5px 0;font-size:11px;line-height:1.4;overflow-wrap:anywhere}
+#project-color-export .project-color-actions{margin-bottom:0}

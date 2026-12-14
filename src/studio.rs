@@ -77,6 +77,7 @@ const GIF: &str = "image/gif";
 const MOV: &str = "video/quicktime";
 const WAV: &str = "audio/wav";
 const HTML: &str = "text/html; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
 const INDEX: &[u8] = include_bytes!("../studio/index.html");
 type Reply = Response<Full<Bytes>>;
 type ApiResult<T> = Result<T, ApiError>;
@@ -373,6 +374,7 @@ pub(super) fn help() -> Value {
         "GET [PROJECT_PREFIX]/export.png with optional revision, board, frame, scale and background query options. A supplied revision must match the current project revision."
     );
     help["color_tokens"] = crate::canvas::color_help();
+    help["palette_export"] = crate::canvas::palette_help();
     help["prototype"] = crate::canvas::prototype_help();
     help["prototype_export"] = crate::canvas::prototype_export_help();
     help["linked_clips"] = json!({
@@ -999,6 +1001,38 @@ impl Studio {
         let filename = export_filename(&info.filename, sheet_suffix, extension);
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(media, body, &filename)
+    }
+
+    fn export_colors(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        collection: Option<&str>,
+        format: liris::ColorFormat,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let (media, suffix) = match format {
+            liris::ColorFormat::Dtcg => (JSON, "-colors.json"),
+            liris::ColorFormat::Css => (CSS, "-colors.css"),
+        };
+        let bytes = snapshot
+            .document
+            .export_colors(
+                format,
+                collection.unwrap_or(crate::canvas::DEFAULT_COLLECTION),
+            )
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(media, body, &export_filename(&info.filename, None, suffix))
     }
 
     fn export_prototype_html(
@@ -1917,25 +1951,31 @@ struct BeatQuery {
     fields: BTreeMap<String, String>,
 }
 
-fn parse_prototype_export(query: Option<&str>) -> ApiResult<(u64, Option<String>)> {
+fn parse_named_export(
+    query: Option<&str>,
+    operation: &str,
+    option: &str,
+) -> ApiResult<(u64, Option<String>)> {
     let invalid = || {
-        ApiError::invalid("Prototype export requires revision=N and accepts optional start=BOARD")
+        ApiError::invalid(format!(
+            "{operation} requires revision=N and accepts optional {option}"
+        ))
     };
     let mut revision = None;
-    let mut start = None;
+    let mut named = None;
     for pair in query.ok_or_else(invalid)?.split('&') {
         let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
-        let key = decode_form_query_field(key, "prototype export")?;
-        let value = decode_form_query_field(value, "prototype export")?;
+        let key = decode_form_query_field(key, operation)?;
+        let value = decode_form_query_field(value, operation)?;
         match key.as_str() {
             "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
                 revision = Some(value.parse().map_err(|_| invalid())?);
             }
-            "start" if start.is_none() && !value.is_empty() => start = Some(value),
+            key if key == option && named.is_none() && !value.is_empty() => named = Some(value),
             _ => return Err(invalid()),
         }
     }
-    Ok((revision.ok_or_else(invalid)?, start))
+    Ok((revision.ok_or_else(invalid)?, named))
 }
 
 fn parse_beat_query(query: Option<&str>) -> ApiResult<BeatQuery> {
@@ -2814,10 +2854,7 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/app.js"),
             "text/javascript; charset=utf-8",
         ),
-        "/style.css" => (
-            include_bytes!("../studio/style.css"),
-            "text/css; charset=utf-8",
-        ),
+        "/style.css" => (include_bytes!("../studio/style.css"), CSS),
         "/icons.svg" => (include_bytes!("../studio/icons.svg"), SVG),
         "/inter.woff2" => (include_bytes!("../studio/inter.woff2"), "font/woff2"),
         "/mono.woff2" => (include_bytes!("../studio/mono.woff2"), "font/woff2"),
@@ -3039,8 +3076,33 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return blocking(move || studio.mesh(project.as_deref(), revision, obj, slot))
                     .await;
             }
+            if let Some(format) = match endpoint {
+                "colors.json" => Some(liris::ColorFormat::Dtcg),
+                "colors.css" => Some(liris::ColorFormat::Css),
+                _ => None,
+            } {
+                let (revision, collection) =
+                    parse_named_export(parts.uri.query(), "Color export", "collection")?;
+                let slot = Arc::clone(&studio.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another document. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.export_colors(
+                        project.as_deref(),
+                        revision,
+                        collection.as_deref(),
+                        format,
+                        slot,
+                    )
+                })
+                .await;
+            }
             if endpoint == "prototype.html" {
-                let (revision, start) = parse_prototype_export(parts.uri.query())?;
+                let (revision, start) =
+                    parse_named_export(parts.uri.query(), "Prototype export", "start")?;
                 let slot = Arc::clone(&studio.png_exports)
                     .try_acquire_owned()
                     .map_err(|_| {

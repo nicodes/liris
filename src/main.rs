@@ -946,6 +946,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "OUTPUT.html|- [--start BOARD]",
             "drawing.json preview.html --start main".into(),
         ),
+        "export-colors" => (
+            vec![argument("output","json-css-file-or-stdout",true)],
+            vec![option("format","dtcg|css",false),option("collection","string",false)],
+            "OUTPUT.json|OUTPUT.css|- [--format dtcg|css] [--collection NAME]",
+            "drawing.json palette.css --collection Project".into(),
+        ),
         "colors" => (vec![],vec![],"","drawing.json".into()),
         "add-color" => (
             vec![argument("id","new-color-token-id",true)],
@@ -1544,6 +1550,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         | "add-color-mode" | "rename-color-mode" | "remove-color-mode" | "use-color-mode" => {
             description["color_tokens"] = canvas::color_help();
         }
+        "export-colors" => description["palette_export"] = canvas::palette_help(),
         "export-prototype" => {
             description["prototype_export"] = canvas::prototype_export_help();
         }
@@ -2553,6 +2560,7 @@ fn help(workspace: Workspace) -> Value {
         help["prototype"] = canvas::prototype_help();
         help["prototype_export"] = canvas::prototype_export_help();
         help["color_tokens"] = canvas::color_help();
+        help["palette_export"] = canvas::palette_help();
         help["coordinates"] =
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
@@ -3320,6 +3328,7 @@ fn run() -> Result<Option<Value>> {
             | "export-midi"
             | "export-stems"
             | "export-prototype"
+            | "export-colors"
     ) {
         // Option values may contain the literal text of a flag.
         (1..input.len())
@@ -3358,6 +3367,7 @@ fn run() -> Result<Option<Value>> {
         || matches!(
             op.as_str(),
             "export-prototype"
+                | "export-colors"
                 | "preview"
                 | "preview-edit"
                 | "lanes"
@@ -3443,6 +3453,7 @@ fn run() -> Result<Option<Value>> {
                 "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
                 "preview" => canvas::prototype_args(&snapshot, args).map(Some),
                 "export-prototype" => canvas::export_prototype(&snapshot, args),
+                "export-colors" => canvas::export_colors(&snapshot, args),
                 "export-otio" => video::InterchangeFormat::Otio.export(&snapshot, args),
                 "export-fcpxml" => video::InterchangeFormat::Fcpxml.export(&snapshot, args),
                 "export-midi" => BeatExport::Midi.export(&snapshot, args),

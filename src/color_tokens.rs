@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{Document, Layer, Shape, presentation, valid_hex_paint, valid_layer_id};
 
+mod export;
 mod modes;
+pub use export::{COLOR_EXPORT_MAX_BYTES, ColorFormat};
 
 use modes::BASE;
 pub(super) use modes::ColorMode;

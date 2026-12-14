@@ -84,6 +84,11 @@ function changeView(nextMode, nextId, method) {
     prototypeDownload = null
     prototypeDownloadMessage = null
   }
+  if (mode==='canvas' && nextMode!=='canvas') {
+    colorExportRequest?.abort()
+    colorExportRequest=undefined
+    colorExportStatus=''
+  }
   cancelCanvasFrameResize()
   clearOnionPreview()
   const onionPopover = $('#onion-options')
@@ -3420,7 +3425,7 @@ function colorModeControls(modes,active) {
         <button type="button" id="project-color-mode-discard" data-action="project-color-mode-discard">Cancel</button>
         ${stale?'<button type="button" id="project-color-mode-review" data-action="project-color-mode-review">Review latest</button>':''}
       </div>
-      ${stale?`<p class="muted">${subject?'Saved name '+escape(subject.name)+'. ':''}The project changed. Review before saving.</p>`:''}
+      ${stale?`<p class="muted">${subject?'Saved name '+escape(subject.name)+'. ':''}${!adding&&!subject?'This mode was removed. Cancel to discard the draft.':'The project changed. Review before saving.'}</p>`:''}
     </form>`:''}
   </div>`
 }
@@ -3555,6 +3560,70 @@ function missingProjectColorDrafts(colors = projectColors()) {
       draft.token && !ids.has(draft.token)).map(([key])=>key)}
 }
 
+let colorExportOpen=false, colorExportCollection='', colorExportStatus='', colorExportRequest
+function colorExportPanel(hasColors) {
+  return `<details id="project-color-export" ${colorExportOpen?'open':''}>
+    <summary>Export colors</summary>
+    <p class="muted">Download all saved color modes as DTCG JSON or CSS custom properties.</p>
+    <label class="project-color-field">Collection name<input id="project-color-collection" value="${escape(colorExportCollection)}" placeholder="Project"></label>
+    <div class="project-color-actions">
+      <button type="button" id="project-color-export-json" data-action="project-color-export:json" ${!hasColors||colorExportRequest?'disabled':''}>Download JSON</button>
+      <button type="button" id="project-color-export-css" data-action="project-color-export:css" ${!hasColors||colorExportRequest?'disabled':''}>Download CSS</button>
+    </div>
+    ${hasColors?'':'<p class="muted">Add a project color to export.</p>'}
+    <p id="project-color-export-status" role="status" class="muted" ${colorExportStatus?'':'hidden'}>${escape(colorExportStatus)}</p>
+  </details>`
+}
+
+function syncColorExport(message) {
+  colorExportStatus=message
+  const status=$('#project-color-export-status')
+  if (status) {
+    status.textContent=message
+    status.hidden=!message
+  }
+  for (const format of ['json','css']) {
+    const button=$('#project-color-export-'+format)
+    if (button) button.disabled=Boolean(colorExportRequest)||!projectColors().length
+  }
+}
+
+async function downloadProjectColors(format) {
+  if (!['json','css'].includes(format) || mode!=='canvas' || busy || drag || colorExportRequest || !projectColors().length) return
+  const revision=doc.revision, request=new AbortController()
+  const query=new URLSearchParams({revision})
+  const collection=colorExportCollection.trim()
+  if (collection) query.set('collection',collection)
+  colorExportRequest=request
+  syncColorExport('Preparing download…')
+  let message=''
+  try {
+    const response=await fetch(projectPrefix+'/colors.'+format+'?'+query,{signal:request.signal})
+    if (!response.ok) {
+      const data=await response.json().catch(()=>null)
+      throw Error(response.status===409 ? 'The project changed. Download again from the latest revision.' :
+        (data?.error || `Could not export colors (HTTP ${response.status}).`))
+    }
+    const blob=await response.blob()
+    const disposition=response.headers.get('Content-Disposition') ?? ''
+    const mediaType=format==='json'?'application/json':'text/css'
+    const filename=new RegExp('filename="([a-z0-9][a-z0-9._-]*[.]'+format+')"','i').exec(disposition)?.[1]
+    if (blob.type.split(';')[0]!==mediaType || !blob.size || !/^attachment\b/i.test(disposition))
+      throw Error('Studio did not return a color palette file.')
+    if (!request.signal.aborted && mode==='canvas') {
+      if (doc.revision!==revision) throw Error('The project changed. Download again from the latest revision.')
+      saveDownload(blob,filename || 'project-colors.'+format)
+    }
+  } catch(error) {
+    if (!request.signal.aborted) message=error.message || 'Could not export colors.'
+  } finally {
+    if (colorExportRequest===request) {
+      colorExportRequest=undefined
+      syncColorExport(message)
+    }
+  }
+}
+
 function projectColorsInspector() {
   const colors = projectColors()
   const active=activeColorMode(), modes=projectColorModes()
@@ -3610,6 +3679,7 @@ function projectColorsInspector() {
       ${missing?'<p class="muted">This color was removed. Discard the draft before adding it again.</p>':''}
     </form>
     ${colors.length?projectColorBindingOptions(colors):''}
+    ${colorExportPanel(colors.length>0)}
     ${recovery.colors.length || recovery.links.length ? '<button type="button" data-action="project-color-discard-missing">Discard unavailable drafts</button>' : ''}
     <p id="project-color-status" class="muted" role="status" ${projectColorError?'':'hidden'}>${escape(projectColorError)}</p>
   </details>`
@@ -3617,7 +3687,15 @@ function projectColorsInspector() {
 
 function updateProjectColorDraft(input) {
   if (!input.closest('.canvas-colors')) return false
-  if (busy || mode !== 'canvas') return true
+  if (input.id==='project-color-collection') {
+    colorExportCollection=input.value
+    if (!colorExportRequest) syncColorExport('')
+    return true
+  }
+  if (busy || drag || mode !== 'canvas') {
+    if (input.id==='project-color-mode') input.value=activeColorMode()
+    return true
+  }
   if (input.id==='project-color-mode') {
     if (input.value!==activeColorMode()) saveProjectMode({op:'use_color_mode',id:input.value},doc.revision)
     return true
@@ -3723,6 +3801,7 @@ async function applyProjectColor(form, remove = false) {
 
 function projectColorAction(action,value,control) {
   if(mode!=='canvas'||busy)return
+  if(action==='project-color-export') {downloadProjectColors(value);return}
   if(action.startsWith('project-color-mode-')) {projectModeAction(action);return}
   const form=control.closest('form'), id=form?.dataset.id
   const draftKey=colorDraftKey(id,form?.dataset.mode)
@@ -14492,7 +14571,10 @@ function panels() {
   const adjustmentFocus = adjustmentForm ? focused.id || focused.value : null
   const hintFocus = focused?.id === 'video-keep-area' ? focused.id : focused?.closest('[data-video-hints], [data-video-path]') && focused.id
   const colorDetails = right.querySelector('.canvas-colors')
-  if (colorDetails) projectColorsOpen = colorDetails.open
+  if (colorDetails) {
+    projectColorsOpen = colorDetails.open
+    colorExportOpen=colorDetails.querySelector('#project-color-export')?.open ?? false
+  }
   const colorFocus = focused?.closest('.canvas-colors') && focused.id
   const prototypeDetails = right.querySelector('.canvas-prototype')
   if (prototypeDetails) prototypeSections.set(prototypeDetails.dataset.prototypeBoard,prototypeDetails.open)
@@ -16656,6 +16738,10 @@ function cliCommands(cli, filePath, shell) {
       command('boards'),
       ...typeExamples,
       command('fit-board', id, ...(savedFitSelection() ? ['--target', '@selection'] : []), '--if-revision', String(doc.revision)),
+      ...(projectColors().length ? [
+        command('export-colors', 'palette.json', '--collection', colorExportCollection.trim() || 'Project', '--if-revision', String(doc.revision)),
+        command('export-colors', 'palette.css', '--collection', colorExportCollection.trim() || 'Project', '--if-revision', String(doc.revision)),
+      ] : []),
       command('export-prototype', 'prototype.html', '--start', id, '--if-revision', String(doc.revision)),
       command('export', '-', '--board', id),
       render,
@@ -17357,7 +17443,7 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
-const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input:not(#canvas-frame-wrap), textarea, select:not(#video-link-clip,#canvas-frame-item-member,#canvas-frame-lines,#prototype-layer,#prototype-action,#prototype-target,#project-color-token,#project-color-layer,#project-color-field,#project-color-bind-token,#project-color-mode,#project-color-mode-from)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
+const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input:not(#canvas-frame-wrap,#project-color-collection), textarea, select:not(#video-link-clip,#canvas-frame-item-member,#canvas-frame-lines,#prototype-layer,#prototype-action,#prototype-target,#project-color-token,#project-color-layer,#project-color-field,#project-color-bind-token,#project-color-mode,#project-color-mode-from)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
 
 async function refresh() {
   if (busy || drag || videoPathDrag || polling || document.hidden || editingField()) return

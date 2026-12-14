@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 43c060ff9e02be331cad9624ccb9a5440a27f3c921220c38502627f03c66381d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6af165f135ca9959f8da605d443269c9bf87ad0f06c9dc7dc7e455e7f0aa2aee -->
 
 # Liris
 
@@ -410,6 +410,22 @@ liris canvas remove-color-mode tour.json muted
 A new mode copies Base unless you choose a source with `--from`. The copy is independent. New colors start with the same value in every mode. In `canvas colors`, `color_tokens` lists Base values, `color_modes` holds the extra palettes, `active_color_mode` identifies the current one, and `resolved` shows the active values by color ID.
 
 Without `--mode`, `set-color` edits the current value. Renaming a color affects all modes. Removing the active mode selects Base. Base keeps its name and cannot be removed. A project supports 32 extra modes and up to 32,768 values across them.
+
+### Export a palette
+
+In **Project colors → Export colors**, enter a collection name and download JSON or CSS. Both formats include all saved modes, with Base as the default. The collection name defaults to `Project`.
+
+```sh
+liris canvas export-colors tour.json palette.json --collection Brand
+liris canvas export-colors tour.json palette.css --collection Brand
+liris canvas export-colors tour.json - --format css
+```
+
+The file extension selects DTCG JSON or CSS. Use `--format dtcg` or `--format css` to choose explicitly. Standard output defaults to JSON. Pass `--if-revision N` to export the version you inspected.
+
+DTCG JSON stores solid sRGB colors. Slashes in display names create groups, so `Buttons/Primary` puts Primary inside Buttons. Extra modes use an extension. Readers that ignore it see Base. Use distinct names and avoid a name that doubles as a group path.
+
+CSS declares custom properties on `:root`. With the collection Brand, add `data-brand="Night"` to a container to apply the Night values. A color named `Buttons/Primary` becomes `--buttons-primary`. Duplicate CSS names get numeric suffixes. Each download is limited to 8 MiB.
 
 ## Render a PNG
 

@@ -197,6 +197,24 @@ impl Snapshot {
         store(path, svg.as_bytes(), false)?;
         Ok(svg.len())
     }
+    /// Writes a palette export without replacing an existing file.
+    pub fn write_colors(
+        &self,
+        path: &Path,
+        format: crate::ColorFormat,
+        collection: &str,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_colors(format, collection)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a portable prototype player without replacing an existing file.
     pub fn write_prototype_html(
         &self,

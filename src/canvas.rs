@@ -25,6 +25,7 @@ pub(super) const VERBS: &[&str] = &[
     "preview",
     "export-prototype",
     "colors",
+    "export-colors",
     "add-color",
     "set-color",
     "remove-color",
@@ -747,4 +748,78 @@ pub(super) fn color_change(verb: &str, args: &[String]) -> Result<Value> {
         }
         _ => Ok(data),
     }
+}
+
+pub(super) const DEFAULT_COLLECTION: &str = "Project";
+
+pub(super) fn palette_help() -> Value {
+    json!({
+        "formats":["dtcg","css"],
+        "default_collection":DEFAULT_COLLECTION,
+        "scope":"Exports all color modes with Base as the default. DTCG groups tokens by collection, then nests their slash-separated display names. CSS uses :root for Base and collection-specific data attributes for other modes.",
+        "routes":{
+            "dtcg":"GET [PROJECT_PREFIX]/colors.json?revision=N[&collection=NAME]",
+            "css":"GET [PROJECT_PREFIX]/colors.css?revision=N[&collection=NAME]"
+        },
+        "maximum_output_bytes":liris::COLOR_EXPORT_MAX_BYTES,
+        "output":"The target extension selects the format unless --format is supplied. Stdout defaults to DTCG.",
+        "file_response":["revision","output","bytes","format","collection"]
+    })
+}
+
+pub(super) fn export_colors(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    use std::io::Write as _;
+
+    let [target, flags @ ..] = args else {
+        return Err("Provide OUTPUT.json, OUTPUT.css or - for stdout".into());
+    };
+    if !flags.len().is_multiple_of(2) {
+        return Err("Provide a value for each color export option".into());
+    }
+    let mut format = None;
+    let mut collection = None;
+    for pair in flags.chunks_exact(2) {
+        match pair[0].as_str() {
+            "--format" if format.is_none() => {
+                format = Some(match pair[1].as_str() {
+                    "dtcg" => liris::ColorFormat::Dtcg,
+                    "css" => liris::ColorFormat::Css,
+                    _ => return Err("--format requires dtcg or css".into()),
+                })
+            }
+            "--collection" if collection.is_none() => collection = Some(pair[1].as_str()),
+            flag => return Err(format!("Unknown or repeated color export option {flag}")),
+        }
+    }
+    let collection = collection.unwrap_or(DEFAULT_COLLECTION);
+    let path = Path::new(target);
+    let format = match format {
+        Some(format) => format,
+        None if target == "-" => liris::ColorFormat::Dtcg,
+        None => match path.extension() {
+            Some(extension) if extension.eq_ignore_ascii_case("json") => liris::ColorFormat::Dtcg,
+            Some(extension) if extension.eq_ignore_ascii_case("css") => liris::ColorFormat::Css,
+            _ => {
+                return Err("Expected a .json or .css output path, or an explicit --format".into());
+            }
+        },
+    };
+    if target == "-" {
+        let bytes = snapshot.document.export_colors(format, collection)?;
+        std::io::stdout()
+            .lock()
+            .write_all(&bytes)
+            .map_err(|error| error.to_string())?;
+        return Ok(None);
+    }
+    let name = match format {
+        liris::ColorFormat::Dtcg => "dtcg",
+        liris::ColorFormat::Css => "css",
+    };
+    let bytes = snapshot
+        .write_colors(path, format, collection)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":name,"collection":collection}),
+    ))
 }

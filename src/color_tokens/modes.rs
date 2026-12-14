@@ -15,8 +15,8 @@ pub(super) const BASE: &str = "base";
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ColorMode {
-    id: String,
-    name: String,
+    pub(super) id: String,
+    pub(super) name: String,
     #[serde(deserialize_with = "read_values")]
     pub(super) values: BTreeMap<String, String>,
 }

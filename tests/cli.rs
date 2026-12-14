@@ -14267,3 +14267,62 @@ fn canvas_color_modes_list_and_apply_active_palette_with_guarded_history() {
     canvas(&["undo", PROJECT]);
     assert_eq!(colors()["resolved"], active["resolved"]);
 }
+
+#[test]
+fn canvas_palette_export_preserves_base_and_modes_in_json_and_css() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "50", "--height", "50"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"add_color","id":"accent","name":"Brand / Accent","value":"#010203"},
+        {"op":"add_color_mode","id":"dark","name":"Dark"},
+        {"op":"set_color","id":"accent","value":"#aabbcc","mode":"dark"},
+        {"op":"use_color_mode","id":"dark"}
+    ]"##,
+    ]);
+    assert_eq!(
+        canvas(&["describe", "export-colors"])["palette_export"]["default_collection"],
+        "Project"
+    );
+    let state = canvas(&["colors", PROJECT]);
+    let output = workspace
+        .workspace_command("canvas", &["export-colors", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let dtcg: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(dtcg["Project"]["Brand"]["Accent"].get("$value").is_some());
+    let saved = canvas(&[
+        "export-colors",
+        PROJECT,
+        "palette.CSS",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(saved["format"], "css");
+    let css = fs::read_to_string(workspace.0.join("palette.CSS")).unwrap();
+    assert!(css.contains(":root"));
+    assert!(css.contains("[data-project=\"Dark\"]"));
+    assert!(css.contains("#010203"));
+    assert!(css.contains("#aabbcc"));
+    for args in [
+        vec!["export-colors", PROJECT, "palette.CSS"],
+        vec!["export-colors", PROJECT, "stale.json", "--if-revision", "0"],
+        vec!["export-colors", PROJECT, "stale.json", "--format", "yaml"],
+    ] {
+        workspace.workspace_fails("canvas", &args);
+    }
+    assert!(!workspace.0.join("stale.json").exists());
+    assert_eq!(
+        fs::read_to_string(workspace.0.join("palette.CSS")).unwrap(),
+        css
+    );
+    assert_eq!(canvas(&["colors", PROJECT]), state);
+}
