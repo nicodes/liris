@@ -1,8 +1,9 @@
-use std::io::{self, Write};
-
 use serde::Serialize;
 
-use super::{Document, MAX_FILE_BYTES, png_render::PngPlan, timeline::KeyProperty};
+use super::{
+    Document, MAX_FILE_BYTES, bounded_output::LimitedOutput, png_render::PngPlan,
+    timeline::KeyProperty,
+};
 
 mod gif_export;
 pub use gif_export::{GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS};
@@ -155,7 +156,7 @@ impl Document {
         let holds = apng_holds(self, summary.from, summary.to, frame_delay);
         let stored_frames = holds.iter().map(|hold| hold.delays.len() as u32).sum();
 
-        let mut data = LimitedAnimation::new(APNG_MAX_BYTES, "APNG");
+        let mut data = LimitedOutput::new(APNG_MAX_BYTES, "APNG");
         let mut encoder = png::Encoder::new(&mut data, summary.width, summary.height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
@@ -314,54 +315,9 @@ fn delay_fraction(fps: f64) -> (u16, u16) {
     best
 }
 
-struct LimitedAnimation {
-    bytes: Vec<u8>,
-    limit: usize,
-    format: &'static str,
-}
-
-impl LimitedAnimation {
-    fn new(limit: u64, format: &'static str) -> Self {
-        Self {
-            bytes: Vec::new(),
-            limit: limit as usize,
-            format,
-        }
-    }
-}
-
-impl Write for LimitedAnimation {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let limit = self.limit;
-        let needed = self
-            .bytes
-            .len()
-            .checked_add(bytes.len())
-            .filter(|size| *size <= limit)
-            .ok_or_else(|| io::Error::other(format!("encoded {} exceeds 32 MiB", self.format)))?;
-        if needed > self.bytes.capacity() {
-            let capacity = self
-                .bytes
-                .capacity()
-                .saturating_mul(2)
-                .max(needed)
-                .min(limit);
-            self.bytes
-                .try_reserve_exact(capacity - self.bytes.len())
-                .map_err(io::Error::other)?;
-        }
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{Cursor, Write};
 
     use serde_json::json;
 
@@ -690,7 +646,7 @@ mod tests {
 
     #[test]
     fn bounded_writer_refuses_a_chunk_that_crosses_the_encoded_limit() {
-        let mut data = LimitedAnimation::new(APNG_MAX_BYTES, "APNG");
+        let mut data = LimitedOutput::new(APNG_MAX_BYTES, "APNG");
         data.bytes.resize(APNG_MAX_BYTES as usize - 1, 0);
         assert!(
             data.write_all(&[1, 2])

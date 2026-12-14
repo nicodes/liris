@@ -155,6 +155,26 @@ impl Snapshot {
         Ok(png.len())
     }
 
+    /// Writes an opaque JPEG artboard export without replacing an existing file.
+    pub fn write_jpeg(
+        &self,
+        path: &Path,
+        board: Option<&str>,
+        scale: u32,
+        background: Option<&str>,
+        quality: u8,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .render_jpeg(board, scale, background, quality)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes an APNG without replacing an existing file. Zero plays loops indefinitely.
     pub fn write_apng(
         &self,
@@ -1358,6 +1378,30 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("missing raster asset"));
+    }
+
+    #[test]
+    fn jpeg_snapshot_writes_once_and_invalid_requests_leave_no_file() {
+        let workspace = TestDirectory::new();
+        let project = ProjectFile::new(workspace.0.join("jpeg-render.json"));
+        let doc = Document::from_png(&raster_png(), "tile").unwrap();
+        let snapshot = project.create(doc).unwrap();
+        let out = workspace.0.join("tile.jpg");
+        let bytes = snapshot.document.render_jpeg(None, 1, None, 95).unwrap();
+        assert_eq!(
+            snapshot.write_jpeg(&out, None, 1, None, 95).unwrap(),
+            bytes.len()
+        );
+        assert_eq!(fs::read(&out).unwrap(), bytes);
+        assert!(matches!(
+            snapshot.write_jpeg(&out, None, 1, None, 80),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&out).unwrap(), bytes);
+        let invalid = workspace.0.join("error.jpg");
+        assert!(snapshot.write_jpeg(&invalid, None, 1, None, 0).is_err());
+        assert!(!invalid.exists());
+        assert_eq!(project.read().unwrap().revision, 0);
     }
 
     #[test]

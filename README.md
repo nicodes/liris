@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 577a160cfc258bce2deb1ddc45e7517d8efed2f67e50ccebf3859fde30e5b5bb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 37c4dcbaac4d48074418553c9240cd532b9ad656d52f303988dea2464239dd8f -->
 
 # Liris
 
@@ -199,6 +199,20 @@ In Studio open the arrow next to **Export SVG** to set PNG scale and background,
 
 The scaled raster can have up to 9,000,000 pixels, with neither dimension exceeding 16,384 pixels. The estimated raster surface budget is 128 MiB including isolated groups and masks. For hue, saturation, color and luminosity blends, extra compositing passes can cover up to 36 million pixels per frame, counting clipping separately. Encoded output is limited to 32 MiB. Use `liris draw describe render` to inspect the limits.
 
+## Render a JPEG
+
+In Draw, Canvas or Photo, open the arrow beside **Export SVG** and choose JPEG. In Video choose **Export image** and select JPEG to save the current frame. Set the quality and choose a solid color for transparent areas.
+
+```sh
+liris photo render lake.json lake.jpg --quality 90
+liris canvas render lake.json poster.jpeg --board main --scale 2 --background '#e8edfd'
+liris draw render lake.json preview.jpg --format jpeg --quality 75
+```
+
+The CLI recognizes `.jpg` and `.jpeg` regardless of case. Use `--format jpeg` with `-` for binary output on standard output. Set `--quality` to an integer from 1 through 100. Higher values generally preserve more detail and increase file size. The default is 90. The default background is white.
+
+JPEG uses lossy compression and flattens visible layers onto the background. Keep the project file for editing or choose PNG for transparency. The same scale and pixel limits apply to PNG and JPEG. JPEG output is limited to 32 MiB. For images you plan to reopen in Photo, the separate 16 MiB import and normalized asset limits also apply.
+
 ## Work with image layers in Photo
 
 In Studio choose **Open image** to create a project from JPEG, PNG or OpenRaster at its original dimensions. Choose **Place image** to add a JPEG or PNG layer at the upper left of the active artboard. You can then move, resize, rotate, hide or reorder the layer and adjust its opacity.
@@ -217,7 +231,7 @@ liris photo export montage.json montage.svg
 
 For a JPEG file, use `liris photo import portrait.json photo.jpg` or `liris photo place montage.json portrait photo.jpeg --x 0 --y 0`. Liris recognizes `.jpg` and `.jpeg` regardless of case. For JPEG data on standard input, use `-` with `--format jpeg`. Both import and placement also accept `--format jpg`.
 
-Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It applies EXIF orientation, including mirrored orientations, before placing the pixels. It stores a normalized PNG and discards the original metadata. Use images prepared for sRGB. CMYK, YCCK and embedded ICC profiles are unsupported. To export edited pixels, choose PNG or use OpenRaster for editable layers.
+Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It applies EXIF orientation, including mirrored orientations, before placing the pixels. It stores a normalized PNG and discards the original metadata. Use images prepared for sRGB. CMYK, YCCK and embedded ICC profiles are unsupported. To export edited pixels, choose PNG or JPEG, or use OpenRaster for editable layers.
 
 Use static 8-bit RGB or RGBA PNGs in sRGB. Liris treats untagged images as sRGB and rejects embedded ICC profiles, cICP tags and animation. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. Visible images together can use up to 36 million source pixels per render, counting each placement.
 
@@ -333,9 +347,10 @@ Choose `linear` for constant speed, `hold` to keep the first value until the nex
 
 ### Export an animation
 
-In Video choose **Export image** to download a still PNG, animated PNG (APNG) or animated GIF. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
+In Video choose **Export image** to download a still PNG or JPEG, animated PNG (APNG) or animated GIF. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
 
 ```sh
+liris video render scene.json frame-9.jpg --frame 9 --quality 95
 liris video render scene.json motion.png --format apng
 liris video render scene.json badge.gif --format gif --loop 2 --background '#ffffff'
 liris video render scene.json excerpt.png --format apng --from 6 --to 9 --scale 2 --background '#ffffff' --loop 3

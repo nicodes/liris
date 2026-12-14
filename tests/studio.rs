@@ -3730,3 +3730,88 @@ fn imports_and_places_jpeg_as_normalized_png_with_studio_guards() {
         .assert_status(200);
     studio.get(&asset_path).assert_status(404);
 }
+
+#[test]
+fn studio_jpeg_download_matches_cli_and_guards_revision_and_options() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "Mountains & Sky"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","id":"box","kind":"rectangle","x":0,"y":0,"width":15,"height":8,"fill":"#675432"},
+        {"op":"set_timeline","fps":30,"frames":2},
+        {"op":"set_key","id":"box","frame":1,"x":15}
+    ]})).assert_status(200);
+    let before = fs::read(&studio.project).unwrap();
+
+    let request = "revision=1&board=main&frame=1&quality=12&scale=2&background=%23335599";
+    let jpeg = studio.get(&format!("/export.jpg?{request}"));
+    jpeg.assert_status(200);
+    assert!(jpeg.headers.contains("content-type: image/jpeg"));
+    assert!(
+        jpeg.headers.contains("mountains-sky-main.jpg"),
+        "{}",
+        jpeg.headers
+    );
+    assert!(jpeg.body.starts_with(&[0xff, 0xd8]));
+    let cli = workspace
+        .liris()
+        .args([
+            "draw",
+            "render",
+            "main.json",
+            "-",
+            "--format",
+            "jpeg",
+            "--board",
+            "main",
+            "--frame",
+            "1",
+            "--quality",
+            "12",
+            "--scale",
+            "2",
+            "--background",
+            "#335599",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(jpeg.body, cli.stdout);
+
+    let default = studio.get("/export.jpg?revision=1");
+    default.assert_status(200);
+    assert_eq!(
+        default.body,
+        studio.get("/export.jpg?revision=1&quality=90").body
+    );
+    for query in [
+        "",
+        "?quality=50",
+        "?revision=1&revision=1",
+        "?revision=1&quality=0",
+        "?revision=1&quality=101",
+        "?revision=1&quality=%2B20",
+        "?revision=1&quality=40&%71uality=20",
+        "?revision=1&from=0",
+        "?revision=1&to=1",
+        "?revision=1&loop=1",
+        "?revision=1&background=bad",
+    ] {
+        studio
+            .get(&format!("/export.jpg{query}"))
+            .assert_status(400);
+    }
+    studio.get("/export.jpg?revision=0").assert_status(409);
+    studio
+        .get("/export.jpg?revision=1&board=missing")
+        .assert_status(404);
+    studio
+        .get("/export.jpg?revision=1&frame=2")
+        .assert_status(422);
+    studio.get("/export.png?frame=1").assert_status(200);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+}

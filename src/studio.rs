@@ -175,6 +175,13 @@ pub(super) fn help() -> Value {
             "cli_describe":["liris draw describe align","liris canvas describe distribute"]
         },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N",
+        "jpeg_export":{
+            "route":"GET [PROJECT_PREFIX]/export.jpg?revision=N[&quality=N&board=ID&scale=N&background=%23RRGGBB&frame=N]",
+            "media_type":JPEG,
+            "quality":crate::jpeg_cli::quality_info(),
+            "default_background":"#ffffff",
+            "maximum_bytes":liris::JPEG_MAX_BYTES
+        },
         "timeline_edits":{
             "route":"POST [PROJECT_PREFIX]/apply",
             "set_key_example":{"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6},
@@ -503,9 +510,11 @@ impl Studio {
         let snapshot = ProjectFile::new(path)
             .read()
             .map_err(ApiError::unavailable)?;
-        if let ImageSource::Animation { revision, .. } = options.source
-            && revision != snapshot.revision
-        {
+        let expected_revision = match options.source {
+            ImageSource::Frame { jpeg, .. } => jpeg.map(|(revision, _)| revision),
+            ImageSource::Animation { revision, .. } => Some(revision),
+        };
+        if expected_revision.is_some_and(|revision| revision != snapshot.revision) {
             return Err(ApiError::edit(ProjectError::Conflict {
                 current_revision: snapshot.revision,
             }));
@@ -516,18 +525,28 @@ impl Studio {
         }
         let background = options.background.as_deref();
         let (media, extension, bytes) = match options.source {
-            ImageSource::Frame(frame) => {
+            ImageSource::Frame { frame, jpeg } => {
                 let document = match frame {
                     Some(frame) => snapshot.document.at_frame(frame).map_err(render_error)?,
                     None => snapshot.document,
                 };
-                (
-                    PNG,
-                    ".png",
-                    document
-                        .render_png(board, options.scale, background)
-                        .map_err(render_error)?,
-                )
+                if let Some((_, quality)) = jpeg {
+                    (
+                        JPEG,
+                        ".jpg",
+                        document
+                            .render_jpeg(board, options.scale, background, quality)
+                            .map_err(render_error)?,
+                    )
+                } else {
+                    (
+                        PNG,
+                        ".png",
+                        document
+                            .render_png(board, options.scale, background)
+                            .map_err(render_error)?,
+                    )
+                }
             }
             ImageSource::Animation {
                 format,
@@ -1285,7 +1304,10 @@ impl AnimatedImage {
 }
 
 enum ImageSource {
-    Frame(Option<u32>),
+    Frame {
+        frame: Option<u32>,
+        jpeg: Option<(u64, u8)>,
+    },
     Animation {
         format: AnimatedImage,
         revision: u64,
@@ -1410,9 +1432,14 @@ fn parse_sculpt_png_query(query: Option<&str>) -> ApiResult<(u64, SculptRenderOp
 fn parse_image_query(
     query: Option<&str>,
     animation: Option<AnimatedImage>,
+    jpeg: bool,
 ) -> ApiResult<ImageOptions> {
     let animated = animation.is_some();
-    let media = animation.map_or("PNG", AnimatedImage::name);
+    let media = if jpeg {
+        "JPEG"
+    } else {
+        animation.map_or("PNG", AnimatedImage::name)
+    };
     let mut board = None;
     let mut frame = None;
     let mut scale = None;
@@ -1421,17 +1448,18 @@ fn parse_image_query(
     let mut from = None;
     let mut to = None;
     let mut loops = None;
+    let mut quality = None;
     if let Some(query) = query {
         for pair in query.split('&') {
-            let (key, value) = pair
-                .split_once('=')
-                .ok_or_else(|| ApiError::invalid("Expected PNG query keys and values"))?;
+            let (key, value) = pair.split_once('=').ok_or_else(|| {
+                ApiError::invalid(format!("Expected {media} query keys and values"))
+            })?;
             let key = percent_decode_str(key)
                 .decode_utf8()
-                .map_err(|_| ApiError::invalid("Invalid PNG query key"))?;
+                .map_err(|_| ApiError::invalid(format!("Invalid {media} query key")))?;
             let value = percent_decode_str(value)
                 .decode_utf8()
-                .map_err(|_| ApiError::invalid("Invalid PNG query value"))?;
+                .map_err(|_| ApiError::invalid(format!("Invalid {media} query value")))?;
             match key.as_ref() {
                 "board" if board.is_none() => {
                     if !Artboard::is_valid_id(&value) {
@@ -1446,7 +1474,7 @@ fn parse_image_query(
                     });
                     if scale.is_none() {
                         return Err(ApiError::invalid(format!(
-                            "PNG scale must be an integer from 1 to {PNG_MAX_SCALE}"
+                            "{media} scale must be an integer from 1 to {PNG_MAX_SCALE}"
                         )));
                     }
                 }
@@ -1454,14 +1482,16 @@ fn parse_image_query(
                     if !value.strip_prefix('#').is_some_and(|hex| {
                         hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
                     }) {
-                        return Err(ApiError::invalid("PNG background must use #RRGGBB"));
+                        return Err(ApiError::invalid(format!(
+                            "{media} background must use #RRGGBB"
+                        )));
                     }
                     background = Some(value.into_owned());
                 }
                 "frame" if !animated && frame.is_none() => {
                     frame = Some(crate::video::frame_number(&value).map_err(ApiError::invalid)?);
                 }
-                "revision" if animated && revision.is_none() => {
+                "revision" if (animated || jpeg) && revision.is_none() => {
                     revision = Some(
                         value
                             .parse::<u64>()
@@ -1471,6 +1501,14 @@ fn parse_image_query(
                                 ApiError::invalid("Expected a nonnegative integer revision")
                             })?,
                     );
+                }
+                "quality" if jpeg && quality.is_none() => {
+                    quality = Some(crate::jpeg_cli::quality(&value).map_err(ApiError::invalid)?);
+                }
+                "revision" | "quality" if jpeg => {
+                    return Err(ApiError::invalid(format!(
+                        "Repeated JPEG query key {key:?}"
+                    )));
                 }
                 "from" if animated && from.is_none() => {
                     from = Some(crate::video::frame_number(&value).map_err(ApiError::invalid)?);
@@ -1487,17 +1525,25 @@ fn parse_image_query(
                     )));
                 }
                 "board" | "scale" | "background" | "frame" => {
-                    return Err(ApiError::invalid(format!("Repeated PNG query key {key:?}")));
+                    return Err(ApiError::invalid(format!(
+                        "Repeated {media} query key {key:?}"
+                    )));
                 }
                 "revision" | "from" | "to" | "loop" if animated => {
                     return Err(ApiError::invalid(format!(
                         "Repeated {media} query key {key:?}"
                     )));
                 }
-                _ => return Err(ApiError::invalid(format!("Unknown PNG query key {key:?}"))),
+                _ => {
+                    return Err(ApiError::invalid(format!(
+                        "Unknown {media} query key {key:?}"
+                    )));
+                }
             }
         }
     }
+    let revision =
+        || revision.ok_or_else(|| ApiError::invalid(format!("{media} export requires revision")));
     let source = if let Some(format) = animation {
         let loops = loops.unwrap_or(0);
         let loops = if format == AnimatedImage::Gif {
@@ -1507,14 +1553,20 @@ fn parse_image_query(
         };
         ImageSource::Animation {
             format,
-            revision: revision
-                .ok_or_else(|| ApiError::invalid(format!("{media} export requires revision")))?,
+            revision: revision()?,
             from,
             to,
             loops,
         }
     } else {
-        ImageSource::Frame(frame)
+        ImageSource::Frame {
+            frame,
+            jpeg: if jpeg {
+                Some((revision()?, quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY)))
+            } else {
+                None
+            },
+        }
     };
     Ok(ImageOptions {
         board,
@@ -1784,13 +1836,17 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 })
                 .await;
             }
-            if matches!(endpoint, "export.png" | "export.apng" | "export.gif") {
+            if matches!(
+                endpoint,
+                "export.png" | "export.apng" | "export.gif" | "export.jpg"
+            ) {
                 let animation = match endpoint {
                     "export.apng" => Some(AnimatedImage::Apng),
                     "export.gif" => Some(AnimatedImage::Gif),
                     _ => None,
                 };
-                let options = parse_image_query(parts.uri.query(), animation)?;
+                let options =
+                    parse_image_query(parts.uri.query(), animation, endpoint == "export.jpg")?;
                 let slot = Arc::clone(&studio.png_exports)
                     .try_acquire_owned()
                     .map_err(|_| {

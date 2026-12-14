@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use gif::{DisposalMethod, Encoder, EncodingError, Frame, Repeat};
 
 use super::{
-    AnimationExport, AnimationOptions, AnimationPlan, Document, LimitedAnimation, MAX_FILE_BYTES,
+    AnimationExport, AnimationOptions, AnimationPlan, Document, LimitedOutput, MAX_FILE_BYTES,
 };
 
 mod palette;
@@ -63,7 +63,7 @@ impl Document {
         let height =
             u16::try_from(summary.height).map_err(|_| "GIF height exceeds 65535 pixels")?;
         let transparent = options.background.is_none();
-        let mut writer = LimitedAnimation::new(GIF_MAX_BYTES, "GIF");
+        let mut writer = LimitedOutput::new(GIF_MAX_BYTES, "GIF");
         // The screen background and the frame transparency index both use slot zero.
         let mut encoder =
             Encoder::new(&mut writer, width, height, &[0, 0, 0]).map_err(encode_error)?;

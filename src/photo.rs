@@ -56,7 +56,7 @@ pub(super) const DEFAULT_ID: &str = "image-1";
 pub(super) const BATCH_EXAMPLE: &str =
     r#"[{"op":"move","id":"image-1","x":4,"y":6},{"op":"set","id":"image-1","opacity":0.8}]"#;
 
-pub(super) const JPEG_SCOPE: &str = "Imports 8-bit grayscale and three-channel baseline or progressive JPEG, applying EXIF orientations 1–8. Layers store normalized PNG pixels. CMYK, YCCK and embedded ICC profiles are unsupported. Source metadata is discarded. JPEG export is unavailable.";
+pub(super) const JPEG_SCOPE: &str = "Imports 8-bit grayscale and three-channel baseline or progressive JPEG, applying EXIF orientations 1–8. Layers store normalized PNG pixels. CMYK, YCCK and embedded ICC profiles are unsupported. Source metadata is discarded.";
 
 #[derive(Clone, Copy)]
 pub(super) enum RasterInput {
@@ -133,7 +133,11 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         return Err("Expected liris photo export PROJECT OUTPUT|- [--format svg|ora]".into());
     };
     let (format, rest) = extract_format(flags)?;
-    check_output_extension(target)?;
+    if crate::jpeg_cli::has_jpeg_extension(target)
+        || matches!(format.as_deref(), Some("jpeg" | "jpg"))
+    {
+        return Err("Use liris photo render for JPEG output".into());
+    }
     if !is_ora(target, format.as_deref(), "svg")? {
         let mut svg_args = vec![target.clone()];
         svg_args.extend(rest);
@@ -153,15 +157,6 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     Ok(Some(
         json!({"revision":snapshot.revision,"output":target,"format":"ora","bytes":bytes}),
     ))
-}
-
-pub(super) fn check_output_extension(target: &str) -> Result<()> {
-    if Path::new(target).extension().is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg")
-    }) {
-        return Err("JPEG export is unavailable. Use photo render for PNG or photo export for SVG or OpenRaster".into());
-    }
-    Ok(())
 }
 
 fn extract_format(flags: &[String]) -> Result<(Option<String>, Vec<String>)> {

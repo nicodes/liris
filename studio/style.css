@@ -866,3 +866,6 @@ dialog button{background:#ffffff0d}
   #arrange-dialog::backdrop{background:#17151b32}
 }
 .photo-formats{font-size:10px;line-height:1.35;flex-basis:100%}
+#jpeg-options{display:grid;gap:8px;min-width:0;margin:0;padding:0 0 8px;border:0;border-bottom:1px solid var(--line)}
+#jpeg-options p{font-size:11px;line-height:1.45}
+#jpeg-quality{width:100%;min-width:0;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:var(--input);color:var(--ink);font:12px var(--mono)}

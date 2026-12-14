@@ -1903,9 +1903,9 @@ fn discovers_png_render_for_draw_and_canvas() {
         assert_eq!(info, workspace.workspace_ok(name, &["render", "--help"]));
         assert_eq!(help["commands"]["render"], info["syntax"]);
         let output = if name == "draw" {
-            "png-file-directory-or-stdout"
+            "image-file-directory-or-stdout"
         } else {
-            "png-file-or-stdout"
+            "image-file-or-stdout"
         };
         assert_eq!(info["arguments"][1]["type"], output);
         assert_eq!(info["options"][0]["name"], "--board");
@@ -2947,7 +2947,7 @@ fn renders_an_animated_range_and_one_based_png_sequence_from_the_same_snapshot()
     let help = video(&["describe", "render"]);
     assert_eq!(
         help["options"][4]["values"],
-        serde_json::json!(["apng", "gif", "sequence"])
+        serde_json::json!(["apng", "gif", "sequence", "jpeg", "jpg"])
     );
     assert_eq!(help["animation_limits"]["maximum_frames"], 600);
     assert_eq!(
@@ -7030,7 +7030,6 @@ fn photo_imports_oriented_jpeg_and_places_from_stdin_without_clobbering() {
             "0",
         ],
         &["export", PROJECT, "unsupported.jpg"],
-        &["render", PROJECT, "unsupported.JPEG"],
     ];
     for args in invalid {
         workspace.workspace_fails("photo", args);
@@ -7038,9 +7037,143 @@ fn photo_imports_oriented_jpeg_and_places_from_stdin_without_clobbering() {
     }
     assert!(!workspace.0.join("bad.json").exists());
     assert!(!workspace.0.join("unsupported.jpg").exists());
-    assert!(!workspace.0.join("unsupported.JPEG").exists());
     photo(&["undo", PROJECT, "--if-revision", "1"]);
     assert_eq!(photo(&["inspect", PROJECT])["layers"], initial["layers"]);
     photo(&["redo", PROJECT, "--if-revision", "2"]);
     assert_eq!(photo(&["inspect", PROJECT])["selection"], "next");
+}
+
+#[test]
+fn shared_jpeg_render_preserves_static_options_and_supports_video_frames() {
+    let workspace = Workspace::new();
+    workspace.ok(&["new", PROJECT, "--width", "64", "--height", "64"]);
+    workspace.ok(&[
+        "apply", PROJECT,
+        r##"[
+            {"op":"create","kind":"rectangle","id":"patch","x":0,"y":0,"width":16,"height":16,"fill":"#ff0000","opacity":0.5},
+            {"op":"add_board","id":"crop","name":"Crop","x":4,"y":4,"width":31.25,"height":28.5},
+            {"op":"set_timeline","fps":24,"frames":2},
+            {"op":"set_key","id":"patch","frame":0,"x":0},
+            {"op":"set_key","id":"patch","frame":1,"x":40}
+        ]"##,
+    ]);
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let output = workspace.workspace_ok(
+        "photo",
+        &[
+            "render",
+            PROJECT,
+            "crop.JpEg",
+            "--board",
+            "crop",
+            "--scale",
+            "2",
+            "--quality",
+            "85",
+            "--background",
+            "#0000ff",
+        ],
+    );
+    let file = fs::read(workspace.0.join("crop.JpEg")).unwrap();
+    assert_eq!(
+        output,
+        json!({"revision":1,"output":"crop.JpEg","bytes":file.len(),"scale":2,"board":"crop","format":"jpeg","quality":85})
+    );
+    for namespace in ["draw", "canvas", "photo", "video"] {
+        let help = workspace.workspace_ok(namespace, &["render", "--help"]);
+        assert_eq!(help["jpeg"]["quality"]["default"], 90);
+        assert_eq!(help["jpeg"]["maximum_bytes"], 32 * 1024 * 1024);
+        let raw = workspace
+            .workspace_command(
+                namespace,
+                &[
+                    "render",
+                    PROJECT,
+                    "-",
+                    "--format",
+                    "jpg",
+                    "--board",
+                    "crop",
+                    "--scale",
+                    "2",
+                    "--quality",
+                    "85",
+                    "--background",
+                    "#0000ff",
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            raw.status.success(),
+            "{}",
+            String::from_utf8_lossy(&raw.stderr)
+        );
+        assert_eq!(file, raw.stdout);
+    }
+    let decoded = liris::Document::from_jpeg(&file, "check").unwrap();
+    let png = decoded.render_png(None, 1, None).unwrap();
+    let (width, height, pixels) = decode_rgba_png(&png);
+    assert_eq!((width, height), (63, 57));
+    assert!(pixels[0].abs_diff(128) <= 4);
+    assert!(pixels[2].abs_diff(127) <= 4);
+    for (channel, expected) in pixels[pixels.len() - 4..].iter().zip([0, 0, 255, 255]) {
+        assert!(channel.abs_diff(expected) <= 3);
+    }
+
+    let frame = workspace
+        .workspace_command(
+            "video",
+            &[
+                "render", PROJECT, "-", "--format", "jpeg", "--board", "crop", "--frame", "1",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        frame.status.success(),
+        "{}",
+        String::from_utf8_lossy(&frame.stderr)
+    );
+    let decoded = liris::Document::from_jpeg(&frame.stdout, "check").unwrap();
+    let png = decoded.render_png(None, 1, None).unwrap();
+    assert!(
+        decode_rgba_png(&png)
+            .2
+            .iter()
+            .all(|channel| *channel >= 254)
+    );
+
+    let invalid: &[&[&str]] = &[
+        &["render", PROJECT, "new.png", "--format", "jpeg"],
+        &["render", PROJECT, "new.jpg", "--format", "gif"],
+        &["render", PROJECT, "new.jpg", "--format", "apng"],
+        &["render", PROJECT, "new.jpg", "--quality", "0"],
+        &["render", PROJECT, "new.jpg", "--quality", "101"],
+        &[
+            "render",
+            PROJECT,
+            "new.jpg",
+            "--quality",
+            "5",
+            "--quality",
+            "10",
+        ],
+        &["render", PROJECT, "new.png", "--quality", "50"],
+        &["render", PROJECT, "new.jpg", "--from", "0"],
+        &["render", PROJECT, "new.jpg", "--to", "1"],
+        &["render", PROJECT, "new.jpg", "--loop", "0"],
+        &["render", PROJECT, "new.jpg", "--frame", "2"],
+        &["render", PROJECT, "crop.JpEg", "--quality", "1"],
+    ];
+    for args in invalid {
+        workspace.fails(args);
+    }
+    workspace.workspace_fails("photo", &["export", PROJECT, "new.jpg"]);
+    workspace.workspace_fails("canvas", &["render", PROJECT, "new.jpg", "--frame", "0"]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(workspace.0.join("crop.JpEg")).unwrap(), file);
+    assert!(!workspace.0.join("new.jpg").exists());
+    assert!(!workspace.0.join("new.png").exists());
 }

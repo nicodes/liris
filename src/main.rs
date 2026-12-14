@@ -2,6 +2,7 @@ mod arrange_cli;
 mod audio_cli;
 mod canvas;
 mod docs_cli;
+mod jpeg_cli;
 mod photo;
 mod sculpt_cli;
 mod studio;
@@ -766,22 +767,27 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             let syntax = if workspace.supports_timeline() {
                 options.extend([
                     frame(false),
-                    json!({"name":"--format","type":"enum","required":false,"values":["apng","gif","sequence"]}),
+                    json!({"name":"--format","type":"enum","required":false,"values":["apng","gif","sequence","jpeg","jpg"]}),
                     option("from", "zero-based-frame", false),
                     option("to", "zero-based-frame", false),
                     json!({"name":"--loop","type":"nonnegative-integer","required":false,"default":0,"maximum":u32::MAX}),
                 ]);
-                "OUTPUT.png|OUTPUT.gif|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N | --format apng|gif|sequence [--from N] [--to N] [--loop N]]"
+                "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence] [--quality N] [--from N] [--to N] [--loop N]"
             } else {
-                "OUTPUT.png|- [--board ID] [--scale N] [--background #RRGGBB]"
+                options.push(json!({"name":"--format","type":"enum","required":false,"values":["jpeg","jpg"]}));
+                "OUTPUT.png|OUTPUT.jpg|- [--board ID] [--scale N] [--background #RRGGBB] [--format jpeg|jpg] [--quality N]"
             };
+            let mut quality = jpeg_cli::quality_info();
+            quality["name"] = json!("--quality");
+            quality["required"] = json!(false);
+            options.push(quality);
             (
                 vec![argument(
                     "output",
                     if workspace.supports_timeline() {
-                        "png-file-directory-or-stdout"
+                        "image-file-directory-or-stdout"
                     } else {
-                        "png-file-or-stdout"
+                        "image-file-or-stdout"
                     },
                     true,
                 )],
@@ -1341,7 +1347,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "render" => {
             description["behavior"] = json!(
-                "Renders the first artboard or --board ID as straight RGBA8 PNG. Fractional dimensions are multiplied by scale before rounding to the nearest pixel, with halves rounded up. The default background is transparent. An opaque background uses #RRGGBB. Use - for PNG bytes on stdout. A file export refuses existing destinations."
+                "Renders the first artboard or --board ID. PNG uses straight RGBA8. Fractional dimensions are multiplied by scale before rounding to the nearest pixel, with halves rounded up. PNG defaults to a transparent background. An opaque background uses #RRGGBB. Use - for image bytes on stdout. A file export refuses existing destinations."
             );
             description["limits"] = json!({
                 "maximum_width": PNG_MAX_DIMENSION,
@@ -1351,6 +1357,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "maximum_png_bytes": MAX_FILE_BYTES,
             });
             description["file_response"] = json!(["revision", "output", "bytes", "scale"]);
+            description["jpeg"] = json!({
+                "behavior":"Use a .jpg or .jpeg suffix, case-insensitively, or set --format jpeg or jpg. JPEG flattens to opaque RGB over white by default. Set --background for another color. --quality is JPEG-only. Animation options require an animated format.",
+                "quality":jpeg_cli::quality_info(),
+                "maximum_bytes":liris::JPEG_MAX_BYTES,
+                "file_response":["revision","output","bytes","scale","format","quality"]
+            });
+            description["examples"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!(
+                    "liris {namespace} render drawing.json - --format jpeg --quality 85"
+                )));
             if workspace.supports_timeline() {
                 description["frame_behavior"] = json!(
                     "The default renders the base artwork. Supply --frame N to evaluate an existing timeline at a zero-based frame below the frame count."
@@ -1464,7 +1482,7 @@ fn help(workspace: Workspace) -> Value {
         "usage":format!("liris {namespace} VERB FILE [arguments] or liris {namespace} describe VERB"),
         "draw_aliases": ["vector"],
         "commands": command_help(workspace),
-        "raster_options":"Use render for PNG snapshots of individual artboards. See render --help for scales, backgrounds, and size limits.",
+        "raster_options":"Use render for PNG or JPEG snapshots of individual artboards. See render --help for scales, backgrounds, quality, and size limits.",
         "board_options":"Use liris canvas boards to list stable artboard IDs and dimensions, and fit-board to fit a viewport to artwork. Artboard dimensions can be fractional. Draw, Canvas, Photo, and Video export one artboard by ID or a range by ordinal.",
         "example_batch":serde_json::from_str::<Value>(batch_example(workspace)).unwrap()
     });
@@ -1827,7 +1845,7 @@ fn write_binary_stdout(data: &[u8]) -> Result<Option<Value>> {
     Ok(None)
 }
 
-fn render_png(
+fn render_image(
     workspace: Workspace,
     mut snapshot: Snapshot,
     args: &[String],
@@ -1838,15 +1856,15 @@ fn render_png(
             workspace.name()
         ));
     };
-    if workspace == Workspace::Photo {
-        photo::check_output_extension(target)?;
-    }
     if !flags.len().is_multiple_of(2) {
         return Err("Expected a value for each render option".into());
     }
     let mut scale = None;
     let mut frame = None;
-    let mut format = None;
+    let mut animation = None;
+    let mut explicit_format = false;
+    let mut jpeg = jpeg_cli::has_jpeg_extension(target);
+    let mut quality = None;
     let mut loops = None;
     let mut options = AnimationOptions::default();
     let animated = workspace.supports_timeline();
@@ -1868,25 +1886,39 @@ fn render_png(
                 options.to = Some(video::frame_number(value)?)
             }
             "--loop" if animated && loops.is_none() => loops = Some(video::loop_count(value)?),
-            "--format" if animated && format.is_none() => {
-                format = Some(match value {
-                    "apng" => AnimationFormat::Apng,
-                    "gif" => AnimationFormat::Gif,
-                    "sequence" => AnimationFormat::Sequence,
-                    _ => return Err("Render format must be apng, gif, or sequence".into()),
-                });
+            "--format" if !explicit_format => {
+                explicit_format = true;
+                jpeg = matches!(value, "jpeg" | "jpg");
+                if !jpeg {
+                    animation = Some(match value {
+                        "apng" if animated => AnimationFormat::Apng,
+                        "gif" if animated => AnimationFormat::Gif,
+                        "sequence" if animated => AnimationFormat::Sequence,
+                        _ if animated => {
+                            return Err(
+                                "Render format must be jpeg, jpg, apng, gif, or sequence".into()
+                            );
+                        }
+                        _ => return Err("Render format must be jpeg or jpg".into()),
+                    });
+                }
             }
-            flag @ ("--board" | "--scale" | "--background") => {
+            "--quality" if quality.is_none() => quality = Some(jpeg_cli::quality(value)?),
+            flag @ ("--board" | "--scale" | "--background" | "--quality" | "--format") => {
                 return Err(format!("Repeated render option {flag}"));
             }
-            flag @ ("--frame" | "--from" | "--to" | "--loop" | "--format") if animated => {
+            flag @ ("--frame" | "--from" | "--to" | "--loop") if animated => {
                 return Err(format!("Repeated render option {flag}"));
             }
             flag => return Err(format!("Unknown render option {flag}")),
         }
     }
     options.scale = scale.unwrap_or(1);
-    if let Some(format) = format {
+    jpeg_cli::check_extension(target, jpeg)?;
+    if !jpeg && quality.is_some() {
+        return Err("--quality applies only to JPEG rendering".into());
+    }
+    if let Some(format) = animation {
         if frame.is_some() {
             return Err("--frame cannot be combined with --format apng, gif, or sequence".into());
         }
@@ -1898,24 +1930,32 @@ fn render_png(
     if let Some(frame) = frame {
         snapshot.document = snapshot.document.at_frame(frame)?;
     }
+    let quality = quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY);
+    let (board, scale, background) = (options.board, options.scale, options.background);
     if target == "-" {
-        let data =
+        let data = if jpeg {
             snapshot
                 .document
-                .render_png(options.board, options.scale, options.background)?;
+                .render_jpeg(board, scale, background, quality)?
+        } else {
+            snapshot.document.render_png(board, scale, background)?
+        };
         return write_binary_stdout(&data);
     }
 
-    let bytes = snapshot
-        .write_png(
-            Path::new(target),
-            options.board,
-            options.scale,
-            options.background,
-        )
-        .map_err(|error| error.to_string())?;
+    let path = Path::new(target);
+    let bytes = if jpeg {
+        snapshot.write_jpeg(path, board, scale, background, quality)
+    } else {
+        snapshot.write_png(path, board, scale, background)
+    }
+    .map_err(|error| error.to_string())?;
     let mut result =
-        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"scale":options.scale});
+        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"scale":scale});
+    if jpeg {
+        result["format"] = json!("jpeg");
+        result["quality"] = json!(quality);
+    }
     if let Some(board) = options.board {
         result["board"] = json!(board);
     }
@@ -2184,7 +2224,7 @@ fn run() -> Result<Option<Value>> {
             if workspace == Workspace::Sculpt {
                 return sculpt_cli::render(&snapshot, args);
             }
-            return render_png(workspace, snapshot, args);
+            return render_image(workspace, snapshot, args);
         }
         if op == "sample" {
             let [flag, value] = args else {
