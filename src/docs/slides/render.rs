@@ -1,4 +1,4 @@
-use resvg::tiny_skia::{Color, FillRule, Paint, Path, Pixmap, Transform};
+use resvg::tiny_skia::{Color, FillRule, Paint, Pixmap, Transform};
 
 use super::{
     Document, Slide, SlideTheme,
@@ -10,7 +10,7 @@ use crate::{
 };
 
 mod text;
-use text::Typeface;
+pub(super) use text::{Text, TextLine, Typeface};
 
 pub const SLIDE_IMAGE_MAX_SCALE: u32 = 4;
 
@@ -21,16 +21,16 @@ pub enum SlideImageFormat {
     Jpeg,
 }
 
-struct Ink {
-    path: Path,
-    x: f32,
-    y: f32,
-    color: Color,
+pub(super) struct Ink {
+    pub(super) text: Text,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) color: Color,
 }
 
 pub(super) struct SlideRenderPlan {
-    background: Color,
-    ink: Vec<Ink>,
+    pub(super) background: Color,
+    pub(super) ink: Vec<Ink>,
 }
 
 impl SlideRenderPlan {
@@ -112,9 +112,9 @@ impl SlideRenderPlan {
                     baseline,
                 ),
             ] {
-                if let Some(path) = text.path {
+                if text.path.is_some() || !text.lines.is_empty() {
                     ink.push(Ink {
-                        path,
+                        text,
                         x: x as f32,
                         y: y as f32,
                         color: color(paint),
@@ -147,17 +147,18 @@ impl SlideRenderPlan {
         }
         let scale = width as f32 / WIDTH as f32;
         for ink in &self.ink {
+            let Some(path) = &ink.text.path else { continue };
             let mut paint = Paint::default();
             paint.set_color(ink.color);
             let transform =
                 Transform::from_row(scale, 0.0, 0.0, scale, ink.x * scale, ink.y * scale);
-            pixels.fill_path(&ink.path, &paint, FillRule::Winding, transform, None);
+            pixels.fill_path(path, &paint, FillRule::Winding, transform, None);
         }
         Ok(pixels)
     }
 }
 
-fn prepare_text(text: &str) -> String {
+pub(super) fn prepare_text(text: &str) -> String {
     text.replace("\r\n", "\n")
         .replace('\r', "\n")
         .replace('\t', "    ")
@@ -346,7 +347,7 @@ mod tests {
         .unwrap();
         assert_eq!(plan.ink.len(), 2);
         for ink in &plan.ink {
-            let bounds = ink.path.bounds();
+            let bounds = ink.text.path.as_ref().unwrap().bounds();
             assert!(f64::from(ink.x + bounds.left()) >= SIDES - 0.01);
             assert!(f64::from(ink.x + bounds.right()) <= SIDES + WIDE + 0.01);
             assert!(f64::from(ink.y + bounds.top()) >= TOP - 0.01);

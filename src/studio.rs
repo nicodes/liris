@@ -1039,6 +1039,42 @@ impl Studio {
         attachment(media, body, &export_filename(&info.filename, None, suffix))
     }
 
+    fn export_slides_pdf(
+        &self,
+        project: Option<&str>,
+        request: SlidePdfRequest,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != request.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let options = liris::SlidePdfOptions {
+            slides: request.slides.as_deref(),
+            ..request.options
+        };
+        let bytes = snapshot
+            .document
+            .export_slides_pdf(options)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        let suffix = match options.layout {
+            liris::SlidePdfLayout::Slides => "-slides.pdf",
+            liris::SlidePdfLayout::Handouts => "-handouts.pdf",
+            liris::SlidePdfLayout::Notes => "-speaker-notes.pdf",
+        };
+        attachment(
+            "application/pdf",
+            body,
+            &export_filename(&info.filename, None, suffix),
+        )
+    }
+
     fn export_slides_gif(
         &self,
         project: Option<&str>,
@@ -2140,16 +2176,24 @@ struct SlideGifRequest {
     slides: Option<String>,
 }
 
-fn parse_slide_gif(query: Option<&str>) -> ApiResult<SlideGifRequest> {
-    let invalid =
-        || ApiError::invalid("Slide GIF requires revision=N and recognized optional arguments");
+fn slide_export_query(
+    query: Option<&str>,
+    operation: &str,
+) -> ApiResult<(u64, BTreeMap<String, String>)> {
+    let invalid = || {
+        ApiError::invalid(format!(
+            "{operation} requires revision=N and recognized optional arguments"
+        ))
+    };
     let mut fields = BTreeMap::new();
     for pair in query.ok_or_else(invalid)?.split('&') {
         let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
-        let key = decode_form_query_field(key, "slide GIF")?;
-        let value = decode_form_query_field(value, "slide GIF")?;
+        let key = decode_form_query_field(key, operation)?;
+        let value = decode_form_query_field(value, operation)?;
         if fields.insert(key, value).is_some() {
-            return Err(ApiError::invalid("Duplicate slide GIF query option"));
+            return Err(ApiError::invalid(format!(
+                "Duplicate {operation} query option"
+            )));
         }
     }
     let revision = fields
@@ -2157,6 +2201,11 @@ fn parse_slide_gif(query: Option<&str>) -> ApiResult<SlideGifRequest> {
         .filter(|raw| raw.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|raw| raw.parse().ok())
         .ok_or_else(invalid)?;
+    Ok((revision, fields))
+}
+
+fn parse_slide_gif(query: Option<&str>) -> ApiResult<SlideGifRequest> {
+    let (revision, mut fields) = slide_export_query(query, "Slide GIF")?;
     let slides = fields.remove("slides");
     let mut options = liris::SlideGifOptions::default();
     for (key, value) in fields {
@@ -2179,10 +2228,43 @@ fn parse_slide_gif(query: Option<&str>) -> ApiResult<SlideGifRequest> {
                     .parse()
                     .map_err(|_| ApiError::invalid("include_hidden requires true or false"))?
             }
-            _ => return Err(invalid()),
+            _ => return Err(ApiError::invalid(format!("Unknown Slide GIF option {key}"))),
         }
     }
     Ok(SlideGifRequest {
+        revision,
+        options,
+        slides,
+    })
+}
+
+struct SlidePdfRequest {
+    revision: u64,
+    options: liris::SlidePdfOptions<'static>,
+    slides: Option<String>,
+}
+
+fn parse_slide_pdf(query: Option<&str>) -> ApiResult<SlidePdfRequest> {
+    let (revision, mut fields) = slide_export_query(query, "Slide PDF")?;
+    let slides = fields.remove("slides");
+    let paper_options = ["paper", "orientation", "frame"]
+        .iter()
+        .any(|key| fields.contains_key(*key));
+    let per_page = fields.contains_key("per_page");
+    let mut options = liris::SlidePdfOptions::default();
+    for (key, value) in fields {
+        if key == "include_hidden" {
+            options.include_hidden = value
+                .parse()
+                .map_err(|_| ApiError::invalid("include_hidden requires true or false"))?;
+        } else {
+            crate::docs_cli::slide_pdf_option(&mut options, &key, &value)
+                .map_err(ApiError::invalid)?;
+        }
+    }
+    crate::docs_cli::check_slide_pdf_options(&options.layout, paper_options, per_page)
+        .map_err(ApiError::invalid)?;
+    Ok(SlidePdfRequest {
         revision,
         options,
         slides,
@@ -3376,6 +3458,19 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 let project = project.map(str::to_owned);
                 return blocking(move || {
                     studio.render_slide(project.as_deref(), options, format, slot)
+                })
+                .await;
+            }
+            if endpoint == "slides.pdf" {
+                let request = parse_slide_pdf(parts.uri.query())?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.export_slides_pdf(project.as_deref(), request, slot)
                 })
                 .await;
             }

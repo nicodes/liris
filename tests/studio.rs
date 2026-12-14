@@ -8451,3 +8451,66 @@ fn studio_slide_gif_pins_export_and_validates_query_options() {
         .assert_status(422);
     assert_eq!(studio.get("/state").json()["revision"], 1);
 }
+
+#[test]
+fn studio_slide_pdf_matches_cli_and_guards_notes_exports() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_slide","id":"intro","title":"Intro","notes":"Speaker notes"},
+                {"op":"add_slide","id":"end","title":"End"}
+            ]}),
+        )
+        .assert_status(200);
+    let response = studio.get("/slides.pdf?revision=1&layout=notes&slides=1&paper=legal&orientation=landscape&frame=false&text_layer=false");
+    response.assert_status(200);
+    assert!(response.headers.contains("content-type: application/pdf"));
+    assert!(response.headers.contains("-speaker-notes.pdf"));
+    let cli = workspace
+        .liris()
+        .args([
+            "docs",
+            "export-slides",
+            "main.json",
+            "-",
+            "--format",
+            "pdf",
+            "--layout",
+            "notes",
+            "--slides",
+            "1",
+            "--paper",
+            "legal",
+            "--orientation",
+            "landscape",
+            "--no-frame",
+            "--no-text-layer",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(response.body, cli.stdout);
+    studio.get("/slides.pdf?revision=0").assert_status(409);
+    studio.get("/slides.pdf?layout=notes").assert_status(400);
+    studio
+        .get("/slides.pdf?revision=1&frame=true")
+        .assert_status(400);
+    studio
+        .get("/slides.pdf?revision=1&layout=notes&per_page=6")
+        .assert_status(400);
+    studio
+        .get("/slides.pdf?revision=1&text_layer=yes")
+        .assert_status(400);
+    studio
+        .get("/slides.pdf?revision=1&slides=3")
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+}

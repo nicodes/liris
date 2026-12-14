@@ -14,7 +14,9 @@ pub use gif::{
     SlideGifInfo, SlideGifOptions,
 };
 mod outline;
+mod pdf;
 mod pptx;
+pub use pdf::{PDF_MAX_BYTES, SlidePaper, SlidePdfInfo, SlidePdfLayout, SlidePdfOptions};
 mod render;
 pub use outline::OUTLINE_MAX_BYTES;
 pub(crate) use outline::OutlineImport;

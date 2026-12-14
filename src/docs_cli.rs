@@ -662,9 +662,10 @@ pub(super) fn slide_export_help() -> Value {
         "media_type":PPTX_MEDIA_TYPE,
         "maximum_output_bytes":liris::PPTX_MAX_BYTES,
         "scope":"Exports editable text from the active layout of each slide. By default hidden slides and speaker notes are retained. Use --visible to omit hidden slides and speaker notes.",
-        "output":"Use .pptx or .gif to infer format. Stdout defaults to PPTX unless --format gif is supplied. File export refuses existing destinations.",
+        "output":"Use .pptx, .gif or .pdf to infer format. Stdout defaults to PPTX. File export refuses existing destinations.",
         "file_response":["revision","output","bytes","format","visible"],
-        "gif":slide_gif_help()
+        "gif":slide_gif_help(),
+        "pdf":slide_pdf_help()
     })
 }
 
@@ -704,13 +705,71 @@ pub(crate) fn slide_gif_seconds(raw: &str) -> Result<f64> {
         .ok_or_else(|| "Seconds per slide must be from 0.1 through 600".into())
 }
 
+pub(super) fn slide_pdf_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/slides.pdf?revision=N[&layout=slides|handouts|notes][&slides=1-3,5][&include_hidden=true][&text_layer=false][&paper=letter|legal|a4|a3][&orientation=portrait|landscape][&per_page=1|2|3|4|6|9][&frame=false]",
+        "media_type":"application/pdf",
+        "maximum_output_bytes":liris::PDF_MAX_BYTES,
+        "scope":"Slides mode uses one 960 by 540 point page per slide. Handouts use a page grid. Only notes mode includes speaker notes. Searchable text is included by default.",
+        "selection":"One-based inclusive ranges across the whole deck. Keep first occurrence of repeats. Hidden slides are omitted unless requested.",
+        "defaults":{"layout":"slides","text_layer":true,"include_hidden":false,"paper":"letter","orientation":"portrait","per_page":6,"frame":true},
+        "constraints":"Paper, orientation and frame options require notes or handouts. Per-page requires handouts.",
+        "file_response":["revision","output","bytes","format","layout","slides","pages","width","height"]
+    })
+}
+
+pub(crate) fn slide_pdf_option(
+    options: &mut liris::SlidePdfOptions<'_>,
+    key: &str,
+    raw: &str,
+) -> Result<()> {
+    use liris::{SlidePaper, SlidePdfLayout};
+    match (key, raw) {
+        ("layout", "slides") => options.layout = SlidePdfLayout::Slides,
+        ("layout", "handouts") => options.layout = SlidePdfLayout::Handouts,
+        ("layout", "notes") => options.layout = SlidePdfLayout::Notes,
+        ("paper", "letter") => options.paper = SlidePaper::Letter,
+        ("paper", "legal") => options.paper = SlidePaper::Legal,
+        ("paper", "a4") => options.paper = SlidePaper::A4,
+        ("paper", "a3") => options.paper = SlidePaper::A3,
+        ("orientation", "portrait") => options.landscape = false,
+        ("orientation", "landscape") => options.landscape = true,
+        ("per_page", "1" | "2" | "3" | "4" | "6" | "9") => {
+            options.per_page = raw.parse().map_err(|_| "Invalid PDF per_page")?
+        }
+        ("text_layer", _) => {
+            options.text_layer = raw
+                .parse()
+                .map_err(|_| "text_layer requires true or false")?
+        }
+        ("frame", _) => options.frame = raw.parse().map_err(|_| "frame requires true or false")?,
+        _ => return Err(format!("Invalid slide PDF option or value for {key}")),
+    }
+    Ok(())
+}
+
+pub(crate) fn check_slide_pdf_options(
+    layout: &liris::SlidePdfLayout,
+    paper_options: bool,
+    per_page: bool,
+) -> Result<()> {
+    if paper_options && matches!(layout, liris::SlidePdfLayout::Slides) {
+        return Err("Paper, orientation and frame options require handouts or notes".into());
+    }
+    if per_page && !matches!(layout, liris::SlidePdfLayout::Handouts) {
+        return Err("Per-page requires handouts".into());
+    }
+    Ok(())
+}
+
 pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     let [target, flags @ ..] = args else {
-        return Err("Expected OUTPUT.pptx, OUTPUT.gif or - for stdout".into());
+        return Err("Expected OUTPUT.pptx, OUTPUT.gif, OUTPUT.pdf or - for stdout".into());
     };
     let mut flags = flags.iter();
     let mut visible = false;
     let mut gif = SlideGifOptions::default();
+    let mut pdf = liris::SlidePdfOptions::default();
     let mut explicit = None;
     let mut seen = std::collections::HashSet::new();
     while let Some(flag) = flags.next() {
@@ -728,15 +787,28 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
                 explicit = Some(match argument()? {
                     "pptx" => "pptx",
                     "gif" => "gif",
-                    _ => return Err("--format requires gif or pptx".into()),
+                    "pdf" => "pdf",
+                    _ => return Err("--format requires gif, pdf or pptx".into()),
                 })
             }
             "--visible" => visible = true,
             "--width" => gif.width = slide_gif_width(argument()?)?,
             "--seconds-per-slide" => gif.seconds_per_slide = slide_gif_seconds(argument()?)?,
             "--once" => gif.once = true,
-            "--slides" => gif.slides = Some(argument()?),
-            "--include-hidden" => gif.include_hidden = true,
+            "--slides" => {
+                gif.slides = Some(argument()?);
+                pdf.slides = gif.slides;
+            }
+            "--include-hidden" => {
+                gif.include_hidden = true;
+                pdf.include_hidden = true;
+            }
+            "--layout" | "--paper" | "--orientation" => {
+                slide_pdf_option(&mut pdf, &flag[2..], argument()?)?
+            }
+            "--per-page" => slide_pdf_option(&mut pdf, "per_page", argument()?)?,
+            "--no-frame" => pdf.frame = false,
+            "--no-text-layer" => pdf.text_layer = false,
             _ => return Err(format!("Unknown slide export option {flag}")),
         }
     }
@@ -747,19 +819,36 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
         let inferred = match path.extension() {
             Some(ext) if ext.eq_ignore_ascii_case("pptx") => "pptx",
             Some(ext) if ext.eq_ignore_ascii_case("gif") => "gif",
-            _ => return Err("Expected a .pptx or .gif output path".into()),
+            Some(ext) if ext.eq_ignore_ascii_case("pdf") => "pdf",
+            _ => return Err("Expected a .pptx, .gif or .pdf output path".into()),
         };
         if explicit.is_some_and(|format| format != inferred) {
             return Err("--format conflicts with the output extension".into());
         }
         inferred
     };
+    let gif_options = ["--width", "--seconds-per-slide", "--once"]
+        .iter()
+        .any(|flag| seen.contains(flag));
+    let paper_options = ["--paper", "--orientation", "--no-frame"]
+        .iter()
+        .any(|flag| seen.contains(flag));
+    let pdf_options = paper_options
+        || ["--layout", "--per-page", "--no-text-layer"]
+            .iter()
+            .any(|flag| seen.contains(flag));
+    if gif_options && format != "gif" {
+        return Err("Width, seconds per slide and once require GIF".into());
+    }
+    if pdf_options && format != "pdf" {
+        return Err("Layout, paper and text-layer options require PDF".into());
+    }
     if format == "pptx" {
         if seen
             .iter()
             .any(|flag| !matches!(*flag, "--format" | "--visible"))
         {
-            return Err("GIF options require slide export format gif".into());
+            return Err("Slide selection requires GIF or PDF".into());
         }
         if target == "-" {
             return crate::write_binary_stdout(&snapshot.document.export_pptx(visible)?);
@@ -773,6 +862,25 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
     }
     if visible {
         return Err("--visible is only available for PPTX".into());
+    }
+    if format == "pdf" {
+        check_slide_pdf_options(&pdf.layout, paper_options, seen.contains("--per-page"))?;
+        if target == "-" {
+            return crate::write_binary_stdout(&snapshot.document.export_slides_pdf(pdf)?);
+        }
+        let info = snapshot.document.slide_pdf_info(pdf)?;
+        let layout = match pdf.layout {
+            liris::SlidePdfLayout::Slides => "slides",
+            liris::SlidePdfLayout::Handouts => "handouts",
+            liris::SlidePdfLayout::Notes => "notes",
+        };
+        let bytes = snapshot
+            .write_slides_pdf(path, pdf)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(
+            json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,
+            "layout":layout,"slides":info.slides,"pages":info.pages,"width":info.width,"height":info.height}),
+        ));
     }
     if target == "-" {
         return crate::write_binary_stdout(&snapshot.document.export_slides_gif(gif)?);

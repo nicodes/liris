@@ -21,7 +21,7 @@ const MAX_GLYPHS: usize = 16_384;
 const MAX_LINES: usize = 96;
 const MAX_PATH_POINTS: usize = 1_000_000;
 
-pub(super) struct Typeface {
+pub(in crate::docs::slides) struct Typeface {
     bytes: &'static [u8],
     shaper: &'static harfrust::Font,
     units: f64,
@@ -31,18 +31,27 @@ pub(super) struct Typeface {
     work: usize,
 }
 
-pub(super) struct Text {
-    pub(super) path: Option<Path>,
-    pub(super) height: f64,
+pub(in crate::docs::slides) struct Text {
+    pub(in crate::docs::slides) path: Option<Path>,
+    pub(in crate::docs::slides) height: f64,
+    pub(in crate::docs::slides) lines: Vec<TextLine>,
+    pub(in crate::docs::slides) size: f64,
+}
+
+pub(in crate::docs::slides) struct TextLine {
+    pub(in crate::docs::slides) source: String,
+    pub(in crate::docs::slides) width: f64,
+    pub(in crate::docs::slides) baseline: f64,
 }
 
 struct Line {
+    source: String,
     shaped: Buffer,
     span: f64,
 }
 
 impl Typeface {
-    pub(super) fn new(title: bool) -> Result<Self, String> {
+    pub(in crate::docs::slides) fn new(title: bool) -> Result<Self, String> {
         let (bytes, cache) = if title {
             (TITLE_FONT, &TITLE_SHAPER)
         } else {
@@ -96,12 +105,13 @@ impl Typeface {
             .sum::<f64>()
             .abs();
         Ok(Line {
+            source: text.into(),
             shaped: buffer,
             span,
         })
     }
 
-    pub(super) fn fit(
+    pub(in crate::docs::slides) fn fit(
         &mut self,
         text: &str,
         font_size: f64,
@@ -113,6 +123,8 @@ impl Typeface {
             return Ok(Some(Text {
                 path: None,
                 height: 0.0,
+                lines: Vec::new(),
+                size: font_size,
             }));
         }
         let ratio = font_size / self.units;
@@ -135,12 +147,18 @@ impl Typeface {
             return Ok(None);
         }
 
+        let mut text_lines = Vec::with_capacity(lines.len());
         let mut aggregate = PathBuilder::new();
         let mut points = 0;
         for (index, line) in lines.into_iter().enumerate() {
             if line.span * ratio > width {
                 return Ok(None);
             }
+            text_lines.push(TextLine {
+                source: line.source,
+                width: line.span * ratio,
+                baseline: ascender + index as f64 * step,
+            });
             let mut pen_x = 0.0;
             let mut pen_y = 0.0;
             let mut builder = PathBuilder::new();
@@ -190,6 +208,9 @@ impl Typeface {
         let mut rendered_height = logical_height;
         if let Some(ink) = path.take() {
             let top = (-ink.bounds().top()).max(0.0);
+            for line in &mut text_lines {
+                line.baseline += f64::from(top);
+            }
             rendered_height =
                 rendered_height.max(f64::from(ink.bounds().bottom())) + f64::from(top);
             if rendered_height > height {
@@ -203,6 +224,8 @@ impl Typeface {
         Ok(Some(Text {
             path,
             height: rendered_height,
+            lines: text_lines,
+            size: font_size,
         }))
     }
 

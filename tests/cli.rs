@@ -14961,3 +14961,81 @@ fn docs_slide_gif_exports_ranges_and_guards_destinations() {
     assert!(!workspace.0.join("invalid.gif").exists());
     assert!(!workspace.0.join("invalid.pptx").exists());
 }
+
+#[test]
+fn docs_slide_pdf_reports_page_geometry_and_protects_destinations() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"add_slide","id":"intro","title":"Intro","notes":"Presenter only"},
+        {"op":"add_slide","id":"hidden","title":"Hidden","hidden":true},
+        {"op":"add_slide","id":"end","title":"End"}
+    ]"#,
+    ]);
+    let full = docs(&["export-slides", PROJECT, "slides.PDF", "--if-revision", "1"]);
+    assert_eq!(full["layout"], "slides");
+    assert_eq!(full["pages"], 2);
+    assert_eq!(full["slides"], 2);
+    assert_eq!(full["width"].as_f64(), Some(960.0));
+    assert_eq!(full["height"].as_f64(), Some(540.0));
+    let saved = fs::read(workspace.0.join("slides.PDF")).unwrap();
+    assert!(saved.starts_with(b"%PDF-"));
+    let handout = docs(&[
+        "export-slides",
+        PROJECT,
+        "handout.pdf",
+        "--layout",
+        "handouts",
+        "--include-hidden",
+        "--slides",
+        "3,2,3",
+        "--per-page",
+        "2",
+        "--orientation",
+        "landscape",
+    ]);
+    assert_eq!(handout["pages"], 1);
+    assert_eq!(handout["slides"], 2);
+    assert_eq!(handout["width"].as_f64(), Some(792.0));
+    assert_eq!(handout["height"].as_f64(), Some(612.0));
+    for args in [
+        vec!["export-slides", PROJECT, "slides.PDF"],
+        vec!["export-slides", PROJECT, "bad.pdf", "--if-revision", "0"],
+        vec![
+            "export-slides",
+            PROJECT,
+            "bad.pdf",
+            "--orientation",
+            "portrait",
+        ],
+        vec![
+            "export-slides",
+            PROJECT,
+            "bad.pdf",
+            "--layout",
+            "notes",
+            "--per-page",
+            "1",
+        ],
+        vec![
+            "export-slides",
+            PROJECT,
+            "bad.pdf",
+            "--layout",
+            "handouts",
+            "--per-page",
+            "5",
+        ],
+        vec!["export-slides", PROJECT, "bad.pdf", "--format", "gif"],
+        vec!["export-slides", PROJECT, "bad.gif", "--no-text-layer"],
+    ] {
+        workspace.workspace_fails("docs", &args);
+    }
+    assert_eq!(fs::read(workspace.0.join("slides.PDF")).unwrap(), saved);
+    assert!(!workspace.0.join("bad.pdf").exists());
+    assert!(!workspace.0.join("bad.gif").exists());
+}

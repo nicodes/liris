@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cea1b37249539e134044cda47b467b2a90706dc8710af93d43d1848c0656f21c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ff2013abc6f38355fe46acd44b3c014e2a43ce071d3f3b0efe2557bcd62c3edf -->
 
 # Liris
 
@@ -1556,6 +1556,21 @@ liris docs export-slides trails.json - --format gif --slides 1,3 > highlights.gi
 GIF export skips hidden slides by default and always leaves out speaker notes. Count slides from 1 in the full deck, including hidden slides. The range `3,1-2` plays slide 3 first, followed by slides 1 and 2. Reversed endpoints expand in ascending order. Repeated numbers keep their first occurrence. Select at least one slide that will be included.
 
 The default is 960 × 540, five seconds per slide, looping forever. Use `--once` for a single play. Set `--width` from 16 to 3840 pixels or choose `small`, `medium`, `large` or `extra-large` for 640, 960, 1280 or 1920 pixels. The height follows the widescreen aspect ratio. Durations from 0.1 to 600 seconds round to the nearest hundredth of a second. The total frame area is limited to 240 million pixels. Use a smaller width or fewer slides for longer decks.
+
+### Print a slide deck or share a PDF
+
+In **Docs → Slides → Export**, choose **PDF**. Each slide fills one widescreen page by default. Choose **Handouts** to fit several slides on a sheet. With three slides per page, the right side has ruled space for writing. **Speaker notes** prints each slide with its saved notes below. Choose this layout only when you intend to share the notes.
+
+```sh
+liris docs export-slides trails.json trails.pdf --if-revision 9
+liris docs export-slides trails.json handouts.pdf --layout handouts --per-page 3 --paper a4 --no-frame
+liris docs export-slides trails.json presenter.pdf --layout notes --include-hidden
+liris docs export-slides trails.json - --format pdf --slides 1,3 --no-text-layer > paths.pdf
+```
+
+Use the same slide numbers and ranges as GIF export. Hidden slides stay out unless you pass `--include-hidden`. PDF text is searchable by default. Use `--no-text-layer` for outlines. Visible text remains readable.
+
+For notes and handouts, use `--paper letter|legal|a4|a3`, `--orientation portrait|landscape` and `--no-frame` to adjust printed pages. The default is portrait Letter with frames. Handouts accept `--per-page` values of 1, 2, 3, 4, 6 or 9 and default to 6.
 
 ### Export a PowerPoint presentation
 

@@ -12961,6 +12961,7 @@ function slidesExportDialog() {
       <button id="slides-export-powerpoint" type="button" aria-pressed="true">PowerPoint</button>
       <button id="slides-export-image" type="button" aria-pressed="false">Slide image</button>
       <button id="slides-export-gif" type="button" aria-pressed="false">Animated GIF</button>
+      <button id="slides-export-pdf" type="button" aria-pressed="false">PDF</button>
     </div>
     <div class="slides-export-body" id="slides-export-pptx-panel">
       <p id="slides-export-help">Download an editable .pptx from the saved deck. The export uses the saved text fields for each slide’s layout.</p>
@@ -12979,9 +12980,11 @@ function slidesExportDialog() {
     </div>
     ${slideRenderPanel()}
     ${slidesGifPanel()}
+    ${slidesPdfPanel()}
     <footer class="slides-export-footer"><button id="slides-export-close" type="button">Close</button>
       <button class="cta" id="slide-render-save" type="button" hidden disabled>${icon('download')}Download image</button>
       <button class="cta" id="slides-gif-save" type="button" hidden disabled>${icon('download')}Download GIF</button>
+      <button class="cta" id="slides-pdf-save" type="button" hidden disabled>${icon('download')}Download PDF</button>
     </footer>
   </dialog>`
 }
@@ -13012,12 +13015,150 @@ function slidesGifPanel() {
   </div>`
 }
 
-function slidesGifOptions() {
-  const deck=deckSlides(), width=$('#slides-gif-width').valueAsNumber, seconds=$('#slides-gif-seconds').valueAsNumber
-  const once=$('#slides-gif-once').checked, includeHidden=$('#slides-gif-include-hidden').checked
-  const range=$('#slides-gif-range').value.trim().replace(/[–—]/g,'-'), picked=new Set()
-  if (!Number.isInteger(width) || width<16 || width>3840) return {error:'Enter a whole width from 16 to 3840 pixels.'}
-  if (!Number.isFinite(seconds) || seconds<.1 || seconds>600) return {error:'Enter a duration from 0.1 to 600 seconds.'}
+const slidePdfPaper={letter:[612,792],legal:[612,1008],a4:[595,842],a3:[842,1191]}
+const slidePdfGrid={1:[1,1],2:[1,2],3:[1,3],4:[2,2],6:[2,3],9:[3,3]}
+let slidesPdfRequest, slidesPdfMessage=''
+function slidesPdfPanel() {
+  return `<form id="slides-pdf-panel" class="slides-export-body" hidden>
+    <p class="muted">Exports the saved deck. Unsaved edits are omitted.</p>
+    <div class="slides-pdf-fields">
+      <label>Layout<select id="slides-pdf-layout"><option value="slides">Full slides</option><option value="handouts">Handouts</option><option value="notes">Speaker notes</option></select></label>
+      <label>Slides<input id="slides-pdf-range" type="text" placeholder="All slides" maxlength="8192" aria-describedby="slides-pdf-range-help"></label>
+    </div>
+    <p id="slides-pdf-range-help" class="muted">Enter deck positions such as 1–3, 5.</p>
+    <div class="slides-pdf-checks">
+      <label><input id="slides-pdf-include-hidden" type="checkbox"> Include hidden slides</label>
+      <label><input id="slides-pdf-text-layer" type="checkbox" checked> Searchable text</label>
+    </div>
+    <p id="slides-pdf-notes-warning" class="slide-render-warning" hidden>Speaker notes are included in the downloaded PDF.</p>
+    <fieldset id="slides-pdf-print-options" hidden disabled aria-label="Print settings">
+      <label>Paper<select id="slides-pdf-paper"><option value="letter">Letter</option><option value="legal">Legal</option><option value="a4">A4</option><option value="a3">A3</option></select></label>
+      <label>Orientation<select id="slides-pdf-orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+      <label id="slides-pdf-per-page-option" hidden>Slides per page<select id="slides-pdf-per-page">${[1,2,3,4,6,9].map(count=>`<option value="${count}" ${count===6?'selected':''}>${count===3?'3 + lines':count}</option>`).join('')}</select></label>
+      <label class="slides-pdf-frame-label"><input id="slides-pdf-frame" type="checkbox" checked> Frame slides</label>
+    </fieldset>
+    <figure id="slides-pdf-preview" aria-label="Illustrative layout preview">
+      <div id="slides-pdf-page" aria-hidden="true"></div>
+      <figcaption><strong id="slides-pdf-page-count"></strong><span id="slides-pdf-page-size"></span></figcaption>
+    </figure>
+    <p id="slides-pdf-status" role="status" hidden></p>
+  </form>`
+}
+
+function slidesPdfOptions() {
+  const layout=$('#slides-pdf-layout').value, paper=$('#slides-pdf-paper').value, orientation=$('#slides-pdf-orientation').value
+  const range=$('#slides-pdf-range').value.trim().replace(/[–—]/g,'-')
+  const includeHidden=$('#slides-pdf-include-hidden').checked, textLayer=$('#slides-pdf-text-layer').checked
+  const perPage=layout==='handouts'?Number($('#slides-pdf-per-page').value):1
+  const frame=$('#slides-pdf-frame').checked
+  const {count,error}=slideExportSelection(range,includeHidden)
+  const [width,height]=layout==='slides'?[960,540]:orientation==='portrait'?slidePdfPaper[paper]:[...slidePdfPaper[paper]].reverse()
+  return {layout,paper,orientation,range,includeHidden,textLayer,perPage,frame,count,error,width,height}
+}
+
+function syncSlidesPdf() {
+  if (slidesExportView!=='pdf' || !$('#slides-export-dialog').open) return
+  if (slidesPdfRequest && slidesPdfRequest.revision!==doc.revision) {
+    clearSlidesPdf()
+    slidesPdfMessage='The saved deck changed. Download again from the latest revision.'
+  }
+  const options=slidesPdfOptions(), {layout,perPage,width,height,count}=options
+  const printing=layout!=='slides', handouts=layout==='handouts'
+  const settings=$('#slides-pdf-print-options')
+  settings.hidden=settings.disabled=!printing
+  $('#slides-pdf-per-page-option').hidden=!handouts
+  $('#slides-pdf-per-page').disabled=!handouts
+  $('#slides-pdf-notes-warning').hidden=layout!=='notes'
+  const page=$('#slides-pdf-page'), [columns,rows]=slidePdfGrid[perPage]
+  page.dataset.layout=layout
+  page.dataset.frame=String(printing && options.frame)
+  page.dataset.ruled=String(perPage===3)
+  page.style.setProperty('--pdf-page-ratio',String(width/height))
+  page.style.setProperty('--pdf-cols',String(columns))
+  page.style.setProperty('--pdf-rows',String(rows))
+  page.innerHTML=Array.from({length:perPage},()=>'<div class="slides-pdf-cell"><i></i></div>').join('')
+  const pages=count?Math.ceil(count/perPage):0
+  $('#slides-pdf-page-count').textContent=`${pages} ${pages===1?'page':'pages'}`
+  $('#slides-pdf-page-size').textContent=layout==='slides'?'960 × 540 pt · One slide per page':`${options.paper.toUpperCase()} · ${options.orientation}`
+  const status=$('#slides-pdf-status')
+  status.textContent=slidesPdfMessage || options.error || ''
+  status.hidden=!status.textContent
+  $('#slides-pdf-save').disabled=Boolean(options.error || slidesPdfRequest)
+  $('#slides-export-close').textContent=slidesPdfRequest?'Cancel download':'Close'
+}
+
+function clearSlidesPdf() {
+  slidesPdfRequest?.controller.abort()
+  slidesPdfRequest=undefined
+  slidesPdfMessage=''
+}
+
+async function downloadSlidesPdf() {
+  const dialog=$('#slides-export-dialog')
+  if (!dialog.open || slidesExportView!=='pdf' || mode!=='docs' || docsView!=='slides' || busy || slidesPdfRequest) return
+  const options=slidesPdfOptions()
+  if (options.error) return
+  const controller=new AbortController(), revision=doc.revision
+  const request={controller,revision}
+  slidesPdfRequest=request
+  slidesPdfMessage='Preparing the PDF…'
+  syncSlidesPdf()
+  let message=''
+  try {
+    const query=new URLSearchParams({revision,layout:options.layout})
+    if (options.range) query.set('slides',options.range.replace(/\s/g,''))
+    if (options.includeHidden) query.set('include_hidden','true')
+    if (!options.textLayer) query.set('text_layer','false')
+    if (options.layout!=='slides') {
+      query.set('paper',options.paper)
+      query.set('orientation',options.orientation)
+      query.set('frame',String(options.frame))
+      if (options.layout==='handouts') query.set('per_page',String(options.perPage))
+    }
+    const response=await fetch(projectPrefix+'/slides.pdf?'+query,{signal:controller.signal})
+    if (!response.ok) {
+      const data=await response.json().catch(()=>null)
+      throw Error(response.status===409?'The saved deck changed. Download again from the latest revision.':
+        (data?.error || `Could not export PDF (HTTP ${response.status}).`))
+    }
+    const blob=await response.blob()
+    if (slidesPdfRequest!==request || controller.signal.aborted || !dialog.open || slidesExportView!=='pdf' ||
+        mode!=='docs' || docsView!=='slides') return
+    const current=await readState(stateTag)
+    if (slidesPdfRequest!==request || controller.signal.aborted || !dialog.open || slidesExportView!=='pdf') return
+    if (current && current.next.revision>doc.revision) acceptState(current)
+    if (doc.revision!==revision || current && current.next.revision!==revision)
+      throw Error('The saved deck changed. Download again from the latest revision.')
+    const disposition=response.headers.get('Content-Disposition') ?? ''
+    if (!blob.size || blob.type.split(';')[0]!=='application/pdf' || !/^attachment\b/i.test(disposition))
+      throw Error('Studio did not return a PDF.')
+    const name=/filename="([a-z0-9][a-z0-9._-]*[.]pdf)"/i.exec(disposition)?.[1]
+    saveDownload(blob,name || project.filename.replace(/\.[^.]+$/,'')+'-'+options.layout+'.pdf')
+    message='Download started.'
+  } catch(error) {
+    if (!controller.signal.aborted) message=error.message || 'Could not export PDF.'
+  } finally {
+    if (slidesPdfRequest===request) {
+      slidesPdfRequest=undefined
+      slidesPdfMessage=message
+      syncSlidesPdf()
+    }
+  }
+}
+
+function setupSlidesPdf() {
+  const panel=$('#slides-pdf-panel')
+  $('#slides-export-pdf').addEventListener('click',()=>setSlidesExportView('pdf'))
+  panel.addEventListener('submit',event=>{event.preventDefault();downloadSlidesPdf()})
+  panel.addEventListener('input',()=>{
+    clearSlidesPdf()
+    syncSlidesPdf()
+  })
+  $('#slides-pdf-save').addEventListener('click',downloadSlidesPdf)
+}
+
+function slideExportSelection(range,includeHidden) {
+  const deck=deckSlides(), picked=new Set()
   if (range.length>8192) return {error:'Keep the slide range at or below 8192 characters.'}
   if (range) {
     for (const part of range.split(',')) {
@@ -13028,7 +13169,18 @@ function slidesGifOptions() {
     }
   }
   const count=deck.filter((slide,index)=>(!range || picked.has(index+1)) && (includeHidden || !slide.hidden)).length
-  if (!count) return {error:deck.length?'No visible slides in this selection. Change the range or include hidden slides.':'Add a slide before exporting a GIF.'}
+  if (!count) return {error:deck.length?'No visible slides in this selection. Change the range or include hidden slides.':'Add a slide before exporting.'}
+  return {count}
+}
+
+function slidesGifOptions() {
+  const width=$('#slides-gif-width').valueAsNumber, seconds=$('#slides-gif-seconds').valueAsNumber
+  const once=$('#slides-gif-once').checked, includeHidden=$('#slides-gif-include-hidden').checked
+  const range=$('#slides-gif-range').value.trim().replace(/[–—]/g,'-')
+  if (!Number.isInteger(width) || width<16 || width>3840) return {error:'Enter a whole width from 16 to 3840 pixels.'}
+  if (!Number.isFinite(seconds) || seconds<.1 || seconds>600) return {error:'Enter a duration from 0.1 to 600 seconds.'}
+  const {count,error:selectionError}=slideExportSelection(range,includeHidden)
+  if (selectionError) return {error:selectionError}
   const height=Math.round(width*9/16)
   const error=width*height*count>240_000_000?'Reduce the width or select fewer slides. GIF export is limited to 240 million total pixels.':''
   return {width,height,seconds,once,includeHidden,range,count,error}
@@ -13348,6 +13500,7 @@ async function saveSlideRender() {
 function setSlidesExportView(view) {
   if (view!=='image') clearSlideRender()
   if (view!=='gif') {clearSlidesGif();slidesGifMessage=''}
+  if (view!=='pdf') clearSlidesPdf()
   if (view!=='pptx') {
     slidesExportRequest?.abort()
     slidesExportRequest=undefined
@@ -13364,6 +13517,7 @@ function openSlidesExport(opener,view) {
   slidesExportMessage=''
   slideRenderMessage=''
   slidesExportOpener=opener
+  $('#slides-pdf-panel').reset()
   dialog.showModal()
   setSlidesExportView(view)
   const first=view==='image'?$('#slide-render-format'):$('#slides-export-visible')
@@ -13385,12 +13539,16 @@ function syncSlidesExport() {
   availability.hidden=visible
   status.textContent=slidesExportMessage
   status.hidden=!slidesExportMessage
-  const image=slidesExportView==='image', gif=slidesExportView==='gif'
-  $('#slides-export-powerpoint').setAttribute('aria-pressed',String(!image&&!gif))
+  const image=slidesExportView==='image', gif=slidesExportView==='gif', pdf=slidesExportView==='pdf'
+  $('#slides-export-powerpoint').setAttribute('aria-pressed',String(!image&&!gif&&!pdf))
   $('#slides-export-image').setAttribute('aria-pressed',String(image))
   $('#slides-export-image').disabled=!savedSlide()
   $('#slides-export-gif').setAttribute('aria-pressed',String(gif))
-  $('#slides-export-pptx-panel').hidden=image||gif
+  $('#slides-export-pdf').setAttribute('aria-pressed',String(pdf))
+  $('#slides-export-pptx-panel').hidden=image||gif||pdf
+  $('#slides-pdf-panel').hidden=!pdf
+  $('#slides-pdf-save').hidden=!pdf
+  syncSlidesPdf()
   $('#slides-gif-panel').hidden=!gif
   $('#slides-gif-save').hidden=!gif
   syncSlidesGif()
@@ -13400,6 +13558,7 @@ function syncSlidesExport() {
 }
 
 function closeSlidesExport() {
+  clearSlidesPdf()
   clearSlideRender()
   clearSlidesGif()
   slidesGifMessage=''
@@ -13448,6 +13607,7 @@ async function downloadSlidesPptx(visible) {
 
 function setupSlidesExport() {
   setupSlidesGif()
+  setupSlidesPdf()
   const dialog=$('#slides-export-dialog')
   $('#slides-export').addEventListener('click',event=>openSlidesExport(event.currentTarget,'pptx'))
   $('#slides-export-powerpoint').addEventListener('click',()=>setSlidesExportView('pptx'))
@@ -17997,6 +18157,7 @@ function cliCommands(cli, filePath, shell) {
         ...(deckSlides().some(item=>!item.hidden)?[command('export-slides','visible-slides.pptx','--visible',...revision)]:[]),
         command('export-slides','full-deck.pptx',...revision),
         command('export-slides','slides.gif','--width','960','--seconds-per-slide','5',...revision),
+        command('export-slides','slides.pdf','--layout','slides',...revision),
       ] : []),
       command('add-slide',nextSlideId(),'--title','A new slide',...revision),
       ...(slide?[command('set-slide',slide.id,'--notes','Speaker notes',...revision),
