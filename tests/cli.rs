@@ -15388,3 +15388,128 @@ fn sculpt_texture_mask_cli_exports_linear_sixteen_bit_and_undoes() {
     command("remove-texture-mask", &[]);
     assert!(!render().status.success());
 }
+
+#[test]
+fn sculpt_texture_channel_cli_preserves_scalar_data_through_flatten() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "mesh.obj"]);
+    sculpt(&[
+        "create-texture",
+        PROJECT,
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--width",
+        "8",
+        "--height",
+        "8",
+    ]);
+    let command = |verb, flags: &[&str]| {
+        let mut args = vec![verb, PROJECT, "--material", "Stone", "--tile", "1001"];
+        args.extend(flags);
+        sculpt(&args)
+    };
+    for verb in [
+        "add-texture-mask",
+        "set-texture-mask",
+        "paint-texture-mask",
+        "invert-texture-mask",
+        "clear-texture-mask",
+        "remove-texture-mask",
+        "fill-texture-channel",
+        "paint-texture-channel",
+        "remove-texture-channel",
+    ] {
+        assert_eq!(
+            sculpt(&["describe", verb])["batch_example"][0]["op"],
+            verb.replace('-', "_")
+        );
+    }
+    command(
+        "fill-texture-channel",
+        &[
+            "--layer",
+            "base",
+            "--channel",
+            "roughness",
+            "--value",
+            "0.3",
+            "--if-revision",
+            "1",
+        ],
+    );
+    command(
+        "paint-texture-channel",
+        &[
+            "--layer",
+            "base",
+            "--channel",
+            "metallic",
+            "--points",
+            "[[4.5,4.5]]",
+            "--size",
+            "3",
+            "--value",
+            "0.75",
+        ],
+    );
+    let render = |channel| {
+        let output = workspace
+            .workspace_command(
+                "sculpt",
+                &[
+                    "export-texture-channel",
+                    PROJECT,
+                    "-",
+                    "--material",
+                    "Stone",
+                    "--tile",
+                    "1001",
+                    "--channel",
+                    channel,
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let roughness = render("roughness");
+    let metallic = render("metallic");
+    assert_ne!(roughness, metallic);
+    command("flatten-texture", &[]);
+    assert_eq!(render("roughness"), roughness);
+    assert_eq!(render("metallic"), metallic);
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "paint-texture-channel",
+            PROJECT,
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--layer",
+            "base",
+            "--channel",
+            "roughness",
+            "--points",
+            "[[1,1]]",
+        ],
+    );
+    command(
+        "remove-texture-channel",
+        &["--layer", "base", "--channel", "metallic"],
+    );
+    assert_eq!(render("roughness"), roughness);
+    assert_ne!(render("metallic"), metallic);
+    sculpt(&["undo", PROJECT]);
+    assert_eq!(render("metallic"), metallic);
+}

@@ -92,6 +92,26 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a 16-bit Sculpt scalar channel without replacing an existing file.
+    pub fn write_texture_channel_png(
+        &self,
+        path: &Path,
+        material: &str,
+        tile: u32,
+        channel: &str,
+        layer: Option<&str>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let png = self
+            .document
+            .texture_channel_png(material, tile, channel, layer)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &png, false)?;
+        Ok(png.len())
+    }
+
     /// Writes the evaluated 16-bit texture mask without replacing an existing file.
     pub fn write_texture_mask_png(
         &self,

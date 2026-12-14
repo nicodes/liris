@@ -11,8 +11,8 @@ use crate::raster::{
 mod layers;
 pub use layers::SCULPT_TEXTURE_MAX_LAYERS;
 pub(crate) use layers::{
-    AddTextureLayer, AddTextureMask, DuplicateTextureLayer, MaskEdit, SetTextureLayer,
-    SetTextureMask, validate_composites,
+    AddTextureLayer, AddTextureMask, Channel, DuplicateTextureLayer, FillTextureChannel, MaskEdit,
+    SetTextureLayer, SetTextureMask, validate_composites,
 };
 
 /// Maximum width or height of a Sculpt texture.
@@ -94,10 +94,13 @@ impl Sculpt {
     pub(crate) fn texture_assets(&self) -> impl Iterator<Item = (&str, u32, u32)> {
         self.textures.iter().flat_map(|texture| {
             std::iter::once(texture.asset.as_str())
-                .chain(texture.layers.iter().flatten().flat_map(|layer| {
-                    std::iter::once(layer.asset.as_str())
-                        .chain(layer.mask.iter().map(|mask| mask.asset.as_str()))
-                }))
+                .chain(
+                    texture
+                        .layers
+                        .iter()
+                        .flatten()
+                        .flat_map(layers::Layer::assets),
+                )
                 .map(|asset| (asset, texture.width, texture.height))
         })
     }

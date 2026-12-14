@@ -8702,3 +8702,55 @@ fn studio_sculpt_texture_mask_has_guarded_png_and_batch_rollback() {
     ]})).assert_status(422);
     assert_eq!(studio.get("/state").json(), before);
 }
+
+#[test]
+fn studio_sculpt_texture_channel_png_shares_cli_and_revision_guards() {
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    let created = workspace
+        .liris()
+        .args(["sculpt", "import", "main.json", "mesh.obj"])
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create_texture","material":"Stone","tile":1001,"width":8,"height":8},
+        {"op":"fill_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"roughness","value":0.3}
+    ]})).assert_status(200);
+    let route = "/texture-channel.png?material=Stone&tile=1001&channel=roughness";
+    let response = studio.get(&format!("{route}&revision=1&layer=base"));
+    response.assert_status(200);
+    assert!(response.headers.contains("content-type: image/png"));
+    let cli = workspace
+        .liris()
+        .args([
+            "sculpt",
+            "export-texture-channel",
+            "main.json",
+            "-",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--channel",
+            "roughness",
+            "--layer",
+            "base",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(response.body, cli.stdout);
+    studio
+        .get(&format!("{route}&revision=0"))
+        .assert_status(409);
+    studio
+        .get(&format!("{route}&revision=1&channel=metallic"))
+        .assert_status(400);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+}

@@ -39,6 +39,10 @@ pub(super) const VERBS: &[&str] = &[
     "clear-texture-mask",
     "remove-texture-mask",
     "export-texture-mask",
+    "fill-texture-channel",
+    "paint-texture-channel",
+    "remove-texture-channel",
+    "export-texture-channel",
     "remove-texture",
     "export-texture",
     "apply",
@@ -420,7 +424,9 @@ pub(super) fn edit_texture(verb: &str, args: &[String]) -> Result<Value> {
         tile.ok_or("Expected --tile UDIM")?,
     )?;
     let mut change = match verb {
-        "paint-texture" | "paint-texture-mask" => texture_stroke(verb, fields)?,
+        "paint-texture" | "paint-texture-mask" | "paint-texture-channel" => {
+            texture_stroke(verb, fields)?
+        }
         "create-texture" => create_texture_fields(fields)?,
         _ => texture_layer_fields(verb, fields)?,
     };
@@ -435,7 +441,10 @@ fn texture_stroke(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> {
     for (flag, value) in fields {
         let (key, parsed) = match flag {
             "--layer" => ("layer", json!(value)),
-            "--value" if verb == "paint-texture-mask" => (
+            "--channel" if verb == "paint-texture-channel" => {
+                ("channel", json!(texture_channel(value)?))
+            }
+            "--value" if verb != "paint-texture" => (
                 "value",
                 json!(
                     value
@@ -455,10 +464,18 @@ fn texture_stroke(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> {
         }
         options[key] = parsed;
     }
-    if verb == "paint-texture-mask" && options.get("layer").is_none() {
+    if verb != "paint-texture" && options.get("layer").is_none() {
         return Err("Provide --layer ID".into());
     }
     let mut change = crate::photo::stamp_fields(verb, brush)?;
+    if verb == "paint-texture-channel" {
+        if options.get("channel").is_none() {
+            return Err("Provide --channel roughness or metallic".into());
+        }
+        if options.get("value").is_none() && change["mode"] != "erase" {
+            return Err("Provide --value for channel paint".into());
+        }
+    }
     change
         .as_object_mut()
         .unwrap()
@@ -471,6 +488,17 @@ fn texture_layer_fields(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> 
     for (flag, value) in fields {
         let parsed = match (verb, flag) {
             (_, "--layer") if verb != "flatten-texture" => json!(value),
+            (
+                "fill-texture-channel" | "remove-texture-channel" | "export-texture-channel",
+                "--channel",
+            ) => json!(texture_channel(value)?),
+            ("fill-texture-channel", "--value") => json!(
+                value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| (0.0..=1.0).contains(n))
+                    .ok_or("--value requires a number from 0 through 1")?
+            ),
             ("add-texture-layer" | "set-texture-layer" | "duplicate-texture-layer", "--name")
             | ("add-texture-layer", "--background")
             | ("duplicate-texture-layer", "--new-layer") => json!(value),
@@ -514,7 +542,15 @@ fn texture_layer_fields(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> 
         }
         change[key] = parsed;
     }
-    if verb != "flatten-texture" && change.get("layer").is_none() {
+    if verb.ends_with("-texture-channel") && change.get("channel").is_none() {
+        return Err("Provide --channel roughness or metallic".into());
+    }
+    if verb == "fill-texture-channel" && change.get("value").is_none() {
+        return Err("Provide --value for channel fill".into());
+    }
+    if !matches!(verb, "flatten-texture" | "export-texture-channel")
+        && change.get("layer").is_none()
+    {
         return Err("Provide --layer ID".into());
     }
     if verb == "duplicate-texture-layer" && change.get("new_layer").is_none() {
@@ -628,18 +664,30 @@ pub(super) fn texture_mask_help() -> Value {
     })
 }
 
-pub(super) fn export_texture_mask(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+pub(super) fn export_texture_scalar(
+    snapshot: &Snapshot,
+    verb: &str,
+    args: &[String],
+) -> Result<Option<Value>> {
     let [target, flags @ ..] = args else {
         return Err("Expected OUTPUT.png or - with material, tile and layer options".into());
     };
-    let fields = edit_texture("export-texture-mask", flags)?;
+    let fields = edit_texture(verb, flags)?;
     let material = fields["material"].as_str().unwrap();
     let tile = fields["tile"].as_u64().unwrap() as u32;
-    let layer = fields["layer"].as_str().unwrap();
+    let layer = fields["layer"].as_str();
+    let channel = fields["channel"].as_str();
     if target == "-" {
-        return crate::write_binary_stdout(
-            &snapshot.document.texture_mask_png(material, tile, layer)?,
-        );
+        let bytes = if let Some(channel) = channel {
+            snapshot
+                .document
+                .texture_channel_png(material, tile, channel, layer)?
+        } else {
+            snapshot
+                .document
+                .texture_mask_png(material, tile, layer.unwrap())?
+        };
+        return crate::write_binary_stdout(&bytes);
     }
     let path = Path::new(target);
     if !path
@@ -648,10 +696,49 @@ pub(super) fn export_texture_mask(snapshot: &Snapshot, args: &[String]) -> Resul
     {
         return Err("Expected a .png output path or - for stdout".into());
     }
-    let bytes = snapshot
-        .write_texture_mask_png(path, material, tile, layer)
-        .map_err(|error| error.to_string())?;
-    Ok(Some(
-        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"material":material,"tile":tile,"layer":layer}),
-    ))
+    let bytes = if let Some(channel) = channel {
+        snapshot.write_texture_channel_png(path, material, tile, channel, layer)
+    } else {
+        snapshot.write_texture_mask_png(path, material, tile, layer.unwrap())
+    }
+    .map_err(|error| error.to_string())?;
+    let mut result = json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"material":material,"tile":tile});
+    if let Some(layer) = layer {
+        result["layer"] = json!(layer);
+    }
+    if let Some(channel) = channel {
+        result["channel"] = json!(channel);
+    }
+    Ok(Some(result))
+}
+
+pub(crate) fn texture_channel(raw: &str) -> Result<&str> {
+    match raw {
+        "roughness" | "metallic" => Ok(raw),
+        _ => Err("Expected channel roughness or metallic".into()),
+    }
+}
+
+pub(super) fn texture_channel_help() -> Value {
+    json!({
+        "state":"sculpt.textures[].layers[].roughness and metallic",
+        "behavior":"Paint independent linear scalar channels. Roughness defaults to 0.5 and metallic to 0. Fill replaces the channel with a value at full coverage. Erase requires an existing channel. Layers share opacity, blend, visibility, order and masks. Flatten retains scalar composites. This feature affects exported channel PNGs.",
+        "route":"GET [PROJECT_PREFIX]/texture-channel.png?material=NAME&tile=UDIM&channel=NAME&revision=N[&layer=ID]",
+        "export":"Exports a 16-bit grayscale composite. Specify a layer to export its scalar paint over the default, without layer properties.",
+        "fill_texture_channel":{"op":"fill_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"roughness","value":0.3},
+        "paint_texture_channel":{"op":"paint_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"metallic","points":[[4.5,4.5]],"value":0.75},
+        "remove_texture_channel":{"op":"remove_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"roughness"}
+    })
+}
+
+pub(super) fn texture_mask_example(verb: &str) -> Value {
+    let mut example =
+        json!({"op":verb.replace('-',"_"),"material":"Stone","tile":1001,"layer":"base"});
+    match verb {
+        "add-texture-mask" => example["background"] = json!("white"),
+        "set-texture-mask" => example["enabled"] = json!(false),
+        "paint-texture-mask" => return texture_mask_help()["paint_example"].clone(),
+        _ => {}
+    }
+    example
 }

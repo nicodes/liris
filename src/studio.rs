@@ -53,6 +53,7 @@ use library::{
 };
 
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const TEXTURE_READ_WAIT: Duration = Duration::from_secs(2);
 const MAX_CONNECTIONS: usize = 64;
 const IMPORT_LIMIT: usize = 4 * 1024 * 1024;
 const EDIT_LIMIT: usize = MAX_FILE_BYTES as usize;
@@ -396,7 +397,8 @@ pub(super) fn help() -> Value {
         "route":"POST [PROJECT_PREFIX]/apply",
         "scope":crate::sculpt_cli::texture_edit_help(),
         "layers":crate::sculpt_cli::texture_layer_help(),
-        "masks":crate::sculpt_cli::texture_mask_help()
+        "masks":crate::sculpt_cli::texture_mask_help(),
+        "channels":crate::sculpt_cli::texture_channel_help()
     });
     help["midi_import"] = midi_import::help();
     help["audio_exports"] = json!({
@@ -1293,7 +1295,7 @@ impl Studio {
         attachment(PNG, body, &export_filename(&info.filename, None, ".png"))
     }
 
-    fn texture_mask(
+    fn texture_scalar(
         &self,
         project: Option<&str>,
         request: TextureUpload,
@@ -1308,20 +1310,38 @@ impl Studio {
                 current_revision: snapshot.revision,
             }));
         }
-        let layer = request
-            .layer
-            .as_deref()
-            .ok_or_else(|| ApiError::invalid("Texture mask layer is required"))?;
-        let bytes = snapshot
-            .document
-            .texture_mask_png(&request.material, request.tile, layer)
-            .map_err(render_error)?;
+        let (bytes, suffix) = if let Some(channel) = request.channel.as_deref() {
+            (
+                snapshot
+                    .document
+                    .texture_channel_png(
+                        &request.material,
+                        request.tile,
+                        channel,
+                        request.layer.as_deref(),
+                    )
+                    .map_err(render_error)?,
+                if channel == "roughness" {
+                    "-roughness.png"
+                } else {
+                    "-metallic.png"
+                },
+            )
+        } else {
+            let layer = request
+                .layer
+                .as_deref()
+                .ok_or_else(|| ApiError::invalid("Texture mask layer is required"))?;
+            (
+                snapshot
+                    .document
+                    .texture_mask_png(&request.material, request.tile, layer)
+                    .map_err(render_error)?,
+                "-texture-mask.png",
+            )
+        };
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
-        attachment(
-            PNG,
-            body,
-            &export_filename(&info.filename, None, "-texture-mask.png"),
-        )
+        attachment(PNG, body, &export_filename(&info.filename, None, suffix))
     }
 
     fn mesh(
@@ -1974,7 +1994,7 @@ impl Post {
                 if operation == "set-texture" {
                     return Ok(Self::SetTexture(
                         id.map(str::to_owned),
-                        parse_texture_query(query, false)?,
+                        parse_texture_query(query, TextureQueryKind::Upload)?,
                     ));
                 }
                 if let Some((format, label)) = match operation {
@@ -2856,11 +2876,19 @@ struct ImageOptions {
     background: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextureQueryKind {
+    Upload,
+    Mask,
+    Channel,
+}
+
 struct TextureUpload {
     revision: u64,
     material: String,
     tile: u32,
     layer: Option<String>,
+    channel: Option<String>,
 }
 
 struct SheetImport {
@@ -2934,18 +2962,23 @@ fn decode_form_query_field(field: &str, context: &str) -> ApiResult<String> {
         .map_err(|_| ApiError::invalid(format!("Expected UTF-8 {context} query parameters")))
 }
 
-fn parse_texture_query(query: Option<&str>, mask: bool) -> ApiResult<TextureUpload> {
+fn parse_texture_query(query: Option<&str>, kind: TextureQueryKind) -> ApiResult<TextureUpload> {
     let required = || {
-        ApiError::invalid(if mask {
-            "Texture mask export requires revision, material, tile and layer"
-        } else {
-            "Texture upload requires revision, material and tile"
+        ApiError::invalid(match kind {
+            TextureQueryKind::Upload => "Texture upload requires revision, material and tile",
+            TextureQueryKind::Mask => {
+                "Texture mask export requires revision, material, tile and layer"
+            }
+            TextureQueryKind::Channel => {
+                "Texture channel export requires revision, material, tile and channel"
+            }
         })
     };
     let mut revision = None;
     let mut material = None;
     let mut tile = None;
     let mut layer = None;
+    let mut channel = None;
     for pair in query.ok_or_else(required)?.split('&') {
         let (name, value) = pair.split_once('=').ok_or_else(required)?;
         let name = decode_form_query_field(name, "texture")?;
@@ -2971,7 +3004,16 @@ fn parse_texture_query(query: Option<&str>, mask: bool) -> ApiResult<TextureUplo
             "tile" if tile.is_none() => {
                 tile = Some(crate::sculpt_cli::texture_tile(&value).map_err(ApiError::invalid)?);
             }
-            "layer" if mask && layer.is_none() && !value.is_empty() => layer = Some(value),
+            "layer" if kind != TextureQueryKind::Upload && layer.is_none() && !value.is_empty() => {
+                layer = Some(value)
+            }
+            "channel" if kind == TextureQueryKind::Channel && channel.is_none() => {
+                channel = Some(
+                    crate::sculpt_cli::texture_channel(&value)
+                        .map_err(ApiError::invalid)?
+                        .to_owned(),
+                );
+            }
             _ => {
                 return Err(ApiError::invalid(format!(
                     "Unknown or repeated texture query parameter {name}"
@@ -2979,7 +3021,9 @@ fn parse_texture_query(query: Option<&str>, mask: bool) -> ApiResult<TextureUplo
             }
         }
     }
-    if mask && layer.is_none() {
+    if (kind == TextureQueryKind::Mask && layer.is_none())
+        || (kind == TextureQueryKind::Channel && channel.is_none())
+    {
         return Err(required());
     }
     Ok(TextureUpload {
@@ -2987,6 +3031,7 @@ fn parse_texture_query(query: Option<&str>, mask: bool) -> ApiResult<TextureUplo
         material: material.ok_or_else(required)?,
         tile: tile.ok_or_else(required)?,
         layer,
+        channel,
     })
 }
 
@@ -3501,15 +3546,22 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return Ok(response(StatusCode::OK, media, bytes));
             }
             let (project, endpoint) = project_route(path);
-            if endpoint == "texture-mask.png" {
-                let request = parse_texture_query(parts.uri.query(), true)?;
-                let slot = Arc::clone(&studio.mesh_reads)
-                    .try_acquire_owned()
-                    .map_err(|_| {
-                        ApiError::unavailable("Studio is serving another mesh. Try again.")
-                    })?;
+            if matches!(endpoint, "texture-mask.png" | "texture-channel.png") {
+                let kind = if endpoint == "texture-mask.png" {
+                    TextureQueryKind::Mask
+                } else {
+                    TextureQueryKind::Channel
+                };
+                let request = parse_texture_query(parts.uri.query(), kind)?;
+                let slot = timeout(
+                    TEXTURE_READ_WAIT,
+                    Arc::clone(&studio.mesh_reads).acquire_owned(),
+                )
+                .await
+                .map_err(|_| ApiError::unavailable("Studio is serving another mesh. Try again."))?
+                .map_err(ApiError::unavailable)?;
                 let project = project.map(str::to_owned);
-                return blocking(move || studio.texture_mask(project.as_deref(), request, slot))
+                return blocking(move || studio.texture_scalar(project.as_deref(), request, slot))
                     .await;
             }
             if let Some(output) = match endpoint {

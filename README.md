@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1e84c94929db5f0cd89609fa692953ae30763f6540c1741dec38615fc96d1d47 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6411232d77e5839b584cceff738e80f69e6d70f16c33465cc1693bd17a7344bb -->
 
 # Liris
 
@@ -1368,6 +1368,27 @@ liris sculpt remove-texture-mask reopened-model.json --material Default --tile 1
 The CLI takes a linear `--value` from 0 to 1, defaulting to 1. The other brush settings and pixel coordinates match `paint-texture`. A mask changes the layer’s contribution to the composite without changing its paint. Changing the background preserves painted areas. Inverting changes both the background and painted values. Clearing keeps the current background. Disabling bypasses the mask and keeps it for later.
 
 **Download mask** and `export-texture-mask` save the enabled mask across the entire tile as a 16-bit grayscale PNG. Use `-` for standard output. A mask counts as another tile image toward the texture pixel limit, even when disabled.
+
+### Paint roughness and metallic channels
+
+Choose a material and UV tile, then open **Paint texture**. Switch the channel to **Roughness** or **Metallic**. The canvas shows a grayscale map. Pick a value and paint or fill the layer. Erasing reveals contributions from lower layers. Turn on **Composite** to check layer order, opacity, blending and masks. Channel values are independent of color paint, so transparent paint layers can carry surface detail.
+
+```sh
+liris sculpt fill-texture-channel reopened-model.json --material Default --tile 1001 --layer base --channel roughness --value 0.3
+liris sculpt fill-texture-channel reopened-model.json --material Default --tile 1001 --layer base --channel metallic --value 0.75
+liris sculpt paint-texture-channel reopened-model.json --material Default --tile 1001 --layer glint --channel roughness --value 0.8 --points '[[32,40],[90,62],[180,48]]' --size 32
+liris sculpt paint-texture-channel reopened-model.json --material Default --tile 1001 --layer glint --channel metallic --value 0.15 --points '[[32,40],[90,62],[180,48]]' --size 32
+liris sculpt export-texture-channel reopened-model.json roughness.png --material Default --tile 1001 --channel roughness
+liris sculpt export-texture-channel reopened-model.json metallic.png --material Default --tile 1001 --channel metallic
+liris sculpt remove-texture-channel reopened-model.json --material Default --tile 1001 --layer glint --channel metallic
+liris sculpt undo reopened-model.json
+```
+
+CLI values range from 0 to 1. Studio shows percentages. The defaults are 0.5 for roughness and 0 for metallic. A mask affects all the channels of its layer together. Use `--mode erase` to remove a stroke’s coverage. Each channel image on a layer counts toward the texture pixel limit.
+
+`export-texture-channel` writes the evaluated channel as a 16-bit grayscale PNG. Use `-` for stdout. Pass `--layer ID` to inspect a single layer over the default value without its mask, opacity or blend settings. Flattening a texture with channel data keeps a single explicit base layer with the baked channels. To replace the texture, remove the channels and flatten again.
+
+Use the separate PNG files for material maps. The 3D lighting preview and GLB export currently use the saved color texture.
 
 ## Write in Docs
 

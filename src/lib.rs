@@ -677,6 +677,14 @@ enum Change {
     },
     AddTextureMask(sculpt::texture::AddTextureMask),
     SetTextureMask(sculpt::texture::SetTextureMask),
+    FillTextureChannel(sculpt::texture::FillTextureChannel),
+    PaintTextureChannel(raster::TextureChannelStroke),
+    RemoveTextureChannel {
+        material: String,
+        tile: u32,
+        layer: String,
+        channel: sculpt::texture::Channel,
+    },
     PaintTextureMask(raster::TextureMaskStroke),
     InvertTextureMask {
         material: String,
@@ -1059,6 +1067,9 @@ impl Change {
             | Self::FlattenTexture { .. }
             | Self::AddTextureMask(_)
             | Self::SetTextureMask(_)
+            | Self::FillTextureChannel(_)
+            | Self::PaintTextureChannel(_)
+            | Self::RemoveTextureChannel { .. }
             | Self::PaintTextureMask(_)
             | Self::InvertTextureMask { .. }
             | Self::ClearTextureMask { .. }
@@ -1745,9 +1756,23 @@ impl Document {
                 tile,
                 layer,
             } => self.remove_texture_layer(&material, tile, &layer, processed_pixels)?,
-            Change::FlattenTexture { material, tile } => self.flatten_texture(&material, tile)?,
+            Change::FlattenTexture { material, tile } => {
+                self.flatten_texture(&material, tile, processed_pixels)?
+            }
             Change::AddTextureMask(args) => self.add_texture_mask(args, processed_pixels)?,
             Change::SetTextureMask(args) => self.set_texture_mask(args, processed_pixels)?,
+            Change::FillTextureChannel(args) => {
+                self.fill_texture_channel(args, processed_pixels)?
+            }
+            Change::PaintTextureChannel(stroke) => {
+                self.paint_texture_channel(stroke, processed_pixels)?
+            }
+            Change::RemoveTextureChannel {
+                material,
+                tile,
+                layer,
+                channel,
+            } => self.remove_texture_channel(&material, tile, &layer, channel, processed_pixels)?,
             Change::PaintTextureMask(stroke) => {
                 self.paint_texture_mask(stroke, processed_pixels)?
             }

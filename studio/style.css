@@ -2100,3 +2100,16 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #sculpt-mask-value-label[hidden]{display:none}
 #sculpt-mask-stroke{position:absolute;inset:0;width:100%;height:100%;overflow:hidden;pointer-events:none;stroke:#b285ff;opacity:.65}
 #sculpt-mask-stroke[hidden]{display:none}
+
+.sculpt-channel-picker{display:flex;align-items:center;gap:4px}
+#sculpt-texture-editor .sculpt-channel-picker select{margin:0;width:auto;min-width:82px}
+#sculpt-channel-actions{border-top:1px solid var(--line);padding-top:6px;margin-top:6px}
+#sculpt-channel-hint,#sculpt-channel-status{margin:5px 0;overflow-wrap:anywhere;font-size:11px}
+#sculpt-channel-value-label[hidden]{display:none}
+@media(max-width:620px){
+  .sculpt-paint-settings:has(#sculpt-channel-value-label:not([hidden]),#sculpt-mask-value-label:not([hidden])){grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+#sculpt-paint-load{padding:10px;text-align:center;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+#sculpt-paint-load p{margin:0 0 7px}
+#sculpt-paint-load-retry{border:1px solid var(--line);background:var(--input)}

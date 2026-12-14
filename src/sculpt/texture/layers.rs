@@ -16,7 +16,11 @@ use crate::{
     raster::{Assets, decode_texture_png},
 };
 
+mod channel;
 mod mask;
+mod plane;
+use channel::Plane;
+pub(crate) use channel::{Channel, FillTextureChannel};
 use mask::Mask;
 pub(crate) use mask::{AddTextureMask, MaskEdit, SetTextureMask};
 
@@ -47,6 +51,18 @@ pub(crate) struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) mask: Option<Mask>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    roughness: Option<Plane>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    metallic: Option<Plane>,
 }
 
 pub(super) fn deserialize_stack<'de, D: Deserializer<'de>>(
@@ -133,6 +149,8 @@ impl Layer {
             blend: Blend::Normal,
             visible: true,
             mask: None,
+            roughness: None,
+            metallic: None,
         }
     }
 
@@ -145,7 +163,20 @@ impl Layer {
         if let Some(mask) = &self.mask {
             mask.validate()?;
         }
+        for plane in [&self.roughness, &self.metallic].into_iter().flatten() {
+            plane.validate()?;
+        }
         Ok(())
+    }
+    pub(crate) fn assets(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.asset.as_str())
+            .chain(self.mask.iter().map(|mask| mask.asset.as_str()))
+            .chain(
+                [&self.roughness, &self.metallic]
+                    .into_iter()
+                    .flatten()
+                    .map(|plane| plane.asset.as_str()),
+            )
     }
 }
 
@@ -218,7 +249,7 @@ impl Texture {
 }
 
 fn stack_assets(stack: &[Layer]) -> usize {
-    stack.len() + stack.iter().filter(|layer| layer.mask.is_some()).count()
+    stack.iter().map(|layer| layer.assets().count()).sum()
 }
 
 fn layer_limit() -> String {
@@ -384,8 +415,16 @@ impl Document {
         self.publish_stack(index, stack, work)
     }
 
-    pub(crate) fn flatten_texture(&mut self, material: &str, tile: u32) -> Result<(), String> {
+    pub(crate) fn flatten_texture(
+        &mut self,
+        material: &str,
+        tile: u32,
+        work: &mut u64,
+    ) -> Result<(), String> {
         let index = self.texture_slot_index(material, tile)?;
+        if self.flatten_scalar_stack(index, work)? {
+            return Ok(());
+        }
         self.sculpt.as_mut().expect("texture slot").textures[index].layers = None;
         self.refresh_texture_assets()
     }

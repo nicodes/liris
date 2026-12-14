@@ -13391,7 +13391,7 @@ function syncSlideRender() {
   $('#slide-render-refresh').disabled=!slide || Boolean(slideRender?.loading || slideRender?.checking)
 }
 
-function waitForSlideRender(signal,delay) {
+function waitForRenderRetry(signal,delay) {
   return new Promise(resolve=>{
     if (signal.aborted) {resolve();return}
     const done=()=>{
@@ -13413,7 +13413,7 @@ async function requestSlideRender(url,render) {
     if (slideRender!==render || signal.aborted) return null
     slideRenderMessage='Waiting for the render queue…'
     syncSlideRender()
-    await waitForSlideRender(signal,backoff[attempt])
+    await waitForRenderRetry(signal,backoff[attempt])
   }
   return null
 }
@@ -13431,7 +13431,7 @@ async function loadSlideRender(refresh=false) {
   slideRenderMessage='Rendering preview…'
   syncSlideRender()
   try {
-    if (!refresh) await waitForSlideRender(controller.signal,180)
+    if (!refresh) await waitForRenderRetry(controller.signal,180)
     if (slideRender!==render || controller.signal.aborted) return
     if (refresh) {
       const current=await readState()
@@ -14656,6 +14656,7 @@ function sculptTextureEditorDialog() {
     </form>
     <section id="sculpt-paint-main" aria-label="Paint texture" hidden>
       <div class="sculpt-paint-tools">
+        <label class="sculpt-channel-picker">Channel<select id="sculpt-texture-channel">${Object.entries(sculptChannelNames).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
         <div class="sculpt-paint-brushes" role="group" aria-label="Texture tool">
           <button type="button" id="sculpt-paint-brush" aria-pressed="true">${icon('brush')}Brush</button>
           <button type="button" id="sculpt-paint-eraser" aria-pressed="false">${icon('eraser')}Eraser</button>
@@ -14668,6 +14669,7 @@ function sculptTextureEditorDialog() {
         </div>
       </div>
       <div class="sculpt-paint-settings">
+        <label id="sculpt-channel-value-label" hidden>Channel value (%)<input id="sculpt-channel-value" type="number" min="0" max="100" step="any" value="50"></label>
         <label id="sculpt-mask-value-label" hidden>Mask ink (%)<input id="sculpt-mask-value" type="number" min="0" max="100" step="any" value="100"></label>
         <label>Diameter (px)<input id="sculpt-paint-size" type="number" min="0.5" max="5000" step="any" value="20"></label>
         <label>Opacity (%)<input id="sculpt-paint-opacity" type="number" min="0" max="100" step="any" value="100"></label>
@@ -14675,6 +14677,8 @@ function sculptTextureEditorDialog() {
       </div>
       <div class="sculpt-layer-workspace">
       <div id="sculpt-paint-viewport">
+        <div id="sculpt-paint-load" hidden><p id="sculpt-paint-load-status" role="status"></p>
+          <button id="sculpt-paint-load-retry" type="button" hidden>Retry preview</button></div>
         <div id="sculpt-paint-surface">
           <canvas id="sculpt-paint-canvas" tabindex="0" aria-label="Texture painting surface" aria-describedby="sculpt-paint-help"></canvas>
           <canvas id="sculpt-paint-overlay" aria-hidden="true"></canvas>
@@ -14722,7 +14726,136 @@ function sculptSelectedLayer(editor,texture) {
 
 function sculptLayerSource(editor,texture) {
   const layer=sculptSelectedLayer(editor,texture)
-  return editor.composite?texture?.asset:sculptMaskPaintTarget(editor,layer)?sculptMaskPath(editor,layer):layer?.asset
+  if (!layer) return undefined
+  if (sculptMaskPaintTarget(editor,layer)) return sculptMaskPath(editor,layer)
+  const channel=sculptScalarChannel(editor)
+  if (channel) return sculptChannelPath(editor,channel,layer)
+  return editor.composite?texture.asset:layer.asset
+}
+
+const sculptChannelNames={color:'Color',roughness:'Roughness',metallic:'Metallic'}
+const sculptScalarChannel=editor=>['roughness','metallic'].includes(editor.channel)?editor.channel:null
+
+function sculptChannelPath(editor,channel,layer,revision=doc.revision) {
+  const query=new URLSearchParams({material:editor.material,tile:editor.tile,channel,revision})
+  if (!editor.composite) query.set('layer',layer.id)
+  return projectPrefix+'/texture-channel.png?'+query
+}
+
+function sculptChannelPanel() {
+  return `<section id="sculpt-channel-actions" aria-label="Scalar channel" hidden>
+    <div class="sculpt-layer-actions">
+      <button type="button" id="sculpt-channel-fill">Fill channel</button>
+      <button type="button" id="sculpt-channel-remove">Remove channel</button>
+      <button type="button" id="sculpt-channel-download">Download PNG</button>
+    </div>
+    <p id="sculpt-channel-hint" class="muted"></p>
+    <p id="sculpt-channel-status" role="status" hidden></p>
+  </section>`
+}
+
+function syncSculptChannels(editor,layer,blocked) {
+  const channel=sculptScalarChannel(editor), mask=sculptMaskPaintTarget(editor,layer)
+  const scalar=Boolean(channel && !mask), writable=!blocked && Boolean(layer?.visible) && !editor.composite
+  $('#sculpt-texture-channel').value=channel ?? 'color'
+  $('#sculpt-texture-channel').disabled=blocked
+  $('#sculpt-channel-actions').hidden=!scalar
+  $('#sculpt-channel-value-label').hidden=!scalar || Boolean(editor.composite)
+  $('#sculpt-channel-value').disabled=blocked
+  $('#sculpt-channel-fill').disabled=!writable
+  $('#sculpt-channel-remove').disabled=blocked || Boolean(editor.composite) || !layer?.[channel]
+  $('#sculpt-channel-download').disabled=blocked || !layer || Boolean(editor.channelDownload)
+  $('#sculpt-paint-eraser').disabled ||= scalar && !layer?.[channel]
+  const defaultValue=channel==='roughness'?'50%':'0%'
+  $('#sculpt-channel-hint').textContent=scalar?
+    `${editor.composite?'Saved composite':'Selected layer over the default '+defaultValue}. Exported channel PNG only. Lighting and GLB are unchanged.`:''
+  const status=$('#sculpt-channel-status')
+  status.textContent=editor.channelStatus ?? ''
+  status.hidden=!status.textContent
+  $('#sculpt-mask-target').options[0].textContent=channel?sculptChannelNames[channel]:'Layer color'
+  if (scalar) $('#sculpt-paint-color-label').hidden=true
+}
+
+async function fetchSculptScalar(url,signal,current) {
+  const delays=[150,300,600,1200,1800,2400]
+  for (let attempt=0;;attempt++) {
+    signal.throwIfAborted()
+    if (!current()) throw Error('The project or selected texture changed. Try again.')
+    const response=await fetch(url,{signal})
+    if (response.status!==503 || attempt===delays.length) return response
+    await response.body?.cancel()
+    await waitForRenderRetry(signal,delays[attempt])
+  }
+}
+
+function sculptPaintLoadStatus(message='',retry=false) {
+  $('#sculpt-paint-load').hidden=!message
+  $('#sculpt-paint-load-status').textContent=message
+  $('#sculpt-paint-load-retry').hidden=!retry
+}
+
+async function downloadSculptChannel(editor,layer,channel) {
+  if (editor.channelDownload || editor.working || editor.stroke || editor.layerDraft) return
+  const revision=doc.revision, composite=Boolean(editor.composite), controller=new AbortController()
+  const valid=()=>textureEditor===editor && !controller.signal.aborted && editor.channelDownload===controller &&
+    sculptScalarChannel(editor)===channel && Boolean(editor.composite)===composite &&
+    !sculptMaskPaintTarget(editor,sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture)) &&
+    (composite || sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture)?.id===layer.id)
+  editor.channelDownload=controller
+  editor.channelStatus='Preparing channel PNG…'
+  syncSculptTextureEditor()
+  try {
+    const response=await fetchSculptScalar(sculptChannelPath(editor,channel,layer,revision),controller.signal,
+      ()=>valid() && doc.revision===revision)
+    if (response.status===409) throw Error('The project changed. Download again from the latest channel.')
+    if (!response.ok) await jsonReply(response)
+    const blob=await response.blob()
+    if (!valid()) return
+    const current=await readState(stateTag)
+    if (!valid()) return
+    if (current && current.next.revision>doc.revision) acceptState(current)
+    if (doc.revision!==revision || current && current.next.revision!==revision)
+      throw Error('The project changed. Download again from the latest channel.')
+    if (blob.type.split(';')[0]!=='image/png' || !blob.size) throw Error('Studio did not return a channel PNG.')
+    const disposition=response.headers.get('Content-Disposition') ?? ''
+    const filename=/filename="([a-z0-9][a-z0-9._-]*[.]png)"/i.exec(disposition)?.[1]
+    saveDownload(blob,filename || `${channel}-${editor.tile}.png`)
+    editor.channelStatus='Download started.'
+  } catch(error) {
+    if (!controller.signal.aborted) editor.channelStatus=error.message || 'Could not download the channel.'
+  } finally {
+    if (textureEditor===editor && editor.channelDownload===controller) {
+      if (editor.channelStatus==='Preparing channel PNG…') editor.channelStatus=''
+      editor.channelDownload=undefined
+      syncSculptTextureEditor()
+    }
+  }
+}
+
+function setupSculptTextureChannels() {
+  $('#sculpt-texture-channel').addEventListener('change',event=>{
+    const editor=textureEditor
+    if (!editor || editor.stroke || editor.working || editor.layerDraft) return
+    editor.channel=event.target.value
+    editor.maskTarget=false
+    editor.channelStatus=''
+    editor.channelDownload?.abort()
+    syncSculptTextureEditor()
+  })
+  $('#sculpt-channel-actions').addEventListener('click',event=>{
+    const control=event.target.closest('button'), editor=textureEditor
+    if (!editor || !control || editor.stroke || editor.working || editor.layerDraft) return
+    const layer=sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture), channel=sculptScalarChannel(editor)
+    if (!layer || !channel || sculptMaskPaintTarget(editor,layer)) return
+    const action=control.id.slice('sculpt-channel-'.length), revision=doc.revision
+    if (action==='download') {downloadSculptChannel(editor,layer,channel);return}
+    if (editor.composite || !['fill','remove'].includes(action)) return
+    if (action==='remove' && (!layer[channel] || !window.confirm(`Remove the selected layer’s ${channel} channel? Undo can restore it.`))) return
+    const ink=$('#sculpt-channel-value')
+    if (action==='fill' && (!layer.visible || !ink.value || !ink.reportValidity())) return
+    const value=action==='fill'?{value:ink.valueAsNumber/100}:{}
+    saveSculptPaint(editor,{op:action+'_texture_channel',material:editor.material,tile:editor.tile,layer:layer.id,channel,...value},revision)
+  })
 }
 
 function sculptMaskPanel() {
@@ -14794,7 +14927,9 @@ async function downloadSculptMask(editor,layer) {
   editor.maskStatus='Preparing mask PNG…'
   syncSculptTextureEditor()
   try {
-    const response=await fetch(sculptMaskPath(editor,layer,revision),{signal:controller.signal})
+    const response=await fetchSculptScalar(sculptMaskPath(editor,layer,revision),controller.signal,
+      ()=>textureEditor===editor && editor.maskDownload===controller && doc.revision===revision &&
+        sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture)?.id===layer.id)
     if (response.status===409) throw Error('The project changed. Download again from the latest mask.')
     if (!response.ok) await jsonReply(response)
     const blob=await response.blob()
@@ -14906,13 +15041,16 @@ function sculptTextureLayersPanel() {
       <button type="submit" id="sculpt-layer-add">Add layer</button>
     </form>
     <p id="sculpt-layer-hint" class="muted"></p>
+    ${sculptChannelPanel()}
     ${sculptMaskPanel()}
   </section>`
 }
 
 function syncSculptLayerControls(editor,texture) {
-  if (!texture?.layers?.length) editor.composite=false
+  if (!texture?.layers?.length && !sculptScalarChannel(editor)) editor.composite=false
   const layers=sculptTextureLayers(texture), layer=sculptSelectedLayer(editor,texture), draft=editor.layerDraft
+  const channel=sculptScalarChannel(editor)
+  if (editor.tool==='erase' && channel && !layer?.[channel] && !editor.composite && !sculptMaskPaintTarget(editor,layer)) editor.tool='normal'
   const index=layers.indexOf(layer), picker=$('#sculpt-layer-select'), blocked=Boolean(editor.working || editor.stroke || !texture)
   const stale=Boolean(draft && draft.revision!==doc.revision), removed=Boolean(draft && !layers.some(item=>item.id===draft.id))
   const visible=Boolean(layer?.visible), composite=$('#sculpt-layer-composite')
@@ -14926,7 +15064,7 @@ function syncSculptLayerControls(editor,texture) {
   picker.value=draft?.id ?? layer?.id ?? ''
   picker.disabled=blocked || Boolean(draft)
   composite.checked=Boolean(editor.composite)
-  composite.disabled=blocked || !texture?.layers?.length
+  composite.disabled=blocked || (!texture?.layers?.length && !sculptScalarChannel(editor))
   const values=draft?.fields ?? {}
   for (const field of ['name','opacity','blend','visible']) {
     const control=$('#sculpt-layer-'+field)
@@ -14956,6 +15094,7 @@ function syncSculptLayerControls(editor,texture) {
   for (const tool of ['brush','eraser']) $('#sculpt-paint-'+tool).disabled=blocked || editor.composite || !visible || Boolean(draft)
   if (editor.composite || !visible || draft) $('#sculpt-paint-cursor').hidden=true
   syncSculptMask(editor,layer,blocked || Boolean(draft))
+  syncSculptChannels(editor,layer,blocked || Boolean(draft))
 }
 
 function nextSculptLayerId(layers) {
@@ -15092,6 +15231,7 @@ function syncSculptTextureEditor() {
     editor.revision = doc.revision
     sculptPaintStatus('The project changed. The editor is using the latest saved texture.')
   }
+  if (editor.working) return
   const source=sculptLayerSource(editor,texture)
   if (editor.asset !== source) loadSculptPaintImage(editor, texture, source)
   fitSculptPaint()
@@ -15101,6 +15241,7 @@ function syncSculptTextureEditor() {
 function clearSculptPaintImage(editor) {
   editor.load?.abort()
   editor.asset = editor.loadedAsset = editor.savedCanvas = null
+  sculptPaintLoadStatus()
   const canvas = $('#sculpt-paint-canvas')
   canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height)
   $('#sculpt-paint-surface').hidden = true
@@ -15108,19 +15249,28 @@ function clearSculptPaintImage(editor) {
 
 async function loadSculptPaintImage(editor, texture, source) {
   editor.load?.abort()
-  const asset = sculptMaskPaintTarget(editor,sculptSelectedLayer(editor,texture))?source:pngAssetPath(source), controller = new AbortController()
-  if (!asset) return
+  const scalar=Boolean(sculptScalarChannel(editor) || sculptMaskPaintTarget(editor,sculptSelectedLayer(editor,texture)))
+  const asset=scalar?source:pngAssetPath(source), controller=new AbortController()
+  const current=()=>textureEditor===editor && editor.load===controller && !controller.signal.aborted &&
+    sculptLayerSource(editor,currentEditorSlot(editor)?.texture)===source
+  if (!asset) {clearSculptPaintImage(editor);return}
   editor.asset = source
   editor.loadedAsset=null
   $('#sculpt-paint-surface').hidden=true
   editor.texture = texture
   editor.load = controller
+  sculptPaintLoadStatus('Loading texture preview…')
   try {
-    const response = await fetch(asset, {signal: controller.signal})
-    if (!response.ok) throw Error('Could not load the saved texture.')
+    const response=scalar?await fetchSculptScalar(asset,controller.signal,current):await fetch(asset,{signal:controller.signal})
+    if (!response.ok) {
+      if (response.status===503) throw Error('The texture renderer is busy. Retry the preview.')
+      if (response.status===409) throw Error('The texture changed. Retry to load the latest preview.')
+      const data=await response.json().catch(()=>null)
+      throw Error(data?.error || 'Could not load the saved texture.')
+    }
     const bitmap = await createImageBitmap(await response.blob())
     try {
-      if (textureEditor !== editor || controller.signal.aborted || sculptLayerSource(editor,currentEditorSlot(editor)?.texture) !== source) return
+      if (!current()) return
       const canvas = $('#sculpt-paint-canvas'), ratio = Math.min(1, 768 / Math.max(texture.width, texture.height))
       canvas.width = Math.max(1, Math.round(texture.width * ratio))
       canvas.height = Math.max(1, Math.round(texture.height * ratio))
@@ -15133,13 +15283,16 @@ async function loadSculptPaintImage(editor, texture, source) {
       editor.wireKey = null
       editor.point = null
       $('#sculpt-paint-cursor').hidden = true
+      sculptPaintLoadStatus()
       $('#sculpt-paint-surface').hidden = false
       paintSculptSurface(editor)
       fitSculptPaint()
       drawSculptPaintWire()
     } finally { bitmap.close() }
   } catch (error) {
-    if (!controller.signal.aborted && textureEditor === editor) sculptPaintStatus(error.message)
+    if (current()) sculptPaintLoadStatus(error.message || 'Could not load the saved texture.',true)
+  } finally {
+    if (editor.load===controller) editor.load=undefined
   }
 }
 
@@ -15313,7 +15466,7 @@ function appendSculptPaint(editor, point) {
 function previewSculptPaint(editor, stroke) {
   stroke.raf = 0
   if (editor.stroke !== stroke) return
-  if (stroke.payload.op==='paint_texture_mask') {showSculptMaskTrace(editor,stroke);return}
+  if (stroke.payload.op!=='paint_texture') {showSculptMaskTrace(editor,stroke);return}
   const points = stroke.payload.points, round = Math.fround
   const step = Math.max(.25, round(round(2 * round(stroke.radius)) * round(stroke.payload.spacing)))
   let dabs = 0, work = 0
@@ -15350,12 +15503,15 @@ function beginSculptPaint(editor, point, pointer) {
   const payload = sculptPaintSettings(editor)
   if (!payload) return false
   if (texture.layers?.length) payload.layer=layer.id
-  if (sculptMaskPaintTarget(editor,layer)) {
-    const field=$('#sculpt-mask-value')
-    if (editor.tool!=='erase' && (!field.value || !field.checkValidity())) {field.reportValidity();return false}
+  const mask=sculptMaskPaintTarget(editor,layer), channel=sculptScalarChannel(editor)
+  if (mask || channel) {
+    const erase=editor.tool==='erase', field=$(mask?'#sculpt-mask-value':'#sculpt-channel-value')
+    if (!mask && erase && !layer[channel]) {sculptPaintStatus('Add paint to this channel before erasing.');return false}
+    if (!erase && (!field.value || !field.checkValidity())) {field.reportValidity();return false}
     const {color,...brush}=payload
-    editor.stroke={pointer,revision:doc.revision,payload:{...brush,op:'paint_texture_mask',layer:layer.id,
-      value:editor.tool==='erase'?1:field.valueAsNumber/100}}
+    const operation=mask?{op:'paint_texture_mask'}:{op:'paint_texture_channel',channel}
+    const value=erase?{}:{value:field.valueAsNumber/100}
+    editor.stroke={pointer,revision:doc.revision,payload:{...brush,...operation,layer:layer.id,...value}}
     appendSculptPaint(editor,point)
     return true
   }
@@ -15425,6 +15581,23 @@ function setupSculptTextureEditor() {
   const dialog = $('#sculpt-texture-editor'), canvas = $('#sculpt-paint-canvas')
   setupSculptLayerControls()
   setupSculptTextureMasks()
+  setupSculptTextureChannels()
+  $('#sculpt-paint-load-retry').addEventListener('click',async()=>{
+    const editor=textureEditor
+    if (!editor || editor.working || editor.stroke || editor.load) return
+    const failedSource=editor.asset
+    sculptPaintLoadStatus('Checking the saved texture…')
+    try {
+      const latest=await readState(stateTag)
+      if (textureEditor!==editor || editor.working || editor.stroke) return
+      if (latest && latest.next.revision>doc.revision) acceptState(latest)
+      const texture=currentEditorSlot(editor)?.texture
+      if (texture && editor.asset===failedSource && !editor.load && !editor.loadedAsset)
+        loadSculptPaintImage(editor,texture,sculptLayerSource(editor,texture))
+    } catch(error) {
+      if (textureEditor===editor && !editor.load) sculptPaintLoadStatus(error.message || 'Could not check the texture.',true)
+    }
+  })
   $('#sculpt-paint-done').addEventListener('click', () => dialog.close())
   dialog.addEventListener('cancel', event => {
     if (textureEditor?.working || textureEditor?.stroke || textureEditor?.layerDraft) {
@@ -15439,6 +15612,7 @@ function setupSculptTextureEditor() {
     finishSculptPaint(false)
     clearSculptPaintImage(editor)
     editor.maskDownload?.abort()
+    editor.channelDownload?.abort()
     textureEditor = null
     const opener = $('#sculpt-texture-paint') || $('#sculpt-texture-create')
     if (opener?.getClientRects().length) opener.focus({preventScroll:true})
@@ -18554,6 +18728,8 @@ function cliCommands(cli, filePath, shell) {
             JSON.stringify([[texture.width / 2, texture.height / 2]]), '--size', '20',
             ...(texture.layers?.length?['--layer',texture.layers.at(-1).id]:[]),'--if-revision', String(doc.revision)),
             command('add-texture-layer',...slot,'--layer',nextSculptLayerId(sculptTextureLayers(texture)),'--if-revision',String(doc.revision)),
+            command('export-texture-channel','roughness.png',...slot,'--channel','roughness','--if-revision',String(doc.revision)),
+            command('fill-texture-channel',...slot,'--layer',sculptTextureLayers(texture).at(-1).id,'--channel','roughness','--value','0.5','--if-revision',String(doc.revision)),
             ...((layer)=>layer.mask?[command('export-texture-mask','mask.png',...slot,'--layer',layer.id,'--if-revision',String(doc.revision))]:
               [command('add-texture-mask',...slot,'--layer',layer.id,'--background','white','--if-revision',String(doc.revision))])(sculptTextureLayers(texture).at(-1))]
             : [command('create-texture', ...slot, '--width', '512', '--height', '512', '--background', 'transparent', '--if-revision', String(doc.revision))]),
