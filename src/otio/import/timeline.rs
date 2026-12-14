@@ -1,5 +1,7 @@
 mod filmcraft;
 
+use std::collections::BTreeMap;
+
 use super::super::MAX_OTIO_CLIPS;
 use super::package::media_path;
 use crate::{
@@ -162,8 +164,102 @@ fn check_vendor_mix(meta: &Value, scope: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Default)]
+pub(super) struct Streams {
+    pub(super) picture: bool,
+    pub(super) audio: bool,
+}
+
+pub(super) fn media_references(root: &Value) -> Result<BTreeMap<&str, Streams>, String> {
+    schema(root, "Timeline.1")?;
+    let mut media = BTreeMap::<&str, Streams>::new();
+    let mut clips = 0;
+    let mut audio = 0;
+    let mut item_count = 0;
+    for track in tracks(root)? {
+        let kind = track_kind(track)?;
+        for clip in children(track)? {
+            item_count += 1;
+            if item_count > MAX_OTIO_CLIPS * 3 {
+                return Err("too many OTIO timeline items".into());
+            }
+            match clip["OTIO_SCHEMA"].as_str() {
+                Some("Gap.1") => continue,
+                Some("Clip.2") => {}
+                _ => {
+                    return Err(
+                        "unsupported OTIO timeline item (nesting and transitions are unsupported)"
+                            .into(),
+                    );
+                }
+            }
+            clips += 1;
+            if clips > MAX_OTIO_CLIPS {
+                return Err("too many OTIO clips".into());
+            }
+            let (_, path) = reference(clip, kind)?;
+            let streams = media.entry(path).or_default();
+            match kind {
+                Kind::Video => streams.picture = true,
+                Kind::Audio => {
+                    streams.audio = true;
+                    audio += 1;
+                    if audio > crate::AUDIO_MAX_CLIPS {
+                        return Err(format!(
+                            "OTIO exceeds the {} audio clip limit",
+                            crate::AUDIO_MAX_CLIPS
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if !media.values().any(|streams| streams.picture) {
+        return Err("OTIO requires at least one picture clip".into());
+    }
+    Ok(media)
+}
+
+fn tracks(root: &Value) -> Result<&[Value], String> {
+    let stack = &root["tracks"];
+    schema(stack, "Stack.1")?;
+    neutral(stack)?;
+    if !stack["source_range"].is_null() {
+        return Err("OTIO trimmed stacks are unsupported".into());
+    }
+    stack["children"]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or("OTIO tracks must be an array".into())
+}
+
+fn track_kind(track: &Value) -> Result<Kind, String> {
+    schema(track, "Track.1")?;
+    match track["kind"].as_str() {
+        Some("Video") => Ok(Kind::Video),
+        Some("Audio") => Ok(Kind::Audio),
+        _ => Err("unsupported OTIO track kind".into()),
+    }
+}
+
+fn children(track: &Value) -> Result<&[Value], String> {
+    track["children"]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or("OTIO track children must be an array".into())
+}
+
+pub(super) fn matching_fps(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 16.0 * f64::EPSILON * a.abs().max(b.abs())
+}
+
 impl Edit {
-    pub(super) fn read(root: &Value) -> Result<Self, String> {
+    pub(super) fn read(
+        root: &Value,
+        dimensions: (u32, u32),
+        media_fps: f64,
+        audio_rate: Option<u32>,
+    ) -> Result<Self, String> {
         schema(root, "Timeline.1")?;
         neutral(root)?;
         let meta = &root["metadata"]["liris"];
@@ -172,29 +268,48 @@ impl Edit {
         }
         let vendor = &root["metadata"]["filmcraft"];
         let settings = &vendor["settings"];
+        if !settings.is_null() && !settings.is_object() {
+            return Err("invalid OTIO timeline settings".into());
+        }
         check_vendor_mix(vendor, "timeline")?;
         if !settings["par"].is_null() && settings["par"] != serde_json::json!([1, 1]) {
             return Err("OTIO requires square pixels".into());
         }
-        let origin = Time::deserialize(&root["global_start_time"])
-            .map_err(|error| format!("invalid OTIO global start: {error}"))?;
-        if origin.seconds()? != 0.0 {
-            return Err("OTIO requires a zero timeline origin".into());
+        let origin = &root["global_start_time"];
+        if !origin.is_null() {
+            let time = Time::deserialize(origin)
+                .map_err(|error| format!("invalid OTIO global start: {error}"))?;
+            if time.seconds()? != 0.0 {
+                return Err("OTIO requires a zero timeline origin".into());
+            }
         }
-        let num = integer(&settings["frame_rate"]["num"], "rate numerator")?;
-        let den = integer(&settings["frame_rate"]["den"], "rate denominator")?;
-        let media_fps = f64::from(num) / f64::from(den);
-        if !(1.0..=240.0).contains(&media_fps) || !near(origin.rate, media_fps) {
-            return Err("OTIO timeline frame rate conflicts with its settings".into());
+        let dimensions_match = |field, expected| -> Result<bool, String> {
+            Ok(settings[field].is_null() || integer(&settings[field], field)? == expected)
+        };
+        if !dimensions_match("width", dimensions.0)? || !dimensions_match("height", dimensions.1)? {
+            return Err("OTIO declared dimensions conflict with its picture sources".into());
         }
-        let dimensions = (
-            integer(&settings["width"], "width")?,
-            integer(&settings["height"], "height")?,
-        );
-        let rate = integer(&settings["sample_rate"], "sample rate")?;
-        if !matches!(rate, 44_100 | 48_000) {
-            return Err("OTIO sample rate must be 44.1 or 48 kHz".into());
+        let rate = if settings["sample_rate"].is_null() {
+            audio_rate.unwrap_or(48_000)
+        } else {
+            integer(&settings["sample_rate"], "sample rate")?
+        };
+        if !matches!(rate, 44_100 | 48_000) || audio_rate.is_some_and(|actual| actual != rate) {
+            return Err(
+                "OTIO sample rate conflicts with its audio sources or is unsupported".into(),
+            );
         }
+        let declared_rate = &settings["frame_rate"];
+        let (num, den) = if declared_rate.is_null() {
+            frame_rate(media_fps)
+        } else {
+            let num = integer(&declared_rate["num"], "rate numerator")?;
+            let den = integer(&declared_rate["den"], "rate denominator")?;
+            if den == 0 || !matching_fps(media_fps, f64::from(num) / f64::from(den)) {
+                return Err("OTIO declared frame rate conflicts with its MOV sources".into());
+            }
+            (num, den)
+        };
         let fps = if meta.is_null() {
             media_fps
         } else {
@@ -215,20 +330,10 @@ impl Edit {
             }
             fps
         };
-        let stack = &root["tracks"];
-        schema(stack, "Stack.1")?;
-        neutral(stack)?;
-        if !stack["source_range"].is_null() {
-            return Err("OTIO trimmed stacks are unsupported".into());
-        }
-        let tracks = stack["children"]
-            .as_array()
-            .ok_or("OTIO tracks must be an array")?;
         let mut clips = Vec::new();
         let mut end: f64 = 0.0;
         let mut item_count = 0;
-        for track in tracks {
-            schema(track, "Track.1")?;
+        for track in tracks(root)? {
             neutral(track)?;
             let vendor = &track["metadata"]["filmcraft"];
             check_vendor_mix(vendor, "track")?;
@@ -236,14 +341,8 @@ impl Edit {
                 return Err("OTIO track effects and trims are unsupported".into());
             }
             let locked = vendor["locked"].as_bool().unwrap_or(false);
-            let kind = match track["kind"].as_str() {
-                Some("Video") => Kind::Video,
-                Some("Audio") => Kind::Audio,
-                _ => return Err("unsupported OTIO track kind".into()),
-            };
-            let children = track["children"]
-                .as_array()
-                .ok_or("OTIO track children must be an array")?;
+            let kind = track_kind(track)?;
+            let children = children(track)?;
             let mut cursor = 0.0;
             let mut residual = 0.0;
             for node in children {
@@ -302,15 +401,7 @@ impl Edit {
     }
 }
 
-fn read_clip(
-    node: &Value,
-    kind: Kind,
-    at: f64,
-    range: SourceRange,
-    fps: f64,
-    track_locked: bool,
-    dimensions: (u32, u32),
-) -> Result<Item, String> {
+fn reference(node: &Value, kind: Kind) -> Result<(&Value, &str), String> {
     let references = node["media_references"]
         .as_object()
         .ok_or("missing OTIO media reference")?;
@@ -324,10 +415,21 @@ fn read_clip(
     schema(reference, "ExternalReference.1")?;
     let path = reference["target_url"]
         .as_str()
-        .filter(|path| {
-            media_path(path) && path.ends_with(if kind == Kind::Video { ".mov" } else { ".wav" })
-        })
+        .filter(|path| media_path(path) && (kind == Kind::Audio || path.ends_with(".mov")))
         .ok_or("OTIO media must be a safe local media/ MOV or WAV path")?;
+    Ok((reference, path))
+}
+
+fn read_clip(
+    node: &Value,
+    kind: Kind,
+    at: f64,
+    range: SourceRange,
+    fps: f64,
+    track_locked: bool,
+    dimensions: (u32, u32),
+) -> Result<Item, String> {
+    let (reference, path) = reference(node, kind)?;
     let available = read_range(&reference["available_range"], fps)?;
     if available.start != 0.0 {
         return Err("OTIO media must have zero-based available ranges".into());

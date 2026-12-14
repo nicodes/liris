@@ -236,7 +236,7 @@ fn otio_reopens_external_frame_aligned_audio_without_native_metadata() {
         json!({"op":"move_clip","id":"cue","start":14414}),
     ])
     .unwrap();
-    let zip = rewrite_zip(doc.export_otio().unwrap(), |root| {
+    let native = rewrite_zip(doc.export_otio().unwrap(), |root| {
         let audio = root["tracks"]["children"]
             .as_array_mut()
             .unwrap()
@@ -254,6 +254,14 @@ fn otio_reopens_external_frame_aligned_audio_without_native_metadata() {
             item["source_range"]["duration"]["rate"] = json!(ntsc);
             item["source_range"]["duration"]["value"] = json!(float_frames);
         }
+    });
+    let imported = Document::from_otio(&native).unwrap();
+    assert_eq!(doc.video_lanes().unwrap(), imported.video_lanes().unwrap());
+    assert_eq!(
+        doc.bounce_wav(None, None).unwrap(),
+        imported.bounce_wav(None, None).unwrap()
+    );
+    let external = rewrite_zip(native, |root| {
         root["metadata"].as_object_mut().unwrap().remove("liris");
         for track in root["tracks"]["children"].as_array_mut().unwrap() {
             for clip in track["children"].as_array_mut().unwrap() {
@@ -261,10 +269,108 @@ fn otio_reopens_external_frame_aligned_audio_without_native_metadata() {
             }
         }
     });
-    let imported = Document::from_otio(&zip).unwrap();
-    assert_eq!(doc.video_lanes().unwrap(), imported.video_lanes().unwrap());
+    let imported = Document::from_otio(&external).unwrap();
+    let lanes = imported.video_lanes().unwrap();
+    assert_eq!(lanes["audio"][0]["sample_start"], 14415);
+    assert_eq!(lanes["audio"][0]["sample_end"], 17617);
+    assert_eq!(lanes["audio"][0]["offset"], 0);
+
+    let overrun = rewrite_zip(external, |root| {
+        root["tracks"]["children"][1]["children"][1]["source_range"]["start_time"]["value"] =
+            json!(5);
+    });
+    assert!(
+        Document::from_otio(&overrun)
+            .unwrap_err()
+            .contains("exceeds its source duration")
+    );
+}
+
+#[test]
+fn otio_reads_movie_audio_only_when_referenced_and_infers_plain_settings() {
+    use std::io::Write;
+
+    let (mut doc, _) = scene(4, 255);
+    doc.apply_wav(WavPlacement::new(&sound(), "cue", 0).unwrap())
+        .unwrap();
+    let combined = doc
+        .render_mov(
+            AnimationOptions {
+                from: Some(0),
+                to: Some(5),
+                ..Default::default()
+            },
+            95,
+            true,
+        )
+        .unwrap();
+    let mut zip = ZipArchive::new(Cursor::new(doc.export_otio().unwrap())).unwrap();
+    let mut timeline: Value = serde_json::from_slice(&entry(&mut zip, "timeline.otio")).unwrap();
+    timeline["metadata"] = json!({});
+    timeline["global_start_time"] = Value::Null;
+    let tracks = timeline["tracks"]["children"].as_array_mut().unwrap();
+    for track in tracks.iter_mut() {
+        for clip in track["children"].as_array_mut().unwrap() {
+            clip["metadata"] = json!({});
+            if clip["OTIO_SCHEMA"] == "Clip.2" {
+                clip["media_references"]["DEFAULT_MEDIA"]["target_url"] =
+                    json!("media/combined.mov");
+            }
+        }
+    }
+    let pack = |timeline: &Value| {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        writer.start_file("timeline.otio", opts).unwrap();
+        serde_json::to_writer(&mut writer, timeline).unwrap();
+        writer.start_file("media/combined.mov", opts).unwrap();
+        writer.write_all(&combined).unwrap();
+        writer.finish().unwrap().into_inner()
+    };
+
+    let imported = Document::from_otio(&pack(&timeline)).unwrap();
+    assert_eq!((imported.width, imported.height), (4.0, 3.0));
     assert_eq!(
-        doc.bounce_wav(None, None).unwrap(),
-        imported.bounce_wav(None, None).unwrap()
+        imported.video_lanes().unwrap()["audio"][0]["linked_layer"],
+        Value::Null
+    );
+    assert_eq!(
+        imported.bounce_wav(None, None).unwrap(),
+        doc.bounce_wav(None, None).unwrap()
+    );
+
+    let mut linked = timeline.clone();
+    let linked_tracks = linked["tracks"]["children"].as_array_mut().unwrap();
+    linked_tracks[0]["children"][0]["metadata"]["filmcraft"]["link"] = json!(7);
+    let picture_range = linked_tracks[0]["children"][0]["source_range"].clone();
+    linked_tracks[1]["children"][0]["source_range"] = picture_range;
+    // Both tracks still use the same source file.
+    linked_tracks[1]["children"][0]["metadata"]["filmcraft"]["link"] = json!(7);
+    // Audio now exposes a frame-aligned tail, so use the picture's matching gap.
+    linked_tracks[1]["children"][1] = linked_tracks[0]["children"][1].clone();
+    let imported = Document::from_otio(&pack(&linked)).unwrap();
+    assert_eq!(
+        imported.video_lanes().unwrap()["audio"][0]["linked_layer"],
+        "shot"
+    );
+    assert_eq!(
+        imported.bounce_wav(None, None).unwrap(),
+        doc.bounce_wav(None, None).unwrap()
+    );
+
+    let mut silent = timeline.clone();
+    silent["tracks"]["children"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    let imported = Document::from_otio(&pack(&silent)).unwrap();
+    assert!(imported.audio.is_none());
+    assert_eq!(imported.audio_assets.field_bytes(), 0);
+
+    timeline["metadata"]["filmcraft"]["settings"]["width"] = json!(7);
+    assert!(
+        Document::from_otio(&pack(&timeline))
+            .unwrap_err()
+            .contains("dimensions conflict")
     );
 }

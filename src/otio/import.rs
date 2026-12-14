@@ -8,12 +8,13 @@ use serde_json::Value;
 use crate::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, Document, MAX_FILE_BYTES, MOV_IMPORT_MAX_BYTES,
     WAV_IMPORT_MAX_BYTES,
-    audio::ImportedAudio,
+    audio::{ImportedAudio, WavePool},
+    raster::Assets,
     timeline::{LayerSpan, frame_sample},
 };
 
 use package::Package;
-use timeline::{Edit, Item, Kind, near, whole};
+use timeline::{Edit, Item, Kind, matching_fps, media_references, near, whole};
 
 impl Document {
     /// Opens a portable OTIO package as a new editable document with embedded media.
@@ -22,68 +23,64 @@ impl Document {
         let json = package.read("timeline.otio", 8 * 1024 * 1024)?;
         let timeline =
             serde_json::from_slice(&json).map_err(|error| format!("invalid OTIO JSON: {error}"))?;
-        let edit = Edit::read(&timeline)?;
-        if edit
-            .clips
-            .iter()
-            .filter(|item| item.kind == Kind::Audio)
-            .count()
-            > crate::AUDIO_MAX_CLIPS
-        {
-            return Err(format!(
-                "OTIO exceeds the {} audio clip limit",
-                crate::AUDIO_MAX_CLIPS
-            ));
-        }
-        let paths = edit
-            .clips
-            .iter()
-            .map(|item| item.path.as_str())
-            .collect::<BTreeSet<_>>();
-        package.require_references(&paths)?;
-        let (width, height) = edit.dimensions;
-        let mut doc = Self::new(width, height)?;
-        doc.set_timeline(edit.timeline)?;
+        let references = media_references(&timeline)?;
+        package.require_references(&references.keys().copied().collect::<BTreeSet<_>>())?;
         let mut sources = BTreeMap::new();
+        let mut picture_settings = None;
+        let mut audio_rate = None;
+        let mut assets = Assets::default();
+        let mut audio_assets = WavePool::default();
         let mut total_frames = 0_u64;
         let mut total_pixels = 0_u64;
-        for path in paths {
+        for (path, streams) in references {
             let source = if path.ends_with(".mov") {
                 let media = package.read(path, MOV_IMPORT_MAX_BYTES)?;
-                let source = Self::read_mov_checked(&media, "source", false, |w,h,n,fps,audio| {
-                    if audio || (w,h) != (width,height) || !near(fps, edit.media_fps) {
-                        return Err("OTIO MOV must be silent and match the timeline dimensions and frame rate".into());
+                Self::read_otio_mov(&media, streams.picture, streams.audio, |w,h,n,fps,has_audio| {
+                    if streams.audio && !has_audio {
+                        return Err("OTIO audio references a MOV without a PCM soundtrack".into());
                     }
-                    total_frames += u64::from(n);
-                    total_pixels += u64::from(n) * u64::from(w) * u64::from(h);
-                    if total_frames > u64::from(ANIMATION_MAX_FRAMES) || total_pixels > ANIMATION_MAX_PIXELS {
-                        return Err("OTIO picture sources exceed the aggregate frame or pixel budget".into());
+                    if streams.picture {
+                        let (size, rate) = picture_settings.get_or_insert(((w,h),fps));
+                        if *size != (w,h) || !matching_fps(*rate, fps) {
+                            return Err("OTIO picture sources must share dimensions and frame rate".into());
+                        }
+                        total_frames += u64::from(n);
+                        total_pixels += u64::from(n) * u64::from(w) * u64::from(h);
+                        if total_frames > u64::from(ANIMATION_MAX_FRAMES) || total_pixels > ANIMATION_MAX_PIXELS {
+                            return Err("OTIO picture sources exceed the aggregate frame or pixel budget".into());
+                        }
                     }
                     Ok(())
-                }).map_err(|error| format!("{path}: {error}"))?;
-                doc.assets.merge(&source.assets);
-                source
+                }).map_err(|error| format!("{path}: {error}"))?
             } else {
                 let media = package.read(path, WAV_IMPORT_MAX_BYTES)?;
-                let source =
-                    Self::from_wav(&media, "source").map_err(|error| format!("{path}: {error}"))?;
-                if source
+                Self::from_wav(&media, "source").map_err(|error| format!("{path}: {error}"))?
+            };
+            if streams.audio {
+                let actual = source
                     .audio
                     .as_ref()
-                    .is_none_or(|audio| audio.sample_rate != edit.rate)
-                {
-                    return Err(format!(
-                        "OTIO WAV {path:?} does not match the timeline sample rate"
-                    ));
+                    .ok_or("missing OTIO audio source")?
+                    .sample_rate;
+                if *audio_rate.get_or_insert(actual) != actual {
+                    return Err("OTIO audio sources must share a sample rate".into());
                 }
-                doc.audio_assets.merge(&source.audio_assets);
-                source
-            };
-            if doc.assets.field_bytes() + doc.audio_assets.field_bytes() > MAX_FILE_BYTES as usize {
+                audio_assets.merge(&source.audio_assets);
+            }
+            if streams.picture {
+                assets.merge(&source.assets);
+            }
+            if assets.field_bytes() + audio_assets.field_bytes() > MAX_FILE_BYTES as usize {
                 return Err("normalized OTIO media exceeds the native project size limit".into());
             }
             sources.insert(path, source);
         }
+        let (dimensions, media_fps) = picture_settings.ok_or("missing OTIO picture source")?;
+        let edit = Edit::read(&timeline, dimensions, media_fps, audio_rate)?;
+        let mut doc = Self::new(dimensions.0, dimensions.1)?;
+        doc.set_timeline(edit.timeline)?;
+        doc.assets = assets;
+        doc.audio_assets = audio_assets;
         let pictures = import_pictures(&mut doc, &edit, &sources)?;
         import_audio(&mut doc, &edit, &sources, pictures)?;
         if edit.keep_audio_session && doc.audio.is_none() {
@@ -201,7 +198,7 @@ fn import_audio(
         let id = ids.pick(item, "audio", i)?;
         let source = &sources[item.path.as_str()];
         let items = source.audio_lane_items(&[], edit.media_fps)?;
-        let original = &items[0];
+        let original = items.first().ok_or("OTIO audio source has no soundtrack")?;
         let frames = original.source_frames;
         let rate = f64::from(edit.rate);
         let native = &item.private;
@@ -211,7 +208,7 @@ fn import_audio(
         if let Some(depth) = native.get("bit_depth")
             && depth.as_str() != Some(original.bit_depth.as_str())
         {
-            return Err("OTIO native audio bit depth disagrees with its WAV".into());
+            return Err("OTIO native audio bit depth disagrees with its source".into());
         }
         let mut picture = None;
         let timing = if let Some(link) = item.link {
@@ -238,7 +235,12 @@ fn import_audio(
             (0, 0, 0)
         } else {
             verify_link(native, "linked_layer", None)?;
-            independent(item, edit, frames)?
+            let movie = if item.path.ends_with(".mov") {
+                Some(source.require_timeline()?)
+            } else {
+                None
+            };
+            independent(item, edit, frames, movie)?
         };
         let (start, offset, length) = doc.append_otio_audio(
             source,
@@ -259,41 +261,78 @@ fn import_audio(
     Ok(())
 }
 
-fn independent(item: &Item, edit: &Edit, frames: u32) -> Result<(u32, u32, u32), String> {
+fn independent(
+    item: &Item,
+    edit: &Edit,
+    frames: u32,
+    movie: Option<crate::timeline::Timeline>,
+) -> Result<(u32, u32, u32), String> {
     let rate = f64::from(edit.rate);
+    let sample = |frame| frame_sample(frame, edit.rate, edit.media_fps);
     let available = item.available.length * rate;
-
-    // Native frame-clock clips use floored sample boundaries. Fractional ranges
-    // use the WAV sample clock even when authored as fractions of video frames.
-    let frame_mode = item.frame_start && item.range.frame_clock;
-    let project = |seconds: f64, field: &str| {
-        if frame_mode {
-            let frame = as_whole(seconds * edit.media_fps, field)?;
-            return Ok(frame_sample(i64::from(frame), edit.rate, edit.media_fps).floor() as u32);
-        }
-        as_whole(seconds * rate, field)
-    };
     let available_matches = near(available, f64::from(frames))
         || (item.available.frame_clock && {
             let duration = as_whole(
                 item.available.length * edit.media_fps,
-                "WAV available duration",
+                "audio available duration",
             )?;
-            frame_sample(i64::from(duration), edit.rate, edit.media_fps).floor() as u32 == frames
+            sample(i64::from(duration)).floor() as u32 == frames
+        })
+        || movie.is_some_and(|movie| {
+            let nominal =
+                frame_sample(i64::from(movie.frames), edit.rate, movie.fps).floor() as u32;
+            frames.abs_diff(nominal) <= 1
+                && near(item.available.length * movie.fps, f64::from(movie.frames))
         });
-    let start = project(item.at, "audio start")?;
-    let end = project(item.at + item.range.length, "audio end")?;
-    let offset = project(item.range.start, "audio source offset")?;
-    let source_end = project(item.range.start + item.range.length, "audio source end")?;
+    let frame_mode = item.frame_start && item.range.frame_clock;
+    let (start, offset, end, source_end) = if frame_mode {
+        let frame = |seconds, field| as_whole(seconds * edit.media_fps, field).map(i64::from);
+        let at = frame(item.at, "audio start")?;
+        let out = frame(item.at + item.range.length, "audio end")?;
+        let source = frame(item.range.start, "audio source offset")?;
+        if item.private.is_null() {
+            let ideal_source_end = sample(source + out - at);
+            if ideal_source_end > f64::from(frames) + 1.0
+                && !near(ideal_source_end, f64::from(frames) + 1.0)
+            {
+                return Err("OTIO audio range exceeds its source duration".into());
+            }
+            let origin = sample(at - source).ceil() as i64;
+            let start = (sample(at).floor() as i64).max(origin);
+            let end = (sample(out).floor() as i64).min(origin + i64::from(frames));
+            let to_sample = |value| u32::try_from(value).map_err(|_| "OTIO audio range overflows");
+            (
+                to_sample(start)?,
+                to_sample(start - origin)?,
+                to_sample(end)?,
+                to_sample(end - origin)?,
+            )
+        } else {
+            // Earlier native packages used floor-projected boundaries on both clocks.
+            let floor = |frame| sample(frame).floor() as u32;
+            (
+                floor(at),
+                floor(source),
+                floor(out),
+                floor(source + out - at),
+            )
+        }
+    } else {
+        let project = |seconds, field| as_whole(seconds * rate, field);
+        (
+            project(item.at, "audio start")?,
+            project(item.range.start, "audio source offset")?,
+            project(item.at + item.range.length, "audio end")?,
+            project(item.range.start + item.range.length, "audio source end")?,
+        )
+    };
     if !available_matches
         || end <= start
         || source_end > frames
         || source_end.checked_sub(offset) != Some(end - start)
-        || u64::from(end)
-            > frame_sample(i64::from(edit.timeline.frames), edit.rate, edit.media_fps).floor()
-                as u64
+        || u64::from(end) > sample(i64::from(edit.timeline.frames)).floor() as u64
     {
-        return Err("OTIO audio range conflicts with its WAV or timeline".into());
+        return Err("OTIO audio range conflicts with its source or timeline".into());
     }
     Ok((start, offset, end - start))
 }

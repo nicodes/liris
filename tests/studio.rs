@@ -5834,3 +5834,80 @@ fn studio_imports_otio_as_new_project_and_rejects_failed_uploads() {
     );
     assert_eq!(fs::read(&studio.project).unwrap(), before);
 }
+
+#[test]
+fn studio_imports_flat_otio_only_with_explicit_valid_movie_audio_references() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":12,"frames":4}]}),
+        )
+        .assert_status(200);
+    let wav = support::pulse_wav(2, 48_000);
+    studio
+        .post_wav("/place-wav?id=tone&revision=1&start=0", "tone.wav", &wav)
+        .assert_status(200);
+    let movie = studio.get("/export.mov?revision=2");
+    movie.assert_status(200);
+    let silent = studio.get("/export.mov?revision=2&audio=none");
+    silent.assert_status(200);
+    let time = |value| json!({"OTIO_SCHEMA":"RationalTime.1","value":value,"rate":12});
+    let range = |start, len| json!({"OTIO_SCHEMA":"TimeRange.1","start_time":time(start),"duration":time(len)});
+    let clip = |name, url, start, len, available| {
+        json!({
+            "OTIO_SCHEMA":"Clip.2","name":name,"source_range":range(start,len),
+            "active_media_reference_key":"DEFAULT_MEDIA",
+            "media_references":{"DEFAULT_MEDIA":{"OTIO_SCHEMA":"ExternalReference.1",
+                "target_url":url,"available_range":range(0,available)}}
+        })
+    };
+    let upload = |url| {
+        let document = json!({"OTIO_SCHEMA":"Timeline.1","tracks":{"OTIO_SCHEMA":"Stack.1","children":[
+            {"OTIO_SCHEMA":"Track.1","kind":"Video","children":[clip("Picture","media/source.mov",0,3,4)]},
+            {"OTIO_SCHEMA":"Track.1","kind":"Audio","children":[
+                clip("Movie audio",url,1,1,4),
+                clip("WAV audio","media/tone.wav",1,1,3)
+            ]}
+        ]}});
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (path, bytes) in [
+            ("timeline.otio", document.to_string().as_bytes()),
+            ("media/source.mov", movie.body.as_slice()),
+            ("media/tone.wav", wav.as_slice()),
+        ] {
+            zip.start_file(path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        if url == "media/silent.mov" {
+            zip.start_file("media/silent.mov", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&silent.body).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        studio.raw(&format!(
+            "POST /import-otio HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/zip\r\nContent-Length: {1}\r\nX-Liris-Filename: Source%20Edit.otio.zip\r\n\r\n",
+            studio.authority,bytes.len()
+        ),&bytes)
+    };
+    upload("media/silent.mov").assert_status(422);
+    assert_eq!(studio.get("/projects").json().as_array().unwrap().len(), 1);
+    let created = upload("media/source.mov");
+    created.assert_status(201);
+    let info = created.json();
+    assert_eq!(info["name"], "Source Edit");
+    let url = info["url"].as_str().unwrap();
+    let state = studio.get(&format!("{url}state")).json();
+    let audio = state["audio"]["clips"].as_array().unwrap();
+    assert_eq!(audio.len(), 2);
+    assert_eq!(audio[0]["start"], 0);
+    assert_eq!(audio[1]["start"], 4_000);
+    for clip in audio {
+        assert_eq!(clip["offset"], 4_000);
+        assert_eq!(clip["length"], 4_000);
+        assert!(clip.get("linked_layer").is_none());
+    }
+}

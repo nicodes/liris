@@ -40,13 +40,24 @@ impl Document {
     }
 
     fn read_mov(bytes: &[u8], id: &str, include_audio: bool) -> Result<Self, String> {
-        Self::read_mov_checked(bytes, id, include_audio, |_, _, _, _, _| Ok(()))
+        Self::decode_mov(bytes, id, true, include_audio, true, |_, _, _, _, _| Ok(()))
     }
 
-    pub(crate) fn read_mov_checked(
+    pub(crate) fn read_otio_mov(
+        bytes: &[u8],
+        picture: bool,
+        audio: bool,
+        check: impl FnOnce(u32, u32, u32, f64, bool) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        Self::decode_mov(bytes, "source", picture, audio, false, check)
+    }
+
+    fn decode_mov(
         bytes: &[u8],
         id: &str,
+        include_picture: bool,
         include_audio: bool,
+        auto_link: bool,
         check: impl FnOnce(u32, u32, u32, f64, bool) -> Result<(), String>,
     ) -> Result<Self, String> {
         if bytes.len() > MOV_IMPORT_MAX_BYTES {
@@ -132,13 +143,15 @@ impl Document {
             fps,
             frames: frame_count,
         })?;
-        let frames = video
-            .samples
-            .frames
-            .iter()
-            .map(|frame| &bytes[frame.clone()])
-            .collect::<Vec<_>>();
-        doc.apply_sequence(SequencePlacement::from_mov(&frames, id, (width, height))?)?;
+        if include_picture {
+            let frames = video
+                .samples
+                .frames
+                .iter()
+                .map(|frame| &bytes[frame.clone()])
+                .collect::<Vec<_>>();
+            doc.apply_sequence(SequencePlacement::from_mov(&frames, id, (width, height))?)?;
+        }
         if let Some(audio) = audio.filter(|_| include_audio) {
             let Codec::Pcm16(rate) = audio.codec else {
                 return Err("invalid MOV audio track".into());
@@ -148,7 +161,7 @@ impl Document {
                 audio.samples.count,
                 audio.samples.chunks.into_iter().map(|range| &bytes[range]),
             )?;
-            if frame_count > 1 {
+            if auto_link && frame_count > 1 {
                 // Imports keep independent sound when it does not align with the whole picture.
                 doc.link_mov_soundtrack_if_aligned(id, frame_count)?;
             }

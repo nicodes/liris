@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c306ec060f0b87c402501fbcce2960c37a95ec3df5d0a52ce0610516cbf3b444 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f302e4a94d8be8c2d1b31a679443f5def94d324dbf0cf8f540078db137bce405 -->
 
 # Liris
 
@@ -694,7 +694,11 @@ liris video lanes reopened-edit.json
 liris video import streamed-edit.json - --format otio < edit.otio.zip
 ```
 
-To bring a supported edit back from another editor, put `timeline.otio` and the `media/` folder at the root of the ZIP. Include only referenced media. Use relative paths to silent Motion JPEG movies and separate WAV files. Keep the timeline settings and link metadata written by Liris or FilmCraft. The importer requires frame rate, frame size and sample rate settings. Liris reads a single flat timeline with straight cuts, gaps and linked or independent sound. Picture edits must land on whole frames. Enabled effects, transitions, markers, nested timelines and external files are unsupported.
+To bring a supported edit back from another editor, put `timeline.otio` and the `media/` folder at the root of the ZIP. Include only referenced media. Use relative paths such as `media/take.mov` or `media/music.wav`. Use simple filenames with letters, digits, periods, underscores or hyphens.
+
+A video track uses the pictures from a Motion JPEG movie. An audio track can reference either a WAV file or the stereo PCM16 soundtrack inside a movie. A video reference alone keeps the shot silent. Keep the link metadata if you want timing edits to affect both clips. Without an explicit link the sound remains independent, even when both tracks use the same file.
+
+Liris reads the frame size, frame rate and sample rate from the referenced media. Any timeline settings must agree. Use the same size and frame rate for all picture sources and a single sample rate for sound, either 44.1 or 48 kHz. Liris reads a single flat timeline with straight cuts, gaps and linked or independent sound. Picture edits must land on whole frames. Enabled effects, transitions, markers, nested timelines and external files are unsupported.
 
 Liris embeds the full sources and rebuilds lanes from overlaps. Track names and empty tracks are omitted. A ZIP and its expanded contents can each be up to 64 MiB. The decoded media must fit the same limits as ordinary movie and WAV imports, including the 32 MiB saved project limit.
 

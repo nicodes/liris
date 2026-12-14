@@ -1272,6 +1272,13 @@ dialog button{background:#ffffff0d}
 
 #video-open-otio-dialog{width:min(410px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:18px}
 #video-open-otio-dialog button{min-height:44px;padding:9px 14px;white-space:nowrap;font-size:13px}
+#video-open-otio-dialog p{margin:9px 0}
+.otio-import-sources{margin:0;padding-left:17px;color:var(--muted);line-height:1.5}
+.otio-import-sources strong{color:var(--ink);margin-right:4px}
+.otio-import-sources li+li{margin-top:4px}
+#otio-import-status{overflow-wrap:anywhere}
+#otio-import-status.error{padding:7px 9px;border-radius:5px;background:#51333e;color:#ffd0d7}
+.otio-import-actions{position:sticky;bottom:0;padding-top:6px;background:#212229}
 #otio-import-choose{background:var(--primary);color:var(--button)}
 #otio-import-choose:hover{filter:brightness(1.1)}
 #video-place-mov-dialog{width:min(410px,calc(100vw - 24px));max-height:calc(100dvh - 28px);overflow:auto;padding:16px}

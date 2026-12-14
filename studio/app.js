@@ -327,7 +327,6 @@ function mount() {
     <input id="open-png-file" type="file" accept=".jpg,.jpeg,.png,.ora,image/jpeg,image/png,${ORA_MEDIA}" hidden>
     <input id="place-png-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
     <input id="open-mov-file" type="file" accept=".mov,video/quicktime" hidden>
-    <input id="open-otio-file" type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden>
     <input id="open-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
     <input id="place-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
     <input id="sculpt-texture-file" type="file" accept=".png,image/png" hidden>
@@ -531,14 +530,20 @@ function mount() {
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
   </footer>${arrangeDialog()}${photoBrushSettings()}${newRasterDialog()}${typeDialogs()}
   <dialog id="video-open-otio-dialog" aria-labelledby="video-open-otio-title">
-      <h2 id="video-open-otio-title">Import an OpenTimelineIO package</h2>
-      <p>Open straight cuts and sound as a new project. Choose a ZIP containing <code>timeline.otio</code> and a <code>media/</code> folder with Motion JPEG movies and WAV files.</p>
-      <p>The ZIP can be up to 64 MiB. Decoded media must fit Liris project limits.</p>
-      <div class="line between">
-        <button type="button" id="otio-import-cancel">Cancel</button>
-        <button class="cta" type="button" id="otio-import-choose">Choose ZIP…</button>
-      </div>
-    </dialog></section>`
+    <h2 id="video-open-otio-title">Import an OpenTimelineIO package</h2>
+    <p id="otio-import-status" role="status" hidden></p>
+    <p>Open straight cuts as a new project. The ZIP must contain <code>timeline.otio</code> and a <code>media/</code> folder.</p>
+    <ul class="otio-import-sources">
+      <li><strong>Picture</strong> Motion JPEG MOV files.</li>
+      <li><strong>Sound</strong> WAV files or the stereo PCM16 soundtrack from a MOV referenced on an audio track.</li>
+    </ul>
+    <p>Up to 64 MiB per ZIP. Decoded media must fit Liris project limits.</p>
+    <div class="line between otio-import-actions">
+      <button type="button" id="otio-import-cancel">Cancel</button>
+      <button class="cta" type="button" id="otio-import-choose" autofocus>Choose ZIP…</button>
+    </div>
+    <input id="open-otio-file" type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden>
+  </dialog></section>`
   setupArrange()
   setupPhotoBrush()
   setupNewRaster()
@@ -554,12 +559,7 @@ function mount() {
   $('#open-png-file').addEventListener('change', importPhoto)
   $('#place-png-file').addEventListener('change', placePhoto)
   $('#open-mov-file').addEventListener('change', importMov)
-  $('#open-otio-file').addEventListener('change', importOtio)
-  $('#otio-import-cancel').addEventListener('click', () => $('#video-open-otio-dialog').close())
-  $('#otio-import-choose').addEventListener('click', () => {
-    $('#video-open-otio-dialog').close()
-    $('#open-otio-file').click()
-  })
+  setupOtioImport()
   $('#open-wav-file').addEventListener('change', event => loadWav(event, false))
   $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
   $('#open-doc-file').addEventListener('change', importDocs)
@@ -2910,12 +2910,53 @@ async function importMov(event) {
   }
 }
 
-function chooseOtio() {
-  if (busy || importing || drag) return
+let otioOpener, otioUploading = false
+
+function setupOtioImport() {
+  const dialog = $('#video-open-otio-dialog')
+  $('#open-otio-file').addEventListener('change', importOtio)
+  $('#otio-import-cancel').addEventListener('click', () => dialog.close())
+  $('#otio-import-choose').addEventListener('click', () => {
+    if (busy || importing || drag || warnOtioDrafts()) return
+    otioImportStatus('')
+    $('#open-otio-file').click()
+  })
+  dialog.addEventListener('cancel', event => {
+    if (otioUploading) event.preventDefault()
+  })
+  dialog.addEventListener('close', () => {
+    const opener = otioOpener
+    otioOpener = null
+    if (!opener?.isConnected) return
+    if (opener.id === 'project-open-otio') {
+      const menu = $('#project-menu')
+      if (!menu.matches(':popover-open')) menu.showPopover()
+    }
+    opener.focus()
+  })
+}
+
+function otioImportStatus(message, error = false) {
+  if (!$('#video-open-otio-dialog').open) {
+    movImportStatus(message, error)
+    return
+  }
+  const status = $('#otio-import-status')
+  status.hidden = !message
+  status.textContent = message
+  status.classList.toggle('error', error)
+  if (message) status.scrollIntoView({block: 'nearest'})
+}
+
+function chooseOtio(opener) {
+  if (busy || importing || drag || warnOtioDrafts()) return
   const menu = $('#project-menu')
   if (menu.matches(':popover-open')) menu.hidePopover()
-  if (warnOtioDrafts()) return
-  $('#video-open-otio-dialog').showModal()
+  otioOpener = opener
+  movImportStatus('')
+  const dialog = $('#video-open-otio-dialog')
+  dialog.showModal()
+  otioImportStatus('')
 }
 
 function hasMediaImportDrafts() {
@@ -2926,7 +2967,7 @@ function hasMediaImportDrafts() {
 
 function warnOtioDrafts() {
   if (!hasMediaImportDrafts()) return false
-  movImportStatus('Save or discard your active draft before opening an OTIO package.', true)
+  otioImportStatus('Save or discard your active draft before opening an OTIO package.', true)
   return true
 }
 
@@ -2935,23 +2976,25 @@ async function importOtio(event) {
   input.value = ''
   if (!file || importing || busy || drag || warnOtioDrafts()) return
   if (!/\.zip$/i.test(file.name)) {
-    movImportStatus('Choose an OpenTimelineIO ZIP file.', true)
+    otioImportStatus('Choose an OpenTimelineIO ZIP file.', true)
     return
   }
   if (!file.size || file.size > OTIO_MAX_BYTES) {
-    movImportStatus('Choose a nonempty ZIP file of at most 64 MiB.', true)
+    otioImportStatus('Choose a nonempty ZIP file of at most 64 MiB.', true)
     return
   }
-  importing = true
-  const controls = document.querySelectorAll('[data-action="video-open-otio"]')
+  importing = otioUploading = true
+  const dialog = $('#video-open-otio-dialog')
+  const controls = document.querySelectorAll('[data-action="video-open-otio"], #otio-import-choose, #otio-import-cancel')
+  dialog.setAttribute('aria-busy', 'true')
   for (const control of controls) control.disabled = true
-  movImportStatus('Opening OTIO…')
+  otioImportStatus('Opening OTIO…')
   try {
     const created = await request('/import-otio', {method: 'POST', headers: {
       'Content-Type': 'application/zip', 'X-Liris-Filename': encodeURIComponent(file.name),
     }, body: file})
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
-    movImportStatus('')
+    otioImportStatus('')
     if (hasMediaImportDrafts()) {
       window.addEventListener('beforeunload', event => {
         event.preventDefault()
@@ -2961,11 +3004,13 @@ async function importOtio(event) {
     location.assign(created.url + boardHash('video'))
   } catch (error) {
     const problem = error.message || 'Could not open this OpenTimelineIO package.'
-    movImportStatus(/^invalid OTIO ZIP package:/i.test(problem)
+    otioImportStatus(/^invalid OTIO ZIP package:/i.test(problem)
       ? 'Could not read this ZIP. Choose a complete OpenTimelineIO package.' : problem, true)
   } finally {
-    importing = false
+    importing = otioUploading = false
+    dialog.removeAttribute('aria-busy')
     for (const control of controls) control.disabled = false
+    if (dialog.open) $('#otio-import-choose').focus({preventScroll: true})
   }
 }
 
@@ -11533,7 +11578,7 @@ document.addEventListener('click', async event => {
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'video-open-mov') chooseMov()
-  else if (action === 'video-open-otio') chooseOtio()
+  else if (action === 'video-open-otio') chooseOtio(control)
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
   else if (action === 'type-on-path') openTypeEditor(null, displayedLayer(), control, true)
   else if (action === 'type-edit') {

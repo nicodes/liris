@@ -10600,3 +10600,92 @@ fn video_imports_otio_from_zip_file_or_stdin_without_clobber() {
         assert!(!workspace.0.join("invalid.json").exists());
     }
 }
+
+#[test]
+fn video_imports_flat_otio_with_explicit_movie_sound_and_wav() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "16", "--height", "12"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "4"]);
+    let wav = support::pulse_wav(2, 48_000);
+    fs::write(workspace.0.join("tone.wav"), &wav).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", PROJECT, "tone", "tone.wav", "--start", "0"],
+    );
+    video(&["render", PROJECT, "source.mov"]);
+    video(&["render", PROJECT, "silent.mov", "--audio", "none"]);
+    let movie = fs::read(workspace.0.join("source.mov")).unwrap();
+    let silent = fs::read(workspace.0.join("silent.mov")).unwrap();
+    let time = |value| json!({"OTIO_SCHEMA":"RationalTime.1","value":value,"rate":12.0});
+    let range = |start, duration| json!({"OTIO_SCHEMA":"TimeRange.1","start_time":time(start),"duration":time(duration)});
+    let clip = |name, url, start, len, available| {
+        json!({
+            "OTIO_SCHEMA":"Clip.2","name":name,"source_range":range(start,len),
+            "active_media_reference_key":"DEFAULT_MEDIA",
+            "media_references":{"DEFAULT_MEDIA":{"OTIO_SCHEMA":"ExternalReference.1",
+                "target_url":url,"available_range":range(0,available)}}
+        })
+    };
+    let package = |audio_source, filename, linked| {
+        let mut document = json!({
+            "OTIO_SCHEMA":"Timeline.1","name":"Plain edit","tracks":{"OTIO_SCHEMA":"Stack.1","children":[
+                {"OTIO_SCHEMA":"Track.1","kind":"Video","children":[clip("Picture","media/picture.mov",1,2,4)]},
+                {"OTIO_SCHEMA":"Track.1","kind":"Audio","children":[
+                    clip("Movie audio", audio_source, 1, 2, 4),
+                    clip("WAV audio", "media/bed.wav", 0, 1, 3)
+                ]}
+            ]}
+        });
+        if linked {
+            for track in document["tracks"]["children"].as_array_mut().unwrap() {
+                track["children"][0]["metadata"] = json!({"filmcraft":{"link":1}});
+            }
+        }
+        let mut zip = zip::ZipWriter::new(fs::File::create(workspace.0.join(filename)).unwrap());
+        for (path, bytes) in [
+            ("timeline.otio", document.to_string().as_bytes()),
+            ("media/picture.mov", &movie),
+            ("media/bed.wav", &wav),
+        ] {
+            zip.start_file(path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        if audio_source == "media/silent.mov" {
+            zip.start_file("media/silent.mov", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&silent).unwrap();
+        }
+        zip.finish().unwrap();
+    };
+    package("media/picture.mov", "plain.otio.zip", false);
+    video(&["import", "plain.json", "plain.otio.zip"]);
+    let state = video(&["inspect", "plain.json"]);
+    assert_eq!(state["width"], 16);
+    assert_eq!(state["height"], 12);
+    assert_eq!(state["timeline"]["frames"], 3);
+    assert_eq!(state["layers"][0]["span"], json!({"start":0,"end":2}));
+    let audio = state["audio"]["clips"].as_array().unwrap();
+    assert_eq!(audio.len(), 2);
+    assert_eq!(audio[0]["offset"], 4_000);
+    assert_eq!(audio[0]["start"], 0);
+    assert_eq!(audio[0]["length"], 8_000);
+    assert_eq!(audio[1]["offset"], 0);
+    assert_eq!(audio[1]["start"], 8_000);
+    assert_eq!(audio[1]["length"], 4_000);
+    assert!(audio.iter().all(|clip| clip.get("linked_layer").is_none()));
+
+    package("media/picture.mov", "linked.otio.zip", true);
+    video(&["import", "linked.json", "linked.otio.zip"]);
+    let linked = video(&["inspect", "linked.json"]);
+    assert_eq!(
+        linked["audio"]["clips"][0]["linked_layer"],
+        linked["layers"][0]["id"]
+    );
+    assert!(linked["audio"]["clips"][1].get("linked_layer").is_none());
+
+    package("media/silent.mov", "wrong.otio.zip", false);
+    workspace.workspace_fails("video", &["import", "failed.json", "wrong.otio.zip"]);
+    assert!(!workspace.0.join("failed.json").exists());
+}
