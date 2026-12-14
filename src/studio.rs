@@ -370,6 +370,10 @@ pub(super) fn help() -> Value {
         "inspection":"GET [PROJECT_PREFIX]/state",
         "scope":crate::video::link_help()
     });
+    help["timeline_lanes"] = json!({
+        "route":"GET [PROJECT_PREFIX]/video-lanes[?revision=N]",
+        "scope":crate::video::lanes_help()
+    });
     help["quicktime_export"] = quicktime_help();
     help["quicktime_placement"] = json!({
         "route":"POST [PROJECT_PREFIX]/place-mov?revision=N&id=ID[&start=N][&from=N][&to=N][&silent=true]",
@@ -520,6 +524,7 @@ impl Studio {
             endpoint,
             "" | "state"
                 | "setup"
+                | "video-lanes"
                 | "export.svg"
                 | "export.txt"
                 | "export.md"
@@ -544,6 +549,21 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, out))
             }
             "state" => self.state(&path, if_none_match),
+            "video-lanes" => {
+                let revision = query
+                    .map(|query| required_revision(Some(query), "Video lanes"))
+                    .transpose()?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision.is_some_and(|revision| revision != snapshot.revision) {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let lanes = crate::video::lanes(&snapshot).map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, lanes))
+            }
             "export.txt" | "export.md" | "export.docx" | "export.xlsx" => {
                 let revision = required_revision(query, "Docs export")?;
                 let snapshot = ProjectFile::new(path)

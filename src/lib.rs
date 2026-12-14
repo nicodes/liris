@@ -172,7 +172,7 @@ impl DocumentData {
         mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
         let font_assets = font_assets.referenced_by(&data.layers)?;
         typography.validate(&mut data.layers, &font_assets)?;
-        let document = Document {
+        let mut document = Document {
             width: data.width,
             height: data.height,
             layers: data.layers,
@@ -189,6 +189,7 @@ impl DocumentData {
             mesh_assets,
             font_assets,
         };
+        document.normalize_loaded_audio_links()?;
         document.validate()?;
         Ok(document)
     }

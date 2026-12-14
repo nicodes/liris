@@ -5453,3 +5453,66 @@ fn studio_place_mov_writes_guarded_linked_picture_and_sound_to_project_prefix() 
     assert_eq!(one["audio"]["clips"][1]["linked_layer"], "one");
     assert_eq!(fs::read(&studio.project).unwrap(), root);
 }
+
+#[test]
+fn studio_video_lanes_matches_cli_and_optionally_pins_revision() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/video-lanes").assert_status(422);
+    let created = studio.post("/new", json!({"name":"Cut","width":64,"height":32}));
+    created.assert_status(201);
+    let info = created.json();
+    let url = info["url"].as_str().unwrap();
+    studio.post(&format!("{url}apply"),json!({"revision":0,"changes":[
+        {"op":"set_timeline","fps":29.97,"frames":20},
+        {"op":"create","kind":"rectangle","id":"title","x":1,"y":2,"width":8,"height":6,"fill":"#2244aa"},
+        {"op":"set_span","id":"title","start":3,"end":6}
+    ]})).assert_status(200);
+    studio
+        .post_wav(
+            &format!("{url}place-wav?id=tone&revision=1&start=4804"),
+            "tone.wav",
+            &support::pulse_wav(2, 48_000),
+        )
+        .assert_status(200);
+    let setup = studio.get(&format!("{url}setup")).json();
+    let path = setup["project"].as_str().unwrap();
+    let before = fs::read(path).unwrap();
+    let response = studio.get(&format!("{url}video-lanes?revision=2"));
+    response.assert_status(200);
+    let projected = response.json();
+    assert_eq!(projected, studio.get(&format!("{url}video-lanes")).json());
+    assert_eq!(projected["audio"][0]["start"], 3);
+    assert_eq!(projected["audio"][0]["end"], 11);
+    assert_eq!(projected["video"][0]["id"], "title");
+    assert_eq!(projected["revision"], 2);
+    let output = workspace
+        .liris()
+        .args(["video", "lanes", path, "--if-revision", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        projected
+    );
+    studio
+        .get(&format!("{url}video-lanes?revision=1"))
+        .assert_status(409);
+    for query in [
+        "?revision=-1",
+        "?revision=2&revision=2",
+        "?foo=2",
+        "?revision=%FF",
+    ] {
+        studio
+            .get(&format!("{url}video-lanes{query}"))
+            .assert_status(400);
+    }
+    assert_eq!(fs::read(path).unwrap(), before);
+}

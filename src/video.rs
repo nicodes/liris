@@ -32,6 +32,7 @@ pub(super) const VERBS: &[&str] = &[
     "roll",
     "slide",
     "preview-edit",
+    "lanes",
     "set-span",
     "clear-span",
     "move-span",
@@ -241,6 +242,22 @@ pub(super) fn cut_edit(verb: &str, args: &[String]) -> Result<Value> {
     }
     fields["frames"] = json!(cut_delta(frames)?);
     Ok(fields)
+}
+
+pub(super) fn lanes_help() -> Value {
+    json!({
+        "behavior":"Read a compact timeline projection from one saved revision. Requires a timeline. Only layers with explicit spans appear. Lane numbers are derived from the current project.",
+        "response":{"revision":"integer","frames":"integer","fps":"number","sample_rate":"integer-or-null","video":"array","audio":"array"},
+        "ranges":"Timeline ranges are zero-based with inclusive start and exclusive end. Only sequences have source_in and source_out. Audio sample_start, sample_end and offset are in sample frames.",
+        "video":"Lane 1 is the lowest paint lane. Overlapping layers occupy a higher lane than earlier overlapping layers.",
+        "audio":"Clips use the lowest available lane in time order. Linked audio uses its layer span. Independent audio is rounded outward to display frames and can extend past the timeline."
+    })
+}
+
+pub(super) fn lanes(snapshot: &Snapshot) -> Result<Value> {
+    let mut lanes = snapshot.document.video_lanes()?;
+    lanes["revision"] = json!(snapshot.revision);
+    Ok(lanes)
 }
 
 pub(super) fn preview_edit(snapshot: &Snapshot, args: &[String]) -> Result<Value> {

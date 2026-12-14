@@ -6,6 +6,7 @@ use serde_json::Value;
 use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
 
 mod cuts;
+mod lanes;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -34,7 +35,7 @@ pub(super) struct Timeline {
 pub(super) const MAX_TIMELINE_FRAMES: u32 = 1_000_000;
 
 impl Timeline {
-    fn validate(self) -> Result<(), String> {
+    pub(super) fn validate(self) -> Result<(), String> {
         if !(1.0..=240.0).contains(&self.fps) {
             return Err("timeline fps must be finite and between 1 and 240".into());
         }
@@ -848,6 +849,16 @@ impl Document {
 }
 
 pub(crate) fn frame_sample(frame: i64, sample_rate: u32, fps: f64) -> f64 {
+    let value = legacy_frame_sample(frame, sample_rate, fps);
+    let nearest = value.round();
+    if (value - nearest).abs() <= 2.0 * f64::EPSILON * value.abs() {
+        nearest
+    } else {
+        value
+    }
+}
+
+pub(crate) fn legacy_frame_sample(frame: i64, sample_rate: u32, fps: f64) -> f64 {
     (frame as f64) * f64::from(sample_rate) / fps
 }
 

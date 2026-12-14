@@ -877,6 +877,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "LEFT ID RIGHT --frames N",
             "scene.json left middle right --frames 2".into(),
         ),
+        "lanes" => (vec![], vec![], "", "scene.json".into()),
         "preview-edit" => (
             vec![argument("change","cut-edit-json-object",true)],
             vec![],
@@ -1690,6 +1691,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["batch_example"] = json!([link[verb]]);
             description["selection_alias"] = json!("@selection");
         }
+        "lanes" => {
+            description["timeline_lanes"] = video::lanes_help();
+        }
         "slip" | "roll" | "slide" | "ripple" | "preview-edit" => {
             let cut = video::cut_help();
             if verb == "preview-edit" {
@@ -2025,6 +2029,7 @@ fn help(workspace: Workspace) -> Value {
     if workspace == Workspace::Video {
         help["image_sequence"] = video::sequence::help();
         help["cut_edit"] = video::cut_help();
+        help["timeline_lanes"] = video::lanes_help();
         help["linked_clips"] = video::link_help();
         help["quicktime"] = video::quicktime::help();
         help["quicktime_import"] = video::movie_import::help();
@@ -2744,7 +2749,7 @@ fn run() -> Result<Option<Value>> {
     }
     let args = &input[..];
     let merge_read = matches!(op.as_str(), "preview-merge" | "merge");
-    let revisioned_read = merge_read || op == "preview-edit";
+    let revisioned_read = merge_read || matches!(op.as_str(), "preview-edit" | "lanes");
     let read_only = revisioned_read
         || matches!(
             op.as_str(),
@@ -2816,6 +2821,8 @@ fn run() -> Result<Option<Value>> {
             }
             return match op.as_str() {
                 "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
+                "lanes" if args.is_empty() => video::lanes(&snapshot).map(Some),
+                "lanes" => Err("Expected liris video lanes PROJECT [--if-revision N]".into()),
                 "preview-merge" => docs_cli::preview_merge(&snapshot, args).map(Some),
                 _ => docs_cli::merge(&snapshot, args),
             };

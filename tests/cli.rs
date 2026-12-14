@@ -10184,3 +10184,90 @@ fn video_place_mov_keeps_handles_and_linked_sound_in_one_revision() {
         1
     );
 }
+
+#[test]
+fn video_lanes_projects_shared_timings_without_editing_the_project() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    workspace.workspace_fails("video", &["lanes", PROJECT]);
+    let source = workspace.0.join("frames");
+    fs::create_dir(&source).unwrap();
+    for frame in 0..4 {
+        fs::write(
+            source.join(format!("take{frame}.png")),
+            support::photo_png([frame * 60, 20, 90, 255]),
+        )
+        .unwrap();
+    }
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "8"]);
+    video(&["place-sequence", PROJECT, "shot", "frames", "--start", "1"]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"set_span","id":"shot","start":2,"end":5},
+        {"op":"create","id":"over","kind":"rectangle","x":1,"y":1,"width":4,"height":4,"fill":"#227799"},
+        {"op":"set_span","id":"over","start":3,"end":6},
+        {"op":"set","id":"over","visible":false,"locked":true},
+        {"op":"create","id":"static","kind":"rectangle","x":2,"y":2,"width":4,"height":4,"fill":"#993311"}
+    ]"##,
+    ]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", PROJECT, "late", "tone.wav", "--start", "40000"],
+    );
+    let path = workspace.0.join(PROJECT);
+    let original = fs::read(&path).unwrap();
+    let describe = video(&["describe", "lanes"]);
+    assert_eq!(describe["options"][0]["name"], "--if-revision");
+    assert!(describe.get("timeline_lanes").is_some());
+    let lanes = video(&["lanes", PROJECT, "--if-revision", "4"]);
+    assert_eq!(lanes, video(&["lanes", PROJECT]));
+    assert_eq!(lanes["revision"], 4);
+    assert_eq!(lanes["frames"], 8);
+    assert_eq!(lanes["fps"], 12.0);
+    assert_eq!(lanes["sample_rate"], 48_000);
+    assert_eq!(
+        lanes["video"],
+        json!([
+            {"lane":1,"id":"shot","start":2,"end":5,"source_in":1,"source_out":4,"locked":false,"visible":true},
+            {"lane":2,"id":"over","start":3,"end":6,"locked":true,"visible":false}
+        ])
+    );
+    assert_eq!(lanes["audio"][0]["id"], "late");
+    assert_eq!(lanes["audio"][0]["lane"], 1);
+    assert_eq!(lanes["audio"][0]["start"], 10);
+    assert_eq!(lanes["audio"][0]["end"], 13);
+    assert_eq!(lanes["audio"][0]["sample_start"], 40_000);
+    assert_eq!(lanes["audio"][0].get("linked_layer"), Some(&Value::Null));
+    workspace.workspace_fails("video", &["lanes", PROJECT, "--if-revision", "3"]);
+    workspace.workspace_fails("video", &["lanes", PROJECT, "extra"]);
+    workspace.fails(&["lanes", PROJECT]);
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn video_lanes_and_bounce_share_integral_ntsc_sample_boundaries() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    let fps = (24_000.0_f64 / 1001.0).to_string();
+    video(&["set-timeline", PROJECT, "--fps", &fps, "--frames", "8"]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", PROJECT, "tone", "tone.wav", "--start", "2002"],
+    );
+    let audio = video(&["lanes", PROJECT])["audio"][0].clone();
+    assert_eq!(audio["sample_start"], 2_002);
+    assert_eq!(audio["start"], 1);
+    let bounce = video(&["bounce", PROJECT, "first.wav", "--from", "0", "--to", "0"]);
+    assert_eq!(bounce["start"], 0);
+    assert_eq!(bounce["end"], 2_002);
+    assert_eq!(
+        fs::read(workspace.0.join("first.wav")).unwrap().len(),
+        44 + 2_002 * 4
+    );
+}

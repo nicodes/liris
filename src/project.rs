@@ -1513,6 +1513,129 @@ mod tests {
         assert_eq!(redo.document.sample_frame(5).unwrap(), sample);
     }
 
+    #[test]
+    fn loading_legacy_sample_boundaries_repairs_current_undo_and_redo_without_writing() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("legacy-boundaries.json");
+        let file = ProjectFile::new(&path);
+        let mut doc = Document::new(16, 12).unwrap();
+        let fps = 24_000.0 / 1001.0;
+        doc.edit(&[json!({"op":"set_timeline","fps":fps,"frames":9})])
+            .unwrap();
+        file.create(doc).unwrap();
+        let png = raster_png();
+        let images = (0..9)
+            .map(|i| (format!("take{i}.png"), png.clone()))
+            .collect::<Vec<_>>();
+        file.update(
+            Some(0),
+            ProjectEdit::place_sequence(&images, "video", 0, 0.0, 0.0).unwrap(),
+        )
+        .unwrap();
+        let samples = 18018_u32;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + samples * 4).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        for value in [16_u32, 0x20001, 48_000, 192_000, 0x100004] {
+            wav.extend_from_slice(&value.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(samples * 4).to_le_bytes());
+        wav.resize(44 + samples as usize * 4, 0);
+        file.update(Some(1), ProjectEdit::place_wav(&wav, "cue", 0).unwrap())
+            .unwrap();
+        file.update(
+            Some(2),
+            batch(vec![json!({"op":"link","id":"video","clip":"cue"})]),
+        )
+        .unwrap();
+        file.update(
+            Some(3),
+            batch(vec![
+                json!({"op":"split_layer","id":"video","new_id":"tail","frame":1}),
+            ]),
+        )
+        .unwrap();
+        file.update(
+            Some(4),
+            batch(vec![
+                json!({"op":"split_layer","id":"tail","new_id":"last","frame":2}),
+            ]),
+        )
+        .unwrap();
+        file.update(Some(5), ProjectEdit::Undo).unwrap();
+
+        fn make_legacy(doc: &mut Value) {
+            let Some(clips) = doc.pointer_mut("/audio/clips") else {
+                return;
+            };
+            let mut copied = clips.clone();
+            let fps = doc["timeline"]["fps"].as_f64().unwrap();
+            let frame_to_old =
+                |frame| crate::timeline::legacy_frame_sample(frame, 48_000, fps).floor() as u32;
+            let layers = doc["layers"].as_array().unwrap();
+            for clip in copied.as_array_mut().unwrap() {
+                let Some(id) = clip["linked_layer"].as_str() else {
+                    continue;
+                };
+                let layer = layers.iter().find(|layer| layer["id"] == id).unwrap();
+                let start = frame_to_old(layer["span"]["start"].as_i64().unwrap());
+                let end = frame_to_old(layer["span"]["end"].as_i64().unwrap());
+                clip["start"] = json!(start);
+                clip["offset"] = json!(start);
+                clip["length"] = json!(end - start);
+            }
+            doc["audio"]["clips"] = copied;
+        }
+
+        let mut legacy: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        make_legacy(&mut legacy["document"]);
+        for key in ["past", "future"] {
+            for doc in legacy[key].as_array_mut().unwrap() {
+                make_legacy(doc);
+            }
+        }
+        legacy["document"]["audio"]["clips"][0]["locked"] = json!(true);
+        assert_eq!(legacy["document"]["audio"]["clips"][0]["length"], 2001);
+        let saved = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&path, &saved).unwrap();
+
+        let current = file.read().unwrap().document.inspect();
+        assert_eq!(current["audio"]["clips"][0]["length"], 2002);
+        assert_eq!(current["audio"]["clips"][0]["locked"], true);
+        assert_eq!(current["audio"]["clips"][1]["start"], 2002);
+        assert_eq!(file.read().unwrap().document.inspect(), current);
+        assert!(matches!(
+            file.update(Some(5), ProjectEdit::Undo),
+            Err(ProjectError::Conflict {
+                current_revision: 6
+            })
+        ));
+        assert_eq!(fs::read(&path).unwrap(), saved);
+
+        let previous = file
+            .update(Some(6), ProjectEdit::Undo)
+            .unwrap()
+            .document
+            .inspect();
+        assert_eq!(previous["audio"]["clips"][0]["length"], 18018);
+        assert_eq!(
+            file.update(Some(7), ProjectEdit::Redo)
+                .unwrap()
+                .document
+                .inspect(),
+            current
+        );
+        let future = file
+            .update(Some(8), ProjectEdit::Redo)
+            .unwrap()
+            .document
+            .inspect();
+        assert_eq!(future["audio"]["clips"][1]["length"], 2002);
+        assert_eq!(future["audio"]["clips"][2]["start"], 4004);
+    }
+
     fn raster_png() -> Vec<u8> {
         crate::png_render::encode_png(2, 1, vec![20, 90, 220, 255, 98, 12, 180, 144]).unwrap()
     }

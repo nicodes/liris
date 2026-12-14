@@ -1288,3 +1288,57 @@ dialog button{background:#ffffff0d}
 #video-place-mov{background:#40334e;color:#f5e9ff}
 .video-sound-preview #video-wav-settings{white-space:nowrap}
 @container(max-width:440px){.video-sound-preview{flex-basis:100%}}
+
+#video-lanes-view{position:relative;margin:5px 9px 3px;border-top:1px solid #393541;padding-top:3px}
+#video-lanes-summary{display:flex;align-items:center;gap:6px;cursor:pointer;width:fit-content;max-width:calc(100% - 85px);min-height:21px;
+  color:#e8e0f0;font-size:11px;list-style:none}
+#video-lanes-summary::-webkit-details-marker{display:none}
+#video-lanes-summary::before{content:"";width:6px;height:6px;border-right:1px solid #bca9d1;border-bottom:1px solid #bca9d1;
+  transform:rotate(-45deg);margin-inline:2px}
+#video-lanes-view[open] #video-lanes-summary::before{transform:rotate(45deg) translateY(-2px)}
+#video-lanes-count{color:#ac9dbb;font-size:10px}
+.video-lanes-tools{display:flex;align-items:center;gap:6px;margin:1px 0 4px}
+.video-lanes-zoom-control{position:absolute;top:3px;right:0;display:flex;align-items:center;gap:4px;color:#c0b2cc;font-size:10px;white-space:nowrap}
+#video-lanes-zoom{color:#f1eaf9;background:#1d1a23;border:1px solid #484153;border-radius:4px;
+  padding:2px 4px;font:11px var(--mono)}
+#video-lanes-status{color:#c4b7d0;font-size:11px;line-height:1.4;margin:0;overflow-wrap:anywhere}
+#video-lanes-status.error{color:#ffc7d3}
+#video-lanes-retry{padding:2px 5px;background:#41364e;color:#f5ebfd;border-radius:4px;font-size:10px;flex:none}
+#video-lanes-scroll{max-height:min(160px,25dvh);overflow:auto;scrollbar-color:#66576e #24212a;
+  border:1px solid #46404d;border-radius:5px;background:#222029}
+#video-lanes-grid{position:relative;--lane-label:42px;min-width:100%;--lane-playhead:0%}
+.video-lane-row{display:grid;grid-template-columns:var(--lane-label) minmax(0,1fr);min-height:22px;border-bottom:1px solid #352f3d}
+.video-lane-row:last-child{border-bottom:0}
+#video-lanes-ruler{position:sticky;top:0;z-index:5;min-height:19px;background:#302a38;border-bottom:1px solid #484051}
+.video-lane-name{position:sticky;left:0;z-index:4;display:flex;align-items:center;padding-inline:6px;
+  background:#302a38;color:#c2aecf;border-right:1px solid #484051;font:10px var(--mono)}
+.video-lane-row-video .video-lane-name{color:#a5d6c9}
+.video-lane-row-audio .video-lane-name{color:#e9c898}
+.video-lane-track{position:relative;overflow:hidden}
+#video-lanes-grid-lines{position:absolute;inset:19px 0 0 var(--lane-label);pointer-events:none;z-index:1}
+#video-lanes-grid-lines span{position:absolute;inset-block:0;width:1px;background:#48404f}
+.video-lane-row:nth-child(even) .video-lane-track{background-color:#25222c}
+.video-lane-track::after,[data-video-lane-playhead]{content:"";position:absolute;inset:0 auto 0 var(--lane-playhead);
+  width:1px;background:#e9ceff;pointer-events:none;z-index:3}
+#video-lanes-ruler .video-lane-track::after{content:none}
+[data-video-lane-playhead]::before{content:"";position:absolute;top:0;left:0;width:5px;height:3px;background:#e9ceff}
+.video-lane-tick{position:absolute;top:2px;transform:translateX(-50%);padding-inline:3px;color:#cbbbd3;
+  background:#302a38;white-space:nowrap;font:10px/1.4 var(--mono);pointer-events:none}
+.video-lane-tick.first{transform:none}
+.video-lane-tick.last{transform:translateX(-100%)}
+.video-lane-clip{--lane-ink:#e3fff8;--lane-fill:#346d64;--lane-border:#6b9d91;
+  position:absolute;top:2px;bottom:2px;left:min(var(--clip-start),calc(100% - 11px));
+  width:max(11px,var(--clip-width));max-width:calc(100% - min(var(--clip-start),calc(100% - 11px)));
+  min-width:0;display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left;z-index:2;
+  font-size:10px;line-height:1;padding:0 4px;border:1px solid var(--lane-border);border-radius:4px;
+  background:var(--lane-fill);color:var(--lane-ink)}
+.video-lane-row-audio .video-lane-clip{--lane-ink:#fff1d9;--lane-fill:#795938;--lane-border:#bc9360}
+.video-lane-clip.linked{box-shadow:inset 2px 0 #efd491}
+.video-lane-clip.subdued{opacity:.58}
+.video-lane-clip[aria-current=true]{z-index:3;border-color:#f0ccff;box-shadow:inset 0 0 0 1px #b485df;opacity:1}
+.video-lane-clip:hover,.video-lane-clip:focus-visible{z-index:4;outline:1px solid #f3dcff;outline-offset:-1px}
+#video-lanes-view[data-stale] #video-lanes-scroll{opacity:.55}
+@container(max-width:640px){
+  #video-lanes-view{margin-inline:4px}
+  #video-lanes-scroll{max-height:min(106px,20dvh)}
+}

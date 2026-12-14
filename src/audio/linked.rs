@@ -193,6 +193,55 @@ impl Document {
         Ok(())
     }
 
+    /// Repairs only sample ranges that exactly match the previous projection on load.
+    pub(crate) fn normalize_loaded_audio_links(&mut self) -> Result<(), String> {
+        if !self.has_audio_links() {
+            return Ok(());
+        }
+        let timeline = self.require_timeline()?;
+        timeline.validate()?;
+        let audio = self.audio.as_mut().expect("linked audio session");
+        audio.validate()?;
+        let layers: HashMap<_, _> = self
+            .layers
+            .iter()
+            .map(|layer| (layer.id.as_str(), layer))
+            .collect();
+        for clip in &mut audio.clips {
+            let Some(id) = clip.linked_layer.as_deref() else {
+                continue;
+            };
+            let layer = layers
+                .get(id)
+                .ok_or("linked audio refers to a missing picture layer")?;
+            let span = layer
+                .span
+                .ok_or("linked picture requires a timed image sequence")?;
+            span.validate(timeline)?;
+            let corrected = project(clip, layer, span, None, timeline.fps, audio.sample_rate)?;
+            let stored = Timing::of(clip);
+            if corrected != stored {
+                let old = project_timing(
+                    clip,
+                    layer,
+                    span,
+                    None,
+                    timeline.fps,
+                    audio.sample_rate,
+                    Projection::Legacy,
+                )?;
+                if old != stored {
+                    return Err(format!(
+                        "linked audio clip {:?} is out of sync with picture {id:?}",
+                        clip.id
+                    ));
+                }
+                corrected.apply(clip);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn plan_linked_audio(
         &self,
         layer_index: usize,
@@ -375,6 +424,13 @@ impl Document {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Projection {
+    Strict,
+    Linked,
+    Legacy,
+}
+
 fn project(
     clip: &Clip,
     layer: &Layer,
@@ -382,6 +438,23 @@ fn project(
     origin: Option<i64>,
     fps: f64,
     sample_rate: u32,
+) -> Result<Timing, String> {
+    let mode = if clip.linked_layer.is_some() {
+        Projection::Linked
+    } else {
+        Projection::Strict
+    };
+    project_timing(clip, layer, span, origin, fps, sample_rate, mode)
+}
+
+fn project_timing(
+    clip: &Clip,
+    layer: &Layer,
+    span: LayerSpan,
+    origin: Option<i64>,
+    fps: f64,
+    sample_rate: u32,
+    mode: Projection,
 ) -> Result<Timing, String> {
     let sequence = layer
         .raster
@@ -397,13 +470,22 @@ fn project(
     {
         return Err("linked picture span exceeds the sequence source".into());
     }
-    let floor = |frame| crate::timeline::frame_sample(frame, sample_rate, fps).floor() as i64;
+    let legacy = |frame| crate::timeline::legacy_frame_sample(frame, sample_rate, fps);
+    let position = |frame| match mode {
+        Projection::Legacy => legacy(frame),
+        _ => crate::timeline::frame_sample(frame, sample_rate, fps),
+    };
+    let floor = |frame| position(frame).floor() as i64;
     let nominal_frames = floor(frames);
     let source_samples = i64::from(clip.source_frames);
-    if source_samples.abs_diff(nominal_frames) > 1 {
+    let legacy_nominal = legacy(frames).floor() as i64;
+    let historical_source_length = matches!(mode, Projection::Linked)
+        && legacy_nominal != nominal_frames
+        && source_samples.abs_diff(legacy_nominal) <= 1;
+    if source_samples.abs_diff(nominal_frames) > 1 && !historical_source_length {
         return Err("audio source duration does not match the full picture sequence".into());
     }
-    let origin_samples = crate::timeline::frame_sample(origin, sample_rate, fps).ceil() as i64;
+    let origin_samples = position(origin).ceil() as i64;
     let source_limit = origin_samples + source_samples;
     let start = floor(i64::from(span.start)).max(origin_samples);
     let end = if i64::from(span.end) == source_end && source_samples > nominal_frames {
@@ -712,5 +794,84 @@ mod tests {
             assert_eq!(doc.has_linked_audio("take"), expected);
             assert_eq!(doc.inspect()["audio"]["clips"][0]["length"], samples);
         }
+    }
+
+    #[test]
+    fn exact_legacy_timing_normalizes_with_locked_fades_and_short_source() {
+        let mut doc = Document::new(2, 2).unwrap();
+        let fps = 24_000.0 / 1001.0;
+        doc.edit(&[json!({"op":"set_timeline","fps":fps,"frames":3})])
+            .unwrap();
+        place(&mut doc, "take", 0, 2);
+        sound(&mut doc, "old-sound", 4002);
+        doc.edit(&[json!({"op":"set_span","id":"take","start":1,"end":2})])
+            .unwrap();
+        assert!(
+            doc.edit(&[json!({"op":"link","id":"take","clip":"old-sound"})])
+                .unwrap_err()
+                .contains("source duration")
+        );
+
+        let audio = doc.audio.as_mut().unwrap();
+        let clip = &mut audio.clips[0];
+        clip.linked_layer = Some("take".into());
+        clip.locked = true;
+        let layer = &doc.layers[0];
+        let span = layer.span.unwrap();
+        let legacy = project_timing(
+            clip,
+            layer,
+            span,
+            None,
+            fps,
+            audio.sample_rate,
+            Projection::Legacy,
+        )
+        .unwrap();
+        legacy.apply(clip);
+        clip.fade_out = Some(super::super::Fade {
+            length: clip.length,
+            shape: super::super::FadeShape::Linear,
+        });
+        let stored = serde_json::to_value(&doc).unwrap();
+        assert_eq!(stored["audio"]["clips"][0]["start"], 2001);
+        assert_eq!(stored["audio"]["clips"][0]["length"], 2001);
+        let mut loaded: Document = serde_json::from_value(stored.clone()).unwrap();
+        let state = loaded.inspect();
+        let fixed = &state["audio"]["clips"][0];
+        assert_eq!(fixed["start"], 2002);
+        assert_eq!(fixed["offset"], 2002);
+        assert_eq!(fixed["length"], 2000);
+        assert_eq!(fixed["fade_out"]["length"], 2000);
+        assert_eq!(fixed["locked"], true);
+        let saved_again = serde_json::to_value(&loaded).unwrap();
+        let loaded_again: Document = serde_json::from_value(saved_again).unwrap();
+        assert_eq!(loaded_again.inspect(), state);
+
+        for (field, bad) in [
+            ("offset", json!(2000)),
+            ("start", json!(1999)),
+            ("fade_out", json!({"length":2002,"shape":"linear"})),
+        ] {
+            let mut corrupted = stored.clone();
+            corrupted["audio"]["clips"][0][field] = bad;
+            assert!(serde_json::from_value::<Document>(corrupted).is_err());
+        }
+        let mut corrupted = stored;
+        corrupted["layers"][0]["span"]["end"] = json!(4);
+        assert!(serde_json::from_value::<Document>(corrupted).is_err());
+        loaded
+            .edit(&[
+                json!({"op":"set_clip","id":"old-sound","locked":false}),
+                json!({"op":"set_span","id":"take","start":0,"end":2}),
+            ])
+            .unwrap();
+        assert_eq!(loaded.inspect()["audio"]["clips"][0]["length"], 4002);
+        loaded.edit(&[json!({"op":"unlink","id":"take"})]).unwrap();
+        assert!(
+            loaded
+                .edit(&[json!({"op":"link","id":"take","clip":"old-sound"})])
+                .is_err()
+        );
     }
 }

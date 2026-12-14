@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5caf3a349fae279052afb70aa6f1c492bf65fe821bf4401d4f9539f0ca0ee888 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e8a7f8de84f078f8b23ed50a74c2673dd7d64b5e2c5f98af895905fa2507c90d -->
 
 # Liris
 
@@ -644,6 +644,19 @@ liris video undo review.json
 Placement selects a new top layer at native size in the upper left. The timeline grows to fit. Existing shots stay in place and their sound mixes with the new clip. A multi-frame movie keeps its full source for later trims and slips, even when you place just one frame. Use a unique ID for the layer and its linked audio clip. Undo removes both together.
 
 The movie must match the timeline frame rate. For example, 29.97 and 30000/1001 are different rates. An included soundtrack must match the project sample rate and line up with the full video within one sample frame. For incompatible timing or sound from a one-frame movie, choose **Place without audio** or use `--silent`. The same QuickTime format and file limits apply. Use `-` for standard input.
+
+### Read the timeline lanes
+
+Open **Timeline lanes** in Video to see the timed picture layers and audio clips together. Click a shot or its linked sound to seek and select the picture. Clicking an independent sound or a gap only moves the playhead. Use the left and right arrow keys to focus adjacent clips in a lane and press Enter to go to the first frame of a clip. Use **Zoom** to inspect short clips.
+
+```sh
+liris video lanes review.json
+liris video lanes review.json --if-revision 9
+```
+
+The CLI returns `video` and `audio` arrays from the same saved revision. Use the item IDs for edits. The lane numbers are calculated for display and can change when clips move. Higher video lanes appear above lower ones. Untimed artwork stays in the Layers panel. The CLI includes audio beyond the video duration. Studio shows only the visible time range.
+
+For example, a clip with `start` 3 and `end` 5 covers frames 3 and 4. The same exclusive-end convention applies to `source_in` and `source_out` for sequences, and to `sample_start` and `sample_end` for audio. The sound's `offset` counts sample frames from the start of its source. For linked sound, `linked_layer` identifies the picture. Independent clips round outward to the frames they touch. Use sample positions for precise audio edits.
 
 ## Inspect a mesh in Sculpt
 

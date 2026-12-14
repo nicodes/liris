@@ -86,6 +86,7 @@ function changeView(nextMode, nextId, method) {
   imageExportController?.abort()
   if ($('#png-export').matches(':popover-open')) $('#png-export').hidePopover()
   if (mode === 'video') {
+    stopVideoLanesRead()
     videoWavDownload?.abort()
     const exportDialog = $('#video-wav-export')
     if (exportDialog.matches(':popover-open')) exportDialog.hidePopover()
@@ -575,6 +576,7 @@ function mount() {
   setupPngExport()
   setupVideoCut()
   setupMoviePlacement()
+  setupVideoLanes()
   setupVideoSequence()
   setupVideoWav()
   setupAudioBounce()
@@ -2291,11 +2293,291 @@ function videoTransport() {
       </button>
       <div id="video-span-track" role="img"><span></span></div>
     </div>
+    ${videoLanesPanel()}
     <div class="video-rail">
       <input id="video-scrub" aria-label="Scrub timeline" type="range" min="0" max="0" step="1" value="0">
       <div id="video-markers" aria-label="Layer keyframes"></div>
     </div>
   </section>`
+}
+
+const videoLanes = {projection: null, read: null, failed: null, items: new Map(), selection: null, frame: null}
+
+function videoLanesPanel() {
+  return `<details id="video-lanes-view" open hidden>
+    <summary id="video-lanes-summary"><strong>Timeline lanes</strong><span id="video-lanes-count"></span></summary>
+    <label class="video-lanes-zoom-control" for="video-lanes-zoom">Zoom<select id="video-lanes-zoom">
+      <option value="1">Fit</option><option value="4">4×</option><option value="16">16×</option>
+    </select></label>
+    <div class="video-lanes-tools" id="video-lanes-tools" hidden>
+      <p id="video-lanes-status" role="status" hidden></p>
+      <button type="button" id="video-lanes-retry" hidden>Retry</button>
+    </div>
+    <div id="video-lanes-scroll" role="group" aria-label="Picture and sound timeline lanes" hidden>
+      <div id="video-lanes-grid">
+        <div id="video-lanes-ruler" class="video-lane-row">
+          <span class="video-lane-name">Frame</span>
+          <div class="video-lane-track" data-video-lane-track>
+            <div id="video-lanes-ticks" aria-hidden="true"></div>
+            <span data-video-lane-playhead aria-hidden="true"></span>
+          </div>
+        </div>
+        <div id="video-lanes-grid-lines" aria-hidden="true"></div>
+        <div id="video-lanes-rows"></div>
+      </div>
+    </div>
+  </details>`
+}
+
+function stopVideoLanesRead() {
+  videoLanes.read?.controller.abort()
+  videoLanes.read = null
+}
+
+function videoLanesStatus(message, error = false) {
+  const status = $('#video-lanes-status')
+  if (status.textContent !== message) status.textContent = message
+  status.hidden = !message
+  status.classList.toggle('error', error)
+  $('#video-lanes-tools').hidden = !message && $('#video-lanes-retry').hidden
+}
+
+function videoLaneClipName(kind, id) {
+  if (kind === 'video') return layers.has(id) ? title(layers.get(id)) : id
+  const clip = audioClips().find(clip => clip.id === id)
+  return clip ? audioName(clip) : id
+}
+
+function videoLanePosition(frame, frames) {
+  return 100 * frame / frames
+}
+
+function renderVideoLaneTicks(frames) {
+  const zoom = Number($('#video-lanes-zoom').value) || 1
+  $('#video-lanes-grid').style.width = `${zoom * 100}%`
+  const last = frames - 1
+  const width = $('#video-lanes-ruler .video-lane-track').clientWidth || 240
+  const labelWidth = last.toLocaleString().length * 6 + 12
+  const count = Math.min(last, 4 * zoom, Math.max(1, Math.floor(width / (labelWidth * 1.7))))
+  const ticks = last ? Array.from({length: count + 1}, (_, index) => Math.round(index * last / count)) : [0]
+  const positions = ticks.map(frame => videoLanePosition(frame, frames))
+  $('#video-lanes-ticks').innerHTML = ticks.map((frame, index) => `<span
+    class="video-lane-tick${index === 0 ? ' first' : index === ticks.length - 1 ? ' last' : ''}"
+    style="left:${positions[index]}%">${frame.toLocaleString()}</span>`).join('')
+  $('#video-lanes-grid-lines').innerHTML = positions.map(position => `<span style="left:${position}%"></span>`).join('')
+}
+
+function renderVideoLanes(projection) {
+  const {video, audio, frames} = projection
+  const scroll = $('#video-lanes-scroll'), focused = document.activeElement?.closest('[data-video-lane-id]')
+  const focusKey = focused && `${focused.dataset.videoLaneKind}:${focused.dataset.videoLaneId}`
+  videoLanes.items.clear()
+  videoLanes.selection = null
+  const sections = [['video', 'V', video], ['audio', 'A', audio]]
+  let outside = 0
+  $('#video-lanes-rows').innerHTML = sections.map(([kind, prefix, items]) => {
+    const rows = new Map()
+    for (const item of items) {
+      const start = Math.max(0, item.start), end = Math.min(frames, item.end)
+      if (end <= start) { outside++; continue }
+      if (!rows.has(item.lane)) rows.set(item.lane, [])
+      rows.get(item.lane).push({...item, start, end, kind})
+    }
+    return [...rows].sort(([a], [b]) => kind === 'video' ? b - a : a - b).map(([lane, clips]) => {
+      const label = prefix + lane
+      return `<div class="video-lane-row video-lane-row-${kind}" data-video-lane="${label}" role="group"
+        aria-label="${kind === 'video' ? 'Video' : 'Audio'} lane ${lane}">
+        <span class="video-lane-name" aria-hidden="true">${label}</span>
+        <div class="video-lane-track" data-video-lane-track>
+          ${clips.map(item => {
+            const {id, start, end, linked_layer, locked, muted, visible} = item
+            const name = videoLaneClipName(kind, id)
+            const linked = linked_layer ? `Linked to ${videoLaneClipName('video', linked_layer)}` : ''
+            const range = videoSpanLabel({start, end})
+            const source = Number.isInteger(item.source_in) && Number.isInteger(item.source_out)
+              ? `Source ${videoSpanLabel({start:item.source_in, end:item.source_out}).toLowerCase()}` : ''
+            const description = [name, label, range, source, linked, locked ? 'Locked' : '',
+              muted ? 'Muted' : '', visible === false ? 'Hidden' : ''].filter(Boolean).join(' · ')
+            videoLanes.items.set(`${kind}:${id}`, item)
+            return `<button type="button" class="video-lane-clip${linked_layer ? ' linked' : ''}${muted || visible === false ? ' subdued' : ''}"
+              data-video-lane-kind="${kind}" data-video-lane-id="${escape(id)}"
+              aria-label="${escape(description)}" title="${escape(description)}"
+              style="--clip-start:${videoLanePosition(start, frames)}%;--clip-width:${videoLanePosition(end - start, frames)}%">
+              <span>${escape(name)}</span>
+            </button>`
+          }).join('')}
+        </div>
+      </div>`
+    }).join('')
+  }).join('')
+  const count = sections.map(([kind, , items]) => items.length
+    ? `${items.length} ${kind}` : '').filter(Boolean).join(' · ')
+  $('#video-lanes-count').textContent = count
+  videoLanes.outside = outside
+  scroll.hidden = !videoLanes.items.size
+  renderVideoLaneTicks(frames)
+  if (focusKey) {
+    const exact = [...scroll.querySelectorAll('[data-video-lane-id]')].find(node =>
+      `${node.dataset.videoLaneKind}:${node.dataset.videoLaneId}` === focusKey)
+    const nextFocus = exact || $('#video-lanes-summary')
+    nextFocus?.focus({preventScroll: true})
+  }
+}
+
+function syncVideoLaneSelection() {
+  const id = videoLayer()?.id || ''
+  if (videoLanes.selection === id) return
+  videoLanes.selection = id
+  for (const button of $('#video-lanes-rows').querySelectorAll('[data-video-lane-id]')) {
+    const {videoLaneKind: kind, videoLaneId: clip} = button.dataset
+    const item = videoLanes.items.get(`${kind}:${clip}`)
+    const current = Boolean(id && (kind === 'video' ? clip === id : item?.linked_layer === id))
+    if (current) button.setAttribute('aria-current', 'true')
+    else button.removeAttribute('aria-current')
+  }
+}
+
+function syncVideoLanePlayhead(reveal = false) {
+  const frames = videoLanes.projection?.frames
+  if (!frames || !reveal && videoLanes.frame === videoFrame) return
+  videoLanes.frame = videoFrame
+  const position = videoLanePosition(Math.min(videoFrame, frames - 1), frames)
+  const grid = $('#video-lanes-grid'), scroll = $('#video-lanes-scroll')
+  grid.style.setProperty('--lane-playhead', `${position}%`)
+  $('[data-video-lane-playhead]').dataset.frame = videoFrame
+  if (scroll.scrollWidth > scroll.clientWidth) {
+    const label = $('#video-lanes-ruler .video-lane-name').offsetWidth
+    const x = label + grid.querySelector('.video-lane-track').offsetWidth * position / 100
+    if (x < scroll.scrollLeft + label || x > scroll.scrollLeft + scroll.clientWidth - 3) {
+      scroll.scrollLeft = Math.max(0, x - label - (scroll.clientWidth - label) / 2)
+    }
+  }
+}
+
+async function readVideoLanes(revision) {
+  stopVideoLanesRead()
+  const controller = new AbortController()
+  const request = {revision, controller}
+  videoLanes.read = request
+  try {
+    const response = await fetch(projectPrefix + '/video-lanes?' + new URLSearchParams({revision}),
+      {signal: controller.signal, cache: 'no-store'})
+    const projection = await jsonReply(response)
+    if (videoLanes.read !== request || controller.signal.aborted || mode !== 'video' || !$('#video-lanes-view').open) return
+    if (revision !== doc.revision) return
+    if (projection.revision !== doc.revision) {
+      videoLanes.failed = {revision, message: 'Waiting for the latest saved timeline.'}
+      return
+    }
+    renderVideoLanes(projection)
+    videoLanes.projection = projection
+    videoLanes.frame = null
+  } catch (error) {
+    if (videoLanes.read === request && !controller.signal.aborted && doc.revision === revision) {
+      videoLanes.failed = {revision, message: error.message || 'Could not load timeline lanes.'}
+    }
+  } finally {
+    if (videoLanes.read === request) {
+      videoLanes.read = null
+      syncVideoLanes()
+    }
+  }
+}
+
+function syncVideoLanes() {
+  const panel = $('#video-lanes-view')
+  const available = mode === 'video' && Boolean(doc?.timeline)
+  panel.hidden = !available
+  if (!available || !panel.open) { stopVideoLanesRead(); return }
+  const revision = doc.revision
+  const fresh = videoLanes.projection?.revision === revision
+  const failed = videoLanes.failed?.revision === revision ? videoLanes.failed : null
+  panel.toggleAttribute('data-stale', !fresh)
+  $('#video-lanes-retry').hidden = !failed
+  if (!fresh && !failed && videoLanes.read?.revision !== revision) readVideoLanes(revision)
+  if (!fresh) {
+    videoLanesStatus(failed ? failed.message : 'Loading saved timeline…', Boolean(failed))
+    return
+  }
+  const count = videoLanes.items.size, outside = videoLanes.outside
+  videoLanesStatus(outside ? `${outside} ${outside === 1 ? 'clip is' : 'clips are'} outside the timeline.`
+    : count ? '' : 'Timed picture layers and audio clips will appear here.')
+  syncVideoLaneSelection()
+  syncVideoLanePlayhead()
+}
+
+function videoLanePointerFrame(event, track, frames) {
+  const rect = track.getBoundingClientRect()
+  if (!(rect.width > 0)) return videoFrame
+  return Math.max(0, Math.min(frames - 1, Math.floor((event.clientX - rect.left) * frames / rect.width)))
+}
+
+async function activateVideoLane(event) {
+  const track = event.target.closest('[data-video-lane-track]'), projection = videoLanes.projection
+  if (!track || mode !== 'video' || !doc.timeline || busy || drag || projection?.revision !== doc.revision) return
+  const clip = event.target.closest('[data-video-lane-id]')
+  if (!clip) {
+    seekVideo(videoLanePointerFrame(event, track, projection.frames))
+    return
+  }
+  const {videoLaneKind: kind, videoLaneId: id} = clip.dataset
+  const item = videoLanes.items.get(`${kind}:${id}`)
+  if (!item) return
+  const frame = event.detail ? Math.max(item.start, Math.min(item.end - 1,
+    videoLanePointerFrame(event, track, projection.frames))) : item.start
+  const layer = kind === 'video' ? id : item.linked_layer
+  if (!layer) { seekVideo(frame); return }
+  if (!layers.has(layer)) return
+  if (doc.selection !== layer) {
+    stopVideo(false)
+    if (!await apply([{op: 'select', id: layer}], projection.revision)) return
+    if (mode !== 'video' || doc.selection !== layer || doc.revision !== projection.revision + 1) return
+  }
+  if (focusedGroup) {
+    focusedGroup = null
+    panels()
+  }
+  seekVideo(frame)
+  syncVideoLaneSelection()
+}
+
+function setupVideoLanes() {
+  const panel = $('#video-lanes-view'), scroll = $('#video-lanes-scroll')
+  panel.addEventListener('toggle', syncVideoLanes)
+  new ResizeObserver(() => {
+    if (!scroll.hidden && panel.open && !panel.hidden && videoLanes.projection) {
+      renderVideoLaneTicks(videoLanes.projection.frames)
+      syncVideoLanePlayhead(true)
+    }
+  }).observe(scroll)
+  $('#video-lanes-retry').addEventListener('click', async () => {
+    videoLanes.failed = null
+    try {
+      await reloadState()
+    } catch (error) {
+      videoLanes.failed = {revision: doc.revision, message: error.message || 'Could not read the saved timeline.'}
+    }
+    syncVideoLanes()
+  })
+  $('#video-lanes-zoom').addEventListener('change', () => {
+    if (!videoLanes.projection) return
+    renderVideoLaneTicks(videoLanes.projection.frames)
+    syncVideoLanePlayhead(true)
+  })
+  scroll.addEventListener('click', activateVideoLane)
+  scroll.addEventListener('keydown', event => {
+    const clip = event.target.closest('[data-video-lane-id]')
+    if (!clip) return
+    if (event.key === ' ' || event.key === 'Enter') { event.stopPropagation(); return }
+    if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const clips = [...clip.parentElement.querySelectorAll('[data-video-lane-id]')]
+    const index = clips.indexOf(clip)
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? clips.length - 1
+      : Math.min(clips.length - 1, Math.max(0, index + (event.key === 'ArrowLeft' ? -1 : 1)))
+    clips[next]?.focus()
+  })
 }
 
 const movImportMedia = 'video/quicktime'
@@ -3323,9 +3605,16 @@ function updateVideoTransport() {
   syncSequencePlacement()
   syncMoviePlacement()
   syncVideoCut()
+  syncVideoLanes()
 }
 
 const hasVideoAudio = () => Boolean(doc.timeline && doc.audio)
+
+function videoSampleBoundary(frame, rate, fps) {
+  const value = frame * rate / fps
+  const nearest = Math.round(value)
+  return Math.floor(Math.abs(value - nearest) <= 2 * Number.EPSILON * Math.abs(value) ? nearest : value)
+}
 
 function videoWavRange() {
   const timeline = doc?.timeline
@@ -3333,8 +3622,8 @@ function videoWavRange() {
   if (!timeline || !rate) return null
   const from = $('#video-wav-from').valueAsNumber, to = $('#video-wav-to').valueAsNumber
   if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to >= timeline.frames) return null
-  const first = Math.floor(from * rate / timeline.fps)
-  const stop = Math.floor((to + 1) * rate / timeline.fps)
+  const first = videoSampleBoundary(from, rate, timeline.fps)
+  const stop = videoSampleBoundary(to + 1, rate, timeline.fps)
   return {from, to, first, stop}
 }
 
@@ -3517,7 +3806,7 @@ async function toggleVideo() {
   const {fps, frames} = doc.timeline, revision = doc.revision, end = frames - 1
   if (videoFrame === end) videoFrame = 0
   const startFrame = videoFrame, duration = (frames - startFrame) / fps
-  const sample = Math.floor(startFrame * audioRate() / fps)
+  const sample = videoSampleBoundary(startFrame, audioRate(), fps)
   const withMix = audioClips().length && sample < audioLength()
   const controller = withMix ? new AbortController() : null
   const session = {request: 0, controller, source: null, gain: null}
@@ -10727,6 +11016,7 @@ function cliCommands(cli, filePath, shell) {
     const movieQuality = Number.isInteger(movie.quality) && movie.quality >= 1 && movie.quality <= 100 ? movie.quality : 90
     return [
       ...importMovie,
+      command('lanes', '--if-revision', revision),
       command('place-mov', nextMovieLayerId(), 'source.mov', '--start', String(videoFrame),
         '--from', '0', '--to', '1', '--silent', '--if-revision', revision),
       ...(doc.timeline.frames >= 2 ? [command('place-sequence', uniqueLayerId('sequence'), 'frames', '--start',
