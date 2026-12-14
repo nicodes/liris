@@ -344,6 +344,7 @@ function mount() {
         <button type="button" data-action="audio-open">${icon('waves')}Open WAV or AIFF as project…</button>
         <button type="button" data-action="audio-place">${icon('plus')}Place WAV or AIFF…</button>
         <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX as project…</button>
+        <button type="button" id="project-open-pptx" data-action="slides-open-pptx">${icon('monitor')}Open PowerPoint as project…</button>
         <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV, TSV or XLSX as project…</button>
         <small class="muted docs-file-scope">${docxScope}</small>
         <button type="button" data-action="sculpt-open">${icon('boxes')}Open OBJ as project…</button>
@@ -360,6 +361,7 @@ function mount() {
     <input id="sculpt-texture-file" type="file" accept=".png,image/png" hidden>
     <input id="open-obj-file" type="file" accept=".obj,model/obj" hidden>
     <input id="place-obj-file" type="file" accept=".obj,model/obj" hidden>
+    <input id="open-pptx-file" type="file" accept=".pptx,${slidesPptxType}" hidden>
     <input id="open-doc-file" type="file" accept=".txt,.docx,text/plain,${docxMime}" hidden>
     <input id="open-delimited-file" type="file" accept=".csv,.tsv,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <div class="spacer"></div>
@@ -13052,6 +13054,99 @@ function setupSlidesExport() {
   })
 }
 
+const slidesPptxMaxBytes=32*1024*1024
+let slidesImportOpener, slidesOpening=false
+function slidesImportDialog() {
+  return `<dialog id="slides-import-dialog" aria-labelledby="slides-import-title">
+    <h2 id="slides-import-title">Open PowerPoint</h2>
+    <div class="slides-import-body">
+      <p>Open a .pptx file as a new editable Slides project. Up to 32 MiB.</p>
+      <p>Supported content includes text in the six widescreen layouts, speaker notes and hidden slides. Liris themes are preserved. Other themes use Paper.</p>
+      <p>Use a deck with standard layout placeholders. Formatting, positioned objects, multimedia and transitions are outside the supported scope.</p>
+      <p id="slides-import-status" role="status" hidden></p>
+    </div>
+    <footer class="slides-import-footer">
+      <button id="slides-import-cancel" type="button">Cancel</button>
+      <button id="slides-import-choose" type="button" class="cta">${icon('folder-open')}Choose PPTX…</button>
+    </footer>
+  </dialog>`
+}
+
+function syncSlidesImport(message) {
+  const blocked=hasMediaImportDrafts()
+  const status=$('#slides-import-status')
+  status.textContent=blocked?'Save or discard your unsaved drafts before opening a new project.':message
+  status.hidden=!status.textContent
+  $('#slides-import-choose').disabled=blocked || slidesOpening
+  $('#slides-import-cancel').disabled=slidesOpening
+}
+
+function openSlidesImport(control) {
+  const dialog=$('#slides-import-dialog'), menu=$('#project-menu')
+  if (dialog.open || busy || importing || drag) return
+  slidesImportOpener=control
+  if (menu.matches(':popover-open')) menu.hidePopover()
+  syncSlidesImport('')
+  dialog.showModal()
+  const choose=$('#slides-import-choose')
+  if (choose.disabled) $('#slides-import-cancel').focus()
+  else choose.focus()
+}
+
+async function importSlidesPptx(event) {
+  const input=event.currentTarget, file=input.files[0], dialog=$('#slides-import-dialog')
+  input.value=''
+  if (!file || slidesOpening) return
+  if (!dialog.open) openSlidesImport()
+  if (!dialog.open) return
+  if (busy || importing || drag || hasMediaImportDrafts()) {
+    syncSlidesImport('Finish the current edit and choose the file again.')
+    return
+  }
+  if (!/\.pptx$/i.test(file.name) || !file.size || file.size>slidesPptxMaxBytes) {
+    syncSlidesImport('Choose a nonempty .pptx file of at most 32 MiB.')
+    return
+  }
+  slidesOpening=true
+  importing=true
+  syncSlidesImport('Opening '+file.name+'…')
+  let message=''
+  try {
+    const created=await request('/import-pptx',{method:'POST',headers:{'Content-Type':slidesPptxType,'X-Liris-Filename':encodeURIComponent(file.name)},body:file})
+    if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw Error('Studio did not return a valid project.')
+    if (hasMediaImportDrafts()) {
+      message='The presentation is in Projects. Save or discard your current drafts before switching.'
+      return
+    }
+    location.assign(created.url+'#workspace=docs&view=slides')
+  } catch(error) {
+    message=error.message || 'Could not open this PowerPoint file. Try opening another .pptx.'
+  } finally {
+    slidesOpening=false
+    importing=false
+    syncSlidesImport(message)
+    if (message) $('#slides-import-choose').focus()
+  }
+}
+
+function setupSlidesImport() {
+  const dialog=$('#slides-import-dialog')
+  const input=$('#open-pptx-file')
+  input.addEventListener('change',importSlidesPptx)
+  $('#slides-import-choose').addEventListener('click',()=>{
+    if (!slidesOpening && !busy && !importing && !drag && !hasMediaImportDrafts()) input.click()
+    else syncSlidesImport('Finish the current edit and try again.')
+  })
+  $('#slides-import-cancel').addEventListener('click',()=>{if (!slidesOpening) dialog.close()})
+  dialog.addEventListener('cancel',event=>{if (slidesOpening) event.preventDefault()})
+  dialog.addEventListener('close',()=>{
+    const target=slidesImportOpener?.getClientRects().length?slidesImportOpener:
+      ($('#slides-open-pptx')?.getClientRects().length?$('#slides-open-pptx'):$('.project-name'))
+    target?.focus({preventScroll:true})
+    slidesImportOpener=undefined
+  })
+}
+
 function slidesStage() {
   return `<div id="slides-stage" hidden>
     <header class="slides-tools">
@@ -13069,6 +13164,7 @@ function slidesStage() {
     </div>
   </div>
   ${slidesExportDialog()}
+  ${slidesImportDialog()}
   <dialog id="slides-present-dialog" aria-label="Slide presentation">
     <div id="slides-present-artwork" aria-live="polite"></div>
     <footer class="slides-present-tools">
@@ -13098,7 +13194,7 @@ function nextSlideId() {
 function updateSlidesPreview() {
   const saved=savedSlide(), target=$('#slides-preview')
   if (!saved) {
-    target.innerHTML=deckSlides().length?'':'<div class="slides-empty"><h2>Start your presentation</h2><p>Add a slide, pick a theme and start writing.</p><button type="button" class="cta" id="slides-empty-new">Add first slide</button></div>'
+    target.innerHTML=deckSlides().length?'':'<div class="slides-empty"><h2>Start your presentation</h2><p>Add a slide, pick a theme and start writing.</p><div class="slides-empty-actions"><button type="button" class="cta" id="slides-empty-new">Add first slide</button><button type="button" id="slides-open-pptx" data-action="slides-open-pptx">Open PowerPoint…</button></div></div>'
     return
   }
   const slide=draftSlide(saved), draft=slideDrafts.get(saved.id)
@@ -13247,6 +13343,7 @@ function setupSlides() {
   stage.addEventListener('input',event=>recordSlideInput(event.target))
   stage.addEventListener('submit',event=>{if(event.target.matches('#slide-editor')) {event.preventDefault();saveSlideDraft()}})
   setupSlidesExport()
+  setupSlidesImport()
   $('#slides-theme').addEventListener('change',event=>applySlide({op:'set_slide_theme',theme:event.target.value}))
   stage.addEventListener('keydown',event=>{
     if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='s') {
@@ -17241,6 +17338,7 @@ function cliCommands(cli, filePath, shell) {
     return [
       command('slides'),
       command('slides','--visible'),
+      commandFor('docs','import','imported-slides.json','source.pptx'),
       ...(deckSlides().length ? [
         ...(deckSlides().some(item=>!item.hidden)?[command('export-slides','visible-slides.pptx','--visible',...revision)]:[]),
         command('export-slides','full-deck.pptx',...revision),
@@ -17552,6 +17650,7 @@ document.addEventListener('click', async event => {
   }
   else if (action.startsWith('sculpt-')) sculptAction(action, value)
   else if (action.startsWith('merge-')) mergeAction(action)
+  else if (action === 'slides-open-pptx') openSlidesImport(control)
   else if (action === 'docs-view') changeDocsView(value)
   else if (action === 'sheet-attach') openSheetAttachment(value === 'recipients')
   else if (action === 'sheet-attach-cancel' && !sheetAttaching) $('#sheet-attach-dialog').close()

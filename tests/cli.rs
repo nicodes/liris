@@ -4330,7 +4330,7 @@ fn docs_docx_interchange_supports_files_pipes_and_format_override() {
     let info = docs(&["describe", "import"]);
     assert_eq!(
         info["options"][0]["values"],
-        json!(["txt", "docx", "csv", "tsv", "xlsx"])
+        json!(["txt", "docx", "csv", "tsv", "xlsx", "pptx"])
     );
     assert!(info["docx_scope"].as_str().unwrap().contains("direct bold"));
     assert_eq!(
@@ -14590,4 +14590,80 @@ fn docs_export_slides_filters_hidden_notes_and_protects_destinations() {
     for file in ["empty.pptx", "bad.pptx", "bad.zip"] {
         assert!(!workspace.0.join(file).exists());
     }
+}
+
+#[test]
+fn docs_import_pptx_reopens_editable_deck_from_file_and_stdin() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"set_slide_theme","theme":"midnight"},
+        {"op":"add_slide","id":"front","layout":"two-column","title":"Open","body":"Left","secondary":"Right","notes":"Presenter"},
+        {"op":"add_slide","id":"hidden","layout":"section","title":"Secret","hidden":true}
+    ]"#,
+    ]);
+    workspace.workspace_fails("docs", &["export", PROJECT, "wrong.pptx"]);
+    workspace.workspace_fails(
+        "docs",
+        &["export", PROJECT, "wrong.pptx", "--format", "txt"],
+    );
+    assert!(!workspace.0.join("wrong.pptx").exists());
+    docs(&["export-slides", PROJECT, "slides.PPTX"]);
+    let bytes = fs::read(workspace.0.join("slides.PPTX")).unwrap();
+    assert_eq!(
+        docs(&["describe", "import"])["slide_import"]["maximum_input_bytes"],
+        32 * 1024 * 1024
+    );
+    assert_eq!(
+        docs(&["import", "reopened.json", "slides.PPTX"])["revision"],
+        0
+    );
+    let deck = docs(&["slides", "reopened.json"]);
+    assert_eq!(deck["theme"], "midnight");
+    assert_eq!(deck["slides"][0]["layout"], "two-column");
+    assert_eq!(deck["slides"][0]["notes"], "Presenter");
+    assert_eq!(deck["slides"][0]["secondary"], "Right");
+    assert_eq!(deck["slides"][1]["hidden"], true);
+    let id = deck["slides"][0]["id"].as_str().unwrap();
+    docs(&[
+        "set-slide",
+        "reopened.json",
+        id,
+        "--title",
+        "Edited",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(
+        docs(&["slides", "reopened.json"])["slides"][0]["title"],
+        "Edited"
+    );
+    let mut child = workspace
+        .workspace_command("docs", &["import", "piped.json", "-", "--format", "pptx"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&bytes).unwrap();
+    let status = child.wait_with_output().unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    assert_eq!(docs(&["slides", "piped.json"]), deck);
+    fs::write(workspace.0.join("invalid.pptx"), b"broken").unwrap();
+    for args in [
+        vec!["import", PROJECT, "slides.PPTX"],
+        vec!["import", "missing.json", "invalid.pptx"],
+        vec!["import", "missing.json", "slides.PPTX", "--format", "txt"],
+    ] {
+        workspace.workspace_fails("docs", &args);
+    }
+    assert!(!workspace.0.join("missing.json").exists());
 }

@@ -283,7 +283,7 @@ pub(super) fn new(args: &[String]) -> Result<Document> {
     Document::new_docs()
 }
 
-pub(super) const IMPORT_FORMATS: &[&str] = &["txt", "docx", "csv", "tsv", "xlsx"];
+pub(super) const IMPORT_FORMATS: &[&str] = &["txt", "docx", "csv", "tsv", "xlsx", "pptx"];
 pub(super) const EXPORT_FORMATS: &[&str] = &["txt", "md", "docx", "csv", "tsv", "xlsx"];
 pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Macros and external workbook resources are outside XLSX interchange.";
 pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
@@ -303,13 +303,15 @@ fn extension(path: &str) -> Option<&'static str> {
     EXPORT_FORMATS
         .iter()
         .copied()
+        .chain(std::iter::once("pptx"))
         .find(|format| ext.eq_ignore_ascii_case(format))
 }
 
 fn check_structured_extension(path: &str, format: &str) -> Result<()> {
     if let Some(extension) = extension(path)
         && extension != format
-        && (matches!(extension, "csv" | "tsv" | "xlsx") || matches!(format, "csv" | "tsv" | "xlsx"))
+        && (matches!(extension, "csv" | "tsv" | "xlsx" | "pptx")
+            || matches!(format, "csv" | "tsv" | "xlsx" | "pptx"))
     {
         return Err(format!(
             "--format {format} conflicts with the .{extension} extension"
@@ -333,7 +335,7 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         }
         _ => {
             return Err(
-                "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|csv|tsv|xlsx]"
+                "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|csv|tsv|xlsx|pptx]"
                     .into(),
             );
         }
@@ -345,6 +347,7 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
     let limit = match format {
         "docx" => DOCX_IMPORT_MAX_BYTES,
         "xlsx" => XLSX_IMPORT_MAX_BYTES,
+        "pptx" => liris::PPTX_IMPORT_MAX_BYTES,
         "txt" => TXT_IMPORT_MAX_BYTES,
         _ => DELIMITED_IMPORT_MAX_BYTES,
     };
@@ -355,6 +358,7 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         match format {
             "docx" => Document::from_docx(&bytes),
             "xlsx" => Document::from_xlsx(&bytes),
+            "pptx" => Document::from_pptx(&bytes),
             _ => Document::from_txt(&bytes),
         }
     }
@@ -514,6 +518,9 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
             _ => return Err(syntax.into()),
         }
     }
+    if extension(target) == Some("pptx") {
+        return Err("Use liris docs export-slides for PPTX output".into());
+    }
     let format = format
         .or_else(|| extension(target).filter(|name| matches!(*name, "csv" | "tsv" | "xlsx")))
         .ok_or(syntax)?;
@@ -635,6 +642,16 @@ pub(super) fn slides(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
 
 pub(super) const PPTX_MEDIA_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+pub(super) fn slide_import_help() -> Value {
+    json!({
+        "route":"POST /import-pptx",
+        "media_type":PPTX_MEDIA_TYPE,
+        "maximum_input_bytes":liris::PPTX_IMPORT_MAX_BYTES,
+        "scope":"Opens a fresh Docs deck with editable text in six supported widescreen layouts, speaker notes, hidden flags, and Liris themes. Unknown themes use Paper. Formatting and positions are omitted. Unsupported slide objects, external resources, animations and media are refused.",
+        "stdin":"Use docs import PROJECT - --format pptx for stdin."
+    })
+}
 
 pub(super) fn slide_export_help() -> Value {
     json!({

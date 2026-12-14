@@ -8231,3 +8231,39 @@ fn studio_slide_pptx_is_revision_guarded_and_matches_cli() {
         .assert_status(400);
     assert_eq!(studio.get("/state").json()["revision"], 1);
 }
+
+#[test]
+fn studio_import_pptx_creates_new_editable_project_and_rejects_bad_uploads() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"set_slide_theme","theme":"citrus"},
+        {"op":"add_slide","id":"title","layout":"title","title":"Import me","notes":"Speaker"},
+        {"op":"add_slide","id":"hidden","layout":"blank","hidden":true}
+    ]})).assert_status(200);
+    let export = studio.get("/slides.pptx?revision=1&visible=false");
+    export.assert_status(200);
+    let upload = |path: &str, media: &str, body: &[u8]| {
+        studio.raw(
+        &format!("POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nX-Liris-Filename: Deck.PPTX\r\nContent-Length: {1}\r\n\r\n",studio.authority,body.len()),
+        body
+    )
+    };
+    let media = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    upload("/import-pptx", media, b"broken").assert_status(422);
+    upload("/import-pptx", "application/zip", &export.body).assert_status(400);
+    upload("/import-pptx?mode=add", media, &export.body).assert_status(400);
+    let opened = upload("/import-pptx", media, &export.body);
+    opened.assert_status(201);
+    let info = opened.json();
+    assert_eq!(info["name"], "Deck");
+    let state = studio
+        .get(&format!("{}state", info["url"].as_str().unwrap()))
+        .json();
+    assert_eq!(state["revision"], 0);
+    assert_eq!(state["docs"]["deck"]["theme"], "citrus");
+    assert_eq!(state["docs"]["deck"]["slides"][0]["notes"], "Speaker");
+    assert_eq!(state["docs"]["deck"]["slides"][1]["hidden"], true);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+}

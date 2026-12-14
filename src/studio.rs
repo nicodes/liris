@@ -375,6 +375,7 @@ pub(super) fn help() -> Value {
     );
     help["slides"] = crate::docs_cli::slide_help();
     help["slide_export"] = crate::docs_cli::slide_export_help();
+    help["slide_import"] = crate::docs_cli::slide_import_help();
     help["color_tokens"] = crate::canvas::color_help();
     help["palette_export"] = crate::canvas::palette_help();
     help["palette_import"] = crate::canvas::palette_import_help();
@@ -1451,10 +1452,11 @@ impl Studio {
                     .create(imported_title(filename, suffix), document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
-            Post::ImportTxt | Post::ImportDocx | Post::ImportXlsx => {
+            Post::ImportTxt | Post::ImportDocx | Post::ImportXlsx | Post::ImportPptx => {
                 let (document, suffix) = match action {
                     Post::ImportDocx => (Document::from_docx(&body), ".docx"),
                     Post::ImportXlsx => (Document::from_xlsx(&body), ".xlsx"),
+                    Post::ImportPptx => (Document::from_pptx(&body), ".pptx"),
                     _ => (Document::from_txt(&body), ".txt"),
                 };
                 let info = self.library.create(
@@ -1726,6 +1728,7 @@ enum Post {
     ImportTimeline,
     ImportTxt,
     ImportDocx,
+    ImportPptx,
     ImportXlsx,
     ImportDelimited(Delimiter),
     ImportSheet(Delimiter, Option<String>, SheetImport),
@@ -1764,6 +1767,8 @@ impl Post {
             )),
             "/import-xlsx" if query.is_none() => Ok(Self::ImportXlsx),
             "/import-xlsx" => Err(ApiError::invalid("XLSX import does not take query options")),
+            "/import-pptx" if query.is_none() => Ok(Self::ImportPptx),
+            "/import-pptx" => Err(ApiError::invalid("PPTX import does not take query options")),
             "/import-docx" if query.is_none() => Ok(Self::ImportDocx),
             "/import-docx" => Err(ApiError::invalid("DOCX import does not take query options")),
             "/import-obj" if query.is_none() => Ok(Self::ImportObj),
@@ -3012,6 +3017,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             TXT,
             OBJ_IMPORT_MAX_BYTES,
             "Choose an OBJ file of at most 8 MiB",
+        ),
+        Post::ImportPptx => (
+            crate::docs_cli::PPTX_MEDIA_TYPE,
+            liris::PPTX_IMPORT_MAX_BYTES,
+            "Choose a PPTX file of at most 32 MiB",
         ),
         Post::ImportDocx => (
             DOCX,

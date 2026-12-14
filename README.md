@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c4db91a577b51ecd391eb0060b287ef7bd5843d4ab1f5191949250bcdb54cc1d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4e3b19e47f0c02b91b803254343e39be90d5066e8db05c186f62be8a85f054b2 -->
 
 # Liris
 
@@ -1522,6 +1522,21 @@ liris docs export-slides trails.json trails-full.pptx --if-revision 9
 The CLI exports a full deck by default. Use `--visible` for a copy to present or share. The result must contain at least one slide. Pass `-` to stream PowerPoint bytes to standard output. A file destination must be a new `.pptx` file.
 
 Each widescreen slide contains editable text from its current layout. A blank slide stays blank. A title-only slide omits the body, and only the two-column layout uses the second column. Text in other fields stays in the Liris project. Fonts and line wrapping may vary across viewers.
+
+### Open a PowerPoint presentation
+
+Choose **Open PowerPoint as project** in the project menu or start from an empty Slides view. Import creates a new local project. You can edit the text, change the theme or layout, revise notes and choose which slides to present.
+
+```sh
+liris docs import reopened-trails.json trails-full.pptx
+liris docs slides reopened-trails.json
+liris docs set-slide reopened-trails.json slide-1 --title 'Island trails in spring' --if-revision 0
+liris docs export-slides reopened-trails.json spring.pptx --visible --if-revision 1
+```
+
+The importer reads simple widescreen PowerPoint files up to 32 MiB. Use `--format pptx` with standard input. Slide IDs follow the original presentation order, starting at `slide-1`. Reordering a slide in Liris keeps its ID.
+
+The six supported layouts carry over placeholder text, hidden status and speaker notes. Liris themes are preserved. Other themes use Paper. List items become plain lines. Rich formatting and exact positions do not carry over. Files with unsupported content, including pictures, charts, animations, transitions or external resources, are refused. Keep the original PowerPoint file for its appearance and any content outside this scope.
 
 ## Batch edits
 

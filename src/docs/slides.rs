@@ -7,7 +7,7 @@ use super::{Document, valid_layer_id};
 use crate::present;
 
 mod pptx;
-pub use pptx::PPTX_MAX_BYTES;
+pub use pptx::{PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES};
 
 pub const MAX_SLIDES: usize = 512;
 pub const MAX_SLIDE_TITLE_BYTES: usize = 1024;

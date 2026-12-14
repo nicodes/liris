@@ -7,6 +7,8 @@ use super::{Document, SlideLayout, SlideTheme};
 use crate::bounded_output::LimitedOutput;
 
 mod art;
+mod import;
+pub use import::PPTX_IMPORT_MAX_BYTES;
 mod master;
 
 pub const PPTX_MAX_BYTES: usize = 32 * 1024 * 1024;

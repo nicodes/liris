@@ -335,9 +335,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "new" if workspace == Workspace::Docs => (vec![], vec![], "", "story.json".into()),
         "import" if workspace == Workspace::Docs => (
-            vec![argument("source", "txt-docx-csv-tsv-xlsx-file-or-stdin", true)],
+            vec![argument("source", "txt-docx-csv-tsv-xlsx-pptx-file-or-stdin", true)],
             vec![json!({"name":"--format","type":"enum","values":docs_cli::IMPORT_FORMATS,"required":false})],
-            "SOURCE|- [--format txt|docx|csv|tsv|xlsx]",
+            "SOURCE|- [--format txt|docx|csv|tsv|xlsx|pptx]",
             "story.json draft.txt".into(),
         ),
         "inspect" if workspace == Workspace::Docs => (
@@ -1831,8 +1831,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "import" if workspace == Workspace::Docs => {
             description["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
             description["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
+            description["slide_import"] = docs_cli::slide_import_help();
             description["behavior"] = json!(
-                "Creates a new project. The .docx, .csv, .tsv and .xlsx extensions select their formats case-insensitively. Other names and stdin default to TXT. Use an explicit --format for CSV, TSV or XLSX stdin. TXT uses one paragraph per line and preserves empty and trailing lines."
+                "Creates a new project. The .docx, .csv, .tsv, .xlsx and .pptx extensions select their formats case-insensitively. Other names and stdin default to TXT. Use an explicit --format for CSV, TSV, XLSX or PPTX stdin. TXT uses one paragraph per line and preserves empty and trailing lines."
             );
             description["limits"] = json!({"maximum_input_bytes": TXT_IMPORT_MAX_BYTES, "maximum_docx_input_bytes": DOCX_IMPORT_MAX_BYTES,"maximum_delimited_input_bytes":liris::DELIMITED_IMPORT_MAX_BYTES,"maximum_xlsx_input_bytes":liris::XLSX_IMPORT_MAX_BYTES});
             description["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
@@ -1842,7 +1843,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "liris docs import story.json - --format docx",
                 "liris docs import budget.json report.csv",
                 "liris docs import budget.json - --format tsv",
-                "liris docs import budget.json budget.xlsx"
+                "liris docs import budget.json budget.xlsx",
+                "liris docs import story.json deck.pptx",
+                "liris docs import story.json - --format pptx"
             ]);
         }
         "import-sheet" => {
@@ -2638,6 +2641,7 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Docs {
         help["slides"] = docs_cli::slide_help();
         help["slide_export"] = docs_cli::slide_export_help();
+        help["slide_import"] = docs_cli::slide_import_help();
         help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
         help["inline_formatting"] = docs_cli::inline_format_help();
         help["spreadsheet"] = docs_cli::spreadsheet_help();

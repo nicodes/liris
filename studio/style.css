@@ -1944,3 +1944,15 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   #slides-export span{display:none}
   #slides-export{min-width:34px}
 }
+
+.slides-empty-actions{display:flex;justify-content:center;flex-wrap:wrap;gap:8px}
+.slides-empty-actions button{min-height:34px}
+#slides-open-pptx{border:1px solid var(--line);background:var(--input)}
+#slides-import-dialog{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px}
+#slides-import-dialog[open]{display:flex;flex-direction:column}
+#slides-import-dialog h2{margin:0 0 6px}
+.slides-import-body{min-height:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+.slides-import-body p{margin:5px 0 9px;font-size:13px;line-height:1.45}
+#slides-import-status{padding:8px;border-radius:5px;background:var(--input)}
+.slides-import-footer{display:flex;flex:none;justify-content:flex-end;gap:6px;padding-top:8px}
+.slides-import-footer button{min-height:34px}
