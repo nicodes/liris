@@ -394,7 +394,8 @@ pub(super) fn help() -> Value {
     help["timeline_edits"]["shape_key"] = crate::video::shape_key_help();
     help["sculpt_routes"]["texture_edits"] = json!({
         "route":"POST [PROJECT_PREFIX]/apply",
-        "scope":crate::sculpt_cli::texture_edit_help()
+        "scope":crate::sculpt_cli::texture_edit_help(),
+        "layers":crate::sculpt_cli::texture_layer_help()
     });
     help["midi_import"] = midi_import::help();
     help["audio_exports"] = json!({

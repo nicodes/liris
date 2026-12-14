@@ -92,6 +92,8 @@ pub(crate) struct Stroke {
 pub(crate) struct TextureStroke {
     pub(crate) material: String,
     pub(crate) tile: u32,
+    #[serde(default, deserialize_with = "crate::present")]
+    pub(crate) layer: Option<String>,
     points: Vec<BrushPoint>,
     #[serde(default = "default_color")]
     color: String,

@@ -15174,3 +15174,113 @@ fn sculpt_glb_import_reopens_mesh_and_places_stdin_atomically() {
     sculpt(&["undo", PROJECT]);
     assert!(workspace.inspect().get("sculpt").is_none());
 }
+
+#[test]
+fn sculpt_texture_layers_support_guarded_compositing_and_flatten_undo() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "mesh.obj"]);
+    let command = |verb, flags: &[&str]| {
+        let mut args = vec![verb, PROJECT, "--material", "Stone", "--tile", "1001"];
+        args.extend_from_slice(flags);
+        sculpt(&args)
+    };
+    command(
+        "create-texture",
+        &["--width", "8", "--height", "8", "--background", "#0000ff"],
+    );
+    command(
+        "add-texture-layer",
+        &[
+            "--layer",
+            "ink",
+            "--background",
+            "#ff0000",
+            "--if-revision",
+            "1",
+        ],
+    );
+    command(
+        "set-texture-layer",
+        &["--layer", "ink", "--opacity", "0.5", "--blend", "normal"],
+    );
+    let inspect = || sculpt(&["inspect", PROJECT]);
+    let before = inspect();
+    assert_eq!(before["sculpt"]["textures"][0]["layers"][0]["id"], "base");
+    assert_eq!(before["sculpt"]["textures"][0]["layers"][1]["opacity"], 0.5);
+    let png = workspace
+        .workspace_command(
+            "sculpt",
+            &[
+                "export-texture",
+                PROJECT,
+                "-",
+                "--material",
+                "Stone",
+                "--tile",
+                "1001",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(png.status.success());
+    let (_, _, pixels) = decode_rgba_png(&png.stdout);
+    assert_eq!(&pixels[..4], &[188, 0, 188, 255]);
+    for args in [
+        vec![
+            "set-texture-layer",
+            PROJECT,
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--layer",
+            "ink",
+            "--visible",
+            "false",
+            "--if-revision",
+            "2",
+        ],
+        vec![
+            "paint-texture",
+            PROJECT,
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--points",
+            "[[1,1]]",
+        ],
+    ] {
+        workspace.workspace_fails("sculpt", &args);
+    }
+    assert_eq!(inspect(), before);
+    command(
+        "duplicate-texture-layer",
+        &[
+            "--layer",
+            "ink",
+            "--new-layer",
+            "copy",
+            "--name",
+            "Ink copy",
+        ],
+    );
+    command(
+        "set-texture-layer",
+        &["--layer", "copy", "--index", "0", "--visible", "false"],
+    );
+    command("remove-texture-layer", &["--layer", "copy"]);
+    command(
+        "paint-texture",
+        &[
+            "--layer", "ink", "--points", "[[2,2]]", "--color", "#000000",
+        ],
+    );
+    let stack = inspect()["sculpt"]["textures"][0].clone();
+    command("flatten-texture", &[]);
+    assert!(inspect()["sculpt"]["textures"][0].get("layers").is_none());
+    sculpt(&["undo", PROJECT]);
+    assert_eq!(inspect()["sculpt"]["textures"][0], stack);
+}

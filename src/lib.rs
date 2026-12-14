@@ -106,8 +106,8 @@ pub use raster::{
 pub use sculpt::{
     GLB_MAX_BYTES, GlbPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement, SCULPT_PNG_MAX_DIMENSION,
     SCULPT_PNG_MAX_PIXELS, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION,
-    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SculptRenderOptions, TexturePlacement,
-    is_valid_sculpt_material_name,
+    SCULPT_TEXTURE_MAX_LAYERS, SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE,
+    SculptRenderOptions, TexturePlacement, is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use timeline::VideoAudioRange;
@@ -219,6 +219,7 @@ impl DocumentData {
         let audio_assets = audio_assets.referenced_by(data.audio.as_ref())?;
         let mesh_assets = mesh_assets.referenced_by(data.sculpt.as_ref())?;
         mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
+        sculpt::texture::validate_composites(data.sculpt.as_ref(), &assets)?;
         let font_assets = font_assets.referenced_by(&data.layers)?;
         typography.validate(&mut data.layers, &font_assets)?;
         let mut document = Document {
@@ -662,6 +663,18 @@ enum Change {
     SetMesh(MeshPatch),
     RemoveMesh {},
     CreateTexture(sculpt::texture::CreateTexture),
+    AddTextureLayer(sculpt::texture::AddTextureLayer),
+    SetTextureLayer(sculpt::texture::SetTextureLayer),
+    DuplicateTextureLayer(sculpt::texture::DuplicateTextureLayer),
+    RemoveTextureLayer {
+        material: String,
+        tile: u32,
+        layer: String,
+    },
+    FlattenTexture {
+        material: String,
+        tile: u32,
+    },
     PaintTexture(raster::TextureStroke),
     RemoveTexture {
         material: String,
@@ -1021,6 +1034,11 @@ impl Change {
             | Self::SetMesh(..)
             | Self::RemoveMesh {}
             | Self::CreateTexture(_)
+            | Self::AddTextureLayer(_)
+            | Self::SetTextureLayer(_)
+            | Self::DuplicateTextureLayer(_)
+            | Self::RemoveTextureLayer { .. }
+            | Self::FlattenTexture { .. }
             | Self::PaintTexture(_)
             | Self::RemoveTexture { .. }
             | Self::Roll { .. }
@@ -1693,6 +1711,17 @@ impl Document {
             Change::SetMesh(patch) => self.set_mesh(patch)?,
             Change::RemoveMesh {} => self.remove_mesh()?,
             Change::CreateTexture(args) => self.create_texture(args, processed_pixels)?,
+            Change::AddTextureLayer(args) => self.add_texture_layer(args, processed_pixels)?,
+            Change::SetTextureLayer(args) => self.set_texture_layer(args, processed_pixels)?,
+            Change::DuplicateTextureLayer(args) => {
+                self.duplicate_texture_layer(args, processed_pixels)?
+            }
+            Change::RemoveTextureLayer {
+                material,
+                tile,
+                layer,
+            } => self.remove_texture_layer(&material, tile, &layer, processed_pixels)?,
+            Change::FlattenTexture { material, tile } => self.flatten_texture(&material, tile)?,
             Change::PaintTexture(stroke) => self.paint_texture(stroke, processed_pixels)?,
             Change::RemoveTexture { material, tile } => self.remove_texture(&material, tile)?,
             Change::SetTimeline { fps, frames } => self.set_timeline(Timeline { fps, frames })?,

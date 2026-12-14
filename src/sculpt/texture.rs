@@ -8,6 +8,12 @@ use crate::raster::{
     normalize_texture_png, pixel_count, valid_digest,
 };
 
+mod layers;
+pub use layers::SCULPT_TEXTURE_MAX_LAYERS;
+pub(crate) use layers::{
+    AddTextureLayer, DuplicateTextureLayer, SetTextureLayer, validate_composites,
+};
+
 /// Maximum width or height of a Sculpt texture.
 pub const SCULPT_TEXTURE_MAX_DIMENSION: u32 = 4096;
 /// Largest UDIM tile supported by Sculpt UV coordinates.
@@ -30,6 +36,12 @@ pub(crate) struct Texture {
     pub(crate) asset: String,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    #[serde(
+        default,
+        deserialize_with = "layers::deserialize_stack",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) layers: Option<Vec<layers::Layer>>,
 }
 
 /// Prepared normalized texture assignment for one material and UDIM tile.
@@ -52,6 +64,7 @@ impl TexturePlacement {
             asset: digest(&image.png),
             width: image.width,
             height: image.height,
+            layers: None,
         };
         Self { texture, image }
     }
@@ -75,6 +88,20 @@ fn validate_slot_name(material: &str, tile: u32) -> Result<(), String> {
 impl Sculpt {
     pub(crate) fn texture_references(&self) -> &[Texture] {
         &self.textures
+    }
+
+    pub(crate) fn texture_assets(&self) -> impl Iterator<Item = (&str, u32, u32)> {
+        self.textures.iter().flat_map(|texture| {
+            std::iter::once(texture.asset.as_str())
+                .chain(
+                    texture
+                        .layers
+                        .iter()
+                        .flatten()
+                        .map(|layer| layer.asset.as_str()),
+                )
+                .map(|asset| (asset, texture.width, texture.height))
+        })
     }
 
     fn require_slot(&self, material: &str, tile: u32) -> Result<(), String> {
@@ -114,7 +141,8 @@ impl Sculpt {
             if !slots.insert((texture.material.as_str(), texture.tile)) {
                 return Err("duplicate Sculpt texture slot".into());
             }
-            pixels += pixel_count(texture.width, texture.height);
+            texture.validate_layers()?;
+            pixels += texture.pixel_cost();
         }
         if pixels > SCULPT_TEXTURE_MAX_PIXELS {
             return Err(format!(
@@ -172,6 +200,9 @@ impl Document {
         sculpt.require_slot(&texture.material, texture.tile)?;
         let asset = texture.asset.clone();
         if let Some(index) = sculpt.texture_index(&texture.material, texture.tile) {
+            if sculpt.textures[index].layers.is_some() {
+                return Err("flatten or remove the layered texture before replacing it".into());
+            }
             sculpt.textures[index] = texture;
         } else {
             sculpt.textures.push(texture);
@@ -181,6 +212,10 @@ impl Document {
         }
         sculpt.validate_textures()?;
         self.assets.insert(asset, image);
+        self.refresh_texture_assets()
+    }
+
+    fn refresh_texture_assets(&mut self) -> Result<(), String> {
         self.assets = self
             .assets
             .referenced_by(&self.layers, self.sculpt.as_ref())?;
@@ -210,12 +245,7 @@ impl Document {
                 "Sculpt supports at most {SCULPT_TEXTURE_MAX_COUNT} textures"
             ));
         }
-        if pixels
-            + sculpt
-                .textures
-                .iter()
-                .map(|texture| pixel_count(texture.width, texture.height))
-                .sum::<u64>()
+        if pixels + sculpt.textures.iter().map(Texture::pixel_cost).sum::<u64>()
             > SCULPT_TEXTURE_MAX_PIXELS
         {
             return Err(format!(
@@ -242,27 +272,15 @@ impl Document {
         stroke: TextureStroke,
         work: &mut u64,
     ) -> Result<(), String> {
-        let sculpt = self.sculpt.as_ref().ok_or("document has no Sculpt mesh")?;
-        sculpt.require_slot(&stroke.material, stroke.tile)?;
-        let source = sculpt
-            .texture_index(&stroke.material, stroke.tile)
-            .map(|index| &sculpt.textures[index])
-            .ok_or_else(|| {
-                format!(
-                    "no Sculpt texture for material {:?} tile {}",
-                    stroke.material, stroke.tile
-                )
-            })?;
+        let index = self.texture_slot_index(&stroke.material, stroke.tile)?;
+        let texture = &self.sculpt.as_ref().expect("texture slot").textures[index];
+        let source = texture.paint_source(stroke.layer.as_deref())?;
         let image = self
             .assets
-            .image(&source.asset)
+            .image(source)
             .ok_or("missing Sculpt texture asset")?;
         if let Some(painted) = stroke.painted_image(image, work)? {
-            self.apply_texture(TexturePlacement::from_image(
-                painted,
-                stroke.material,
-                stroke.tile,
-            ))?;
+            self.update_texture_paint(index, stroke.layer.as_deref(), painted, work)?;
         }
         Ok(())
     }
@@ -274,7 +292,7 @@ impl Document {
             .texture_index(material, tile)
             .ok_or_else(|| format!("no Sculpt texture for material {material:?} tile {tile}"))?;
         sculpt.textures.remove(index);
-        Ok(())
+        self.refresh_texture_assets()
     }
 }
 
@@ -380,6 +398,7 @@ pub(crate) mod tests {
             asset: "0".repeat(64),
             width: size,
             height: size,
+            layers: None,
         };
         sculpt.textures = vec![texture(1001, 4096), texture(1002, 4096)];
         assert!(

@@ -17,8 +17,9 @@ pub use render::{SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, SculptRenderOp
 use texture::Texture;
 pub(super) use texture::validate_texture_dimensions;
 pub use texture::{
-    SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_PIXELS,
-    SCULPT_TEXTURE_MAX_TILE, TexturePlacement, is_valid_sculpt_material_name,
+    SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_LAYERS,
+    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, TexturePlacement,
+    is_valid_sculpt_material_name,
 };
 mod pool;
 mod uv;

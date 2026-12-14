@@ -27,6 +27,11 @@ pub(super) const VERBS: &[&str] = &[
     "set-texture",
     "create-texture",
     "paint-texture",
+    "add-texture-layer",
+    "set-texture-layer",
+    "duplicate-texture-layer",
+    "remove-texture-layer",
+    "flatten-texture",
     "remove-texture",
     "export-texture",
     "apply",
@@ -407,14 +412,94 @@ pub(super) fn edit_texture(verb: &str, args: &[String]) -> Result<Value> {
         material.ok_or("Expected --material NAME")?,
         tile.ok_or("Expected --tile UDIM")?,
     )?;
-    let mut change = if verb == "paint-texture" {
-        crate::photo::stamp_fields(verb, fields)?
-    } else {
-        create_texture_fields(fields)?
+    let mut change = match verb {
+        "paint-texture" => {
+            let mut layer = None;
+            fields.retain(|&(flag, value)| {
+                if flag == "--layer" && layer.is_none() {
+                    layer = Some(value);
+                    false
+                } else {
+                    true
+                }
+            });
+            let mut change = crate::photo::stamp_fields(verb, fields)?;
+            if let Some(layer) = layer {
+                change["layer"] = json!(layer);
+            }
+            change
+        }
+        "create-texture" => create_texture_fields(fields)?,
+        _ => texture_layer_fields(verb, fields)?,
     };
     change["material"] = json!(material);
     change["tile"] = json!(tile);
     Ok(change)
+}
+
+fn texture_layer_fields(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> {
+    let mut change = json!({});
+    for (flag, value) in fields {
+        let parsed = match (verb, flag) {
+            (_, "--layer") if verb != "flatten-texture" => json!(value),
+            ("add-texture-layer" | "set-texture-layer" | "duplicate-texture-layer", "--name")
+            | ("add-texture-layer", "--background")
+            | ("duplicate-texture-layer", "--new-layer") => json!(value),
+            ("set-texture-layer", "--visible") => json!(
+                value
+                    .parse::<bool>()
+                    .map_err(|_| "--visible requires true or false")?
+            ),
+            ("set-texture-layer", "--opacity") => json!(
+                value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| (0.0..=1.0).contains(n))
+                    .ok_or("--opacity requires a number from 0 through 1")?
+            ),
+            ("set-texture-layer", "--blend")
+                if matches!(value, "normal" | "multiply" | "screen" | "add") =>
+            {
+                json!(value)
+            }
+            ("set-texture-layer", "--index") => json!(
+                value
+                    .parse::<u32>()
+                    .map_err(|_| "Expected a zero-based layer index")?
+            ),
+            _ => return Err(format!("Unknown option or value {flag} for {verb}")),
+        };
+        let key = flag[2..].replace('-', "_");
+        if change.get(&key).is_some() {
+            return Err(format!("Repeated {verb} option {flag}"));
+        }
+        change[key] = parsed;
+    }
+    if verb != "flatten-texture" && change.get("layer").is_none() {
+        return Err("Provide --layer ID".into());
+    }
+    if verb == "duplicate-texture-layer" && change.get("new_layer").is_none() {
+        return Err("Provide --new-layer NEW_ID".into());
+    }
+    if verb == "set-texture-layer" && change.as_object().is_some_and(|fields| fields.len() == 1) {
+        return Err("Provide at least one texture layer setting".into());
+    }
+    Ok(change)
+}
+
+pub(super) fn texture_layer_help() -> Value {
+    json!({
+        "state":"sculpt.textures[].layers in bottom-to-top order",
+        "limits":{"layers_per_tile":liris::SCULPT_TEXTURE_MAX_LAYERS,"id_ascii_bytes":64,"name_characters":128},
+        "defaults":{"blend":"normal","visible":true,"opacity":1},
+        "blends":["normal","multiply","screen","add"],
+        "behavior":"Plain textures have an implicit base layer named Base. Use --layer for painting a layered texture. Hidden layers cannot be painted. Flatten saves the composite as a plain texture.",
+        "add_texture_layer":{"op":"add_texture_layer","material":"Stone","tile":1001,"layer":"ink"},
+        "set_texture_layer":{"op":"set_texture_layer","material":"Stone","tile":1001,"layer":"ink","opacity":0.5},
+        "duplicate_texture_layer":{"op":"duplicate_texture_layer","material":"Stone","tile":1001,"layer":"ink","new_layer":"copy"},
+        "remove_texture_layer":{"op":"remove_texture_layer","material":"Stone","tile":1001,"layer":"ink"},
+        "flatten_texture":{"op":"flatten_texture","material":"Stone","tile":1001}
+    })
 }
 
 fn create_texture_fields(fields: Vec<(&str, &str)>) -> Result<Value> {

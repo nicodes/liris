@@ -273,9 +273,37 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     "scene.json --material Stone --tile 1001 --width 64 --height 64".into())
             } else {
                 options.extend(photo::stamp_options(verb));
-                (vec![], options, "--material NAME --tile UDIM --points JSON [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--color #RRGGBB] [--mode normal|erase] [--pressure none|size|opacity|both]",
+                options.push(option("layer","texture-layer-id",false));
+                (vec![], options, "--material NAME --tile UDIM --points JSON [--layer ID] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--color #RRGGBB] [--mode normal|erase] [--pressure none|size|opacity|both]",
                     "scene.json --material Stone --tile 1001 --points '[[12.5,20.5]]' --size 8".into())
             }
+        }
+        "add-texture-layer" | "set-texture-layer" | "duplicate-texture-layer" | "remove-texture-layer" | "flatten-texture" => {
+            let mut options = vec![option("material","exact-material-name",true),option("tile","udim-integer",true)];
+            if verb != "flatten-texture" { options.push(option("layer","texture-layer-id",true)); }
+            let syntax = match verb {
+                "add-texture-layer" => {
+                    options.extend([option("name","string",false),option("background","transparent-or-hex-rgb",false)]);
+                    "--material NAME --tile UDIM --layer ID [--name NAME] [--background COLOR]"
+                }
+                "set-texture-layer" => {
+                    options.extend([option("name","string",false),option("visible","true|false",false),option("opacity","number-0-through-1",false),option("blend","normal|multiply|screen|add",false),option("index","zero-based-final-index",false)]);
+                    "--material NAME --tile UDIM --layer ID [--name NAME] [--visible BOOL] [--opacity N] [--blend MODE] [--index N]"
+                }
+                "duplicate-texture-layer" => {
+                    options.extend([option("new-layer","new-texture-layer-id",true),option("name","string",false)]);
+                    "--material NAME --tile UDIM --layer ID --new-layer NEW_ID [--name NAME]"
+                }
+                "remove-texture-layer" => "--material NAME --tile UDIM --layer ID",
+                _ => "--material NAME --tile UDIM",
+            };
+            let example = match verb {
+                "set-texture-layer" => " --layer ink --opacity 0.5",
+                "duplicate-texture-layer" => " --layer ink --new-layer copy",
+                "flatten-texture" => "",
+                _ => " --layer ink",
+            };
+            (vec![], options, syntax, format!("scene.json --material Stone --tile 1001{example}"))
         }
         "set-texture" | "remove-texture" | "export-texture" => {
             let (arguments, syntax, example) = match verb {
@@ -1802,11 +1830,21 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             let op = verb.replace('-', "_");
             description["batch_example"] = json!([help[op]]);
             description["texture_edit"] = help;
+            description["texture_layers"] = sculpt_cli::texture_layer_help();
             description["limits"] = sculpt_cli::texture_limits();
+        }
+        "add-texture-layer"
+        | "set-texture-layer"
+        | "duplicate-texture-layer"
+        | "remove-texture-layer"
+        | "flatten-texture" => {
+            let help = sculpt_cli::texture_layer_help();
+            description["batch_example"] = json!([help[verb.replace('-', "_")]]);
+            description["texture_layers"] = help;
         }
         "set-texture" => {
             description["behavior"] = json!(
-                "Embeds a PNG as the base color for an exact material name and a UDIM tile covered by that material. Replaces only the selected slot. Use - for PNG stdin."
+                "Embeds a PNG as the base color for an exact material name and a UDIM tile covered by that material. Replaces a plain texture in the selected slot. Flatten a layered texture before replacing it. Use - for PNG stdin."
             );
             description["limits"] = sculpt_cli::texture_limits();
         }
@@ -2491,6 +2529,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_mesh",
                 "create_texture",
                 "paint_texture",
+                "add_texture_layer",
+                "set_texture_layer",
+                "duplicate_texture_layer",
+                "remove_texture_layer",
+                "flatten_texture",
                 "remove_texture"
             ]);
             description["batch_example"] =
@@ -2662,6 +2705,7 @@ fn help(workspace: Workspace) -> Value {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
         help["mesh_import"] = sculpt_cli::mesh_import_help();
         help["glb"] = sculpt_cli::glb_help();
+        help["texture_layers"] = sculpt_cli::texture_layer_help();
         help["texture_options"] = json!(
             "Use create-texture and paint-texture for embedded UDIM base colors, or set-texture, remove-texture and export-texture to manage PNGs. Inspect the material names and their eligible UDIM tiles."
         );
@@ -2981,7 +3025,16 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("set-mesh", flags) => sculpt_cli::set_mesh(flags)?,
         ("remove-mesh", []) => json!({}),
         ("remove-texture", flags) => sculpt_cli::remove_texture(flags)?,
-        ("create-texture" | "paint-texture", flags) => sculpt_cli::edit_texture(op, flags)?,
+        (
+            "create-texture"
+            | "paint-texture"
+            | "add-texture-layer"
+            | "set-texture-layer"
+            | "duplicate-texture-layer"
+            | "remove-texture-layer"
+            | "flatten-texture",
+            flags,
+        ) => sculpt_cli::edit_texture(op, flags)?,
         (
             "add-slide" | "set-slide" | "duplicate-slide" | "move-slide" | "remove-slide"
             | "set-slide-theme",
@@ -3474,7 +3527,16 @@ fn run() -> Result<Option<Value>> {
             .find(|&i| input[i] == "--if-revision")
     } else if matches!(
         op.as_str(),
-        "create-texture" | "paint-texture" | "remove-texture" | "preview-merge" | "preview"
+        "create-texture"
+            | "paint-texture"
+            | "remove-texture"
+            | "add-texture-layer"
+            | "set-texture-layer"
+            | "duplicate-texture-layer"
+            | "remove-texture-layer"
+            | "flatten-texture"
+            | "preview-merge"
+            | "preview"
     ) {
         (0..input.len())
             .step_by(2)

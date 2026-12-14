@@ -14627,11 +14627,11 @@ function sculptTextureInspector() {
       ${tile != null ? texture
         ? `<button type="button" class="cta" id="sculpt-texture-paint" data-action="sculpt-texture-paint" ${blocked ? 'disabled' : ''}>${icon('brush')}Paint texture</button>`
         : `<button type="button" class="cta" id="sculpt-texture-create" data-action="sculpt-texture-create" ${blocked ? 'disabled' : ''}>${icon('plus')}Create texture</button>` : ''}
-      <button type="button" class="cta sculpt-texture-file-button" data-action="sculpt-texture-set" ${blocked || !tile ? 'disabled' : ''}>${icon('image')}${texture ? 'Replace PNG…' : 'Set PNG…'}</button>
+      <button type="button" class="cta sculpt-texture-file-button" data-action="sculpt-texture-set" ${blocked || !tile || texture?.layers?.length ? 'disabled' : ''}>${icon('image')}${texture ? 'Replace PNG…' : 'Set PNG…'}</button>
       ${texture ? `<button type="button" class="icon" data-action="sculpt-texture-download" aria-label="Download texture PNG" title="Download texture PNG" ${blocked ? 'disabled' : ''}>${icon('download')}</button>
       <button type="button" class="icon" data-action="sculpt-texture-remove" aria-label="Remove texture" title="Remove texture" ${blocked ? 'disabled' : ''}>${icon('trash-2')}</button>` : ''}
     </div>
-    <p class="muted">PNG textures appear in Shaded and Color.</p>
+    <p class="muted">${texture?.layers?.length?'Flatten this texture in the editor before replacing its PNG.':'PNG textures appear in Shaded and Color.'}</p>
     <p id="sculpt-texture-note" role="status" class="muted"${sculptTextureNote ? '' : ' hidden'}>${escape(sculptTextureNote)}</p>
   </section>`
 }
@@ -14672,12 +14672,15 @@ function sculptTextureEditorDialog() {
         <label>Opacity (%)<input id="sculpt-paint-opacity" type="number" min="0" max="100" step="any" value="100"></label>
         <label>Hardness (%)<input id="sculpt-paint-hardness" type="number" min="0" max="100" step="any" value="100"></label>
       </div>
+      <div class="sculpt-layer-workspace">
       <div id="sculpt-paint-viewport">
         <div id="sculpt-paint-surface">
           <canvas id="sculpt-paint-canvas" tabindex="0" aria-label="Texture painting surface" aria-describedby="sculpt-paint-help"></canvas>
           <canvas id="sculpt-paint-overlay" aria-hidden="true"></canvas>
           <span id="sculpt-paint-cursor" hidden></span>
         </div>
+      </div>
+      ${sculptTextureLayersPanel()}
       </div>
       <p class="muted" id="sculpt-paint-help">Drag to paint. With the canvas focused, use arrows to move and Space to stamp.</p>
     </section>
@@ -14699,6 +14702,187 @@ function sculptPaintStatus(message) {
   status.hidden = !message
 }
 
+window.addEventListener('beforeunload',event=>{
+  if (!textureEditor?.layerDraft) return
+  event.preventDefault()
+  event.returnValue=''
+})
+
+function sculptTextureLayers(texture) {
+  if (!texture) return []
+  return texture.layers?.length ? texture.layers : [{id:'base',name:'Base',asset:texture.asset,opacity:1,blend:'normal',visible:true}]
+}
+
+function sculptSelectedLayer(editor,texture) {
+  const layers=sculptTextureLayers(texture)
+  return layers.find(layer=>layer.id===editor.layer) ?? layers.at(-1)
+}
+
+function sculptLayerSource(editor,texture) {
+  return editor.composite?texture?.asset:sculptSelectedLayer(editor,texture)?.asset
+}
+
+function sculptTextureLayersPanel() {
+  return `<section id="sculpt-layer-list" aria-label="Texture layers">
+    <div class="sculpt-layer-heading"><h3>Layers</h3><label><input type="checkbox" id="sculpt-layer-composite"> Composite</label></div>
+    <label class="sculpt-layer-field">Paint layer<select id="sculpt-layer-select"></select></label>
+    <form id="sculpt-layer-properties">
+      <label class="sculpt-layer-field">Name<input id="sculpt-layer-name" required maxlength="256"></label>
+      <div class="sculpt-layer-pair">
+        <label class="sculpt-layer-field">Opacity (%)<input type="number" min="0" max="100" step="any" id="sculpt-layer-opacity" required></label>
+        <label class="sculpt-layer-field">Blend<select id="sculpt-layer-blend"><option value="normal">Normal</option><option value="multiply">Multiply</option><option value="screen">Screen</option><option value="add">Add</option></select></label>
+      </div>
+      <label><input type="checkbox" id="sculpt-layer-visible"> Visible in texture</label>
+      <div class="sculpt-layer-actions">
+        <button type="submit" id="sculpt-layer-save" class="cta" disabled>Save layer</button>
+        <button type="button" id="sculpt-layer-discard" hidden>Discard</button>
+        <button type="button" id="sculpt-layer-review" hidden>Review latest</button>
+      </div>
+    </form>
+    <p id="sculpt-layer-review-status" class="muted" hidden></p>
+    <div class="sculpt-layer-actions">
+      <button type="button" id="sculpt-layer-up" aria-label="Move texture layer up">Up</button>
+      <button type="button" id="sculpt-layer-down" aria-label="Move texture layer down">Down</button>
+      <button type="button" id="sculpt-layer-duplicate">Duplicate</button>
+      <button type="button" id="sculpt-layer-remove">Remove</button>
+      <button type="button" id="sculpt-layer-flatten">Flatten</button>
+    </div>
+    <form id="sculpt-layer-add-form" class="sculpt-layer-actions">
+      <label class="sculpt-layer-field">New layer<select id="sculpt-layer-background"><option value="transparent">Transparent</option><option value="color">Solid color</option></select></label>
+      <label id="sculpt-layer-color-label" class="sculpt-layer-field" hidden>Color<input id="sculpt-layer-color" type="color" value="#ffffff"></label>
+      <button type="submit" id="sculpt-layer-add">Add layer</button>
+    </form>
+    <p id="sculpt-layer-hint" class="muted"></p>
+  </section>`
+}
+
+function syncSculptLayerControls(editor,texture) {
+  if (!texture?.layers?.length) editor.composite=false
+  const layers=sculptTextureLayers(texture), layer=sculptSelectedLayer(editor,texture), draft=editor.layerDraft
+  const index=layers.indexOf(layer), picker=$('#sculpt-layer-select'), blocked=Boolean(editor.working || editor.stroke || !texture)
+  const stale=Boolean(draft && draft.revision!==doc.revision), removed=Boolean(draft && !layers.some(item=>item.id===draft.id))
+  const visible=Boolean(layer?.visible), composite=$('#sculpt-layer-composite')
+  if (!draft) editor.layer=layer?.id
+  const options=[...layers].reverse().map(item=>[item.id,item.name+(item.visible?'':' · Hidden')])
+  if (removed) options.unshift([draft.id,'Removed layer'])
+  if (JSON.stringify(options)!==editor.layerOptionKey) {
+    picker.replaceChildren(...options.map(([id,name])=>new Option(name,id)))
+    editor.layerOptionKey=JSON.stringify(options)
+  }
+  picker.value=draft?.id ?? layer?.id ?? ''
+  picker.disabled=blocked || Boolean(draft)
+  composite.checked=Boolean(editor.composite)
+  composite.disabled=blocked || !texture?.layers?.length
+  const values=draft?.fields ?? {}
+  for (const field of ['name','opacity','blend','visible']) {
+    const control=$('#sculpt-layer-'+field)
+    control.disabled=blocked || removed
+    const value=values[field] ?? (field==='opacity'?(layer?.opacity ?? 1)*100:layer?.[field])
+    if (field==='visible') control.checked=Boolean(value)
+    else if (control!==document.activeElement || !draft) control.value=value ?? ''
+  }
+  $('#sculpt-layer-save').disabled=blocked || !draft || stale || removed
+  $('#sculpt-layer-discard').hidden=!draft
+  $('#sculpt-layer-discard').disabled=Boolean(editor.working || editor.stroke)
+  $('#sculpt-layer-review').hidden=!stale || removed
+  $('#sculpt-layer-review').disabled=blocked
+  const review=$('#sculpt-layer-review-status')
+  review.textContent=removed?'The layer was removed. Discard its draft to continue.':stale?
+    `Saved layer ${layer.name}, ${Math.round(layer.opacity*10000)/100}% opacity, ${layer.blend}, ${layer.visible?'visible':'hidden'}. Review before saving.`:''
+  review.hidden=!review.textContent
+  const structural=blocked || Boolean(draft)
+  const disabled={up:index<0 || index>=layers.length-1,down:index<=0,duplicate:!layer || layers.length>=16,remove:layers.length<=1,
+    flatten:!texture?.layers?.length,add:layers.length>=16}
+  for (const [control,invalid] of Object.entries(disabled)) $('#sculpt-layer-'+control).disabled=structural || invalid
+  $('#sculpt-layer-background').disabled=structural
+  $('#sculpt-layer-color').disabled=structural
+  $('#sculpt-layer-color-label').hidden=$('#sculpt-layer-background').value!=='color'
+  $('#sculpt-layer-hint').textContent=editor.composite?'Composite preview. Turn it off to paint a layer.':!visible?
+    'Show this layer before painting.':'Paint edits the selected layer. Use Composite to see the saved result.'
+  for (const tool of ['brush','eraser']) $('#sculpt-paint-'+tool).disabled=blocked || editor.composite || !visible || Boolean(draft)
+  if (editor.composite || !visible || draft) $('#sculpt-paint-cursor').hidden=true
+}
+
+function nextSculptLayerId(layers) {
+  const ids=new Set(layers.map(layer=>layer.id))
+  let n=1
+  while (ids.has('layer-'+n)) n++
+  return 'layer-'+n
+}
+
+function setupSculptLayerControls() {
+  const panel=$('#sculpt-layer-list'), properties=$('#sculpt-layer-properties')
+  panel.addEventListener('input',event=>{
+    const editor=textureEditor, control=event.target
+    if (!editor || editor.working || editor.stroke || !control.id.startsWith('sculpt-layer-')) return
+    const texture=currentEditorSlot(editor)?.texture, field=control.id.slice('sculpt-layer-'.length)
+    const layer=sculptSelectedLayer(editor,texture)
+    if (!layer) return
+    if (field==='select') {
+      if (!editor.layerDraft) {editor.layer=control.value;editor.composite=false}
+    } else if (field==='composite') editor.composite=control.checked
+    else if (['name','opacity','blend','visible'].includes(field)) {
+      const value=field==='visible'?control.checked:control.value
+      editor.layerDraft ??={id:layer.id,revision:doc.revision,fields:{}}
+      editor.layerDraft.fields[field]=value
+    } else if (field!=='background') return
+    syncSculptTextureEditor()
+  })
+  panel.addEventListener('click',event=>{
+    const button=event.target.closest('button'), editor=textureEditor
+    if (!button || !editor || editor.working || editor.stroke) return
+    const action=button.id.slice('sculpt-layer-'.length), texture=currentEditorSlot(editor)?.texture
+    if (action==='discard' || action==='review') {
+      if (action==='discard') editor.layerDraft=undefined
+      else if (editor.layerDraft) editor.layerDraft.revision=doc.revision
+      syncSculptTextureEditor()
+      return
+    }
+    if (editor.layerDraft || !['up','down','duplicate','remove','flatten'].includes(action)) return
+    const layers=sculptTextureLayers(texture), layer=sculptSelectedLayer(editor,texture), index=layers.indexOf(layer)
+    if (!layer) return
+    const target={material:editor.material,tile:editor.tile}, layerTarget={...target,layer:layer.id}
+    let change, selected=layer.id
+    if (action==='up' || action==='down') change={op:'set_texture_layer',...layerTarget,index:index+(action==='up'?1:-1)}
+    else if (action==='duplicate') {
+      selected=nextSculptLayerId(layers)
+      change={op:'duplicate_texture_layer',...layerTarget,new_layer:selected}
+    } else if (action==='remove') {
+      if (!window.confirm('Remove this texture layer? Undo can restore it.')) return
+      change={op:'remove_texture_layer',...layerTarget}
+      selected=(layers[index+1] ?? layers[index-1])?.id
+    } else {
+      if (!window.confirm('Flatten all layers into the saved composite? Undo restores the layers.')) return
+      change={op:'flatten_texture',...target}
+      selected='base'
+    }
+    saveSculptPaint(editor,change,doc.revision,undefined,()=>{editor.layer=selected;editor.composite=false})
+  })
+  properties.addEventListener('submit',event=>{
+    event.preventDefault()
+    const editor=textureEditor, draft=editor?.layerDraft
+    if (!draft || draft.revision!==doc.revision || !properties.reportValidity()) return
+    const fields={...draft.fields}
+    if (fields.opacity!==undefined) fields.opacity=Number(fields.opacity)/100
+    if (fields.name!==undefined && (!fields.name.trim() || Array.from(fields.name).length>128 || /[\x00-\x1f\x7f]/.test(fields.name))) {
+      sculptPaintStatus('Enter a layer name from 1 to 128 characters without controls.')
+      return
+    }
+    saveSculptPaint(editor,{op:'set_texture_layer',material:editor.material,tile:editor.tile,layer:draft.id,...fields},
+      draft.revision,undefined,()=>{editor.layerDraft=undefined})
+  })
+  $('#sculpt-layer-add-form').addEventListener('submit',event=>{
+    event.preventDefault()
+    const editor=textureEditor, texture=currentEditorSlot(editor)?.texture
+    if (!editor || !texture || editor.layerDraft || editor.stroke) return
+    const layers=sculptTextureLayers(texture)
+    if (layers.length>=16) return
+    const id=nextSculptLayerId(layers), background=$('#sculpt-layer-background').value==='color'?$('#sculpt-layer-color').value:'transparent'
+    saveSculptPaint(editor,{op:'add_texture_layer',material:editor.material,tile:editor.tile,layer:id,name:'Layer '+id.slice(6),background},
+      doc.revision,undefined,()=>{editor.layer=id;editor.composite=false})
+  })
+}
+
 function openSculptTextureEditor(create) {
   if (busy || importing || sculptTextureBusy || textureEditor) return
   const {material, tile, texture} = sculptTextureSlot()
@@ -14708,6 +14892,7 @@ function openSculptTextureEditor(create) {
   $('#sculpt-texture-create-form').reset()
   $('#sculpt-create-color-label').hidden = true
   sculptPaintStatus('')
+  $('#sculpt-layer-add-form').reset()
   dialog.showModal()
   syncSculptTextureEditor()
   $(create ? '#sculpt-create-width' : '#sculpt-paint-brush').focus()
@@ -14722,10 +14907,11 @@ function syncSculptTextureEditor() {
   $('#sculpt-texture-create-form').hidden = !editor.create
   $('#sculpt-paint-main').hidden = editor.create
   const blocked = editor.working || Boolean(editor.stroke) || !slot
-  $('#sculpt-paint-done').disabled = Boolean(editor.working)
+  $('#sculpt-paint-done').disabled = Boolean(editor.working || editor.layerDraft)
+  syncSculptLayerControls(editor,texture)
   $('#sculpt-create-submit').disabled = blocked || Boolean(texture) || editor.revision !== doc.revision
-  $('#sculpt-paint-undo').disabled = blocked || !editor.undo || editor.revision !== doc.revision
-  $('#sculpt-paint-redo').disabled = blocked || !editor.redo || editor.revision !== doc.revision
+  $('#sculpt-paint-undo').disabled = blocked || editor.layerDraft || !editor.undo || editor.revision !== doc.revision
+  $('#sculpt-paint-redo').disabled = blocked || editor.layerDraft || !editor.redo || editor.revision !== doc.revision
   $('#sculpt-paint-brush').setAttribute('aria-pressed', String(editor.tool === 'normal'))
   $('#sculpt-paint-eraser').setAttribute('aria-pressed', String(editor.tool === 'erase'))
   $('#sculpt-paint-color-label').hidden = editor.tool === 'erase'
@@ -14750,7 +14936,8 @@ function syncSculptTextureEditor() {
     editor.revision = doc.revision
     sculptPaintStatus('The project changed. The editor is using the latest saved texture.')
   }
-  if (editor.asset !== texture.asset) loadSculptPaintImage(editor, texture)
+  const source=sculptLayerSource(editor,texture)
+  if (editor.asset !== source) loadSculptPaintImage(editor, texture, source)
   fitSculptPaint()
   drawSculptPaintWire()
 }
@@ -14763,11 +14950,13 @@ function clearSculptPaintImage(editor) {
   $('#sculpt-paint-surface').hidden = true
 }
 
-async function loadSculptPaintImage(editor, texture) {
+async function loadSculptPaintImage(editor, texture, source) {
   editor.load?.abort()
-  const asset = pngAssetPath(texture.asset), controller = new AbortController()
+  const asset = pngAssetPath(source), controller = new AbortController()
   if (!asset) return
-  editor.asset = texture.asset
+  editor.asset = source
+  editor.loadedAsset=null
+  $('#sculpt-paint-surface').hidden=true
   editor.texture = texture
   editor.load = controller
   try {
@@ -14775,7 +14964,7 @@ async function loadSculptPaintImage(editor, texture) {
     if (!response.ok) throw Error('Could not load the saved texture.')
     const bitmap = await createImageBitmap(await response.blob())
     try {
-      if (textureEditor !== editor || controller.signal.aborted || currentEditorSlot(editor)?.texture?.asset !== texture.asset) return
+      if (textureEditor !== editor || controller.signal.aborted || sculptLayerSource(editor,currentEditorSlot(editor)?.texture) !== source) return
       const canvas = $('#sculpt-paint-canvas'), ratio = Math.min(1, 768 / Math.max(texture.width, texture.height))
       canvas.width = Math.max(1, Math.round(texture.width * ratio))
       canvas.height = Math.max(1, Math.round(texture.height * ratio))
@@ -14784,7 +14973,7 @@ async function loadSculptPaintImage(editor, texture) {
       saved.height = canvas.height
       saved.getContext('2d').drawImage(bitmap, 0, 0, saved.width, saved.height)
       editor.savedCanvas = saved
-      editor.loadedAsset = texture.asset
+      editor.loadedAsset = source
       editor.wireKey = null
       editor.point = null
       $('#sculpt-paint-cursor').hidden = true
@@ -14938,7 +15127,7 @@ function compositeSculptPaintPreview(stroke) {
 function showSculptPaintCursor(editor) {
   const cursor = $('#sculpt-paint-cursor')
   const {point, texture} = editor
-  cursor.hidden = !point || !texture
+  cursor.hidden = !point || !texture || editor.composite || Boolean(editor.layerDraft) || !sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture)?.visible
   if (cursor.hidden) return
   const size = Number($('#sculpt-paint-size').value)
   Object.assign(cursor.style, {left: `${100 * point[0] / texture.width}%`, top: `${100 * point[1] / texture.height}%`,
@@ -14998,9 +15187,12 @@ function previewSculptPaint(editor, stroke) {
 
 function beginSculptPaint(editor, point, pointer) {
   if (!editor?.savedCanvas || busy || editor.working || editor.stroke || editor.revision !== doc.revision ||
-    currentEditorSlot(editor)?.texture?.asset !== editor.loadedAsset) return false
+    sculptLayerSource(editor,currentEditorSlot(editor)?.texture) !== editor.loadedAsset || editor.composite || editor.layerDraft) return false
+  const texture=currentEditorSlot(editor)?.texture, layer=sculptSelectedLayer(editor,texture)
+  if (!layer?.visible) {sculptPaintStatus('Show the selected layer before painting.');return false}
   const payload = sculptPaintSettings(editor)
   if (!payload) return false
+  if (texture.layers?.length) payload.layer=layer.id
   const {savedCanvas} = editor, {width, height} = savedCanvas, context = savedCanvas.getContext('2d')
   const base = context.getImageData(0, 0, width, height), preview = context.createImageData(width, height)
   preview.data.set(base.data)
@@ -15019,7 +15211,7 @@ function finishSculptPaint(commit) {
   cancelAnimationFrame(stroke.raf)
   const canvas = $('#sculpt-paint-canvas')
   if (stroke.pointer != null && canvas.hasPointerCapture(stroke.pointer)) canvas.releasePointerCapture(stroke.pointer)
-  if (commit && stroke.revision === doc.revision && currentEditorSlot(editor)?.texture?.asset === editor.asset) {
+  if (commit && stroke.revision === doc.revision && sculptLayerSource(editor,currentEditorSlot(editor)?.texture) === editor.asset) {
     saveSculptPaint(editor, stroke.payload, stroke.revision)
   } else {
     paintSculptSurface(editor)
@@ -15027,7 +15219,7 @@ function finishSculptPaint(commit) {
   }
 }
 
-async function saveSculptPaint(editor, change, revision, history) {
+async function saveSculptPaint(editor, change, revision, history, onSave) {
   if (editor.working || busy || revision !== doc.revision || !currentEditorSlot(editor)) return
   editor.working = true
   sculptPaintStatus('Saving…')
@@ -15048,10 +15240,11 @@ async function saveSculptPaint(editor, change, revision, history) {
     editor.undo = editor.redo = 0
     if (saved && editor.create && currentEditorSlot(editor)?.texture) editor.create = false
   }
+  if (saved) onSave?.()
   editor.working = false
   editor.revision = doc.revision
   syncSculptTextureEditor()
-  if (editor.loadedAsset === currentEditorSlot(editor)?.texture?.asset) paintSculptSurface(editor)
+  if (editor.loadedAsset === sculptLayerSource(editor,currentEditorSlot(editor)?.texture)) paintSculptSurface(editor)
   if (!saved) {
     sculptPaintStatus(/^revision conflict/i.test(error) ? 'Revision conflict. The project changed before this edit could be saved.' :
       error || 'The texture could not be saved.')
@@ -15063,11 +15256,13 @@ async function saveSculptPaint(editor, change, revision, history) {
 
 function setupSculptTextureEditor() {
   const dialog = $('#sculpt-texture-editor'), canvas = $('#sculpt-paint-canvas')
+  setupSculptLayerControls()
   $('#sculpt-paint-done').addEventListener('click', () => dialog.close())
   dialog.addEventListener('cancel', event => {
-    if (textureEditor?.working || textureEditor?.stroke) {
+    if (textureEditor?.working || textureEditor?.stroke || textureEditor?.layerDraft) {
       event.preventDefault()
       finishSculptPaint(false)
+      if (textureEditor?.layerDraft) sculptPaintStatus('Save or discard layer changes before closing.')
     }
   })
   dialog.addEventListener('close', () => {
@@ -15104,7 +15299,7 @@ function setupSculptTextureEditor() {
     })
   for (const action of ['undo','redo']) $('#sculpt-paint-' + action).addEventListener('click', () => {
     const editor = textureEditor
-    if (editor?.[action] && !editor.stroke) saveSculptPaint(editor, null, editor.revision, action)
+    if (editor?.[action] && !editor.stroke && !editor.layerDraft) saveSculptPaint(editor, null, editor.revision, action)
   })
   $('#sculpt-paint-wire').addEventListener('change', drawSculptPaintWire)
   $('#sculpt-paint-size').addEventListener('input', () => showSculptPaintCursor(textureEditor))
@@ -18187,7 +18382,9 @@ function cliCommands(cli, filePath, shell) {
         return [
           command('set-texture', 'source.png', ...slot, '--if-revision', String(doc.revision)),
           ...(texture ? [command('paint-texture', ...slot, '--points',
-            JSON.stringify([[texture.width / 2, texture.height / 2]]), '--size', '20', '--if-revision', String(doc.revision))]
+            JSON.stringify([[texture.width / 2, texture.height / 2]]), '--size', '20',
+            ...(texture.layers?.length?['--layer',texture.layers.at(-1).id]:[]),'--if-revision', String(doc.revision)),
+            command('add-texture-layer',...slot,'--layer',nextSculptLayerId(sculptTextureLayers(texture)),'--if-revision',String(doc.revision))]
             : [command('create-texture', ...slot, '--width', '512', '--height', '512', '--background', 'transparent', '--if-revision', String(doc.revision))]),
           ...(texture ? [command('export-texture', 'texture.png', ...slot),
             command('remove-texture', ...slot, '--if-revision', String(doc.revision))] : []),

@@ -254,19 +254,18 @@ impl Assets {
                 }
             }
         }
-        for texture in sculpt.into_iter().flat_map(Sculpt::texture_references) {
-            let asset = &texture.asset;
+        for (asset, width, height) in sculpt.into_iter().flat_map(Sculpt::texture_assets) {
             let image = self
                 .0
                 .get(asset)
                 .ok_or_else(|| format!("missing Sculpt texture asset {asset:?}"))?;
-            if (texture.width, texture.height) != (image.width, image.height) {
+            if (width, height) != (image.width, image.height) {
                 return Err(format!(
                     "Sculpt texture dimensions do not match asset {asset:?}"
                 ));
             }
             referenced
-                .entry(asset.clone())
+                .entry(asset.to_owned())
                 .or_insert_with(|| image.clone());
         }
         Ok(Self(referenced))
@@ -853,8 +852,8 @@ impl Document {
             && !self
                 .sculpt
                 .iter()
-                .flat_map(Sculpt::texture_references)
-                .any(|texture| texture.asset == previous)
+                .flat_map(Sculpt::texture_assets)
+                .any(|(asset, _, _)| asset == previous)
         {
             self.assets.0.remove(previous);
         }

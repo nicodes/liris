@@ -8618,3 +8618,30 @@ fn studio_glb_upload_reuses_guarded_mesh_placement() {
         .assert_status(200);
     assert!(studio.get("/state").json().get("sculpt").is_none());
 }
+
+#[test]
+fn studio_sculpt_texture_layers_use_revisioned_atomic_batches() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.raw(&format!("POST /place-obj?revision=0 HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: text/plain\r\nContent-Length: {1}\r\n\r\n",studio.authority,support::TRIANGLE_OBJ.len()),support::TRIANGLE_OBJ).assert_status(200);
+    studio.post("/apply",json!({"revision":1,"changes":[
+        {"op":"create_texture","material":"Stone","tile":1001,"width":8,"height":8},
+        {"op":"add_texture_layer","material":"Stone","tile":1001,"layer":"ink","background":"#ff0000"}
+    ]})).assert_status(200);
+    let before = studio.get("/state").json();
+    studio.post("/apply",json!({"revision":2,"changes":[
+        {"op":"set_texture_layer","material":"Stone","tile":1001,"layer":"ink","visible":false},
+        {"op":"paint_texture","material":"Stone","tile":1001,"layer":"ink","points":[[2,2]]}
+    ]})).assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"flatten_texture","material":"Stone","tile":1001}
+            ]}),
+        )
+        .assert_status(409);
+    assert_eq!(studio.get("/state").json(), before);
+    assert_eq!(before["sculpt"]["textures"][0]["layers"][1]["id"], "ink");
+}

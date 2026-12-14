@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d8329bc2b4529e90df697bae58682d797a90dff27efb10d4d5716f53d3f0e2ec -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 67e7adfc21279e941b0332ce2b63bd41d9eede417ad3fa5314c1f8ee288deec5 -->
 
 # Liris
 
@@ -1326,6 +1326,29 @@ liris sculpt undo gallery.json
 The CLI recognizes binary glTF from the file header, including on standard input. Use a self-contained GLB 2.0 file up to 32 MiB with one static mesh on a single node. Apply node transforms before export. Use triangle primitives with positions, normals and a first set of texture coordinates.
 
 Embedded base-color PNGs become editable textures on tile 1001, one atlas per material up to 4096 pixels per side. Liris keeps material colors and imports base-color tints. Normal, roughness, metalness, occlusion and emissive maps are omitted. Use opaque materials with textured UVs inside the unit square. External resources, animated meshes and skeletal rigs are unsupported.
+
+### Stack color layers on a texture
+
+In the texture editor, choose **Add layer** to work above the existing paint. Choose a transparent start or a solid color. The canvas shows just the selected layer for painting and erasing. Turn on **Composite** to check all visible layers together. Turn it off to resume painting. Save layer settings before switching layers. If the project changes while you edit settings, review the latest values before saving.
+
+```sh
+liris sculpt add-texture-layer reopened-model.json --material Default --tile 1001 --layer glint --name Highlights
+liris sculpt paint-texture reopened-model.json --material Default --tile 1001 --layer glint --points '[[32,40],[90,62],[180,48]]' --color '#ffd88a' --size 22
+liris sculpt set-texture-layer reopened-model.json --material Default --tile 1001 --layer glint --blend screen --opacity 0.7 --if-revision 2
+liris sculpt duplicate-texture-layer reopened-model.json --material Default --tile 1001 --layer glint --new-layer glow
+liris sculpt set-texture-layer reopened-model.json --material Default --tile 1001 --layer glow --index 1 --visible false
+liris sculpt inspect reopened-model.json
+liris sculpt remove-texture-layer reopened-model.json --material Default --tile 1001 --layer glow
+liris sculpt export-texture reopened-model.json highlights.png --material Default --tile 1001
+liris sculpt flatten-texture reopened-model.json --material Default --tile 1001
+liris sculpt undo reopened-model.json
+```
+
+Each material and tile starts with a single implicit layer named **Base** with ID `base`. Adding a layer puts it on top. Pass `--background '#345678'` to start with solid paint. Duplicating a layer creates an independent copy immediately above it. Use `--index 0` to move a layer to the bottom. The `sculpt.textures[].layers` array lists layers from bottom to top. Once present, painting needs a visible layer ID. Use up to 64 ASCII letters, digits, hyphens or underscores for IDs. Layer names may contain up to 128 characters.
+
+Blend modes are `normal`, `multiply`, `screen` and `add`. Blending uses linear light. The CLI takes opacity from 0 to 1. Studio shows percentages. PNG and GLB export use the saved composite. **Flatten** keeps the composite as a single texture, discarding hidden layers and individual settings. Undo restores them. Flatten before replacing a layered PNG.
+
+A tile can have up to 16 layers including the base. Each explicit layer and the saved composite count separately toward the project’s 16,777,216 texture pixels, including hidden layers and duplicate images. For example, a single 2048 × 2048 tile has room for three layers plus the composite. A full 4096 × 4096 texture can only be painted as a plain texture.
 
 ## Write in Docs
 
