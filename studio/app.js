@@ -322,7 +322,7 @@ function mount() {
         <li data-workspace="video"><button type="button" data-action="workspace:video"><strong>Video</strong><span class="workspace-status"></span></button><p>Animate layer position and opacity</p></li>
         <li data-workspace="audio"><button type="button" data-action="workspace:audio"><strong>Audio</strong><span class="workspace-status"></span></button><p>Make beats, arrange audio clips, and mix</p></li>
         <li data-workspace="sculpt"><button type="button" data-action="workspace:sculpt"><strong>Sculpt</strong><span class="workspace-status"></span></button><p>Inspect, transform and export 3D meshes</p></li>
-        <li data-workspace="docs"><button type="button" data-action="workspace:docs"><strong>Docs</strong><span class="workspace-status"></span></button><p>Write documents and edit spreadsheets</p></li>
+        <li data-workspace="docs"><button type="button" data-action="workspace:docs"><strong>Docs</strong><span class="workspace-status"></span></button><p>Write documents, edit sheets and present slides</p></li>
       </ul>
     </section>
     <span class="breadcrumb muted">${icon('chevron-right')}</span>
@@ -11980,6 +11980,7 @@ function syncSheetsWorkspace() {
   $('#editor').dataset.docsView = docsView
   $('#document-editor').hidden = inSheets || inSlides
   $('#slides-stage').hidden = !inSlides
+  if (!inSlides) closeSlidesExport()
   $('#sheets-stage').hidden = !inSheets
   $('#docs-export').hidden = mode !== 'docs' || inSheets || inSlides
   $('#sheet-file-tools').hidden = !inSheets || !doc || !currentSheet()
@@ -12947,12 +12948,117 @@ function slideArtwork(slide,theme,thumbnail=false) {
   return `<article class="slide-art" data-theme="${theme}" data-layout="${slide.layout}" ${thumbnail?'aria-hidden="true"':''}>${heading}${content}</article>`
 }
 
+const slidesPptxType='application/vnd.openxmlformats-officedocument.presentationml.presentation'
+let slidesExportRequest, slidesExportMessage=''
+function slidesExportDialog() {
+  return `<dialog id="slides-export-dialog" aria-labelledby="slides-export-title" aria-describedby="slides-export-help">
+    <h2 id="slides-export-title">Export PowerPoint</h2>
+    <div class="slides-export-body">
+      <p id="slides-export-help">Download an editable .pptx from the saved deck. The export uses the saved text fields for each slide’s layout.</p>
+      <section class="slides-export-option" aria-labelledby="slides-export-visible-title">
+        <h3 id="slides-export-visible-title">Visible slides</h3>
+        <p>For sharing. Leaves out hidden slides and all speaker notes.</p>
+        <button id="slides-export-visible" class="cta" type="button">${icon('download')}Download visible slides</button>
+      </section>
+      <section class="slides-export-option" aria-labelledby="slides-export-full-title">
+        <h3 id="slides-export-full-title">Full deck</h3>
+        <p>Includes hidden slides and speaker notes.</p>
+        <button id="slides-export-full" type="button">${icon('download')}Download full deck</button>
+      </section>
+      <p id="slides-export-availability" class="muted" hidden></p>
+      <p id="slides-export-status" role="status" hidden></p>
+    </div>
+    <footer class="slides-export-footer"><button id="slides-export-close" type="button">Close</button></footer>
+  </dialog>`
+}
+
+function syncSlidesExport() {
+  const deck=deckSlides(), visible=deck.some(slide=>!slide.hidden), running=Boolean(slidesExportRequest)
+  const trigger=$('#slides-export')
+  if (!trigger) return
+  const status=$('#slides-export-status'), availability=$('#slides-export-availability')
+  trigger.disabled=!deck.length
+  trigger.title=deck.length?'Export PowerPoint':'Add a slide to export PowerPoint'
+  $('#slides-export-visible').disabled=running || !visible
+  $('#slides-export-full').disabled=running || !deck.length
+  $('#slides-export-close').textContent=running?'Cancel download':'Close'
+  availability.textContent=deck.length?'All slides are hidden. Export the full deck or unhide a slide.':'Add a slide before exporting.'
+  availability.hidden=visible
+  status.textContent=slidesExportMessage
+  status.hidden=!slidesExportMessage
+}
+
+function closeSlidesExport() {
+  slidesExportRequest?.abort()
+  slidesExportRequest=undefined
+  const dialog=$('#slides-export-dialog')
+  if (dialog?.open) dialog.close()
+}
+
+async function downloadSlidesPptx(visible) {
+  const dialog=$('#slides-export-dialog')
+  if (!dialog.open || mode!=='docs' || docsView!=='slides' || busy || slideBusy || slidesExportRequest ||
+      !deckSlides().some(slide=>!visible||!slide.hidden)) return
+  const controller=new AbortController(), revision=doc.revision, prefix=projectPrefix
+  slidesExportRequest=controller
+  slidesExportMessage='Preparing PowerPoint…'
+  syncSlidesExport()
+  let message=''
+  try {
+    const query=new URLSearchParams({revision,visible})
+    const response=await fetch(prefix+'/slides.pptx?'+query,{signal:controller.signal})
+    if (!response.ok) {
+      const data=await response.json().catch(()=>null)
+      throw Error(response.status===409?'The deck changed. Download again from the latest revision.':
+        (data?.error || `Could not export PowerPoint (HTTP ${response.status}).`))
+    }
+    const blob=await response.blob()
+    const disposition=response.headers.get('Content-Disposition') ?? ''
+    if (blob.type.split(';')[0]!==slidesPptxType || !blob.size || !/^attachment\b/i.test(disposition))
+      throw Error('Studio did not return a PowerPoint file.')
+    if (controller.signal.aborted || !dialog.open || mode!=='docs' || docsView!=='slides' || projectPrefix!==prefix) return
+    if (doc.revision!==revision) throw Error('The deck changed. Download again from the latest revision.')
+    const name=/filename="([a-z0-9][a-z0-9._-]*[.]pptx)"/i.exec(disposition)?.[1]
+    saveDownload(blob,name || project.filename.replace(/\.[^.]+$/,'')+(visible?'-visible-slides.pptx':'-full-deck.pptx'))
+    message='Download started.'
+  } catch(error) {
+    if (!controller.signal.aborted) message=error.message || 'Could not export PowerPoint.'
+  } finally {
+    if (slidesExportRequest===controller) {
+      slidesExportRequest=undefined
+      slidesExportMessage=message
+      syncSlidesExport()
+    }
+  }
+}
+
+function setupSlidesExport() {
+  const dialog=$('#slides-export-dialog')
+  $('#slides-export').addEventListener('click',()=>{
+    if (!deckSlides().length || dialog.open) return
+    slidesExportMessage=''
+    syncSlidesExport()
+    dialog.showModal()
+    const first=$('#slides-export-visible')
+    if (first.disabled) $('#slides-export-close').focus()
+    else first.focus()
+  })
+  $('#slides-export-visible').addEventListener('click',()=>downloadSlidesPptx(true))
+  $('#slides-export-full').addEventListener('click',()=>downloadSlidesPptx(false))
+  $('#slides-export-close').addEventListener('click',closeSlidesExport)
+  dialog.addEventListener('cancel',event=>{event.preventDefault();closeSlidesExport()})
+  dialog.addEventListener('close',()=>{
+    if (mode==='docs' && docsView==='slides') $('#slides-export')?.focus()
+  })
+}
+
 function slidesStage() {
   return `<div id="slides-stage" hidden>
     <header class="slides-tools">
       <button id="slides-new" type="button">${icon('plus')}New slide</button>
       <label for="slides-theme">Theme</label><select id="slides-theme">${Object.entries(slideThemes).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select>
       <span class="spacer"></span>
+      <button id="slides-export" type="button" aria-haspopup="dialog" aria-label="Export PowerPoint" title="Export PowerPoint">${icon('download')}<span>Export</span></button>
       <button id="slides-present" type="button" class="cta">${icon('play')}Present</button>
     </header>
     <p id="slides-status" role="status" hidden></p>
@@ -12962,6 +13068,7 @@ function slidesStage() {
       <div id="slides-inspector"></div>
     </div>
   </div>
+  ${slidesExportDialog()}
   <dialog id="slides-present-dialog" aria-label="Slide presentation">
     <div id="slides-present-artwork" aria-live="polite"></div>
     <footer class="slides-present-tools">
@@ -13054,6 +13161,7 @@ function renderSlides(left,right) {
   $('#slides-theme').disabled=slideBusy || busy
   $('#slides-new').disabled=slideBusy || busy || slides.length>=512
   $('#slides-present').disabled=!slides.some(slide=>!slide.hidden)
+  syncSlidesExport()
   updateSlidesPreview()
   updateSlidesStatus()
   const control=active?.dataset.slideId ? [...nav.children].find(item=>item.dataset.slideId===active.dataset.slideId) : focusId&&document.getElementById(focusId)
@@ -13138,6 +13246,7 @@ function setupSlides() {
   const stage=$('#slides-stage'), dialog=$('#slides-present-dialog'), remove=$('#slide-remove-dialog')
   stage.addEventListener('input',event=>recordSlideInput(event.target))
   stage.addEventListener('submit',event=>{if(event.target.matches('#slide-editor')) {event.preventDefault();saveSlideDraft()}})
+  setupSlidesExport()
   $('#slides-theme').addEventListener('change',event=>applySlide({op:'set_slide_theme',theme:event.target.value}))
   stage.addEventListener('keydown',event=>{
     if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='s') {
@@ -17132,6 +17241,10 @@ function cliCommands(cli, filePath, shell) {
     return [
       command('slides'),
       command('slides','--visible'),
+      ...(deckSlides().length ? [
+        ...(deckSlides().some(item=>!item.hidden)?[command('export-slides','visible-slides.pptx','--visible',...revision)]:[]),
+        command('export-slides','full-deck.pptx',...revision),
+      ] : []),
       command('add-slide',nextSlideId(),'--title','A new slide',...revision),
       ...(slide?[command('set-slide',slide.id,'--notes','Speaker notes',...revision),
         command('duplicate-slide',slide.id,nextSlideId(),...revision),

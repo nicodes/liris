@@ -374,6 +374,7 @@ pub(super) fn help() -> Value {
         "GET [PROJECT_PREFIX]/export.png with optional revision, board, frame, scale and background query options. A supplied revision must match the current project revision."
     );
     help["slides"] = crate::docs_cli::slide_help();
+    help["slide_export"] = crate::docs_cli::slide_export_help();
     help["color_tokens"] = crate::canvas::color_help();
     help["palette_export"] = crate::canvas::palette_help();
     help["palette_import"] = crate::canvas::palette_import_help();
@@ -1003,6 +1004,42 @@ impl Studio {
         let filename = export_filename(&info.filename, sheet_suffix, extension);
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(media, body, &filename)
+    }
+
+    fn export_slides(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        visible: bool,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = snapshot
+            .document
+            .export_pptx(visible)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            crate::docs_cli::PPTX_MEDIA_TYPE,
+            body,
+            &export_filename(
+                &info.filename,
+                None,
+                if visible {
+                    "-visible-slides.pptx"
+                } else {
+                    "-full-deck.pptx"
+                },
+            ),
+        )
     }
 
     fn export_colors(
@@ -3106,6 +3143,29 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     })?;
                 return blocking(move || studio.mesh(project.as_deref(), revision, obj, slot))
                     .await;
+            }
+            if endpoint == "slides.pptx" {
+                let (revision, visible) =
+                    parse_named_export(parts.uri.query(), "Slide export", "visible")?;
+                let visible = match visible.as_deref() {
+                    Some("true") => true,
+                    Some("false") => false,
+                    _ => {
+                        return Err(ApiError::invalid(
+                            "Slide export requires visible=true or false",
+                        ));
+                    }
+                };
+                let slot = Arc::clone(&studio.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another document. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.export_slides(project.as_deref(), revision, visible, slot)
+                })
+                .await;
             }
             if let Some(format) = match endpoint {
                 "colors.json" => Some(liris::ColorFormat::Dtcg),

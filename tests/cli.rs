@@ -14532,3 +14532,62 @@ fn docs_slides_preserve_authored_text_and_guarded_history() {
     docs(&["undo", PROJECT]);
     assert_eq!(docs(&["slides", PROJECT])["slides"], full["slides"]);
 }
+
+#[test]
+fn docs_export_slides_filters_hidden_notes_and_protects_destinations() {
+    use std::io::{Cursor, Read};
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    workspace.workspace_fails("docs", &["export-slides", PROJECT, "empty.pptx"]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"add_slide","id":"front","title":"Front","body":"Body text","secondary":"Dormant text","notes":"A speaker note"},
+        {"op":"add_slide","id":"secret","title":"Secret","hidden":true}
+    ]"#,
+    ]);
+    docs(&["export-slides", PROJECT, "full.PPTX", "--if-revision", "1"]);
+    let saved = fs::read(workspace.0.join("full.PPTX")).unwrap();
+    let mut full = zip::ZipArchive::new(Cursor::new(&saved)).unwrap();
+    assert!(full.by_name("ppt/slides/slide2.xml").is_ok());
+    assert!(full.by_name("ppt/notesSlides/notesSlide1.xml").is_ok());
+    let mut slide = String::new();
+    full.by_name("ppt/slides/slide1.xml")
+        .unwrap()
+        .read_to_string(&mut slide)
+        .unwrap();
+    assert!(slide.contains("Body text"));
+    assert!(!slide.contains("Dormant text"));
+    let visible = workspace
+        .workspace_command("docs", &["export-slides", PROJECT, "-", "--visible"])
+        .output()
+        .unwrap();
+    assert!(
+        visible.status.success(),
+        "{}",
+        String::from_utf8_lossy(&visible.stderr)
+    );
+    let visible = zip::ZipArchive::new(Cursor::new(visible.stdout)).unwrap();
+    assert!(
+        !visible
+            .file_names()
+            .any(|name| name.unwrap().starts_with("ppt/notesSlides/"))
+    );
+    assert!(
+        !visible
+            .file_names()
+            .any(|name| name.unwrap() == "ppt/slides/slide2.xml")
+    );
+    workspace.workspace_fails("docs", &["export-slides", PROJECT, "full.PPTX"]);
+    workspace.workspace_fails(
+        "docs",
+        &["export-slides", PROJECT, "bad.pptx", "--if-revision", "0"],
+    );
+    workspace.workspace_fails("docs", &["export-slides", PROJECT, "bad.zip"]);
+    assert_eq!(fs::read(workspace.0.join("full.PPTX")).unwrap(), saved);
+    for file in ["empty.pptx", "bad.pptx", "bad.zip"] {
+        assert!(!workspace.0.join(file).exists());
+    }
+}

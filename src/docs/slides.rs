@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use super::{Document, valid_layer_id};
 use crate::present;
 
+mod pptx;
+pub use pptx::PPTX_MAX_BYTES;
+
 pub const MAX_SLIDES: usize = 512;
 pub const MAX_SLIDE_TITLE_BYTES: usize = 1024;
 pub const MAX_SLIDE_FIELD_BYTES: usize = 64 * 1024;

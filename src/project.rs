@@ -100,6 +100,19 @@ impl Snapshot {
         Ok(obj.len())
     }
 
+    /// Writes an editable PowerPoint presentation without replacing an existing file.
+    pub fn write_pptx(&self, path: &Path, visible: bool) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_pptx(visible)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a DOCX export without replacing an existing file.
     pub fn write_docx(&self, path: &Path) -> Result<usize, ProjectError> {
         let bytes = self

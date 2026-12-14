@@ -451,6 +451,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID --index N",
             "story.json title --index 0".into(),
         ),
+        "export-slides" => (
+            vec![argument("output","pptx-file-or-stdout",true)],
+            vec![json!({"name":"--visible","type":"switch","required":false})],
+            "OUTPUT.pptx|- [--visible]","story.json slides.pptx --visible".into(),
+        ),
         "slides" => (
             vec![],vec![json!({"name":"--visible","type":"switch","required":false})],
             "[--visible]","story.json --visible".into(),
@@ -1919,6 +1924,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 }
             }
         }
+        "export-slides" => description["slide_export"] = docs_cli::slide_export_help(),
         "slides" | "add-slide" | "set-slide" | "duplicate-slide" | "move-slide"
         | "remove-slide" | "set-slide-theme" => {
             description["slides"] = docs_cli::slide_help();
@@ -2631,6 +2637,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Docs {
         help["slides"] = docs_cli::slide_help();
+        help["slide_export"] = docs_cli::slide_export_help();
         help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
         help["inline_formatting"] = docs_cli::inline_format_help();
         help["spreadsheet"] = docs_cli::spreadsheet_help();
@@ -3459,6 +3466,7 @@ fn run() -> Result<Option<Value>> {
                 | "export-colors"
                 | "preview-colors"
                 | "slides"
+                | "export-slides"
                 | "preview"
                 | "preview-edit"
                 | "lanes"
@@ -3547,6 +3555,7 @@ fn run() -> Result<Option<Value>> {
                 "export-colors" => canvas::export_colors(&snapshot, args),
                 "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
                 "slides" => docs_cli::slides(&snapshot, args).map(Some),
+                "export-slides" => docs_cli::export_slides(&snapshot, args),
                 "export-otio" => video::InterchangeFormat::Otio.export(&snapshot, args),
                 "export-fcpxml" => video::InterchangeFormat::Fcpxml.export(&snapshot, args),
                 "export-midi" => BeatExport::Midi.export(&snapshot, args),

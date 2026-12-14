@@ -8177,3 +8177,57 @@ fn studio_docs_slides_apply_and_cli_share_deck_state() {
     assert_eq!(visible["slides"][0]["title"], "Deck");
     assert!(visible["slides"][0].get("notes").is_none());
 }
+
+#[test]
+fn studio_slide_pptx_is_revision_guarded_and_matches_cli() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "Slide Study"]);
+    studio
+        .get("/slides.pptx?revision=0&visible=false")
+        .assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_slide","id":"front","title":"Front","notes":"Speaker notes"},
+                {"op":"add_slide","id":"secret","title":"Secret","hidden":true}
+            ]}),
+        )
+        .assert_status(200);
+    for visible in [true, false] {
+        let response = studio.get(&format!("/slides.pptx?revision=1&visible={visible}"));
+        response.assert_status(200);
+        assert!(
+            response.headers.contains(
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            )
+        );
+        let filename = if visible {
+            "slide-study-visible-slides.pptx"
+        } else {
+            "slide-study-full-deck.pptx"
+        };
+        assert!(response.headers.contains(filename));
+        let mut cmd = workspace.liris();
+        cmd.args(["docs", "export-slides", "main.json", "-"]);
+        if visible {
+            cmd.arg("--visible");
+        }
+        let cli = cmd.output().unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(response.body, cli.stdout);
+    }
+    studio
+        .get("/slides.pptx?revision=0&visible=true")
+        .assert_status(409);
+    studio.get("/slides.pptx?revision=1").assert_status(400);
+    studio
+        .get("/slides.pptx?revision=1&visible=1")
+        .assert_status(400);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+}

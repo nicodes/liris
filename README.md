@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7685943f23c51c55ef3c58aee86ae14aacf695fddec72b7540302a37cf4a05ad -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c4db91a577b51ecd391eb0060b287ef7bd5843d4ab1f5191949250bcdb54cc1d -->
 
 # Liris
 
 Edit artwork, animate layers, mix audio, inspect 3D geometry and write documents in a local project from the shell or Studio.
 
-Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for music patterns and WAV and AIFF clips, `liris sculpt` for meshes and `liris docs` for paragraphs. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for music patterns and WAV and AIFF clips, `liris sculpt` for meshes and `liris docs` for text, spreadsheets and slides. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
 
 ## Getting started
 
@@ -1509,6 +1509,19 @@ A deck can share a project with text and sheets. Stable slide IDs are independen
 Choose `title`, `content`, `section`, `two-column`, `title-only` or `blank`. Changing layout keeps the text. The second column only appears in `two-column`. The whole deck uses one theme, either `paper`, `midnight` or `citrus`.
 
 `slides` returns the revision, theme and ordered slides. Use `--visible` to omit hidden slides and speaker notes. The native project and full inspection include both. A deck supports 512 slides and up to 4 MiB of text in total. Each title allows 1 KiB and each body, second column and notes field allows 64 KiB of UTF-8 text.
+
+### Export a PowerPoint presentation
+
+In **Docs → Slides → Export**, choose **Visible slides** to share a copy that excludes hidden slides and speaker notes. **Full deck** includes both. Save drafts before exporting.
+
+```sh
+liris docs export-slides trails.json trails-public.pptx --visible --if-revision 9
+liris docs export-slides trails.json trails-full.pptx --if-revision 9
+```
+
+The CLI exports a full deck by default. Use `--visible` for a copy to present or share. The result must contain at least one slide. Pass `-` to stream PowerPoint bytes to standard output. A file destination must be a new `.pptx` file.
+
+Each widescreen slide contains editable text from its current layout. A blank slide stays blank. A title-only slide omits the body, and only the two-column layout uses the second column. Text in other fields stays in the Liris project. Fonts and line wrapping may vary across viewers.
 
 ## Batch edits
 

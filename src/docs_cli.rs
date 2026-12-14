@@ -21,6 +21,7 @@ pub(super) const VERBS: &[&str] = &[
     "move-paragraph",
     "remove-paragraph",
     "slides",
+    "export-slides",
     "add-slide",
     "set-slide",
     "duplicate-slide",
@@ -630,4 +631,49 @@ pub(super) fn slides(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
     let mut view = snapshot.document.slides(visible);
     view["revision"] = json!(snapshot.revision);
     Ok(view)
+}
+
+pub(super) const PPTX_MEDIA_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+pub(super) fn slide_export_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/slides.pptx?revision=N&visible=true|false",
+        "media_type":PPTX_MEDIA_TYPE,
+        "maximum_output_bytes":liris::PPTX_MAX_BYTES,
+        "scope":"Exports editable text from the active layout of each slide. By default hidden slides and speaker notes are retained. Use --visible to omit hidden slides and speaker notes.",
+        "output":"Use a .pptx destination or - for raw PPTX bytes. File export refuses existing destinations.",
+        "file_response":["revision","output","bytes","format","visible"]
+    })
+}
+
+pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    use std::io::Write as _;
+
+    let (target, visible) = match args {
+        [target] => (target, false),
+        [target, flag] if flag == "--visible" => (target, true),
+        _ => return Err("Expected OUTPUT.pptx or - with optional --visible".into()),
+    };
+    if target == "-" {
+        let bytes = snapshot.document.export_pptx(visible)?;
+        io::stdout()
+            .lock()
+            .write_all(&bytes)
+            .map_err(|error| error.to_string())?;
+        return Ok(None);
+    }
+    let path = Path::new(target);
+    if !path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pptx"))
+    {
+        return Err("Expected a .pptx output path or - for stdout".into());
+    }
+    let bytes = snapshot
+        .write_pptx(path, visible)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":"pptx","visible":visible}),
+    ))
 }

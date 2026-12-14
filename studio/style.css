@@ -1926,3 +1926,21 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   .slides-tools label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .slides-tools select{min-width:88px}
 }
+
+#slides-export{border:1px solid var(--line);background:var(--input);white-space:nowrap}
+#slides-export-dialog{width:min(450px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px}
+#slides-export-dialog[open]{display:flex;flex-direction:column}
+#slides-export-dialog h2{margin:0 0 6px}
+.slides-export-body{overflow:auto;min-height:0;overscroll-behavior:contain}
+.slides-export-body p{font-size:12px;line-height:1.5;margin:5px 0 9px;overflow-wrap:anywhere}
+.slides-export-option{padding:10px;margin:8px 0;border:1px solid var(--line);border-radius:7px;background:var(--input)}
+.slides-export-option h3{margin:0;font-size:13px}
+.slides-export-option p{color:var(--muted)}
+.slides-export-option button{display:inline-flex;align-items:center;gap:6px;min-height:34px}
+.slides-export-option #slides-export-full{border:1px solid var(--line)}
+.slides-export-footer{display:flex;flex:none;justify-content:flex-end;padding-top:7px}
+.slides-export-footer button{min-height:32px}
+@media(max-width:440px){
+  #slides-export span{display:none}
+  #slides-export{min-width:34px}
+}

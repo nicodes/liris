@@ -1,0 +1,505 @@
+use std::fmt::Write as _;
+use std::io::Write as _;
+
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+use super::{Document, SlideLayout, SlideTheme};
+use crate::bounded_output::LimitedOutput;
+
+mod art;
+mod master;
+
+pub const PPTX_MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_XML_BYTES: usize = 64 * 1024 * 1024;
+const XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
+const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const PRESENTATION: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
+const RELATIONS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const PACKAGE_RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const CONTENT: &str = "application/vnd.openxmlformats-officedocument.presentationml";
+
+const WIDTH: u32 = 960 * 12_700;
+const HEIGHT: u32 = 540 * 12_700;
+const NOTES_WIDTH: u32 = 540 * 12_700;
+const NOTES_HEIGHT: u32 = 720 * 12_700;
+
+const LAYOUTS: [SlideLayout; 6] = [
+    SlideLayout::Title,
+    SlideLayout::Content,
+    SlideLayout::Section,
+    SlideLayout::TwoColumn,
+    SlideLayout::TitleOnly,
+    SlideLayout::Blank,
+];
+
+impl SlideLayout {
+    fn pptx_index(self) -> usize {
+        match self {
+            Self::Title => 1,
+            Self::Content => 2,
+            Self::Section => 3,
+            Self::TwoColumn => 4,
+            Self::TitleOnly => 5,
+            Self::Blank => 6,
+        }
+    }
+
+    fn pptx_type(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Content => "obj",
+            Self::Section => "secHead",
+            Self::TwoColumn => "twoObj",
+            Self::TitleOnly => "titleOnly",
+            Self::Blank => "blank",
+        }
+    }
+
+    fn pptx_name(self) -> &'static str {
+        match self {
+            Self::Title => "Title",
+            Self::Content => "Content",
+            Self::Section => "Section",
+            Self::TwoColumn => "Two Column",
+            Self::TitleOnly => "Title Only",
+            Self::Blank => "Blank",
+        }
+    }
+}
+
+struct Palette {
+    name: &'static str,
+    background: &'static str,
+    ink: &'static str,
+    accent: &'static str,
+}
+
+impl From<SlideTheme> for Palette {
+    fn from(value: SlideTheme) -> Self {
+        match value {
+            SlideTheme::Paper => Self {
+                name: "Paper",
+                background: "F7F1E5",
+                ink: "26263F",
+                accent: "754A42",
+            },
+            SlideTheme::Midnight => Self {
+                name: "Midnight",
+                background: "171D32",
+                ink: "F5F6FF",
+                accent: "A5B8FF",
+            },
+            SlideTheme::Citrus => Self {
+                name: "Citrus",
+                background: "F1F5A9",
+                ink: "1F3022",
+                accent: "4D6943",
+            },
+        }
+    }
+}
+
+impl Document {
+    /// Exports editable slides as a self-contained PowerPoint presentation.
+    pub fn export_pptx(&self, visible: bool) -> Result<Vec<u8>, String> {
+        let deck = self
+            .docs
+            .as_ref()
+            .and_then(|docs| docs.deck.as_ref())
+            .ok_or("document has no slide deck")?;
+        let slides: Vec<_> = deck
+            .slides
+            .iter()
+            .filter(|slide| !(visible && slide.hidden))
+            .collect();
+        if slides.is_empty() {
+            return Err("PPTX export requires at least one selected slide".into());
+        }
+        let notes = !visible && slides.iter().any(|slide| !slide.notes.is_empty());
+        let palette = Palette::from(deck.theme);
+        let output = LimitedOutput::new(PPTX_MAX_BYTES as u64, "PPTX");
+        let mut zip = ZipWriter::new_stream(output);
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .last_modified_time(zip::DateTime::default());
+        let mut remaining_xml = MAX_XML_BYTES;
+        let mut write = |name: &str, contents: &str| -> Result<(), String> {
+            remaining_xml = remaining_xml
+                .checked_sub(contents.len())
+                .ok_or("PPTX exceeds the expanded XML budget")?;
+            zip.start_file(name, options).map_err(zip_error)?;
+            zip.write_all(contents.as_bytes())
+                .map_err(|error| format!("cannot write PPTX: {error}"))
+        };
+
+        let mut types = content_types(notes);
+        let mut presentation = open_xml("presentation", "");
+        presentation.push_str(
+            "<p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst>",
+        );
+        let mut presentation_rels = relationships();
+        relation(
+            &mut presentation_rels,
+            1,
+            "slideMaster",
+            "slideMasters/slideMaster1.xml",
+        );
+        if notes {
+            presentation.push_str(
+                "<p:notesMasterIdLst><p:notesMasterId r:id=\"rId2\"/></p:notesMasterIdLst>",
+            );
+            relation(
+                &mut presentation_rels,
+                2,
+                "notesMaster",
+                "notesMasters/notesMaster1.xml",
+            );
+        }
+        presentation.push_str("<p:sldIdLst>");
+        for (index, slide) in slides.into_iter().enumerate() {
+            let number = index + 1;
+            let slide_rels = index + 3;
+            let slide_id = index + 256;
+            let has_notes = notes && !slide.notes.is_empty();
+            let _ = write!(
+                presentation,
+                "<p:sldId id=\"{slide_id}\" r:id=\"rId{slide_rels}\"/>"
+            );
+            relation(
+                &mut presentation_rels,
+                slide_rels,
+                "slide",
+                &format!("slides/slide{number}.xml"),
+            );
+            let part = format!("ppt/slides/slide{number}.xml");
+            part_type(&mut types, &part, &format!("{CONTENT}.slide+xml"));
+            write(&part, &art::slide(slide, &palette)?)?;
+            let mut rels = relationships();
+            relation(
+                &mut rels,
+                1,
+                "slideLayout",
+                &format!(
+                    "../slideLayouts/slideLayout{}.xml",
+                    slide.layout.pptx_index()
+                ),
+            );
+            if has_notes {
+                relation(
+                    &mut rels,
+                    2,
+                    "notesSlide",
+                    &format!("../notesSlides/notesSlide{number}.xml"),
+                );
+                let part = format!("ppt/notesSlides/notesSlide{number}.xml");
+                part_type(&mut types, &part, &format!("{CONTENT}.notesSlide+xml"));
+                write(&part, &master::notes_slide(&slide.notes)?)?;
+                let mut note_rels = relationships();
+                relation(
+                    &mut note_rels,
+                    1,
+                    "notesMaster",
+                    "../notesMasters/notesMaster1.xml",
+                );
+                relation(
+                    &mut note_rels,
+                    2,
+                    "slide",
+                    &format!("../slides/slide{number}.xml"),
+                );
+                note_rels.push_str("</Relationships>");
+                write(
+                    &format!("ppt/notesSlides/_rels/notesSlide{number}.xml.rels"),
+                    &note_rels,
+                )?;
+            }
+            rels.push_str("</Relationships>");
+            write(&format!("ppt/slides/_rels/slide{number}.xml.rels"), &rels)?;
+        }
+
+        let _ = write!(
+            presentation,
+            "</p:sldIdLst><p:sldSz cx=\"{WIDTH}\" cy=\"{HEIGHT}\"/><p:notesSz cx=\"{NOTES_WIDTH}\" cy=\"{NOTES_HEIGHT}\"/></p:presentation>"
+        );
+        presentation_rels.push_str("</Relationships>");
+        write("ppt/presentation.xml", &presentation)?;
+        write("ppt/_rels/presentation.xml.rels", &presentation_rels)?;
+        write(
+            "ppt/slideMasters/slideMaster1.xml",
+            &master::slide_master(&palette),
+        )?;
+        let mut rels = relationships();
+        relation(&mut rels, 1, "theme", "../theme/theme1.xml");
+        for layout in LAYOUTS {
+            let index = layout.pptx_index();
+            let part = format!("ppt/slideLayouts/slideLayout{index}.xml");
+            part_type(&mut types, &part, &format!("{CONTENT}.slideLayout+xml"));
+            write(&part, &art::layout(layout, &palette)?)?;
+            relation(
+                &mut rels,
+                index + 1,
+                "slideLayout",
+                &format!("../slideLayouts/slideLayout{index}.xml"),
+            );
+            let mut layout_rels = relationships();
+            relation(
+                &mut layout_rels,
+                1,
+                "slideMaster",
+                "../slideMasters/slideMaster1.xml",
+            );
+            layout_rels.push_str("</Relationships>");
+            write(
+                &format!("ppt/slideLayouts/_rels/slideLayout{index}.xml.rels"),
+                &layout_rels,
+            )?;
+        }
+        rels.push_str("</Relationships>");
+        write("ppt/slideMasters/_rels/slideMaster1.xml.rels", &rels)?;
+        write("ppt/theme/theme1.xml", &master::theme(&palette))?;
+        if notes {
+            write(
+                "ppt/notesMasters/notesMaster1.xml",
+                &master::notes_master()?,
+            )?;
+            let mut rels = relationships();
+            relation(&mut rels, 1, "theme", "../theme/theme1.xml");
+            rels.push_str("</Relationships>");
+            write("ppt/notesMasters/_rels/notesMaster1.xml.rels", &rels)?;
+        }
+        types.push_str("</Types>");
+        write("[Content_Types].xml", &types)?;
+        let mut root = relationships();
+        relation(&mut root, 1, "officeDocument", "ppt/presentation.xml");
+        root.push_str("</Relationships>");
+        write("_rels/.rels", &root)?;
+        Ok(zip.finish().map_err(zip_error)?.into_inner().bytes)
+    }
+}
+
+fn zip_error(error: zip::result::ZipError) -> String {
+    format!("cannot write PPTX ZIP: {error}")
+}
+
+fn relationships() -> String {
+    format!("{XML}<Relationships xmlns=\"{PACKAGE_RELS}\">")
+}
+
+fn relation(xml: &mut String, id: usize, relationship: &str, path: &str) {
+    let _ = write!(
+        xml,
+        "<Relationship Id=\"rId{id}\" Type=\"{RELATIONS}/{relationship}\" Target=\"{path}\"/>"
+    );
+}
+
+fn open_xml(root: &str, attributes: &str) -> String {
+    format!(
+        "{XML}<p:{root} xmlns:a=\"{DRAWING}\" xmlns:r=\"{RELATIONS}\" xmlns:p=\"{PRESENTATION}\"{attributes}>"
+    )
+}
+
+fn content_types(notes: bool) -> String {
+    let mut types = format!(
+        "{XML}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+    );
+    part_type(
+        &mut types,
+        "ppt/presentation.xml",
+        &format!("{CONTENT}.presentation.main+xml"),
+    );
+    part_type(
+        &mut types,
+        "ppt/slideMasters/slideMaster1.xml",
+        &format!("{CONTENT}.slideMaster+xml"),
+    );
+    part_type(
+        &mut types,
+        "ppt/theme/theme1.xml",
+        "application/vnd.openxmlformats-officedocument.theme+xml",
+    );
+    if notes {
+        part_type(
+            &mut types,
+            "ppt/notesMasters/notesMaster1.xml",
+            &format!("{CONTENT}.notesMaster+xml"),
+        );
+    }
+    types
+}
+
+fn part_type(xml: &mut String, name: &str, mime: &str) {
+    let _ = write!(
+        xml,
+        "<Override PartName=\"/{name}\" ContentType=\"{mime}\"/>"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::BTreeMap,
+        io::{Cursor, Read},
+    };
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn parts(data: &[u8]) -> BTreeMap<String, String> {
+        let mut archive = zip::ZipArchive::new(Cursor::new(data)).unwrap();
+        let mut parts = BTreeMap::new();
+        for index in 0..archive.len() {
+            let mut part = archive.by_index(index).unwrap();
+            let key = part.name().unwrap().into_owned();
+            let mut xml = String::new();
+            part.read_to_string(&mut xml).unwrap();
+            roxmltree::Document::parse(&xml).unwrap();
+            assert!(parts.insert(key, xml).is_none());
+        }
+        parts
+    }
+
+    #[test]
+    fn exports_valid_relationships_and_editable_native_layout_placeholders() {
+        let mut doc = Document::new_docs().unwrap();
+        doc.edit(&[json!({"op":"set_slide_theme","theme":"citrus"})])
+            .unwrap();
+        for (index, layout) in [
+            "title",
+            "content",
+            "section",
+            "two-column",
+            "title-only",
+            "blank",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            doc.edit(&[
+                json!({"op":"add_slide","id":format!("private-slide-{index}"),"layout":layout,
+                "title":"  Title <&> 🚲","body":"Body\nNext line","notes":"Speaker\nnotes",
+                "secondary":"Column two","hidden":index==1}),
+            ])
+            .unwrap();
+        }
+        let encoded = doc.export_pptx(false).unwrap();
+        assert_eq!(encoded, doc.export_pptx(false).unwrap());
+        let full = parts(&encoded);
+        assert_eq!(
+            full.keys()
+                .filter(|path| path.starts_with("ppt/slideLayouts/slideLayout"))
+                .count(),
+            6
+        );
+        let pres = &full["ppt/presentation.xml"];
+        assert!(pres.contains("cx=\"12192000\" cy=\"6858000\""));
+        assert!(full["ppt/theme/theme1.xml"].contains("F1F5A9"));
+        for (index, kinds) in [
+            &["ctrTitle", "subTitle"][..],
+            &["title", "body"],
+            &["title", "body"],
+            &["title", "body", "body"],
+            &["title"],
+            &[],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let slide = &full[&format!("ppt/slides/slide{}.xml", index + 1)];
+            let xml = roxmltree::Document::parse(slide).unwrap();
+            assert_eq!(
+                xml.root_element().attribute("show"),
+                (index == 1).then_some("0")
+            );
+            let present: Vec<_> = xml
+                .descendants()
+                .filter(|node| node.has_tag_name((PRESENTATION, "ph")))
+                .map(|node| node.attribute("type").unwrap())
+                .collect();
+            assert_eq!(present, kinds);
+            assert_eq!(slide.contains("Column two"), index == 3);
+            assert_eq!(slide.contains("Next line"), index < 4);
+            assert!(!slide.contains("private-slide"));
+            assert!(!slide.contains("Speaker"));
+        }
+        assert!(full["ppt/notesSlides/notesSlide2.xml"].contains("Speaker"));
+        let notes = roxmltree::Document::parse(&full["ppt/notesSlides/notesSlide2.xml"]).unwrap();
+        let paragraphs: Vec<_> = notes
+            .descendants()
+            .filter(|node| node.has_tag_name((DRAWING, "p")))
+            .collect();
+        assert_eq!(paragraphs.len(), 3);
+        assert!(
+            paragraphs[1]
+                .descendants()
+                .any(|node| node.text() == Some("Speaker"))
+        );
+        assert!(
+            paragraphs[2]
+                .descendants()
+                .any(|node| node.text() == Some("notes"))
+        );
+
+        for (file, xml) in &full {
+            if !file.ends_with(".rels") {
+                continue;
+            }
+            let dir = file
+                .split("/_rels/")
+                .next()
+                .filter(|_| file.contains("/_rels/"))
+                .unwrap_or("");
+            let rels = roxmltree::Document::parse(xml).unwrap();
+            for relationship in rels
+                .root_element()
+                .children()
+                .filter(roxmltree::Node::is_element)
+            {
+                let mut path: Vec<_> = dir.split('/').filter(|part| !part.is_empty()).collect();
+                for part in relationship.attribute("Target").unwrap().split('/') {
+                    if part == ".." {
+                        path.pop().unwrap();
+                    } else {
+                        path.push(part);
+                    }
+                }
+                assert!(
+                    full.contains_key(&path.join("/")),
+                    "dangling {file}: {path:?}"
+                );
+            }
+        }
+
+        let visible = parts(&doc.export_pptx(true).unwrap());
+        assert_eq!(
+            visible
+                .keys()
+                .filter(|path| path.starts_with("ppt/slides/slide"))
+                .count(),
+            5
+        );
+        assert!(!visible.keys().any(|path| path.starts_with("ppt/notes")));
+        assert!(!visible["ppt/presentation.xml"].contains("notesMasterIdLst"));
+        assert!(visible.values().all(|part| !part.contains("Speaker")));
+    }
+
+    #[test]
+    fn rejects_empty_filtered_decks_and_pathological_xml_expansion() {
+        let mut doc = Document::new_docs().unwrap();
+        assert!(doc.export_pptx(false).is_err());
+        doc.edit(&[json!({"op":"add_slide","id":"hidden","hidden":true})])
+            .unwrap();
+        assert!(doc.export_pptx(true).is_err());
+        let dense = "&\n".repeat(32 * 1024);
+        doc.edit(
+            &[json!({"op":"set_slide","id":"hidden","layout":"two-column",
+            "body":dense,"secondary":dense})],
+        )
+        .unwrap();
+        assert!(
+            doc.export_pptx(false)
+                .unwrap_err()
+                .contains("per-part limit")
+        );
+    }
+}
