@@ -1,5 +1,7 @@
 //! Live group layout in the group's local coordinate space.
 
+use std::{collections::HashSet, ops::Range};
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -44,6 +46,24 @@ enum Align {
     End,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Lines {
+    #[default]
+    Packed,
+    Between,
+}
+
+impl Lines {
+    fn is_packed(&self) -> bool {
+        matches!(self, Self::Packed)
+    }
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Frame {
@@ -65,6 +85,12 @@ pub(super) struct Frame {
     hug_width: bool,
     #[serde(default)]
     hug_height: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wrap: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    line_gap: f64,
+    #[serde(default, skip_serializing_if = "Lines::is_packed")]
+    lines: Lines,
 }
 
 impl Frame {
@@ -73,12 +99,13 @@ impl Frame {
         if !valid_origin(self.x)
             || !valid_origin(self.y)
             || !valid_origin(self.gap)
+            || !valid_origin(self.line_gap)
             || self
                 .padding
                 .iter()
                 .any(|&edge| !(0.0..=MAX_DIMENSION).contains(&edge))
         {
-            return Err("frame origin, gap and padding must be within the coordinate limit, and padding must be nonnegative".into());
+            return Err("frame origin, gaps and padding must be within the coordinate limit, and padding must be nonnegative".into());
         }
         for (origin, size) in [(self.x, self.width), (self.y, self.height)] {
             if !(size > 0.0 && size <= MAX_DIMENSION && origin + size > origin) {
@@ -175,7 +202,11 @@ impl Document {
             return Ok(false);
         }
         let tree = LayoutTree::new(self)?;
-        let mut changed = false;
+        let wrapping = self
+            .groups
+            .iter()
+            .any(|group| group.frame.is_some_and(|frame| frame.wrap));
+        let mut changed = wrapping && self.settle_wrapped_sizes(&tree, work)?;
         for &index in &tree.order {
             if let Some(frame) = tree.hugged_frame(self, index, work)? {
                 self.groups[index].frame = Some(frame);
@@ -203,7 +234,54 @@ impl Document {
                 changed = true;
             }
         }
+        if wrapping {
+            tree.validate_layout(self, work)?;
+        }
         Ok(changed)
+    }
+
+    fn settle_wrapped_sizes(
+        &mut self,
+        tree: &LayoutTree,
+        work: &mut usize,
+    ) -> Result<bool, String> {
+        let mut first_sizes = Vec::new();
+        let mut seen = HashSet::new();
+        let mut changed = false;
+        // Each pass propagates intrinsic heights upward, then assigned
+        // widths downward. Apply positions once the size dependencies settle.
+        for _ in 0..128 {
+            let mut pass = false;
+            for &index in &tree.order {
+                if let Some(frame) = tree.hugged_frame(self, index, work)? {
+                    self.groups[index].frame = Some(frame);
+                    pass = true;
+                }
+            }
+            for &index in tree.order.iter().rev() {
+                for item in tree.plan(self, index, work)? {
+                    if item.needs_resize(self) {
+                        if seen.insert(item.node) {
+                            first_sizes.push((item.node, item.raw_dimensions(self)));
+                        }
+                        self.resize_frame_item(item.node, item.rule, item.dimensions)?;
+                        pass = true;
+                    }
+                }
+            }
+            if !pass {
+                for (node, initial) in first_sizes {
+                    if !std::iter::zip(initial, raw_dimensions(self, node))
+                        .all(|(a, b)| same_dimension(a, b))
+                    {
+                        tree.unlocked(self, node)?;
+                    }
+                }
+                return Ok(changed);
+            }
+            changed = true;
+        }
+        Err("wrapped frame layout did not converge; check nested fill and hug dependencies".into())
     }
 
     fn resize_frame_item(
@@ -252,21 +330,7 @@ impl Document {
             return Ok(());
         }
         let tree = LayoutTree::new(self)?;
-        let mut work = 0;
-        for &index in &tree.order {
-            if tree.hugged_frame(self, index, &mut work)?.is_some()
-                || tree
-                    .plan(self, index, &mut work)?
-                    .iter()
-                    .any(|item| !item.correct(self, item.extent))
-            {
-                return Err(format!(
-                    "stored frame {:?} has stale layout geometry",
-                    self.groups[index].id
-                ));
-            }
-        }
-        Ok(())
+        tree.validate_layout(self, &mut 0)
     }
 }
 
@@ -291,16 +355,24 @@ impl Placement {
             && (0..2).all(|axis| !self.rule.fill(axis) || size(extent)[axis] > 0.0)
     }
 
+    fn raw_dimensions(&self, document: &Document) -> [f64; 2] {
+        raw_dimensions(document, self.node)
+    }
+
     fn needs_resize(&self, document: &Document) -> bool {
-        let current = match self.node {
-            Node::Layer(index) => [document.layers[index].width, document.layers[index].height],
-            Node::Group(index) => document.groups[index]
-                .frame
-                .map_or([0.0; 2], |frame| [frame.width, frame.height]),
-        };
+        let current = self.raw_dimensions(document);
         (0..2).any(|axis| {
             self.rule.fill(axis) && !same_dimension(current[axis], self.dimensions[axis])
         })
+    }
+}
+
+fn raw_dimensions(document: &Document, node: Node) -> [f64; 2] {
+    match node {
+        Node::Layer(index) => [document.layers[index].width, document.layers[index].height],
+        Node::Group(index) => document.groups[index]
+            .frame
+            .map_or([0.0; 2], |frame| [frame.width, frame.height]),
     }
 }
 
@@ -316,6 +388,23 @@ struct Child {
 }
 
 impl LayoutTree {
+    fn validate_layout(&self, document: &Document, work: &mut usize) -> Result<(), String> {
+        for &index in &self.order {
+            if self.hugged_frame(document, index, work)?.is_some()
+                || self
+                    .plan(document, index, work)?
+                    .iter()
+                    .any(|item| !item.correct(document, item.extent))
+            {
+                return Err(format!(
+                    "stored frame {:?} has stale layout geometry",
+                    document.groups[index].id
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn new(document: &Document) -> Result<Self, String> {
         let hierarchy = Hierarchy::new(document)?;
         let members = document
@@ -468,11 +557,20 @@ impl LayoutTree {
                 + frame.gap * children.len().saturating_sub(1) as f64;
         }
         if frame.hug(cross) {
-            content[cross] = children
-                .iter()
-                .filter(|child| !child.rule.fill(cross))
-                .map(|child| child.dimensions[cross])
-                .fold(0.0, f64::max);
+            let lines = frame.ranges(&children);
+            content[cross] = if lines.len() > 1 {
+                lines
+                    .iter()
+                    .map(|line| line_cross(&children[line.clone()], cross))
+                    .sum::<f64>()
+                    + frame.line_gap * (lines.len() - 1) as f64
+            } else {
+                children
+                    .iter()
+                    .filter(|child| !child.rule.fill(cross))
+                    .map(|child| child.dimensions[cross])
+                    .fold(0.0, f64::max)
+            };
         }
         let padding = [
             frame.padding[1] + frame.padding[3],
@@ -505,99 +603,225 @@ impl LayoutTree {
             return Ok(Vec::new());
         };
         let mut children = self.children(document, index, work)?;
-        let main = frame.main();
-        let cross = 1 - main;
-        let starts = [frame.padding[3], frame.padding[0]];
-        let ends = [frame.padding[1], frame.padding[2]];
-        let [width, height] = [frame.width, frame.height];
-        let available = [width - starts[0] - ends[0], height - starts[1] - ends[1]];
-        let gaps = children.len().saturating_sub(1) as f64;
-        let fixed = children
-            .iter()
-            .filter(|child| !child.rule.fill(main))
-            .map(|child| child.dimensions[main])
-            .sum::<f64>();
-        let limits = children
-            .iter()
-            .filter(|child| child.rule.fill(main))
-            .map(|child| child.rule.limits(main))
-            .collect::<Vec<_>>();
-        if !limits.is_empty() {
-            *work += limits.len() * (1 + limits.len().ilog2() as usize);
-            if *work > MAX_WORK {
-                return Err("frame layout exceeds its geometry work budget".into());
-            }
-        }
-        let configured_gap = if matches!(
-            frame.justify,
-            Justify::Start | Justify::Center | Justify::End
-        ) {
-            frame.gap
+        let ranges = frame.ranges(&children);
+        let mut placements = Vec::with_capacity(children.len());
+        let (origin, available) = frame.space();
+        if ranges.len() <= 1 {
+            layout_line(
+                frame,
+                &mut children,
+                origin,
+                available,
+                &mut placements,
+                work,
+            )?;
         } else {
-            0.0
-        };
-        let level = shared_size(available[main] - fixed - configured_gap * gaps, &limits);
-        for child in &mut children {
-            for axis in [main, cross] {
-                if child.rule.fill(axis) {
-                    let amount = if axis == main { level } else { available[axis] };
-                    child.dimensions[axis] = filled(amount, child.rule.limits(axis))?;
+            let cross = 1 - frame.main();
+            let mut line_sizes = ranges
+                .iter()
+                .map(|range| line_cross(&children[range.clone()], cross))
+                .collect::<Vec<_>>();
+            let intervals = (ranges.len() - 1) as f64;
+            let mut sum = line_sizes.iter().sum::<f64>();
+            if matches!(frame.lines, Lines::Packed)
+                && !frame.hug(cross)
+                && children
+                    .iter()
+                    .all(|child| child.rule.fill(cross) && !child.rule.has_limits(cross))
+            {
+                let packed = sum + frame.line_gap * intervals;
+                if available[cross] > packed && !same_dimension(available[cross], packed) {
+                    let share = (available[cross] - packed) / line_sizes.len() as f64;
+                    for height in &mut line_sizes {
+                        *height += share;
+                    }
+                    sum = line_sizes.iter().sum();
                 }
             }
-        }
-        let total = children
-            .iter()
-            .map(|child| child.dimensions[main])
-            .sum::<f64>();
-        let content = total + frame.gap * gaps;
-        let extra = (available[main] - total).max(0.0);
-        let count = children.len().max(1) as f64;
-        let (offset, gap) = match frame.justify {
-            Justify::Start => (0.0, frame.gap),
-            Justify::Center => ((available[main] - content) * 0.5, frame.gap),
-            Justify::End => (available[main] - content, frame.gap),
-            Justify::Between => (0.0, if gaps > 0.0 { extra / gaps } else { 0.0 }),
-            Justify::Around => (extra / (2.0 * count), extra / count),
-            Justify::Evenly => (extra / (count + 1.0), extra / (count + 1.0)),
-        };
-        let origin = [frame.x + starts[0], frame.y + starts[1]];
-        let mut cursor = origin[main] + offset;
-        let mut placements = Vec::with_capacity(children.len());
-        for Child {
-            node,
-            extent,
-            dimensions,
-            rule,
-        } in children
-        {
-            let free = available[cross] - dimensions[cross];
-            let offset = match frame.align {
-                Align::Start => 0.0,
-                Align::Center => free / 2.0,
-                Align::End => free,
+            let gap = match frame.lines {
+                Lines::Packed => frame.line_gap,
+                Lines::Between => ((available[cross] - sum) / intervals).max(0.0),
             };
-            let mut min = origin;
-            min[main] = cursor;
-            min[cross] += offset;
-            let max = std::array::from_fn(|axis| min[axis] + dimensions[axis]);
-            if (0..2).any(|axis| {
-                !min[axis].is_finite()
-                    || !max[axis].is_finite()
-                    || (dimensions[axis] > 0.0 && min[axis] >= max[axis])
-            }) {
-                return Err("frame layout exceeds the numeric range".into());
+            let mut cursor =
+                origin[cross] + cross_offset(frame.align, available[cross] - sum - gap * intervals);
+            for (range, line_size) in ranges.into_iter().zip(line_sizes) {
+                let mut line_origin = origin;
+                let mut line_available = available;
+                line_origin[cross] = cursor;
+                line_available[cross] = line_size;
+                layout_line(
+                    frame,
+                    &mut children[range],
+                    line_origin,
+                    line_available,
+                    &mut placements,
+                    work,
+                )?;
+                cursor += line_size + gap;
             }
-            placements.push(Placement {
-                node,
-                extent,
-                target: Extent { min, max },
-                dimensions,
-                rule,
-            });
-            cursor += dimensions[main] + gap;
         }
         Ok(placements)
     }
+}
+
+impl Frame {
+    fn space(self) -> ([f64; 2], [f64; 2]) {
+        let [top, right, bottom, left] = self.padding;
+        (
+            [self.x + left, self.y + top],
+            [self.width - left - right, self.height - top - bottom],
+        )
+    }
+
+    fn ranges(self, children: &[Child]) -> Vec<Range<usize>> {
+        let mut lines = Vec::new();
+        if children.is_empty() {
+            return lines;
+        }
+        let main = self.main();
+        if !self.wrap || self.hug(main) {
+            lines.push(0..children.len());
+            return lines;
+        }
+        let (_, available) = self.space();
+        let gap = self.gap.max(0.0);
+        let (mut first, mut used) = (0, 0.0);
+        for (index, child) in children.iter().enumerate() {
+            let width = if child.rule.fill(main) {
+                child.rule.limits(main).0
+            } else {
+                child.dimensions[main]
+            };
+            let candidate = if index == first {
+                width
+            } else {
+                used + gap + width
+            };
+            if index > first
+                && candidate > available[main]
+                && !same_dimension(candidate, available[main])
+            {
+                lines.push(first..index);
+                first = index;
+                used = width;
+            } else {
+                used = candidate;
+            }
+        }
+        lines.push(first..children.len());
+        lines
+    }
+}
+
+fn line_cross(line: &[Child], axis: usize) -> f64 {
+    line.iter()
+        .filter(|child| !child.rule.fill(axis))
+        .map(|child| child.dimensions[axis])
+        .reduce(f64::max)
+        .unwrap_or_else(|| {
+            line.iter()
+                .map(|child| child.dimensions[axis])
+                .fold(0.0, f64::max)
+        })
+}
+
+fn cross_offset(align: Align, free: f64) -> f64 {
+    match align {
+        Align::Start => 0.0,
+        Align::Center => free / 2.0,
+        Align::End => free,
+    }
+}
+
+fn layout_line(
+    frame: Frame,
+    children: &mut [Child],
+    origin: [f64; 2],
+    available: [f64; 2],
+    placements: &mut Vec<Placement>,
+    work: &mut usize,
+) -> Result<(), String> {
+    let main = frame.main();
+    let cross = 1 - main;
+    let gaps = children.len().saturating_sub(1) as f64;
+    let fixed = children
+        .iter()
+        .filter(|child| !child.rule.fill(main))
+        .map(|child| child.dimensions[main])
+        .sum::<f64>();
+    let limits = children
+        .iter()
+        .filter(|child| child.rule.fill(main))
+        .map(|child| child.rule.limits(main))
+        .collect::<Vec<_>>();
+    if !limits.is_empty() {
+        *work += limits.len() * (1 + limits.len().ilog2() as usize);
+        if *work > MAX_WORK {
+            return Err("frame layout exceeds its geometry work budget".into());
+        }
+    }
+    let configured_gap = if matches!(
+        frame.justify,
+        Justify::Start | Justify::Center | Justify::End
+    ) {
+        frame.gap
+    } else {
+        0.0
+    };
+    let level = shared_size(available[main] - fixed - configured_gap * gaps, &limits);
+    for child in children.iter_mut() {
+        for axis in [main, cross] {
+            if child.rule.fill(axis) {
+                let amount = if axis == main { level } else { available[axis] };
+                child.dimensions[axis] = filled(amount, child.rule.limits(axis))?;
+            }
+        }
+    }
+    let total = children
+        .iter()
+        .map(|child| child.dimensions[main])
+        .sum::<f64>();
+    let content = total + frame.gap * gaps;
+    let extra = (available[main] - total).max(0.0);
+    let count = children.len().max(1) as f64;
+    let (offset, gap) = match frame.justify {
+        Justify::Start => (0.0, frame.gap),
+        Justify::Center => ((available[main] - content) * 0.5, frame.gap),
+        Justify::End => (available[main] - content, frame.gap),
+        Justify::Between => (0.0, if gaps > 0.0 { extra / gaps } else { 0.0 }),
+        Justify::Around => (extra / (2.0 * count), extra / count),
+        Justify::Evenly => (extra / (count + 1.0), extra / (count + 1.0)),
+    };
+    let mut cursor = origin[main] + offset;
+    for &Child {
+        node,
+        extent,
+        dimensions,
+        rule,
+    } in children.iter()
+    {
+        let offset = cross_offset(frame.align, available[cross] - dimensions[cross]);
+        let mut min = origin;
+        min[main] = cursor;
+        min[cross] += offset;
+        let max = std::array::from_fn(|axis| min[axis] + dimensions[axis]);
+        if (0..2).any(|axis| {
+            !min[axis].is_finite()
+                || !max[axis].is_finite()
+                || (dimensions[axis] > 0.0 && min[axis] >= max[axis])
+        }) {
+            return Err("frame layout exceeds the numeric range".into());
+        }
+        placements.push(Placement {
+            node,
+            extent,
+            target: Extent { min, max },
+            dimensions,
+            rule,
+        });
+        cursor += dimensions[main] + gap;
+    }
+    Ok(())
 }
 
 fn size(extent: Extent) -> [f64; 2] {
@@ -956,5 +1180,187 @@ mod tests {
                 .unwrap_err()
                 .contains("layer's origin")
         );
+    }
+
+    #[test]
+    fn wrap_retains_exact_fit_and_distributes_each_row_and_cross_block() {
+        let mut doc = Document::new(120, 80).unwrap();
+        doc.edit(&[
+            rect("a", 0.0, 0.0, 14.0, 8.0),
+            rect("b", 0.0, 0.0, 11.0, 4.0),
+            rect("c", 0.0, 0.0, 12.0, 6.0),
+            rect("d", 0.0, 0.0, 7.0, 10.0),
+            json!({"op":"group","id":"g","members":["a","b","c","d"]}),
+        ])
+        .unwrap();
+        for (lines, gap, expected) in [
+            (
+                "packed",
+                7.0,
+                [[12.0, 17.5], [26.0, 19.5], [12.0, 34.5], [30.0, 32.5]],
+            ),
+            (
+                "between",
+                7.0,
+                [[12.0, 11.0], [26.0, 13.0], [12.0, 41.0], [30.0, 39.0]],
+            ),
+            (
+                "packed",
+                -3.0,
+                [[12.0, 22.5], [26.0, 24.5], [12.0, 29.5], [30.0, 27.5]],
+            ),
+        ] {
+            doc.edit(&[json!({"op":"set_frame","id":"g","x":10,"y":8,"width":29,"height":45,
+                "padding":[3,2,4,2],"wrap":true,"line_gap":gap,"lines":lines,"align":"center","justify":"between"})]).unwrap();
+            assert_eq!(["a", "b", "c", "d"].map(|id| position(&doc, id)), expected);
+        }
+    }
+
+    #[test]
+    fn column_wrap_uses_signed_line_gap_and_keeps_oversized_singletons() {
+        let mut doc = scene();
+        doc.edit(&[
+            json!({"op":"ungroup","id":"g"}),
+            rect("c",0.0,0.0,8.0,5.0),
+            json!({"op":"group","id":"g","members":["a","b","c"]}),
+            json!({"op":"set_frame","id":"g","x":4,"y":6,"width":30,"height":10,"direction":"column",
+                   "gap":-1,"wrap":true,"line_gap":-2,"hug_width":true}),
+        ]).unwrap();
+        // The negative item gap does not pull b into a's line. It does
+        // apply between b and c after that second column has been packed.
+        assert_eq!(position(&doc, "a"), [4.0, 6.0]);
+        assert_eq!(position(&doc, "b"), [12.0, 6.0]);
+        assert_eq!(position(&doc, "c"), [12.0, 9.0]);
+        assert_eq!(saved_frame(&doc, "g")["width"], 16.0);
+        doc.edit(&[json!({"op":"set","id":"a","height":13})])
+            .unwrap();
+        assert_eq!(position(&doc, "a"), [4.0, 6.0]);
+        assert_eq!(position(&doc, "b"), [12.0, 6.0]);
+        assert_eq!(position(&doc, "c"), [12.0, 9.0]);
+    }
+
+    #[test]
+    fn wrap_uses_fill_minima_and_configured_gap_for_line_breaks_with_auto_justify() {
+        let mut doc = scene();
+        doc.edit(&[
+            json!({"op":"ungroup","id":"g"}),
+            rect("c",0.0,0.0,12.0,11.0),
+            json!({"op":"group","id":"g","members":["a","b","c"]}),
+            json!({"op":"set_frame","id":"g","x":0,"y":0,"width":30,"height":35,
+                   "gap":4,"wrap":true,"line_gap":1,"justify":"between","align":"end"}),
+            json!({"op":"set_frame_item","id":"a","fill_width":true,"min_width":14}),
+            json!({"op":"set_frame_item","id":"b","fill_width":true,"min_width":14,"fill_height":true}),
+        ]).unwrap();
+        assert_eq!(doc.bounds("a").unwrap().width, 30.0);
+        assert_eq!(doc.bounds("b").unwrap().width, 18.0);
+        assert_eq!(doc.bounds("b").unwrap().height, 11.0);
+        assert_eq!(position(&doc, "a"), [0.0, 15.0]);
+        assert_eq!(position(&doc, "b"), [0.0, 24.0]);
+        assert_eq!(position(&doc, "c"), [18.0, 24.0]);
+    }
+
+    #[test]
+    fn wrapped_inner_frame_settles_hug_height_after_parent_assigns_width() {
+        let mut doc = Document::new(120, 100).unwrap();
+        doc.edit(&[
+            rect("a", 0.0, 0.0, 10.0, 8.0),
+            rect("b", 0.0, 0.0, 10.0, 8.0),
+            rect("c", 0.0, 0.0, 10.0, 8.0),
+            rect("footer", 0.0, 0.0, 10.0, 5.0),
+            json!({"op":"group","id":"inner","members":["a","b","c"]}),
+            json!({"op":"group","id":"outer","members":["inner","footer"]}),
+            json!({"op":"set_frame","id":"inner","x":0,"y":0,"width":40,"height":10,
+                "gap":2,"line_gap":3,"wrap":true,"hug_height":true}),
+            json!({"op":"set_frame","id":"outer","x":10,"y":12,"width":50,"height":80,
+                "direction":"column","gap":4,"padding":[0,1,0,1],"justify":"center"}),
+            json!({"op":"set_frame_item","id":"inner","fill_width":true}),
+        ])
+        .unwrap();
+        assert_eq!(saved_frame(&doc, "inner")["height"], 8.0);
+        assert_eq!(position(&doc, "footer"), [11.0, 55.5]);
+        doc.edit(&[
+            json!({"op":"set_frame","id":"outer","x":10,"y":12,"width":24,"height":80,
+                "direction":"column","gap":4,"padding":[0,1,0,1],"justify":"center"}),
+        ])
+        .unwrap();
+        assert_eq!(saved_frame(&doc, "inner")["width"], 22.0);
+        assert_eq!(saved_frame(&doc, "inner")["height"], 19.0);
+        assert_eq!(position(&doc, "inner"), [11.0, 38.0]);
+        assert_eq!(position(&doc, "c"), [11.0, 49.0]);
+        assert_eq!(position(&doc, "footer"), [11.0, 61.0]);
+        let native = serde_json::to_value(&doc).unwrap();
+        let mut reopened: Document = serde_json::from_value(native).unwrap();
+        assert_eq!(reopened.inspect(), doc.inspect());
+        let layers_before = reopened.inspect()["layers"].clone();
+        reopened
+            .edit(&[json!({"op":"set","id":"footer","fill":"#008080"})])
+            .unwrap();
+        assert_eq!(reopened.inspect()["layers"], layers_before);
+    }
+
+    #[test]
+    fn wrap_defaults_and_hugged_main_preserve_old_single_line_layout() {
+        let mut doc = scene();
+        doc.edit(&[json!({"op":"set_frame","id":"g","x":2,"y":4,"width":5,"height":8})])
+            .unwrap();
+        let base = saved_frame(&doc, "g");
+        for key in ["wrap", "line_gap", "lines"] {
+            assert!(base.get(key).is_none());
+        }
+        let reference = doc.inspect();
+        for invalid in [
+            json!({"op":"set_frame","id":"g","x":2,"y":4,"width":5,"height":8,"wrap":null}),
+            json!({"op":"set_frame","id":"g","x":2,"y":4,"width":5,"height":8,"line_gap":4294967296_u64}),
+            json!({"op":"set_frame","id":"g","x":2,"y":4,"width":5,"height":8,"lines":"center"}),
+        ] {
+            assert!(
+                doc.edit(std::slice::from_ref(&invalid)).is_err(),
+                "{invalid}"
+            );
+            assert_eq!(doc.inspect(), reference);
+        }
+        doc.edit(&[
+            json!({"op":"set_frame","id":"g","x":2,"y":4,"width":5,"height":8,"gap":3,
+            "wrap":true,"line_gap":100,"lines":"between","hug_width":true,"hug_height":true}),
+        ])
+        .unwrap();
+        assert_eq!(doc.bounds("g").unwrap().width, 19.0);
+        assert_eq!(doc.bounds("g").unwrap().height, 8.0);
+        assert_eq!(position(&doc, "b"), [15.0, 4.0]);
+    }
+
+    #[test]
+    fn packed_all_cross_fill_distributes_positive_cross_space_without_shrinking() {
+        for (width, lines, expected) in [
+            (55, "packed", [94.0 / 3.0, 124.0 / 3.0, 106.0 / 3.0]),
+            (81, "packed", [59.5, 59.5, 53.5]),
+            (55, "between", [10.0, 20.0, 14.0]),
+        ] {
+            let mut doc = Document::new(130, 160).unwrap();
+            doc.edit(&[
+                rect("a",0.0,0.0,30.0,10.0),rect("b",0.0,0.0,14.0,20.0),rect("c",0.0,0.0,23.0,14.0),
+                json!({"op":"group","id":"g","members":["a","b","c"]}),
+                json!({"op":"set_frame","id":"g","x":0,"y":0,"width":width,"height":130,
+                    "padding":[4,6,8,10],"gap":7,"line_gap":5,"wrap":true,"lines":lines,"align":"center"}),
+                json!({"op":"set_frame_item","id":"a","fill_height":true}),
+                json!({"op":"set_frame_item","id":"b","fill_height":true}),
+                json!({"op":"set_frame_item","id":"c","fill_height":true}),
+            ]).unwrap();
+            for (id, height) in ["a", "b", "c"].into_iter().zip(expected) {
+                let actual = doc.bounds(id).unwrap().height;
+                assert!(
+                    (height - actual).abs() < 1e-8,
+                    "{width} {lines} {id} {actual}"
+                );
+            }
+            let loaded: Document =
+                serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+            assert_eq!(loaded.inspect(), doc.inspect());
+            doc.edit(&[json!({"op":"set_frame","id":"g","x":0,"y":0,"width":width,"height":16,
+                "padding":[4,6,8,10],"gap":7,"line_gap":5,"wrap":true,"lines":lines,"align":"center"})]).unwrap();
+            for (id, height) in ["a", "b", "c"].into_iter().zip(expected) {
+                assert!((height - doc.bounds(id).unwrap().height).abs() < 1e-8);
+            }
+        }
     }
 }

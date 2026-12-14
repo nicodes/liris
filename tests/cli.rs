@@ -13636,3 +13636,83 @@ fn canvas_frame_item_patches_fill_limits_and_absolute_history() {
         true
     );
 }
+
+#[test]
+fn canvas_wrap_row_patches_signed_line_gap_and_undoes() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "120", "--height", "100"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"create","id":"first","kind":"rectangle","x":0,"y":0,"width":20,"height":10},
+        {"op":"create","id":"second","kind":"rectangle","x":0,"y":0,"width":20,"height":10},
+        {"op":"create","id":"third","kind":"rectangle","x":0,"y":0,"width":20,"height":10}
+    ]"#,
+    ]);
+    assert_eq!(
+        canvas(&["describe", "add-frame"])["frame"]["default_layout"]["wrap"],
+        false
+    );
+    canvas(&[
+        "add-frame",
+        PROJECT,
+        "cards",
+        "first",
+        "second",
+        "third",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "42",
+        "--height",
+        "40",
+        "--wrap",
+        "true",
+        "--gap",
+        "2",
+        "--line-gap",
+        "3",
+        "--lines",
+        "packed",
+        "--if-revision",
+        "1",
+    ]);
+    let y = || workspace.ok(&["bounds", PROJECT, "third"])["y"].as_f64();
+    assert_eq!(y(), Some(13.0));
+    canvas(&[
+        "set-frame",
+        PROJECT,
+        "cards",
+        "--line-gap",
+        "-2",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(y(), Some(8.0));
+    let patched = canvas(&["inspect", PROJECT, "cards"]);
+    assert_eq!(patched["frame"]["wrap"], true);
+    assert_eq!(
+        patched["frame"]["lines"].as_str().unwrap_or("packed"),
+        "packed"
+    );
+    assert_eq!(patched["frame"]["width"].as_f64(), Some(42.0));
+    for flags in [
+        vec!["--wrap", "yes"],
+        vec!["--lines", "stretch"],
+        vec!["--line-gap", "NaN"],
+        vec!["--line-gap", "4", "--if-revision", "2"],
+    ] {
+        let mut args = vec!["set-frame", PROJECT, "cards"];
+        args.extend(flags);
+        workspace.workspace_fails("canvas", &args);
+    }
+    assert_eq!(canvas(&["inspect", PROJECT, "cards"]), patched);
+    canvas(&["undo", PROJECT]);
+    assert_eq!(y(), Some(13.0));
+    canvas(&["redo", PROJECT]);
+    assert_eq!(y(), Some(8.0));
+}

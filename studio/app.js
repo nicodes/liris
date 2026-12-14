@@ -1108,15 +1108,17 @@ const canvasFrameChoices = {
   direction: [['row','Row'],['column','Column']],
   justify: [['start','Start'],['center','Center'],['end','End'],['between','Space between'],['around','Space around'],['evenly','Space evenly']],
   align: [['start','Start'],['center','Center'],['end','End']],
+  lines: [['packed','Packed'],['between','Space between']],
 }
+const canvasFrameWrapDefaults = {wrap:false,line_gap:0,lines:'packed'}
 const canvasFrameShape = group => {
   const direct = group?.frame
   if (!direct) {
     const [x,y,width,height] = canvasFrameBounds(group?.members ?? [], group?.id)
     return {x,y,width,height,gap:0,direction:'row',justify:'start',align:'start',
-      hug_width:false,hug_height:false,top:0,right:0,bottom:0,left:0}
+      hug_width:false,hug_height:false,top:0,right:0,bottom:0,left:0,...canvasFrameWrapDefaults}
   }
-  return {...direct, ...Object.fromEntries(canvasFrameEdges.map((edge,index) => [edge,direct.padding?.[index] ?? 0]))}
+  return {...canvasFrameWrapDefaults,...direct, ...Object.fromEntries(canvasFrameEdges.map((edge,index) => [edge,direct.padding?.[index] ?? 0]))}
 }
 
 function canvasFrameBounds(ids, parent) {
@@ -1358,13 +1360,23 @@ function missingCanvasFrameItemDrafts() {
   })
 }
 
+const canvasFrameLineGapLabel = values => values.direction === 'column' ? 'Column gap (px)' : 'Row gap (px)'
+
+function canvasFrameWrapHint(values) {
+  if (!values.wrap) return ''
+  if (values.direction === 'column' ? values.hug_height : values.hug_width) {
+    return values.direction === 'column' ? 'Use a fixed height to wrap into columns.' : 'Use a fixed width to wrap into rows.'
+  }
+  return ''
+}
+
 function canvasFrameInspector(group) {
   const draft = canvasFrameDrafts.get(group.id), saved = canvasFrameShape(group)
   const values = {...saved,...draft?.fields}
   const locked = lockedNodes.has(group.id), stale = draft && draft.revision !== doc.revision
-  const number = (name,label,min) => `<label class="canvas-frame-field">${label}
+  const number = (name,label,min) => `<label class="canvas-frame-field"><span id="canvas-frame-${name}-label">${label}</span>
     <input id="canvas-frame-${name}" name="${name}" type="number" step="any" ${min === undefined ? '' : `min="${min}"`}
-      value="${escape(values[name])}" ${values['hug_'+name] ? 'readonly' : ''} required></label>`
+      value="${escape(values[name])}" ${values['hug_'+name] ? 'readonly' : ''} ${name === 'line_gap' ? 'placeholder="0"' : 'required'}></label>`
   const select = (name,label) => `<label class="canvas-frame-field">${label}<select id="canvas-frame-${name}" name="${name}">
     ${canvasFrameChoices[name].map(([key,text])=>`<option value="${key}" ${values[name]===key?'selected':''}>${text}</option>`).join('')}</select></label>`
   const size = (axis,label) => `<div class="canvas-frame-size">${number(axis,label,0)}
@@ -1390,9 +1402,16 @@ function canvasFrameInspector(group) {
         </div>
         <div class="canvas-frame-section" role="group" aria-label="Spacing and padding">
           <h4>Spacing</h4>
-          <div class="canvas-frame-gap">${number('gap','Gap (px)')}
+          <div class="canvas-frame-gap">${number('gap','Item gap (px)')}
             <p class="muted" id="canvas-frame-gap-hint" ${canvasFrameGapHint(values) ? '' : 'hidden'}>${canvasFrameGapHint(values)}</p>
           </div>
+          <label class="canvas-frame-wrap"><input id="canvas-frame-wrap" name="wrap" type="checkbox"
+            aria-controls="canvas-frame-wrap-settings" ${values.wrap ? 'checked' : ''}> Wrap items</label>
+          <fieldset id="canvas-frame-wrap-settings" ${values.wrap ? '' : 'hidden disabled'} aria-label="Wrapping settings">
+            ${number('line_gap',canvasFrameLineGapLabel(values))}
+            ${select('lines','Line distribution')}
+          </fieldset>
+          <p class="muted" id="canvas-frame-wrap-hint" ${canvasFrameWrapHint(values) ? '' : 'hidden'}>${canvasFrameWrapHint(values)}</p>
           <h4 class="canvas-frame-padding-title">Padding</h4>
           <div class="canvas-frame-padding" role="group" aria-label="Padding in pixels">
             ${canvasFrameEdges.map(edge=>number(edge,edge[0].toUpperCase()+edge.slice(1),0)).join('')}
@@ -1406,7 +1425,7 @@ function canvasFrameInspector(group) {
         </div>
       </fieldset>
       <p id="canvas-frame-status" class="muted" role="status" ${stale || locked || canvasFrameError ? '' : 'hidden'}>${escape(canvasFrameError || (stale
-        ? `The project changed. Saved layout is ${saved.direction}, ${saved.width} × ${saved.height} px, gap ${saved.gap} px.`
+        ? `The project changed. Saved layout is ${saved.direction}, ${saved.width} × ${saved.height} px, gap ${saved.gap} px. ${saved.wrap ? `Wrap is on with a line gap of ${saved.line_gap} px.` : 'Wrap is off.'}`
         : locked ? 'Unlock the group and its items to edit layout.' : ''))}</p>
     </form>
   </section>`
@@ -1416,11 +1435,14 @@ function canvasFramePayload(id, values) {
   const number = name => values[name] === '' ? NaN : Number(values[name])
   const dimensions = ['x','y','width','height','gap'].map(number)
   const padding = canvasFrameEdges.map(number)
-  if (!dimensions.every(Number.isFinite) || dimensions[2] <= 0 || dimensions[3] <= 0 ||
+  const wrap = values.wrap ?? false
+  const lineGap = values.line_gap == null || values.line_gap === '' ? 0 : number('line_gap')
+  if (!Number.isFinite(lineGap) || !dimensions.every(Number.isFinite) || dimensions[2] <= 0 || dimensions[3] <= 0 ||
     !padding.every(value => Number.isFinite(value) && value >= 0)) return null
   const [x,y,width,height,gap] = dimensions
   return {op:'set_frame',id,x,y,width,height,gap,direction:values.direction,padding,
-    justify:values.justify,align:values.align,hug_width:values.hug_width,hug_height:values.hug_height}
+    justify:values.justify,align:values.align,hug_width:values.hug_width,hug_height:values.hug_height,
+    wrap,line_gap:lineGap,lines:values.lines ?? 'packed'}
 }
 
 function rememberCanvasFrame(field) {
@@ -1429,7 +1451,8 @@ function rememberCanvasFrame(field) {
   const {id,revision} = form.dataset, group = groups.get(id)
   if (!group || lockedNodes.has(id) || busy) return true
   const draft = canvasFrameDrafts.get(id) ?? {revision:Number(revision),fields:{}}
-  draft.fields[field.name] = field.name.startsWith('hug_') ? field.value === 'true' : field.value
+  draft.fields[field.name] = field.name === 'wrap' ? field.checked
+    : field.name.startsWith('hug_') ? field.value === 'true' : field.value
   canvasFrameDrafts.set(id,draft)
   canvasFrameError = ''
   if (draft.revision === doc.revision) {
@@ -1439,9 +1462,15 @@ function rememberCanvasFrame(field) {
   $('#canvas-frame-discard').hidden = false
   if ($('#canvas-frame-clear')) $('#canvas-frame-clear').disabled = true
   if (field.name.startsWith('hug_')) form.elements[field.name.slice(4)].readOnly = field.value === 'true'
-  const hint = $('#canvas-frame-gap-hint')
-  hint.textContent = canvasFrameGapHint({direction:'row',...group.frame,...draft.fields})
+  const values = {direction:'row',...canvasFrameWrapDefaults,...group.frame,...draft.fields}
+  const hint = $('#canvas-frame-gap-hint'), wrapHint = $('#canvas-frame-wrap-hint')
+  hint.textContent = canvasFrameGapHint(values)
   hint.hidden = !hint.textContent
+  const settings = $('#canvas-frame-wrap-settings')
+  settings.hidden = settings.disabled = !values.wrap
+  $('#canvas-frame-line_gap-label').textContent = canvasFrameLineGapLabel(values)
+  wrapHint.textContent = canvasFrameWrapHint(values)
+  wrapHint.hidden = !wrapHint.textContent
   return true
 }
 
@@ -1460,7 +1489,7 @@ function applyCanvasFrame(form) {
   const draft = canvasFrameDrafts.get(group.id)
   const change = canvasFramePayload(group.id,{...canvasFrameShape(group),...draft?.fields})
   if (!change) {
-    canvasFrameError = 'Enter positive dimensions, finite coordinates and gap, and nonnegative padding.'
+    canvasFrameError = 'Enter positive dimensions, finite coordinates and gaps, and nonnegative padding.'
     panels()
     return
   }
@@ -16461,7 +16490,7 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
-const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input, textarea, select:not(#video-link-clip,#canvas-frame-item-member)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
+const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input:not(#canvas-frame-wrap), textarea, select:not(#video-link-clip,#canvas-frame-item-member,#canvas-frame-lines)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
 
 async function refresh() {
   if (busy || drag || videoPathDrag || polling || document.hidden || editingField()) return

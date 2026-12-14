@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 822dd5bde240e89cd48e4401be196db828b905ba57fb7ffdfe1d9c388e56d40a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1945ca54dc95426c91438ccbf6e487af7fad18132edd7d2a1d2ed316bc0e4b71 -->
 
 # Liris
 
@@ -223,6 +223,25 @@ Fill works on rectangles, ellipses and nested frames with translation only. A ne
 Fixed gaps reserve space before distribution. Automatic spacing divides the space left after sizing. Each filled axis accepts a nonnegative minimum and a positive maximum. Use `none` to remove a limit. Turning off Fill clears limits on that axis. When switching a stretching item to absolute positioning, also turn off its filled axes.
 
 `set-frame-item` edits individual settings. Batch changes use `set_frame_item` to replace settings and `clear_frame_item` to remove them. Both accept `@selection` for the selected child. Use `liris canvas describe set-frame-item` for an example.
+
+### Wrap a frame into rows or columns
+
+Choose **Wrap items** in the Frame inspector. A row needs a fixed width to break into multiple rows. A column needs a fixed height to break into multiple columns. Set the other dimension to **Hug** to fit the resulting lines.
+
+This example returns the last block to the flow and wraps the three blocks from the previous example. Widen the frame to bring them back to one row.
+
+```sh
+liris canvas clear-frame-item row.json end
+liris canvas clear-frame-item row.json middle
+liris canvas set-frame row.json tiles --width 204 --wrap true --line-gap 8 --lines packed --hug-height true
+liris canvas render row.json wrapped.png
+liris canvas set-frame row.json tiles --width 340
+liris draw bounds row.json tiles
+```
+
+Each line takes as many items as will fit, in layer order. Filled items count at their minimum size when choosing line breaks. A negative item gap overlaps neighbors after the breaks are chosen. A single oversized item can overflow. Each line distributes its own spare space.
+
+With `--lines packed`, `--line-gap` sets the distance between rows or columns. Negative values overlap them. With `--lines between`, available space spreads the lines apart. Alignment positions the block of lines and the items within each line. Use `--wrap false` to return to a single line without clearing the saved line settings.
 
 ## Combine two shapes
 

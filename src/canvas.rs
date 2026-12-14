@@ -153,6 +153,9 @@ pub(super) const FRAME_FLAGS: &[(&str, &str)] = &[
     ("height", "positive-number"),
     ("direction", "row|column"),
     ("gap", "number"),
+    ("wrap", "true|false"),
+    ("line-gap", "number"),
+    ("lines", "packed|between"),
     ("padding", "number-or-top,right,bottom,left"),
     ("justify", "start|center|end|between|around|evenly"),
     ("align", "start|center|end"),
@@ -165,13 +168,14 @@ pub(super) fn frame_help() -> Value {
         "state":"groups[].frame",
         "geometry":"Frame x, y, width and height are expressed in group-local coordinates. Negative gap overlaps items. Padding is nonnegative.",
         "selection":"For set-frame and clear-frame, @selection targets the selected layer's direct parent.",
-        "default_layout":{"direction":"row","gap":0,"padding":[0,0,0,0],"justify":"start","align":"start","hug_width":false,"hug_height":false},
+        "default_layout":{"direction":"row","gap":0,"padding":[0,0,0,0],"justify":"start","align":"start","hug_width":false,"hug_height":false,"wrap":false,"line_gap":0,"lines":"packed"},
         "options":{
             "direction":["row","column"],"justify":["start","center","end","between","around","evenly"],
-            "align":["start","center","end"],"padding_order":["top","right","bottom","left"]
+            "align":["start","center","end"],"lines":["packed","between"],"padding_order":["top","right","bottom","left"]
         },
+        "wrapping":"Fixed main dimensions wrap greedily using a nonnegative gap for line breaks. A hugged main axis stays on one line. Line gap can be negative. Between spreads extra cross-axis space between lines; align positions lines and items within a line.",
         "apply":"set_frame replaces the layout. Include all four geometry fields. clear_frame removes the layout and preserves the current positions.",
-        "set_example":{"op":"set_frame","id":"cards","x":32,"y":24,"width":320,"height":80,"direction":"row","padding":[8,12,8,12],"gap":16}
+        "set_example":{"op":"set_frame","id":"cards","x":32,"y":24,"width":320,"height":80,"direction":"row","padding":[8,12,8,12],"gap":16,"wrap":true,"line_gap":12,"lines":"packed"}
     })
 }
 
@@ -219,7 +223,7 @@ fn frame_edit(id: &str, flags: &[String], saved: Option<&Value>) -> Result<Value
         let flag = pair[0].as_str();
         let value = pair[1].as_str();
         let parsed = match flag {
-            "--x" | "--y" | "--gap" => json!(frame_number(value)?),
+            "--x" | "--y" | "--gap" | "--line-gap" => json!(frame_number(value)?),
             "--width" | "--height" => {
                 let number = frame_number(value)?;
                 if number <= 0.0 {
@@ -238,7 +242,8 @@ fn frame_edit(id: &str, flags: &[String], saved: Option<&Value>) -> Result<Value
                 json!(value)
             }
             "--align" if matches!(value, "start" | "center" | "end") => json!(value),
-            "--hug-width" | "--hug-height" => json!(
+            "--lines" if matches!(value, "packed" | "between") => json!(value),
+            "--hug-width" | "--hug-height" | "--wrap" => json!(
                 value
                     .parse::<bool>()
                     .map_err(|_| format!("{flag} requires true or false"))?

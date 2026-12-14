@@ -50,6 +50,11 @@ impl FrameItem {
         (min.unwrap_or(0.0), max.unwrap_or(MAX_DIMENSION))
     }
 
+    pub(super) fn has_limits(self, axis: usize) -> bool {
+        let (min, max) = self.options(axis);
+        min.is_some() || max.is_some()
+    }
+
     fn options(self, axis: usize) -> (Option<f64>, Option<f64>) {
         [
             (self.min_width, self.max_width),

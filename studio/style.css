@@ -1762,3 +1762,9 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #canvas-frame-item-hint,#canvas-frame-item-status{font-size:10px;line-height:1.35;margin:7px 0 0}
 .canvas-frame-items input[type=number]{appearance:textfield}
 .canvas-frame-items input[type=number]::-webkit-inner-spin-button{appearance:none}
+
+.canvas-frame-wrap{display:flex;align-items:center;gap:6px;margin:8px 0 5px;font-size:11px}
+#canvas-frame-form #canvas-frame-wrap{width:auto;margin:0;accent-color:var(--primary)}
+#canvas-frame-wrap-settings{display:grid;grid-template-columns:minmax(52px,.65fr) minmax(108px,1.35fr);gap:6px}
+#canvas-frame-wrap-settings[hidden]{display:none}
+#canvas-frame-wrap-hint{font-size:10px;line-height:1.35;margin:5px 0 0}

@@ -902,9 +902,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 option(name, kind, adding && matches!(*name, "x" | "y" | "width" | "height"))
             }).collect();
             let syntax = if adding {
-                "ID MEMBER... --x X --y Y --width W --height H [--direction DIR] [--gap N] [--padding N|T,R,B,L] [--justify MODE] [--align MODE] [--hug-width BOOL] [--hug-height BOOL]"
+                "ID MEMBER... --x X --y Y --width W --height H [--direction DIR] [--gap N] [--padding N|T,R,B,L] [--justify MODE] [--align MODE] [--hug-width BOOL] [--hug-height BOOL] [--wrap BOOL] [--line-gap N] [--lines packed|between]"
             } else {
-                "ID [--x X] [--y Y] [--width W] [--height H] [--direction DIR] [--gap N] [--padding N|T,R,B,L] [--justify MODE] [--align MODE] [--hug-width BOOL] [--hug-height BOOL]"
+                "ID [--x X] [--y Y] [--width W] [--height H] [--direction DIR] [--gap N] [--padding N|T,R,B,L] [--justify MODE] [--align MODE] [--hug-width BOOL] [--hug-height BOOL] [--wrap BOOL] [--line-gap N] [--lines packed|between]"
             };
             let example = if adding {
                 "drawing.json cards first second --x 32 --y 24 --width 320 --height 80 --gap 16"
