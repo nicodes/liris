@@ -917,7 +917,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "set-frame-item" => (
             vec![argument("child", "frame-child-id-or-selection", true)],
             canvas::FRAME_ITEM_FLAGS.iter().map(|(name, kind)| option(name, kind, false)).collect(),
-            "CHILD_ID [--fill-width BOOL] [--fill-height BOOL] [--min-width N|none] [--max-width N|none] [--min-height N|none] [--max-height N|none] [--absolute BOOL]",
+            "CHILD_ID [--fill-width BOOL] [--fill-height BOOL] [--min-width N|none] [--max-width N|none] [--min-height N|none] [--max-height N|none] [--absolute BOOL] [--column N|auto] [--row N|auto] [--column-span N] [--row-span N] [--horizontal start|center|end|auto] [--vertical start|center|end|auto]",
             "drawing.json card --fill-width true --min-width 40 --max-width 160".into(),
         ),
         "clear-frame-item" => (

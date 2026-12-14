@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 48e65e97c533afde3a7ac22a4a668b456702f8a72550b7b46748736ca9dca764 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a9b98702bb73402ed985a623d6ffbc9a8b3ff3410c15dc072d6a1f06347f747e -->
 
 # Liris
 
@@ -245,7 +245,7 @@ With `--lines packed`, `--line-gap` sets the distance between rows or columns. N
 
 ### Arrange items in a grid
 
-Select the frame in **Layers**, set **Direction** to **Grid** and choose the number of columns and rows. The first visible item in paint order starts at the top left. Each row fills from left to right. If necessary, the frame adds rows below the configured rows. Hidden items, clip masks and absolute items leave their cells available to other children.
+Select the frame in **Layers**, set **Direction** to **Grid** and choose the number of columns and rows. With automatic placement, the first visible item in paint order starts at the top left. Each row fills from left to right. If necessary, the frame adds rows below the configured rows. Hidden items, clip masks and absolute items leave their cells available to other children.
 
 Use the existing `tiles` group. Give the first column its content width, keep the second at 100 pixels and let the third take the remaining space. Then switch to proportional widths and stretch the last block inside its cell.
 
@@ -262,6 +262,23 @@ liris canvas render row.json weighted.png
 In **Custom track sizes**, enter one value per column or row, separated by spaces or commas. Leave the field empty for equal sizes. A positive number sets a pixel size. An `auto` track fits the largest item on that axis. Items set to Fill contribute their minimum. After fixed sizes, automatic sizes and gaps, the remaining space is shared by weight. A `2fr` track receives twice the space of a `1fr` track. On a hugged axis weighted tracks fit their contents. A cell can be smaller than its artwork.
 
 Use `--columns` and `--rows` for 1 to 128 configured tracks per axis. Each defaults to two. Supplying a count alone restores equal sizing on that axis. A comma-separated list for `--column-tracks` or `--row-tracks` sets the count automatically. Use `none` for equal sizing without changing the count. The grid uses `--gap` between columns and `--line-gap` between rows. Choose `start`, `center` or `end` with `--justify` for horizontal and `--align` for vertical alignment within each cell.
+
+### Position an item in a grid
+
+In a grid frame’s item controls, choose a child and use **Grid placement**. Studio counts from 1. The CLI and JSON count from 0 through 127. Leave a position blank in Studio or use `auto` in the CLI to let the grid choose it. Each span counts tracks, from 1 through 128.
+
+Pin the last block across the first two columns. Its saved Fill setting stretches it across both cells and the gap. Then return it to automatic placement.
+
+```sh
+liris canvas set-frame row.json tiles --hug-height true
+liris canvas set-frame-item row.json end --column 0 --row 0 --column-span 2 --vertical end
+liris canvas render row.json pinned.png
+liris canvas set-frame-item row.json end --column auto --row auto --column-span 1 --vertical auto
+```
+
+Items with both coordinates set reserve space first and may overlap. With only a column set, the grid searches down that column for room. With only a row set, it tries each column in order and falls back to the first column if the row is full. Column positions and spans clamp to fit. Rows can extend the grid.
+
+Use `--row-span` to cover multiple rows. Set `--horizontal` or `--vertical` to `start`, `center` or `end` to align within the whole span. Use `auto` to inherit the frame’s alignment again. Grid settings stay saved when an item becomes absolute or the frame switches to rows or columns.
 
 ## Combine two shapes
 

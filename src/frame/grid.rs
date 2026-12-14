@@ -1,5 +1,7 @@
 //! Row-major Canvas grid tracks and cell placement.
 
+mod cells;
+
 use super::{
     Align, Child, Frame, Justify, MAX_DIMENSION, MAX_WORK, Placement, cross_offset, filled,
 };
@@ -84,69 +86,105 @@ pub(super) fn validate(frame: &Frame) -> Result<(), String> {
     Ok(())
 }
 
+fn charge(work: &mut usize, cost: usize) -> Result<(), String> {
+    *work += cost;
+    if *work > MAX_WORK {
+        return Err("frame layout exceeds its geometry work budget".into());
+    }
+    Ok(())
+}
+
 pub(super) fn sizes(
     frame: &Frame,
     children: &[Child],
     work: &mut usize,
 ) -> Result<[Vec<f64>; 2], String> {
+    let (cells, rows) = cells::place(children, usize::from(frame.columns), work)?;
+    track_sizes(frame, children, &cells, rows, work)
+}
+
+fn track_sizes(
+    frame: &Frame,
+    children: &[Child],
+    cells: &[cells::Cell],
+    rows: usize,
+    work: &mut usize,
+) -> Result<[Vec<f64>; 2], String> {
     let columns = usize::from(frame.columns);
-    let rows = usize::from(frame.rows).max(children.len().div_ceil(columns));
-    *work += columns + rows + children.len();
-    if *work > MAX_WORK {
-        return Err("frame layout exceeds its geometry work budget".into());
-    }
-    let mut intrinsic = [vec![0.0_f64; columns], vec![0.0_f64; rows]];
-    for (index, child) in children.iter().enumerate() {
-        for (axis, track) in [index % columns, index / columns].into_iter().enumerate() {
-            let size = if child.rule.fill(axis) {
-                child.rule.limits(axis).0
-            } else {
-                child.dimensions[axis]
-            };
-            intrinsic[axis][track] = intrinsic[axis][track].max(size);
-        }
-    }
+    let rows = usize::from(frame.rows).max(rows);
+    charge(work, columns + rows + children.len())?;
+    let mut sizes = [vec![0.0_f64; columns], vec![0.0_f64; rows]];
     let (_, available) = frame.space();
-    for (axis, axis_sizes) in intrinsic.iter_mut().enumerate() {
+    for (axis, axis_sizes) in sizes.iter_mut().enumerate() {
         let tracks = if axis == 0 {
             &frame.column_tracks
         } else {
             &frame.row_tracks
         };
         let hug = frame.hug(axis);
-        let gap = if axis == 0 { frame.gap } else { frame.line_gap };
         let track_at = |index| tracks.get(index).copied().unwrap_or(Track::Fraction(1.0));
-        let mut max_weight = 0.0_f64;
-        let mut occupied = 0.0;
+        let auto = |index| match track_at(index) {
+            Track::Auto => true,
+            Track::Fraction(_) => hug,
+            Track::Fixed(_) => false,
+        };
+        let fraction = |index| match track_at(index) {
+            Track::Fraction(weight) if !hug => weight,
+            _ => 0.0,
+        };
         for (index, size) in axis_sizes.iter_mut().enumerate() {
-            match track_at(index) {
-                Track::Fixed(px) => *size = px,
-                Track::Auto => {}
-                Track::Fraction(weight) if !hug => {
-                    *size = 0.0;
-                    max_weight = max_weight.max(weight);
-                }
-                Track::Fraction(_) => {}
+            if let Track::Fixed(px) = track_at(index) {
+                *size = px;
             }
-            occupied += *size;
         }
+        let intrinsic = |child: &Child| {
+            if child.rule.fill(axis) {
+                child.rule.limits(axis).0
+            } else {
+                child.dimensions[axis]
+            }
+        };
+        for (child, cell) in children.iter().zip(cells) {
+            let range = cell.tracks(axis);
+            if range.len() == 1 && auto(range.start) {
+                axis_sizes[range.start] = axis_sizes[range.start].max(intrinsic(child));
+            }
+        }
+        for (child, cell) in children.iter().zip(cells) {
+            let range = cell.tracks(axis);
+            if range.len() <= 1 {
+                continue;
+            }
+            charge(work, range.len())?;
+            if range.clone().any(|index| fraction(index) > 0.0) {
+                continue;
+            }
+            let count = range.clone().filter(|&index| auto(index)).count();
+            if count == 0 {
+                continue;
+            }
+            let used =
+                axis_sizes[range.clone()].iter().sum::<f64>() + gap_sum(frame, axis, range.len());
+            let extra = (intrinsic(child) - used).max(0.0) / count as f64;
+            for index in range.filter(|&index| auto(index)) {
+                axis_sizes[index] += extra;
+            }
+        }
+        let max_weight = (0..axis_sizes.len()).map(fraction).fold(0.0_f64, f64::max);
         if max_weight > 0.0 {
-            let weight = |index| match track_at(index) {
-                Track::Fraction(weight) => weight / max_weight,
-                _ => 0.0,
-            };
+            let weight = |index| fraction(index) / max_weight;
             let total = (0..axis_sizes.len()).map(weight).sum::<f64>();
+            let occupied = axis_sizes.iter().sum::<f64>();
             let remaining =
-                (available[axis] - occupied - gap * axis_sizes.len().saturating_sub(1) as f64)
-                    .max(0.0);
+                (available[axis] - occupied - gap_sum(frame, axis, axis_sizes.len())).max(0.0);
             for (index, size) in axis_sizes.iter_mut().enumerate() {
-                if matches!(track_at(index), Track::Fraction(_)) {
+                if fraction(index) > 0.0 {
                     *size = remaining * (weight(index) / total);
                 }
             }
         }
     }
-    Ok(intrinsic)
+    Ok(sizes)
 }
 
 pub(super) fn gap_sum(frame: &Frame, axis: usize, tracks: usize) -> f64 {
@@ -159,7 +197,8 @@ pub(super) fn plan(
     children: &[Child],
     work: &mut usize,
 ) -> Result<Vec<Placement>, String> {
-    let sizes = sizes(frame, children, work)?;
+    let (cells, rows) = cells::place(children, usize::from(frame.columns), work)?;
+    let sizes = track_sizes(frame, children, &cells, rows, work)?;
     let (origin, _) = frame.space();
     let horizontal = match frame.justify {
         Justify::Center => Align::Center,
@@ -178,17 +217,22 @@ pub(super) fn plan(
             })
             .collect::<Vec<_>>()
     });
-    let columns = usize::from(frame.columns);
     children
         .iter()
-        .enumerate()
-        .map(|(index, child)| {
-            let indices = [index % columns, index / columns];
+        .zip(cells)
+        .map(|(child, cell)| {
             let mut dimensions = child.dimensions;
             let mut min = [0.0; 2];
-            for (axis, align) in [horizontal, frame.align].into_iter().enumerate() {
-                let track = indices[axis];
-                let size = sizes[axis][track];
+            let alignment = [
+                child.rule.horizontal.unwrap_or(horizontal),
+                child.rule.vertical.unwrap_or(frame.align),
+            ];
+            for (axis, align) in alignment.into_iter().enumerate() {
+                let tracks = cell.tracks(axis);
+                charge(work, tracks.len())?;
+                let track = tracks.start;
+                let size =
+                    gap_sum(frame, axis, tracks.len()) + sizes[axis][tracks].iter().sum::<f64>();
                 if child.rule.fill(axis) {
                     dimensions[axis] = filled(size, child.rule.limits(axis))?;
                 }

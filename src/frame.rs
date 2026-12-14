@@ -39,7 +39,7 @@ enum Justify {
     Evenly,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Align {
     #[default]
@@ -902,6 +902,69 @@ mod tests {
     fn position(doc: &Document, id: &str) -> [f64; 2] {
         let bound = doc.bounds(id).unwrap();
         [bound.x, bound.y]
+    }
+
+    #[test]
+    fn grid_spans_reserve_anchors_before_auto_without_backfilling() {
+        let mut doc = scene();
+        doc.edit(&[
+            rect("c", 0.0, 0.0, 5.0, 6.0),
+            rect("d", 0.0, 0.0, 4.0, 4.0),
+            rect("e", 0.0, 0.0, 4.0, 4.0),
+            rect("f", 0.0, 0.0, 4.0, 4.0),
+            json!({"op":"ungroup","id":"g"}),
+            json!({"op":"group","id":"g","members":["a","b","c","d","e","f"]}),
+            json!({"op":"set_frame","id":"g","direction":"grid","x":0,"y":0,"width":60,
+                "height":60,"columns":3,"rows":3,"gap":2,"line_gap":3,
+                "column_tracks":[10,10,10],"row_tracks":[10,10,10]}),
+            json!({"op":"set_frame_item","id":"a","column_span":2}),
+            json!({"op":"set_frame_item","id":"c","column":1,"row":0,"column_span":2,
+                "horizontal":"end","vertical":"center"}),
+            json!({"op":"set_frame_item","id":"d","column":2,"row":0}),
+            json!({"op":"set_frame_item","id":"e","column":0}),
+            json!({"op":"set_frame_item","id":"f","row":0}),
+        ])
+        .unwrap();
+        assert_eq!(position(&doc, "a"), [0.0, 13.0]);
+        assert_eq!(position(&doc, "b"), [24.0, 13.0]);
+        assert_eq!(position(&doc, "c"), [29.0, 2.0]);
+        assert_eq!(position(&doc, "d"), [24.0, 0.0]);
+        assert_eq!(position(&doc, "e"), [0.0, 0.0]);
+        assert_eq!(position(&doc, "f"), [0.0, 0.0]);
+        let reopened: Document =
+            serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+        assert_eq!(reopened.inspect(), doc.inspect());
+        let before = doc.inspect();
+        for item in [
+            json!({"op":"set_frame_item","id":"a","column":128}),
+            json!({"op":"set_frame_item","id":"a","row_span":0}),
+            json!({"op":"set_frame_item","id":"a","row":null}),
+            json!({"op":"set_frame_item","id":"a","vertical":"stretch"}),
+        ] {
+            assert!(doc.edit(&[item]).is_err());
+            assert_eq!(doc.inspect(), before);
+        }
+    }
+
+    #[test]
+    fn grid_spanning_intrinsics_and_fill_include_internal_gaps() {
+        let mut doc = scene();
+        doc.edit(&[
+            json!({"op":"set_frame","id":"g","direction":"grid","x":0,"y":0,"width":60,
+                "height":40,"columns":2,"column_tracks":[2,"auto"],"gap":2}),
+            json!({"op":"set_frame_item","id":"a","column":127,"row":0,"column_span":128}),
+            json!({"op":"set_frame_item","id":"b","column":1,"row":1}),
+        ])
+        .unwrap();
+        assert_eq!(position(&doc, "b"), [4.0, 20.0]);
+        doc.edit(&[
+            json!({"op":"set_frame_item","id":"a","column":127,"row":0,"column_span":128,
+                "fill_width":true,"min_width":12,"max_width":15}),
+            json!({"op":"set_frame_item","id":"b","column":1,"row":1,"horizontal":"end"}),
+        ])
+        .unwrap();
+        assert_eq!(doc.bounds("a").unwrap().width, 12.0);
+        assert_eq!(position(&doc, "b"), [6.0, 20.0]);
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 
-use super::{Document, Frame, Hierarchy, MAX_DIMENSION, Matrix, Node};
+use super::{Align, Document, Frame, Hierarchy, MAX_DIMENSION, Matrix, Node};
 use crate::{Shape, present};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -38,6 +38,47 @@ pub(crate) struct FrameItem {
     max_height: Option<f64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) absolute: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) column: Option<u8>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) row: Option<u8>,
+    #[serde(
+        default,
+        deserialize_with = "present_span",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) column_span: Option<u8>,
+    #[serde(
+        default,
+        deserialize_with = "present_span",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) row_span: Option<u8>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) horizontal: Option<Align>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) vertical: Option<Align>,
+}
+
+fn present_span<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u8>, D::Error> {
+    let value = u8::deserialize(deserializer)?;
+    Ok((value != 1).then_some(value))
 }
 
 impl FrameItem {
@@ -63,6 +104,17 @@ impl FrameItem {
     }
 
     fn validate(self) -> Result<(), String> {
+        if [self.column, self.row]
+            .into_iter()
+            .flatten()
+            .any(|index| index > 127)
+            || [self.column_span, self.row_span]
+                .into_iter()
+                .flatten()
+                .any(|span| !(1..=128).contains(&span))
+        {
+            return Err("grid item indices must be 0–127 and spans must be 1–128".into());
+        }
         if self.absolute && (self.fill_width || self.fill_height) {
             return Err("an absolute frame item cannot fill an axis".into());
         }

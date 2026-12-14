@@ -7757,3 +7757,44 @@ fn studio_canvas_grid_supports_tracks_and_rejects_mismatched_batches() {
     ]})).assert_status(422);
     assert_eq!(studio.get("/state").json(), before);
 }
+
+#[test]
+fn studio_canvas_grid_spans_align_and_bad_batch_does_not_clear_overrides() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"first","kind":"rectangle","x":0,"y":0,"width":10,"height":10},
+        {"op":"create","id":"pin","kind":"rectangle","x":0,"y":0,"width":10,"height":10},
+        {"op":"group","id":"cards","members":["first","pin"]},
+        {"op":"set_frame","id":"cards","x":0,"y":0,"width":90,"height":60,"direction":"grid","columns":3},
+        {"op":"set_frame_item","id":"pin","column":0,"row":0,"column_span":2,"horizontal":"end"}
+    ]})).assert_status(200);
+    let before = studio.get("/state").json();
+    assert_eq!(
+        before["groups"][0]["frame_items"]["pin"]["horizontal"],
+        "end"
+    );
+    assert_eq!(
+        workspace.draw(&["bounds", "main.json", "pin"])["x"].as_f64(),
+        Some(50.0)
+    );
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"clear_frame_item","id":"pin"},
+                {"op":"set_frame_item","id":"pin","row_span":129}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), before);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"clear_frame_item","id":"pin"}
+            ]}),
+        )
+        .assert_status(409);
+}

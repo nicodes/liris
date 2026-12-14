@@ -379,6 +379,12 @@ pub(super) const FRAME_ITEM_FLAGS: &[(&str, &str)] = &[
     ("min-height", "number-or-none"),
     ("max-height", "number-or-none"),
     ("absolute", "true|false"),
+    ("column", "integer-0-through-127-or-auto"),
+    ("row", "integer-0-through-127-or-auto"),
+    ("column-span", "integer-1-through-128"),
+    ("row-span", "integer-1-through-128"),
+    ("horizontal", "start|center|end|auto"),
+    ("vertical", "start|center|end|auto"),
 ];
 
 pub(super) fn frame_item_help() -> Value {
@@ -388,6 +394,12 @@ pub(super) fn frame_item_help() -> Value {
         "fill":"Fill sizes translation-only rectangles, ellipses and nested frames on the selected axes. Nested frames must have hugging off on a filled axis. Minimums are nonnegative, maximums positive, and limits apply only to filled axes. Use none to remove a limit. Turning fill off clears limits on that axis.",
         "absolute":"Absolute children keep their positions outside the layout flow and cannot fill either axis.",
         "apply":"set_frame_item replaces the settings. Omitted booleans default to false and omitted limits are unset. clear_frame_item restores ordinary flow.",
+        "grid":{
+            "coordinates":"Zero-based row and column, 0 through 127. The default span is 1 on each axis. Use auto to clear a pinned coordinate or alignment override. Grid settings stay saved outside Grid or while an item is absolute.",
+            "placement":"Items with both coordinates reserve their span before automatic row-major placement. Explicitly pinned items may overlap. With only one pinned coordinate, the other uses the first available slot. If a pinned row is full, placement falls back to column zero. Columns clamp to fit and extra rows are implicit.",
+            "alignment":"Horizontal and vertical overrides align within the full spanned area.",
+            "example":{"op":"set_frame_item","id":"card","column":0,"row":1,"column_span":2,"horizontal":"center"}
+        },
         "set_example":{"op":"set_frame_item","id":"card","fill_width":true,"min_width":40,"max_width":160}
     })
 }
@@ -423,6 +435,29 @@ pub(super) fn set_frame_item(snapshot: &Snapshot, args: &[String]) -> Result<Vec
             }
             "--min-width" | "--max-width" | "--min-height" | "--max-height" => {
                 json!(frame_number(value)?)
+            }
+            "--column" | "--row" | "--horizontal" | "--vertical" if value == "auto" => Value::Null,
+            "--column" | "--row" => json!(
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|index| *index <= 127)
+                    .ok_or_else(|| format!(
+                        "{flag} requires an integer from 0 through 127 or auto"
+                    ))?
+            ),
+            "--column-span" | "--row-span" => json!(
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|span| (1..=128).contains(span))
+                    .ok_or_else(|| format!("{flag} requires an integer from 1 through 128"))?
+            ),
+            "--horizontal" | "--vertical" if matches!(value, "start" | "center" | "end") => {
+                json!(value)
+            }
+            "--horizontal" | "--vertical" => {
+                return Err(format!("{flag} requires start, center, end or auto"));
             }
             _ => return Err(format!("Unknown frame item option {flag}")),
         };

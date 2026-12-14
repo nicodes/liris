@@ -13809,3 +13809,111 @@ fn canvas_grid_tracks_infer_counts_patch_and_reset() {
     canvas(&["undo", PROJECT]);
     assert_eq!(inspect(), patched);
 }
+
+#[test]
+fn canvas_grid_spans_reserve_cells_and_cli_auto_clears_overrides() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "100", "--height", "100"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"create","id":"first","kind":"rectangle","x":0,"y":0,"width":10,"height":10},
+        {"op":"create","id":"pin","kind":"rectangle","x":0,"y":0,"width":10,"height":10},
+        {"op":"group","id":"cards","members":["first","pin"]},
+        {"op":"set_frame","id":"cards","x":0,"y":0,"width":90,"height":60,"direction":"grid","columns":3}
+    ]"#,
+    ]);
+    let help = canvas(&["describe", "set-frame-item"]);
+    assert_eq!(help["frame_item"]["grid"]["example"]["column_span"], 2);
+    canvas(&[
+        "set-frame-item",
+        PROJECT,
+        "pin",
+        "--column",
+        "0",
+        "--row",
+        "0",
+        "--column-span",
+        "2",
+        "--row-span",
+        "2",
+        "--horizontal",
+        "center",
+        "--vertical",
+        "end",
+        "--if-revision",
+        "1",
+    ]);
+    assert_bounds(
+        &workspace.ok(&["bounds", PROJECT, "pin"]),
+        "pin",
+        2,
+        [25.0, 50.0, 10.0, 10.0],
+    );
+    assert_bounds(
+        &workspace.ok(&["bounds", PROJECT, "first"]),
+        "first",
+        2,
+        [60.0, 0.0, 10.0, 10.0],
+    );
+    let inspect = || canvas(&["inspect", PROJECT, "cards"]);
+    let pinned = inspect();
+    for flags in [
+        vec!["--row", "128"],
+        vec!["--column-span", "0"],
+        vec!["--vertical", "stretch"],
+        vec!["--horizontal", "auto", "--if-revision", "1"],
+    ] {
+        let mut args = vec!["set-frame-item", PROJECT, "pin"];
+        args.extend(flags);
+        workspace.workspace_fails("canvas", &args);
+    }
+    assert_eq!(inspect(), pinned);
+    canvas(&[
+        "set-frame-item",
+        PROJECT,
+        "pin",
+        "--horizontal",
+        "auto",
+        "--vertical",
+        "auto",
+    ]);
+    assert_bounds(
+        &workspace.ok(&["bounds", PROJECT, "pin"]),
+        "pin",
+        3,
+        [0.0, 0.0, 10.0, 10.0],
+    );
+    let aligned = inspect();
+    assert_eq!(aligned["frame_items"]["pin"]["row_span"], 2);
+    for name in ["horizontal", "vertical"] {
+        assert!(aligned["frame_items"]["pin"].get(name).is_none());
+    }
+    canvas(&[
+        "set-frame-item",
+        PROJECT,
+        "pin",
+        "--column",
+        "auto",
+        "--row",
+        "auto",
+        "--column-span",
+        "1",
+        "--row-span",
+        "1",
+    ]);
+    let automatic = inspect();
+    for name in ["column", "row"] {
+        assert!(automatic["frame_items"]["pin"].get(name).is_none());
+    }
+    assert_bounds(
+        &workspace.ok(&["bounds", PROJECT, "first"]),
+        "first",
+        4,
+        [0.0, 0.0, 10.0, 10.0],
+    );
+    canvas(&["undo", PROJECT]);
+    assert_eq!(inspect(), aligned);
+}

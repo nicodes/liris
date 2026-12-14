@@ -1211,12 +1211,37 @@ function canvasFrameItemHint(group,id,values) {
   return ''
 }
 
+function canvasFrameItemGridControls(saved,draft) {
+  const value = (name,fallback) => draft?.fields[name] ?? fallback
+  const coordinate = (axis,label) => `<label class="canvas-frame-field">${label}
+    <input id="canvas-frame-item-${axis}" name="${axis}" type="number" min="1" max="128" step="1" inputmode="numeric" placeholder="Auto"
+      aria-describedby="canvas-frame-item-grid-help" value="${escape(value(axis,saved?.[axis] == null ? '' : saved[axis]+1))}"></label>`
+  const span = (axis,label) => `<label class="canvas-frame-field">${label}
+    <input id="canvas-frame-item-${axis}_span" name="${axis}_span" type="number" min="1" max="128" step="1" inputmode="numeric" placeholder="1"
+      value="${escape(value(axis+'_span',saved?.[axis+'_span'] ?? 1))}"></label>`
+  const align = (axis,label) => `<label class="canvas-frame-field">${label}
+    <select id="canvas-frame-item-${axis}" name="${axis}">
+      ${[['','Inherit'],...canvasFrameChoices.align].map(([key,text])=>`<option value="${key}"
+        ${value(axis,saved?.[axis] ?? '') === key ? 'selected' : ''}>${text}</option>`).join('')}
+    </select></label>`
+  return `<div class="canvas-frame-item-grid" role="group" aria-labelledby="canvas-frame-item-grid-title">
+    <h4 id="canvas-frame-item-grid-title">Grid placement</h4>
+    <div class="canvas-frame-item-grid-pair">${coordinate('column','Column')}${coordinate('row','Row')}</div>
+    <div class="canvas-frame-item-grid-pair">${span('column','Column span')}${span('row','Row span')}</div>
+    <div class="canvas-frame-item-grid-pair">${align('horizontal','Horizontal')}${align('vertical','Vertical')}</div>
+    <p id="canvas-frame-item-grid-help" class="muted">Positions start at 1. Leave either blank for Auto. Setting both reserves cells first and can overlap another item. Rows extend as needed. Columns clamp to fit.</p>
+  </div>`
+}
+
 function canvasFrameItemInspector(group) {
   if (!group.frame) return ''
   const members = frameItemMembers(group), id = frameItemCurrent(group)
   const key = frameItemDraftKey(group.id,id), draft = canvasFrameItemDrafts.get(key)
   const saved = savedCanvasFrameItem(group,id), values = canvasFrameItemValues(group,id,draft)
   const stale = draft && draft.revision !== doc.revision
+  const savedPlacement = ['column','row'].map(axis=>`${axis} ${saved?.[axis] == null ? 'Auto' : saved[axis]+1}`).join(', ')
+  const placementSummary = group.frame.direction === 'grid'
+    ? ` Saved grid placement is ${savedPlacement}, span ${saved?.column_span ?? 1} × ${saved?.row_span ?? 1}.` : ''
   const locked = id && lockedNodes.has(id)
   const canFill = canvasFrameItemCanFill(id)
   const hint = id ? canvasFrameItemHint(group,id,values) : ''
@@ -1250,6 +1275,7 @@ function canvasFrameItemInspector(group) {
         <label class="canvas-frame-absolute"><input type="checkbox" name="absolute" id="canvas-frame-item-absolute"
           ${values.absolute ? 'checked' : ''}> Absolute <span>Skip layout</span></label>
         ${axes.map(controls).join('')}
+        ${group.frame.direction === 'grid' && !values.absolute ? canvasFrameItemGridControls(saved,draft) : ''}
         <p class="muted" id="canvas-frame-item-hint" ${hint ? '' : 'hidden'}>${hint}</p>
         <div class="canvas-frame-actions">
           <button type="submit" id="canvas-frame-item-apply" class="cta" ${!draft || stale ? 'disabled' : ''}>Apply item</button>
@@ -1260,7 +1286,7 @@ function canvasFrameItemInspector(group) {
       </fieldset>
       <p class="muted" id="canvas-frame-item-status" role="status" ${locked || stale || canvasFrameItemError ? '' : 'hidden'}>${escape(canvasFrameItemError || (locked
         ? 'Unlock this item and its children to edit sizing.'
-        : stale ? `Project changed. Saved sizing is ${saved?.absolute ? 'Absolute' : (saved?.fill_width ? 'Fill' : 'Fixed')+' width, '+(saved?.fill_height ? 'Fill' : 'Fixed')+' height'}.` : ''))}</p>
+        : stale ? `Project changed. Saved sizing is ${saved?.absolute ? 'Absolute' : (saved?.fill_width ? 'Fill' : 'Fixed')+' width, '+(saved?.fill_height ? 'Fill' : 'Fixed')+' height'}.${placementSummary}` : ''))}</p>
     </form>` : '<p class="muted">This frame has no items available for layout.</p>'}
   </details>`
 }
@@ -1302,10 +1328,31 @@ function rememberCanvasFrameItem(field) {
   return true
 }
 
+function canvasFrameItemGridChange(saved,draft) {
+  const fields = draft?.fields ?? {}, overrides = {}
+  for (const name of ['column','row','column_span','row_span']) {
+    const isIndex = !name.endsWith('_span')
+    if (!Object.hasOwn(fields,name)) {
+      if (saved?.[name] !== undefined) overrides[name] = saved[name]
+      continue
+    }
+    if (fields[name] === '') continue
+    const value = Number(fields[name])
+    if (!Number.isInteger(value) || value < 1 || value > 128) throw Error('Enter whole grid positions and spans from 1 to 128.')
+    if (isIndex || value !== 1) overrides[name] = isIndex ? value - 1 : value
+  }
+  for (const axis of ['horizontal','vertical']) {
+    const value = fields[axis] ?? saved?.[axis]
+    if (canvasFrameChoices.align.some(([key])=>key===value)) overrides[axis] = value
+  }
+  return overrides
+}
+
 function canvasFrameItemChange(group,id,draft) {
   const values = canvasFrameItemValues(group,id,draft)
-  if (values.absolute) return {op:'set_frame_item',id,absolute:true}
-  const change = {op:'set_frame_item',id,fill_width:values.fill_width,fill_height:values.fill_height}
+  const grid = canvasFrameItemGridChange(savedCanvasFrameItem(group,id),draft)
+  if (values.absolute) return {op:'set_frame_item',id,absolute:true,...grid}
+  const change = {op:'set_frame_item',id,fill_width:values.fill_width,fill_height:values.fill_height,...grid}
   if (['width','height'].some(axis=>change['fill_'+axis] && !canvasFrameItemCanFill(id,axis)))
     throw Error('Fill needs supported artwork or a fixed axis on a nested frame.')
   for (const axis of ['width','height']) {

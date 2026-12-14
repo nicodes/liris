@@ -1773,3 +1773,8 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #canvas-frame-grid-tracks summary{cursor:pointer;font-size:11px}
 #canvas-frame-grid-tracks label{margin-top:5px}
 #canvas-frame-grid-help{font-size:10px;line-height:1.35;margin:4px 0 0}
+
+.canvas-frame-item-grid{border-top:1px solid var(--line);margin-top:8px;padding-top:7px}
+.canvas-frame-item-grid h4{font-size:11px;margin:0 0 5px}
+.canvas-frame-item-grid-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-bottom:5px}
+#canvas-frame-item-grid-help{font-size:10px;line-height:1.35;margin:6px 0}
