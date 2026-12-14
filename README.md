@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4e3b19e47f0c02b91b803254343e39be90d5066e8db05c186f62be8a85f054b2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0cc2dccedaea1f3af30af1409e84b003152aadc7bf65f784c68eaa154a796d52 -->
 
 # Liris
 
@@ -1509,6 +1509,26 @@ A deck can share a project with text and sheets. Stable slide IDs are independen
 Choose `title`, `content`, `section`, `two-column`, `title-only` or `blank`. Changing layout keeps the text. The second column only appears in `two-column`. The whole deck uses one theme, either `paper`, `midnight` or `citrus`.
 
 `slides` returns the revision, theme and ordered slides. Use `--visible` to omit hidden slides and speaker notes. The native project and full inspection include both. A deck supports 512 slides and up to 4 MiB of text in total. Each title allows 1 KiB and each body, second column and notes field allows 64 KiB of UTF-8 text.
+
+### Turn an outline into slides
+
+In **Docs → Slides**, open **From outline**, paste text or choose a Markdown or text file, then preview the slide titles and bodies. Append to the deck or insert after the current slide. Review the preview again if the project changes.
+
+```sh
+printf '# Morning walk\n- Start at the pier\n- Check the tide\n## Afternoon\n- Follow the coast\n' > walk.md
+liris docs new coast.json
+liris docs add-slide coast.json intro --layout title --title 'Exploring the shore'
+liris docs preview-outline coast.json walk.md --after intro
+liris docs import-outline coast.json walk.md --after intro --if-revision 1
+liris docs slides coast.json
+liris docs export-slides coast.json coast.pptx --visible
+```
+
+Preview returns the project revision and proposed slide IDs, titles and body text. Pass that revision to `import-outline`. The slides are inserted together as one undoable edit. Use `-` to read UTF-8 text from standard input. The input limit is 1 MiB.
+
+Automatic mode looks for Markdown headings with one to six `#` characters followed by a space or the end of a line. Each heading starts a slide. Text before the first heading is skipped. List items become plain lines. If there are no headings, the importer uses the text outline format.
+
+In a text outline, each unindented line starts a slide. Indent body lines with a tab or at least two spaces. Use `--format text` to treat heading markers literally. Blank lines are ignored.
 
 ### Export a PowerPoint presentation
 

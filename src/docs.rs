@@ -22,9 +22,9 @@ use inline::{
 pub(crate) use inline::{Marks, Run};
 pub use slides::{
     MAX_DECK_TEXT_BYTES, MAX_SLIDE_FIELD_BYTES, MAX_SLIDE_TITLE_BYTES, MAX_SLIDES,
-    PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES,
+    OUTLINE_MAX_BYTES, PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES,
 };
-pub(crate) use slides::{SlidePatch, SlideTheme};
+pub(crate) use slides::{OutlineImport, SlidePatch, SlideTheme};
 
 /// Maximum supported size of a plain text import, in bytes.
 pub const TXT_IMPORT_MAX_BYTES: usize = 1024 * 1024;

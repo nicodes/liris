@@ -14667,3 +14667,104 @@ fn docs_import_pptx_reopens_editable_deck_from_file_and_stdin() {
     }
     assert!(!workspace.0.join("missing.json").exists());
 }
+
+#[test]
+fn docs_outline_previews_and_imports_as_one_guarded_edit() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"add_slide","id":"slide-1","title":"Existing"},
+        {"op":"add_slide","id":"last","title":"Last"}
+    ]"#,
+    ]);
+    fs::write(
+        workspace.0.join("outline.md"),
+        "# Intro\n- First point\n  - Nested point\n\n## Next\n- Final point\n",
+    )
+    .unwrap();
+    let preview = docs(&[
+        "preview-outline",
+        PROJECT,
+        "outline.md",
+        "--after",
+        "slide-1",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(preview["revision"], 1);
+    assert_eq!(preview["format"], "markdown");
+    assert_eq!(preview["added"], 2);
+    assert_eq!(preview["slides"][0]["id"], "slide-2");
+    assert_eq!(preview["slides"][0]["title"], "Intro");
+    assert!(
+        preview["slides"][0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Nested point")
+    );
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "import-outline",
+            PROJECT,
+            "outline.md",
+            "--if-revision",
+            "0",
+        ],
+    );
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "import-outline",
+            PROJECT,
+            "outline.md",
+            "--after",
+            "missing",
+        ],
+    );
+    let before = docs(&["slides", PROJECT]);
+    let mut child = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "import-outline",
+                PROJECT,
+                "-",
+                "--format",
+                "text",
+                "--after",
+                "slide-1",
+                "--if-revision",
+                "1",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"Intro\n  First point\nNext\n\tFinal point\n")
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let saved = docs(&["slides", PROJECT]);
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["slides"][1]["id"], "slide-2");
+    assert_eq!(saved["slides"][1]["layout"], "content");
+    assert_eq!(saved["slides"][2]["body"], "Final point");
+    assert_eq!(saved["slides"][3]["id"], "last");
+    docs(&["undo", PROJECT]);
+    assert_eq!(docs(&["slides", PROJECT])["slides"], before["slides"]);
+}

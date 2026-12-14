@@ -5036,7 +5036,7 @@ function chooseTimelineZip(opener) {
 function hasMediaImportDrafts() {
   return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
-    || Boolean(adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft)
+    || Boolean(adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft || slideOutline?.text.trim())
 }
 
 function warnTimelineImportDrafts() {
@@ -13147,10 +13147,237 @@ function setupSlidesImport() {
   })
 }
 
+const slideOutlineMaxBytes=1024*1024
+let slideOutline
+function slidesOutlineDialog() {
+  return `<dialog id="slides-outline-dialog" aria-labelledby="slides-outline-title">
+    <h2 id="slides-outline-title">Slides from an outline</h2>
+    <div class="slides-outline-body">
+      <p>Paste an outline or choose a UTF-8 .md or .txt file of up to 1 MiB. Preview before inserting slides.</p>
+      <label>Outline<textarea id="slides-outline-text" rows="7" spellcheck="false" placeholder="# Project update&#10;- Milestones&#10;&#10;# Next steps"></textarea></label>
+      <div class="slides-outline-source">
+        <input id="slides-outline-file" type="file" accept=".md,.txt,text/markdown,text/plain" hidden>
+        <button id="slides-outline-choose" type="button" aria-describedby="slides-outline-filename">Load file…</button>
+        <span id="slides-outline-filename" class="muted"></span>
+      </div>
+      <div class="slides-outline-options">
+        <label>Format<select id="slides-outline-format"><option value="auto">Auto detect</option><option value="markdown">Markdown</option><option value="text">Indented text</option></select></label>
+        <label>Insert location<select id="slides-outline-after"><option value="">End of deck</option></select></label>
+      </div>
+      <p id="slides-outline-help" class="muted"></p>
+      <section id="slides-outline-result" aria-label="Outline preview" hidden></section>
+    </div>
+    <p id="slides-outline-status" role="status" hidden></p>
+    <footer class="slides-outline-footer">
+      <button id="slides-outline-cancel" type="button">Cancel</button>
+      <button id="slides-outline-preview" type="button">Preview</button>
+      <button id="slides-outline-apply" type="button" class="cta" disabled>Insert slides</button>
+    </footer>
+  </dialog>`
+}
+
+window.addEventListener('beforeunload',event=>{
+  if (!slideOutline?.text.trim()) return
+  event.preventDefault()
+  event.returnValue=''
+})
+
+function syncSlideOutline() {
+  const state=slideOutline
+  if (!state) return
+  const {preview,after,anchor}=state, slides=deckSlides()
+  const exists=!after||slides.some(slide=>slide.id===after)
+  const stale=Boolean(state.stale || preview && preview.revision!==doc.revision)
+  const conflict=preview?.slides.some(slide=>slideDrafts.has(slide.id))
+  const status=$('#slides-outline-status'), location=$('#slides-outline-after')
+  const anchorItem=slides.find(slide=>slide.id===anchor)
+  const anchorLabel=anchorItem?slideExcerpt(slideLabel(anchorItem,slides.indexOf(anchorItem))):anchor
+  const option=location.options[1]
+  if (option) {
+    option.textContent=anchorItem?'After '+anchorLabel:'After '+anchorLabel+' (removed)'
+    option.disabled=!anchorItem
+  }
+  const message=state.message || (!exists?'The insertion slide was removed. Choose End of deck before previewing again.':
+    stale?'The deck changed. Preview again before inserting.':
+    conflict?'An imported ID matches an unsaved draft from a removed slide. Cancel and discard that draft before importing.':'')
+  status.textContent=message
+  status.hidden=!message
+  $('#slides-outline-help').textContent=state.format==='text'?'Use an unindented title on its own line. Indent body lines with two spaces or a tab.':
+    state.format==='markdown'?'Headings become slide titles. Content before the first heading is skipped, and list items become plain text.':
+      'Uses Markdown headings when present. Otherwise, unindented lines are titles and lines indented by two spaces or a tab are body text.'
+  $('#slides-outline-preview').disabled=Boolean(!state.text.trim() || !exists || state.read || state.file || state.saving)
+  $('#slides-outline-apply').disabled=Boolean(!preview?.added || !exists || stale || conflict || state.read || state.file || state.saving)
+  $('#slides-outline-apply').textContent=preview?.added===1?'Insert slide':preview?.added?`Insert ${preview.added} slides`:'Insert slides'
+  $('#slides-outline-cancel').disabled=Boolean(state.saving)
+  $('#slides-outline-choose').disabled=Boolean(state.saving)
+  $('#slides-outline-filename').textContent=state.filename ?? ''
+  for (const field of ['text','file','format','after']) $('#slides-outline-'+field).disabled=Boolean(state.saving)
+}
+
+function renderSlideOutlinePreview(preview) {
+  const target=$('#slides-outline-result')
+  target.hidden=!preview
+  target.innerHTML=preview?`<h3>${preview.added} ${preview.added===1?'slide':'slides'} · ${preview.format==='markdown'?'Markdown':'Indented text'}</h3>
+    <ol>${preview.slides.map(slide=>`<li><strong>${escape(slide.title || 'Untitled slide')}</strong>${slide.body?`<p>${escape(slide.body)}</p>`:''}</li>`).join('')}</ol>`:''
+}
+
+function invalidateSlideOutline(state) {
+  state.read?.abort()
+  state.read=undefined
+  state.preview=undefined
+  state.message=''
+  state.stale=false
+  renderSlideOutlinePreview(null)
+}
+
+function openSlideOutline(opener) {
+  const dialog=$('#slides-outline-dialog'), slide=savedSlide()
+  if (dialog.open || slideBusy || busy || drag) return
+  slideOutline={text:'',format:'auto',after:'',anchor:slide?.id,opener}
+  $('#slides-outline-text').value=''
+  $('#slides-outline-file').value=''
+  $('#slides-outline-format').value='auto'
+  const locations=$('#slides-outline-after')
+  locations.length=1
+  if (slide) locations.add(new Option('',slide.id))
+  locations.value=''
+  renderSlideOutlinePreview(null)
+  syncSlideOutline()
+  dialog.showModal()
+  $('#slides-outline-text').focus({preventScroll:true})
+}
+
+async function previewSlideOutline() {
+  const state=slideOutline
+  if (!state || state.read || state.file || state.saving || busy || !state.text.trim()) return
+  if (new TextEncoder().encode(state.text).length>slideOutlineMaxBytes) {
+    state.message='Keep the outline at or below 1 MiB of UTF-8 text.'
+    syncSlideOutline()
+    return
+  }
+  const refresh=state.stale || state.preview && state.preview.revision!==doc.revision
+  invalidateSlideOutline(state)
+  const controller=new AbortController()
+  state.read=controller
+  state.message='Preparing preview…'
+  syncSlideOutline()
+  try {
+    if (refresh) await reloadState()
+    if (slideOutline!==state || state.read!==controller) return
+    if (state.after && !deckSlides().some(slide=>slide.id===state.after)) {
+      state.message=''
+      return
+    }
+    const revision=doc.revision
+    const query={revision,text:state.text,format:state.format,...(state.after?{after:state.after}:{})}
+    const response=await fetch(projectPrefix+'/preview-outline',{method:'POST',headers:{'Content-Type':'application/json'},
+      signal:controller.signal,body:JSON.stringify(query)})
+    const data=await response.json().catch(()=>null)
+    if (slideOutline!==state || state.read!==controller) return
+    if (response.status===409) {
+      state.stale=true
+      state.message=''
+      return
+    }
+    if (!response.ok) throw Error(data?.error || `Could not preview the outline (HTTP ${response.status}).`)
+    if (!data || data.revision!==revision || !Array.isArray(data.slides)) throw Error('Studio did not return a slide preview.')
+    state.preview=data
+    state.message=''
+    renderSlideOutlinePreview(data)
+    if (data.revision===doc.revision) $('#slides-outline-result').scrollIntoView({block:'nearest'})
+  } catch(error) {
+    if (!controller.signal.aborted && slideOutline===state && state.read===controller) state.message=error.message
+  } finally {
+    if (slideOutline===state && state.read===controller) {
+      state.read=undefined
+      syncSlideOutline()
+    }
+  }
+}
+
+async function insertSlideOutline() {
+  const state=slideOutline, preview=state?.preview
+  if (!preview?.added || state.stale || preview.revision!==doc.revision || state.read || state.file || state.saving ||
+      preview.slides.some(slide=>slideDrafts.has(slide.id)) || mode!=='docs' || docsView!=='slides' || busy || drag) return
+  state.saving=true
+  state.message='Inserting slides…'
+  syncSlideOutline()
+  let error=''
+  const change={op:'import_outline',text:state.text,format:state.format,...(state.after?{after:state.after}:{})}
+  const saved=await apply([change],preview.revision,message=>{error=message})
+  if (slideOutline!==state) return
+  state.saving=false
+  if (saved) {
+    slideId=preview.slides[0]?.id ?? slideId
+    slideMessage=`Inserted ${preview.added} ${preview.added===1?'slide':'slides'}.${slideDrafts.size?' Other slide drafts were kept.':''}`
+    $('#slides-outline-dialog').close()
+    if (mode==='docs' && docsView==='slides') {
+      panels()
+      updateRoute()
+    }
+  } else {
+    state.stale=true
+    state.message=error || 'Could not insert slides. Preview again before retrying.'
+    syncSlideOutline()
+  }
+}
+
+function setupSlideOutline() {
+  const dialog=$('#slides-outline-dialog')
+  $('#slides-outline-cancel').addEventListener('click',()=>{if(!slideOutline?.saving) dialog.close()})
+  dialog.addEventListener('cancel',event=>{if (slideOutline?.saving) event.preventDefault()})
+  dialog.addEventListener('close',()=>{
+    const state=slideOutline
+    state?.read?.abort()
+    slideOutline=undefined
+    const opener=state?.opener?.isConnected?state.opener:$('#slides-outline-open')
+    opener?.focus({preventScroll:true})
+  })
+  $('#slides-outline-preview').addEventListener('click',previewSlideOutline)
+  $('#slides-outline-apply').addEventListener('click',insertSlideOutline)
+  for (const field of ['text','format','after']) $('#slides-outline-'+field).addEventListener('input',event=>{
+    const state=slideOutline
+    if (!state || state.saving) return
+    if (field==='text') {state.file=undefined;state.filename=undefined}
+    state[field]=event.target.value
+    invalidateSlideOutline(state)
+    syncSlideOutline()
+  })
+  $('#slides-outline-choose').addEventListener('click',()=>$('#slides-outline-file').click())
+  $('#slides-outline-file').addEventListener('change',async event=>{
+    const input=event.target, file=input.files[0], state=slideOutline
+    input.value=''
+    if (!file || !state || state.saving) return
+    invalidateSlideOutline(state)
+    state.file=file
+    let message=''
+    syncSlideOutline()
+    try {
+      if (!/\.(md|txt)$/i.test(file.name) || file.size>slideOutlineMaxBytes) throw Error('Choose a .md or .txt file at or below 1 MiB.')
+      const bytes=await file.arrayBuffer()
+      if (slideOutline!==state || state.file!==file) return
+      try {state.text=new TextDecoder('utf-8',{fatal:true}).decode(bytes)}
+      catch {throw Error('Choose a UTF-8 encoded text file.')}
+      $('#slides-outline-text').value=state.text
+      state.text=$('#slides-outline-text').value
+      state.filename=file.name
+      message='Loaded '+file.name+'. Preview to review the slides.'
+    } catch(error) {message=error.message}
+    finally {
+      if (slideOutline===state && state.file===file) {
+        state.file=undefined
+        state.message=message
+        syncSlideOutline()
+      }
+    }
+  })
+}
+
 function slidesStage() {
   return `<div id="slides-stage" hidden>
     <header class="slides-tools">
       <button id="slides-new" type="button">${icon('plus')}New slide</button>
+      <button id="slides-outline-open" type="button" aria-haspopup="dialog">From outline…</button>
       <label for="slides-theme">Theme</label><select id="slides-theme">${Object.entries(slideThemes).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select>
       <span class="spacer"></span>
       <button id="slides-export" type="button" aria-haspopup="dialog" aria-label="Export PowerPoint" title="Export PowerPoint">${icon('download')}<span>Export</span></button>
@@ -13165,6 +13392,7 @@ function slidesStage() {
   </div>
   ${slidesExportDialog()}
   ${slidesImportDialog()}
+  ${slidesOutlineDialog()}
   <dialog id="slides-present-dialog" aria-label="Slide presentation">
     <div id="slides-present-artwork" aria-live="polite"></div>
     <footer class="slides-present-tools">
@@ -13194,7 +13422,7 @@ function nextSlideId() {
 function updateSlidesPreview() {
   const saved=savedSlide(), target=$('#slides-preview')
   if (!saved) {
-    target.innerHTML=deckSlides().length?'':'<div class="slides-empty"><h2>Start your presentation</h2><p>Add a slide, pick a theme and start writing.</p><div class="slides-empty-actions"><button type="button" class="cta" id="slides-empty-new">Add first slide</button><button type="button" id="slides-open-pptx" data-action="slides-open-pptx">Open PowerPoint…</button></div></div>'
+    target.innerHTML=deckSlides().length?'':'<div class="slides-empty"><h2>Start your presentation</h2><p>Add a slide, pick a theme and start writing.</p><div class="slides-empty-actions"><button type="button" class="cta" id="slides-empty-new">Add first slide</button><button type="button" id="slides-open-pptx" data-action="slides-open-pptx">Open PowerPoint…</button><button type="button" id="slides-outline-empty">From outline…</button></div></div>'
     return
   }
   const slide=draftSlide(saved), draft=slideDrafts.get(saved.id)
@@ -13258,6 +13486,7 @@ function renderSlides(left,right) {
   $('#slides-new').disabled=slideBusy || busy || slides.length>=512
   $('#slides-present').disabled=!slides.some(slide=>!slide.hidden)
   syncSlidesExport()
+  syncSlideOutline()
   updateSlidesPreview()
   updateSlidesStatus()
   const control=active?.dataset.slideId ? [...nav.children].find(item=>item.dataset.slideId===active.dataset.slideId) : focusId&&document.getElementById(focusId)
@@ -13344,6 +13573,7 @@ function setupSlides() {
   stage.addEventListener('submit',event=>{if(event.target.matches('#slide-editor')) {event.preventDefault();saveSlideDraft()}})
   setupSlidesExport()
   setupSlidesImport()
+  setupSlideOutline()
   $('#slides-theme').addEventListener('change',event=>applySlide({op:'set_slide_theme',theme:event.target.value}))
   stage.addEventListener('keydown',event=>{
     if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='s') {
@@ -13377,6 +13607,8 @@ function setupSlides() {
       if (slides.length>=512) return
       const id=nextSlideId()
       applySlide({op:'add_slide',id,layout:slides.length?'content':'title'},doc.revision,()=>{slideId=id}).then(()=>$('#slide-title')?.focus())
+    } else if (['slides-outline-open','slides-outline-empty'].includes(button.id)) {
+      openSlideOutline(button)
     } else if (button.id==='slides-present') {
       const visible=slides.filter(item=>!item.hidden)
       if (!visible.length) return
@@ -17339,6 +17571,8 @@ function cliCommands(cli, filePath, shell) {
       command('slides'),
       command('slides','--visible'),
       commandFor('docs','import','imported-slides.json','source.pptx'),
+      command('preview-outline','outline.md','--format','auto',...revision),
+      command('import-outline','outline.md','--format','auto',...revision),
       ...(deckSlides().length ? [
         ...(deckSlides().some(item=>!item.hidden)?[command('export-slides','visible-slides.pptx','--visible',...revision)]:[]),
         command('export-slides','full-deck.pptx',...revision),

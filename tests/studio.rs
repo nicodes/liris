@@ -8267,3 +8267,57 @@ fn studio_import_pptx_creates_new_editable_project_and_rejects_bad_uploads() {
     assert_eq!(state["docs"]["deck"]["slides"][1]["hidden"], true);
     assert_eq!(studio.get("/state").json()["revision"], 1);
 }
+
+#[test]
+fn studio_docs_outline_preview_matches_guarded_apply() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let before = studio.get("/state").json();
+    let text = "# Intro\n- First point\n\n# Next\n- Final point\n";
+    let response = studio.post(
+        "/preview-outline",
+        json!({"revision":0,"text":text,"format":"markdown"}),
+    );
+    response.assert_status(200);
+    let preview = response.json();
+    assert_eq!(preview["revision"], 0);
+    assert_eq!(preview["added"], 2);
+    assert_eq!(preview["slides"][0]["id"], "slide-1");
+    studio
+        .post(
+            "/preview-outline",
+            json!({"revision":0,"text":text,"after":"missing"}),
+        )
+        .assert_status(422);
+    studio
+        .post("/preview-outline", json!({"revision":1,"text":text}))
+        .assert_status(409);
+    studio
+        .post(
+            "/preview-outline",
+            json!({"revision":0,"text":text,"format":null}),
+        )
+        .assert_status(400);
+    studio
+        .post(
+            "/preview-outline",
+            json!({"revision":0,"text":text,"after":null}),
+        )
+        .assert_status(400);
+    assert_eq!(studio.get("/state").json(), before);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"import_outline","text":text}]}),
+        )
+        .assert_status(200);
+    let deck = studio.get("/state").json();
+    assert_eq!(deck["revision"], 1);
+    let slides = deck["docs"]["deck"]["slides"].as_array().unwrap();
+    for (slide, planned) in slides.iter().zip(preview["slides"].as_array().unwrap()) {
+        for field in ["id", "title", "body"] {
+            assert_eq!(slide[field], planned[field]);
+        }
+    }
+}

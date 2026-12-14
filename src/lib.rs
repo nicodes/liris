@@ -81,8 +81,8 @@ pub use docs::{
     DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS, GRID_MAX_COLUMNS,
     GRID_MAX_DECIMALS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_STYLED_CELLS,
     GRID_MAX_TOTAL_INPUT_BYTES, MAX_DECK_TEXT_BYTES, MAX_SLIDE_FIELD_BYTES, MAX_SLIDE_TITLE_BYTES,
-    MAX_SLIDES, MergeFormat, PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES, TXT_IMPORT_MAX_BYTES,
-    XLSX_IMPORT_MAX_BYTES,
+    MAX_SLIDES, MergeFormat, OUTLINE_MAX_BYTES, PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES,
+    TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
 };
 use docs::{Docs, GridInput, Marks, ParagraphStyle, Run};
 use groups::{Group, Matrix};
@@ -651,6 +651,7 @@ enum Change {
     RemoveSlide {
         id: String,
     },
+    ImportOutline(docs::OutlineImport),
     SetSlideTheme {
         theme: docs::SlideTheme,
     },
@@ -1011,6 +1012,7 @@ impl Change {
             | Self::DuplicateSlide { .. }
             | Self::MoveSlide { .. }
             | Self::RemoveSlide { .. }
+            | Self::ImportOutline(..)
             | Self::SetSlideTheme { .. }
             | Self::SetMesh(..)
             | Self::RemoveMesh {}
@@ -1682,6 +1684,7 @@ impl Document {
             Change::MoveSlide { id, index } => self.move_slide(&id, index)?,
             Change::RemoveSlide { id } => self.remove_slide(&id)?,
             Change::SetSlideTheme { theme } => self.set_slide_theme(theme),
+            Change::ImportOutline(import) => self.import_outline(import)?,
 
             Change::SetMesh(patch) => self.set_mesh(patch)?,
             Change::RemoveMesh {} => self.remove_mesh()?,

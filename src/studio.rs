@@ -376,6 +376,7 @@ pub(super) fn help() -> Value {
     help["slides"] = crate::docs_cli::slide_help();
     help["slide_export"] = crate::docs_cli::slide_export_help();
     help["slide_import"] = crate::docs_cli::slide_import_help();
+    help["slide_outline"] = crate::docs_cli::outline_help();
     help["color_tokens"] = crate::canvas::color_help();
     help["palette_export"] = crate::canvas::palette_help();
     help["palette_import"] = crate::canvas::palette_import_help();
@@ -1571,6 +1572,26 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
+            Post::PreviewOutline(project) => {
+                let request: PreviewOutline = decode(&body, "Invalid slide outline preview")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let preview = crate::docs_cli::preview_outline(
+                    &snapshot,
+                    &request.text,
+                    request.format.as_deref().unwrap_or("auto"),
+                    request.after.as_deref(),
+                )
+                .map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, preview))
+            }
             Post::PreviewColors(project) => {
                 let request: PreviewColors = decode(&body, "Invalid color import preview")?;
                 let (_, path) = self.map_project(project.as_deref())?;
@@ -1659,11 +1680,11 @@ struct NewProject {
     name: String,
     width: f64,
     height: f64,
-    #[serde(default, deserialize_with = "present_background")]
+    #[serde(default, deserialize_with = "present_string")]
     background: Option<String>,
 }
 
-fn present_background<'de, D: serde::Deserializer<'de>>(
+fn present_string<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     String::deserialize(deserializer).map(Some)
@@ -1704,6 +1725,17 @@ struct PreviewColors {
     json: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewOutline {
+    revision: u64,
+    text: String,
+    #[serde(default, deserialize_with = "present_string")]
+    format: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    after: Option<String>,
+}
+
 fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResult<T> {
     serde_json::from_slice(body).map_err(|error| ApiError::invalid(format!("{message}: {error}")))
 }
@@ -1719,6 +1751,7 @@ enum Post {
     PreviewEdit(Option<String>),
     Prototype(Option<String>),
     PreviewColors(Option<String>),
+    PreviewOutline(Option<String>),
     ImportAudio(AudioFormat),
     ImportMidi(liris::MidiSplitMode),
     MidiInfo(liris::MidiSplitMode),
@@ -1828,6 +1861,14 @@ impl Post {
                         id.map(str::to_owned),
                         parse_import_sheet_query(query)?,
                     ));
+                }
+                if operation == "preview-outline" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Slide outline preview takes JSON options",
+                        ));
+                    }
+                    return Ok(Self::PreviewOutline(id.map(str::to_owned)));
                 }
                 if operation == "preview-colors" {
                     if query.is_some() {
@@ -3086,9 +3127,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             crate::video::sequence::UPLOAD_MAX_BYTES,
             "Expected PNG sequence JSON of at most 24 MiB",
         ),
-        Post::PreviewColors(..) | Post::Prototype(..) | Post::PreviewEdit(..) | Post::Edit(..) => {
-            (JSON, EDIT_LIMIT, "Expected a JSON body of at most 32 MiB")
-        }
+        Post::PreviewOutline(..)
+        | Post::PreviewColors(..)
+        | Post::Prototype(..)
+        | Post::PreviewEdit(..)
+        | Post::Edit(..) => (JSON, EDIT_LIMIT, "Expected a JSON body of at most 32 MiB"),
     };
     let content_type = single_header(headers, CONTENT_TYPE)
         .ok()

@@ -1956,3 +1956,29 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #slides-import-status{padding:8px;border-radius:5px;background:var(--input)}
 .slides-import-footer{display:flex;flex:none;justify-content:flex-end;gap:6px;padding-top:8px}
 .slides-import-footer button{min-height:34px}
+
+#slides-outline-open,#slides-outline-empty{border:1px solid var(--line);background:var(--input)}
+#slides-outline-dialog{width:min(580px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px}
+#slides-outline-dialog[open]{display:flex;flex-direction:column}
+#slides-outline-dialog h2{margin:0 0 6px}
+.slides-outline-body{min-height:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;font-size:13px}
+.slides-outline-body p{margin:5px 0 9px;line-height:1.45}
+.slides-outline-body label{display:grid;gap:4px;margin:6px 0;color:var(--muted);font-size:11px}
+.slides-outline-body :is(select,textarea,input){width:100%;min-width:0;border:1px solid var(--line);background:var(--input);color:var(--ink);font:inherit;border-radius:5px;padding:6px}
+#slides-outline-text{resize:vertical;font:12px/1.45 monospace}
+.slides-outline-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.slides-outline-footer{display:flex;flex:none;justify-content:flex-end;flex-wrap:wrap;gap:6px;padding-top:8px}
+.slides-outline-footer button{min-height:34px;padding-inline:8px}
+.slides-outline-source{display:flex;align-items:center;gap:7px;margin:6px 0}
+#slides-outline-choose{flex:none;border:1px solid var(--line);background:var(--input)}
+#slides-outline-result{border:1px solid var(--line);border-radius:6px;padding:8px}
+#slides-outline-result h3{margin:0;font-size:13px}
+#slides-outline-result ol{margin:6px 0 0;padding-inline-start:22px}
+#slides-outline-result li{padding:6px 0;white-space:pre-wrap}
+#slides-outline-result li+li{border-top:1px solid var(--line)}
+#slides-outline-result li p{margin:3px 0 0;color:var(--muted)}
+#slides-outline-status{flex:none;max-height:25dvh;overflow:auto;overflow-wrap:anywhere;margin:6px 0 0;padding:6px;background:var(--input);border-radius:5px;font-size:12px}
+@media(max-width:480px){
+  .slides-tools{flex-wrap:wrap}
+  #slides-outline-open{order:1}
+}

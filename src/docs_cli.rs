@@ -22,6 +22,8 @@ pub(super) const VERBS: &[&str] = &[
     "remove-paragraph",
     "slides",
     "export-slides",
+    "preview-outline",
+    "import-outline",
     "add-slide",
     "set-slide",
     "duplicate-slide",
@@ -693,4 +695,77 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
     Ok(Some(
         json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":"pptx","visible":visible}),
     ))
+}
+
+pub(super) const OUTLINE_FORMATS: &[&str] = &["auto", "markdown", "text"];
+
+pub(super) fn outline_help() -> Value {
+    json!({
+        "formats":OUTLINE_FORMATS,
+        "default_format":"auto",
+        "maximum_input_bytes":liris::OUTLINE_MAX_BYTES,
+        "scope":"Imports editable content slides in one undoable edit. Markdown uses ATX headings and flattens lists. Plain text uses unindented titles with body lines indented by two spaces or a tab.",
+        "order":"Append by default or insert after a specified slide. IDs use the first available slide-1, slide-2, and so on.",
+        "preview":"POST [PROJECT_PREFIX]/preview-outline",
+        "request":{"revision":0,"text":"# Intro\n- A first point","format":"auto"},
+        "response":["revision","slides","format","added"],
+        "apply":{"op":"import_outline","text":"# Intro\n- A first point","format":"auto"}
+    })
+}
+
+struct OutlineInput<'a> {
+    text: String,
+    format: &'a str,
+    after: Option<&'a str>,
+}
+
+fn outline_input(args: &[String]) -> Result<OutlineInput<'_>> {
+    let [source, flags @ ..] = args else {
+        return Err("Expected outline INPUT or - for stdin".into());
+    };
+    if !flags.len().is_multiple_of(2) {
+        return Err("Provide a value for each slide outline option".into());
+    }
+    let mut format = None;
+    let mut after = None;
+    for pair in flags.chunks_exact(2) {
+        let raw = pair[1].as_str();
+        match pair[0].as_str() {
+            "--format" if format.is_none() && OUTLINE_FORMATS.contains(&raw) => format = Some(raw),
+            "--after" if after.is_none() => after = Some(raw),
+            flag => return Err(format!("Invalid or repeated outline option {flag}")),
+        }
+    }
+    let bytes = read_source(source, liris::OUTLINE_MAX_BYTES, "slide outline")?;
+    let text = String::from_utf8(bytes).map_err(|_| "Slide outline input must be UTF-8")?;
+    Ok(OutlineInput {
+        text,
+        format: format.unwrap_or("auto"),
+        after,
+    })
+}
+
+pub(super) fn import_outline(args: &[String]) -> Result<Value> {
+    let input = outline_input(args)?;
+    let mut change = json!({"text":input.text,"format":input.format});
+    if let Some(after) = input.after {
+        change["after"] = json!(after);
+    }
+    Ok(change)
+}
+
+pub(crate) fn preview_outline(
+    snapshot: &Snapshot,
+    text: &str,
+    format: &str,
+    after: Option<&str>,
+) -> Result<Value> {
+    let mut preview = snapshot.document.preview_outline(text, format, after)?;
+    preview["revision"] = json!(snapshot.revision);
+    Ok(preview)
+}
+
+pub(super) fn outline_preview_args(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let input = outline_input(args)?;
+    preview_outline(snapshot, &input.text, input.format, input.after)
 }

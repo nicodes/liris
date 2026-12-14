@@ -451,6 +451,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID --index N",
             "story.json title --index 0".into(),
         ),
+        "preview-outline" | "import-outline" => (
+            vec![argument("input","utf8-outline-file-or-stdin",true)],
+            vec![json!({"name":"--format","type":"enum","values":docs_cli::OUTLINE_FORMATS,"default":"auto","required":false}),option("after","slide-id",false)],
+            "INPUT|- [--format auto|markdown|text] [--after ID]","story.json outline.md --after intro".into(),
+        ),
         "export-slides" => (
             vec![argument("output","pptx-file-or-stdout",true)],
             vec![json!({"name":"--visible","type":"switch","required":false})],
@@ -1927,6 +1932,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 }
             }
         }
+        "preview-outline" | "import-outline" => {
+            description["slide_outline"] = docs_cli::outline_help()
+        }
         "export-slides" => description["slide_export"] = docs_cli::slide_export_help(),
         "slides" | "add-slide" | "set-slide" | "duplicate-slide" | "move-slide"
         | "remove-slide" | "set-slide-theme" => {
@@ -2446,6 +2454,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "move_paragraph",
                 "remove_paragraph",
                 "add_slide",
+                "import_outline",
                 "set_slide",
                 "duplicate_slide",
                 "move_slide",
@@ -2642,6 +2651,7 @@ fn help(workspace: Workspace) -> Value {
         help["slides"] = docs_cli::slide_help();
         help["slide_export"] = docs_cli::slide_export_help();
         help["slide_import"] = docs_cli::slide_import_help();
+        help["slide_outline"] = docs_cli::outline_help();
         help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
         help["inline_formatting"] = docs_cli::inline_format_help();
         help["spreadsheet"] = docs_cli::spreadsheet_help();
@@ -2991,6 +3001,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("align" | "distribute", _) => arrange_cli::parse(op, a)?,
         ("import-colors", _) => canvas::import_colors(a)?,
+        ("import-outline", _) => docs_cli::import_outline(a)?,
         ("set-interaction" | "clear-interaction", _) => canvas::interaction(op, a)?,
         (
             "add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color"
@@ -3429,6 +3440,8 @@ fn run() -> Result<Option<Value>> {
             | "export-stems"
             | "export-prototype"
             | "export-colors"
+            | "preview-outline"
+            | "import-outline"
     ) {
         // Option values may contain the literal text of a flag.
         (1..input.len())
@@ -3471,6 +3484,7 @@ fn run() -> Result<Option<Value>> {
                 | "preview-colors"
                 | "slides"
                 | "export-slides"
+                | "preview-outline"
                 | "preview"
                 | "preview-edit"
                 | "lanes"
@@ -3560,6 +3574,7 @@ fn run() -> Result<Option<Value>> {
                 "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
                 "slides" => docs_cli::slides(&snapshot, args).map(Some),
                 "export-slides" => docs_cli::export_slides(&snapshot, args),
+                "preview-outline" => docs_cli::outline_preview_args(&snapshot, args).map(Some),
                 "export-otio" => video::InterchangeFormat::Otio.export(&snapshot, args),
                 "export-fcpxml" => video::InterchangeFormat::Fcpxml.export(&snapshot, args),
                 "export-midi" => BeatExport::Midi.export(&snapshot, args),
