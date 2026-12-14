@@ -197,6 +197,23 @@ impl Snapshot {
         store(path, svg.as_bytes(), false)?;
         Ok(svg.len())
     }
+    /// Writes a portable prototype player without replacing an existing file.
+    pub fn write_prototype_html(
+        &self,
+        path: &Path,
+        start: Option<&str>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let html = self
+            .document
+            .export_prototype_html(start)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &html, false)?;
+        Ok(html.len())
+    }
+
     /// Writes a raster export without replacing an existing file.
     pub fn write_png(
         &self,

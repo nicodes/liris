@@ -24,7 +24,7 @@ pub const ANIMATION_MAX_FRAMES: u32 = 600;
 pub const ANIMATION_MAX_PIXELS: u64 = 240_000_000;
 /// Maximum compressed APNG byte size.
 pub const APNG_MAX_BYTES: u64 = MAX_FILE_BYTES;
-const MAX_SVG_WORK_BYTES: usize = 256 * 1024 * 1024;
+pub(super) const MAX_SVG_WORK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Artboard and inclusive zero-based frame range for a raster animation export.
 #[derive(Clone, Copy, Debug)]

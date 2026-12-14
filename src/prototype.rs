@@ -1,3 +1,7 @@
+mod player;
+
+pub use player::{PROTOTYPE_HTML_MAX_BOARDS, PROTOTYPE_HTML_MAX_BYTES, PROTOTYPE_HTML_MAX_PIXELS};
+
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -72,6 +76,8 @@ struct Hotspot<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<&'a str>,
 }
+
+type Routes<'a> = HashMap<&'a str, Vec<Hotspot<'a>>>;
 
 impl Document {
     pub(super) fn validate_interactions(&self, layers: &HashSet<&str>) -> Result<(), String> {
@@ -160,11 +166,47 @@ impl Document {
         if self.interactions.is_empty() && clicks.is_empty() {
             return Ok(json!({"board":board.id,"history":[],"hotspots":[]}));
         }
-        let hierarchy = Hierarchy::new(self)?;
         let boards: HashMap<_, _> = artboards
             .iter()
             .map(|board| (board.id.as_str(), board))
             .collect();
+        let routes = self.prototype_routes(&boards)?;
+        let hotspots =
+            |board: &Artboard| routes.get(board.id.as_str()).map_or(&[][..], Vec::as_slice);
+        let mut history: Vec<&Artboard> = Vec::new();
+        for (index, click) in clicks.iter().enumerate() {
+            let hotspot = hotspots(board)
+                .iter()
+                .find(|hotspot| hotspot.id == click)
+                .ok_or_else(|| {
+                    format!(
+                        "click {}: inactive or unknown hotspot {click:?} on artboard {:?}",
+                        index + 1,
+                        board.id
+                    )
+                })?;
+            if let Some(target) = hotspot.target {
+                history.push(board);
+                board = boards[target];
+            } else if let Some(previous) = history.pop() {
+                board = previous;
+            }
+        }
+        Ok(json!({
+            "board":board.id,
+            "history":history.iter().map(|board| &board.id).collect::<Vec<_>>(),
+            "hotspots":hotspots(board),
+        }))
+    }
+
+    fn prototype_routes<'a>(
+        &'a self,
+        boards: &HashMap<&'a str, &Artboard>,
+    ) -> Result<Routes<'a>, String> {
+        if self.interactions.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let hierarchy = Hierarchy::new(self)?;
         let mut routes = HashMap::<_, Vec<_>>::new();
         let mut geometry = Geometry::default();
         for interaction in &self.interactions {
@@ -180,7 +222,7 @@ impl Document {
                 max: [artboard.x + artboard.width, artboard.y + artboard.height],
             };
             if let Some(clipped) = intersection(extent, viewport) {
-                routes.entry(artboard.id.as_str()).or_default().push((
+                routes.entry(interaction.board.as_str()).or_default().push((
                     index,
                     Hotspot {
                         id: &interaction.id,
@@ -194,34 +236,16 @@ impl Document {
                 ));
             }
         }
-        let hotspots =
-            |board: &Artboard| routes.get(board.id.as_str()).map_or(&[][..], Vec::as_slice);
-        let mut history: Vec<&Artboard> = Vec::new();
-        for (index, click) in clicks.iter().enumerate() {
-            let (_, hotspot) = hotspots(board)
-                .iter()
-                .find(|(_, hotspot)| hotspot.id == click)
-                .ok_or_else(|| {
-                    format!(
-                        "click {}: inactive or unknown hotspot {click:?} on artboard {:?}",
-                        index + 1,
-                        board.id
-                    )
-                })?;
-            if let Some(target) = hotspot.target {
-                history.push(board);
-                board = boards[target];
-            } else if let Some(previous) = history.pop() {
-                board = previous;
-            }
-        }
-        let mut active: Vec<_> = hotspots(board).iter().collect();
-        active.sort_unstable_by_key(|(index, _)| *index);
-        Ok(json!({
-            "board":board.id,
-            "history":history.iter().map(|board| &board.id).collect::<Vec<_>>(),
-            "hotspots":active.iter().map(|(_, hotspot)| hotspot).collect::<Vec<_>>(),
-        }))
+        Ok(routes
+            .into_iter()
+            .map(|(board, mut hotspots)| {
+                hotspots.sort_unstable_by_key(|(index, _)| *index);
+                (
+                    board,
+                    hotspots.into_iter().map(|(_, hotspot)| hotspot).collect(),
+                )
+            })
+            .collect())
     }
 
     fn hotspot_extent(

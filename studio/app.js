@@ -79,6 +79,11 @@ function updateRoute(method = 'replaceState') {
 }
 
 function changeView(nextMode, nextId, method) {
+  if (mode === 'canvas' && (nextMode !== 'canvas' || nextId !== activeBoard().id)) {
+    prototypeDownload?.controller.abort()
+    prototypeDownload = null
+    prototypeDownloadMessage = null
+  }
   cancelCanvasFrameResize()
   clearOnionPreview()
   const onionPopover = $('#onion-options')
@@ -3029,7 +3034,7 @@ function boardFitTools(board, dirty) {
 const prototypePicks = new Map(), prototypeDrafts = new Map(), prototypeSections = new Map()
 const prototypeKey = (board,id) => JSON.stringify([board,id])
 const prototypeSaved = (board,id) => (doc.interactions ?? []).find(link=>link.board===board && link.id===id)
-let prototypeError = '', prototypeSession
+let prototypeError = '', prototypeSession, prototypeDownload, prototypeDownloadMessage
 window.addEventListener('beforeunload',event=>{
   if (!prototypeDrafts.size) return
   event.preventDefault()
@@ -3054,7 +3059,12 @@ function prototypeEditor(board) {
   const status = prototypeError || (stale ? 'The project changed. Review the latest saved link before applying.' : '')
   return `<details class="block canvas-prototype" data-prototype-board="${escape(board.id)}" ${prototypeSections.get(board.id)?'open':''}>
     <summary id="prototype-summary">Prototype ${(doc.interactions ?? []).filter(link=>link.board===board.id).length || ''}</summary>
-    <button type="button" id="prototype-preview" data-action="prototype-preview" class="cta" aria-haspopup="dialog">${icon('play')}Preview artboard</button>
+    <div class="prototype-player-actions">
+      <button type="button" id="prototype-preview" data-action="prototype-preview" class="cta" aria-haspopup="dialog">${icon('play')}Preview artboard</button>
+      <button type="button" id="prototype-download" data-action="prototype-download" ${prototypeDownload?'disabled':''}>${icon('download')}Download player</button>
+    </div>
+    <p class="muted prototype-download-help">Offline HTML includes every artboard, even unlinked ones.</p>
+    <p id="prototype-download-status" class="muted" role="status" ${prototypeDownloadMessage?.board===board.id?'':'hidden'}>${escape(prototypeDownloadMessage?.text ?? '')}</p>
     ${missingPrototypeDrafts().length ? '<p class="muted">Some draft hotspots were removed. <button type="button" data-action="prototype-discard-missing">Discard unavailable drafts</button></p>' : ''}
     ${layer ? `<label class="prototype-field">Hotspot layer<select id="prototype-layer">
       ${layers.map(item=>`<option value="${escape(item.id)}" ${item.id===layer.id?'selected':''}>${escape(title(item))}${item.visible?'':' (hidden)'}</option>`).join('')}
@@ -3177,6 +3187,47 @@ async function prototypeResponse(url, options) {
     throw Object.assign(new Error(data?.error || `Could not load the preview (HTTP ${response.status}).`),{status:response.status})
   }
   return response
+}
+
+function syncPrototypeDownload(board,text) {
+  prototypeDownloadMessage = text ? {board,text} : null
+  if (mode !== 'canvas' || activeBoard().id !== board) return
+  const status = $('#prototype-download-status'), button = $('#prototype-download')
+  if (status) {
+    status.textContent = text
+    status.hidden = !text
+  }
+  if (button) button.disabled = Boolean(prototypeDownload)
+}
+
+async function downloadPrototypePlayer() {
+  if (mode !== 'canvas' || busy || drag || prototypeDownload) return
+  const board = activeBoard().id, revision = doc.revision, controller = new AbortController()
+  const download = {controller}
+  prototypeDownload = download
+  syncPrototypeDownload(board,'Preparing offline player…')
+  let message = ''
+  try {
+    const query = new URLSearchParams({revision,start:board})
+    const response = await prototypeResponse('/prototype.html?'+query,{signal:controller.signal})
+    const blob = await response.blob()
+    const disposition = response.headers.get('Content-Disposition') ?? ''
+    if (blob.type.split(';')[0] !== 'text/html' || !blob.size || !/^attachment\b/i.test(disposition))
+      throw Error('Studio did not return an offline player.')
+    if (!controller.signal.aborted && mode === 'canvas' && activeBoard().id === board) {
+      const filename = /filename="([a-z0-9][a-z0-9._-]*\.html)"/i.exec(disposition)?.[1]
+      saveDownload(blob, filename || project.filename.replace(/\.svg$/i,'')+'-prototype.html')
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) message = error.status === 409
+      ? 'The project changed. Download again from the latest revision.'
+      : error.message || 'Could not download the offline player.'
+  } finally {
+    if (prototypeDownload === download) {
+      prototypeDownload = null
+      syncPrototypeDownload(board,message)
+    }
+  }
 }
 
 function fitPrototypePreview() {
@@ -16220,6 +16271,7 @@ function cliCommands(cli, filePath, shell) {
       command('boards'),
       ...typeExamples,
       command('fit-board', id, ...(savedFitSelection() ? ['--target', '@selection'] : []), '--if-revision', String(doc.revision)),
+      command('export-prototype', 'prototype.html', '--start', id, '--if-revision', String(doc.revision)),
       command('export', '-', '--board', id),
       render,
       renderJpeg,
@@ -16429,6 +16481,7 @@ document.addEventListener('click', async event => {
     $('#arrange-apply:not(:disabled), #arrange-operation')?.focus({preventScroll: true})
   } else if (action === 'canvas-frame-create') createCanvasFrame()
   else if (action === 'prototype-preview') startPrototypePreview(control)
+  else if (action === 'prototype-download') downloadPrototypePlayer()
   else if (['prototype-clear','prototype-discard','prototype-review','prototype-discard-missing'].includes(action)) prototypeAuthorAction(action)
   else if (action === 'canvas-frame-resize') showCanvasFrameSizing()
   else if (action === 'canvas-frame-discard-missing') {

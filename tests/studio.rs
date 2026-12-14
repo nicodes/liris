@@ -7856,3 +7856,60 @@ fn studio_canvas_prototype_preview_is_revision_guarded_and_read_only() {
         .assert_status(400);
     assert_eq!(studio.get("/state").json(), state);
 }
+
+#[test]
+fn studio_can_download_pinned_prototype_html_with_cli_parity() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "UI Study"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"add_board","id":"detail","name":"Detail","x":64,"y":0,"width":64,"height":32},
+        {"op":"create","id":"open","kind":"rectangle","x":5,"y":5,"width":10,"height":10},
+        {"op":"set_interaction","id":"open","board":"main","trigger":"click","action":"navigate","target":"detail"}
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    let response = studio.get("/prototype.html?revision=1&start=detail");
+    response.assert_status(200);
+    assert!(
+        response
+            .headers
+            .contains("content-type: text/html; charset=utf-8")
+    );
+    assert!(
+        response
+            .headers
+            .contains("content-disposition: attachment; filename=\"ui-study-prototype.html\"")
+    );
+    assert!(response.headers.contains("x-content-type-options: nosniff"));
+    let cli = workspace
+        .liris()
+        .args([
+            "canvas",
+            "export-prototype",
+            "main.json",
+            "-",
+            "--start",
+            "detail",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(response.body, cli.stdout);
+    studio
+        .get("/prototype.html?revision=0&start=detail")
+        .assert_status(409);
+    studio
+        .get("/prototype.html?revision=1&start=wrong")
+        .assert_status(404);
+    studio
+        .get("/prototype.html?start=detail")
+        .assert_status(400);
+    studio
+        .get("/prototype.html?revision=1&start=main&start=detail")
+        .assert_status(400);
+    assert_eq!(studio.get("/state").json(), state);
+}

@@ -373,6 +373,7 @@ pub(super) fn help() -> Value {
         "GET [PROJECT_PREFIX]/export.png with optional revision, board, frame, scale and background query options. A supplied revision must match the current project revision."
     );
     help["prototype"] = crate::canvas::prototype_help();
+    help["prototype_export"] = crate::canvas::prototype_export_help();
     help["linked_clips"] = json!({
         "route":"POST [PROJECT_PREFIX]/apply",
         "inspection":"GET [PROJECT_PREFIX]/state",
@@ -997,6 +998,37 @@ impl Studio {
         let filename = export_filename(&info.filename, sheet_suffix, extension);
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(media, body, &filename)
+    }
+
+    fn export_prototype_html(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        start: Option<&str>,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        if let Some(start) = start {
+            require_export_board(&snapshot.document, start)?;
+        }
+        let bytes = snapshot
+            .document
+            .export_prototype_html(start)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            HTML,
+            body,
+            &export_filename(&info.filename, None, "-prototype.html"),
+        )
     }
 
     fn export_interchange(
@@ -1882,6 +1914,27 @@ struct WavPlacement {
 struct BeatQuery {
     revision: u64,
     fields: BTreeMap<String, String>,
+}
+
+fn parse_prototype_export(query: Option<&str>) -> ApiResult<(u64, Option<String>)> {
+    let invalid = || {
+        ApiError::invalid("Prototype export requires revision=N and accepts optional start=BOARD")
+    };
+    let mut revision = None;
+    let mut start = None;
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = decode_form_query_field(key, "prototype export")?;
+        let value = decode_form_query_field(value, "prototype export")?;
+        match key.as_str() {
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(value.parse().map_err(|_| invalid())?);
+            }
+            "start" if start.is_none() && !value.is_empty() => start = Some(value),
+            _ => return Err(invalid()),
+        }
+    }
+    Ok((revision.ok_or_else(invalid)?, start))
 }
 
 fn parse_beat_query(query: Option<&str>) -> ApiResult<BeatQuery> {
@@ -2984,6 +3037,24 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     })?;
                 return blocking(move || studio.mesh(project.as_deref(), revision, obj, slot))
                     .await;
+            }
+            if endpoint == "prototype.html" {
+                let (revision, start) = parse_prototype_export(parts.uri.query())?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.export_prototype_html(
+                        project.as_deref(),
+                        revision,
+                        start.as_deref(),
+                        slot,
+                    )
+                })
+                .await;
             }
             if let Some((format, operation)) = match endpoint {
                 "export.otio.zip" => Some((

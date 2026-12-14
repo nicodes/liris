@@ -23,6 +23,7 @@ pub(super) const VERBS: &[&str] = &[
     "set-interaction",
     "clear-interaction",
     "preview",
+    "export-prototype",
     "align",
     "distribute",
     "add-text",
@@ -573,4 +574,47 @@ pub(super) fn prototype_args(snapshot: &Snapshot, flags: &[String]) -> Result<Va
         }
     }
     preview_prototype(snapshot, start, &clicks)
+}
+
+pub(super) fn prototype_export_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/prototype.html?revision=N[&start=BOARD]",
+        "media_type":"text/html; charset=utf-8",
+        "scope":"Exports a single offline HTML player. Every board, including unlinked boards, is included as an embedded PNG with its click hotspots. The first board opens by default.",
+        "maximum_boards":liris::PROTOTYPE_HTML_MAX_BOARDS,
+        "maximum_total_pixels":liris::PROTOTYPE_HTML_MAX_PIXELS,
+        "maximum_output_bytes":liris::PROTOTYPE_HTML_MAX_BYTES,
+        "file_response":["revision","output","bytes","format"]
+    })
+}
+
+pub(super) fn export_prototype(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    use std::io::Write as _;
+
+    let (target, start) = match args {
+        [target] => (target, None),
+        [target, flag, start] if flag == "--start" => (target, Some(start.as_str())),
+        _ => return Err("Expected OUTPUT.html or - with optional --start BOARD".into()),
+    };
+    if target == "-" {
+        let html = snapshot.document.export_prototype_html(start)?;
+        std::io::stdout()
+            .lock()
+            .write_all(&html)
+            .map_err(|error| error.to_string())?;
+        return Ok(None);
+    }
+    let path = Path::new(target);
+    if !path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("html"))
+    {
+        return Err("Expected a .html output path or - for stdout".into());
+    }
+    let bytes = snapshot
+        .write_prototype_html(path, start)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":"html"}),
+    ))
 }

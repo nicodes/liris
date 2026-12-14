@@ -14005,3 +14005,86 @@ fn canvas_prototype_navigates_read_only_with_board_local_hotspots() {
     canvas(&["undo", PROJECT]);
     assert_eq!(canvas(&["preview", PROJECT])["hotspots"], first["hotspots"]);
 }
+
+#[test]
+fn canvas_export_prototype_writes_all_boards_without_overwrite() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "30", "--height", "20"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"add_board","id":"detail","name":"Detail","x":30,"y":0,"width":30,"height":20},
+        {"op":"add_board","id":"unused","name":"Unused","x":60,"y":0,"width":30,"height":20},
+        {"op":"create","id":"open","kind":"rectangle","x":5,"y":5,"width":10,"height":10,"fill":"#112233"},
+        {"op":"set_interaction","id":"open","board":"main","trigger":"click","action":"navigate","target":"detail"}
+    ]"##,
+    ]);
+    assert_eq!(
+        canvas(&["describe", "export-prototype"])["prototype_export"]["maximum_boards"],
+        64
+    );
+    let before = canvas(&["inspect", PROJECT]);
+    let success = canvas(&[
+        "export-prototype",
+        PROJECT,
+        "player.HTML",
+        "--start",
+        "detail",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(success["revision"], 1);
+    let bytes = fs::read(workspace.0.join("player.HTML")).unwrap();
+    assert_eq!(success["bytes"], bytes.len());
+    let html = std::str::from_utf8(&bytes).unwrap();
+    let (_, payload) = html
+        .split_once(r#"<script id="prototype-data" type="application/json">"#)
+        .unwrap();
+    let payload: Value = serde_json::from_str(payload.split_once("</script>").unwrap().0).unwrap();
+    assert_eq!(payload["start"], "detail");
+    let boards = payload["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 3);
+    assert_eq!(boards[2]["id"], "unused");
+    assert!(boards.iter().all(|board| {
+        board["image"]
+            .as_str()
+            .is_some_and(|image| image.starts_with("data:image/png;base64,"))
+    }));
+    let stdout = workspace
+        .workspace_command(
+            "canvas",
+            &["export-prototype", PROJECT, "-", "--start", "detail"],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        stdout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout.stderr)
+    );
+    assert_eq!(stdout.stdout, bytes);
+    for args in [
+        vec!["export-prototype", PROJECT, "player.HTML"],
+        vec![
+            "export-prototype",
+            PROJECT,
+            "missing.html",
+            "--start",
+            "wrong",
+        ],
+        vec![
+            "export-prototype",
+            PROJECT,
+            "missing.html",
+            "--if-revision",
+            "0",
+        ],
+    ] {
+        workspace.workspace_fails("canvas", &args);
+    }
+    assert_eq!(fs::read(workspace.0.join("player.HTML")).unwrap(), bytes);
+    assert!(!workspace.0.join("missing.html").exists());
+    assert_eq!(canvas(&["inspect", PROJECT]), before);
+}

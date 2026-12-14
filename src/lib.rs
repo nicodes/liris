@@ -37,7 +37,10 @@ mod presentation;
 mod project;
 mod prototype;
 use prototype::Interaction;
-pub use prototype::{PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_INTERACTIONS};
+pub use prototype::{
+    PROTOTYPE_HTML_MAX_BOARDS, PROTOTYPE_HTML_MAX_BYTES, PROTOTYPE_HTML_MAX_PIXELS,
+    PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_INTERACTIONS,
+};
 mod raster;
 pub use raster::MASK_FEATHER_MAX;
 mod sculpt;

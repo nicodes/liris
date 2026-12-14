@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d24a187af5c92f584e8d59baecc2cb68acbc0511709e89caddec92241553005b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ccb658554c3ba5fecb4003156b0c7dce32c8527e5fb3d1b69ab13845281d9542 -->
 
 # Liris
 
@@ -354,6 +354,19 @@ Each preview starts fresh on the specified artboard or the first artboard. It re
 Use `liris canvas clear-interaction tour.json open --board main` to remove one link. Each layer can have one click action per artboard, up to 4,096 links in a project. Removing a layer or artboard removes its links. Undo restores them.
 
 Hotspots use rectangular geometry bounds clipped to the artboard and enclosing mask bounds. Coordinates in preview are local to the displayed artboard. Hidden layers and clip masks are inactive. Transparent artwork can still act as a button. A shape’s unpainted corners inside its bounding box can respond to clicks. SVG and PNG exports show the artwork alone. The native project preserves the links.
+
+### Download an offline prototype
+
+In **Artboard → Prototype**, choose **Download player** to start on the active artboard. Open the HTML file in a browser. Use Tab and Enter or click a hotspot to navigate. **Back** returns to the previous screen, **Restart** clears history, and **Hotspots** toggles the hints.
+
+**The file includes every artboard, even unlinked ones.** Review the full artboard list before sharing. The file contains PNGs, artboard names and IDs, and active click targets with their layer IDs. Keep the project for editing.
+
+```sh
+liris canvas boards tour.json
+liris canvas export-prototype tour.json tour.html --start main
+```
+
+The CLI starts on the first board by default. Use `-` as the output for HTML on stdout. To export a specific revision, add `--if-revision N`. Each board renders at 1× with the ordinary PNG limits. The player supports up to 64 artboards, 64 million total output pixels and 32 MiB of HTML. Rendering also limits cumulative source image pixels to 240 million and generated SVG work to 256 MiB.
 
 ## Render a PNG
 

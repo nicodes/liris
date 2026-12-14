@@ -940,6 +940,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "[--start BOARD] [--click ID]...",
             "drawing.json --start main --click open --click home".into(),
         ),
+        "export-prototype" => (
+            vec![argument("output","html-file-or-stdout",true)],
+            vec![option("start","board-id",false)],
+            "OUTPUT.html|- [--start BOARD]",
+            "drawing.json preview.html --start main".into(),
+        ),
         "set-keep-area" => (
             vec![layer()],
             vec![option("enabled","boolean",true)],
@@ -1496,6 +1502,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 json!([{"op":"clear_frame_item","id":"card"}])
             };
             description["frame_item"] = help;
+        }
+        "export-prototype" => {
+            description["prototype_export"] = canvas::prototype_export_help();
         }
         "set-interaction" | "clear-interaction" | "preview" => {
             let help = canvas::prototype_help();
@@ -2492,6 +2501,7 @@ fn help(workspace: Workspace) -> Value {
         help["frames"] = canvas::frame_help();
         help["frame_items"] = canvas::frame_item_help();
         help["prototype"] = canvas::prototype_help();
+        help["prototype_export"] = canvas::prototype_export_help();
         help["coordinates"] =
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
@@ -3247,6 +3257,7 @@ fn run() -> Result<Option<Value>> {
             | "export-texture"
             | "export-midi"
             | "export-stems"
+            | "export-prototype"
     ) {
         // Option values may contain the literal text of a flag.
         (1..input.len())
@@ -3284,7 +3295,8 @@ fn run() -> Result<Option<Value>> {
     let revisioned_read = merge_read
         || matches!(
             op.as_str(),
-            "preview"
+            "export-prototype"
+                | "preview"
                 | "preview-edit"
                 | "lanes"
                 | "export-otio"
@@ -3367,6 +3379,7 @@ fn run() -> Result<Option<Value>> {
             return match op.as_str() {
                 "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
                 "preview" => canvas::prototype_args(&snapshot, args).map(Some),
+                "export-prototype" => canvas::export_prototype(&snapshot, args),
                 "export-otio" => video::InterchangeFormat::Otio.export(&snapshot, args),
                 "export-fcpxml" => video::InterchangeFormat::Fcpxml.export(&snapshot, args),
                 "export-midi" => BeatExport::Midi.export(&snapshot, args),
