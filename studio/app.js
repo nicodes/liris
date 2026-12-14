@@ -79,6 +79,7 @@ function updateRoute(method = 'replaceState') {
 }
 
 function changeView(nextMode, nextId, method) {
+  cancelCanvasFrameResize()
   clearOnionPreview()
   const onionPopover = $('#onion-options')
   if (onionPopover.matches(':popover-open')) onionPopover.hidePopover()
@@ -637,6 +638,7 @@ function mount() {
   $('#open-obj-file').addEventListener('change', event => importObj(event, false))
   $('#place-obj-file').addEventListener('change', event => importObj(event, true))
   setupSculptViewport()
+  setupCanvasFrames()
   setupSculptPng()
   let paperWidth
   new ResizeObserver(([entry]) => {
@@ -765,11 +767,12 @@ function groupTools() {
   const operands = mode === 'draw' && grouping && groupPicks.size === 2 ? booleanOperands() : null
   const count = groupPicks.size
   const hint = !count ? 'Choose layers or groups from the list.'
-    : supportsArrange() ? `${count} picked. Use Arrange to align or distribute.`
+    : supportsArrange() ? `${count} picked. ${mode === 'canvas' && !problem ? 'Create a frame or use Arrange.' : 'Use Arrange to align or distribute.'}`
       : problem || 'Ready to group the selected items.'
   return `<div class="group-tools">
     <button type="button" data-action="group-mode" aria-pressed="${grouping}">${icon('layers-3')}${grouping ? 'Done' : 'Select multiple'}</button>
     ${grouping ? `${canGroup ? `<button type="button" data-action="group-create" title="${escape(problem || 'Group selected items')}" ${problem ? 'disabled' : ''}>Group</button>` : ''}
+      ${mode === 'canvas' ? `<button type="button" id="canvas-frame-create" data-action="canvas-frame-create" title="${escape(problem || 'Arrange selected items in a frame')}" ${problem ? 'disabled' : ''}>Create frame</button>` : ''}
       ${supportsArrange() ? `<button type="button" data-action="arrange-open" aria-haspopup="dialog" ${count ? '' : 'disabled'}>Arrange…</button>` : ''}
       <p class="muted" role="status">${escape(hint)}</p>` : ''}
   </div>${operands ? booleanTools(operands) : ''}`
@@ -1091,6 +1094,305 @@ function reviewNodeAppearance(form, discard) {
   panels()
   const entry = $('#inspector [data-node-appearance]')
   entry?.querySelector(discard ? '[name="name"]:enabled' : '[type=submit]:enabled')?.focus({preventScroll: true})
+}
+
+const canvasFrameDrafts = new Map()
+window.addEventListener('beforeunload', event => {
+  if (!canvasFrameDrafts.size) return
+  event.preventDefault()
+  event.returnValue = ''
+})
+let canvasFrameTargets, canvasFrameGesture, canvasFrameError = ''
+const canvasFrameEdges = ['top','right','bottom','left']
+const canvasFrameChoices = {
+  direction: [['row','Row'],['column','Column']],
+  justify: [['start','Start'],['center','Center'],['end','End'],['between','Space between'],['around','Space around'],['evenly','Space evenly']],
+  align: [['start','Start'],['center','Center'],['end','End']],
+}
+const canvasFrameShape = group => {
+  const direct = group?.frame
+  if (!direct) {
+    const [x,y,width,height] = canvasFrameBounds(group?.members ?? [], group?.id)
+    return {x,y,width,height,gap:0,direction:'row',justify:'start',align:'start',
+      hug_width:false,hug_height:false,top:0,right:0,bottom:0,left:0}
+  }
+  return {...direct, ...Object.fromEntries(canvasFrameEdges.map((edge,index) => [edge,direct.padding?.[index] ?? 0]))}
+}
+
+function canvasFrameBounds(ids, parent) {
+  const art = $('#art')
+  const origin = worldMatrices.get(parent)?.inverse() ?? new DOMMatrix()
+  const targetFor = id => canvasFrameTargets?.revision === doc.revision ? canvasFrameTargets.nodes.get(id) : null
+  let bounds = null
+  const visit = id => {
+    const group = groups.get(id), layer = layers.get(id)
+    if (group?.visible === false || layer?.visible === false) return
+    const world = origin.multiply(worldMatrices.get(id) ?? new DOMMatrix())
+    let geometry
+    if (group?.frame) {
+      const {x,y,width,height} = group.frame
+      geometry = transformedBounds({getBBox:()=>({x,y,width,height})}, world)
+    } else if (group) {
+      for (const child of group.clip ? [group.clip] : group.members) visit(child)
+      return
+    } else if (layer) {
+      const target = targetFor(id)
+      geometry = target ? geometryBounds(layer,target,art,world) : transformedBounds({getBBox: () => layer},world)
+    }
+    if (!geometry?.every(Number.isFinite)) return
+    const [x,y,width,height] = geometry
+    if (!bounds) bounds = [x,y,x+width,y+height]
+    else bounds = [Math.min(bounds[0],x),Math.min(bounds[1],y),Math.max(bounds[2],x+width),Math.max(bounds[3],y+height)]
+  }
+  ids.forEach(visit)
+  if (!bounds) return [0,0,100,100]
+  const [x,y,right,bottom] = bounds
+  return [roundCoordinate(x),roundCoordinate(y),Math.max(1,roundCoordinate(right-x)),Math.max(1,roundCoordinate(bottom-y))]
+}
+
+function missingCanvasFrameDrafts() {
+  return [...canvasFrameDrafts].filter(([id])=>!groups.has(id))
+}
+
+function recoverCanvasFrameDrafts() {
+  const missing = missingCanvasFrameDrafts()
+  return missing.length ? `<details class="block">
+    <summary>Drafts from removed frames</summary>
+    <label class="canvas-frame-field">Saved draft text<textarea readonly rows="4">${escape(JSON.stringify(Object.fromEntries(
+      missing.map(([id,draft])=>[id,draft.fields])),null,2))}</textarea></label>
+    <button type="button" data-action="canvas-frame-discard-missing">Discard these drafts</button>
+  </details>` : ''
+}
+
+function canvasFrameGapHint(values) {
+  if (!['between','around','evenly'].includes(values.justify)) return ''
+  const axis = values.direction === 'row' ? 'width' : 'height'
+  return values['hug_' + axis] ? `Gap contributes to the hugged ${axis}.` : `Distributes extra ${axis} automatically.`
+}
+
+function canvasFrameInspector(group) {
+  const draft = canvasFrameDrafts.get(group.id), saved = canvasFrameShape(group)
+  const values = {...saved,...draft?.fields}
+  const locked = lockedNodes.has(group.id), stale = draft && draft.revision !== doc.revision
+  const number = (name,label,min) => `<label class="canvas-frame-field">${label}
+    <input id="canvas-frame-${name}" name="${name}" type="number" step="any" ${min === undefined ? '' : `min="${min}"`}
+      value="${escape(values[name])}" ${values['hug_'+name] ? 'readonly' : ''} required></label>`
+  const select = (name,label) => `<label class="canvas-frame-field">${label}<select id="canvas-frame-${name}" name="${name}">
+    ${canvasFrameChoices[name].map(([key,text])=>`<option value="${key}" ${values[name]===key?'selected':''}>${text}</option>`).join('')}</select></label>`
+  const size = (axis,label) => `<div class="canvas-frame-size">${number(axis,label,0)}
+    <select id="canvas-frame-hug_${axis}" name="hug_${axis}" aria-label="${label} sizing">
+      <option value="false" ${!values['hug_'+axis]?'selected':''}>Fixed</option>
+      <option value="true" ${values['hug_'+axis]?'selected':''} title="Fit visible items and padding">Hug</option>
+    </select></div>`
+  return `<section class="block canvas-frame-inspector" aria-label="Frame layout">
+    <h3 id="canvas-frame-heading" tabindex="-1">${escape(nodeTitle(group))}</h3>
+    <p class="muted">${group.frame ? group.members.length + ' direct items' : 'Add layout to this group to arrange its direct items.'}</p>
+    <form id="canvas-frame-form" data-id="${escape(group.id)}" data-revision="${draft?.revision ?? doc.revision}">
+      <fieldset ${locked ? 'disabled' : ''}>
+        <div class="canvas-frame-section" role="group" aria-label="Position and size">
+          <h4>Position &amp; size</h4>
+          <div class="canvas-frame-pair">${number('x','X')}${number('y','Y')}</div>
+          <div class="canvas-frame-pair canvas-frame-sizes">${size('width','Width')}${size('height','Height')}</div>
+        </div>
+        <div class="canvas-frame-section" role="group" aria-label="Alignment">
+          <h4>Alignment</h4>
+          <div class="canvas-frame-pair">${select('direction','Direction')}${select('align','Across layout')}</div>
+          ${select('justify','Along layout')}
+        </div>
+        <div class="canvas-frame-section" role="group" aria-label="Spacing and padding">
+          <h4>Spacing</h4>
+          <div class="canvas-frame-gap">${number('gap','Gap (px)')}
+            <p class="muted" id="canvas-frame-gap-hint" ${canvasFrameGapHint(values) ? '' : 'hidden'}>${canvasFrameGapHint(values)}</p>
+          </div>
+          <h4 class="canvas-frame-padding-title">Padding</h4>
+          <div class="canvas-frame-padding" role="group" aria-label="Padding in pixels">
+            ${canvasFrameEdges.map(edge=>number(edge,edge[0].toUpperCase()+edge.slice(1),0)).join('')}
+          </div>
+        </div>
+        <div class="canvas-frame-actions">
+          <button id="canvas-frame-apply" type="submit" class="cta" ${stale || group.frame && !draft ? 'disabled' : ''}>${group.frame ? 'Apply layout' : 'Add layout'}</button>
+          ${group.frame ? `<button id="canvas-frame-clear" type="button" data-action="canvas-frame-clear" ${draft ? 'disabled' : ''}>Clear layout</button>` : ''}
+          <button id="canvas-frame-discard" type="button" data-action="canvas-frame-discard" ${draft ? '' : 'hidden'}>Discard draft</button>
+          ${stale ? '<button id="canvas-frame-review" type="button" data-action="canvas-frame-review">Review latest</button>' : ''}
+        </div>
+      </fieldset>
+      <p id="canvas-frame-status" class="muted" role="status" ${stale || locked || canvasFrameError ? '' : 'hidden'}>${escape(canvasFrameError || (stale
+        ? `The project changed. Saved layout is ${saved.direction}, ${saved.width} × ${saved.height} px, gap ${saved.gap} px.`
+        : locked ? 'Unlock the group and its items to edit layout.' : ''))}</p>
+    </form>
+  </section>`
+}
+
+function canvasFramePayload(id, values) {
+  const number = name => values[name] === '' ? NaN : Number(values[name])
+  const dimensions = ['x','y','width','height','gap'].map(number)
+  const padding = canvasFrameEdges.map(number)
+  if (!dimensions.every(Number.isFinite) || dimensions[2] <= 0 || dimensions[3] <= 0 ||
+    !padding.every(value => Number.isFinite(value) && value >= 0)) return null
+  const [x,y,width,height,gap] = dimensions
+  return {op:'set_frame',id,x,y,width,height,gap,direction:values.direction,padding,
+    justify:values.justify,align:values.align,hug_width:values.hug_width,hug_height:values.hug_height}
+}
+
+function rememberCanvasFrame(field) {
+  const form = field.closest('#canvas-frame-form')
+  if (!form || !field.name) return false
+  const {id,revision} = form.dataset, group = groups.get(id)
+  if (!group || lockedNodes.has(id) || busy) return true
+  const draft = canvasFrameDrafts.get(id) ?? {revision:Number(revision),fields:{}}
+  draft.fields[field.name] = field.name.startsWith('hug_') ? field.value === 'true' : field.value
+  canvasFrameDrafts.set(id,draft)
+  canvasFrameError = ''
+  if (draft.revision === doc.revision) {
+    $('#canvas-frame-status').hidden = true
+    $('#canvas-frame-apply').disabled = false
+  }
+  $('#canvas-frame-discard').hidden = false
+  if ($('#canvas-frame-clear')) $('#canvas-frame-clear').disabled = true
+  if (field.name.startsWith('hug_')) form.elements[field.name.slice(4)].readOnly = field.value === 'true'
+  const hint = $('#canvas-frame-gap-hint')
+  hint.textContent = canvasFrameGapHint({direction:'row',...group.frame,...draft.fields})
+  hint.hidden = !hint.textContent
+  return true
+}
+
+async function saveCanvasFrame(change, revision, draft) {
+  if (mode !== 'canvas' || busy || drag || pen || revision !== doc.revision ||
+    focusedGroup !== change.id || lockedNodes.has(change.id)) return
+  canvasFrameError = ''
+  if (await apply([change],revision,error=>{canvasFrameError=error}) && draft)
+    canvasFrameDrafts.delete(change.id)
+  if (mode === 'canvas') { panels(); draw() }
+}
+
+function applyCanvasFrame(form) {
+  const group = groups.get(form.dataset.id)
+  if (!group) return
+  const draft = canvasFrameDrafts.get(group.id)
+  const change = canvasFramePayload(group.id,{...canvasFrameShape(group),...draft?.fields})
+  if (!change) {
+    canvasFrameError = 'Enter positive dimensions, finite coordinates and gap, and nonnegative padding.'
+    panels()
+    return
+  }
+  saveCanvasFrame(change,Number(form.dataset.revision),draft)
+}
+
+async function createCanvasFrame() {
+  if (mode !== 'canvas' || busy || drag || pen || groupingProblem()) return
+  const id = uniqueLayerId('frame')
+  const parent = groups.get(parents.get(groupPicks.values().next().value))
+  const members = (parent?.members || roots).filter(member=>groupPicks.has(member))
+  const [x,y,width,height] = canvasFrameBounds(members,parent?.id)
+  const layout = canvasFramePayload(id,{x,y,width,height,gap:0,direction:'row',
+    justify:'start',align:'start',hug_width:false,hug_height:false,top:0,right:0,bottom:0,left:0})
+  if (await apply([{op:'group',id,members},layout],doc.revision)) {
+    grouping = false
+    groupPicks.clear()
+    focusGroup(id)
+  }
+}
+
+function canvasFrameAction(action) {
+  const group = groups.get(focusedGroup)
+  if (mode !== 'canvas' || !group || busy || drag || pen) return
+  const draft = canvasFrameDrafts.get(group.id)
+  if (action === 'canvas-frame-clear' && group.frame && !draft && !lockedNodes.has(group.id)) {
+    const form = $('#canvas-frame-form')
+    saveCanvasFrame({op:'clear_frame',id:group.id},Number(form.dataset.revision))
+    return
+  }
+  if (action === 'canvas-frame-discard') canvasFrameDrafts.delete(group.id)
+  if (action === 'canvas-frame-review' && draft && !lockedNodes.has(group.id)) draft.revision = doc.revision
+  canvasFrameError = ''
+  panels()
+  $('#canvas-frame-apply:enabled, #canvas-frame-direction')?.focus()
+}
+
+function drawCanvasFrame(art) {
+  if (mode !== 'canvas' || grouping) return
+  const group = groups.get(focusedGroup)
+  if (!group?.frame) return
+  const matrix = worldMatrices.get(group.id), saved = group.frame
+  const frame = canvasFrameGesture?.id === group.id ? canvasFrameGesture.values : saved
+  const {x,y,width,height} = frame
+  const layer = svgEl('g', {'data-canvas-frame-boundary':'', 'pointer-events':'none'})
+  const outline = {x,y,width,height,transform:svgMatrix(matrixValues(matrix)),
+    fill:'none','stroke-dasharray':'6 3','vector-effect':'non-scaling-stroke'}
+  layer.append(svgEl('rect',{...outline,stroke:'#143f3a','stroke-width':3}),
+    svgEl('rect',{...outline,stroke:'#4cdbc8','stroke-width':1.5}))
+  const screen = art.getScreenCTM(), scale = screen && Math.hypot(screen.a,screen.b)
+  if (scale && !busy && !lockedNodes.has(group.id) && !canvasFrameDrafts.has(group.id) && !(saved.hug_width && saved.hug_height)) {
+    const point = matrix.transformPoint({x:x+width,y:y+height}), size = 12/scale, hit = 26/scale
+    const grip = svgEl('g',{'data-action':'canvas-frame-resize',role:'button',tabindex:0,
+      'aria-label':'Resize frame. Enter opens numeric sizing.'})
+    grip.append(svgEl('rect',{x:point.x-hit/2,y:point.y-hit/2,width:hit,height:hit,fill:'transparent','pointer-events':'all'}))
+    grip.append(svgEl('rect',{x:point.x-size/2,y:point.y-size/2,width:size,height:size,
+      rx:2/scale,fill:'#abfff1',stroke:'#122c2b','stroke-width':1.5,'vector-effect':'non-scaling-stroke'}))
+    layer.append(grip)
+  }
+  art.append(layer)
+}
+
+function cancelCanvasFrameResize() {
+  const gesture = canvasFrameGesture
+  if (!gesture) return false
+  canvasFrameGesture = null
+  const stage = $('#stage')
+  if (stage.hasPointerCapture(gesture.pointer)) stage.releasePointerCapture(gesture.pointer)
+  return true
+}
+
+function setupCanvasFrames() {
+  const stage = $('#stage')
+  stage.addEventListener('pointerdown',event=>{
+    if (!event.target.closest('[data-action=canvas-frame-resize]') || event.button !== 0 || busy || drag || canvasFrameGesture) return
+    const group = groups.get(focusedGroup), screen = $('#art').getScreenCTM()
+    if (!group?.frame || !screen) return
+    const inverse = DOMMatrix.fromMatrix(screen).multiply(worldMatrices.get(group.id)).inverse()
+    if (!matrixValues(inverse).every(Number.isFinite)) return
+    const origin = inverse.transformPoint({x:event.clientX,y:event.clientY})
+    canvasFrameGesture = {id:group.id,revision:doc.revision,pointer:event.pointerId,inverse,origin,
+      initial:canvasFrameShape(group),values:canvasFrameShape(group)}
+    stage.setPointerCapture(event.pointerId)
+    event.target.closest('[data-action=canvas-frame-resize]').focus({preventScroll:true})
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  },true)
+  stage.addEventListener('pointermove',event=>{
+    const gesture = canvasFrameGesture
+    if (!gesture || gesture.pointer !== event.pointerId) return
+    const point = gesture.inverse.transformPoint({x:event.clientX,y:event.clientY})
+    const {initial,origin,values} = gesture
+    if (!initial.hug_width) values.width = Math.max(.001,roundCoordinate(initial.width+point.x-origin.x))
+    if (!initial.hug_height) values.height = Math.max(.001,roundCoordinate(initial.height+point.y-origin.y))
+    draw()
+  })
+  for (const type of ['pointerup','pointercancel','lostpointercapture']) stage.addEventListener(type,event=>{
+    const gesture = canvasFrameGesture
+    if (!gesture || gesture.pointer !== event.pointerId) return
+    canvasFrameGesture = null
+    if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId)
+    const changed = gesture.values.width !== gesture.initial.width || gesture.values.height !== gesture.initial.height
+    const payload = changed && canvasFramePayload(gesture.id,gesture.values)
+    if (event.type === 'pointerup' && payload && gesture.revision === doc.revision) saveCanvasFrame(payload,gesture.revision)
+    else draw()
+  })
+  stage.addEventListener('keydown',event=>{
+    const resize = event.target.closest('[data-action=canvas-frame-resize]')
+    if (resize && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault()
+      event.stopPropagation()
+      showCanvasFrameSizing()
+    }
+  })
+}
+
+function showCanvasFrameSizing() {
+  tab = 'frame'
+  panels()
+  $('#inspector').classList.add('show')
+  $('#canvas-frame-width:not([readonly]), #canvas-frame-height:not([readonly])')?.focus()
 }
 
 function groupProperties(group) {
@@ -3401,7 +3703,7 @@ function chooseTimelineZip(opener) {
 }
 
 function hasMediaImportDrafts() {
-  return [boardDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
+  return [boardDrafts, canvasFrameDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts].some(drafts => drafts.size > 0)
     || Boolean(adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft)
 }
@@ -13135,6 +13437,7 @@ function panels() {
   const adjustmentForm = focused?.closest('[data-raster-adjust]')
   const adjustmentFocus = adjustmentForm ? focused.id || focused.value : null
   const hintFocus = focused?.id === 'video-keep-area' ? focused.id : focused?.closest('[data-video-hints], [data-video-path]') && focused.id
+  const frameFocus = focused?.closest('#canvas-frame-form') && focused.id
   const videoForm = focused?.closest('[data-video-settings], [data-video-key], [data-video-span], [data-video-shape]')
   const videoField = videoForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
   const linkPickerLayer = focused?.id === 'video-link-clip' ? focused.closest('#video-link')?.dataset.layerId : null
@@ -13161,15 +13464,16 @@ function panels() {
     }
     if (waveformFocus) $('#audio-lanes').querySelector(`[data-action="${CSS.escape(waveformFocus)}"]`)?.focus({preventScroll: true})
   } else if (mode === 'canvas') {
-    const board = activeBoard(), layer = displayedLayer()
+    const board = activeBoard(), layer = displayedLayer(), group = groups.get(focusedGroup)
     const editable = Boolean(typePanelLayer(layer))
-    if (tab === 'type' && !editable) tab = 'design'
+    if (tab === 'type' && !editable || tab === 'frame' && !group) tab = 'design'
     left.innerHTML = boardList(board)
     right.innerHTML = `<div class="tabs">
       <button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Artboard</button>
       <button data-action="tab:layers" class="${tab === 'layers' ? 'active' : ''}">Layers</button>
+      ${group ? `<button data-action="tab:frame" class="${tab === 'frame' ? 'active' : ''}">Frame</button>` : ''}
       ${editable ? `<button data-action="tab:type" class="${tab === 'type' ? 'active' : ''}">Text</button>` : ''}
-    </div>` + (tab === 'layers' ? groupTools() + list() : tab === 'type' ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : boardInspector(board))
+    </div>` + (tab === 'layers' ? groupTools() + list() : tab === 'frame' ? canvasFrameInspector(group) : tab === 'type' ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : boardInspector(board)) + recoverCanvasFrameDrafts()
   } else if (mode === 'video') {
     left.innerHTML = `<div class="panelhead"><h3>Layers</h3></div>${list()}`
     right.innerHTML = `<div class="tabs">
@@ -13237,6 +13541,7 @@ function panels() {
       latest.querySelector(selector)?.focus({preventScroll: true})
     }
   }
+  if (frameFocus) $('#' + frameFocus)?.focus({preventScroll:true})
   if (hintFocus) $('#' + hintFocus)?.focus({preventScroll: true})
   if (linkPickerLayer && $('#video-link')?.dataset.layerId === linkPickerLayer) {
     $('#video-link-clip')?.focus({preventScroll: true})
@@ -13479,8 +13784,7 @@ function transformedBounds(node, matrix) {
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]
 }
 
-function geometryBounds(layer, node, art) {
-  const world = activeWorldMatrix(layer.id)
+function geometryBounds(layer, node, art, world = activeWorldMatrix(layer.id)) {
   if (layer.kind === 'ellipse') {
     const rx = layer.width / 2, ry = layer.height / 2
     const center = world.transformPoint({x: layer.x + rx, y: layer.y + ry})
@@ -13512,6 +13816,7 @@ function selectionBounds(id, targets, art) {
   if (!target) return null
   const group = groups.get(id)
   if (!group) return geometryBounds(layers.get(id), target, art)
+  if (group.frame) return transformedBounds({getBBox:()=>group.frame}, activeWorldMatrix(id))
   if (group.clip) return geometryBounds(layers.get(group.clip), targets.get(group.clip), art)
   let union = null
   for (const member of group.members) {
@@ -13778,6 +14083,8 @@ function draw() {
   const layer = drag?.creating ? preview : item && {...item, ...preview,
     ...(pointPath ? {d: pathString(pointPath)} : {})}
   const targets = scene(art, layer)
+  if (mode === 'canvas') canvasFrameTargets = {revision:doc.revision,nodes:targets}
+  drawCanvasFrame(art)
   if (grouping && supportsArrange()) {
     const outline = svgEl('g', {'pointer-events': 'none', 'aria-hidden': 'true', 'data-arrange-outlines': ''})
     for (const id of groupPicks) {
@@ -14613,6 +14920,9 @@ function update(next) {
     if (mode === 'canvas') tool = 'hand'
     syncWorkspace()
   }
+  if (doc && next.revision !== doc.revision && cancelCanvasFrameResize()) {
+    say('The project changed before resizing finished.')
+  }
   const prior = doc && activeBoard().id
   if (doc && next.revision !== doc.revision) {
     if (drag?.brush) endPhotoStroke(false)
@@ -14803,10 +15113,11 @@ function focusLeaf(id) {
 function focusGroup(id) {
   if (busy || drag || pen || !groups.has(id)) return
   focusedGroup = id
-  tab = 'design'
+  canvasFrameError = ''
+  tab = mode === 'canvas' ? 'frame' : 'design'
   panels()
   draw()
-  $('#inspector .group-inspector h3')?.focus({preventScroll: true})
+  $('#inspector #canvas-frame-heading, #inspector .group-inspector h3')?.focus({preventScroll: true})
 }
 
 async function createGroup() {
@@ -14895,6 +15206,7 @@ document.addEventListener('paste', event => {
 })
 
 document.addEventListener('input', event => {
+  if (rememberCanvasFrame(event.target)) return
   if (event.target.id === 'photo-mask-feather-slider') {
     const slider = event.target
     $('#photo-mask-feather').value = slider.value
@@ -15025,6 +15337,11 @@ document.addEventListener('submit', async event => {
       boardDrafts.delete(board.id)
       panels()
     }
+    return
+  }
+  if (form.id === 'canvas-frame-form') {
+    event.preventDefault()
+    applyCanvasFrame(form)
     return
   }
   if (form.id === 'photo-mask-add') {
@@ -15456,7 +15773,14 @@ document.addEventListener('click', async event => {
     $('#arrange-error').hidden = $('#arrange-saved').hidden = true
     syncArrange()
     $('#arrange-apply:not(:disabled), #arrange-operation')?.focus({preventScroll: true})
-  } else if (action === 'group-create') createGroup()
+  } else if (action === 'canvas-frame-create') createCanvasFrame()
+  else if (action === 'canvas-frame-resize') showCanvasFrameSizing()
+  else if (action === 'canvas-frame-discard-missing') {
+    for (const [id] of missingCanvasFrameDrafts()) canvasFrameDrafts.delete(id)
+    panels()
+  }
+  else if (['canvas-frame-clear','canvas-frame-discard','canvas-frame-review'].includes(action)) canvasFrameAction(action)
+  else if (action === 'group-create') createGroup()
   else if (action === 'boolean') combineShapes(value, control.closest('aside'))
   else if (action === 'collapse-group') {
     if (collapsed.has(value)) collapsed.delete(value)
@@ -15600,6 +15924,11 @@ document.addEventListener('keydown', event => {
   }
   if (event.target.matches('input, select, textarea')) {
     if (event.key === 'Enter' && !event.target.closest('form')) event.target.blur()
+    return
+  }
+  if (event.key === 'Escape' && cancelCanvasFrameResize()) {
+    event.preventDefault()
+    draw()
     return
   }
   if (event.key === 'Escape' && grouping) {

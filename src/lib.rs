@@ -20,6 +20,7 @@ use gradient::{Gradient, SvgPaintIds};
 mod mov_import;
 pub use mov_import::MOV_IMPORT_MAX_BYTES;
 mod fcpxml;
+mod frame;
 mod interchange;
 mod onion;
 mod openraster;
@@ -209,6 +210,7 @@ impl DocumentData {
         };
         document.normalize_loaded_audio_links()?;
         document.validate()?;
+        document.validate_frame_layout()?;
         Ok(document)
     }
 }
@@ -450,6 +452,10 @@ enum Change {
     Group {
         id: String,
         members: Vec<String>,
+    },
+    SetFrame(frame::SetFrame),
+    ClearFrame {
+        id: String,
     },
     Ungroup {
         id: String,
@@ -837,6 +843,8 @@ impl Change {
             | Self::Ripple { id, .. } => Some(id),
             Self::AddText(_)
             | Self::AddRaster(_)
+            | Self::SetFrame(_)
+            | Self::ClearFrame { .. }
             | Self::Align(_)
             | Self::Distribute(_)
             | Self::MoveClip { .. }
@@ -950,6 +958,7 @@ impl Document {
         let mut processed_pixels = 0;
         let mut text_work = 0;
         let mut format_work = 0;
+        let mut frame_work = 0;
         for (index, change) in changes.into_iter().enumerate() {
             let result = change.and_then(|mut change| {
                 if let Some(id) = change.layer_or_group_id_mut()
@@ -992,13 +1001,18 @@ impl Document {
                     }
                     _ => {}
                 }
+                let affects_frames = change.affects_frames();
                 candidate.apply(
                     change,
                     &mut processed_pixels,
                     &mut text_work,
                     &mut format_work,
                 )?;
-                candidate.validate_hierarchy()
+                candidate.validate_hierarchy()?;
+                if affects_frames && candidate.reflow_frames(&mut frame_work)? {
+                    candidate.validate_hierarchy()?;
+                }
+                Ok(())
             });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
@@ -1410,6 +1424,8 @@ impl Document {
                 self.layers.insert(index, layer);
             }
             Change::Group { id, members } => self.group(id, members)?,
+            Change::SetFrame(args) => self.set_frame(args)?,
+            Change::ClearFrame { id } => self.clear_frame(&id)?,
             Change::Ungroup { id } => self.ungroup(&id)?,
             Change::Transform { id, matrix } => self.transform(&id, matrix)?,
             Change::Align(options) => self.arrange(options, false)?,

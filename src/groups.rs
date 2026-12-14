@@ -74,6 +74,12 @@ pub(super) struct Group {
     pub(super) clip: Option<String>,
     #[serde(
         default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) frame: Option<crate::frame::Frame>,
+    #[serde(
+        default,
         deserialize_with = "presentation::deserialize_name",
         skip_serializing_if = "Option::is_none"
     )]
@@ -158,6 +164,9 @@ impl<'a> Hierarchy<'a> {
             }
             group.transform.validate()?;
             group.validate_presentation()?;
+            if let Some(frame) = group.frame {
+                frame.validate()?;
+            }
             for member in &group.members {
                 if !nodes.contains_key(member.as_str()) {
                     return Err(format!(
@@ -217,7 +226,7 @@ impl<'a> Hierarchy<'a> {
         }
     }
 
-    fn group_index(&self, id: &str) -> Result<usize, String> {
+    pub(super) fn group_index(&self, id: &str) -> Result<usize, String> {
         match self.nodes.get(id) {
             Some(Node::Group(index)) => Ok(*index),
             _ => Err(format!("unknown group {id:?}")),
@@ -279,6 +288,9 @@ impl Document {
                 let world = ancestor
                     .compose(group.transform)
                     .map_err(|error| format!("group {:?}: {error}", group.id))?;
+                if let Some(frame) = group.frame {
+                    frame.extent(world)?;
+                }
                 for member in &group.members {
                     self.validate_tree(hierarchy, member, world, next_leaf, groups_seen)?;
                 }
@@ -362,6 +374,7 @@ impl Document {
             members,
             transform: Matrix::IDENTITY,
             clip: None,
+            frame: None,
             name: None,
             blend: Blend::PassThrough,
             opacity: 1.0,

@@ -13420,3 +13420,130 @@ fn audio_midi_import_inspects_and_places_patterns_without_replacing_projects() {
     audio(&["undo", PROJECT]);
     assert_eq!(audio(&["inspect", PROJECT])["audio"], tempo["audio"]);
 }
+
+#[test]
+fn canvas_frame_cli_groups_and_patches_layout_in_guarded_history() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let apply = r##"[
+        {"op":"create","id":"first","kind":"rectangle","x":0,"y":0,"width":10,"height":6,"fill":"#123456"},
+        {"op":"create","id":"second","kind":"rectangle","x":0,"y":0,"width":8,"height":6,"fill":"#123456"},
+        {"op":"select","id":"second"}
+    ]"##;
+    workspace.ok(&["new", PROJECT, "--width", "120", "--height", "100"]);
+    canvas(&["apply", PROJECT, apply]);
+    assert_eq!(
+        canvas(&["describe", "add-frame"])["batch_example"][1]["op"],
+        "set_frame"
+    );
+    let before = canvas(&["inspect", PROJECT]);
+    for flags in [
+        vec![
+            "--x", "1e99", "--y", "20", "--width", "80", "--height", "40",
+        ],
+        vec![
+            "--x",
+            "10",
+            "--y",
+            "20",
+            "--width",
+            "80",
+            "--height",
+            "40",
+            "--padding",
+            "2,3",
+        ],
+        vec![
+            "--x",
+            "10",
+            "--y",
+            "20",
+            "--width",
+            "80",
+            "--height",
+            "40",
+            "--if-revision",
+            "0",
+        ],
+    ] {
+        let mut args = vec!["add-frame", PROJECT, "cards", "first", "second"];
+        args.extend(flags);
+        workspace.workspace_fails("canvas", &args);
+    }
+    assert_eq!(canvas(&["inspect", PROJECT]), before);
+    let added = canvas(&[
+        "add-frame",
+        PROJECT,
+        "cards",
+        "first",
+        "second",
+        "--x",
+        "10",
+        "--y",
+        "20",
+        "--width",
+        "80",
+        "--height",
+        "40",
+        "--padding",
+        "2,3,4,5",
+        "--gap",
+        "4",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(added["revision"], 2);
+    let state = canvas(&["inspect", PROJECT]);
+    let frame = &state["groups"][0]["frame"];
+    assert_eq!(
+        canvas(&["inspect", PROJECT, "cards"])["frame"],
+        frame.clone()
+    );
+    assert_eq!(state["groups"][0]["members"], json!(["first", "second"]));
+    assert_eq!(frame["width"].as_f64(), Some(80.0));
+    assert_eq!(frame["padding"][3].as_f64(), Some(5.0));
+    assert_eq!(
+        workspace.ok(&["bounds", PROJECT, "first"])["x"].as_f64(),
+        Some(15.0)
+    );
+
+    canvas(&[
+        "set-frame",
+        PROJECT,
+        "@selection",
+        "--gap",
+        "-5",
+        "--if-revision",
+        "2",
+    ]);
+    let edited = canvas(&["inspect", PROJECT]);
+    let frame = &edited["groups"][0]["frame"];
+    assert_eq!(frame["gap"].as_f64(), Some(-5.0));
+    assert_eq!(frame["height"].as_f64(), Some(40.0));
+    assert_eq!(
+        workspace.ok(&["bounds", PROJECT, "second"])["x"].as_f64(),
+        Some(20.0)
+    );
+    workspace.workspace_fails(
+        "canvas",
+        &[
+            "set-frame",
+            PROJECT,
+            "cards",
+            "--gap",
+            "10",
+            "--if-revision",
+            "2",
+        ],
+    );
+    assert_eq!(canvas(&["inspect", PROJECT]), edited);
+    canvas(&["clear-frame", PROJECT, "cards", "--if-revision", "3"]);
+    let cleared = canvas(&["inspect", PROJECT]);
+    assert!(cleared["groups"][0].get("frame").is_none());
+    assert_eq!(cleared["layers"], edited["layers"]);
+    canvas(&["undo", PROJECT]);
+    assert_eq!(
+        canvas(&["inspect", PROJECT])["groups"][0]["frame"],
+        frame.clone()
+    );
+}

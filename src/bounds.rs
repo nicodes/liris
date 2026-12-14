@@ -77,6 +77,9 @@ pub(super) fn node_extent(
         Node::Group(index) => {
             let group = &document.groups[index];
             let world = parent.compose(group.transform)?;
+            if let Some(frame) = group.frame {
+                return frame.extent(world);
+            }
             if let Some(mask) = &group.clip {
                 return node_extent(document, hierarchy, hierarchy.nodes[mask.as_str()], world);
             }
@@ -108,7 +111,7 @@ impl Extent {
         }
     }
 
-    fn include(&mut self, point: Point) -> Result<(), String> {
+    pub(super) fn include(&mut self, point: Point) -> Result<(), String> {
         if !point.into_iter().all(f64::is_finite) {
             return Err("transformed geometry exceeds the numeric range".into());
         }
@@ -156,7 +159,26 @@ fn affine_axis(a: f64, x: f64, c: f64, y: f64, translation: f64) -> f64 {
     (a.mul_add(x * 0.5, c.mul_add(y * 0.5, translation * 0.5))) * 2.0
 }
 
-fn layer_extent(layer: &Layer, parent: Matrix) -> Result<Extent, String> {
+pub(super) fn rectangle_extent(
+    matrix: Matrix,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<Extent, String> {
+    let mut extent = Extent::empty();
+    for corner in [
+        [x, y],
+        [x + width, y],
+        [x, y + height],
+        [x + width, y + height],
+    ] {
+        extent.include(point(matrix, corner))?;
+    }
+    Ok(extent)
+}
+
+pub(super) fn layer_extent(layer: &Layer, parent: Matrix) -> Result<Extent, String> {
     let world = parent.compose(layer.transform.unwrap_or(Matrix::IDENTITY))?;
     let Layer {
         x,
@@ -167,16 +189,7 @@ fn layer_extent(layer: &Layer, parent: Matrix) -> Result<Extent, String> {
     } = *layer;
     let mut extent = Extent::empty();
     match layer.kind {
-        Shape::Rectangle | Shape::Raster => {
-            for corner in [
-                [x, y],
-                [x + width, y],
-                [x, y + height],
-                [x + width, y + height],
-            ] {
-                extent.include(point(world, corner))?;
-            }
-        }
+        Shape::Rectangle | Shape::Raster => return rectangle_extent(world, x, y, width, height),
         Shape::Ellipse => {
             let [a, b, c, d, ..] = world.0;
             let (rx, ry) = (width / 2.0, height / 2.0);

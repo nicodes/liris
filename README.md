@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 63ce8778ecc964d047626d2bca173f3411faf485607d192fb00b9509aef4fe9b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cb0fa28f4b8af8ca546b3e2828b9717c3f597901b8286cbb342461f41a3a1220 -->
 
 # Liris
 
@@ -38,7 +38,7 @@ Open the workspace menu in the top left and choose **Canvas** to add or reframe 
 
 Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.
 
-The project menu can create drawings, import SVG, JPEG, PNG, ORA, WAV or AIFF and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
+The project menu can create drawings, import SVG, JPEG, PNG, ORA, WAV, AIFF or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
 
 ## Import an SVG
 
@@ -176,7 +176,29 @@ Use `--horizontal left|center|right`, `--vertical top|center|bottom` or both. Fo
 - With `--board ID`, align one or more items to an artboard or distribute two or more across its full width or height.
 - With `--key ID`, one of the listed items stays fixed. For distribution also set `--spacing` to the distance between corresponding edges or centers, or between adjacent items for `gap`. Negative gaps overlap items.
 
-Arrangement moves items in document coordinates using geometric bounds before animation. Stroke width is excluded. A clipped group uses its mask. Items can belong to different groups. Exclude locked items and avoid picking a group along with any of its descendants. Layer order and the saved selection stay unchanged.
+Arrangement moves items in document coordinates using geometric bounds before animation. Stroke width is excluded. A group with a layout uses its frame. Other clipped groups use their mask. Items can belong to different groups. Exclude locked items and avoid picking a group along with any of its descendants. Layer order and the saved selection stay unchanged.
+
+## Lay out a frame in Canvas
+
+In **Layers**, choose **Select multiple**, pick at least two unlocked siblings and choose **Create frame**. To use an existing group, select it and open **Frame**. Change the direction, alignment, gap or padding and choose **Apply layout**. Drag the lower right corner to resize fixed dimensions or choose **Hug** to size an axis automatically. Children keep their own sizes.
+
+Use the three layers from the previous example. The first command groups the layers and lays them out in one edit. The next two commands change the frame and widen a child. Its neighbors move automatically.
+
+```sh
+liris canvas add-frame row.json tiles start middle end --x 10 --y 10 --width 340 --height 100 --padding 12 --gap 10 --justify center --align center
+liris canvas set-frame row.json tiles --padding 8,12,8,12 --hug-height true
+liris draw set row.json middle --width 96
+liris draw bounds row.json tiles
+liris canvas inspect row.json
+liris canvas render row.json tiles.png
+liris canvas clear-frame row.json tiles
+```
+
+Choose `--direction row|column`. Use `--justify start|center|end` for a fixed gap, including negative values to overlap items. Use `between`, `around` or `evenly` to distribute spare space automatically. With a hugged main axis the gap contributes to the frame size before distribution. Use `--align start|center|end` across the flow. Padding takes one nonnegative value or four in top, right, bottom, left order.
+
+Frames follow the group's back-to-front member order. Hidden members and dedicated clip masks take no space. Layout uses geometric bounds in group-local coordinates. Nested frames reflow from the inside out, so changing a child can resize its ancestors. A frame adds no background or clip to the artwork. An artboard still controls the export viewport. Animation runs on top of the saved layout.
+
+`set-frame` patches a saved layout. For a group without a frame supply x, y, width and height. `clear-frame` leaves the group and its arranged children in place. A surrounding layout can then reposition that group by its artwork bounds. Both commands accept `@selection` for the selected layer's immediate parent. In a batch, `set_frame` replaces the entire layout. Use `liris canvas describe set-frame` for the fields and defaults.
 
 ## Combine two shapes
 

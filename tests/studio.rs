@@ -7561,3 +7561,67 @@ fn studio_audio_midi_import_preview_and_place_share_native_project_data() {
     );
     assert_eq!(studio.get("/state").json()["revision"], 0);
 }
+
+#[test]
+fn studio_canvas_frames_share_native_layout_and_atomic_history() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","id":"first","kind":"rectangle","x":0,"y":0,"width":10,"height":6,"fill":"#123456"},
+        {"op":"create","id":"second","kind":"rectangle","x":0,"y":0,"width":8,"height":6,"fill":"#123456"},
+        {"op":"group","id":"cards","members":["first","second"]},
+        {"op":"set_frame","id":"cards","x":10,"y":20,"width":40,"height":30,"direction":"column","gap":2,"padding":[1,2,3,4],"align":"center"}
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(state["groups"][0]["frame"]["direction"], "column");
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"clear_frame","id":"cards"},
+                {"op":"set_frame","id":"cards","x":10,"y":20,"width":0,"height":30}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), state);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"clear_frame","id":"cards"}]}),
+        )
+        .assert_status(409);
+    let cli = workspace
+        .liris()
+        .args([
+            "canvas",
+            "set-frame",
+            "main.json",
+            "cards",
+            "--gap",
+            "4",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let state = studio.get("/state").json();
+    assert_eq!(state["revision"], 2);
+    assert_eq!(state["groups"][0]["frame"]["direction"], "column");
+    assert_eq!(state["groups"][0]["frame"]["gap"].as_f64(), Some(4.0));
+    let baked = state["layers"].clone();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[{"op":"clear_frame","id":"cards"}]}),
+        )
+        .assert_status(200);
+    let cleared = studio.get("/state").json();
+    assert!(cleared["groups"][0].get("frame").is_none());
+    assert_eq!(cleared["layers"], baked);
+}

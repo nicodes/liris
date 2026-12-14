@@ -888,6 +888,32 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "BOARD_ID [--target ID|@selection]",
             "drawing.json main --target @selection".into(),
         ),
+        "add-frame" | "set-frame" => {
+            let adding = verb == "add-frame";
+            let args = if adding {
+                vec![
+                    argument("id", "new-group-id", true),
+                    json!({"name":"members","type":"layer-or-group-id","required":true,"variadic":true,"minimum":2}),
+                ]
+            } else {
+                vec![group()]
+            };
+            let options = canvas::FRAME_FLAGS.iter().map(|(name, kind)| {
+                option(name, kind, adding && matches!(*name, "x" | "y" | "width" | "height"))
+            }).collect();
+            let syntax = if adding {
+                "ID MEMBER... --x X --y Y --width W --height H [--direction DIR] [--gap N] [--padding N|T,R,B,L] [--justify MODE] [--align MODE] [--hug-width BOOL] [--hug-height BOOL]"
+            } else {
+                "ID [--x X] [--y Y] [--width W] [--height H] [--direction DIR] [--gap N] [--padding N|T,R,B,L] [--justify MODE] [--align MODE] [--hug-width BOOL] [--hug-height BOOL]"
+            };
+            let example = if adding {
+                "drawing.json cards first second --x 32 --y 24 --width 320 --height 80 --gap 16"
+            } else {
+                "drawing.json cards --padding 8,12,8,12 --gap 16"
+            };
+            (args, options, syntax, example.into())
+        }
+        "clear-frame" => (vec![group()], vec![], "ID", "drawing.json cards".into()),
         "set-keep-area" => (
             vec![layer()],
             vec![option("enabled","boolean",true)],
@@ -1251,6 +1277,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         verb,
         "set"
             | "set-board"
+            | "set-frame"
             | "set-clip"
             | "set-paragraph"
             | "set-mesh"
@@ -1414,6 +1441,25 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "reorder-board" => {
             description["behavior"] = json!("Index 0 places the board first.");
+        }
+        "add-frame" | "set-frame" | "clear-frame" => {
+            let help = canvas::frame_help();
+            let example = help["set_example"].clone();
+            description["frame"] = help;
+            description["behavior"] = json!(match verb {
+                "add-frame" =>
+                    "Groups two or more sibling members and applies a layout in one edit.",
+                "set-frame" =>
+                    "Patches an existing layout. A group without a layout requires all four geometry fields.",
+                _ => "Clears the layout and keeps the group and its current child positions.",
+            });
+            description["batch_example"] = match verb {
+                "add-frame" => {
+                    json!([{"op":"group","id":"cards","members":["first","second"]},example])
+                }
+                "clear-frame" => json!([{"op":"clear_frame","id":"cards"}]),
+                _ => json!([example]),
+            };
         }
         "fit-board" => {
             description["behavior"] = json!(
@@ -2177,6 +2223,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_board",
                 "reorder_board",
                 "fit_board",
+                "set_frame",
+                "clear_frame",
                 "align",
                 "distribute",
                 "set_timeline",
@@ -2389,6 +2437,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] =
             json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
     } else if workspace == Workspace::Canvas {
+        help["frames"] = canvas::frame_help();
         help["coordinates"] =
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
@@ -2728,7 +2777,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
                 "Expected liris canvas fit-board PROJECT BOARD_ID [--target ID|@selection]".into(),
             );
         }
-        ("remove-board", [id]) => json!({"id":id}),
+        ("remove-board" | "clear-frame", [id]) => json!({"id":id}),
         _ => {
             let command = audio::sequence_command(op).ok_or_else(|| {
                 format!(
@@ -3098,6 +3147,10 @@ fn run() -> Result<Option<Value>> {
         (command.position_count()..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
+    } else if op == "add-frame" {
+        (canvas::frame_option_start(&input)..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
     } else if matches!(op.as_str(), "align" | "distribute") {
         (arrange_cli::option_start(&input)..input.len())
             .step_by(2)
@@ -3113,6 +3166,7 @@ fn run() -> Result<Option<Value>> {
             | "set-board"
             | "reorder-board"
             | "fit-board"
+            | "set-frame"
             | "add-paragraph"
             | "set-paragraph"
             | "merge"
@@ -3381,6 +3435,23 @@ fn run() -> Result<Option<Value>> {
         ("redo", []) => ProjectEdit::Redo,
         ("set-texture", _) => sculpt_cli::set_texture(args)?,
         ("place-sequence", _) => video::sequence::place(args)?,
+        ("add-frame", _) => ProjectEdit::Batch(
+            EditBatch::try_from(canvas::add_frame(args)?).map_err(|error| error.to_string())?,
+        ),
+        ("set-frame", _) => {
+            let snapshot = project.read().map_err(|error| error.to_string())?;
+            if expected.is_some_and(|expected| expected != snapshot.revision) {
+                return Err(liris::ProjectError::Conflict {
+                    current_revision: snapshot.revision,
+                }
+                .to_string());
+            }
+            expected = Some(snapshot.revision);
+            ProjectEdit::Batch(
+                EditBatch::try_from(canvas::set_frame(&snapshot, args)?)
+                    .map_err(|error| error.to_string())?,
+            )
+        }
         ("place-mov", _) => video::movie_import::place(args)?,
         ("place-midi", _) => audio::midi_import::place(args)?,
         ("place", _) if workspace == Workspace::Sculpt => sculpt_cli::place(args)?,

@@ -1496,6 +1496,48 @@ mod tests {
     }
 
     #[test]
+    fn nested_frames_reopen_in_undo_and_redo_history() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("canvas-frame.json"));
+        let mut doc = Document::new(80, 60).unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"a","kind":"rectangle","x":2,"y":9,"width":4,"height":6}),
+            json!({"op":"create","id":"b","kind":"rectangle","x":12,"y":19,"width":8,"height":4}),
+            json!({"op":"create","id":"c","kind":"rectangle","x":2,"y":9,"width":5,"height":5}),
+            json!({"op":"group","id":"child","members":["a","b"]}),
+            json!({"op":"group","id":"outer","members":["child","c"]}),
+        ])
+        .unwrap();
+        let base = file.create(doc).unwrap();
+        let placed=file.update(Some(0),batch(vec![
+            json!({"op":"set_frame","id":"child","x":4,"y":6,"width":20,"height":20,"hug_width":true,"gap":2}),
+            json!({"op":"set_frame","id":"outer","x":4,"y":6,"width":20,"height":20,"direction":"column","hug_height":true}),
+        ])).unwrap();
+        assert_eq!(placed.document.bounds("child").unwrap().width, 14.0);
+        let cleared = file
+            .update(
+                Some(1),
+                batch(vec![
+                    json!({"op":"clear_frame","id":"child"}),
+                    json!({"op":"ungroup","id":"child"}),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(
+            file.read().unwrap().document.inspect(),
+            cleared.document.inspect()
+        );
+        let undo = file.update(Some(2), ProjectEdit::Undo).unwrap();
+        assert_eq!(undo.document.inspect(), placed.document.inspect());
+        let undo = file.update(Some(3), ProjectEdit::Undo).unwrap();
+        assert_eq!(undo.document.inspect(), base.document.inspect());
+        let redo = file.update(Some(4), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), placed.document.inspect());
+        let redo = file.update(Some(5), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), cleared.document.inspect());
+    }
+
+    #[test]
     fn sheet_formatting_is_undoable_without_touching_values() {
         let workspace = TestDirectory::new();
         let file = ProjectFile::new(workspace.0.join("format-grid.json"));

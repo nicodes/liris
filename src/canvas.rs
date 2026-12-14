@@ -15,6 +15,9 @@ pub(super) const VERBS: &[&str] = &[
     "remove-board",
     "reorder-board",
     "fit-board",
+    "add-frame",
+    "set-frame",
+    "clear-frame",
     "align",
     "distribute",
     "add-text",
@@ -139,4 +142,159 @@ fn board_ordinals(range: &str, count: usize) -> Result<Vec<usize>> {
         .enumerate()
         .filter_map(|(index, selected)| selected.then_some(index + 1))
         .collect())
+}
+
+pub(super) const FRAME_FLAGS: &[(&str, &str)] = &[
+    ("x", "number"),
+    ("y", "number"),
+    ("width", "positive-number"),
+    ("height", "positive-number"),
+    ("direction", "row|column"),
+    ("gap", "number"),
+    ("padding", "number-or-top,right,bottom,left"),
+    ("justify", "start|center|end|between|around|evenly"),
+    ("align", "start|center|end"),
+    ("hug-width", "true|false"),
+    ("hug-height", "true|false"),
+];
+
+pub(super) fn frame_help() -> Value {
+    json!({
+        "state":"groups[].frame",
+        "geometry":"Frame x, y, width and height are expressed in group-local coordinates. Negative gap overlaps items. Padding is nonnegative.",
+        "selection":"For set-frame and clear-frame, @selection targets the selected layer's direct parent.",
+        "default_layout":{"direction":"row","gap":0,"padding":[0,0,0,0],"justify":"start","align":"start","hug_width":false,"hug_height":false},
+        "options":{
+            "direction":["row","column"],"justify":["start","center","end","between","around","evenly"],
+            "align":["start","center","end"],"padding_order":["top","right","bottom","left"]
+        },
+        "apply":"set_frame replaces the layout. Include all four geometry fields. clear_frame removes the layout and preserves the current positions.",
+        "set_example":{"op":"set_frame","id":"cards","x":32,"y":24,"width":320,"height":80,"direction":"row","padding":[8,12,8,12],"gap":16}
+    })
+}
+
+pub(super) fn frame_option_start(args: &[String]) -> usize {
+    args.iter()
+        .position(|arg| arg.starts_with("--"))
+        .unwrap_or(args.len())
+}
+
+fn frame_number(value: &str) -> Result<f64> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| format!("Expected a finite frame number, got {value:?}"))
+}
+
+fn frame_padding(value: &str) -> Result<[f64; 4]> {
+    let parts = value
+        .split(',')
+        .map(str::trim)
+        .map(frame_number)
+        .collect::<Result<Vec<_>>>()?;
+    let values = match parts.as_slice() {
+        [same] => [*same; 4],
+        [top, right, bottom, left] => [*top, *right, *bottom, *left],
+        _ => return Err("--padding requires N or T,R,B,L".into()),
+    };
+    if values.iter().any(|value| *value < 0.0) {
+        return Err("--padding requires nonnegative values".into());
+    }
+    Ok(values)
+}
+
+fn frame_edit(id: &str, flags: &[String], saved: Option<&Value>) -> Result<Value> {
+    if flags.is_empty() || !flags.len().is_multiple_of(2) {
+        return Err("Provide a value for each frame option".into());
+    }
+    let mut frame = saved
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut changed = serde_json::Map::new();
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let value = pair[1].as_str();
+        let parsed = match flag {
+            "--x" | "--y" | "--gap" => json!(frame_number(value)?),
+            "--width" | "--height" => {
+                let number = frame_number(value)?;
+                if number <= 0.0 {
+                    return Err(format!("{flag} requires a positive frame size"));
+                }
+                json!(number)
+            }
+            "--padding" => json!(frame_padding(value)?),
+            "--direction" if matches!(value, "row" | "column") => json!(value),
+            "--justify"
+                if matches!(
+                    value,
+                    "start" | "center" | "end" | "between" | "around" | "evenly"
+                ) =>
+            {
+                json!(value)
+            }
+            "--align" if matches!(value, "start" | "center" | "end") => json!(value),
+            "--hug-width" | "--hug-height" => json!(
+                value
+                    .parse::<bool>()
+                    .map_err(|_| format!("{flag} requires true or false"))?
+            ),
+            _ => return Err(format!("Invalid frame option or value for {flag}")),
+        };
+        let key = flag[2..].replace('-', "_");
+        if changed.insert(key, parsed).is_some() {
+            return Err(format!("Duplicate frame option {flag}"));
+        }
+    }
+    frame.extend(changed);
+    if !["x", "y", "width", "height"]
+        .iter()
+        .all(|&key| frame.contains_key(key))
+    {
+        return Err("A new frame requires --x, --y, --width and --height".into());
+    }
+    frame.insert("id".into(), json!(id));
+    frame.insert("op".into(), json!("set_frame"));
+    Ok(Value::Object(frame))
+}
+
+pub(super) fn add_frame(args: &[String]) -> Result<Vec<Value>> {
+    let (members, flags) = args.split_at(frame_option_start(args));
+    let [id, members @ ..] = members else {
+        return Err("Expected a new frame ID and at least two members".into());
+    };
+    if members.len() < 2 {
+        return Err("Expected at least two frame members".into());
+    }
+    Ok(vec![
+        json!({"op":"group","id":id,"members":members}),
+        frame_edit(id, flags, None)?,
+    ])
+}
+
+pub(super) fn set_frame(snapshot: &Snapshot, args: &[String]) -> Result<Vec<Value>> {
+    let [id, flags @ ..] = args else {
+        return Err("Expected a group ID and one or more frame options".into());
+    };
+    let state = snapshot.document.inspect();
+    let group = if id == "@selection" {
+        let selected = state["selection"].as_str().ok_or("No layer is selected")?;
+        state["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|group| {
+                group["members"].as_array().is_some_and(|members| {
+                    members
+                        .iter()
+                        .any(|member| member.as_str() == Some(selected))
+                })
+            })
+            .ok_or("The selected layer has no parent group")?
+    } else {
+        crate::find_entry(&state["groups"], id).ok_or_else(|| format!("Unknown group {id}"))?
+    };
+    Ok(vec![frame_edit(id, flags, group.get("frame"))?])
 }
