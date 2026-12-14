@@ -8393,3 +8393,61 @@ fn studio_renders_pinned_slide_images_with_cli_parity() {
         .assert_status(422);
     assert_eq!(studio.get("/state").json()["revision"], 1);
 }
+
+#[test]
+fn studio_slide_gif_pins_export_and_validates_query_options() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_slide","id":"intro","title":"Intro","notes":"Private"},
+                {"op":"add_slide","id":"hidden","title":"Hidden","hidden":true}
+            ]}),
+        )
+        .assert_status(200);
+    let response = studio.get("/slides.gif?revision=1&width=80&seconds_per_slide=2.5&once=true&slides=2%2C1&include_hidden=true");
+    response.assert_status(200);
+    assert!(response.headers.contains("content-type: image/gif"));
+    assert!(response.headers.contains("-slides.gif"));
+    let output = workspace
+        .liris()
+        .args([
+            "docs",
+            "export-slides",
+            "main.json",
+            "-",
+            "--format",
+            "gif",
+            "--width",
+            "80",
+            "--seconds-per-slide",
+            "2.5",
+            "--once",
+            "--slides",
+            "2,1",
+            "--include-hidden",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, response.body);
+    studio.get("/slides.gif?revision=0").assert_status(409);
+    studio.get("/slides.gif?width=80").assert_status(400);
+    studio
+        .get("/slides.gif?revision=1&once=yes")
+        .assert_status(400);
+    studio
+        .get("/slides.gif?revision=1&width=80&width=90")
+        .assert_status(400);
+    studio
+        .get("/slides.gif?revision=1&slides=2")
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+}

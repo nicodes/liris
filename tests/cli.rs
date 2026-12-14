@@ -14870,3 +14870,94 @@ fn docs_render_slide_pins_hidden_slide_png_and_jpeg_outputs() {
     assert!(!workspace.0.join("bad.png").exists());
     assert_eq!(docs(&["slides", PROJECT])["revision"], 1);
 }
+
+#[test]
+fn docs_slide_gif_exports_ranges_and_guards_destinations() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"add_slide","id":"intro","title":"Intro"},
+        {"op":"add_slide","id":"hidden","title":"Not normally exported","hidden":true},
+        {"op":"add_slide","id":"end","title":"End"}
+    ]"#,
+    ]);
+    let summary = docs(&[
+        "export-slides",
+        PROJECT,
+        "output.GIF",
+        "--width",
+        "80",
+        "--seconds-per-slide",
+        "2.55",
+        "--once",
+        "--slides",
+        "3,2,1,3",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(summary["format"], "gif");
+    assert_eq!(summary["width"], 80);
+    assert_eq!(summary["height"], 45);
+    assert_eq!(summary["frames"], 2);
+    assert_eq!(summary["delay_centiseconds"], 255);
+    let bytes = fs::read(workspace.0.join("output.GIF")).unwrap();
+    let mut decoded = gif::DecodeOptions::new()
+        .read_info(std::io::Cursor::new(&bytes))
+        .unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (80, 45));
+    let mut delays = Vec::new();
+    while let Some(frame) = decoded.read_next_frame().unwrap() {
+        delays.push(frame.delay);
+    }
+    assert_eq!(delays, vec![255, 255]);
+    let output = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "export-slides",
+                PROJECT,
+                "-",
+                "--format",
+                "gif",
+                "--width",
+                "80",
+                "--seconds-per-slide",
+                "2.55",
+                "--once",
+                "--slides",
+                "3,2,1,3",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, bytes);
+    for args in [
+        vec!["export-slides", PROJECT, "output.GIF"],
+        vec![
+            "export-slides",
+            PROJECT,
+            "invalid.gif",
+            "--if-revision",
+            "0",
+        ],
+        vec!["export-slides", PROJECT, "invalid.gif", "--width", "15"],
+        vec!["export-slides", PROJECT, "invalid.gif", "--slides", "7"],
+        vec!["export-slides", PROJECT, "invalid.gif", "--visible"],
+        vec!["export-slides", PROJECT, "invalid.gif", "--format", "pptx"],
+        vec!["export-slides", PROJECT, "invalid.pptx", "--include-hidden"],
+    ] {
+        workspace.workspace_fails("docs", &args);
+    }
+    assert_eq!(fs::read(workspace.0.join("output.GIF")).unwrap(), bytes);
+    assert!(!workspace.0.join("invalid.gif").exists());
+    assert!(!workspace.0.join("invalid.pptx").exists());
+}

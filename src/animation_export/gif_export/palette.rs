@@ -6,7 +6,7 @@ fn rgb(pixel: &[u8]) -> [u8; 3] {
     [pixel[0], pixel[1], pixel[2]]
 }
 
-pub(super) fn indexed(rgba: &[u8], transparent: bool) -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn indexed(rgba: &[u8], transparent: bool) -> (Vec<u8>, Vec<u8>) {
     let mut palette = Vec::with_capacity(256 * 3);
     if transparent {
         palette.extend([0; 3]);

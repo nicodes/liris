@@ -7,6 +7,12 @@ use super::{Document, valid_layer_id};
 use crate::present;
 
 mod artwork;
+mod gif;
+mod selection;
+pub use gif::{
+    SLIDE_GIF_MAX_SECONDS, SLIDE_GIF_MAX_WIDTH, SLIDE_GIF_MIN_SECONDS, SLIDE_GIF_MIN_WIDTH,
+    SlideGifInfo, SlideGifOptions,
+};
 mod outline;
 mod pptx;
 mod render;

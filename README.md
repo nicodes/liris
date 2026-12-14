@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2311ebfe866c322b7b6db4a7d6e6e63c95b44bfceacc244c116118d8fd7c0a36 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cea1b37249539e134044cda47b467b2a90706dc8710af93d43d1848c0656f21c -->
 
 # Liris
 
@@ -1542,6 +1542,20 @@ liris docs render-slide trails.json intro - --format png > title-slide.png
 ```
 
 Use `--scale` from 1 to 4 for output from 960 × 540 to 3840 × 2160 pixels. The filename selects the format. Standard output defaults to PNG. Use `--transparent` on PNG to omit the background for overlays. JPEG uses quality 90. The CLI and Studio use the same renderer with bundled DejaVu fonts. Line breaks and letter spacing can differ from the browser editor and PowerPoint. Shorten text that cannot fit or choose characters the export fonts support.
+
+### Export a slideshow as a GIF
+
+In **Docs → Slides → Export**, choose **Animated GIF**, pick a width and set the time per slide. Preview the animation before downloading. Changing the settings or saving a slide invalidates the earlier preview.
+
+```sh
+liris docs export-slides trails.json coast.gif --width small --seconds-per-slide 2.5 --if-revision 9
+liris docs export-slides trails.json gear.gif --slides 3,1-2 --include-hidden --once
+liris docs export-slides trails.json - --format gif --slides 1,3 > highlights.gif
+```
+
+GIF export skips hidden slides by default and always leaves out speaker notes. Count slides from 1 in the full deck, including hidden slides. The range `3,1-2` plays slide 3 first, followed by slides 1 and 2. Reversed endpoints expand in ascending order. Repeated numbers keep their first occurrence. Select at least one slide that will be included.
+
+The default is 960 × 540, five seconds per slide, looping forever. Use `--once` for a single play. Set `--width` from 16 to 3840 pixels or choose `small`, `medium`, `large` or `extra-large` for 640, 960, 1280 or 1920 pixels. The height follows the widescreen aspect ratio. Durations from 0.1 to 600 seconds round to the nearest hundredth of a second. The total frame area is limited to 240 million pixels. Use a smaller width or fewer slides for longer decks.
 
 ### Export a PowerPoint presentation
 

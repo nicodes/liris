@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, io, path::Path};
 use liris::{
     DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, Document, GRID_MAX_CELLS,
     GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS,
-    GRID_MAX_TOTAL_INPUT_BYTES, MergeFormat, ProjectEdit, ProjectFile, Snapshot,
+    GRID_MAX_TOTAL_INPUT_BYTES, MergeFormat, ProjectEdit, ProjectFile, SlideGifOptions, Snapshot,
     TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
 };
 use serde_json::{Value, json};
@@ -662,39 +662,129 @@ pub(super) fn slide_export_help() -> Value {
         "media_type":PPTX_MEDIA_TYPE,
         "maximum_output_bytes":liris::PPTX_MAX_BYTES,
         "scope":"Exports editable text from the active layout of each slide. By default hidden slides and speaker notes are retained. Use --visible to omit hidden slides and speaker notes.",
-        "output":"Use a .pptx destination or - for raw PPTX bytes. File export refuses existing destinations.",
-        "file_response":["revision","output","bytes","format","visible"]
+        "output":"Use .pptx or .gif to infer format. Stdout defaults to PPTX unless --format gif is supplied. File export refuses existing destinations.",
+        "file_response":["revision","output","bytes","format","visible"],
+        "gif":slide_gif_help()
     })
 }
 
-pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
-    use std::io::Write as _;
+pub(super) fn slide_gif_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/slides.gif?revision=N[&width=N][&seconds_per_slide=S][&once=true][&slides=1-3,5][&include_hidden=true]",
+        "media_type":"image/gif",
+        "defaults":{"width":960,"seconds_per_slide":5,"once":false,"include_hidden":false},
+        "width":{"minimum":liris::SLIDE_GIF_MIN_WIDTH,"maximum":liris::SLIDE_GIF_MAX_WIDTH,"presets":{"small":640,"medium":960,"large":1280,"extra-large":1920}},
+        "seconds_per_slide":{"minimum":liris::SLIDE_GIF_MIN_SECONDS,"maximum":liris::SLIDE_GIF_MAX_SECONDS,"rounding":"nearest centisecond"},
+        "scope":"Exports animated slide artwork without notes. Hidden slides are omitted unless requested. The GIF loops indefinitely unless --once is used.",
+        "selection":"Ranges are one-based and inclusive across the whole saved deck. Repeated slide indices keep their first occurrence.",
+        "file_response":["revision","output","bytes","format","width","height","frames","delay_centiseconds","seconds_per_slide","once","include_hidden"]
+    })
+}
 
-    let (target, visible) = match args {
-        [target] => (target, false),
-        [target, flag] if flag == "--visible" => (target, true),
-        _ => return Err("Expected OUTPUT.pptx or - with optional --visible".into()),
+pub(crate) fn slide_gif_width(raw: &str) -> Result<u32> {
+    let value = match raw {
+        "small" => Some(640),
+        "medium" => Some(960),
+        "large" => Some(1280),
+        "extra-large" => Some(1920),
+        _ if raw.bytes().all(|byte| byte.is_ascii_digit()) => raw.parse::<u32>().ok(),
+        _ => None,
     };
-    if target == "-" {
-        let bytes = snapshot.document.export_pptx(visible)?;
-        io::stdout()
-            .lock()
-            .write_all(&bytes)
-            .map_err(|error| error.to_string())?;
-        return Ok(None);
+    value
+        .filter(|value| (liris::SLIDE_GIF_MIN_WIDTH..=liris::SLIDE_GIF_MAX_WIDTH).contains(value))
+        .ok_or_else(|| "Slide GIF width must be 16 through 3840 pixels or a named size".into())
+}
+
+pub(crate) fn slide_gif_seconds(raw: &str) -> Result<f64> {
+    raw.parse::<f64>()
+        .ok()
+        .filter(|value| {
+            (liris::SLIDE_GIF_MIN_SECONDS..=liris::SLIDE_GIF_MAX_SECONDS).contains(value)
+        })
+        .ok_or_else(|| "Seconds per slide must be from 0.1 through 600".into())
+}
+
+pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err("Expected OUTPUT.pptx, OUTPUT.gif or - for stdout".into());
+    };
+    let mut flags = flags.iter();
+    let mut visible = false;
+    let mut gif = SlideGifOptions::default();
+    let mut explicit = None;
+    let mut seen = std::collections::HashSet::new();
+    while let Some(flag) = flags.next() {
+        if !seen.insert(flag.as_str()) {
+            return Err(format!("Duplicate slide export option {flag}"));
+        }
+        let mut argument = || {
+            flags
+                .next()
+                .map(String::as_str)
+                .ok_or_else(|| format!("Missing value for {flag}"))
+        };
+        match flag.as_str() {
+            "--format" => {
+                explicit = Some(match argument()? {
+                    "pptx" => "pptx",
+                    "gif" => "gif",
+                    _ => return Err("--format requires gif or pptx".into()),
+                })
+            }
+            "--visible" => visible = true,
+            "--width" => gif.width = slide_gif_width(argument()?)?,
+            "--seconds-per-slide" => gif.seconds_per_slide = slide_gif_seconds(argument()?)?,
+            "--once" => gif.once = true,
+            "--slides" => gif.slides = Some(argument()?),
+            "--include-hidden" => gif.include_hidden = true,
+            _ => return Err(format!("Unknown slide export option {flag}")),
+        }
     }
     let path = Path::new(target);
-    if !path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("pptx"))
-    {
-        return Err("Expected a .pptx output path or - for stdout".into());
+    let format = if target == "-" {
+        explicit.unwrap_or("pptx")
+    } else {
+        let inferred = match path.extension() {
+            Some(ext) if ext.eq_ignore_ascii_case("pptx") => "pptx",
+            Some(ext) if ext.eq_ignore_ascii_case("gif") => "gif",
+            _ => return Err("Expected a .pptx or .gif output path".into()),
+        };
+        if explicit.is_some_and(|format| format != inferred) {
+            return Err("--format conflicts with the output extension".into());
+        }
+        inferred
+    };
+    if format == "pptx" {
+        if seen
+            .iter()
+            .any(|flag| !matches!(*flag, "--format" | "--visible"))
+        {
+            return Err("GIF options require slide export format gif".into());
+        }
+        if target == "-" {
+            return crate::write_binary_stdout(&snapshot.document.export_pptx(visible)?);
+        }
+        let bytes = snapshot
+            .write_pptx(path, visible)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(
+            json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,"visible":visible}),
+        ));
     }
+    if visible {
+        return Err("--visible is only available for PPTX".into());
+    }
+    if target == "-" {
+        return crate::write_binary_stdout(&snapshot.document.export_slides_gif(gif)?);
+    }
+    let info = snapshot.document.slide_gif_info(gif)?;
     let bytes = snapshot
-        .write_pptx(path, visible)
+        .write_slides_gif(path, gif)
         .map_err(|error| error.to_string())?;
     Ok(Some(
-        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":"pptx","visible":visible}),
+        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,
+        "width":info.width,"height":info.height,"frames":info.frames,"delay_centiseconds":info.delay_centiseconds,
+        "seconds_per_slide":gif.seconds_per_slide,"once":gif.once,"include_hidden":gif.include_hidden}),
     ))
 }
 

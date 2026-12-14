@@ -132,12 +132,20 @@ impl SlideRenderPlan {
                 "slide image scale must be from 1 to {SLIDE_IMAGE_MAX_SCALE}"
             ));
         }
-        let mut pixels = Pixmap::new(WIDTH * scale, HEIGHT * scale)
-            .ok_or("cannot allocate slide image surface")?;
+        self.render_sized(WIDTH * scale, HEIGHT * scale, transparent)
+    }
+
+    pub(super) fn render_sized(
+        &self,
+        width: u32,
+        height: u32,
+        transparent: bool,
+    ) -> Result<Pixmap, String> {
+        let mut pixels = Pixmap::new(width, height).ok_or("cannot allocate slide image surface")?;
         if !transparent {
             pixels.fill(self.background);
         }
-        let scale = scale as f32;
+        let scale = width as f32 / WIDTH as f32;
         for ink in &self.ink {
             let mut paint = Paint::default();
             paint.set_color(ink.color);

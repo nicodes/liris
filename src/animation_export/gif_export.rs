@@ -7,6 +7,7 @@ use super::{
 };
 
 mod palette;
+pub(crate) use palette::indexed as indexed_gif_palette;
 
 /// Maximum encoded GIF byte size.
 pub const GIF_MAX_BYTES: u64 = MAX_FILE_BYTES;
@@ -82,7 +83,7 @@ impl Document {
             check_cancelled()?;
             let rgba = plan.frame_pixels(self, frame)?;
             check_cancelled()?;
-            let (palette, indices) = palette::indexed(&rgba, transparent);
+            let (palette, indices) = indexed_gif_palette(&rgba, transparent);
             check_cancelled()?;
             let boundary = gif_boundary(frame - summary.from + 1, summary.fps);
             let delay = (boundary - previous_boundary) as u16;

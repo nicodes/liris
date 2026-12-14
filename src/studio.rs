@@ -1039,6 +1039,37 @@ impl Studio {
         attachment(media, body, &export_filename(&info.filename, None, suffix))
     }
 
+    fn export_slides_gif(
+        &self,
+        project: Option<&str>,
+        request: SlideGifRequest,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != request.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let options = liris::SlideGifOptions {
+            slides: request.slides.as_deref(),
+            ..request.options
+        };
+        let bytes = snapshot
+            .document
+            .export_slides_gif(options)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            "image/gif",
+            body,
+            &export_filename(&info.filename, None, "-slides.gif"),
+        )
+    }
+
     fn export_slides(
         &self,
         project: Option<&str>,
@@ -2101,6 +2132,61 @@ struct SlideRender {
     id: String,
     scale: u32,
     transparent: bool,
+}
+
+struct SlideGifRequest {
+    revision: u64,
+    options: liris::SlideGifOptions<'static>,
+    slides: Option<String>,
+}
+
+fn parse_slide_gif(query: Option<&str>) -> ApiResult<SlideGifRequest> {
+    let invalid =
+        || ApiError::invalid("Slide GIF requires revision=N and recognized optional arguments");
+    let mut fields = BTreeMap::new();
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = decode_form_query_field(key, "slide GIF")?;
+        let value = decode_form_query_field(value, "slide GIF")?;
+        if fields.insert(key, value).is_some() {
+            return Err(ApiError::invalid("Duplicate slide GIF query option"));
+        }
+    }
+    let revision = fields
+        .remove("revision")
+        .filter(|raw| raw.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|raw| raw.parse().ok())
+        .ok_or_else(invalid)?;
+    let slides = fields.remove("slides");
+    let mut options = liris::SlideGifOptions::default();
+    for (key, value) in fields {
+        match key.as_str() {
+            "width" => {
+                options.width =
+                    crate::docs_cli::slide_gif_width(&value).map_err(ApiError::invalid)?
+            }
+            "seconds_per_slide" => {
+                options.seconds_per_slide =
+                    crate::docs_cli::slide_gif_seconds(&value).map_err(ApiError::invalid)?
+            }
+            "once" => {
+                options.once = value
+                    .parse()
+                    .map_err(|_| ApiError::invalid("once requires true or false"))?
+            }
+            "include_hidden" => {
+                options.include_hidden = value
+                    .parse()
+                    .map_err(|_| ApiError::invalid("include_hidden requires true or false"))?
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(SlideGifRequest {
+        revision,
+        options,
+        slides,
+    })
 }
 
 fn parse_slide_render(query: Option<&str>, png: bool) -> ApiResult<SlideRender> {
@@ -3290,6 +3376,19 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 let project = project.map(str::to_owned);
                 return blocking(move || {
                     studio.render_slide(project.as_deref(), options, format, slot)
+                })
+                .await;
+            }
+            if endpoint == "slides.gif" {
+                let request = parse_slide_gif(parts.uri.query())?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.export_slides_gif(project.as_deref(), request, slot)
                 })
                 .await;
             }

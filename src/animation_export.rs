@@ -10,6 +10,7 @@ mod lottie;
 mod mov_export;
 pub use lottie::{LOTTIE_MAX_BYTES, LottieMode};
 mod sprite_sheet;
+pub(crate) use gif_export::indexed_gif_palette;
 pub use gif_export::{GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS};
 pub(crate) use mov_export::frame_rate;
 pub use mov_export::{MOV_MAX_BYTES, MovAudioTrack};

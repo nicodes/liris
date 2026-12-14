@@ -463,9 +463,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "story.json intro slide.png --scale 2".into(),
         ),
         "export-slides" => (
-            vec![argument("output","pptx-file-or-stdout",true)],
-            vec![json!({"name":"--visible","type":"switch","required":false})],
-            "OUTPUT.pptx|- [--visible]","story.json slides.pptx --visible".into(),
+            vec![argument("output","pptx-gif-file-or-stdout",true)],
+            vec![
+                option("format","pptx|gif",false),option("width","pixels-or-named-size",false),
+                option("seconds-per-slide","number-0.1-through-600",false),option("slides","one-based-ordinal-ranges",false),
+                json!({"name":"--visible","type":"switch","required":false,"format":"pptx"}),
+                json!({"name":"--once","type":"switch","required":false,"format":"gif"}),
+                json!({"name":"--include-hidden","type":"switch","required":false,"format":"gif"}),
+            ],
+            "OUTPUT.pptx|OUTPUT.gif|- [--format pptx|gif] [--visible] [--width WIDTH] [--seconds-per-slide S] [--once] [--slides RANGE] [--include-hidden]",
+            "story.json slides.gif --width small --seconds-per-slide 2.5 --slides 1-3".into(),
         ),
         "slides" => (
             vec![],vec![json!({"name":"--visible","type":"switch","required":false})],

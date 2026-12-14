@@ -12953,12 +12953,14 @@ function slideArtwork(slide,theme,thumbnail=false) {
 const slidesPptxType='application/vnd.openxmlformats-officedocument.presentationml.presentation'
 let slidesExportRequest, slidesExportMessage='', slidesExportView='pptx', slidesExportOpener
 let slideRender, slideRenderMessage=''
+let slidesGif, slidesGifMessage=''
 function slidesExportDialog() {
   return `<dialog id="slides-export-dialog" aria-labelledby="slides-export-title">
     <h2 id="slides-export-title">Export slides</h2>
     <div class="slides-export-tabs" role="group" aria-label="Slide export type">
       <button id="slides-export-powerpoint" type="button" aria-pressed="true">PowerPoint</button>
       <button id="slides-export-image" type="button" aria-pressed="false">Slide image</button>
+      <button id="slides-export-gif" type="button" aria-pressed="false">Animated GIF</button>
     </div>
     <div class="slides-export-body" id="slides-export-pptx-panel">
       <p id="slides-export-help">Download an editable .pptx from the saved deck. The export uses the saved text fields for each slide’s layout.</p>
@@ -12976,10 +12978,193 @@ function slidesExportDialog() {
       <p id="slides-export-status" role="status" hidden></p>
     </div>
     ${slideRenderPanel()}
+    ${slidesGifPanel()}
     <footer class="slides-export-footer"><button id="slides-export-close" type="button">Close</button>
       <button class="cta" id="slide-render-save" type="button" hidden disabled>${icon('download')}Download image</button>
+      <button class="cta" id="slides-gif-save" type="button" hidden disabled>${icon('download')}Download GIF</button>
     </footer>
   </dialog>`
+}
+
+function slidesGifPanel() {
+  return `<div id="slides-gif-panel" class="slides-export-body" hidden>
+    <p class="muted">Animates slides from the saved deck. Unsaved edits and speaker notes are omitted.</p>
+    <div class="slides-gif-settings">
+      <label>Width (px)<input id="slides-gif-width" type="number" min="16" max="3840" step="1" value="960" list="slides-gif-sizes"></label>
+      <datalist id="slides-gif-sizes"><option value="640" label="Small"><option value="960" label="Medium"><option value="1280" label="Large"><option value="1920" label="Extra large"></datalist>
+      <label>Seconds per slide<input id="slides-gif-seconds" type="number" min="0.1" max="600" step="any" value="5"></label>
+    </div>
+    <label class="slides-gif-range-label">Slides<input id="slides-gif-range" type="text" maxlength="8192" placeholder="All slides" aria-describedby="slides-gif-range-help"></label>
+    <p id="slides-gif-range-help" class="muted">Use slide numbers or ranges such as 1–3, 5. Numbers refer to positions in the whole deck.</p>
+    <div class="slides-gif-options">
+      <label><input id="slides-gif-include-hidden" type="checkbox"> Include hidden slides</label>
+      <label><input id="slides-gif-once" type="checkbox"> Play once</label>
+    </div>
+    <p id="slides-gif-summary" class="muted"></p>
+    <div class="slide-render-feedback">
+      <button id="slides-gif-preview" type="button">Preview GIF</button>
+      <button id="slides-gif-replay" type="button" hidden>Replay</button>
+      <p id="slides-gif-status" role="status" hidden></p>
+    </div>
+    <figure id="slides-gif-screen" aria-label="Animated slide preview" hidden>
+      <img id="slides-gif-image" alt="Animated slide preview">
+    </figure>
+  </div>`
+}
+
+function slidesGifOptions() {
+  const deck=deckSlides(), width=$('#slides-gif-width').valueAsNumber, seconds=$('#slides-gif-seconds').valueAsNumber
+  const once=$('#slides-gif-once').checked, includeHidden=$('#slides-gif-include-hidden').checked
+  const range=$('#slides-gif-range').value.trim().replace(/[–—]/g,'-'), picked=new Set()
+  if (!Number.isInteger(width) || width<16 || width>3840) return {error:'Enter a whole width from 16 to 3840 pixels.'}
+  if (!Number.isFinite(seconds) || seconds<.1 || seconds>600) return {error:'Enter a duration from 0.1 to 600 seconds.'}
+  if (range.length>8192) return {error:'Keep the slide range at or below 8192 characters.'}
+  if (range) {
+    for (const part of range.split(',')) {
+      const pair=/^(\d+)\s*(?:-\s*(\d+))?$/.exec(part.trim())
+      const first=Number(pair?.[1]), last=Number(pair?.[2] ?? pair?.[1])
+      if (!pair || Math.min(first,last)<1 || Math.max(first,last)>deck.length) return {error:`Enter slide numbers from 1 to ${deck.length}, or leave Slides blank for all.`}
+      for (let index=Math.min(first,last);index<=Math.max(first,last);index++) picked.add(index)
+    }
+  }
+  const count=deck.filter((slide,index)=>(!range || picked.has(index+1)) && (includeHidden || !slide.hidden)).length
+  if (!count) return {error:deck.length?'No visible slides in this selection. Change the range or include hidden slides.':'Add a slide before exporting a GIF.'}
+  const height=Math.round(width*9/16)
+  const error=width*height*count>240_000_000?'Reduce the width or select fewer slides. GIF export is limited to 240 million total pixels.':''
+  return {width,height,seconds,once,includeHidden,range,count,error}
+}
+
+function clearSlidesGif() {
+  slidesGif?.controller.abort()
+  if (slidesGif?.url) URL.revokeObjectURL(slidesGif.url)
+  slidesGif=undefined
+  $('#slides-gif-image')?.removeAttribute('src')
+}
+
+function syncSlidesGif() {
+  if (slidesExportView!=='gif' || !$('#slides-export-dialog').open) return
+  if (slidesGif && slidesGif.revision!==doc.revision) {
+    clearSlidesGif()
+    slidesGifMessage='The saved deck changed. Preview again before downloading.'
+  }
+  const options=slidesGifOptions(), working=slidesGif?.loading || slidesGif?.checking
+  const message=slidesGifMessage || options.error
+  $('#slides-gif-summary').textContent=options.count?
+    `${options.count} ${options.count===1?'slide':'slides'} · ${options.width} × ${options.height} px · ${(options.count*Math.round(options.seconds*100)/100).toLocaleString()} s · ${options.once?'plays once':'loops'}`:''
+  const status=$('#slides-gif-status')
+  status.textContent=message ?? ''
+  status.hidden=!message
+  $('#slides-gif-preview').disabled=Boolean(working || options.error)
+  $('#slides-gif-preview').textContent=slidesGif?.loading?'Rendering…':'Preview GIF'
+  $('#slides-gif-save').disabled=!slidesGif?.blob || Boolean(working)
+  $('#slides-gif-screen').hidden=!slidesGif?.blob
+  $('#slides-gif-replay').hidden=!slidesGif?.blob || !options.once
+}
+
+async function previewSlidesGif() {
+  const dialog=$('#slides-export-dialog')
+  if (!dialog.open || slidesExportView!=='gif' || mode!=='docs' || docsView!=='slides' || slidesGif?.loading || slidesGif?.checking) return
+  const options=slidesGifOptions()
+  if (options.error) return
+  clearSlidesGif()
+  const controller=new AbortController(), render={controller,revision:doc.revision,loading:true}
+  slidesGif=render
+  slidesGifMessage='Rendering animation from the saved deck…'
+  syncSlidesGif()
+  try {
+    const latest=await readState(stateTag)
+    if (slidesGif!==render || controller.signal.aborted) return
+    if (latest && latest.next.revision!==render.revision) {
+      if (latest.next.revision>doc.revision) acceptState(latest)
+      if (slidesGif===render) throw Error('The saved deck changed. Preview again.')
+      return
+    }
+    const query=new URLSearchParams({revision:render.revision,width:options.width,seconds_per_slide:options.seconds})
+    if (options.once) query.set('once','true')
+    if (options.includeHidden) query.set('include_hidden','true')
+    if (options.range) query.set('slides',options.range.replace(/\s/g,''))
+    const response=await fetch(projectPrefix+'/slides.gif?'+query,{signal:controller.signal})
+    if (!response.ok) {
+      const data=await response.json().catch(()=>null)
+      throw Error(response.status===409?'The saved deck changed. Preview again.':
+        (data?.error || `Could not render GIF (HTTP ${response.status}).`))
+    }
+    const blob=await response.blob()
+    if (slidesGif!==render || controller.signal.aborted || doc.revision!==render.revision) return
+    if (!blob.size || blob.type.split(';')[0]!=='image/gif') throw Error('Studio did not return an animated GIF.')
+    render.url=URL.createObjectURL(blob)
+    const image=$('#slides-gif-image')
+    image.src=render.url
+    await image.decode()
+    if (slidesGif!==render || controller.signal.aborted) return
+    if (image.naturalWidth!==options.width || image.naturalHeight!==options.height) throw Error('Studio returned unexpected GIF dimensions.')
+    const disposition=response.headers.get('Content-Disposition') ?? ''
+    render.filename=/filename="([a-z0-9][a-z0-9._-]*[.]gif)"/i.exec(disposition)?.[1]
+      || project.filename.replace(/\.[^.]+$/,'')+'-slides.gif'
+    render.blob=blob
+    slidesGifMessage=''
+  } catch(error) {
+    if (slidesGif===render && !controller.signal.aborted) {
+      if (render.url) URL.revokeObjectURL(render.url)
+      render.url=undefined
+      $('#slides-gif-image').removeAttribute('src')
+      slidesGifMessage=error.message || 'Could not render the GIF.'
+    }
+  } finally {
+    if (slidesGif===render) {
+      render.loading=false
+      syncSlidesGif()
+    }
+  }
+}
+
+async function saveSlidesGif() {
+  const render=slidesGif
+  if (!render?.blob || render.checking || doc.revision!==render.revision) return
+  render.checking=true
+  slidesGifMessage='Checking saved revision…'
+  syncSlidesGif()
+  try {
+    const current=await readState(stateTag)
+    if (slidesGif!==render || render.controller.signal.aborted) return
+    if (current && current.next.revision!==render.revision) {
+      clearSlidesGif()
+      slidesGifMessage='The saved deck changed. Preview again before downloading.'
+      if (current.next.revision>doc.revision) acceptState(current)
+      syncSlidesGif()
+      return
+    }
+    if ($('#slides-export-dialog').open && slidesExportView==='gif' && doc.revision===render.revision) {
+      saveDownload(render.blob,render.filename)
+      slidesGifMessage='Download started.'
+    }
+  } catch(error) {
+    if (slidesGif===render) slidesGifMessage=error.message || 'Could not check the saved revision.'
+  } finally {
+    if (slidesGif===render) {
+      render.checking=false
+      syncSlidesGif()
+    }
+  }
+}
+
+function setupSlidesGif() {
+  $('#slides-export-gif').addEventListener('click',()=>setSlidesExportView('gif'))
+  $('#slides-gif-panel').addEventListener('input',event=>{
+    if (!event.target.matches('input')) return
+    clearSlidesGif()
+    slidesGifMessage=''
+    syncSlidesGif()
+  })
+  $('#slides-gif-preview').addEventListener('click',previewSlidesGif)
+  $('#slides-gif-save').addEventListener('click',saveSlidesGif)
+  $('#slides-gif-replay').addEventListener('click',()=>{
+    if (!slidesGif?.blob) return
+    const image=$('#slides-gif-image')
+    URL.revokeObjectURL(slidesGif.url)
+    slidesGif.url=URL.createObjectURL(slidesGif.blob)
+    image.src=slidesGif.url
+  })
 }
 
 function slideRenderPanel() {
@@ -13162,6 +13347,7 @@ async function saveSlideRender() {
 
 function setSlidesExportView(view) {
   if (view!=='image') clearSlideRender()
+  if (view!=='gif') {clearSlidesGif();slidesGifMessage=''}
   if (view!=='pptx') {
     slidesExportRequest?.abort()
     slidesExportRequest=undefined
@@ -13199,11 +13385,15 @@ function syncSlidesExport() {
   availability.hidden=visible
   status.textContent=slidesExportMessage
   status.hidden=!slidesExportMessage
-  const image=slidesExportView==='image'
-  $('#slides-export-powerpoint').setAttribute('aria-pressed',String(!image))
+  const image=slidesExportView==='image', gif=slidesExportView==='gif'
+  $('#slides-export-powerpoint').setAttribute('aria-pressed',String(!image&&!gif))
   $('#slides-export-image').setAttribute('aria-pressed',String(image))
   $('#slides-export-image').disabled=!savedSlide()
-  $('#slides-export-pptx-panel').hidden=image
+  $('#slides-export-gif').setAttribute('aria-pressed',String(gif))
+  $('#slides-export-pptx-panel').hidden=image||gif
+  $('#slides-gif-panel').hidden=!gif
+  $('#slides-gif-save').hidden=!gif
+  syncSlidesGif()
   $('#slide-render-panel').hidden=!image
   $('#slide-render-save').hidden=!image
   syncSlideRender()
@@ -13211,6 +13401,8 @@ function syncSlidesExport() {
 
 function closeSlidesExport() {
   clearSlideRender()
+  clearSlidesGif()
+  slidesGifMessage=''
   slidesExportRequest?.abort()
   slidesExportRequest=undefined
   const dialog=$('#slides-export-dialog')
@@ -13255,6 +13447,7 @@ async function downloadSlidesPptx(visible) {
 }
 
 function setupSlidesExport() {
+  setupSlidesGif()
   const dialog=$('#slides-export-dialog')
   $('#slides-export').addEventListener('click',event=>openSlidesExport(event.currentTarget,'pptx'))
   $('#slides-export-powerpoint').addEventListener('click',()=>setSlidesExportView('pptx'))
@@ -17803,6 +17996,7 @@ function cliCommands(cli, filePath, shell) {
       ...(deckSlides().length ? [
         ...(deckSlides().some(item=>!item.hidden)?[command('export-slides','visible-slides.pptx','--visible',...revision)]:[]),
         command('export-slides','full-deck.pptx',...revision),
+        command('export-slides','slides.gif','--width','960','--seconds-per-slide','5',...revision),
       ] : []),
       command('add-slide',nextSlideId(),'--title','A new slide',...revision),
       ...(slide?[command('set-slide',slide.id,'--notes','Speaker notes',...revision),

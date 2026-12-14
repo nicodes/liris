@@ -100,6 +100,23 @@ impl Snapshot {
         Ok(obj.len())
     }
 
+    /// Writes an animated slide GIF without replacing an existing file.
+    pub fn write_slides_gif(
+        &self,
+        path: &Path,
+        options: crate::SlideGifOptions<'_>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_slides_gif(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a single slide image without replacing an existing file.
     pub fn write_slide(
         &self,
