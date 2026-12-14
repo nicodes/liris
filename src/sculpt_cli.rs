@@ -45,7 +45,7 @@ pub(super) const TRANSFORM_OPTIONS: &[(&str, &str)] = &[
     ("rotate-z", "rotate_z"),
 ];
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_mesh","x":3,"scale":2,"rotate_z":90}]"#;
-pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Use embedded PNG textures for base color. OBJ files carry material names and geometry.";
+pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Use embedded PNG textures for base color. GLB export includes evaluated geometry, material groups, and embedded painted color textures.";
 
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
     let [source] = args else {
@@ -111,19 +111,65 @@ pub(super) fn set_mesh(args: &[String]) -> Result<Value> {
     Ok(change)
 }
 
+pub(super) const GLB_MEDIA_TYPE: &str = "model/gltf-binary";
+
+pub(super) fn glb_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/export.glb?revision=N",
+        "media_type":GLB_MEDIA_TYPE,
+        "maximum_output_bytes":liris::GLB_MAX_BYTES,
+        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":16_777_216},
+        "file_response":["revision","output","bytes","format"],
+        "scope":"Exports transformed mesh geometry with material groups and embedded PNG atlases, including painted textures. Alpha is baked over the fallback material color for opaque output.",
+        "formats":"A .glb filename selects binary glTF. Raw stdout defaults to OBJ. Use --format glb with - for binary glTF on stdout. Existing destinations are protected."
+    })
+}
+
 pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
-    let [target] = args else {
-        return Err("Expected liris sculpt export PROJECT OUTPUT.obj|-".into());
+    let (target, explicit) = match args {
+        [target] => (target, None),
+        [target, flag, format]
+            if flag == "--format" && matches!(format.as_str(), "glb" | "obj") =>
+        {
+            (target, Some(format.as_str()))
+        }
+        _ => {
+            return Err(
+                "Expected OUTPUT.obj, OUTPUT.glb or - with optional --format glb|obj".into(),
+            );
+        }
     };
-    if target == "-" {
-        return crate::write_binary_stdout(snapshot.document.export_obj()?.as_bytes());
+    let path = Path::new(target);
+    let known_extension = path.extension().and_then(|ext| {
+        ["obj", "glb"]
+            .into_iter()
+            .find(|format| ext.eq_ignore_ascii_case(format))
+    });
+    if explicit
+        .zip(known_extension)
+        .is_some_and(|(requested, inferred)| requested != inferred)
+    {
+        return Err("--format conflicts with the output extension".into());
     }
-    let bytes = snapshot
-        .write_obj(Path::new(target))
-        .map_err(|error| error.to_string())?;
-    Ok(Some(
-        json!({"revision":snapshot.revision,"output":target,"bytes":bytes}),
-    ))
+    let glb = explicit.or(known_extension) == Some("glb");
+    if target == "-" {
+        return if glb {
+            crate::write_binary_stdout(&snapshot.document.export_glb()?)
+        } else {
+            crate::write_binary_stdout(snapshot.document.export_obj()?.as_bytes())
+        };
+    }
+    let bytes = if glb {
+        snapshot.write_glb(path)
+    } else {
+        snapshot.write_obj(path)
+    }
+    .map_err(|error| error.to_string())?;
+    let mut result = json!({"revision":snapshot.revision,"output":target,"bytes":bytes});
+    if glb {
+        result["format"] = json!("glb");
+    }
+    Ok(Some(result))
 }
 
 pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv] [--projection ortho|perspective] [--width N] [--height N] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--background #RRGGBB|transparent]";

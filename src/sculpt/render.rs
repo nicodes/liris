@@ -3,7 +3,7 @@ use crate::png_render::encode_png;
 use super::{Document, EvaluatedMesh, Point, dot};
 
 mod raster;
-mod texture;
+pub(super) mod texture;
 
 use texture::Sampler;
 
@@ -135,7 +135,7 @@ struct Config {
     textures: Sampler,
 }
 
-const COLORS: [Point; 5] = [
+pub(super) const COLORS: [Point; 5] = [
     [0.58, 0.77, 0.86],
     [0.85, 0.64, 0.44],
     [0.66, 0.67, 0.86],

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ff2013abc6f38355fe46acd44b3c014e2a43ce071d3f3b0efe2557bcd62c3edf -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: afb75d23fc813aca1034f2a7001382a643fa6d680312a86d6f95614f42803a28 -->
 
 # Liris
 
@@ -1247,7 +1247,7 @@ OBJ input and output are limited to 8 MiB each. Use triangles or convex polygons
 
 ### Render a mesh preview
 
-Choose **Perspective** to switch from the default orthographic view. Use **PNG** beside **Export OBJ** to download the current view with a transparent or solid background. Studio uses the saved mesh and leaves out viewport guides. **CLI setup** shows the equivalent command for the current camera.
+Choose **Perspective** to switch from the default orthographic view. Use **PNG** beside **Model** to download the current view with a transparent or solid background. Studio uses the saved mesh and leaves out viewport guides. **CLI setup** shows the equivalent command for the current camera.
 
 ```sh
 liris sculpt render model.json shaded.png --projection perspective --yaw 45 --pitch 15
@@ -1274,7 +1274,7 @@ liris sculpt undo model.json
 
 Each name in `sculpt.summary.materials` has a list at the same index in `sculpt.material_tiles`. Only tiles occupied by that material can receive a texture. UV tile numbers start at 1001, advance by one across a row and by ten up a row. Assigning another PNG replaces the texture for that material and tile. Liris embeds the normalized pixels and lists assigned images in `sculpt.textures`. Use `-` to supply or receive a PNG over standard streams.
 
-Use static 8-bit RGB or RGBA sRGB PNG files up to 16 MiB and 4,096 pixels per side. Each project supports up to 16 texture assignments with a combined limit of 16,777,216 pixels. The project file size limit also applies. OBJ export preserves the material names. Export the textures separately.
+Use static 8-bit RGB or RGBA sRGB PNG files up to 16 MiB and 4,096 pixels per side. Each project supports up to 16 texture assignments with a combined limit of 16,777,216 pixels. The project file size limit also applies. OBJ export preserves material names. For OBJ, export the textures separately.
 
 ### Paint a texture tile
 
@@ -1294,6 +1294,21 @@ liris sculpt render stripe.json panel-color.png --view color
 Coordinates start at the top left of the texture in pixels. Brush size is the diameter. Optional pressure is the third number in a point. Use `--pressure size`, `opacity` or `both` to apply it. Hardness, opacity and flow range from 0 to 1. Spacing is a fraction of the diameter. The brush mixes colors in linear light and the eraser lowers alpha. The default background is transparent.
 
 Each stroke updates one tile. Use `create_texture` and `paint_texture` in an `apply` batch to create and paint in one revision. Creating a texture refuses to replace an occupied tile. The editor can undo and redo strokes from the current session. Use project undo outside the editor for earlier changes. If another process updates the project during a stroke, check the saved texture before trying again. Complex strokes and large textures count toward the shared 36 million pixel work limit per batch.
+
+### Share a painted model
+
+Choose **Sculpt → Model → Download GLB** to save the transformed mesh and its color textures together. Apply any pending transform edits first. Choose **Download OBJ** for geometry and material names alone.
+
+```sh
+liris sculpt export stripe.json painted.glb --if-revision 3
+liris sculpt export stripe.json - --format glb > streamed.glb
+```
+
+A `.glb` filename selects binary glTF 2.0. Standard output defaults to OBJ. File export refuses to replace an existing file.
+
+GLB packs the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. Viewers can blend adjacent tile edges during filtering. The output includes base color, positions, normals, triangle indices and texture coordinates. It does not carry project history or editable strokes.
+
+Each atlas is limited to 8,192 pixels per side, with 16,777,216 pixels total across atlases and 32 MiB for the whole GLB. Widely separated UV tiles can exceed these limits. If the coordinates lose precision and a triangle collapses at export, move the model closer to the origin or use OBJ.
 
 ## Write in Docs
 

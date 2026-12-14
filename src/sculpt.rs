@@ -8,7 +8,9 @@ use serde_json::Value;
 
 use super::{Document, present};
 
+mod glb;
 mod obj;
+pub use glb::GLB_MAX_BYTES;
 mod render;
 pub(crate) mod texture;
 pub use render::{SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, SculptRenderOptions};

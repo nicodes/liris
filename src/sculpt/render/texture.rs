@@ -9,7 +9,7 @@ pub(super) struct Sampler {
     slots: Vec<Vec<(u32, usize)>>,
 }
 
-struct Image {
+pub(in crate::sculpt) struct Image {
     width: usize,
     height: usize,
     rgba: Vec<u8>,
@@ -72,7 +72,7 @@ impl Sampler {
 }
 
 impl Image {
-    fn load(document: &Document, slot: &Texture) -> Result<Self, String> {
+    pub(in crate::sculpt) fn load(document: &Document, slot: &Texture) -> Result<Self, String> {
         let bytes = document
             .asset_png(&slot.asset)
             .ok_or_else(|| format!("missing Sculpt texture asset {:?}", slot.asset))?;
@@ -83,7 +83,7 @@ impl Image {
         })
     }
 
-    fn bilinear(&self, u: f64, v: f64) -> [f64; 4] {
+    pub(in crate::sculpt) fn bilinear(&self, u: f64, v: f64) -> [f64; 4] {
         let x = (u * self.width as f64 - 0.5).clamp(0.0, (self.width - 1) as f64);
         let y = ((1.0 - v) * self.height as f64 - 0.5).clamp(0.0, (self.height - 1) as f64);
         let left = x as usize;

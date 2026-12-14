@@ -328,9 +328,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "scene.json --x 3 --scale 2 --rotate-z 90".into(),
         ),
         "export" if workspace == Workspace::Sculpt => (
-            vec![argument("output", "obj-file-or-stdout", true)],
-            vec![],
-            "OUTPUT.obj|-",
+            vec![argument("output", "obj-glb-file-or-stdout", true)],
+            vec![option("format","glb|obj",false),option("if-revision","nonnegative-integer",false)],
+            "OUTPUT.obj|OUTPUT.glb|- [--format glb|obj]",
             "scene.json evaluated.obj".into(),
         ),
         "new" if workspace == Workspace::Docs => (vec![], vec![], "", "story.json".into()),
@@ -1840,10 +1840,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "export" if workspace == Workspace::Sculpt => {
             description["behavior"] = json!(
-                "Writes a self-contained OBJ using evaluated geometry. Use - for raw OBJ on stdout. Existing destinations are protected."
+                "Writes evaluated geometry as OBJ or binary glTF. Use .glb or --format glb for binary glTF. Stdout defaults to raw OBJ."
             );
             description["scope"] = json!(sculpt_cli::SCOPE);
             description["file_response"] = json!(["revision", "output", "bytes"]);
+            description["glb"] = sculpt_cli::glb_help();
         }
         "new" if workspace == Workspace::Docs => {
             description["behavior"] = json!(
@@ -2658,6 +2659,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Sculpt {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
+        help["glb"] = sculpt_cli::glb_help();
         help["texture_options"] = json!(
             "Use create-texture and paint-texture for embedded UDIM base colors, or set-texture, remove-texture and export-texture to manage PNGs. Inspect the material names and their eligible UDIM tiles."
         );
@@ -3498,6 +3500,7 @@ fn run() -> Result<Option<Value>> {
     let args = &input[..];
     let merge_read = matches!(op.as_str(), "preview-merge" | "merge");
     let revisioned_read = merge_read
+        || (workspace == Workspace::Sculpt && op == "export")
         || matches!(
             op.as_str(),
             "export-prototype"
@@ -3589,6 +3592,7 @@ fn run() -> Result<Option<Value>> {
                 .to_string());
             }
             return match op.as_str() {
+                "export" => sculpt_cli::export(&snapshot, args),
                 "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
                 "preview" => canvas::prototype_args(&snapshot, args).map(Some),
                 "export-prototype" => canvas::export_prototype(&snapshot, args),

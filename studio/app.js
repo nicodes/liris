@@ -372,10 +372,23 @@ function mount() {
     ${progressLink()}
     <div class="export-actions">
       <div id="sculpt-exports" hidden>
-        <button type="button" class="cta" id="sculpt-export" data-action="sculpt-export" aria-label="Export OBJ">${icon('download')}Export OBJ</button>
+        <button type="button" class="cta" id="sculpt-model-settings" popovertarget="sculpt-model-export" aria-haspopup="dialog" aria-label="Export 3D model">${icon('download')}<span>Model</span></button>
         <button type="button" class="cta" id="sculpt-png-settings" popovertarget="sculpt-png-export"
           aria-haspopup="dialog" aria-label="Export mesh PNG" title="Export mesh PNG"><span>PNG</span>${icon('chevron-down')}</button>
       </div>
+      <section id="sculpt-model-export" popover role="dialog" aria-labelledby="sculpt-model-export-title">
+        <h2 id="sculpt-model-export-title">Export 3D model</h2>
+        <p class="muted">Exports saved geometry. Apply any transform edits you want to include.</p>
+        <div class="sculpt-model-option">
+          <button type="button" class="cta" id="sculpt-export-glb" data-action="sculpt-export:glb">${icon('download')}Download GLB</button>
+          <p>Binary glTF with material names and embedded color textures, including painted tiles.</p>
+        </div>
+        <div class="sculpt-model-option">
+          <button type="button" id="sculpt-export" data-action="sculpt-export">${icon('download')}Download OBJ</button>
+          <p>Wavefront geometry without embedded textures.</p>
+        </div>
+        <p id="sculpt-model-status" role="status" hidden></p>
+      </section>
       ${sculptPngPopover()}
       <button type="button" class="cta" id="docs-export" popovertarget="docs-export-menu" aria-label="Export document" hidden>${icon('download')}Export</button>
       <section id="docs-export-menu" popover aria-label="Export saved document">
@@ -14306,6 +14319,7 @@ const meshNumber = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 5
 const meshCount = new Intl.NumberFormat()
 const meshPercent = new Intl.NumberFormat(undefined, {style: 'percent', maximumFractionDigits: 2})
 let sculptGeometry, sculptLoad, sculptDownload, sculptPlace, sculptDraft, sculptError = '', sculptReadError = ''
+let sculptModelMessage=''
 let sculptProjection = 'ortho', sculptPngDownload, sculptPngError = '', sculptPngSize
 let sculptView = 'shaded', sculptFrame, sculptFrameAsset, sculptRaf = 0, sculptGpu
 const sculptCamera = {azimuth: .63, elevation: .38, zoom: 1, uvZoom: 1}
@@ -15245,7 +15259,11 @@ function sculptPanels(left, right, focused) {
 function syncSculptStage() {
   syncSculptTextureEditor()
   const mesh = doc.sculpt
-  $('#sculpt-export').disabled = !mesh || Boolean(sculptDownload)
+  $('#sculpt-model-settings').disabled = !mesh
+  for (const selector of ['#sculpt-export','#sculpt-export-glb']) $(selector).disabled = !mesh || Boolean(sculptDownload)
+  const modelStatus=$('#sculpt-model-status')
+  modelStatus.textContent=sculptModelMessage
+  modelStatus.hidden=!sculptModelMessage
   $('#sculpt-png-settings').disabled = !mesh || !sculptGeometry || Boolean(sculptDownload)
   if ($('#sculpt-png-export').matches(':popover-open')) syncSculptPngFields()
   $('#sculpt-export').title = sculptDraft ? 'Export saved mesh. Unapplied transforms are excluded.' : 'Download Wavefront OBJ'
@@ -15306,8 +15324,11 @@ function leaveSculpt() {
   sculptLoad?.controller.abort()
   sculptLoad = null
   sculptDownload?.abort()
-  const popover = $('#sculpt-png-export')
-  if (popover.matches(':popover-open')) popover.hidePopover()
+  sculptModelMessage=''
+  for (const selector of ['#sculpt-png-export','#sculpt-model-export']) {
+    const popover=$(selector)
+    if (popover.matches(':popover-open')) popover.hidePopover()
+  }
   sculptPointers.clear()
   cancelSculptNativeFrame(true)
   clearSculptAtlas(sculptGpu)
@@ -15409,19 +15430,32 @@ async function importObj(event, place) {
   }
 }
 
-async function exportObj() {
-  if (!doc.sculpt || sculptDownload || mode !== 'sculpt') return
-  const controller = new AbortController()
+async function exportSculptModel(format) {
+  if (!doc.sculpt || sculptDownload || mode!=='sculpt' || !['obj','glb'].includes(format)) return
+  const controller=new AbortController(), revision=doc.revision
+  sculptModelMessage=format==='glb'?'Preparing GLB…':'Preparing OBJ…'
   sculptDownload = controller
   sculptError = ''
   syncSculptStage()
   try {
-    const response = await fetch(`${projectPrefix}/export.obj?revision=${doc.revision}`, {signal: controller.signal})
+    const response=await fetch(`${projectPrefix}/export.${format}?revision=${revision}`,{signal:controller.signal})
+    if (response.status===409) throw Error('The project changed. Download again from the latest revision.')
     if (!response.ok) await jsonReply(response)
-    const blob = await response.blob()
-    if (!controller.signal.aborted) saveDownload(blob, project.filename.replace(/\.svg$/i, '') + '.obj')
+    const blob=await response.blob()
+    if (controller.signal.aborted || sculptDownload!==controller || mode!=='sculpt') return
+    const current=await readState(stateTag)
+    if (controller.signal.aborted || sculptDownload!==controller || mode!=='sculpt') return
+    if (current && current.next.revision>doc.revision) acceptState(current)
+    if (doc.revision!==revision || current && current.next.revision!==revision)
+      throw Error('The project changed. Download again from the latest revision.')
+    const disposition=response.headers.get('Content-Disposition') ?? ''
+    if (format==='glb' && (!blob.size || blob.type.split(';')[0]!=='model/gltf-binary' || !/^attachment\b/i.test(disposition)))
+      throw Error('Studio did not return a binary glTF file.')
+    const name=new RegExp('filename="([a-z0-9][a-z0-9._-]*[.]'+format+')"','i').exec(disposition)?.[1]
+    saveDownload(blob,name || project.filename.replace(/\.svg$/i,'')+'.'+format)
+    sculptModelMessage='Download started.'
   } catch (error) {
-    if (!controller.signal.aborted) setSculptError(error.message)
+    if (!controller.signal.aborted) sculptModelMessage=error.message || 'Could not export the 3D model.'
   } finally {
     if (sculptDownload === controller) sculptDownload = null
     if (mode === 'sculpt') syncSculptStage()
@@ -15448,7 +15482,7 @@ async function sculptAction(action, value) {
   } else if (action === 'sculpt-fit') fitSculpt()
   else if (action === 'sculpt-zoom') zoomSculpt(value === 'in' ? 1.2 : 1 / 1.2)
   else if (action === 'sculpt-retry') loadSculptGeometry(true)
-  else if (action === 'sculpt-export') exportObj()
+  else if (action === 'sculpt-export') exportSculptModel(value || 'obj')
   else if (action === 'sculpt-discard') {
     sculptDraft = null
     sculptError = ''
@@ -18112,6 +18146,7 @@ function cliCommands(cli, filePath, shell) {
       command('mesh'),
       command('set-mesh', '--rotate-y', '30', '--if-revision', String(doc.revision)),
       command('export', 'mesh.obj'),
+      command('export', 'mesh.glb', '--if-revision', String(doc.revision)),
       ...((() => {
         const {material, tile, texture} = sculptTextureSlot()
         if (tile == null) return []

@@ -15039,3 +15039,84 @@ fn docs_slide_pdf_reports_page_geometry_and_protects_destinations() {
     assert!(!workspace.0.join("bad.pdf").exists());
     assert!(!workspace.0.join("bad.gif").exists());
 }
+
+#[test]
+fn sculpt_glb_export_pins_binary_geometry_and_keeps_obj_default() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    workspace.ok(&["new", "blank.json", "--width", "20", "--height", "20"]);
+    workspace.workspace_fails("sculpt", &["export", "blank.json", "empty.glb"]);
+    assert!(!workspace.0.join("empty.glb").exists());
+    fs::write(workspace.0.join("tri.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "tri.obj"]);
+    sculpt(&["set-mesh", PROJECT, "--x", "2"]);
+    sculpt(&[
+        "create-texture",
+        PROJECT,
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--width",
+        "8",
+        "--height",
+        "8",
+    ]);
+    sculpt(&[
+        "paint-texture",
+        PROJECT,
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--points",
+        "[[4,4]]",
+        "--color",
+        "#284a7c",
+    ]);
+    assert_eq!(
+        sculpt(&["describe", "export"])["glb"]["media_type"],
+        "model/gltf-binary"
+    );
+    let summary = sculpt(&["export", PROJECT, "mesh.GLB", "--if-revision", "3"]);
+    assert_eq!(summary["format"], "glb");
+    let bytes = fs::read(workspace.0.join("mesh.GLB")).unwrap();
+    assert_eq!(&bytes[..8], b"glTF\x02\0\0\0");
+    assert_eq!(
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize,
+        bytes.len()
+    );
+    assert!(
+        bytes
+            .windows(8)
+            .any(|window| window == b"\x89PNG\r\n\x1a\n")
+    );
+    let stdout = workspace
+        .workspace_command("sculpt", &["export", PROJECT, "-", "--format", "glb"])
+        .output()
+        .unwrap();
+    assert!(
+        stdout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout.stderr)
+    );
+    assert_eq!(bytes, stdout.stdout);
+    let obj = workspace
+        .workspace_command("sculpt", &["export", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(obj.status.success());
+    assert!(String::from_utf8(obj.stdout).unwrap().contains("v 2 "));
+    for args in [
+        vec!["export", PROJECT, "mesh.GLB"],
+        vec!["export", PROJECT, "stale.glb", "--if-revision", "0"],
+        vec!["export", PROJECT, "conflict.obj", "--format", "glb"],
+        vec!["export", PROJECT, "conflict.glb", "--format", "obj"],
+    ] {
+        workspace.workspace_fails("sculpt", &args);
+    }
+    assert_eq!(fs::read(workspace.0.join("mesh.GLB")).unwrap(), bytes);
+    for name in ["stale.glb", "conflict.obj", "conflict.glb"] {
+        assert!(!workspace.0.join(name).exists());
+    }
+}

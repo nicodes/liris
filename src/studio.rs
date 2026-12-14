@@ -374,6 +374,7 @@ pub(super) fn help() -> Value {
         "GET [PROJECT_PREFIX]/export.png with optional revision, board, frame, scale and background query options. A supplied revision must match the current project revision."
     );
     help["slides"] = crate::docs_cli::slide_help();
+    help["glb_export"] = crate::sculpt_cli::glb_help();
     help["slide_export"] = crate::docs_cli::slide_export_help();
     help["slide_render"] = crate::docs_cli::slide_render_help();
     help["slide_import"] = crate::docs_cli::slide_import_help();
@@ -1292,7 +1293,7 @@ impl Studio {
         &self,
         project: Option<&str>,
         revision: u64,
-        obj: bool,
+        output: MeshOutput,
         slot: OwnedSemaphorePermit,
     ) -> ApiResult<Reply> {
         let (info, path) = self.map_project(project)?;
@@ -1304,27 +1305,34 @@ impl Studio {
                 current_revision: snapshot.revision,
             }));
         }
-        let bytes = if obj {
-            snapshot
+        let bytes = match output {
+            MeshOutput::Obj => snapshot
                 .document
                 .export_obj()
                 .map_err(render_error)?
-                .into_bytes()
-        } else {
-            let mesh = snapshot.document.mesh_json().map_err(render_error)?;
-            serde_json::to_vec(&mesh).map_err(|_| {
-                ApiError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Could not encode the mesh",
-                )
-            })?
+                .into_bytes(),
+            MeshOutput::Glb => snapshot.document.export_glb().map_err(render_error)?,
+            MeshOutput::Json => {
+                let mesh = snapshot.document.mesh_json().map_err(render_error)?;
+                serde_json::to_vec(&mesh).map_err(|_| {
+                    ApiError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Could not encode the mesh",
+                    )
+                })?
+            }
         };
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
-        if obj {
-            attachment(OBJ, body, &export_filename(&info.filename, None, ".obj"))
-        } else {
-            Ok(response(StatusCode::OK, JSON, body))
-        }
+        let (media, extension) = match output {
+            MeshOutput::Obj => (OBJ, ".obj"),
+            MeshOutput::Glb => (crate::sculpt_cli::GLB_MEDIA_TYPE, ".glb"),
+            MeshOutput::Json => return Ok(response(StatusCode::OK, JSON, body)),
+        };
+        attachment(
+            media,
+            body,
+            &export_filename(&info.filename, None, extension),
+        )
     }
 
     fn asset(
@@ -2739,6 +2747,12 @@ impl Drop for CancelOnDrop {
     }
 }
 
+enum MeshOutput {
+    Json,
+    Obj,
+    Glb,
+}
+
 struct SlottedBody {
     bytes: Vec<u8>,
     _slot: OwnedSemaphorePermit,
@@ -3427,16 +3441,20 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return Ok(response(StatusCode::OK, media, bytes));
             }
             let (project, endpoint) = project_route(path);
-            if matches!(endpoint, "mesh.json" | "export.obj") {
+            if let Some(output) = match endpoint {
+                "mesh.json" => Some(MeshOutput::Json),
+                "export.obj" => Some(MeshOutput::Obj),
+                "export.glb" => Some(MeshOutput::Glb),
+                _ => None,
+            } {
                 let revision = required_revision(parts.uri.query(), "Mesh read")?;
                 let project = project.map(str::to_owned);
-                let obj = endpoint == "export.obj";
                 let slot = Arc::clone(&studio.mesh_reads)
                     .try_acquire_owned()
                     .map_err(|_| {
                         ApiError::unavailable("Studio is serving another mesh. Try again.")
                     })?;
-                return blocking(move || studio.mesh(project.as_deref(), revision, obj, slot))
+                return blocking(move || studio.mesh(project.as_deref(), revision, output, slot))
                     .await;
             }
             if let Some(format) = match endpoint {

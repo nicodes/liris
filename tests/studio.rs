@@ -8514,3 +8514,55 @@ fn studio_slide_pdf_matches_cli_and_guards_notes_exports() {
         .assert_status(422);
     assert_eq!(studio.get("/state").json()["revision"], 1);
 }
+
+#[test]
+fn studio_sculpt_glb_matches_pinned_cli_binary_export() {
+    let workspace = Workspace::new();
+    fs::write(
+        workspace.0.join("tri.obj"),
+        b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+    )
+    .unwrap();
+    let created = workspace
+        .liris()
+        .args(["sculpt", "import", "main.json", "tri.obj"])
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let studio = workspace.serve(&["main.json", "--title", "Mesh Study"]);
+    let response = studio.get("/export.glb?revision=0");
+    response.assert_status(200);
+    assert!(response.headers.contains("content-type: model/gltf-binary"));
+    assert!(response.headers.contains("mesh-study.glb"));
+    let cli = workspace
+        .liris()
+        .args([
+            "sculpt",
+            "export",
+            "main.json",
+            "-",
+            "--format",
+            "glb",
+            "--if-revision",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(response.body, cli.stdout);
+    studio.get("/export.glb?revision=1").assert_status(409);
+    studio.get("/export.glb").assert_status(400);
+    studio
+        .get("/export.glb?revision=0&format=obj")
+        .assert_status(400);
+    studio.get("/export.obj?revision=0").assert_status(200);
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+}

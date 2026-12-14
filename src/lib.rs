@@ -103,12 +103,13 @@ pub use raster::{
     JPEG_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES,
     SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
 };
-use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use sculpt::{
-    OBJ_IMPORT_MAX_BYTES, ObjPlacement, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS,
-    SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_PIXELS,
-    SCULPT_TEXTURE_MAX_TILE, SculptRenderOptions, TexturePlacement, is_valid_sculpt_material_name,
+    GLB_MAX_BYTES, OBJ_IMPORT_MAX_BYTES, ObjPlacement, SCULPT_PNG_MAX_DIMENSION,
+    SCULPT_PNG_MAX_PIXELS, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION,
+    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SculptRenderOptions, TexturePlacement,
+    is_valid_sculpt_material_name,
 };
+use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use timeline::VideoAudioRange;
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
 pub use typography::FONT_IMPORT_MAX_BYTES;
