@@ -89,6 +89,10 @@ const DRAW_VERBS: &[&str] = &[
     "distribute",
     "set-timeline",
     "set-key",
+    "set-span",
+    "clear-span",
+    "move-span",
+    "split-layer",
     "remove-key",
     "sample",
     "apply",
@@ -803,6 +807,30 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             ],
             "--fps FPS --frames N",
             "scene.json --fps 12 --frames 24".into(),
+        ),
+        "set-span" => (
+            vec![layer()],
+            vec![option("start","zero-based-frame",true),option("end","exclusive-end-frame",true)],
+            "ID --start N --end N",
+            "scene.json badge --start 2 --end 9".into(),
+        ),
+        "clear-span" => (
+            vec![layer()],
+            vec![],
+            "ID",
+            "scene.json badge".into(),
+        ),
+        "move-span" => (
+            vec![layer()],
+            vec![option("start","zero-based-frame",true)],
+            "ID --start N",
+            "scene.json badge --start 4".into(),
+        ),
+        "split-layer" => (
+            vec![layer(),argument("new_id","new-layer-id",true)],
+            vec![frame(true)],
+            "ID NEW_ID --frame N",
+            "scene.json badge badge-tail --frame 7".into(),
         ),
         "set-key" => {
             let mut options = vec![frame(true)];
@@ -1559,6 +1587,32 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["behavior"] = json!("Sets the project frame rate and total frame count.");
             description["batch_example"] = json!([{"op":"set_timeline","fps":12,"frames":24}]);
         }
+        "set-span" | "clear-span" | "move-span" | "split-layer" => {
+            let (example, behavior) = match verb {
+                "set-span" => (
+                    "set_example",
+                    "Sets the active frame span on an unlocked layer. Existing keys are preserved.",
+                ),
+                "clear-span" => (
+                    "clear_example",
+                    "Restores an unlocked layer to the full timeline and preserves its keys.",
+                ),
+                "move-span" => (
+                    "move_example",
+                    "Shifts an unlocked layer’s span and its keys by the same number of frames. The span and every key must remain within the timeline.",
+                ),
+                _ => (
+                    "split_example",
+                    "Splits an unlocked root layer at a frame strictly inside its span. The halves are adjacent and retain the same keys. The later half takes the new ID and becomes selected.",
+                ),
+            };
+            let timing = video::span_help();
+            description["timing"] = timing["frames"].clone();
+            description["visibility"] = timing["visibility"].clone();
+            description["behavior"] = json!(behavior);
+            description["selection_alias"] = json!("@selection");
+            description["batch_example"] = json!([timing[example]]);
+        }
         "set-key" => {
             description["minimum_edit_options"] = json!(1);
             description["mutually_exclusive"] = json!(["--ease", "--easing"]);
@@ -1703,6 +1757,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "distribute",
                 "set_timeline",
                 "set_key",
+                "set_span",
+                "clear_span",
+                "move_span",
+                "split_layer",
                 "remove_key",
                 "move_clip",
                 "trim_clip",
@@ -1791,6 +1849,7 @@ fn help(workspace: Workspace) -> Value {
         );
     }
     if workspace.supports_timeline() {
+        help["layer_timing"] = video::span_help();
         help["timeline_options"] = json!(
             "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale and anchor. Add --ease or --easing to change interpolation independently by channel. Use sample or render --frame N to evaluate the result. Use render --format apng, gif, or sequence for a frame range. Default inspect and exports use the base artwork."
         );
@@ -2109,6 +2168,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("fade-clip", [id, flags @ ..]) => audio::fade(id, flags)?,
         ("remove-clip", [id]) => json!({"id":id}),
         ("set-timeline", flags) => props(flags)?,
+        ("set-span" | "clear-span" | "move-span" | "split-layer", _) => video::span_edit(op, a)?,
         ("set-key" | "remove-key", [id, flags @ ..]) => {
             let mut properties = props(flags)?;
             if op == "set-key" {

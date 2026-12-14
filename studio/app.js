@@ -2228,6 +2228,12 @@ function videoTransport() {
         </div>
       </form>
     </section>
+    <div id="video-span-row" hidden>
+      <button type="button" id="video-span-shortcut" data-action="video-span-controls" aria-label="Edit selected layer timing">
+        ${icon('clock-3')}Layer timing <strong id="video-span-details"></strong>
+      </button>
+      <div id="video-span-track" role="img"><span></span></div>
+    </div>
     <div class="video-rail">
       <input id="video-scrub" aria-label="Scrub timeline" type="range" min="0" max="0" step="1" value="0">
       <div id="video-markers" aria-label="Layer keyframes"></div>
@@ -2355,6 +2361,8 @@ function updateVideoTransport() {
   markers.querySelector('[aria-current]')?.removeAttribute('aria-current')
   markers.querySelector(`[data-action="video-marker:${videoFrame}"]`)?.setAttribute('aria-current', 'true')
   markers.style.setProperty('--playhead', `${end ? 100 * videoFrame / end : 0}%`)
+  const layer = videoLayer()
+  syncVideoSpan(layer, timeline && layer ? videoLayerSpan(layer) : null)
 }
 
 const hasVideoAudio = () => Boolean(doc.timeline && doc.audio)
@@ -2625,7 +2633,18 @@ document.addEventListener('visibilitychange', () => {
 
 function videoAction(action, value, control) {
   if (mode !== 'video') return
-  if (action.startsWith('video-ease-')) videoEaseAction(action, control)
+  if (action === 'video-span-controls') {
+    stopVideo()
+    tab = 'design'
+    $('#inspector').classList.add('show')
+    panels()
+    $('#video-span-panel')?.scrollIntoView({block: 'nearest'})
+    $('#video-span-start')?.focus({preventScroll: true})
+  } else if (action.startsWith('video-span-')) editVideoSpan(action.slice('video-span-'.length))
+  else if (action.startsWith('video-ease-')) {
+    videoEaseAction(action, control)
+    updateVideoTransport()
+  }
   else if (action === 'video-settings') {
     stopVideo()
     tab = 'design'
@@ -2651,6 +2670,7 @@ function videoAction(action, value, control) {
     if (!draft || busy || playback) return
     if (action === 'video-review-key') draft.revision = doc.revision
     else videoKeyDrafts.delete(videoKeyId(draft.id, draft.frame))
+    updateVideoTransport()
     renderVideoKeys()
     draw()
     $('[data-video-key] [type=submit]:enabled')?.focus({preventScroll: true})
@@ -2661,6 +2681,197 @@ document.addEventListener('toggle', event => {
   if (event.target.matches('.video-easing') && event.target.isConnected) videoEaseOpen = event.target.open
   if (event.target.matches('.video-motion') && event.target.isConnected) videoMotionOpen = event.target.open
 }, true)
+
+const videoSpanDrafts = new Map()
+
+function videoLayerSpan(layer) {
+  return layer.span || {start: 0, end: doc.timeline.frames}
+}
+
+function videoSpanContains(layer, frame) {
+  return !layer.span || (frame >= layer.span.start && frame < layer.span.end)
+}
+
+function videoSpanLabel(span) {
+  return span.start === span.end - 1 ? `Frame ${span.start}` : `Frames ${span.start}–${span.end - 1}`
+}
+
+function videoSpanInspector() {
+  const layer = videoLayer()
+  if (!layer || !doc.timeline) return ''
+  const span = videoLayerSpan(layer), draft = videoSpanDrafts.get(layer.id)
+  return `<section class="block video-span-panel" id="video-span-panel" aria-label="Layer timing">
+    <h3>Layer timing</h3>
+    <p id="video-span-summary" class="muted"></p>
+    <form data-video-span="${escape(layer.id)}" data-revision="${draft?.revision ?? doc.revision}" novalidate>
+      <fieldset>
+        <div class="pair">
+          <label class="field">Start frame<input id="video-span-start" name="start" type="number" min="0" max="${doc.timeline.frames - 1}" step="1" required value="${escape(draft?.fields.start ?? span.start)}"></label>
+          <label class="field">End frame<input id="video-span-end" aria-label="End frame (exclusive)" name="end" type="number" min="1" max="${doc.timeline.frames}" step="1" required value="${escape(draft?.fields.end ?? span.end)}"></label>
+        </div>
+        <p class="muted">The end frame is exclusive.</p>
+        <button type="submit" class="cta" id="video-span-apply">Apply range</button>
+        <div class="video-span-quick">
+          <button type="button" data-action="video-span-trim-start" title="Make the playhead the first visible frame">Start here</button>
+          <button type="button" data-action="video-span-trim-end" title="Make the playhead the last visible frame">End here</button>
+          <button type="button" data-action="video-span-split">Split here</button>
+        </div>
+        <div class="video-span-move">
+          <label class="field">Move start to<input id="video-span-move" name="move" type="number" min="0" max="${doc.timeline.frames - (span.end - span.start)}" step="1" value="${escape(draft?.fields.move ?? span.start)}"></label>
+          <button type="button" data-action="video-span-move" title="Move the range and all its keys">Move</button>
+        </div>
+          <p class="muted">Move shifts the range and its keyframes together.</p>
+        <button type="button" data-action="video-span-clear">Reset to full timeline</button>
+      </fieldset>
+      <p id="video-span-review" role="status" hidden></p>
+      <div class="video-span-draft">
+        <button type="button" data-action="video-span-review" hidden>Use current revision</button>
+        <button type="button" data-action="video-span-discard" hidden>Discard timing draft</button>
+      </div>
+      <p id="video-span-error" role="alert" hidden></p>
+      <p id="video-span-hint" class="muted" hidden></p>
+    </form>
+  </section>`
+}
+
+function videoSpanHasKeyDraft(layer) {
+  for (const drafts of [videoKeyDrafts, videoEaseDrafts]) {
+    for (const draft of drafts.values()) if (draft.id === layer.id) return true
+  }
+  return false
+}
+
+function syncVideoSpan(layer, span) {
+  const track = $('#video-span-track')
+  const details = $('#video-span-details')
+  $('#video-span-row').hidden = !span
+  if (!span) return
+  const active = videoSpanContains(layer, videoFrame)
+  const label = layer.span ? videoSpanLabel(span) : 'Full timeline'
+  const last = doc.timeline.frames - 1
+  const start = last && span.start ? 100 * (span.start - .5) / last : 0
+  const end = last && span.end <= last ? 100 * (span.end - .5) / last : 100
+  track.style.setProperty('--span-start', `${start}%`)
+  track.style.setProperty('--span-end', `${end}%`)
+  track.style.setProperty('--span-playhead', `${last ? 100 * videoFrame / last : 0}%`)
+  track.classList.toggle('inactive', !active)
+  details.textContent = `${label}${active ? '' : ' · inactive'}`
+  track.setAttribute('aria-label', `${title(layer)}, ${videoSpanLabel(span)}, ${active ? 'visible interval' : 'outside interval'} at frame ${videoFrame}`)
+  const form = $('[data-video-span]')
+  if (!form || form.dataset.videoSpan !== layer.id) return
+  $('#video-span-summary').textContent = `${label} · Frame ${videoFrame}${active ? '' : ' is outside range'}`
+  const draft = videoSpanDrafts.get(layer.id), fields = draft?.fields ?? {}
+  const stale = Boolean(draft && draft.revision !== doc.revision)
+  const disabled = Boolean(lockedNodes.has(layer.id) || playback || busy || drag)
+  const hasRange = Object.hasOwn(fields, 'start') || Object.hasOwn(fields, 'end')
+  const hasMove = Object.hasOwn(fields, 'move')
+  const keyDraft = videoSpanHasKeyDraft(layer)
+  const grouped = parents.has(layer.id)
+  const canQuick = !disabled && !draft
+  form.querySelector('fieldset').disabled = disabled
+  $('#video-span-apply').disabled = stale || !hasRange
+  form.querySelector('[data-action="video-span-trim-start"]').disabled = !canQuick || !active || videoFrame === span.start
+  form.querySelector('[data-action="video-span-trim-end"]').disabled = !canQuick || !active || videoFrame + 1 === span.end
+  form.querySelector('[data-action="video-span-split"]').disabled = !canQuick || !active || videoFrame === span.start || grouped || keyDraft
+  form.querySelector('[data-action="video-span-clear"]').disabled = !canQuick || !layer.span
+  form.querySelector('[data-action="video-span-move"]').disabled = stale || !hasMove || keyDraft
+  form.querySelector('[data-action="video-span-review"]').hidden = !stale
+  form.querySelector('[data-action="video-span-discard"]').hidden = !draft
+  const review = $('#video-span-review')
+  review.hidden = !stale
+  if (stale) review.textContent = `Project changed. Saved range is ${span.start} to ${span.end} (exclusive).`
+  const hint = lockedNodes.has(layer.id) ? 'Unlock this layer to edit its timing.'
+    : keyDraft ? 'Save or discard keyframe and easing drafts before moving or splitting.'
+      : grouped ? 'Only top-level layers can be split.' : ''
+  $('#video-span-hint').textContent = hint
+  $('#video-span-hint').hidden = !hint
+}
+
+function rememberVideoSpan(input) {
+  const form = input.closest('[data-video-span]')
+  if (!form || !['start', 'end', 'move'].includes(input.name)) return false
+  const layer = videoLayer()
+  if (!layer || !doc.timeline || layer.id !== form.dataset.videoSpan || busy || playback) return true
+  const draft = videoSpanDrafts.get(layer.id) ?? {revision: Number(form.dataset.revision), fields: {}}
+  const saved = videoLayerSpan(layer)
+  if (draft.revision === doc.revision && input.value !== '' && input.valueAsNumber === (input.name === 'end' ? saved.end : saved.start)) {
+    delete draft.fields[input.name]
+  } else draft.fields[input.name] = input.value
+  if (Object.keys(draft.fields).length) videoSpanDrafts.set(layer.id, draft)
+  else videoSpanDrafts.delete(layer.id)
+  $('#video-span-error').hidden = true
+  updateVideoTransport()
+  return true
+}
+
+async function editVideoSpan(action) {
+  const form = $('[data-video-span]'), layer = videoLayer(), timeline = doc.timeline
+  if (!form || layer?.id !== form.dataset.videoSpan || !timeline || busy || drag || playback || lockedNodes.has(layer.id)) return
+  const id = layer.id, span = videoLayerSpan(layer), draft = videoSpanDrafts.get(id)
+  if (action === 'discard') {
+    videoSpanDrafts.delete(id)
+    panels()
+    $('#video-span-start')?.focus({preventScroll: true})
+    return
+  }
+  if (action === 'review' && draft) {
+    draft.revision = doc.revision
+    panels()
+    $('#video-span-start')?.focus({preventScroll: true})
+    return
+  }
+  const revision = draft?.revision ?? Number(form.dataset.revision)
+  if (revision !== doc.revision || (draft && !['apply', 'move'].includes(action))) return
+  const set = (start, end) => ({op: 'set_span', id, start, end})
+  let change, appliedFields = []
+  const error = message => {
+    const output = $('#video-span-error')
+    if (!output) return
+    output.textContent = message
+    output.hidden = false
+  }
+  if (action === 'apply') {
+    const start = form.elements.start.valueAsNumber, end = form.elements.end.valueAsNumber
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > timeline.frames) {
+      error(`Enter whole frame boundaries with 0 ≤ start < end ≤ ${timeline.frames}.`)
+      return
+    }
+    change = set(start, end)
+    appliedFields = ['start', 'end']
+  } else if (action === 'move') {
+    if (videoSpanHasKeyDraft(layer)) return
+    const start = form.elements.move.valueAsNumber
+    if (!Number.isInteger(start) || start < 0 || start + span.end - span.start > timeline.frames) {
+      error('Choose a start that keeps the whole interval inside the timeline.')
+      return
+    }
+    change = {op: 'move_span', id, start}
+    appliedFields = ['move']
+  } else if (action === 'clear') {
+    if (!layer.span) return
+    change = {op: 'clear_span', id}
+  } else {
+    if (!videoSpanContains(layer, videoFrame)) return
+    if (action === 'trim-start' && videoFrame > span.start) change = set(videoFrame, span.end)
+    if (action === 'trim-end' && videoFrame + 1 < span.end) change = set(span.start, videoFrame + 1)
+    if (action === 'split' && videoFrame > span.start && !parents.has(id) && !videoSpanHasKeyDraft(layer)) {
+      change = {op: 'split_layer', id, new_id: uniqueLayerId('split'), frame: videoFrame}
+    }
+  }
+  if (!change) return
+  let failure
+  if (await apply([change], revision, message => { failure = message })) {
+    if (draft) {
+      for (const field of appliedFields) delete draft.fields[field]
+      if (!Object.keys(draft.fields).length) videoSpanDrafts.delete(id)
+      else draft.revision = doc.revision
+    }
+    if (mode === 'video') panels()
+  } else if (mode === 'video') {
+    updateVideoTransport()
+    if (videoLayer()?.id === id && failure) error(failure)
+  }
+}
 
 function videoInspector() {
   const saved = doc.timeline || {fps: 24, frames: 120}
@@ -2677,7 +2888,7 @@ function videoInspector() {
     </form>
     ${revision !== doc.revision ? '<p class="muted" role="status">Timeline changed while editing.</p><button type="button" data-action="video-review-settings">Use latest revision</button>' : ''}
     <p class="muted">Animation is shown here. Draw, Canvas, and Photo show the original artwork.</p>
-  </section><div id="video-key-panel">${videoKeyInspector()}</div>`
+  </section>${videoSpanInspector()}<div id="video-key-panel">${videoKeyInspector()}</div>`
 }
 
 const videoMotionProperties = ['rotation', 'scale_x', 'scale_y', 'anchor_x', 'anchor_y']
@@ -7553,7 +7764,7 @@ function panels() {
   const transformFocus = focused?.closest('form[data-transform]') && (focused.name || 'submit')
   const adjustmentForm = focused?.closest('[data-raster-adjust]')
   const adjustmentFocus = adjustmentForm ? focused.id || focused.value : null
-  const videoForm = focused?.closest('[data-video-settings], [data-video-key]')
+  const videoForm = focused?.closest('[data-video-settings], [data-video-key], [data-video-span]')
   const videoField = videoForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
   const scroll = [left.scrollTop, right.scrollTop]
   if (mode === 'sculpt') {
@@ -7640,8 +7851,11 @@ function panels() {
     replacement?.focus({preventScroll: true})
   }
   if (videoField) {
-    const latest = right.querySelector(videoForm.hasAttribute('data-video-settings') ? '[data-video-settings]' : '[data-video-key]')
-    if (latest && latest.dataset.videoKey === videoForm.dataset.videoKey && latest.dataset.frame === videoForm.dataset.frame) {
+    const selector = videoForm.hasAttribute('data-video-span') ? '[data-video-span]'
+      : videoForm.hasAttribute('data-video-settings') ? '[data-video-settings]' : '[data-video-key]'
+    const latest = right.querySelector(selector)
+    if (latest && latest.dataset.videoSpan === videoForm.dataset.videoSpan
+      && latest.dataset.videoKey === videoForm.dataset.videoKey && latest.dataset.frame === videoForm.dataset.frame) {
       const selector = videoField === 'submit' ? 'button[type=submit]' : `[name="${CSS.escape(videoField)}"]`
       latest.querySelector(selector)?.focus({preventScroll: true})
     }
@@ -7746,7 +7960,9 @@ function scene(art, draft) {
         : {...layer, gradient: paintDraft.gradient, fill: paintDraft.gradient.stops[0].color}
       if (draftStroke) layer = {...layer, stroke_style: draftStroke}
     }
-    return mode === 'video' ? videoLayerPose(sampleVideoLayer(layer, poseDraft?.id === id ? poseDraft : null, !playback && videoLayer()?.id === id)) : layer
+    if (mode !== 'video') return layer
+    if (!videoSpanContains(layer, videoFrame)) return {...layer, visible: false, videoInactive: true}
+    return videoLayerPose(sampleVideoLayer(layer, poseDraft?.id === id ? poseDraft : null, !playback && videoLayer()?.id === id))
   }
   const filled = (layer, attrs = {}) => {
     const gradient = layer.gradient
@@ -7780,7 +7996,7 @@ function scene(art, draft) {
       return composite(place(shape, transformFor(layer)), layer)
     }
     const mask = group.clip && layerAtFrame(group.clip)
-    if (mask?.videoCollapsed || mask?.typography?.empty) return null
+    if (mask?.videoInactive || mask?.videoCollapsed || mask?.typography?.empty) return null
     const groupTransform = transformFor(group)
     const container = svgEl('g', groupTransform ? {transform: svgMatrix(groupTransform)} : {})
     container.dataset.group = id
@@ -8145,7 +8361,7 @@ function draw() {
   }
   videoAnchorPoint = null
   const animationLayer = mode === 'video' && videoLayer()
-  if (!playback && animationLayer && targets.has(animationLayer.id)) {
+  if (!playback && animationLayer && videoSpanContains(animationLayer, videoFrame) && targets.has(animationLayer.id)) {
     const sample = sampleVideoLayer(animationLayer, currentVideoKeyDraft(), !playback)
     if (videoMotionProperties.some(key => sample[key] !== undefined)) {
       const pivot = worldMatrices.get(animationLayer.id).transformPoint({
@@ -8878,6 +9094,7 @@ async function edit(action, changes, revision = doc.revision, reportError = say)
   } finally {
     busy = false
     if (mode === 'audio') syncAudioTransport()
+    if (mode === 'video') updateVideoTransport()
     if (mode === 'sculpt' && sculptInspectorTab === 'textures') panels()
   }
   return saved
@@ -9063,7 +9280,11 @@ document.addEventListener('input', event => {
   if (rememberSculptEdit(event.target)) return
   const input = event.target
   if (rememberAudioEdit(input)) return
-  if (rememberVideoEase(input) || rememberVideoEdit(input)) return
+  if (rememberVideoSpan(input)) return
+  if (rememberVideoEase(input) || rememberVideoEdit(input)) {
+    if (mode === 'video') updateVideoTransport()
+    return
+  }
   const adjust = input.closest('[data-raster-adjust]')
   if (adjust && Object.hasOwn(adjustmentFields, input.name)) {
     adjustmentValues[input.name] = input.value
@@ -9109,6 +9330,11 @@ document.addEventListener('submit', async event => {
   if (form.dataset.audioEdit) {
     event.preventDefault()
     editAudioClip(form)
+    return
+  }
+  if (form.matches('[data-video-span]')) {
+    event.preventDefault()
+    await editVideoSpan('apply')
     return
   }
   if (form.matches('[data-video-easing]')) {
@@ -9268,8 +9494,15 @@ function cliCommands(cli, filePath, shell) {
     ].join('\n')
     const batchRange = ['--from', '0', '--to', String(Math.min(doc.timeline.frames - 1, 23))]
     const board = doc.artboards ? ['--board', activeBoard().id] : []
+    const span = layer && videoLayerSpan(layer)
     return [
-      ...(layer ? [command('set-key', layer.id, '--frame', String(videoFrame), '--x', String(sampleVideoLayer(layer).x),
+      ...(layer ? [
+        command('set-span', layer.id, '--start', String(span.start), '--end', String(span.end), '--if-revision', revision),
+        ...(layer.span ? [command('move-span', layer.id, '--start', String(span.start), '--if-revision', revision),
+          command('clear-span', layer.id, '--if-revision', revision)] : []),
+        ...(span.end - span.start > 1 && !parents.has(layer.id) ? [command('split-layer', layer.id, uniqueLayerId('split'),
+          '--frame', String(span.start + 1), '--if-revision', revision)] : []),
+        command('set-key', layer.id, '--frame', String(videoFrame), '--x', String(sampleVideoLayer(layer).x),
         '--if-revision', revision)] : []),
       command('sample', '--frame', String(videoFrame)),
       ...(doc.audio ? [command('bounce', project.filename.replace(/\.(svg|wav)$/i, '') + '-video.wav', ...batchRange, '--bit-depth', $('#video-wav-depth').value)] : []),
@@ -9902,7 +10135,7 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
-const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input, select), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-audio-edit]) button')
+const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input, select), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button')
 
 async function refresh() {
   if (busy || drag || polling || document.hidden || editingField()) return

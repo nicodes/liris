@@ -55,7 +55,7 @@ impl Document {
             if layer.gradient.is_some() {
                 return Err("gradient fills are unsupported on boolean operands".into());
             }
-            if !layer.keyframes.is_empty() {
+            if !layer.keyframes.is_empty() || layer.span.is_some() {
                 return Err("animated layers cannot be destructive boolean operands".into());
             }
             if matches!(layer.kind, Shape::Raster) {
@@ -100,6 +100,7 @@ impl Document {
             raster: None,
             typography: None,
             keyframes: Vec::new(),
+            span: None,
             opacity: paint.opacity,
             visible: true,
             locked: false,

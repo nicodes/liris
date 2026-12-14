@@ -296,6 +296,12 @@ struct Layer {
     locked: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keyframes: Vec<Keyframe>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    span: Option<timeline::LayerSpan>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -567,6 +573,23 @@ enum Change {
         #[serde(default, deserialize_with = "present")]
         property: Option<KeyProperty>,
     },
+    SetSpan {
+        id: String,
+        start: u32,
+        end: u32,
+    },
+    ClearSpan {
+        id: String,
+    },
+    MoveSpan {
+        id: String,
+        start: u32,
+    },
+    SplitLayer {
+        id: String,
+        new_id: String,
+        frame: u32,
+    },
     Paint(Stroke),
     Clone(CloneStroke),
     AddRaster(BlankRaster),
@@ -639,7 +662,11 @@ impl Change {
             | Self::Clone(CloneStroke { id, .. })
             | Self::Adjust { id, .. }
             | Self::SetKey { id, .. }
-            | Self::RemoveKey { id, .. } => Some(id),
+            | Self::RemoveKey { id, .. }
+            | Self::SetSpan { id, .. }
+            | Self::ClearSpan { id }
+            | Self::MoveSpan { id, .. }
+            | Self::SplitLayer { id, .. } => Some(id),
             Self::AddText(_)
             | Self::AddRaster(_)
             | Self::Align(_)
@@ -973,6 +1000,7 @@ impl Document {
                     raster: None,
                     typography: None,
                     keyframes: Vec::new(),
+                    span: None,
                     opacity,
                     visible,
                     locked,
@@ -1266,6 +1294,12 @@ impl Document {
             Change::Adjust { id, adjustment } => {
                 self.adjust_raster(&id, adjustment, processed_pixels)?
             }
+            Change::SetSpan { id, start, end } => {
+                self.set_span(&id, timeline::LayerSpan { start, end })?
+            }
+            Change::ClearSpan { id } => self.clear_span(&id)?,
+            Change::MoveSpan { id, start } => self.move_span(&id, start)?,
+            Change::SplitLayer { id, new_id, frame } => self.split_layer(&id, new_id, frame)?,
             Change::AddBoard {
                 id,
                 name,

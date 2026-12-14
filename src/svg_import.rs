@@ -826,6 +826,7 @@ fn to_layer(
         raster: None,
         typography: None,
         keyframes: Vec::new(),
+        span: None,
         opacity: paint.opacity,
         visible: paint.visible && paint.displayed,
         locked: false,

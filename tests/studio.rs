@@ -4735,3 +4735,78 @@ fn studio_import_sheet_requires_revision_and_preserves_project_isolation() {
     assert_eq!(other["docs"]["sheets"][0]["cells"]["B1"]["value"], true);
     assert_eq!(studio.get("/state").json()["revision"], 3);
 }
+
+#[test]
+fn studio_timed_layer_operations_share_cli_visibility_and_atomicity() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","kind":"rectangle","id":"badge","x":3,"y":2,"width":10,"height":6,"fill":"#00cc55"},
+        {"op":"set_timeline","fps":10,"frames":7},
+        {"op":"set_span","id":"badge","start":1,"end":5},
+        {"op":"split_layer","id":"badge","new_id":"tail","frame":3}
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(state["revision"], 1);
+    assert_eq!(state["selection"], "tail");
+    assert_eq!(state["layers"][0]["span"], json!({"start":1,"end":3}));
+    assert_eq!(state["layers"][1]["span"], json!({"start":3,"end":5}));
+
+    let timed = |frame: u32| {
+        let reply = studio.get(&format!("/export.png?frame={frame}"));
+        reply.assert_status(200);
+        let pixmap = resvg::tiny_skia::Pixmap::decode_png(&reply.body).unwrap();
+        pixmap.pixel(3, 2).unwrap().alpha()
+    };
+    assert_eq!(timed(0), 0);
+    assert_eq!(timed(1), 255);
+    assert_eq!(timed(3), 255);
+    assert_eq!(timed(5), 0);
+
+    let persisted = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"clear_span","id":"tail"}]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"clear_span","id":"tail"},
+                {"op":"split_layer","id":"badge","new_id":"bad","frame":3}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), persisted);
+
+    let cli = workspace
+        .liris()
+        .args([
+            "draw",
+            "move-span",
+            "main.json",
+            "tail",
+            "--start",
+            "5",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(timed(3), 0);
+    assert_eq!(timed(5), 255);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["layers"], state["layers"]);
+    assert_eq!(timed(3), 255);
+    assert_eq!(timed(5), 0);
+}

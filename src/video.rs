@@ -19,6 +19,10 @@ pub(super) const VERBS: &[&str] = &[
     "reorder",
     "set-timeline",
     "set-key",
+    "set-span",
+    "clear-span",
+    "move-span",
+    "split-layer",
     "remove-key",
     "sample",
     "apply",
@@ -102,6 +106,38 @@ pub(super) fn apply_ease_shorthand(properties: &mut Value) -> Result<()> {
         .collect();
     fields.insert("easing".into(), Value::Object(per_channel));
     Ok(())
+}
+
+pub(super) fn span_help() -> Value {
+    json!({
+        "frames":"Frames are zero-based. A span includes start and excludes end, which may equal the timeline frame count. Requires a timeline.",
+        "visibility":"Layers without a span are active throughout the timeline. Timed samples and frame exports hide inactive artwork. Untimed exports use the base artwork.",
+        "set_example":{"op":"set_span","id":"badge","start":2,"end":9},
+        "clear_example":{"op":"clear_span","id":"badge"},
+        "move_example":{"op":"move_span","id":"badge","start":4},
+        "split_example":{"op":"split_layer","id":"badge","new_id":"badge-tail","frame":7}
+    })
+}
+
+pub(super) fn span_edit(verb: &str, args: &[String]) -> Result<Value> {
+    match (verb, args) {
+        ("set-span", [id, first, a, second, b]) => {
+            let (start, end) = match (first.as_str(), second.as_str()) {
+                ("--start", "--end") => (a, b),
+                ("--end", "--start") => (b, a),
+                _ => return Err("Expected ID --start N --end N".into()),
+            };
+            Ok(json!({"id":id,"start":frame_number(start)?,"end":frame_number(end)?}))
+        }
+        ("clear-span", [id]) => Ok(json!({"id":id})),
+        ("move-span", [id, flag, start]) if flag == "--start" => {
+            Ok(json!({"id":id,"start":frame_number(start)?}))
+        }
+        ("split-layer", [id, new_id, flag, frame]) if flag == "--frame" => {
+            Ok(json!({"id":id,"new_id":new_id,"frame":frame_number(frame)?}))
+        }
+        _ => Err(format!("Invalid timing arguments. See {verb} --help")),
+    }
 }
 
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_timeline","fps":12,"frames":24},{"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1},{"op":"set_key","id":"badge","frame":15,"x":104,"y":60,"opacity":0.25,"rotation":90,"scale_x":1.25,"easing":{"rotation":"ease-out"}}]"#;

@@ -289,6 +289,7 @@ impl Raster {
             raster: Some(self),
             typography: None,
             keyframes: Vec::new(),
+            span: None,
             transform: None,
             opacity: 1.0,
             visible: true,

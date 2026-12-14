@@ -1351,6 +1351,48 @@ mod tests {
         assert_eq!(project.read().unwrap().revision, 0);
     }
 
+    #[test]
+    fn split_timed_raster_reopens_with_shared_assets_and_one_undo_step() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("timed-raster.json");
+        let file = ProjectFile::new(&path);
+        let mut doc = Document::from_png(&raster_png(), "image").unwrap();
+        doc.edit(&[
+            serde_json::json!({"op":"set_timeline","fps":30,"frames":24}),
+            serde_json::json!({"op":"set_span","id":"image","start":2,"end":9}),
+            serde_json::json!({"op":"set_key","id":"image","frame":0,"opacity":1}),
+            serde_json::json!({"op":"set_key","id":"image","frame":12,"opacity":0.7}),
+        ])
+        .unwrap();
+        let initial = file.create(doc).unwrap();
+        let split = batch(vec![
+            serde_json::json!({"op":"split_layer","id":"image","new_id":"later","frame":5}),
+        ]);
+        let result = file.update(Some(0), split).unwrap();
+        assert_eq!(result.revision, 1);
+        let reopened = file.read().unwrap();
+        let view = reopened.document.inspect();
+        assert_eq!(
+            view["layers"][0]["raster"]["asset"],
+            view["layers"][1]["raster"]["asset"]
+        );
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["assets"].as_array().unwrap().len(), 1);
+        for frame in [0, 2, 4, 5, 8, 9] {
+            let render = |doc: &Document| {
+                doc.at_frame(frame)
+                    .unwrap()
+                    .render_png(None, 1, None)
+                    .unwrap()
+            };
+            assert_eq!(render(&reopened.document), render(&initial.document));
+        }
+        let undone = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undone.document.inspect(), initial.document.inspect());
+        let redone = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), view);
+    }
+
     fn raster_png() -> Vec<u8> {
         crate::png_render::encode_png(2, 1, vec![20, 90, 220, 255, 98, 12, 180, 144]).unwrap()
     }

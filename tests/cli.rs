@@ -8987,3 +8987,158 @@ fn docs_import_sheet_appends_a_guarded_undoable_sheet_with_optional_literal_fiel
     docs(&["redo", PROJECT, "--if-revision", "8"]);
     assert_eq!(read("tabular", "A1:D1")["rows"], typed["rows"]);
 }
+
+#[test]
+fn video_span_verbs_resample_keys_and_split_shared_layer_history() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    draw(&["new", PROJECT, "--width", "48", "--height", "24"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+            {"op":"create","kind":"rectangle","id":"badge","x":0,"y":2,"width":8,"height":6,"fill":"#cc4422"},
+            {"op":"set_timeline","fps":12,"frames":8},
+            {"op":"set_key","id":"badge","frame":1,"x":2},
+            {"op":"set_key","id":"badge","frame":4,"x":14},
+            {"op":"select","id":"badge"}
+        ]"##,
+    ]);
+    for namespace in ["draw", "video"] {
+        let command = |args: &[&str]| workspace.workspace_ok(namespace, args);
+        let help = command(&["help"]);
+        let apply = command(&["describe", "apply"]);
+        for verb in ["set-span", "clear-span", "move-span", "split-layer"] {
+            let details = command(&["describe", verb]);
+            assert_eq!(help["commands"][verb], details["syntax"]);
+            assert!(
+                apply["operations"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&details["batch_example"][0]["op"])
+            );
+        }
+    }
+    let initial = draw(&["inspect", PROJECT, "badge"]);
+    let path = workspace.0.join(PROJECT);
+    assert_eq!(
+        video(&[
+            "set-span",
+            PROJECT,
+            "@selection",
+            "--end",
+            "6",
+            "--start",
+            "2",
+            "--if-revision",
+            "1"
+        ]),
+        json!({"revision":2,"action":"set-span"})
+    );
+    let crop = draw(&["inspect", PROJECT, "badge"]);
+    assert_eq!(crop["span"], json!({"start":2,"end":6}));
+    assert_eq!(crop["keyframes"], initial["keyframes"]);
+    assert_eq!(crop["visible"], true);
+    let sample = |frame| video(&["sample", PROJECT, "--frame", frame]);
+    assert_eq!(sample("1")["layers"][0]["visible"], false);
+    assert_eq!(sample("2")["layers"][0]["visible"], true);
+    assert_eq!(sample("5")["layers"][0]["visible"], true);
+    assert_eq!(sample("6")["layers"][0]["visible"], false);
+    let before = fs::read(&path).unwrap();
+    for args in [
+        &["move-span", PROJECT, "badge", "--start", "0"][..],
+        &["move-span", PROJECT, "badge", "--start", "5"][..],
+        &["split-layer", PROJECT, "badge", "tail", "--frame", "2"][..],
+        &["split-layer", PROJECT, "badge", "tail", "--frame", "6"][..],
+        &["set-span", PROJECT, "badge", "--start", "2.0", "--end", "6"][..],
+        &["set-span", PROJECT, "badge", "--start", "2", "--end", "9"][..],
+        &["set-span", PROJECT, "badge", "--start", "2", "--end", "2"][..],
+        &["clear-span", PROJECT, "badge", "--if-revision", "1"][..],
+    ] {
+        workspace.workspace_fails("video", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    draw(&[
+        "move-span",
+        PROJECT,
+        "badge",
+        "--start",
+        "3",
+        "--if-revision",
+        "2",
+    ]);
+    let moved = video(&["inspect", PROJECT, "badge"]);
+    assert_eq!(moved["span"], json!({"start":3,"end":7}));
+    assert_eq!(moved["keyframes"][0]["frame"], 2);
+    assert_eq!(moved["keyframes"][1]["frame"], 5);
+    assert_eq!(sample("3")["layers"][0]["x"].as_f64(), Some(6.0));
+    video(&[
+        "split-layer",
+        PROJECT,
+        "badge",
+        "tail",
+        "--frame",
+        "5",
+        "--if-revision",
+        "3",
+    ]);
+    let split = draw(&["inspect", PROJECT]);
+    assert_eq!(split["selection"], "tail");
+    assert_eq!(split["layers"][0]["id"], "badge");
+    assert_eq!(split["layers"][1]["id"], "tail");
+    assert_eq!(split["layers"][0]["span"], json!({"start":3,"end":5}));
+    assert_eq!(split["layers"][1]["span"], json!({"start":5,"end":7}));
+    assert_eq!(split["layers"][0]["keyframes"], moved["keyframes"]);
+    assert_eq!(split["layers"][1]["keyframes"], moved["keyframes"]);
+    assert_eq!(sample("5")["layers"][0]["visible"], false);
+    assert_eq!(sample("5")["layers"][1]["visible"], true);
+
+    let render = |extra: &[&str]| {
+        let mut args = vec!["render", PROJECT, "-"];
+        args.extend_from_slice(extra);
+        let output = workspace
+            .workspace_command("video", &args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        decode_rgba_png(&output.stdout).2
+    };
+    assert_eq!(render(&[])[(2 * 48) * 4 + 3], 255);
+    assert_eq!(render(&["--frame", "5"])[(2 * 48 + 14) * 4 + 3], 255);
+    assert!(render(&["--frame", "7"]).iter().all(|byte| *byte == 0));
+    draw(&["clear-span", PROJECT, "@selection", "--if-revision", "4"]);
+    let cleared = video(&["inspect", PROJECT, "tail"]);
+    assert!(cleared.get("span").is_none());
+    assert_eq!(cleared["keyframes"], moved["keyframes"]);
+    assert_eq!(sample("7")["layers"][1]["visible"], true);
+    video(&["undo", PROJECT, "--if-revision", "5"]);
+    video(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(draw(&["inspect", PROJECT])["layers"], json!([moved]));
+
+    draw(&["set", PROJECT, "badge", "--locked", "true"]);
+    let locked = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "video",
+        &["split-layer", PROJECT, "badge", "tail", "--frame", "5"],
+    );
+    workspace.workspace_fails("video", &["clear-span", PROJECT, "badge"]);
+    assert_eq!(fs::read(&path).unwrap(), locked);
+
+    draw(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"set","id":"badge","locked":false},{"op":"create","id":"sibling","kind":"rectangle","x":18,"y":0,"width":4,"height":4},{"op":"group","id":"pair","members":["badge","sibling"]}]"#,
+    ]);
+    let grouped = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "video",
+        &["split-layer", PROJECT, "badge", "tail", "--frame", "5"],
+    );
+    assert_eq!(fs::read(&path).unwrap(), grouped);
+}

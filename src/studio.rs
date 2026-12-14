@@ -261,7 +261,8 @@ pub(super) fn help() -> Value {
             "set_key_example":{"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6},
             "remove_key_example":{"op":"remove_key","id":"badge","frame":15,"property":"anchor_x"},
             "easing_example":{"op":"set_key","id":"badge","frame":3,"easing":{"rotation":"ease-in-out","x":[0.7,0,0.85,1]}},
-            "easing":crate::video::easing_help()
+            "easing":crate::video::easing_help(),
+            "layer_timing":crate::video::span_help()
         },
         "video_audio_export":"GET [PROJECT_PREFIX]/video.wav?revision=N[&from=N][&to=N][&bit_depth=16|24|32f]",
         "animation_export":"GET [PROJECT_PREFIX]/export.apng?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",

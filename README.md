@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2bc3f830e1b87f9ae6f8d1ee3607095168ffa55cb1bf169d3adb3b195b983732 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ac59a8fe29d95642b2c2ab05bf4ff670ece7684a3b3c34eeeee5eea9ac72bc43 -->
 
 # Liris
 
@@ -383,7 +383,7 @@ liris video undo scene.json
 
 At frame 9 the badge is at (56,36) with opacity 0.625. By default, each channel interpolates linearly between its own keys and holds the closest value beyond them. A channel without keys uses its base value. X and Y use the layer's local coordinates before its transform. The CLI accepts opacity from 0 to 1. Studio displays it as a percentage.
 
-Use `set-key` to change one or more channels on a frame. Omit `--property` from `remove-key` to remove all keys for the layer at that frame. Set a rate from 1 to 240 fps, including fractional rates such as 29.97, and a length from 1 to 1,000,000 frames. Shortening a timeline past a key fails. Frame count and key indices stay fixed when changing only the rate.
+Use `set-key` to change one or more channels on a frame. Omit `--property` from `remove-key` to remove all keys for the layer at that frame. Set a rate from 1 to 240 fps, including fractional rates such as 29.97, and a length from 1 to 1,000,000 frames. Shortening a timeline past a key or an explicit layer range fails. Frame count and key indices stay fixed when changing only the rate.
 
 These timeline commands also work in Draw. Use `sample` and `render --frame` for an evaluated frame. Ordinary inspection, SVG export and PNG rendering without a frame use base artwork. Save the project file to keep the animation.
 
@@ -420,6 +420,23 @@ liris video render scene.json timed.png --format apng
 Use `--ease` for all values supplied by the same command. Use `--easing` instead for a map of specific channels. A map can also update an existing key without resending its value. Use the same `easing` object in a `set_key` batch edit. Omitting a curve preserves its current setting. Setting `linear` clears it. Removing a key removes its outgoing curve.
 
 Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]` between 0 and 1. The horizontal axis represents elapsed time and the vertical axis represents progress toward the next value.
+
+### Trim, move and split artwork
+
+Select a layer in Video and open **Layer timing**. **Start here** and **End here** keep the frame under the playhead. For a precise range, enter its first frame and the first frame to exclude. For example, start 5 and end 9 show frames 5 through 8. The end can equal the timeline length.
+
+```sh
+liris video set-span scene.json badge --start 5 --end 9
+liris video move-span scene.json badge --start 7
+liris video split-layer scene.json badge tail --frame 9
+liris video sample scene.json --frame 9
+liris video undo scene.json
+liris video clear-span scene.json badge
+```
+
+Trimming keeps every key. Moving shifts the range and all its keys together, including keys outside the visible range. Both the range and the keys must fit within the timeline. Clearing the range shows the layer throughout the timeline and keeps its current keys.
+
+Split a top-level layer strictly inside its range. The original ends just before the cut. The new layer starts at the cut, sits immediately above the original and becomes selected. Both keep the original animation so a cut between keys preserves interpolation. Untimed views and exports include both layers. A clipping mask outside its range hides the entire clipped group in timed views.
 
 ### Export an animation
 

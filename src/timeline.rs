@@ -44,6 +44,29 @@ impl Timeline {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LayerSpan {
+    pub(super) start: u32,
+    pub(super) end: u32,
+}
+
+impl LayerSpan {
+    fn validate(self, timeline: Timeline) -> Result<(), String> {
+        if self.start >= self.end || self.end > timeline.frames {
+            return Err(format!(
+                "layer span must have start < end within 0..={}",
+                timeline.frames
+            ));
+        }
+        Ok(())
+    }
+
+    fn contains(self, frame: u32) -> bool {
+        self.start <= frame && frame < self.end
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(super) enum TimingCurve {
@@ -482,6 +505,14 @@ impl Document {
     pub(super) fn set_timeline(&mut self, timeline: Timeline) -> Result<(), String> {
         timeline.validate()?;
         for layer in &self.layers {
+            if let Some(span) = layer.span {
+                span.validate(timeline).map_err(|error| {
+                    format!(
+                        "timeline would exclude span on layer {:?}: {error}",
+                        layer.id
+                    )
+                })?;
+            }
             if let Some(last) = layer.keyframes.last()
                 && last.frame >= timeline.frames
             {
@@ -492,6 +523,82 @@ impl Document {
             }
         }
         self.timeline = Some(timeline);
+        Ok(())
+    }
+
+    pub(super) fn set_span(&mut self, id: &str, span: LayerSpan) -> Result<(), String> {
+        let index = self.unlocked_index(id)?;
+        span.validate(self.require_timeline()?)?;
+        self.layers[index].span = Some(span);
+        Ok(())
+    }
+
+    pub(super) fn clear_span(&mut self, id: &str) -> Result<(), String> {
+        let index = self.unlocked_index(id)?;
+        self.require_timeline()?;
+        self.layers[index].span = None;
+        Ok(())
+    }
+
+    pub(super) fn move_span(&mut self, id: &str, start: u32) -> Result<(), String> {
+        let index = self.unlocked_index(id)?;
+        let timeline = self.require_timeline()?;
+        let layer = &mut self.layers[index];
+        let span = effective_span(layer, timeline);
+        let duration = span.end - span.start;
+        let end = start
+            .checked_add(duration)
+            .ok_or("layer span end overflows the timeline")?;
+        let moved = LayerSpan { start, end };
+        moved.validate(timeline)?;
+        let delta = i64::from(start) - i64::from(span.start);
+        if let (Some(first), Some(last)) = (layer.keyframes.first(), layer.keyframes.last()) {
+            let first = i64::from(first.frame) + delta;
+            let last = i64::from(last.frame) + delta;
+            if first < 0 || last >= i64::from(timeline.frames) {
+                return Err(format!(
+                    "moving span would exclude a keyframe on layer {id:?}"
+                ));
+            }
+        }
+        if delta != 0 {
+            for key in &mut layer.keyframes {
+                key.frame = (i64::from(key.frame) + delta) as u32;
+            }
+            layer.span = Some(moved);
+        }
+        Ok(())
+    }
+
+    pub(super) fn split_layer(
+        &mut self,
+        id: &str,
+        new_id: String,
+        frame: u32,
+    ) -> Result<(), String> {
+        self.require_root_layer(id, "split")?;
+        let index = self.unlocked_index(id)?;
+        let timeline = self.require_timeline()?;
+        let span = effective_span(&self.layers[index], timeline);
+        if frame <= span.start || frame >= span.end {
+            return Err(format!(
+                "split frame must be strictly inside layer span {}..{}",
+                span.start, span.end
+            ));
+        }
+        let mut right = self.layers[index].clone();
+        right.span = Some(LayerSpan {
+            start: frame,
+            end: span.end,
+        });
+        right.id = new_id.clone();
+        self.append(right)?;
+        self.layers[index].span = Some(LayerSpan {
+            start: span.start,
+            end: frame,
+        });
+        self.layers[index + 1..].rotate_right(1);
+        self.selection = Some(new_id);
         Ok(())
     }
 
@@ -558,9 +665,13 @@ impl Document {
         for layer in self
             .layers
             .iter()
-            .filter(|layer| !layer.keyframes.is_empty())
+            .filter(|layer| layer.span.is_some() || !layer.keyframes.is_empty())
         {
             let timeline = self.require_timeline()?;
+            if let Some(span) = layer.span {
+                span.validate(timeline)
+                    .map_err(|error| format!("span on layer {:?}: {error}", layer.id))?;
+            }
             let mut previous = None;
             for key in &layer.keyframes {
                 if previous.is_some_and(|previous| previous >= key.frame) {
@@ -606,9 +717,14 @@ impl Document {
     ) -> Result<(Self, Vec<(usize, Motion)>), String> {
         self.require_timeline()?.require_frame(frame)?;
         let mut evaluated = self.clone();
-        let mut collapsed = HashSet::new();
+        let mut absent = HashSet::new();
         let mut motions = Vec::new();
         for (index, layer) in evaluated.layers.iter_mut().enumerate() {
+            if layer.span.is_some_and(|span| !span.contains(frame)) {
+                layer.visible = false;
+                absent.insert(index);
+                continue;
+            }
             if layer.keyframes.is_empty() {
                 continue;
             }
@@ -622,7 +738,7 @@ impl Document {
             if let Some(motion) = motion {
                 if motion.collapsed() {
                     layer.visible = false;
-                    collapsed.insert(index);
+                    absent.insert(index);
                 } else {
                     motion
                         .apply(layer)
@@ -633,17 +749,13 @@ impl Document {
                 }
             }
         }
-        if !collapsed.is_empty() {
-            let collapsed: HashSet<_> = collapsed
+        if !absent.is_empty() {
+            let absent: HashSet<_> = absent
                 .into_iter()
                 .map(|index| evaluated.layers[index].id.as_str())
                 .collect();
             for group in &mut evaluated.groups {
-                if group
-                    .clip
-                    .as_deref()
-                    .is_some_and(|id| collapsed.contains(id))
-                {
+                if group.clip.as_deref().is_some_and(|id| absent.contains(id)) {
                     group.visible = false;
                 }
             }
@@ -651,6 +763,13 @@ impl Document {
         evaluated.validate()?;
         Ok((evaluated, motions))
     }
+}
+
+fn effective_span(layer: &Layer, timeline: Timeline) -> LayerSpan {
+    layer.span.unwrap_or(LayerSpan {
+        start: 0,
+        end: timeline.frames,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -1296,5 +1415,174 @@ mod tests {
             );
         }
         assert!(doc.groups[0].visible);
+    }
+
+    #[test]
+    fn spans_trim_and_move_whole_key_tracks_atomically() {
+        let mut doc = document();
+        doc.edit(&[json!({"op":"select","id":"badge"})]).unwrap();
+        doc.edit(&[
+            json!({"op":"set_timeline","fps":24,"frames":24}),
+            json!({"op":"set_key","id":"badge","frame":2,"x":6,"easing":{"x":"hold"}}),
+            json!({"op":"set_key","id":"badge","frame":17,"x":25}),
+            json!({"op":"set_span","id":"@selection","start":5,"end":16}),
+        ])
+        .unwrap();
+        let base = doc.inspect();
+        for (frame, active) in [
+            (0, false),
+            (4, false),
+            (5, true),
+            (15, true),
+            (16, false),
+            (23, false),
+        ] {
+            let value = doc.sample_frame(frame).unwrap();
+            assert_eq!(value["layers"][0]["visible"], active);
+            assert_eq!(value["layers"][0]["span"], json!({"start":5,"end":16}));
+            assert_eq!(
+                value["layers"][0]["keyframes"],
+                base["layers"][0]["keyframes"]
+            );
+        }
+        assert_eq!(base["layers"][0]["visible"], true);
+        for invalid in [
+            json!({"op":"move_span","id":"badge","start":2}),
+            json!({"op":"move_span","id":"badge","start":12}),
+            json!({"op":"clear_span","id":"badge","unexpected":true}),
+            json!({"op":"set_span","id":"badge","start":8,"end":8}),
+            json!({"op":"set_span","id":"badge","start":0,"end":25}),
+            json!({"op":"set_timeline","fps":24,"frames":17}),
+        ] {
+            assert!(doc.edit(&[invalid]).is_err());
+            assert_eq!(doc.inspect(), base);
+        }
+        doc.edit(&[json!({"op":"move_span","id":"badge","start":8})])
+            .unwrap();
+        let moved = doc.inspect();
+        assert_eq!(moved["layers"][0]["span"], json!({"start":8,"end":19}));
+        assert_eq!(
+            moved["layers"][0]["keyframes"][0],
+            json!({"frame":5,"x":6.0,"easing":{"x":"hold"}})
+        );
+        assert_eq!(moved["layers"][0]["keyframes"][1]["frame"], 20);
+        assert!(
+            doc.edit(&[json!({"op":"set_timeline","fps":24,"frames":20})])
+                .is_err()
+        );
+        doc.edit(&[json!({"op":"clear_span","id":"badge"})])
+            .unwrap();
+        assert!(doc.inspect()["layers"][0].get("span").is_none());
+        assert_eq!(doc.sample_frame(0).unwrap()["layers"][0]["visible"], true);
+    }
+
+    #[test]
+    fn spans_are_checked_in_saved_state_and_cannot_edit_locked_artwork() {
+        let mut doc = document();
+        assert!(
+            doc.edit(&[json!({"op":"set_span","id":"badge","start":0,"end":2})])
+                .is_err()
+        );
+        doc.edit(&[
+            json!({"op":"set_timeline","fps":24,"frames":24}),
+            json!({"op":"set_span","id":"badge","start":20,"end":24}),
+            json!({"op":"set","id":"badge","locked":true}),
+        ])
+        .unwrap();
+        let saved = serde_json::to_value(&doc).unwrap();
+        for invalid in [
+            json!({"op":"set_span","id":"badge","start":1,"end":5}),
+            json!({"op":"clear_span","id":"badge"}),
+            json!({"op":"move_span","id":"badge","start":2}),
+            json!({"op":"split_layer","id":"badge","new_id":"part","frame":21}),
+            json!({"op":"set_timeline","fps":24,"frames":23}),
+        ] {
+            assert!(doc.edit(&[invalid]).is_err());
+            assert_eq!(serde_json::to_value(&doc).unwrap(), saved);
+        }
+        let loaded: Document = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(loaded.inspect(), doc.inspect());
+        for span in [
+            json!(null),
+            json!({"start":5,"end":5}),
+            json!({"start":0,"end":25}),
+            json!({"start":0,"end":2,"extra":0}),
+        ] {
+            let mut malformed = saved.clone();
+            malformed["layers"][0]["span"] = span;
+            assert!(serde_json::from_value::<Document>(malformed).is_err());
+        }
+        let mut no_timeline = saved;
+        no_timeline.as_object_mut().unwrap().remove("timeline");
+        assert!(serde_json::from_value::<Document>(no_timeline).is_err());
+    }
+
+    #[test]
+    fn split_keeps_root_paint_order_and_continuity() {
+        let mut doc = document();
+        doc.edit(&[
+            json!({"op":"create","id":"above","kind":"rectangle","x":80,"y":4,"width":3,"height":3,"fill":"#21a39b"}),
+            json!({"op":"set_timeline","fps":24,"frames":12}),
+            json!({"op":"set_key","id":"badge","frame":3,"x":6}),
+            json!({"op":"set_key","id":"badge","frame":10,"x":25}),
+        ]).unwrap();
+        let base = doc.clone();
+        for invalid in [
+            json!({"op":"split_layer","id":"badge","new_id":"part","frame":0}),
+            json!({"op":"split_layer","id":"badge","new_id":"part","frame":12}),
+            json!({"op":"split_layer","id":"badge","new_id":"above","frame":6}),
+            json!({"op":"split_layer","id":"badge","new_id":"@selection","frame":6}),
+        ] {
+            assert!(doc.edit(&[invalid]).is_err());
+            assert_eq!(doc.inspect(), base.inspect());
+        }
+        doc.edit(&[json!({"op":"split_layer","id":"badge","new_id":"part","frame":6})])
+            .unwrap();
+        let view = doc.inspect();
+        assert_eq!(view["selection"], "part");
+        assert_eq!(view["layers"][0]["id"], "badge");
+        assert_eq!(view["layers"][1]["id"], "part");
+        assert_eq!(view["layers"][2]["id"], "above");
+        assert_eq!(view["layers"][0]["span"], json!({"start":0,"end":6}));
+        assert_eq!(view["layers"][1]["span"], json!({"start":6,"end":12}));
+        assert_eq!(
+            view["layers"][0]["keyframes"],
+            view["layers"][1]["keyframes"]
+        );
+        for frame in 0..12 {
+            let rendered = |source: &Document| {
+                source
+                    .at_frame(frame)
+                    .unwrap()
+                    .render_png(None, 1, None)
+                    .unwrap()
+            };
+            assert_eq!(rendered(&doc), rendered(&base));
+        }
+    }
+
+    #[test]
+    fn inactive_masks_hide_their_nested_group_without_changing_base_visibility() {
+        let mut doc = document();
+        doc.edit(&[
+            json!({"op":"create","id":"mask","kind":"rectangle","x":8,"y":12,"width":16,"height":12}),
+            json!({"op":"create","id":"outerfill","kind":"rectangle","x":80,"y":12,"width":8,"height":8,"fill":"#ff0000"}),
+            json!({"op":"group","id":"inside","members":["mask","badge"]}),
+            json!({"op":"clip","id":"inside","mask":"mask"}),
+            json!({"op":"group","id":"outside","members":["inside","outerfill"]}),
+            json!({"op":"set_timeline","fps":24,"frames":12}),
+            json!({"op":"set_span","id":"mask","start":2,"end":7}),
+        ]).unwrap();
+        assert!(
+            doc.edit(&[json!({"op":"split_layer","id":"badge","new_id":"bad","frame":5})])
+                .is_err()
+        );
+        for (frame, active) in [(1, false), (2, true), (6, true), (7, false)] {
+            let sample = doc.at_frame(frame).unwrap();
+            let pixels = Pixmap::decode_png(&sample.render_png(None, 1, None).unwrap()).unwrap();
+            assert_eq!(pixels.pixel(10, 14).unwrap().alpha() > 0, active);
+            assert_eq!(pixels.pixel(82, 14).unwrap().alpha(), 255);
+        }
+        assert!(doc.groups.iter().all(|group| group.visible));
     }
 }

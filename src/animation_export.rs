@@ -208,6 +208,14 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
         .iter()
         .filter(|layer| !hidden.contains(layer.id.as_str()))
     {
+        // Entering or leaving an explicit span can change paint even without keys.
+        if let Some(span) = layer.span {
+            for boundary in [span.start, span.end] {
+                if boundary > from && boundary <= to {
+                    changes[(boundary - from) as usize] = true;
+                }
+            }
+        }
         for channel in KeyProperty::ALL {
             let mut previous: Option<(u32, f64, bool)> = None;
             for key in &layer.keyframes {
@@ -217,8 +225,12 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
                 if let Some((start, prior, held)) = previous
                     && prior != value
                 {
-                    let begin = (if held { key.frame } else { start + 1 }).max(from + 1);
-                    let end = key.frame.min(to);
+                    let mut begin = (if held { key.frame } else { start + 1 }).max(from + 1);
+                    let mut end = key.frame.min(to);
+                    if let Some(span) = layer.span {
+                        begin = begin.max(span.start);
+                        end = end.min(span.end - 1);
+                    }
                     if begin <= end {
                         changes[(begin - from) as usize..=(end - from) as usize].fill(true);
                     }
@@ -658,5 +670,38 @@ mod tests {
         data.write_all(&[3]).unwrap();
         assert_eq!(data.bytes.len(), APNG_MAX_BYTES as usize);
         assert!(data.write_all(&[4]).is_err());
+    }
+
+    #[test]
+    fn apng_holds_stop_at_span_boundaries_even_without_keyframes() {
+        let mut doc = Document::new(8, 4).unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"tile","kind":"rectangle","x":1,"y":1,"width":2,"height":2,"fill":"#ff6535"}),
+            json!({"op":"set_timeline","fps":12,"frames":8}),
+            json!({"op":"set_span","id":"tile","start":2,"end":6}),
+        ]).unwrap();
+        let (bytes, summary) = doc.apng_export(AnimationOptions::default(), 0).unwrap();
+        assert_eq!(summary.frames, 8);
+        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+        assert_eq!(reader.info().animation_control.unwrap().num_frames, 3);
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        for (index, length, active) in [(0, 2.0, false), (2, 4.0, true), (6, 2.0, false)] {
+            reader.next_frame(&mut rgba).unwrap();
+            let control = reader.info().frame_control.unwrap();
+            assert_eq!(
+                f64::from(control.delay_num) * 12.0 / f64::from(control.delay_den),
+                length
+            );
+            assert_eq!(rgba.chunks_exact(4).any(|pixel| pixel[3] != 0), active);
+            let sample = doc
+                .at_frame(index)
+                .unwrap()
+                .render_png(None, 1, None)
+                .unwrap();
+            let mut sample = png::Decoder::new(Cursor::new(sample)).read_info().unwrap();
+            let mut expected = vec![0; sample.output_buffer_size().unwrap()];
+            sample.next_frame(&mut expected).unwrap();
+            assert_eq!(expected, rgba);
+        }
     }
 }

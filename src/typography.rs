@@ -584,6 +584,7 @@ impl Document {
             visible: true,
             locked: false,
             keyframes: Vec::new(),
+            span: None,
         })?;
         self.selection = Some(id);
         Ok(())
