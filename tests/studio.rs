@@ -5516,3 +5516,82 @@ fn studio_video_lanes_matches_cli_and_optionally_pins_revision() {
     }
     assert_eq!(fs::read(path).unwrap(), before);
 }
+
+#[test]
+fn studio_span_preview_matches_cli_and_rejects_stale_and_invalid_edits() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"set_timeline","fps":12,"frames":10},
+        {"op":"create","kind":"rectangle","id":"title","x":1,"y":2,"width":8,"height":6,"fill":"#2244aa"},
+        {"op":"set_span","id":"title","start":3,"end":7},
+        {"op":"set_key","id":"title","frame":4,"x":9},
+        {"op":"create","kind":"rectangle","id":"untimed","x":0,"y":0,"width":1,"height":1},
+        {"op":"select","id":"title"}
+    ]})).assert_status(200);
+    let before = fs::read(&studio.project).unwrap();
+    let change = json!({"op":"move_span","id":"@selection","start":2});
+    let preview = studio.post("/preview-edit", json!({"revision":1,"change":change}));
+    preview.assert_status(200);
+    let preview = preview.json();
+    assert_eq!(
+        preview,
+        json!({"op":"move_span","revision":1,"layers":[
+            {"id":"title","before":{"start":3,"end":7},"after":{"start":2,"end":6},"key_shift":-1}
+        ]})
+    );
+    let output = workspace
+        .liris()
+        .args([
+            "video",
+            "preview-edit",
+            "main.json",
+            &change.to_string(),
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        preview
+    );
+
+    let trim = json!({"op":"set_span","id":"untimed","start":4,"end":8});
+    let projected = studio.post("/preview-edit", json!({"revision":1,"change":trim}));
+    projected.assert_status(200);
+    assert_eq!(
+        projected.json()["layers"][0],
+        json!({"id":"untimed","key_shift":0,
+        "before":{"start":0,"end":10},"after":{"start":4,"end":8}})
+    );
+    studio
+        .post("/preview-edit", json!({"revision":0,"change":change}))
+        .assert_status(409);
+    studio
+        .post("/preview-edit", json!({"change":change}))
+        .assert_status(400);
+    for invalid in [
+        json!({"op":"move_span","id":"title","start":9}),
+        json!({"op":"set_span","id":"title","start":4,"end":4}),
+        json!({"op":"set_span","id":"title","start":4,"end":8,"key_shift":1}),
+    ] {
+        studio
+            .post("/preview-edit", json!({"revision":1,"change":invalid}))
+            .assert_status(422);
+    }
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[change,trim]}))
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(state["layers"][0]["span"], json!({"start":2,"end":6}));
+    assert_eq!(state["layers"][0]["keyframes"][0]["frame"], 3);
+    assert_eq!(state["layers"][1]["span"], json!({"start":4,"end":8}));
+}

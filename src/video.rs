@@ -158,6 +158,20 @@ pub(super) fn span_help() -> Value {
     })
 }
 
+pub(super) fn span_preview_help() -> Value {
+    json!({
+        "behavior":"Preview the exact move-span or set-span edit without writing. Preview uses the same bounds and lock checks as commit. Use @selection for the active layer. Times are zero-based and end is exclusive.",
+        "move_example":{"op":"move_span","id":"middle","start":2},
+        "trim_example":{"op":"set_span","id":"middle","start":4,"end":7},
+        "response":{"op":"operation name","layers":[{"id":"middle",
+            "before":{"start":4,"end":8,"source_in":4,"source_out":8},
+            "after":{"start":2,"end":6,"source_in":4,"source_out":8},"key_shift":-2}],
+            "audio":"Optional linked clip ranges in sample frames.",
+            "revision":"integer"},
+        "ranges":"Layers without a span use their effective full range. Source ranges appear only for sequences. key_shift is the signed frame shift for a move and zero for a trim."
+    })
+}
+
 pub(super) fn span_edit(verb: &str, args: &[String]) -> Result<Value> {
     match (verb, args) {
         ("set-span", [id, first, a, second, b]) => {

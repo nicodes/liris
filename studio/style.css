@@ -1343,6 +1343,10 @@ dialog button{background:#ffffff0d}
   #video-lanes-scroll{max-height:min(106px,20dvh)}
 }
 @media(max-height:500px){
+  #editor[data-workspace="video"] #stage{--top:21px;--bottom:48px;--pad:18px}
+  #editor[data-workspace="video"] .boardlabel{top:-17px;font-size:10px;white-space:nowrap}
+  #editor[data-workspace="video"] #stage .tools{bottom:5px;padding:3px;gap:2px}
+  #editor[data-workspace="video"] .tools button{width:28px;height:28px}
   #video-transport{max-height:min(150px,38dvh);overflow:auto;overscroll-behavior-y:contain;
     scrollbar-color:#66576e #24212a;padding:3px 9px 5px}
   #video-transport .video-transport-main{gap:5px}
@@ -1359,3 +1363,24 @@ dialog button{background:#ffffff0d}
   #video-scrub{height:14px}
   #video-markers{height:11px}
 }
+
+.video-lane-clip[data-video-span-editable]{touch-action:pan-y pinch-zoom;cursor:grab;user-select:none}
+.video-lane-clip[data-video-span-editable] .video-lane-clip-name{display:block;margin-inline:3px;overflow:hidden;text-overflow:ellipsis}
+[data-video-span-grip]{position:absolute;inset-block:0;width:min(8px,25%);opacity:0;cursor:ew-resize;z-index:1}
+[data-video-span-grip=start]{left:0}
+[data-video-span-grip=end]{right:0}
+[data-video-span-grip]::after{content:"";position:absolute;top:3px;bottom:3px;left:50%;width:1px;background:#edfff9}
+.video-lane-clip:hover [data-video-span-grip],.video-lane-clip:focus-visible [data-video-span-grip],
+.video-lane-clip.gesture-origin [data-video-span-grip]{opacity:1}
+.video-lane-clip.gesture-origin{opacity:.4}
+#video-lanes-view[data-span-gesture=move] .video-lane-track{cursor:grabbing}
+#video-lanes-view[data-span-gesture=trim] .video-lane-track{cursor:ew-resize}
+[data-video-span-preview]{position:absolute;top:1px;bottom:1px;min-width:2px;pointer-events:none;z-index:3;
+  border:1px dashed #e0c5ff;background:#aa84e45c;border-radius:4px}
+[data-video-span-preview=audio]{border-color:#ffe0ac;background:#d9a96157}
+[data-video-span-preview][data-state=valid]{border-style:solid}
+[data-video-span-preview][data-state=invalid]{border-color:#ff9ca7;background:#c35e6a63}
+#video-lanes-gesture-status{min-height:14px;margin:0;color:#e5d3f3;font-size:10px;line-height:1.4;overflow-wrap:anywhere}
+#video-lanes-gesture-status.error{color:#ffc1cb}
+#video-lanes-scroll[hidden]+#video-lanes-gesture-status:empty{display:none}
+@media(hover:none){[data-video-span-grip]{opacity:.48}}

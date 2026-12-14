@@ -1697,8 +1697,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "slip" | "roll" | "slide" | "ripple" | "preview-edit" => {
             let cut = video::cut_help();
             if verb == "preview-edit" {
+                description["span_preview"] = video::span_preview_help();
                 description["behavior"] = json!(
-                    "Previews slip, roll, slide, or ripple without changing the project. Returns requested and clamped deltas and before and after ranges, including timeline duration for ripple. Add --if-revision to check a saved revision."
+                    "Previews slip, roll, slide, ripple, move_span, or set_span without changing the project. Cut previews return requested and clamped deltas. Span previews validate the exact edit and report key shifts. Add --if-revision to check a saved revision."
                 );
             } else {
                 let behavior = match verb {
@@ -1739,6 +1740,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     "Splits an unlocked root layer at a frame strictly inside its span. The halves are adjacent and retain the same keys. The later half takes the new ID and becomes selected.",
                 ),
             };
+            if matches!(verb, "move-span" | "set-span") {
+                description["span_preview"] = video::span_preview_help();
+            }
             let timing = video::span_help();
             description["timing"] = timing["frames"].clone();
             description["visibility"] = timing["visibility"].clone();
@@ -2029,6 +2033,7 @@ fn help(workspace: Workspace) -> Value {
     if workspace == Workspace::Video {
         help["image_sequence"] = video::sequence::help();
         help["cut_edit"] = video::cut_help();
+        help["span_preview"] = video::span_preview_help();
         help["timeline_lanes"] = video::lanes_help();
         help["linked_clips"] = video::link_help();
         help["quicktime"] = video::quicktime::help();

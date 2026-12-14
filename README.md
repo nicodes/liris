@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e8a7f8de84f078f8b23ed50a74c2673dd7d64b5e2c5f98af895905fa2507c90d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d51b8c16c134b632695d4f5c03c9ed6ebf31f0e6213beeaf0331d11cde05b1d0 -->
 
 # Liris
 
@@ -657,6 +657,20 @@ liris video lanes review.json --if-revision 9
 The CLI returns `video` and `audio` arrays from the same saved revision. Use the item IDs for edits. The lane numbers are calculated for display and can change when clips move. Higher video lanes appear above lower ones. Untimed artwork stays in the Layers panel. The CLI includes audio beyond the video duration. Studio shows only the visible time range.
 
 For example, a clip with `start` 3 and `end` 5 covers frames 3 and 4. The same exclusive-end convention applies to `source_in` and `source_out` for sequences, and to `sample_start` and `sample_end` for audio. The sound's `offset` counts sample frames from the start of its source. For linked sound, `linked_layer` identifies the picture. Independent clips round outward to the frames they touch. Use sample positions for precise audio edits.
+
+### Move or trim a shot in the lanes
+
+Drag the middle of a picture clip to move it with its keys. Drag either edge to change the visible range while keeping the keyframes in place. The preview shows where the picture and linked sound will land. Release to save a valid change or press Escape to cancel. One undo restores the prior timing and selection. You can also type frame numbers in **Layer timing**.
+
+Preview the change before saving it from the CLI. This example moves the two-frame shot in the previous example one frame earlier, then previews a shorter version. Other shots keep their timing, so they can overlap.
+
+```sh
+liris video preview-edit review.json '{"op":"move_span","id":"reprise","start":2}' --if-revision 9
+liris video move-span review.json reprise --start 2 --if-revision 9
+liris video preview-edit review.json '{"op":"set_span","id":"reprise","start":2,"end":3}' --if-revision 10
+```
+
+Each preview reports the saved revision, the before and after ranges, the signed frame shift for keys in `layers[].key_shift` and any linked sound changes. The requested range must fit the timeline and available footage. A trim keeps at least one frame. If a key would move outside the timeline or a linked clip is locked, the edit fails.
 
 ## Inspect a mesh in Sculpt
 

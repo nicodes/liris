@@ -10271,3 +10271,118 @@ fn video_lanes_and_bounce_share_integral_ntsc_sample_boundaries() {
         44 + 2_002 * 4
     );
 }
+
+#[test]
+fn video_span_preview_matches_committed_linked_offsets_without_writing() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", "source.json", "--width", "24", "--height", "16"]);
+    video(&[
+        "set-timeline",
+        "source.json",
+        "--fps",
+        "12",
+        "--frames",
+        "4",
+    ]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", "source.json", "tone", "tone.wav", "--start", "0"],
+    );
+    video(&["render", "source.json", "source.mov"]);
+    video(&["import", PROJECT, "source.mov"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "8"]);
+    video(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"set_span","id":"video","start":1,"end":3},
+        {"op":"set_key","id":"video","frame":1,"x":7},
+        {"op":"select","id":"video"}
+    ]"#,
+    ]);
+    let help = video(&["describe", "preview-edit"]);
+    assert_eq!(help["span_preview"]["move_example"]["op"], "move_span");
+    assert_eq!(help["span_preview"]["trim_example"]["op"], "set_span");
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let move_op = r#"{"op":"move_span","id":"@selection","start":2}"#;
+    let trim_op = r#"{"op":"set_span","id":"video","start":2,"end":3}"#;
+    let preview = video(&["preview-edit", PROJECT, move_op, "--if-revision", "2"]);
+    assert_eq!(preview["revision"], 2);
+    assert_eq!(preview["op"], "move_span");
+    assert_eq!(
+        preview["layers"][0],
+        json!({"id":"video","key_shift":1,
+        "before":{"start":1,"end":3,"source_in":1,"source_out":3},
+        "after":{"start":2,"end":4,"source_in":1,"source_out":3}})
+    );
+    assert_eq!(
+        preview["audio"][0],
+        json!({"id":"soundtrack","linked_layer":"video",
+        "before":{"start":4000,"offset":4000,"length":8000},
+        "after":{"start":8000,"offset":4000,"length":8000}})
+    );
+    let trim = video(&["preview-edit", PROJECT, trim_op]);
+    assert_eq!(trim["op"], "set_span");
+    assert_eq!(trim["layers"][0]["key_shift"], 0);
+    assert_eq!(
+        trim["layers"][0]["after"],
+        json!({"start":2,"end":3,"source_in":2,"source_out":3})
+    );
+    assert_eq!(
+        trim["audio"][0]["after"],
+        json!({"start":8000,"offset":8000,"length":4000})
+    );
+    workspace.workspace_fails(
+        "video",
+        &["preview-edit", PROJECT, move_op, "--if-revision", "1"],
+    );
+    workspace.workspace_fails(
+        "video",
+        &[
+            "preview-edit",
+            PROJECT,
+            r#"{"op":"move_span","id":"video","start":8}"#,
+        ],
+    );
+    workspace.workspace_fails(
+        "video",
+        &[
+            "preview-edit",
+            PROJECT,
+            r#"{"op":"set_span","id":"video","start":3,"end":6}"#,
+        ],
+    );
+    workspace.workspace_fails(
+        "video",
+        &[
+            "apply",
+            PROJECT,
+            r#"[
+        {"op":"move_span","id":"video","start":2},
+        {"op":"set_span","id":"video","start":3,"end":3}
+    ]"#,
+        ],
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    video(&[
+        "move-span",
+        PROJECT,
+        "@selection",
+        "--start",
+        "2",
+        "--if-revision",
+        "2",
+    ]);
+    let state = video(&["inspect", PROJECT]);
+    assert_eq!(state["layers"][0]["span"], json!({"start":2,"end":4}));
+    assert_eq!(state["layers"][0]["keyframes"][0]["frame"], 2);
+    for field in ["start", "offset", "length"] {
+        assert_eq!(
+            state["audio"]["clips"][0][field],
+            preview["audio"][0]["after"][field]
+        );
+    }
+}

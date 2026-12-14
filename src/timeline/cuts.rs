@@ -4,7 +4,9 @@ use serde_json::Value;
 use super::{LayerSpan, Timeline, layer_sequence};
 use crate::{Change, Document, audio::LinkedAudioEdit, groups::Hierarchy};
 
+mod gestures;
 mod ripple;
+use gestures::SpanTarget;
 
 #[derive(Clone, Copy, Serialize)]
 struct CutPosition {
@@ -119,9 +121,24 @@ impl Delta {
 }
 
 impl Document {
-    /// Previews one slip, roll, slide, or ripple without changing the document.
+    /// Previews a span or cut edit without changing the document.
     pub fn preview_edit(&self, change: Value) -> Result<Value, String> {
         let change = Change::deserialize(change).map_err(|error| error.to_string())?;
+        match &change {
+            Change::SetSpan { id, start, end } => {
+                return self.preview_span(
+                    id,
+                    SpanTarget::Set(LayerSpan {
+                        start: *start,
+                        end: *end,
+                    }),
+                );
+            }
+            Change::MoveSpan { id, start } => {
+                return self.preview_span(id, SpanTarget::Move(*start));
+            }
+            _ => {}
+        }
         let plan = self.plan_cut(&change)?;
         let mut preview = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
         for (index, edit) in plan.layers.iter().enumerate() {
@@ -213,7 +230,10 @@ impl Document {
                 right,
                 frames,
             } => (&[left, id, right], *frames),
-            _ => return Err("preview only supports slip, roll, slide, and ripple edits".into()),
+            _ => return Err(
+                "preview only supports set_span, move_span, slip, roll, slide, and ripple edits"
+                    .into(),
+            ),
         };
         let timeline = self.require_timeline()?;
         let tracks = ids

@@ -86,6 +86,7 @@ function changeView(nextMode, nextId, method) {
   imageExportController?.abort()
   if ($('#png-export').matches(':popover-open')) $('#png-export').hidePopover()
   if (mode === 'video') {
+    endVideoSpanGesture()
     stopVideoLanesRead()
     videoWavDownload?.abort()
     const exportDialog = $('#video-wav-export')
@@ -2326,6 +2327,7 @@ function videoLanesPanel() {
         <div id="video-lanes-rows"></div>
       </div>
     </div>
+    <p id="video-lanes-gesture-status" role="status"></p>
   </details>`
 }
 
@@ -2399,11 +2401,15 @@ function renderVideoLanes(projection) {
             const description = [name, label, range, source, linked, locked ? 'Locked' : '',
               muted ? 'Muted' : '', visible === false ? 'Hidden' : ''].filter(Boolean).join(' · ')
             videoLanes.items.set(`${kind}:${id}`, item)
+            const canEdit = kind === 'video' && !locked && !linkedAudioForLayer(id)?.locked
             return `<button type="button" class="video-lane-clip${linked_layer ? ' linked' : ''}${muted || visible === false ? ' subdued' : ''}"
               data-video-lane-kind="${kind}" data-video-lane-id="${escape(id)}"
+              ${canEdit ? 'data-video-span-editable aria-description="Drag the clip to move it, or an edge to trim. Use Layer timing for keyboard edits."' : ''}
               aria-label="${escape(description)}" title="${escape(description)}"
               style="--clip-start:${videoLanePosition(start, frames)}%;--clip-width:${videoLanePosition(end - start, frames)}%">
-              <span>${escape(name)}</span>
+              ${canEdit ? '<span data-video-span-grip="start" aria-hidden="true"></span>' : ''}
+              <span class="video-lane-clip-name">${escape(name)}</span>
+              ${canEdit ? '<span data-video-span-grip="end" aria-hidden="true"></span>' : ''}
             </button>`
           }).join('')}
         </div>
@@ -2492,7 +2498,10 @@ function syncVideoLanes() {
     videoLanes.initialized = true
     panel.open = !matchMedia('(max-height: 500px)').matches
   }
-  if (!available || !panel.open) { stopVideoLanesRead(); return }
+  if (!available || !panel.open) { endVideoSpanGesture(); stopVideoLanesRead(); return }
+  if (videoSpanGesture && !videoSpanGestureCurrent(videoSpanGesture)) {
+    endVideoSpanGesture('The timeline changed. Try the timing edit again.', true)
+  }
   const revision = doc.revision
   const fresh = videoLanes.projection?.revision === revision
   const failed = videoLanes.failed?.revision === revision ? videoLanes.failed : null
@@ -2517,6 +2526,8 @@ function videoLanePointerFrame(event, track, frames) {
 }
 
 async function activateVideoLane(event) {
+  if (suppressVideoLaneClick && event.detail) { suppressVideoLaneClick = false; return }
+  videoSpanGestureStatus()
   const track = event.target.closest('[data-video-lane-track]'), projection = videoLanes.projection
   if (!track || mode !== 'video' || !doc.timeline || busy || drag || projection?.revision !== doc.revision) return
   const clip = event.target.closest('[data-video-lane-id]')
@@ -2545,8 +2556,249 @@ async function activateVideoLane(event) {
   syncVideoLaneSelection()
 }
 
+let videoSpanGesture, suppressVideoLaneClick = false
+
+function videoSpanGestureStatus(message = '', error = false) {
+  const output = $('#video-lanes-gesture-status')
+  output.textContent = message
+  output.classList.toggle('error', error)
+}
+
+function videoSpanGestureProblem(id) {
+  const layer = layers.get(id)
+  const audio = linkedAudioForLayer(id)
+  if (!layer || lockedNodes.has(id)) return 'Unlock this picture layer to edit its timing.'
+  if (audio?.locked) return 'Unlock the linked audio clip to edit this layer’s timing.'
+  if (videoSpanDrafts.has(id) || videoSpanHasKeyDraft(layer)) {
+    return 'Save or discard this layer’s timing or keyframe draft first.'
+  }
+  if (audio && clipHasDraft(audio)) return 'Save or discard this linked clip’s Audio draft first.'
+  return ''
+}
+
+function videoSpanGestureCurrent(gesture) {
+  return videoSpanGesture === gesture && mode === 'video' && $('#video-lanes-view').open
+    && gesture.clip.isConnected && doc.revision === gesture.revision
+    && videoLanes.projection?.revision === gesture.revision && !busy && !drag
+}
+
+function stopVideoSpanPreview(gesture) {
+  clearTimeout(gesture.timer)
+  gesture.timer = null
+  gesture.controller?.abort()
+  gesture.controller = null
+}
+
+function endVideoSpanGesture(message = '', error = false) {
+  const gesture = videoSpanGesture
+  if (!gesture) return
+  videoSpanGesture = null
+  stopVideoSpanPreview(gesture)
+  gesture.clip.classList.remove('gesture-origin')
+  gesture.audioClip?.classList.remove('gesture-origin')
+  gesture.picturePreview?.remove()
+  gesture.audioPreview?.remove()
+  $('#video-lanes-view').removeAttribute('data-span-gesture')
+  if (gesture.clip.hasPointerCapture(gesture.pointer)) gesture.clip.releasePointerCapture(gesture.pointer)
+  if (gesture.active || message) videoSpanGestureStatus(message, error)
+}
+
+function startVideoSpanGesture(event) {
+  if (!event.isPrimary || event.button !== 0) return
+  suppressVideoLaneClick = false
+  if (videoSpanGesture?.released) endVideoSpanGesture('Timing preview canceled.')
+  const clip = event.target.closest('[data-video-lane-kind="video"]')
+  const projection = videoLanes.projection
+  if (!clip || videoSpanGesture || busy || drag || projection?.revision !== doc.revision) return
+  const item = videoLanes.items.get('video:' + clip.dataset.videoLaneId)
+  const track = clip.closest('[data-video-lane-track]')
+  if (!item || !(track.clientWidth > 0)) return
+  const grip = event.target.closest('[data-video-span-grip]')?.dataset.videoSpanGrip
+  const audio = projection.audio.find(entry => entry.linked_layer === item.id)
+  const audioClip = audio && $('#video-lanes-rows').querySelector(
+    `[data-video-lane-kind="audio"][data-video-lane-id="${CSS.escape(audio.id)}"]`)
+  videoSpanGesture = {
+    clip, track, audioClip, item, grip, pointer: event.pointerId, startX: event.clientX, startY: event.clientY,
+    revision: projection.revision, frames: projection.frames, width: track.clientWidth, delta: 0,
+  }
+}
+
+function paintVideoSpanGesture(gesture, state) {
+  const {start, end} = gesture.position
+  const left = Math.max(0, Math.min(gesture.frames - 1, Math.min(start, end)))
+  const right = Math.min(gesture.frames, Math.max(left + 1, Math.max(start, end)))
+  for (const preview of [gesture.picturePreview, gesture.audioPreview]) {
+    if (!preview) continue
+    preview.dataset.state = state
+    preview.style.left = `${videoLanePosition(left, gesture.frames)}%`
+    preview.style.width = `${videoLanePosition(right - left, gesture.frames)}%`
+  }
+}
+
+function addVideoSpanPreview(track, kind) {
+  const preview = document.createElement('span')
+  preview.dataset.videoSpanPreview = kind
+  preview.setAttribute('aria-hidden', 'true')
+  track.append(preview)
+  return preview
+}
+
+function updateVideoSpanGesture(event) {
+  const gesture = videoSpanGesture
+  if (!gesture || gesture.pointer !== event.pointerId || gesture.released) return
+  const dx = event.clientX - gesture.startX, dy = event.clientY - gesture.startY
+  if (!gesture.active) {
+    if (Math.abs(dy) >= 6 && Math.abs(dy) >= Math.abs(dx)) { endVideoSpanGesture(); return }
+    if (Math.abs(dx) < 5 || Math.abs(dx) < Math.abs(dy) * 1.2) return
+    suppressVideoLaneClick = true
+    if (!videoSpanGestureCurrent(gesture)) { endVideoSpanGesture('The timeline changed. Try the timing edit again.', true); return }
+    const problem = videoSpanGestureProblem(gesture.item.id)
+    if (problem) { endVideoSpanGesture(problem, true); return }
+    stopVideo()
+    gesture.active = true
+    gesture.clip.setPointerCapture(event.pointerId)
+    gesture.clip.classList.add('gesture-origin')
+    gesture.audioClip?.classList.add('gesture-origin')
+    $('#video-lanes-view').dataset.spanGesture = gesture.grip ? 'trim' : 'move'
+    gesture.picturePreview = addVideoSpanPreview(gesture.track, 'video')
+    const audioTrack = gesture.audioClip?.closest('[data-video-lane-track]')
+    if (audioTrack) gesture.audioPreview = addVideoSpanPreview(audioTrack, 'audio')
+    gesture.position = {start: gesture.item.start, end: gesture.item.end}
+    paintVideoSpanGesture(gesture, 'pending')
+    videoSpanGestureStatus('Drag to choose a timing change.')
+  }
+  if (!videoSpanGestureCurrent(gesture) || gesture.track.clientWidth !== gesture.width) {
+    endVideoSpanGesture('The timeline changed. Try the timing edit again.', true)
+    return
+  }
+  event.preventDefault()
+  const delta = Math.round(dx * gesture.frames / gesture.width)
+  if (delta === gesture.delta) return
+  stopVideoSpanPreview(gesture)
+  gesture.delta = delta
+  gesture.approved = null
+  gesture.error = ''
+  const {id, start, end} = gesture.item
+  const nextStart = gesture.grip === 'end' ? start : start + delta
+  const nextEnd = gesture.grip === 'start' ? end : end + delta
+  gesture.position = {start: nextStart, end: nextEnd}
+  gesture.change = !delta ? null : gesture.grip ? {op: 'set_span', id, start: nextStart, end: nextEnd}
+    : {op: 'move_span', id, start: nextStart}
+  if (nextStart < 0 || nextEnd > gesture.frames || nextEnd <= nextStart) {
+    gesture.error = 'Keep the clip inside the timeline and at least one frame long.'
+    paintVideoSpanGesture(gesture, 'invalid')
+    videoSpanGestureStatus(gesture.error, true)
+    return
+  }
+  paintVideoSpanGesture(gesture, 'pending')
+  if (!gesture.change) { videoSpanGestureStatus('No timing change.'); return }
+  videoSpanGestureStatus(`Checking ${videoSpanLabel(gesture.position).toLowerCase()}…`)
+  gesture.timer = setTimeout(() => previewVideoSpanGesture(gesture), 55)
+}
+
+async function previewVideoSpanGesture(gesture) {
+  gesture.timer = null
+  if (!videoSpanGestureCurrent(gesture)) return
+  const change = gesture.change
+  const controller = new AbortController()
+  gesture.controller = controller
+  try {
+    const response = await fetch(projectPrefix + '/preview-edit', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, signal: controller.signal,
+      body: JSON.stringify({revision: gesture.revision, change}),
+    })
+    const result = await jsonReply(response)
+    if (!videoSpanGestureCurrent(gesture) || controller.signal.aborted || gesture.change !== change) return
+    const layer = result.layers?.find(layer => layer.id === change.id)
+    const {start, end} = gesture.position
+    if (result.revision !== gesture.revision || result.op !== change.op
+      || layer?.before?.start !== gesture.item.start || layer.before.end !== gesture.item.end
+      || layer.after?.start !== start || layer.after.end !== end) {
+      throw new Error('The timing preview no longer matches this edit.')
+    }
+    gesture.approved = change
+    paintVideoSpanGesture(gesture, 'valid')
+    const range = videoSpanLabel(gesture.position)
+    const audio = result.audio?.length ? ' · Linked audio follows' : ''
+    const shift = layer.key_shift
+    const keys = shift && layers.get(change.id)?.keyframes?.length
+      ? ` · Keys ${signedVideoCut(shift)} ${Math.abs(shift) === 1 ? 'frame' : 'frames'}` : ''
+    videoSpanGestureStatus(`${range}${audio}${keys}`)
+    if (gesture.released) commitVideoSpanGesture(gesture)
+  } catch (error) {
+    if (controller.signal.aborted || !videoSpanGestureCurrent(gesture) || gesture.change !== change) return
+    gesture.error = error.message || 'Could not preview this edit.'
+    paintVideoSpanGesture(gesture, 'invalid')
+    if (gesture.released || /revision conflict/i.test(gesture.error)) endVideoSpanGesture(gesture.error, true)
+    else videoSpanGestureStatus(gesture.error, true)
+  } finally {
+    if (gesture.controller === controller) gesture.controller = null
+  }
+}
+
+function releaseVideoSpanGesture(event) {
+  const gesture = videoSpanGesture
+  if (!gesture || event.pointerId !== gesture.pointer) return
+  if (!gesture.active) { endVideoSpanGesture(); return }
+  updateVideoSpanGesture(event)
+  if (gesture !== videoSpanGesture) return
+  gesture.released = true
+  if (gesture.error || !gesture.change) {
+    endVideoSpanGesture(gesture.error || 'No timing change.', Boolean(gesture.error))
+    return
+  }
+  if (gesture.approved === gesture.change) { commitVideoSpanGesture(gesture); return }
+  if (gesture.controller) return
+  clearTimeout(gesture.timer)
+  previewVideoSpanGesture(gesture)
+}
+
+async function commitVideoSpanGesture(gesture) {
+  if (!videoSpanGestureCurrent(gesture) || !gesture.released || gesture.approved !== gesture.change) {
+    if (gesture === videoSpanGesture) endVideoSpanGesture('The timeline changed. Try the timing edit again.', true)
+    return
+  }
+  const problem = videoSpanGestureProblem(gesture.item.id)
+  if (problem) { endVideoSpanGesture(problem, true); return }
+  const {change, revision, position} = gesture
+  const changes = [change]
+  if (doc.selection !== change.id) changes.push({op: 'select', id: change.id})
+  endVideoSpanGesture('Saving timing…')
+  let failure
+  const saved = await apply(changes, revision, message => { failure = message })
+  if (mode !== 'video') return
+  if (saved) {
+    if (focusedGroup && doc.selection === change.id) { focusedGroup = null; panels() }
+    videoSpanGestureStatus(`${change.op === 'move_span' ? 'Moved to' : 'Trimmed to'} ${videoSpanLabel(position).toLowerCase()}.`)
+  } else videoSpanGestureStatus(failure || 'Could not save the timing edit.', true)
+}
+
+function setupVideoSpanGestures(scroll) {
+  scroll.addEventListener('pointerdown', startVideoSpanGesture)
+  document.addEventListener('pointermove', updateVideoSpanGesture)
+  document.addEventListener('pointerup', releaseVideoSpanGesture)
+  document.addEventListener('pointercancel', event => {
+    if (videoSpanGesture?.pointer === event.pointerId) {
+      endVideoSpanGesture(videoSpanGesture.active ? 'Timing edit canceled.' : '')
+    }
+  })
+  scroll.addEventListener('lostpointercapture', event => {
+    if (videoSpanGesture?.pointer === event.pointerId && !videoSpanGesture.released) {
+      endVideoSpanGesture('Timing edit canceled.')
+    }
+  })
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !videoSpanGesture) return
+    event.stopImmediatePropagation()
+    event.preventDefault()
+    endVideoSpanGesture('Timing edit canceled.')
+  }, true)
+}
+
+
 function setupVideoLanes() {
   const panel = $('#video-lanes-view'), scroll = $('#video-lanes-scroll')
+  setupVideoSpanGestures(scroll)
   panel.addEventListener('toggle', syncVideoLanes)
   new ResizeObserver(() => {
     if (!scroll.hidden && panel.open && !panel.hidden && videoLanes.projection) {
@@ -2564,6 +2816,7 @@ function setupVideoLanes() {
     syncVideoLanes()
   })
   $('#video-lanes-zoom').addEventListener('change', () => {
+    endVideoSpanGesture()
     if (!videoLanes.projection) return
     renderVideoLaneTicks(videoLanes.projection.frames)
     syncVideoLanePlayhead(true)
@@ -6782,7 +7035,6 @@ function openSheetAttachment(recipients) {
 function sheetAttachmentError(message) {
   const output = $('#sheet-attach-error')
   output.textContent = message
-  output.hidden = !message
 }
 
 function syncSheetAttachment() {
@@ -11021,6 +11273,8 @@ function cliCommands(cli, filePath, shell) {
     return [
       ...importMovie,
       command('lanes', '--if-revision', revision),
+      ...(layer?.span ? [command('preview-edit', JSON.stringify({op: 'move_span', id: layer.id, start: layer.span.start}),
+        '--if-revision', revision)] : []),
       command('place-mov', nextMovieLayerId(), 'source.mov', '--start', String(videoFrame),
         '--from', '0', '--to', '1', '--silent', '--if-revision', revision),
       ...(doc.timeline.frames >= 2 ? [command('place-sequence', uniqueLayerId('sequence'), 'frames', '--start',

@@ -547,18 +547,6 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn set_span(&mut self, id: &str, span: LayerSpan) -> Result<(), String> {
-        let index = self.unlocked_index(id)?;
-        span.validate(self.require_timeline()?)?;
-        if let Some(sequence) = layer_sequence(&self.layers[index]) {
-            sequence.contains(span)?;
-        }
-        let edit = self.plan_linked_audio(index, Some(span), None)?;
-        self.layers[index].span = Some(span);
-        self.apply_linked_audio(edit);
-        Ok(())
-    }
-
     pub(super) fn clear_span(&mut self, id: &str) -> Result<(), String> {
         let index = self.unlocked_index(id)?;
         let timeline = self.require_timeline()?;
@@ -576,56 +564,6 @@ impl Document {
         };
         let edit = self.plan_linked_audio(index, span, None)?;
         self.layers[index].span = span;
-        self.apply_linked_audio(edit);
-        Ok(())
-    }
-
-    pub(super) fn move_span(&mut self, id: &str, start: u32) -> Result<(), String> {
-        let index = self.unlocked_index(id)?;
-        let timeline = self.require_timeline()?;
-        let layer = &self.layers[index];
-        let span = effective_span(layer, timeline);
-        let duration = span.end - span.start;
-        let end = start
-            .checked_add(duration)
-            .ok_or("layer span end overflows the timeline")?;
-        let moved = LayerSpan { start, end };
-        moved.validate(timeline)?;
-        let delta = i64::from(start) - i64::from(span.start);
-        if let (Some(first), Some(last)) = (layer.keyframes.first(), layer.keyframes.last()) {
-            let first = i64::from(first.frame) + delta;
-            let last = i64::from(last.frame) + delta;
-            if first < 0 || last >= i64::from(timeline.frames) {
-                return Err(format!(
-                    "moving span would exclude a keyframe on layer {id:?}"
-                ));
-            }
-        }
-        let origin = layer_sequence(layer)
-            .map(|sequence| {
-                sequence
-                    .start
-                    .checked_add(delta)
-                    .ok_or("sequence source start overflows")
-            })
-            .transpose()?;
-        let edit = self.plan_linked_audio(index, Some(moved), origin)?;
-        if delta != 0 {
-            let layer = &mut self.layers[index];
-            if let (Some(origin), Some(sequence)) = (
-                origin,
-                layer
-                    .raster
-                    .as_mut()
-                    .and_then(|raster| raster.sequence.as_mut()),
-            ) {
-                sequence.start = origin;
-            }
-            for key in &mut layer.keyframes {
-                key.frame = (i64::from(key.frame) + delta) as u32;
-            }
-            layer.span = Some(moved);
-        }
         self.apply_linked_audio(edit);
         Ok(())
     }

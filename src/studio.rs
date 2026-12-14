@@ -188,6 +188,7 @@ fn cut_preview_help() -> Value {
         "request":{"revision":"integer","change":{"op":"slip","id":"layer","frames":2}},
         "ripple_request":{"revision":4,"change":{"op":"ripple","id":"layer","edge":"out","frames":-2}},
         "scope":crate::video::cut_help(),
+        "span_preview":crate::video::span_preview_help(),
         "linked_clips":crate::video::link_help()
     })
 }
