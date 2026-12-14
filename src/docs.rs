@@ -5,7 +5,12 @@ use serde::{Deserialize, Serialize};
 use super::{Document, valid_layer_id};
 
 mod docx;
+mod inline;
 pub use docx::DOCX_IMPORT_MAX_BYTES;
+use inline::{
+    MAX_DOCS_RUNS, canonicalize, check_limit, deserialize_runs, format_runs, preserve_runs,
+};
+pub(crate) use inline::{Marks, Run};
 
 /// Maximum supported size of a plain text import, in bytes.
 pub const TXT_IMPORT_MAX_BYTES: usize = 1024 * 1024;
@@ -25,6 +30,12 @@ struct Paragraph {
     text: String,
     #[serde(default)]
     style: ParagraphStyle,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_runs",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    runs: Vec<Run>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -75,6 +86,27 @@ fn validate_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn runs_limit() -> String {
+    format!("document exceeds the {MAX_DOCS_RUNS} inline run limit")
+}
+
+impl Paragraph {
+    fn validate_runs(&self) -> Result<(), String> {
+        check_limit(&self.runs)?;
+        if self
+            .runs
+            .last()
+            .is_some_and(|last| last.end > self.text.chars().count())
+        {
+            return Err(format!(
+                "inline run exceeds paragraph {:?} scalar length",
+                self.id
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn paragraph_limit() -> String {
     format!("document exceeds the {MAX_PARAGRAPHS} paragraph limit")
 }
@@ -95,10 +127,20 @@ impl Docs {
                 "document text exceeds {TXT_IMPORT_MAX_BYTES} UTF-8 bytes"
             ));
         }
+        if self
+            .paragraphs
+            .iter()
+            .map(|paragraph| paragraph.runs.len())
+            .sum::<usize>()
+            > MAX_DOCS_RUNS
+        {
+            return Err(runs_limit());
+        }
         let mut ids = HashSet::with_capacity(self.paragraphs.len());
         for paragraph in &self.paragraphs {
             validate_id(&paragraph.id)?;
             validate_text(&paragraph.text)?;
+            paragraph.validate_runs()?;
             if !ids.insert(&paragraph.id) {
                 return Err(format!("duplicate paragraph ID {:?}", paragraph.id));
             }
@@ -144,6 +186,7 @@ impl Document {
                 id: format!("p-{}", index + 1),
                 text: text.to_owned(),
                 style: ParagraphStyle::Normal,
+                runs: Vec::new(),
             });
         }
         Ok(document)
@@ -198,6 +241,7 @@ impl Document {
         text: String,
         style: ParagraphStyle,
         after: Option<&str>,
+        runs: Vec<Run>,
     ) -> Result<(), String> {
         validate_id(&id)?;
         validate_text(&text)?;
@@ -212,8 +256,14 @@ impl Document {
             Some(previous) => docs.index(previous)? + 1,
             None => docs.paragraphs.len(),
         };
-        docs.paragraphs
-            .insert(position, Paragraph { id, text, style });
+        let paragraph = Paragraph {
+            id,
+            text,
+            style,
+            runs: canonicalize(runs)?,
+        };
+        paragraph.validate_runs()?;
+        docs.paragraphs.insert(position, paragraph);
         Ok(())
     }
 
@@ -222,20 +272,55 @@ impl Document {
         id: &str,
         text: Option<String>,
         style: Option<ParagraphStyle>,
+        runs: Option<Vec<Run>>,
     ) -> Result<(), String> {
         let docs = self.docs_mut()?;
         let index = docs.index(id)?;
-        if text.is_none() && style.is_none() {
-            return Err("set_paragraph requires text or style".into());
+        if text.is_none() && style.is_none() && runs.is_none() {
+            return Err("set_paragraph requires text, style or runs".into());
         }
         let paragraph = &mut docs.paragraphs[index];
         if let Some(text) = text {
             validate_text(&text)?;
+            if runs.is_none() {
+                paragraph.runs = preserve_runs(&paragraph.text, &text, &paragraph.runs);
+            }
             paragraph.text = text;
         }
+        if let Some(runs) = runs {
+            paragraph.runs = canonicalize(runs)?;
+        }
+        paragraph.validate_runs()?;
         if let Some(style) = style {
             paragraph.style = style;
         }
+        Ok(())
+    }
+
+    pub(super) fn format_text(
+        &mut self,
+        id: &str,
+        start: usize,
+        end: usize,
+        marks: Marks,
+        clear: Option<bool>,
+    ) -> Result<(), String> {
+        let docs = self.docs_mut()?;
+        let index = docs.index(id)?;
+        let paragraph = &mut docs.paragraphs[index];
+        if start >= end || end > paragraph.text.chars().count() {
+            return Err(
+                "format_text requires a nonempty range within the paragraph's scalar length".into(),
+            );
+        }
+        let patch = match clear {
+            Some(true) if marks.is_empty() => None,
+            None if !marks.is_empty() => Some(marks),
+            _ => return Err("format_text requires marks or clear:true, exclusively".into()),
+        };
+        let runs = format_runs(&paragraph.runs, start, end, patch);
+        check_limit(&runs)?;
+        paragraph.runs = runs;
         Ok(())
     }
 
@@ -437,5 +522,128 @@ mod tests {
             .unwrap()
             .push(json!({"id":"p-1","text":"duplicate"}));
         assert!(serde_json::from_value::<Document>(invalid).is_err());
+    }
+    #[test]
+    fn scalar_formatting_splits_merges_and_keeps_explicit_false() {
+        let mut doc = Document::from_txt(" a🏔e\u{0301}z\t".as_bytes()).unwrap();
+        let text = doc.export_txt().unwrap();
+        let markdown = doc.export_md().unwrap();
+        doc.edit(&[
+            json!({"op":"format_text","id":"p-1","start":1,"end":6,"bold":true}),
+            json!({"op":"format_text","id":"p-1","start":2,"end":4,"bold":false,"italic":true}),
+            json!({"op":"format_text","id":"p-1","start":4,"end":5,"bold":false,"italic":true}),
+            json!({"op":"format_text","id":"p-1","start":3,"end":4,"clear":true}),
+        ])
+        .unwrap();
+        assert_eq!(
+            doc.inspect()["docs"]["paragraphs"][0]["runs"],
+            json!([
+                {"start":1,"end":2,"bold":true},
+                {"start":2,"end":3,"bold":false,"italic":true},
+                {"start":4,"end":5,"bold":false,"italic":true},
+                {"start":5,"end":6,"bold":true},
+            ])
+        );
+        assert_eq!(doc.export_txt().unwrap(), text);
+        assert_eq!(doc.export_md().unwrap(), markdown);
+        doc.edit(&[json!({"op":"set_paragraph","id":"p-1","runs":[]})])
+            .unwrap();
+        assert!(doc.inspect()["docs"]["paragraphs"][0].get("runs").is_none());
+    }
+
+    #[test]
+    fn text_replacement_preserves_both_sides_and_inherits_at_the_edit() {
+        let mut doc = Document::from_txt("a🏔xZ".as_bytes()).unwrap();
+        doc.edit(&[
+            json!({"op":"set_paragraph","id":"p-1","runs":[
+                {"start":0,"end":1,"bold":true},{"start":1,"end":2,"bold":true},
+                {"start":2,"end":3,"strike":true},{"start":3,"end":4,"italic":false}
+            ]}),
+            json!({"op":"set_paragraph","id":"p-1","text":"a🏔caféZ"}),
+        ])
+        .unwrap();
+        assert_eq!(
+            doc.inspect()["docs"]["paragraphs"][0]["runs"],
+            json!([
+                {"start":0,"end":6,"bold":true},{"start":6,"end":7,"italic":false}
+            ])
+        );
+        doc.edit(&[json!({"op":"set_paragraph","id":"p-1","text":"?a🏔caféZ"})])
+            .unwrap();
+        assert_eq!(
+            doc.inspect()["docs"]["paragraphs"][0]["runs"],
+            json!([
+                {"start":1,"end":7,"bold":true},{"start":7,"end":8,"italic":false}
+            ])
+        );
+        doc.edit(&[json!({"op":"set_paragraph","id":"p-1","text":"newZ"})])
+            .unwrap();
+        assert_eq!(
+            doc.inspect()["docs"]["paragraphs"][0]["runs"],
+            json!([
+                {"start":3,"end":4,"italic":false}
+            ])
+        );
+        doc.edit(&[json!({"op":"set_paragraph","id":"p-1","text":"oldZ","runs":[{"start":0,"end":1,"underline":true}]})]).unwrap();
+        doc.edit(&[json!({"op":"set_paragraph","id":"p-1","text":"altZ"})])
+            .unwrap();
+        assert_eq!(
+            doc.inspect()["docs"]["paragraphs"][0]["runs"],
+            json!([
+                {"start":0,"end":3,"underline":true}
+            ])
+        );
+    }
+
+    #[test]
+    fn malformed_inline_operations_are_atomic() {
+        let mut doc = Document::from_txt("a🏔b".as_bytes()).unwrap();
+        let original = doc.inspect();
+        for change in [
+            json!({"op":"format_text","id":"p-1","start":2,"end":4,"bold":true}),
+            json!({"op":"format_text","id":"p-1","start":2,"end":2,"bold":true}),
+            json!({"op":"format_text","id":"p-1","start":0,"end":1,"clear":false}),
+            json!({"op":"format_text","id":"p-1","start":0,"end":1,"clear":true,"bold":false}),
+            json!({"op":"format_text","id":"p-1","start":0,"end":1,"strike":null}),
+            json!({"op":"format_text","id":"p-1","start":0,"end":1}),
+            json!({"op":"set_paragraph","id":"p-1","runs":null}),
+            json!({"op":"set_paragraph","id":"p-1","runs":[{"start":0,"end":1}]}),
+            json!({"op":"set_paragraph","id":"p-1","runs":[{"start":0,"end":1,"color":"red"}]}),
+            json!({"op":"set_paragraph","id":"p-1","runs":[{"start":0,"end":2,"bold":false},{"start":1,"end":3,"italic":true}]}),
+        ] {
+            assert!(
+                doc.edit(&[
+                    json!({"op":"format_text","id":"p-1","start":0,"end":1,"italic":true}),
+                    change.clone(),
+                ])
+                .is_err(),
+                "{change}"
+            );
+            assert_eq!(doc.inspect(), original);
+        }
+        let mut malformed = serde_json::to_value(doc).unwrap();
+        malformed["docs"]["paragraphs"][0]["runs"] = json!([{"start":3,"end":4,"bold":true}]);
+        assert!(serde_json::from_value::<Document>(malformed).is_err());
+    }
+
+    #[test]
+    fn limits_direct_runs_per_paragraph_and_document() {
+        let mut doc = Document::new_docs().unwrap();
+        let count = inline::MAX_PARAGRAPH_RUNS;
+        let runs: Vec<_> = (0..count)
+            .map(|i| json!({"start":i,"end":i+1,"bold":i%2==0}))
+            .collect();
+        let text = "x".repeat(count);
+        let edits: Vec<_> = (0..MAX_DOCS_RUNS / count)
+            .map(|i| json!({"op":"add_paragraph","id":format!("p-{i}"),"text":text,"runs":runs}))
+            .collect();
+        doc.edit(&edits).unwrap();
+        assert!(doc.edit(&[json!({"op":"add_paragraph","id":"overflow","text":"a","runs":[{"start":0,"end":1,"bold":true}]})]).is_err());
+        let mut too_many = runs.clone();
+        too_many.push(json!({"start":count,"end":count+1,"italic":true}));
+        assert!(
+            doc.edit(&[json!({"op":"set_paragraph","id":"p-1","text":text+"x","runs":too_many})])
+                .is_err()
+        );
     }
 }

@@ -3368,3 +3368,115 @@ fn studio_wav_depth_downloads_match_cli_and_respect_revision_and_duration_limits
         .assert_status(400);
     assert_eq!(fs::read(&studio.project).unwrap(), before);
 }
+
+#[test]
+fn studio_docs_inline_formatting_shares_cli_and_keeps_direct_marks_in_docx() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let text = " A\t雪🏔 z ";
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_paragraph","id":"note","text":text,"style":"quote",
+         "runs":[{"start":0,"end":3,"bold":false,"italic":true}]},
+        {"op":"format_text","id":"note","start":3,"end":7,"bold":true,"underline":true,"strike":true}
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    let para = &state["docs"]["paragraphs"][0];
+    assert_eq!(para["text"], text);
+    assert_eq!(
+        para["runs"],
+        json!([
+            {"start":0,"end":3,"bold":false,"italic":true},
+            {"start":3,"end":7,"bold":true,"underline":true,"strike":true}
+        ])
+    );
+    let saved = studio.get("/export.docx?revision=1");
+    saved.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args(["docs", "export", "main.json", "-", "--format", "docx"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(saved.body, cli.stdout);
+    let plain = studio.get("/export.txt?revision=1");
+    plain.assert_status(200);
+    assert_eq!(plain.text(), text);
+    let markdown = studio.get("/export.md?revision=1");
+    markdown.assert_status(200);
+    assert_eq!(markdown.text(), ">  A    雪🏔 z \n");
+
+    let imported = studio.raw(
+        &format!(
+            "POST /import-docx HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, saved.body.len()
+        ),
+        &saved.body,
+    );
+    imported.assert_status(201);
+    let info = imported.json();
+    let reopened = studio
+        .get(&format!("{}state", info["url"].as_str().unwrap()))
+        .json();
+    assert_eq!(reopened["docs"]["paragraphs"][0]["text"], text);
+    assert_eq!(reopened["docs"]["paragraphs"][0]["style"], "quote");
+    assert_eq!(reopened["docs"]["paragraphs"][0]["runs"], para["runs"]);
+
+    let before = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"format_text","id":"note","start":0,"end":1,"clear":true}
+            ]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"format_text","id":"note","start":0,"end":1,"clear":true},
+                {"op":"format_text","id":"note","start":0,"end":100,"bold":true}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    let clear = workspace
+        .liris()
+        .args([
+            "docs",
+            "format-text",
+            "main.json",
+            "note",
+            "--start",
+            "3",
+            "--end",
+            "7",
+            "--clear",
+            "true",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        clear.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clear.stderr)
+    );
+    assert_eq!(
+        studio.get("/state").json()["docs"]["paragraphs"][0]["runs"],
+        json!([
+            {"start":0,"end":3,"bold":false,"italic":true}
+        ])
+    );
+    studio.get("/export.docx?revision=1").assert_status(409);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(studio.get("/export.docx?revision=3").body, saved.body);
+}

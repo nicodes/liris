@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6bbd75519eb0d85cb74043c25a9f8b1f8bda0aa3c6376958134382f2ad5fdc04 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 482e39d02dcc0cd78fefdca6c74765cf33069f6ccf549e0215101d27c09c3e18 -->
 
 # Liris
 
@@ -476,9 +476,32 @@ TXT import reads UTF-8 and assigns IDs starting at `p-1`. Each line becomes a pa
 
 Each project accepts up to 4,096 paragraphs, 64 KiB per paragraph and 1 MiB of UTF-8 paragraph text in total. TXT imports are limited to 1 MiB including line endings.
 
+### Format part of a paragraph
+
+Select text in Studio and use **Bold**, **Italic**, **Underline** or **Strikethrough**. **Clear** returns the selection to its paragraph style. Use **Preview** to check the styled paragraph and **Save draft** to save the changes. The editor uses plain text while you type. The available fonts on your device determine which characters you can see.
+
+For the paragraph “The ridge glows.”, the following commands make “ridge” bold and italic, then underline “glows”.
+
+```sh
+liris docs format-text story.json opening --start 4 --end 9 --bold true --italic true
+liris docs format-text story.json opening --start 10 --end 15 --underline true
+liris docs inspect story.json opening
+```
+
+Count Unicode scalar values from zero. Include the start and exclude the end. A single emoji such as 🌊 counts as one. Combining marks and joined emoji may occupy several positions. Set `--strike true` to strike through text. Use `false` to turn off a mark explicitly, even if the paragraph style enables it. Use `--clear true` alone with the range to remove all direct formatting there.
+
+A run is a range with the same formatting. The `--runs` option on `add-paragraph` and `set-paragraph` supplies a complete list. Each run must specify at least one mark. Use sorted, nonempty ranges without overlap. Adjacent runs with identical marks merge. Pass `[]` to clear all runs. The limits are 2,048 runs per paragraph and 16,384 per document.
+
+```sh
+liris docs set-paragraph story.json ending --runs '[{"start":4,"end":8,"italic":true,"strike":true}]'
+liris docs format-text story.json ending --start 4 --end 8 --clear true
+```
+
+When you replace text without specifying runs, the CLI preserves formatting on the unchanged prefix and suffix. Replacement text inherits formatting from the preceding character or, at the beginning, the first replaced character. For several separate changes, use explicit runs to control the result. TXT and Markdown exports omit inline marks.
+
 ### Exchange a DOCX file
 
-Use DOCX to transfer paragraph text and the five supported paragraph styles. In Studio choose **Export** and **Download DOCX**. Each export creates a new document. Keep your original if you need inline formatting, page layout, metadata or other content beyond these paragraphs.
+Use DOCX to transfer paragraph text, the five supported paragraph styles and direct bold, italic, single underline and strikethrough formatting. In Studio choose **Export** and **Download DOCX**. Each export creates a new document. Keep your original if you need other formatting, page layout, metadata or other content beyond these paragraphs.
 
 ```sh
 liris docs export story.json draft.docx --format docx
@@ -488,7 +511,7 @@ liris docs inspect revised.json p-1
 
 The importer recognizes a `.docx` extension regardless of case. For a stream use `liris docs import revised.json - --format docx` with a fresh destination. Use `--format txt` to select plain text explicitly. Imported paragraphs get new IDs in document order.
 
-Imports accept DOCX packages up to 16 MiB with the main text in `word/document.xml`. The 1 MiB text and paragraph limits still apply. The reader checks expanded size and XML complexity and rejects unsupported content such as tables, pictures, tracked changes, external relationships and unknown paragraph styles. Only open a DOCX here for paragraph editing. Liris omits inline formatting and layout on import and export.
+Imports accept DOCX packages up to 16 MiB with the main text in `word/document.xml`. The 1 MiB text and paragraph limits still apply. The reader checks expanded size and XML complexity and rejects unsupported content such as tables, pictures, tracked changes, external relationships and unknown paragraph styles. Only open a DOCX here for paragraph editing. Liris omits page layout and can drop unsupported run properties. Unsupported underline styles such as double or dotted are rejected.
 
 ## Batch edits
 

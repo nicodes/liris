@@ -310,7 +310,7 @@ function mount() {
         <button type="button" data-action="docs-download:txt">Download TXT</button>
         <button type="button" data-action="docs-download:md">Download Markdown</button>
         <button type="button" data-action="docs-download:docx">Download DOCX</button>
-        <p class="muted docs-file-scope">${docxScope}</p>
+        <p class="muted docs-file-scope">DOCX keeps inline formatting. TXT and Markdown export the text without inline marks.</p>
         <p class="muted" id="docs-export-note">Downloads the saved revision.</p>
       </section>
       <button type="button" class="cta" id="audio-bounce" popovertarget="audio-bounce-export" aria-haspopup="dialog" aria-label="Bounce WAV mix" hidden>${icon('download')}Bounce WAV</button>
@@ -436,7 +436,11 @@ function mount() {
     if (editor) sizeDocsEditor(editor)
   }).observe($('#docs-paper'))
   $('#docs-stage').addEventListener('compositionstart', () => { docsComposing = true })
-  $('#docs-stage').addEventListener('compositionend', () => { docsComposing = false })
+  $('#docs-stage').addEventListener('compositionend', () => { docsComposing = false; syncDocsFormat() })
+  document.addEventListener('selectionchange', () => { if (mode === 'docs') syncDocsFormat() })
+  $('#docs-format').addEventListener('mousedown', event => {
+    if (event.target.closest('[data-action^="docs-format:"]')) event.preventDefault()
+  })
   $('#audio-scrub').addEventListener('input', event => seekAudio(event.target.valueAsNumber))
   $('#audio-frame').addEventListener('change', event => {
     seekAudio(event.target.valueAsNumber)
@@ -3134,7 +3138,144 @@ const paragraphs = () => doc.docs?.paragraphs || []
 const docsMaxBytes = 1024 * 1024
 const docxMaxBytes = 16 * 1024 * 1024
 const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-const docxScope = 'DOCX keeps paragraph text and supported styles. Inline formatting and page layout are omitted.'
+const docxScope = 'DOCX keeps paragraph styles and inline formatting. Page layout is omitted.'
+const docsMarkLabels = {bold: 'Bold', italic: 'Italic', underline: 'Underline', strike: 'Strikethrough'}
+const docsMarks = Object.keys(docsMarkLabels)
+let docsPreview = false
+const paragraphRuns = item => item?.runs ?? []
+
+function runMarks(run) {
+  return Object.fromEntries(docsMarks.filter(mark => typeof run?.[mark] === 'boolean').map(mark => [mark, run[mark]]))
+}
+
+function appendDocRun(runs, start, end, marks) {
+  if (end <= start || !Object.keys(marks).length) return
+  const last = runs.at(-1)
+  if (last?.end === start && docsMarks.every(mark => last[mark] === marks[mark])) last.end = end
+  else runs.push({start, end, ...marks})
+}
+
+function sliceDocRuns(runs, start, end, shift = 0) {
+  return runs.filter(run => run.start < end && run.end > start).map(run =>
+    ({...run, start: Math.max(run.start, start) + shift, end: Math.min(run.end, end) + shift}))
+}
+
+function sameDocRuns(a, b) {
+  return a.length === b.length && a.every((run, index) =>
+    run.start === b[index].start && run.end === b[index].end && docsMarks.every(mark => run[mark] === b[index][mark]))
+}
+
+function preserveDocRuns(old, text, runs) {
+  if (!runs.length || old === text) return runs
+  const before = [...old], after = [...text]
+  const length = Math.min(before.length, after.length)
+  let prefix = 0, suffix = 0
+  while (prefix < length && before[prefix] === after[prefix]) prefix++
+  while (suffix < length - prefix && before[before.length - suffix - 1] === after[after.length - suffix - 1]) suffix++
+  const oldEnd = before.length - suffix, newEnd = after.length - suffix
+  const inherited = prefix ? prefix - 1 : oldEnd > 0 ? 0 : -1
+  const result = sliceDocRuns(runs, 0, prefix)
+  appendDocRun(result, prefix, newEnd, runMarks(runs.find(run => run.start <= inherited && inherited < run.end)))
+  for (const run of sliceDocRuns(runs, oldEnd, before.length, newEnd - oldEnd)) appendDocRun(result, run.start, run.end, runMarks(run))
+  return result
+}
+
+function mergeDocRuns(draft, latest, text) {
+  const base = preserveDocRuns(draft.baseText, text, draft.baseRuns)
+  const local = preserveDocRuns(draft.text, text, draft.runs)
+  const saved = preserveDocRuns(latest.text, text, paragraphRuns(latest))
+  const layers = [base, local, saved]
+  const boundaries = [...new Set(layers.flatMap(runs => runs.flatMap(run => [run.start, run.end])))].sort((a, b) => a - b)
+  const indexes = [0, 0, 0], merged = []
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    const start = boundaries[i], end = boundaries[i + 1]
+    const [original, mine, theirs] = layers.map((runs, layer) => {
+      while (runs[indexes[layer]]?.end <= start) indexes[layer]++
+      const run = runs[indexes[layer]]
+      return run?.start <= start ? run : {}
+    })
+    const marks = {}
+    for (const mark of docsMarks) {
+      const value = mine[mark] === original[mark] ? theirs[mark] : mine[mark]
+      if (value !== undefined) marks[mark] = value
+    }
+    appendDocRun(merged, start, end, marks)
+  }
+  return merged
+}
+
+function docRunSegments(runs, start, end, visit) {
+  let cursor = start
+  for (const run of sliceDocRuns(runs, start, end)) {
+    if (cursor < run.start) visit(cursor, run.start, {})
+    visit(run.start, run.end, runMarks(run))
+    cursor = run.end
+  }
+  if (cursor < end) visit(cursor, end, {})
+}
+
+function formattedDocText(text, runs) {
+  if (!runs.length) return escape(text)
+  const scalars = [...text], chunks = []
+  docRunSegments(runs, 0, scalars.length, (start, end, marks) => {
+    const content = escape(scalars.slice(start, end).join(''))
+    const classes = docsMarks.filter(mark => marks[mark] !== undefined).map(mark => 'doc-' + mark + (marks[mark] ? '' : '-off'))
+    chunks.push(classes.length ? `<span class="${classes.join(' ')}">${content}</span>` : content)
+  })
+  return chunks.join('')
+}
+
+function docsMarkSelection() {
+  const editor = $('#docs-text')
+  if (!editor || editor.hidden || editor.selectionStart === editor.selectionEnd) return null
+  return {start: [...editor.value.slice(0, editor.selectionStart)].length,
+    end: [...editor.value.slice(0, editor.selectionEnd)].length}
+}
+
+function docMarkState(runs, range, style, mark) {
+  const values = new Set()
+  const inherited = mark === 'bold' && style.startsWith('heading-') || mark === 'italic' && style === 'quote'
+  docRunSegments(runs, range.start, range.end, (_, __, marks) => values.add(marks[mark] ?? inherited))
+  return values.size > 1 ? 'mixed' : String(values.has(true))
+}
+
+function syncDocsFormat() {
+  const editor = $('#docs-text'), range = docsMarkSelection()
+  const draft = docsDrafts.get(paragraphId), item = paragraphs().find(item => item.id === paragraphId)
+  const runs = draft?.runs ?? paragraphRuns(item), style = draft?.style ?? item?.style ?? 'normal'
+  const tools = $('#docs-format')
+  tools.hidden = !editor
+  $('#docs-format-hint').textContent = docsPreview ? 'Styled preview' : !range ? 'Select text to format' : ''
+  $('#docs-preview').textContent = docsPreview ? 'Edit text' : 'Preview'
+  $('#docs-preview').setAttribute('aria-pressed', String(docsPreview))
+  $('#docs-preview').disabled = docsWorking
+  for (const mark of [...docsMarks, 'clear']) {
+    const button = tools.querySelector('[data-action="docs-format:' + mark + '"]')
+    button.disabled = docsWorking || !range || docsComposing
+    if (mark !== 'clear') button.setAttribute('aria-pressed', range ? docMarkState(runs, range, style, mark) : 'false')
+  }
+}
+
+function formatDocsSelection(mark, restoreFocus = true) {
+  const range = docsMarkSelection()
+  if (!range || docsWorking || docsComposing) return
+  const editor = $('#docs-text'), draft = docsDrafts.get(paragraphId), item = paragraphs().find(item => item.id === paragraphId)
+  const runs = draft?.runs ?? paragraphRuns(item), style = draft?.style ?? item?.style ?? 'normal'
+  const {start, end} = range, result = sliceDocRuns(runs, 0, start)
+  if (mark !== 'clear' && docsMarks.includes(mark)) {
+    const active = docMarkState(runs, range, style, mark) === 'true'
+    docRunSegments(runs, start, end, (from, to, marks) => appendDocRun(result, from, to, {...marks, [mark]: !active}))
+  }
+  for (const run of sliceDocRuns(runs, end, Infinity)) appendDocRun(result, run.start, run.end, runMarks(run))
+  if (result.length > 2048) {
+    docsMessage = 'This paragraph can contain up to 2,048 formatted ranges.'
+    syncDocsControls()
+    return
+  }
+  writeDocsDraft('runs', result)
+  if (restoreFocus) editor.focus({preventScroll: true})
+}
+
 const docsEncoder = new TextEncoder()
 const textBytes = text => docsEncoder.encode(text).length
 const lineBreaks = /\r\n?|\n/
@@ -3193,12 +3334,13 @@ function docsPaper() {
   const style = draft?.style ?? item?.style ?? 'normal'
   const renderEditor = () => `<div class="docs-writing" data-style="${escape(style)}">
     <textarea id="docs-text" aria-label="${item ? 'Edit paragraph ' + (items.indexOf(item) + 1) : 'Edit recovered draft'}"
-      aria-describedby="docs-hint" placeholder="¶" rows="1" spellcheck="true"></textarea>
+      aria-describedby="docs-hint" placeholder="¶" rows="1" spellcheck="true" ${docsPreview ? 'hidden' : ''}></textarea><div class="docs-text-preview" ${docsPreview ? '' : 'hidden'}>${
+      formattedDocText(draft?.text ?? item?.text ?? '', draft?.runs ?? paragraphRuns(item)) || '<span class="docs-placeholder">¶</span>'}</div>
   </div>`
   return items.map((item, index) => item.id === paragraphId ? renderEditor() : `<button type="button"
     class="docs-line" data-style="${escape(docsDrafts.get(item.id)?.style ?? item.style)}"
     data-action="docs-edit:${escape(item.id)}"
-    aria-label="Edit paragraph ${index + 1}${docsDrafts.has(item.id) ? ', unsaved draft' : ''}">${escape(docsDrafts.get(item.id)?.text ?? item.text) || '<span class="docs-placeholder" aria-hidden="true">¶</span>'}</button>`).join('')
+    aria-label="Edit paragraph ${index + 1}${docsDrafts.has(item.id) ? ', unsaved draft' : ''}">${formattedDocText(docsDrafts.get(item.id)?.text ?? item.text, docsDrafts.get(item.id)?.runs ?? paragraphRuns(item)) || '<span class="docs-placeholder" aria-hidden="true">¶</span>'}</button>`).join('')
     + (!item && draft ? renderEditor() : '')
     + (!items.length && !draft ? `<div class="docs-empty">
       <h2>Start writing</h2><p>Opening a file creates a separate project.</p>
@@ -3218,7 +3360,9 @@ function syncDocsControls() {
   const conflict = $('#docs-conflict')
   conflict.hidden = !stale
   if (stale) {
-    $('#docs-saved-text').textContent = item?.text || (item ? 'Empty paragraph' : 'Paragraph removed')
+    const saved = $('#docs-saved-text')
+    saved.dataset.style = item?.style ?? 'normal'
+    saved.innerHTML = item?.text ? formattedDocText(item.text, paragraphRuns(item)) : item ? 'Empty paragraph' : 'Paragraph removed'
     $('#docs-saved-style').textContent = item ? docsStyles[item.style] : ''
     $('#docs-review').textContent = item ? 'Use draft on current revision' : 'Keep draft as new paragraph'
   }
@@ -3238,6 +3382,7 @@ function syncDocsControls() {
   if (remove) remove.disabled = !item || Boolean(draft)
   $('#docs-export').disabled = !doc.docs || Boolean(docsDownload)
   $('#docs-export-note').textContent = docsDrafts.size ? 'Downloads exclude unsaved drafts.' : 'Downloads the saved revision.'
+  syncDocsFormat()
 }
 
 function renderDocs() {
@@ -3268,6 +3413,7 @@ function renderDocs() {
 }
 
 function sizeDocsEditor(editor) {
+  if (editor.hidden) return
   editor.style.height = 'auto'
   editor.style.height = `${editor.scrollHeight + 2}px`
 }
@@ -3276,10 +3422,12 @@ function writeDocsDraft(field, value) {
   const item = paragraphs().find(item => item.id === paragraphId)
   if (docsWorking || (!item && !docsDrafts.has(paragraphId))) return
   const draft = docsDrafts.get(paragraphId) || {
-    text: item.text, style: item.style, baseText: item.text, baseStyle: item.style, revision: doc.revision,
+    text: item.text, style: item.style, runs: paragraphRuns(item),
+    baseText: item.text, baseStyle: item.style, baseRuns: paragraphRuns(item), revision: doc.revision,
   }
+  if (field === 'text') draft.runs = preserveDocRuns(draft.text, value, draft.runs)
   draft[field] = value
-  if (item && draft.revision === doc.revision && draft.text === item.text && draft.style === item.style) docsDrafts.delete(paragraphId)
+  if (item && draft.revision === doc.revision && draft.text === item.text && draft.style === item.style && sameDocRuns(draft.runs, paragraphRuns(item))) docsDrafts.delete(paragraphId)
   else docsDrafts.set(paragraphId, draft)
   docsMessage = ''
   $('#layers').innerHTML = docsOutline()
@@ -3287,12 +3435,14 @@ function writeDocsDraft(field, value) {
   const editor = $('#docs-text')
   if (editor) {
     editor.parentElement.dataset.style = draft.style
+    if (docsPreview) $('.docs-text-preview').innerHTML = formattedDocText(draft.text, draft.runs) || '<span class="docs-placeholder">¶</span>'
     sizeDocsEditor(editor)
   }
   syncDocsControls()
 }
 
 function focusDocsParagraph(id, editText = false) {
+  docsPreview = false
   paragraphId = id
   docsMessage = ''
   panels()
@@ -3322,26 +3472,35 @@ async function docsApply(changes, revision, after) {
 async function saveDocsParagraph(insert = false) {
   const id = paragraphId, draft = docsDrafts.get(id)
   if (!draft || draft.revision !== doc.revision || docsWorking || busy) return
-  const lines = draft.text.split(lineBreaks)
+  let offset = 0
+  const separators = draft.text.match(/\r\n?|\n/g) ?? []
+  const lines = draft.text.split(lineBreaks).map((text, index) => {
+    const end = offset + [...text].length
+    const runs = sliceDocRuns(draft.runs, offset, end, -offset)
+    offset = end + (separators[index]?.length ?? 0)
+    return {text, runs}
+  })
   const items = paragraphs()
   const item = items.find(item => item.id === id)
   const taken = new Set([...items.map(item => item.id), ...docsDrafts.keys()])
   const fail = message => { docsMessage = message; syncDocsControls() }
   if (items.length + lines.length - Number(Boolean(item)) > 4096) return fail('A document can contain up to 4,096 paragraphs.')
-  if (lines.some(line => /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(line))) return fail('Remove control characters before saving.')
-  if (lines.some(line => textBytes(line) > 65536)) return fail('Each paragraph can contain up to 64 KiB of text.')
+  if (lines.some(({text}) => /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text))) return fail('Remove control characters before saving.')
+  if (lines.some(({runs}) => runs.length > 2048)) return fail('Each paragraph can contain up to 2,048 formatted ranges.')
+  if (lines.some(({text}) => textBytes(text) > 65536)) return fail('Each paragraph can contain up to 64 KiB of text.')
   if (items.reduce((size, item) => item.id === id ? size : size + textBytes(item.text), 0)
-      + lines.reduce((size, line) => size + textBytes(line), 0) > docsMaxBytes) return fail('A document can contain up to 1 MiB of text.')
+      + lines.reduce((size, {text}) => size + textBytes(text), 0) > docsMaxBytes) return fail('A document can contain up to 1 MiB of text.')
   const first = item?.id ?? nextParagraphId(taken)
-  const changes = [{op: item ? 'set_paragraph' : 'add_paragraph', id: first, text: lines[0], style: draft.style}]
+  const changes = [{op: item ? 'set_paragraph' : 'add_paragraph', id: first, ...lines[0], style: draft.style}]
   let tail = first
-  for (const text of lines.slice(1)) {
+  for (const line of lines.slice(1)) {
     const next = nextParagraphId(taken)
-    changes.push({op: 'add_paragraph', id: next, after: tail, text, style: 'normal'})
+    changes.push({op: 'add_paragraph', id: next, after: tail, ...line, style: 'normal'})
     tail = next
   }
   await docsApply(changes, draft.revision, () => {
     docsDrafts.delete(id)
+    if (insert) docsPreview = false
     paragraphId = insert ? changes[1]?.id ?? first : first
   })
   if (mode === 'docs' && !docsDrafts.has(id)) {
@@ -3369,6 +3528,12 @@ async function docsAction(action, value, control) {
       if (matchMedia('(max-width: 640px)').matches) $('#inspector').classList.remove('show')
     }
     focusDocsParagraph(value, action === 'docs-edit' || compactOutline)
+  } else if (action === 'docs-format') {
+    formatDocsSelection(value, document.activeElement === $('#docs-text'))
+  } else if (action === 'docs-preview') {
+    docsPreview = !docsPreview
+    renderDocs()
+    if (!docsPreview) $('#docs-text')?.focus({preventScroll: true})
   } else if (action === 'docs-save') {
     await saveDocsParagraph()
   } else if (action === 'docs-discard') {
@@ -3379,11 +3544,14 @@ async function docsAction(action, value, control) {
     if (!draft) return
     const latest = paragraphs().find(item => item.id === paragraphId)
     if (latest) {
-      if (draft.text === draft.baseText) draft.text = latest.text
+      const text = draft.text === draft.baseText ? latest.text : draft.text
+      draft.runs = mergeDocRuns(draft, latest, text)
+      draft.text = text
+      draft.baseRuns = paragraphRuns(latest)
       if (draft.style === draft.baseStyle) draft.style = latest.style
       draft.baseText = latest.text
       draft.baseStyle = latest.style
-      if (draft.text === latest.text && draft.style === latest.style) docsDrafts.delete(paragraphId)
+      if (draft.text === latest.text && draft.style === latest.style && sameDocRuns(draft.runs, paragraphRuns(latest))) docsDrafts.delete(paragraphId)
     }
     draft.revision = doc.revision
     panels()
@@ -3466,6 +3634,14 @@ function docsStage() {
       <span id="docs-hint">Enter starts a new paragraph · Ctrl/⌘+S saves</span></div>
       <button type="button" data-action="docs-discard" id="docs-discard" hidden>Discard draft</button>
       <button type="button" class="cta" data-action="docs-save" id="docs-save">Save draft</button>
+    </div>
+    <div id="docs-format" role="group" aria-label="Inline formatting" hidden>
+      ${docsMarks.map((mark, index) => `<button type="button" data-action="docs-format:${mark}" aria-label="${docsMarkLabels[mark]}"
+        title="${docsMarkLabels[mark]} · ${['Ctrl/⌘+B', 'Ctrl/⌘+I', 'Ctrl/⌘+U', 'Alt+Shift+5'][index]}" aria-pressed="false"><span class="doc-${mark}">${['B', 'I', 'U', 'S'][index]}</span></button>`).join('')}
+      <button type="button" data-action="docs-format:clear" aria-label="Clear inline formatting" title="Clear inline formatting">Clear</button>
+      <span class="spacer"></span>
+      <small id="docs-format-hint" class="muted"></small>
+      <button type="button" id="docs-preview" data-action="docs-preview" aria-pressed="false">Preview</button>
     </div>
     <p id="docs-message" role="alert" hidden></p>
     <aside id="docs-conflict" hidden aria-label="Revision conflict">
@@ -6475,6 +6651,15 @@ document.addEventListener('keydown', event => {
       event.preventDefault()
       saveDocsParagraph()
       return
+    }
+    if (event.target.id === 'docs-text') {
+      const mark = primary && !event.altKey ? {b: 'bold', i: 'italic', u: 'underline'}[key]
+        : event.altKey && event.shiftKey && event.code === 'Digit5' ? 'strike' : null
+      if (mark) {
+        event.preventDefault()
+        formatDocsSelection(mark)
+        return
+      }
     }
     if (event.target.id === 'docs-text' && key === 'enter' && !event.shiftKey && !event.altKey) {
       event.preventDefault()

@@ -42,7 +42,7 @@ use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
 pub use bounds::Bounds;
 pub use docs::{DOCX_IMPORT_MAX_BYTES, TXT_IMPORT_MAX_BYTES};
-use docs::{Docs, ParagraphStyle};
+use docs::{Docs, Marks, ParagraphStyle, Run};
 use groups::{Group, Matrix};
 use path::PathData;
 pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
@@ -420,6 +420,8 @@ enum Change {
         style: ParagraphStyle,
         #[serde(default, deserialize_with = "present")]
         after: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        runs: Option<Vec<Run>>,
     },
     SetParagraph {
         id: String,
@@ -427,6 +429,23 @@ enum Change {
         text: Option<String>,
         #[serde(default, deserialize_with = "present")]
         style: Option<ParagraphStyle>,
+        #[serde(default, deserialize_with = "present")]
+        runs: Option<Vec<Run>>,
+    },
+    FormatText {
+        id: String,
+        start: usize,
+        end: usize,
+        #[serde(default, deserialize_with = "present")]
+        bold: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        italic: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        underline: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        strike: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        clear: Option<bool>,
     },
     RemoveParagraph {
         id: String,
@@ -546,6 +565,7 @@ impl Change {
             | Self::RemoveClip { .. }
             | Self::AddParagraph { .. }
             | Self::SetParagraph { .. }
+            | Self::FormatText { .. }
             | Self::RemoveParagraph { .. }
             | Self::MoveParagraph { .. }
             | Self::SetMesh(..)
@@ -1023,10 +1043,37 @@ impl Document {
                 text,
                 style,
                 after,
+                runs,
             } => {
-                self.add_paragraph(id, text, style, after.as_deref())?;
+                self.add_paragraph(id, text, style, after.as_deref(), runs.unwrap_or_default())?;
             }
-            Change::SetParagraph { id, text, style } => self.set_paragraph(&id, text, style)?,
+            Change::SetParagraph {
+                id,
+                text,
+                style,
+                runs,
+            } => self.set_paragraph(&id, text, style, runs)?,
+            Change::FormatText {
+                id,
+                start,
+                end,
+                bold,
+                italic,
+                underline,
+                strike,
+                clear,
+            } => self.format_text(
+                &id,
+                start,
+                end,
+                Marks {
+                    bold,
+                    italic,
+                    underline,
+                    strike,
+                },
+                clear,
+            )?,
             Change::RemoveParagraph { id } => self.remove_paragraph(&id)?,
             Change::MoveParagraph { id, index } => self.move_paragraph(&id, index)?,
             Change::SetMesh(patch) => self.set_mesh(patch)?,

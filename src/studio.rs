@@ -211,7 +211,9 @@ pub(super) fn help() -> Value {
             "export_docx":"GET [PROJECT_PREFIX]/export.docx?revision=N",
             "docx_media_type":DOCX,
             "maximum_docx_upload_bytes":DOCX_IMPORT_MAX_BYTES,
-            "docx_scope":crate::docs_cli::DOCX_SCOPE
+            "docx_scope":crate::docs_cli::DOCX_SCOPE,
+            "inline_formatting":crate::docs_cli::inline_format_help(),
+            "format_text":{"op":"format_text","id":"title","start":0,"end":5,"bold":true}
         },
         "photo_routes":{
             "import_ora":"POST /import-ora",

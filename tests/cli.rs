@@ -4319,12 +4319,7 @@ fn docs_docx_interchange_supports_files_pipes_and_format_override() {
     let fail = |args: &[&str]| workspace.workspace_fails("docs", args);
     let info = docs(&["describe", "import"]);
     assert_eq!(info["options"][0]["values"], json!(["txt", "docx"]));
-    assert!(
-        info["docx_scope"]
-            .as_str()
-            .unwrap()
-            .contains("Inline formatting")
-    );
+    assert!(info["docx_scope"].as_str().unwrap().contains("direct bold"));
     assert_eq!(
         docs(&["describe", "export"])["options"][0]["values"],
         json!(["txt", "md", "docx"])
@@ -6437,4 +6432,202 @@ fn audio_and_video_bounce_wav_depths_preserve_legacy_defaults_and_float_overs() 
         &["bounce", PROJECT, "over.wav", "--bit-depth", "24"],
     );
     assert_eq!(fs::read(workspace.0.join("over.wav")).unwrap(), float);
+}
+
+#[test]
+fn docs_inline_scalar_ranges_preserve_marks_through_text_edits_and_docx() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("docs", args);
+    let describe = docs(&["describe", "format-text"]);
+    assert_eq!(
+        describe["inline_formatting"]["marks"],
+        json!(["bold", "italic", "underline", "strike"])
+    );
+    assert_eq!(
+        describe["inline_formatting"]["maximum_runs_per_paragraph"],
+        2048
+    );
+    assert_eq!(
+        describe["inline_formatting"]["maximum_runs_per_document"],
+        16384
+    );
+    assert_eq!(describe["options"][0]["name"], "--start");
+    assert_eq!(
+        docs(&["help"])["commands"]["format-text"],
+        describe["syntax"]
+    );
+
+    docs(&["new", PROJECT]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "title",
+        "--text",
+        "A🏔éZ",
+        "--style",
+        "heading-1",
+        "--runs",
+        r#"[{"start":1,"end":2,"bold":true,"underline":false},{"start":2,"end":3,"bold":true,"underline":false}]"#,
+        "--if-revision",
+        "0",
+    ]);
+    let inspect = || docs(&["inspect", PROJECT, "title"]);
+    assert_eq!(
+        inspect()["runs"],
+        json!([{"start":1,"end":3,"bold":true,"underline":false}])
+    );
+
+    docs(&[
+        "format-text",
+        PROJECT,
+        "title",
+        "--start",
+        "2",
+        "--end",
+        "4",
+        "--italic",
+        "true",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(
+        inspect()["runs"],
+        json!([
+            {"start":1,"end":2,"bold":true,"underline":false},
+            {"start":2,"end":3,"bold":true,"underline":false,"italic":true},
+            {"start":3,"end":4,"italic":true}
+        ])
+    );
+    docs(&[
+        "set-paragraph",
+        PROJECT,
+        "title",
+        "--text",
+        "A🏔téZ",
+        "--if-revision",
+        "2",
+    ]);
+    let inherited = inspect();
+    assert_eq!(
+        inherited["runs"],
+        json!([
+            {"start":1,"end":3,"bold":true,"underline":false},
+            {"start":3,"end":4,"bold":true,"underline":false,"italic":true},
+            {"start":4,"end":5,"italic":true}
+        ])
+    );
+    docs(&[
+        "format-text",
+        PROJECT,
+        "title",
+        "--start",
+        "2",
+        "--end",
+        "4",
+        "--clear",
+        "true",
+        "--if-revision",
+        "3",
+    ]);
+    let cleared = inspect();
+    assert_eq!(
+        cleared["runs"],
+        json!([
+            {"start":1,"end":2,"bold":true,"underline":false},
+            {"start":4,"end":5,"italic":true}
+        ])
+    );
+    assert_eq!(cleared["style"], "heading-1");
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for flags in [
+        &["--start", "0", "--end", "1", "--clear", "false"][..],
+        &[
+            "--start", "0", "--end", "1", "--clear", "true", "--strike", "false",
+        ],
+        &["--start", "0", "--end", "1"],
+        &["--start", "0", "--end", "6", "--bold", "true"],
+        &["--start", "+0", "--end", "1", "--bold", "true"],
+        &["--start", "2", "--end", "2", "--bold", "true"],
+        &[
+            "--start",
+            "0",
+            "--end",
+            "1",
+            "--italic",
+            "true",
+            "--if-revision",
+            "3",
+        ],
+    ] {
+        let mut args = vec!["format-text", PROJECT, "title"];
+        args.extend_from_slice(flags);
+        fail(&args);
+    }
+    for invalid in [
+        "null",
+        "{}",
+        "[",
+        r#"[{"start":0,"end":2}]"#,
+        r#"[{"start":0,"end":2,"italic":true},{"start":1,"end":3,"bold":true}]"#,
+        r#"[{"start":0,"end":2,"emphasis":true}]"#,
+    ] {
+        fail(&["set-paragraph", PROJECT, "title", "--runs", invalid]);
+    }
+    fail(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"format_text","id":"title","start":0,"end":1,"strike":false},{"op":"format_text","id":"title","start":0,"end":6,"bold":true}]"#,
+    ]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let export = |format| {
+        let result = workspace
+            .workspace_command("docs", &["export", PROJECT, "-", "--format", format])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    assert_eq!(export("txt"), "A🏔téZ".as_bytes());
+    assert_eq!(export("md"), "# A🏔téZ\n".as_bytes());
+    fs::write(workspace.0.join("marked.docx"), export("docx")).unwrap();
+    docs(&["import", "reopen.json", "marked.docx"]);
+    let reopened = docs(&["inspect", "reopen.json", "p-1"]);
+    assert_eq!(reopened["text"], cleared["text"]);
+    assert_eq!(reopened["style"], cleared["style"]);
+    assert_eq!(reopened["runs"], cleared["runs"]);
+    docs(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(inspect(), inherited);
+    docs(&["redo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(inspect(), cleared);
+    docs(&[
+        "set-paragraph",
+        PROJECT,
+        "title",
+        "--runs",
+        r#"[{"start":0,"end":1,"strike":false}]"#,
+        "--if-revision",
+        "6",
+    ]);
+    assert_eq!(
+        inspect()["runs"],
+        json!([{"start":0,"end":1,"strike":false}])
+    );
+    docs(&[
+        "set-paragraph",
+        PROJECT,
+        "title",
+        "--runs",
+        "[]",
+        "--if-revision",
+        "7",
+    ]);
+    assert!(inspect().get("runs").is_none());
 }

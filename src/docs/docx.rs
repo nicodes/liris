@@ -3,8 +3,9 @@ use std::fmt::Write;
 use roxmltree::{Document as Xml, Node, ParsingOptions};
 
 use super::{
-    Docs, Document, MAX_PARAGRAPH_BYTES, MAX_PARAGRAPHS, Paragraph, ParagraphStyle,
-    TXT_IMPORT_MAX_BYTES, paragraph_limit, validate_text,
+    Docs, Document, MAX_DOCS_RUNS, MAX_PARAGRAPH_BYTES, MAX_PARAGRAPHS, Marks, Paragraph,
+    ParagraphStyle, Run, TXT_IMPORT_MAX_BYTES, check_limit, paragraph_limit, runs_limit,
+    validate_text,
 };
 
 mod package;
@@ -96,6 +97,7 @@ fn import_story(xml: &Xml<'_>) -> Result<Docs, String> {
     }
     let mut docs = Docs::default();
     let mut total = 0;
+    let mut total_runs = 0;
     let mut section = false;
     for child in elements(body) {
         let child = child?;
@@ -129,18 +131,19 @@ fn import_story(xml: &Xml<'_>) -> Result<Docs, String> {
             if docs.paragraphs.len() == MAX_PARAGRAPHS {
                 return Err(paragraph_limit());
             }
-            let (text, style) = import_paragraph(child, ns)?;
-            total += text.len();
+            let id = format!("p-{}", docs.paragraphs.len() + 1);
+            let paragraph = import_paragraph(child, ns, id)?;
+            total += paragraph.text.len();
+            total_runs += paragraph.runs.len();
+            if total_runs > MAX_DOCS_RUNS {
+                return Err(runs_limit());
+            }
             if total > TXT_IMPORT_MAX_BYTES {
                 return Err(format!(
                     "document text exceeds {TXT_IMPORT_MAX_BYTES} UTF-8 bytes"
                 ));
             }
-            docs.paragraphs.push(Paragraph {
-                id: format!("p-{}", docs.paragraphs.len() + 1),
-                text,
-                style,
-            });
+            docs.paragraphs.push(paragraph);
         } else {
             return Err(unsupported(child));
         }
@@ -148,21 +151,33 @@ fn import_story(xml: &Xml<'_>) -> Result<Docs, String> {
     Ok(docs)
 }
 
-fn import_paragraph(node: Node<'_, '_>, ns: &str) -> Result<(String, ParagraphStyle), String> {
+fn import_paragraph(node: Node<'_, '_>, ns: &str, id: String) -> Result<Paragraph, String> {
     let mut style = ParagraphStyle::Normal;
     let mut text = String::new();
+    let mut runs = Vec::new();
+    let mut end = 0;
     for (index, child) in elements(node).enumerate() {
         let child = child?;
         if index == 0 && child.has_tag_name((ns, "pPr")) {
             style = paragraph_style(child, ns)?;
         } else if child.has_tag_name((ns, "r")) {
-            import_run(child, ns, &mut text)?;
+            let previous_bytes = text.len();
+            let marks = import_run(child, ns, &mut text)?;
+            let start = end;
+            end += text[previous_bytes..].chars().count();
+            Run::append(&mut runs, start, end, marks);
+            check_limit(&runs)?;
         } else {
             return Err(unsupported(child));
         }
     }
     validate_text(&text)?;
-    Ok((text, style))
+    Ok(Paragraph {
+        id,
+        text,
+        style,
+        runs,
+    })
 }
 
 fn paragraph_style(node: Node<'_, '_>, ns: &str) -> Result<ParagraphStyle, String> {
@@ -254,11 +269,12 @@ const RUN_FORMAT: &[&str] = &[
     "snapToGrid",
 ];
 
-fn import_run(node: Node<'_, '_>, ns: &str, text: &mut String) -> Result<(), String> {
+fn import_run(node: Node<'_, '_>, ns: &str, text: &mut String) -> Result<Marks, String> {
+    let mut marks = Marks::default();
     for (index, child) in elements(node).enumerate() {
         let child = child?;
         if index == 0 && child.has_tag_name((ns, "rPr")) {
-            check_properties(child, ns, RUN_FORMAT)?;
+            marks = run_marks(child, ns)?;
         } else if child.has_tag_name((ns, "tab")) {
             require_leaf(child)?;
             append_text(text, "\t")?;
@@ -275,7 +291,45 @@ fn import_run(node: Node<'_, '_>, ns: &str, text: &mut String) -> Result<(), Str
             return Err(unsupported(child));
         }
     }
-    Ok(())
+    Ok(marks)
+}
+
+fn run_marks(node: Node<'_, '_>, ns: &str) -> Result<Marks, String> {
+    let mut marks = Marks::default();
+    for child in elements(node) {
+        let child = child?;
+        check_property(child, ns, RUN_FORMAT)?;
+        let property = child.tag_name().name();
+        let target = match property {
+            "b" => &mut marks.bold,
+            "i" => &mut marks.italic,
+            "u" => &mut marks.underline,
+            "strike" => &mut marks.strike,
+            _ => continue,
+        };
+        if target.is_some() {
+            return Err(format!("duplicate DOCX inline property {property}"));
+        }
+        let value = child.attribute((ns, "val"));
+        *target = Some(if property == "u" {
+            match value {
+                Some("single") => true,
+                Some("none") => false,
+                _ => return Err("unsupported DOCX underline; expected single or none".into()),
+            }
+        } else {
+            match value {
+                None | Some("1" | "true" | "on") => true,
+                Some("0" | "false" | "off") => false,
+                _ => {
+                    return Err(format!(
+                        "unsupported DOCX inline toggle value for {property}"
+                    ));
+                }
+            }
+        });
+    }
+    Ok(marks)
 }
 
 fn append_text(text: &mut String, part: &str) -> Result<(), String> {
@@ -335,23 +389,34 @@ fn document_xml(docs: &Docs) -> Result<String, String> {
             );
             nodes += 2;
         }
-        if !paragraph.text.is_empty() {
-            xml.push_str("<w:r>");
-            nodes += 1;
-            for (index, text) in paragraph.text.split('\t').enumerate() {
-                if index > 0 {
-                    xml.push_str("<w:tab/>");
-                    nodes += 1;
-                }
-                if !text.is_empty() {
-                    xml.push_str("<w:t xml:space=\"preserve\">");
-                    escape_xml_text(&mut xml, text)?;
-                    xml.push_str("</w:t>");
-                    nodes += 2;
-                }
-            }
-            xml.push_str("</w:r>");
+        let mut chars = paragraph
+            .text
+            .char_indices()
+            .map(|(byte, _)| byte)
+            .chain([paragraph.text.len()]);
+        let mut previous_scalar = 0;
+        let mut previous_byte = chars.next().unwrap_or(0);
+        for run in &paragraph.runs {
+            let start_byte = if run.start == previous_scalar {
+                previous_byte
+            } else {
+                chars
+                    .nth(run.start - previous_scalar - 1)
+                    .ok_or("invalid DOCX run start")?
+            };
+            let end_byte = chars
+                .nth(run.end - run.start - 1)
+                .ok_or("invalid DOCX run end")?;
+            nodes += write_run(
+                &mut xml,
+                &paragraph.text[previous_byte..start_byte],
+                Marks::default(),
+            )?;
+            nodes += write_run(&mut xml, &paragraph.text[start_byte..end_byte], run.marks())?;
+            previous_scalar = run.end;
+            previous_byte = end_byte;
         }
+        nodes += write_run(&mut xml, &paragraph.text[previous_byte..], Marks::default())?;
         xml.push_str("</w:p>");
         if xml.len() > MAX_STORY_XML || nodes > MAX_STORY_NODES as usize {
             return Err("DOCX paragraph markup exceeds the XML export limit".into());
@@ -362,6 +427,53 @@ fn document_xml(docs: &Docs) -> Result<String, String> {
         return Err("DOCX paragraph markup exceeds the XML export limit".into());
     }
     Ok(xml)
+}
+
+fn write_run(xml: &mut String, text: &str, marks: Marks) -> Result<usize, String> {
+    if text.is_empty() {
+        return Ok(0);
+    }
+    let mut nodes = 1;
+    xml.push_str("<w:r>");
+    if !marks.is_empty() {
+        xml.push_str("<w:rPr>");
+        nodes += 1;
+        // Follow WordprocessingML's conventional run property order.
+        for (tag, enabled) in [
+            ("b", marks.bold),
+            ("i", marks.italic),
+            ("strike", marks.strike),
+        ] {
+            if let Some(enabled) = enabled {
+                if enabled {
+                    let _ = write!(xml, "<w:{tag}/>");
+                } else {
+                    let _ = write!(xml, "<w:{tag} w:val=\"0\"/>");
+                }
+                nodes += 1;
+            }
+        }
+        if let Some(underline) = marks.underline {
+            let val = if underline { "single" } else { "none" };
+            let _ = write!(xml, "<w:u w:val=\"{val}\"/>");
+            nodes += 1;
+        }
+        xml.push_str("</w:rPr>");
+    }
+    for (index, text) in text.split('\t').enumerate() {
+        if index > 0 {
+            xml.push_str("<w:tab/>");
+            nodes += 1;
+        }
+        if !text.is_empty() {
+            xml.push_str("<w:t xml:space=\"preserve\">");
+            escape_xml_text(xml, text)?;
+            xml.push_str("</w:t>");
+            nodes += 2;
+        }
+    }
+    xml.push_str("</w:r>");
+    Ok(nodes)
 }
 
 fn escape_xml_text(xml: &mut String, text: &str) -> Result<(), String> {
@@ -598,5 +710,45 @@ mod tests {
                 .contains("oversized")
         );
         assert!(Document::from_docx(&vec![0; DOCX_IMPORT_MAX_BYTES + 1]).is_err());
+    }
+    #[test]
+    fn docx_round_trips_direct_inline_marks_and_inherited_gaps() {
+        let rich = concat!(
+            r#"<doc:p><doc:pPr><doc:pStyle doc:val="Heading2"/></doc:pPr>"#,
+            r#"<doc:r><doc:t xml:space="preserve"> </doc:t></doc:r>"#,
+            r#"<doc:r><doc:rPr><doc:b doc:val="off"/><doc:i/><doc:u doc:val="single"/><doc:strike doc:val="0"/></doc:rPr><doc:t>🏔</doc:t><doc:tab/></doc:r>"#,
+            r#"<doc:r><doc:rPr><doc:b doc:val="false"/><doc:i doc:val="on"/><doc:u doc:val="single"/><doc:strike doc:val="false"/></doc:rPr><doc:t>é</doc:t></doc:r>"#,
+            r#"<doc:r><doc:t xml:space="preserve"> &amp; </doc:t></doc:r>"#,
+            r#"<doc:r><doc:rPr><doc:b/><doc:u doc:val="none"/><doc:strike/></doc:rPr><doc:t>!</doc:t></doc:r></doc:p>"#,
+        );
+        let archive = original_docx(&story(rich, STRICT_WORD), None, CompressionMethod::Deflated);
+        let doc = Document::from_docx(&archive).unwrap();
+        assert_eq!(doc.export_txt().unwrap(), " 🏔\té & !");
+        assert_eq!(
+            doc.inspect()["docs"]["paragraphs"][0]["runs"],
+            json!([
+                {"start":1,"end":4,"bold":false,"italic":true,"underline":true,"strike":false},
+                {"start":7,"end":8,"bold":true,"underline":false,"strike":true}
+            ])
+        );
+        let bytes = doc.export_docx().unwrap();
+        let reopened = Document::from_docx(&bytes).unwrap();
+        assert_eq!(reopened.inspect(), doc.inspect());
+        assert_eq!(reopened.export_docx().unwrap(), bytes);
+    }
+
+    #[test]
+    fn docx_rejects_ambiguous_or_unsupported_inline_marks() {
+        for mark in [
+            r#"<doc:b/><doc:b doc:val="0"/>"#,
+            r#"<doc:u doc:val="double"/>"#,
+            r#"<doc:i doc:val="undefined"/>"#,
+        ] {
+            let body = format!(
+                "<doc:p><doc:r><doc:rPr>{mark}</doc:rPr><doc:t>word</doc:t></doc:r></doc:p>"
+            );
+            let archive = original_docx(&story(&body, WORD), None, CompressionMethod::Stored);
+            assert!(Document::from_docx(&archive).is_err(), "{mark}");
+        }
     }
 }

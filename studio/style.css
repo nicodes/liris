@@ -830,3 +830,18 @@ dialog button{background:#ffffff0d}
 #audio-bounce-info{font:11px var(--mono);color:var(--muted)}
 .wav-depth{display:grid;grid-template-columns:1fr minmax(0,1.5fr);gap:8px;align-items:center;font-size:11px;color:var(--muted)}
 .wav-depth select{width:100%;min-width:0;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:var(--input);color:var(--ink)}
+#docs-format{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:5px 12px;border-bottom:1px solid var(--line);background:var(--surface)}
+#docs-format button{min-width:30px;min-height:29px;padding:3px 8px;font-size:12px}
+#docs-format button[aria-pressed="true"]{background:var(--tint);color:var(--ink)}
+#docs-format button[aria-pressed="mixed"]{box-shadow:inset 0 -2px var(--accent)}
+#docs-format button[data-action^="docs-format:"] span{font:inherit}
+#docs-format button[data-action^="docs-format:"] .doc-bold,.doc-bold,#docs-saved-text[data-style^="heading-"]{font-weight:700}
+.doc-bold-off{font-weight:400}
+#docs-format button[data-action^="docs-format:"] .doc-italic,.doc-italic,#docs-saved-text[data-style="quote"]{font-style:italic}
+.doc-italic-off{font-style:normal}
+.doc-underline{text-decoration:underline}
+.doc-strike{text-decoration:line-through}
+.doc-underline.doc-strike{text-decoration:underline line-through}
+.docs-text-preview{white-space:pre-wrap;min-height:1.3em}
+#docs-format-hint{font-size:10px}
+@media(max-width:350px){#docs-format-hint{display:none}}

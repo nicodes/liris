@@ -313,15 +313,34 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 option("text", "paragraph-text", true),
                 style(),
                 option("after", "paragraph-id", false),
+                option("runs", "inline-runs-json-array", false),
             ],
-            "ID --text TEXT [--style STYLE] [--after OTHER_ID]",
+            "ID --text TEXT [--style STYLE] [--after OTHER_ID] [--runs JSON]",
             "story.json title --text 'Morning light' --style heading-1".into(),
         ),
         "set-paragraph" => (
             vec![paragraph()],
-            vec![option("text", "paragraph-text", false), style()],
-            "ID [--text TEXT] [--style STYLE]",
+            vec![
+                option("text", "paragraph-text", false),
+                style(),
+                option("runs", "inline-runs-json-array", false),
+            ],
+            "ID [--text TEXT] [--style STYLE] [--runs JSON]",
             "story.json title --text 'Morning at the lake'".into(),
+        ),
+        "format-text" => (
+            vec![paragraph()],
+            vec![
+                option("start", "unicode-scalar-offset", true),
+                option("end", "unicode-scalar-offset", true),
+                option("bold", "boolean", false),
+                option("italic", "boolean", false),
+                option("underline", "boolean", false),
+                option("strike", "boolean", false),
+                json!({"name":"--clear","type":"boolean","required":false,"values":[true]}),
+            ],
+            "ID --start N --end N [--bold BOOL] [--italic BOOL] [--underline BOOL] [--strike BOOL] or ID --start N --end N --clear true",
+            "story.json title --start 0 --end 5 --bold true".into(),
         ),
         "move-paragraph" => (
             vec![paragraph()],
@@ -832,6 +851,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "Defaults to signed 16-bit PCM. Select 24 for signed 24-bit PCM or 32f for IEEE float32. Float output preserves finite levels above full scale. Explicit --bit-depth adds a bit_depth string to file output metadata."
         );
     }
+    if matches!(verb, "add-paragraph" | "set-paragraph" | "format-text") {
+        description["inline_formatting"] = docs_cli::inline_format_help();
+    }
     match verb {
         "points" | "move-point" => {
             description["coordinates"] = json!(
@@ -1043,14 +1065,25 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "add-paragraph" => {
             description["behavior"] = json!(
-                "Appends a normal paragraph by default. Use --after to insert after an existing paragraph and --style to set its style."
+                "Appends a normal paragraph by default. Use --after to insert after an existing paragraph and --style to set its style. Use --runs JSON to supply direct formatting ranges."
             );
             description["batch_example"] = json!([{"op":"add_paragraph","id":"title","text":"Morning light","style":"heading-1"}]);
         }
         "set-paragraph" => {
-            description["behavior"] = json!("Changes the paragraph's text, style, or both.");
+            description["behavior"] = json!(
+                "Changes the paragraph text, style, or direct runs. --runs replaces the run list. Use [] to clear it. Text edits without --runs retain formatting on the unchanged prefix and suffix. Inserted text inherits the preceding character’s marks, or the first replaced character’s marks at the start."
+            );
             description["batch_example"] =
                 json!([{"op":"set_paragraph","id":"title","text":"Morning at the lake"}]);
+        }
+        "format-text" => {
+            description["behavior"] = json!(
+                "Changes the specified direct marks in the half-open range. Use --clear true by itself to restore inherited formatting on that range. An edit requires at least one mark or --clear true."
+            );
+            description["mutually_exclusive"] =
+                json!({"--clear":["--bold","--italic","--underline","--strike"]});
+            description["batch_example"] =
+                json!([{"op":"format_text","id":"title","start":0,"end":5,"bold":true}]);
         }
         "move-paragraph" => {
             description["behavior"] = json!("Moves a paragraph to its zero-based final index.");
@@ -1061,7 +1094,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "export" if workspace == Workspace::Docs => {
             description["behavior"] = json!(
-                "Writes UTF-8 text with CRLF line endings, styled Markdown with LF line endings, or a DOCX package. Use - for raw bytes on stdout. File output refuses existing destinations."
+                "Writes UTF-8 text with CRLF line endings, paragraph-style Markdown with LF line endings, or a DOCX package with supported inline formatting. TXT and Markdown omit direct inline marks. Use - for raw bytes on stdout. File output refuses existing destinations."
             );
             description["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
             description["examples"] = json!([
@@ -1303,6 +1336,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_clip",
                 "add_paragraph",
                 "set_paragraph",
+                "format_text",
                 "move_paragraph",
                 "remove_paragraph",
                 "set_mesh",
@@ -1416,8 +1450,9 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Docs {
         help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
+        help["inline_formatting"] = docs_cli::inline_format_help();
         help["paragraph_options"] = json!(
-            "Use paragraph IDs to inspect, insert, edit, move, or remove text. Export to TXT, Markdown, or DOCX."
+            "Use paragraph IDs to inspect, insert, edit, move, or remove text. Use format-text to edit direct marks in a character range. Export to TXT, Markdown, or DOCX."
         );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Audio {
@@ -1651,6 +1686,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("add-paragraph" | "set-paragraph", [id, flags @ ..]) => {
             docs_cli::paragraph_fields(id, flags, op == "add-paragraph")?
         }
+        ("format-text", [id, flags @ ..]) => docs_cli::format_fields(id, flags)?,
         ("move-paragraph", [id, flag, index]) if flag == "--index" => {
             json!({"id":id,"index":docs_cli::paragraph_index(index)?})
         }
@@ -1933,6 +1969,7 @@ fn run() -> Result<Option<Value>> {
             | "fit-board"
             | "add-paragraph"
             | "set-paragraph"
+            | "format-text"
             | "set-texture"
             | "export-texture"
     ) {
