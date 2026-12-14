@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5e81feaae9ff21cd0cf6925d5eb1c8ce004537d02a25351c62bd2feb28da1578 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 24efb2384f371606f2b78d318b0978d139407e41f5a0ca508130d0d51272a7be -->
 
 # Liris
 
@@ -600,6 +600,30 @@ liris docs export scene.json - --format txt
 TXT import reads UTF-8 and assigns IDs starting at `p-1`. Each line becomes a paragraph, including blank lines and a final empty line after a newline. TXT export uses CRLF line endings and drops styles. Markdown includes headings and quotations, escapes formatting characters and skips empty paragraphs. Keep the project file to preserve IDs, styles and history. Use `-` to read TXT from standard input or write an export to standard output.
 
 Each project accepts up to 4,096 paragraphs, 64 KiB per paragraph and 1 MiB of UTF-8 paragraph text in total. TXT imports are limited to 1 MiB including line endings.
+
+### Calculate an order in Sheets
+
+Open **Docs → Sheets** and choose **New sheet**. Select a cell and type, or double-click to edit its saved input in the formula bar. Enter saves and moves down, Tab moves right, Alt+Enter inserts a line break and Escape discards the selected draft. Type a cell or range such as `B2:C3` in the address box to jump there. Paste tab-separated rows into the grid to update a block in one edit. If another writer saves first, review the saved input before applying your draft.
+
+```sh
+liris docs new supplies.json
+liris docs add-sheet supplies.json orders --name 'Orders'
+liris docs set-range supplies.json orders A1 --values '[["Item","Units","Price","Total"],["Tea",3,2.25,"=B2*C2"],["Coffee",2,4.5,"=B3*C3"],["Total",null,null,"=SUM(D2:D3)"]]'
+liris docs set-cell supplies.json orders F2 --input '=SEQUENCE(B2,2,10,2)'
+liris docs set-cell supplies.json orders H2 --input '=SUM(F2#)'
+liris docs read-range supplies.json orders A1:H4
+liris docs set-cell supplies.json orders B2 --input 4 --if-revision 4
+liris docs read-range supplies.json orders D2:H5
+liris docs clear-range supplies.json orders F2:H5
+liris docs rename-sheet supplies.json orders --name 'Café orders'
+liris docs inspect supplies.json
+```
+
+The initial total in D4 is 15.75. The formula in F2 fills three rows and two columns with even numbers starting at 10. H2 sums that entire range using `F2#`. Changing B2 to 4 updates D4 to 18 and expands the range through G5. H2 changes from 90 to 136. Entering a value inside the output blocks the array with `#SPILL!`. Clear the blocking cell to restore it.
+
+Use stable sheet IDs in commands. `read-range` returns a revision and rectangular rows with `null` for empty cells. `docs inspect` lists populated cells by address in `docs.sheets`. Each saved input has a calculated `value` or an `error`. An array's first cell reports `spill_range`, and the other cells have `spill_from` instead of an input. For batch writes, pass a rectangular JSON array to `--values` or read it from stdin with `--values -`. An empty string or JSON null clears a cell. Prefix text with an apostrophe to keep a literal such as `001` or `=A1`.
+
+Formulas support same-sheet A1 references, ranges, arithmetic, comparisons, concatenation with `&`, `SUM`, `MIN`, `MAX`, `COUNT`, `AVERAGE`, `IF`, `IFERROR` and `SEQUENCE`. The document can hold 16 sheets with addresses from A1 through IV65536. Each read or edit spans up to 16,384 cells. All sheets together can hold 16,384 populated cells including array outputs, with 4,096 UTF-8 bytes per input and 1 MiB each for total input and calculated text. Calculation depth and work are bounded. Sheets share project history with paragraphs and artwork. TXT, Markdown and DOCX exports contain only the paragraphs.
 
 ### Format part of a paragraph
 

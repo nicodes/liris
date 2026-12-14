@@ -47,8 +47,11 @@ pub use audio::{
 use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
 pub use bounds::Bounds;
-pub use docs::{DOCX_IMPORT_MAX_BYTES, TXT_IMPORT_MAX_BYTES};
-use docs::{Docs, Marks, ParagraphStyle, Run};
+pub use docs::{
+    DOCX_IMPORT_MAX_BYTES, GRID_MAX_CELLS, GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS,
+    GRID_MAX_SHEETS, GRID_MAX_TOTAL_INPUT_BYTES, TXT_IMPORT_MAX_BYTES,
+};
+use docs::{Docs, GridInput, Marks, ParagraphStyle, Run};
 use groups::{Group, Matrix};
 pub use jpeg_render::{JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES};
 use path::PathData;
@@ -458,6 +461,32 @@ enum Change {
     RemoveClip {
         id: String,
     },
+    AddSheet {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+    },
+    RenameSheet {
+        id: String,
+        name: String,
+    },
+    RemoveSheet {
+        id: String,
+    },
+    SetCell {
+        sheet: String,
+        cell: String,
+        input: String,
+    },
+    SetRange {
+        sheet: String,
+        start: String,
+        values: Vec<Vec<GridInput>>,
+    },
+    ClearRange {
+        sheet: String,
+        range: String,
+    },
     AddParagraph {
         id: String,
         text: String,
@@ -620,6 +649,12 @@ impl Change {
             | Self::FadeClip { .. }
             | Self::SplitClip { .. }
             | Self::RemoveClip { .. }
+            | Self::AddSheet { .. }
+            | Self::RenameSheet { .. }
+            | Self::RemoveSheet { .. }
+            | Self::SetCell { .. }
+            | Self::SetRange { .. }
+            | Self::ClearRange { .. }
             | Self::AddParagraph { .. }
             | Self::SetParagraph { .. }
             | Self::FormatText { .. }
@@ -750,8 +785,9 @@ impl Document {
         }
         candidate.validate_timeline()?;
         candidate.validate_dash_work()?;
-        if let Some(docs) = &candidate.docs {
+        if let Some(docs) = &mut candidate.docs {
             docs.validate()?;
+            docs.calculate_grid()?;
         }
         candidate.assets = candidate
             .assets
@@ -809,6 +845,9 @@ impl Document {
         if let Some(tiles) = self.sculpt.as_ref().and_then(Sculpt::material_tiles) {
             state["sculpt"]["material_tiles"] =
                 serde_json::to_value(tiles).expect("Sculpt tiles are JSON serializable");
+        }
+        if let Some(sheets) = self.docs.as_ref().and_then(Docs::grid_inspection) {
+            state["docs"]["sheets"] = sheets;
         }
         for (index, layer) in self.layers.iter().enumerate() {
             if layer.empty_path_text() {
@@ -1133,6 +1172,16 @@ impl Document {
             } => self.fade_clip(&id, side, length, shape)?,
             Change::SplitClip { id, new_id, at } => self.split_clip(&id, new_id, at)?,
             Change::RemoveClip { id } => self.remove_clip(&id)?,
+            Change::AddSheet { id, name } => self.add_sheet(id, name)?,
+            Change::RenameSheet { id, name } => self.rename_sheet(&id, name)?,
+            Change::RemoveSheet { id } => self.remove_sheet(&id)?,
+            Change::SetCell { sheet, cell, input } => self.set_cell(&sheet, &cell, input)?,
+            Change::SetRange {
+                sheet,
+                start,
+                values,
+            } => self.set_range(&sheet, &start, values)?,
+            Change::ClearRange { sheet, range } => self.clear_range(&sheet, &range)?,
             Change::AddParagraph {
                 id,
                 text,

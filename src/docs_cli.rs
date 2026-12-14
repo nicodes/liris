@@ -4,7 +4,11 @@ use std::{
     path::Path,
 };
 
-use liris::{DOCX_IMPORT_MAX_BYTES, Document, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES};
+use liris::{
+    DOCX_IMPORT_MAX_BYTES, Document, GRID_MAX_CELLS, GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES,
+    GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_TOTAL_INPUT_BYTES, ProjectFile, Snapshot,
+    TXT_IMPORT_MAX_BYTES,
+};
 use serde_json::{Value, json};
 
 use crate::Result;
@@ -18,6 +22,13 @@ pub(super) const VERBS: &[&str] = &[
     "format-text",
     "move-paragraph",
     "remove-paragraph",
+    "add-sheet",
+    "rename-sheet",
+    "remove-sheet",
+    "set-cell",
+    "set-range",
+    "clear-range",
+    "read-range",
     "export",
     "apply",
     "undo",
@@ -43,6 +54,61 @@ pub(super) fn inline_format_help() -> Value {
 
 pub(super) const STYLES: &[&str] = &["normal", "heading-1", "heading-2", "heading-3", "quote"];
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"add_paragraph","id":"title","text":"Morning light","style":"heading-1"},{"op":"add_paragraph","id":"opening","text":"The ridge glows.","after":"title"}]"#;
+
+pub(super) fn spreadsheet_help() -> Value {
+    json!({
+        "grid":"A1:IV65536",
+        "maximum_columns":GRID_MAX_COLUMNS,
+        "maximum_rows":GRID_MAX_ROWS,
+        "maximum_sheets":GRID_MAX_SHEETS,
+        "maximum_populated_or_spill_cells":GRID_MAX_CELLS,
+        "maximum_cells_per_range":GRID_MAX_CELLS,
+        "maximum_cell_input_utf8_bytes":GRID_MAX_INPUT_BYTES,
+        "maximum_total_input_utf8_bytes":GRID_MAX_TOTAL_INPUT_BYTES,
+        "input":"Use strings for text, numbers, booleans or formulas beginning with =. Prefix an apostrophe to force literal text, including a leading = or another apostrophe. An empty string clears a cell. Accepted range values are strings, numbers, booleans and null.",
+        "functions":["SUM","AVERAGE","MIN","MAX","COUNT","IF","IFERROR","SEQUENCE"],
+        "references":"Use A1 references within the current sheet. Formulas also accept absolute $ references. Use A1# to refer to a spill range.",
+        "computed_values":"Inspect docs.sheets to find sheets and their sparse cell maps. Use read-range for rectangular rows with null for blank cells. The range limit counts every cell in the rectangle, including blanks. Computed errors have null value and an error code. Spill children have spill_from and omit input."
+    })
+}
+
+pub(super) fn sheet_change(verb: &str, args: &[String]) -> Result<Value> {
+    match (verb, args) {
+        ("add-sheet" | "remove-sheet", [id]) => Ok(json!({"id":id})),
+        ("add-sheet" | "rename-sheet", [id, flag, name]) if flag == "--name" => {
+            Ok(json!({"id":id,"name":name}))
+        }
+        ("set-cell", [sheet, cell, flag, input]) if flag == "--input" => {
+            Ok(json!({"sheet":sheet,"cell":cell,"input":input}))
+        }
+        ("set-range", [sheet, start, flag, values]) if flag == "--values" => {
+            let stdin;
+            let source = if values == "-" {
+                stdin = crate::data(io::stdin().lock())?;
+                stdin.as_slice()
+            } else {
+                values.as_bytes()
+            };
+            let values: Value = serde_json::from_slice(source)
+                .map_err(|error| format!("Invalid --values JSON: {error}"))?;
+            if !values.is_array() {
+                return Err("--values requires a rectangular JSON array of rows".into());
+            }
+            Ok(json!({"sheet":sheet,"start":start,"values":values}))
+        }
+        ("clear-range", [sheet, range]) => Ok(json!({"sheet":sheet,"range":range})),
+        _ => Err(format!("Invalid arguments. Run liris docs {verb} --help")),
+    }
+}
+
+pub(super) fn read_range(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let [sheet, range] = args else {
+        return Err("Expected liris docs read-range PROJECT SHEET RANGE".into());
+    };
+    let mut result = snapshot.document.sheet_range(sheet, range)?;
+    result["revision"] = json!(snapshot.revision);
+    Ok(result)
+}
 
 pub(super) fn new(args: &[String]) -> Result<Document> {
     if !args.is_empty() {

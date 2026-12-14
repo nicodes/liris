@@ -316,6 +316,36 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "[ID]",
             "story.json p-1".into(),
         ),
+        "add-sheet" | "rename-sheet" => (
+            vec![argument("id", "sheet-id", true)],
+            vec![option("name", "sheet-name", verb == "rename-sheet")],
+            if verb == "rename-sheet" { "ID --name NAME" } else { "ID [--name NAME]" },
+            "story.json budget --name 'Trip budget'".into(),
+        ),
+        "remove-sheet" => (
+            vec![argument("id", "sheet-id", true)],
+            vec![],
+            "ID",
+            "story.json budget".into(),
+        ),
+        "set-cell" => (
+            vec![argument("sheet", "sheet-id", true), argument("cell", "cell-address", true)],
+            vec![option("input", "cell-input-string", true)],
+            "SHEET CELL --input TEXT",
+            "story.json budget D2 --input '=B2*C2'".into(),
+        ),
+        "set-range" => (
+            vec![argument("sheet", "sheet-id", true), argument("start", "cell-address", true)],
+            vec![option("values", "cell-rows-json-or-stdin", true)],
+            "SHEET START --values JSON|-",
+            "story.json budget A1 --values '[[\"Item\",\"Qty\"],[\"Pass\",3]]'".into(),
+        ),
+        "clear-range" | "read-range" => (
+            vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
+            vec![],
+            "SHEET RANGE",
+            "story.json budget A1:D4".into(),
+        ),
         "add-paragraph" => (
             vec![argument("id", "new-paragraph-id", true)],
             vec![
@@ -896,6 +926,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "sample"
             | "bounce"
             | "boards"
+            | "read-range"
             | "describe"
             | "help"
     ) {
@@ -1280,6 +1311,43 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["batch_example"] =
                 json!([{"op":"set_paragraph","id":"title","text":"Morning at the lake"}]);
         }
+        "add-sheet" | "rename-sheet" | "remove-sheet" | "set-cell" | "set-range"
+        | "clear-range" | "read-range" => {
+            description["spreadsheet"] = docs_cli::spreadsheet_help();
+            match verb {
+                "add-sheet" => {
+                    description["behavior"] = json!(
+                        "Creates a sheet in the shared project. The display name defaults to its stable ID."
+                    );
+                    description["batch_example"] =
+                        json!([{"op":"add_sheet","id":"budget","name":"Trip budget"}]);
+                }
+                "rename-sheet" => {
+                    description["batch_example"] =
+                        json!([{"op":"rename_sheet","id":"budget","name":"Final budget"}]);
+                }
+                "remove-sheet" => {
+                    description["batch_example"] = json!([{"op":"remove_sheet","id":"budget"}]);
+                }
+                "set-cell" => {
+                    description["batch_example"] =
+                        json!([{"op":"set_cell","sheet":"budget","cell":"D2","input":"=B2*C2"}]);
+                }
+                "set-range" => {
+                    description["behavior"] = json!(
+                        "Writes a rectangular matrix starting at the address supplied. Use --values - for JSON on stdin. Null or empty strings clear cells."
+                    );
+                    description["batch_example"] = json!([{"op":"set_range","sheet":"budget","start":"A1","values":[["Item","Qty"],["Pass",3]]}]);
+                }
+                "clear-range" => {
+                    description["batch_example"] =
+                        json!([{"op":"clear_range","sheet":"budget","range":"A1:D4"}]);
+                }
+                _ => {
+                    description["response"] = json!({"revision":"integer","sheet":"sheet-id","range":"cell-range","rows":[["cell-object-or-null"]]});
+                }
+            }
+        }
         "format-text" => {
             description["behavior"] = json!(
                 "Changes the specified direct marks in the half-open range. Use --clear true by itself to restore inherited formatting on that range. An edit requires at least one mark or --clear true."
@@ -1581,6 +1649,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "format_text",
                 "move_paragraph",
                 "remove_paragraph",
+                "add_sheet",
+                "rename_sheet",
+                "remove_sheet",
+                "set_cell",
+                "set_range",
+                "clear_range",
                 "set_mesh",
                 "remove_mesh",
                 "remove_texture"
@@ -1698,6 +1772,7 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Docs {
         help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
         help["inline_formatting"] = docs_cli::inline_format_help();
+        help["spreadsheet"] = docs_cli::spreadsheet_help();
         help["paragraph_options"] = json!(
             "Use paragraph IDs to inspect, insert, edit, move, or remove text. Use format-text to edit direct marks in a character range. Export to TXT, Markdown, or DOCX."
         );
@@ -1939,6 +2014,11 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             properties["id"] = json!(id);
             properties
         }
+        (
+            "add-sheet" | "rename-sheet" | "remove-sheet" | "set-cell" | "set-range"
+            | "clear-range",
+            _,
+        ) => docs_cli::sheet_change(op, a)?,
         ("add-paragraph" | "set-paragraph", [id, flags @ ..]) => {
             docs_cli::paragraph_fields(id, flags, op == "add-paragraph")?
         }
@@ -2256,6 +2336,10 @@ fn run() -> Result<Option<Value>> {
         (arrange_cli::option_start(&input)..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
+    } else if matches!(op.as_str(), "set-cell" | "set-range") {
+        (2..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
     } else if matches!(
         op.as_str(),
         "set"
@@ -2265,6 +2349,8 @@ fn run() -> Result<Option<Value>> {
             | "fit-board"
             | "add-paragraph"
             | "set-paragraph"
+            | "add-sheet"
+            | "rename-sheet"
             | "format-text"
             | "paint"
             | "clone"
@@ -2315,6 +2401,7 @@ fn run() -> Result<Option<Value>> {
             | "sample"
             | "bounce"
             | "boards"
+            | "read-range"
     );
     let creates_project = matches!(op.as_str(), "new" | "import");
     if expected.is_some() && (read_only || creates_project) {
@@ -2366,6 +2453,9 @@ fn run() -> Result<Option<Value>> {
     if read_only {
         let snapshot = project.read().map_err(|e| e.to_string())?;
         let revision = snapshot.revision;
+        if op == "read-range" {
+            return docs_cli::read_range(&snapshot, args).map(Some);
+        }
         if op == "bounce" {
             return if workspace == Workspace::Video {
                 video::bounce(&snapshot, args)

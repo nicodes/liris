@@ -242,6 +242,14 @@ pub(super) fn help() -> Value {
             "maximum_upload_bytes":OBJ_IMPORT_MAX_BYTES,
             "scope":crate::sculpt_cli::SCOPE
         },
+        "spreadsheet_edits":{
+            "route":"POST [PROJECT_PREFIX]/apply",
+            "state":"GET [PROJECT_PREFIX]/state",
+            "capabilities":crate::docs_cli::spreadsheet_help(),
+            "add_example":{"op":"add_sheet","id":"budget","name":"Trip budget"},
+            "set_example":{"op":"set_cell","sheet":"budget","cell":"D2","input":"=B2*C2"},
+            "range_example":{"op":"set_range","sheet":"budget","start":"A1","values":[["Item","Qty"],["Pass",3]]}
+        },
         "docs_routes":{
             "import":"POST /import-txt",
             "text":"GET [PROJECT_PREFIX]/export.txt?revision=N",

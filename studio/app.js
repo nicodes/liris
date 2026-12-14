@@ -59,6 +59,11 @@ function fragment() {
 function boardHash(targetMode = mode, id) {
   const params = new URLSearchParams({workspace: targetMode})
   if (id) params.set('board', id)
+  if (targetMode === 'docs' && docsView === 'sheets') {
+    params.set('view', 'sheets')
+    if (sheetId) params.set('sheet', sheetId)
+    params.set('cell', sheetAddress(sheetActive))
+  }
   return '#' + params
 }
 
@@ -128,8 +133,13 @@ function changeView(nextMode, nextId, method) {
 const restoreView = () => {
   if (!doc) return
   const next = fragment()
+  if (next.mode === 'docs') restoreSheetRoute()
   if (mode !== next.mode || activeBoard().id !== (next.id || artboards()[0].id)) {
     changeView(next.mode, next.id)
+  } else if (mode === 'docs') {
+    syncSheetsWorkspace()
+    panels()
+    if (docsView === 'sheets') revealSheetCell()
   }
 }
 window.addEventListener('hashchange', restoreView)
@@ -281,7 +291,7 @@ function mount() {
         <li data-workspace="video"><button type="button" data-action="workspace:video"><strong>Video</strong><span class="workspace-status"></span></button><p>Animate layer position and opacity</p></li>
         <li data-workspace="audio"><button type="button" data-action="workspace:audio"><strong>Audio</strong><span class="workspace-status"></span></button><p>Arrange, trim, and mix WAV clips</p></li>
         <li data-workspace="sculpt"><button type="button" data-action="workspace:sculpt"><strong>Sculpt</strong><span class="workspace-status"></span></button><p>Inspect, transform and export 3D meshes</p></li>
-        <li data-workspace="docs"><button type="button" data-action="workspace:docs"><strong>Docs</strong><span class="workspace-status"></span></button><p>Write and organize styled paragraphs</p></li>
+        <li data-workspace="docs"><button type="button" data-action="workspace:docs"><strong>Docs</strong><span class="workspace-status"></span></button><p>Write documents and edit spreadsheets</p></li>
       </ul>
     </section>
     <span class="breadcrumb muted">${icon('chevron-right')}</span>
@@ -469,6 +479,7 @@ function mount() {
   setupPhotoBrush()
   setupNewRaster()
   setupType()
+  setupSheets()
   const menu = $('#project-menu')
   menu.addEventListener('beforetoggle', event => {
     if (event.newState === 'open') loadProjects()
@@ -2024,7 +2035,8 @@ function syncWorkspace() {
   $('#layers').setAttribute('aria-label', mode === 'canvas' ? 'Artboards' : audio ? 'Audio clips' : docs ? 'Document outline' : sculpt ? 'Mesh geometry' : 'Layers')
   $('#audio-stage').hidden = !audio
   $('#audio-bounce').hidden = !audio
-  $('#docs-stage').hidden = $('#docs-export').hidden = !docs
+  $('#docs-stage').hidden = !docs
+  syncSheetsWorkspace()
   $('#sculpt-stage').hidden = $('#sculpt-exports').hidden = !sculpt
   $('#stage').hidden = audio || docs || sculpt
   $('#artwork-zoom').hidden = audio || docs || sculpt
@@ -4780,7 +4792,7 @@ async function docsAction(action, value, control) {
     }
     return
   }
-  if (mode !== 'docs' || docsWorking || busy) return
+  if (mode !== 'docs' || docsView !== 'document' || docsWorking || busy) return
   if (action === 'docs-select' || action === 'docs-edit') {
     const compactOutline = control.closest('#inspector') && tab === 'layers'
     if (compactOutline) {
@@ -4855,7 +4867,7 @@ async function importDocs(event) {
       headers: {'Content-Type': isDocx ? docxMime : 'text/plain', 'X-Liris-Filename': encodeURIComponent(file.name)},
       body: file})
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
-    location.assign(created.url + boardHash('docs'))
+    location.assign(created.url + '#workspace=docs')
   } catch (error) {
     say(error.message)
   } finally {
@@ -4887,8 +4899,716 @@ async function downloadDocs(format) {
   }
 }
 
+const sheetColumns = 256, sheetRows = 65_536
+const sheetCellWidth = 118, sheetCellHeight = 28, sheetRowHead = 47
+const sheetRangeLimit = 16_384, sheetInputLimit = 4096
+const sheetDrafts = new Map(), sheetPositions = new Map()
+let docsView = 'document', sheetId = '', sheetActive = [0, 0], sheetAnchor = [0, 0]
+let sheetWorking = false, sheetMessage = '', sheetDialogTarget, sheetPasteTarget, sheetGridFrame = 0
+
+const workbookSheets = () => doc.docs?.sheets ?? []
+const currentSheet = () => workbookSheets().find(sheet => sheet.id === sheetId)
+const sheetColumnName = index => index < 26 ? String.fromCharCode(65 + index)
+  : String.fromCharCode(64 + Math.floor(index / 26), 65 + index % 26)
+const sheetAddress = ([column, row]) => sheetColumnName(column) + (row + 1)
+const sameCell = (a, b) => a[0] === b[0] && a[1] === b[1]
+
+function parseSheetAddress(value) {
+  const match = /^([A-Z]{1,2})([1-9]\d{0,4})$/i.exec(value.trim())
+  if (!match) return null
+  let column = 0
+  for (const letter of match[1].toUpperCase()) column = column * 26 + letter.charCodeAt(0) - 64
+  const row = Number(match[2])
+  return column <= sheetColumns && row <= sheetRows ? [column - 1, row - 1] : null
+}
+
+function sheetBounds() {
+  const [ax, ay] = sheetAnchor, [bx, by] = sheetActive
+  return {left: Math.min(ax, bx), top: Math.min(ay, by), right: Math.max(ax, bx), bottom: Math.max(ay, by)}
+}
+
+function selectedSheetRange() {
+  const {left, top, right, bottom} = sheetBounds()
+  const start = sheetAddress([left, top]), end = sheetAddress([right, bottom])
+  return start === end ? start : `${start}:${end}`
+}
+
+const sheetCell = (sheet, address) => sheet?.cells?.[address]
+const sheetDraftKey = (id, address) => `${id}:${address}`
+const selectedSheetDraft = () => sheetDrafts.get(sheetDraftKey(sheetId, sheetAddress(sheetActive)))
+
+function restoreSheetRoute() {
+  const params = new URLSearchParams(location.hash.slice(1))
+  docsView = params.get('view') === 'sheets' ? 'sheets' : 'document'
+  if (docsView === 'sheets') {
+    sheetId = params.get('sheet') || ''
+    sheetActive = parseSheetAddress(params.get('cell') || '') ?? [0, 0]
+    sheetAnchor = sheetActive
+    if (sheetId) sheetPositions.set(sheetId, {active: sheetActive, anchor: sheetAnchor})
+  }
+}
+
+function sheetStage() {
+  return `<div id="sheets-stage" aria-label="Workbook" hidden>
+    <div id="sheet-toolbar">
+      <label for="sheet-address" class="sheet-sr">Cell or range address</label>
+      <input id="sheet-address" value="A1" type="text" title="Enter a cell or range address" spellcheck="false" autocapitalize="characters">
+      <label for="sheet-formula" class="sheet-fx" title="Cell input">ƒx<span class="sheet-sr">Cell input</span></label>
+      <textarea id="sheet-formula" rows="1" placeholder="Enter a value or formula" title="Enter commits · Alt+Enter inserts a line break" spellcheck="false" autocomplete="off"></textarea>
+      <button type="button" id="sheet-commit" data-action="sheet-commit" title="Save cell (Enter)" aria-label="Save cell">${icon('check')}<span>Apply</span></button>
+      <button type="button" id="sheet-open-paste" data-action="sheet-paste" title="Paste cells" aria-label="Paste cells">${icon('clipboard')}</button>
+    </div>
+    <div id="sheet-notice" hidden>
+      <p id="sheet-message" role="status"></p>
+      <button type="button" id="sheet-review" data-action="sheet-review" hidden>Use current revision</button>
+      <button type="button" id="sheet-discard" data-action="sheet-discard" hidden>Discard draft</button>
+    </div>
+    <details id="sheet-recovery" hidden>
+      <summary>Drafts from removed sheets</summary>
+      <label class="sheet-sr" for="sheet-recovery-input">Unsaved cell inputs from removed sheets</label>
+      <textarea id="sheet-recovery-input" readonly rows="3"></textarea>
+      <button type="button" data-action="sheet-discard-removed">Discard these drafts</button>
+    </details>
+    <div id="sheet-empty" hidden>
+      <div>${icon('grid-2x2')}<h2>Start a worksheet</h2>
+      <p>Enter values, formulas, or paste a range from another sheet.</p>
+      <button type="button" class="cta" data-action="sheet-add">${icon('plus')}New sheet</button></div>
+    </div>
+    <div id="sheet-grid" role="grid" aria-label="Worksheet cells" aria-rowcount="${sheetRows + 1}" aria-colcount="${sheetColumns + 1}"
+      aria-multiselectable="true" tabindex="0">
+      <div id="sheet-plane" role="presentation" style="width:${sheetRowHead + sheetColumns * sheetCellWidth}px;height:${(sheetRows + 1) * sheetCellHeight}px">
+        <div id="sheet-cells" role="presentation"></div>
+        <div id="sheet-rows" role="presentation"></div>
+        <div id="sheet-columns" role="row" aria-rowindex="1"></div>
+        <div class="sheet-corner" aria-hidden="true"></div>
+      </div>
+    </div>
+    <footer id="sheet-footer">
+      <div id="sheet-tabs" role="group" aria-label="Worksheets"></div>
+      <div id="sheet-actions" role="group" aria-label="Manage sheets">
+        <button type="button" data-action="sheet-add" aria-label="Add sheet" title="Add sheet">${icon('plus')}</button>
+        <button type="button" data-action="sheet-rename" aria-label="Rename sheet" title="Rename sheet">${icon('pencil')}</button>
+        <button type="button" data-action="sheet-remove" aria-label="Remove sheet" title="Remove sheet">${icon('trash-2')}</button>
+      </div>
+    </footer>
+  </div>
+  <dialog id="sheet-dialog" aria-labelledby="sheet-dialog-heading">
+    <form id="sheet-dialog-form">
+      <h2 id="sheet-dialog-heading">New sheet</h2>
+      <label id="sheet-dialog-label">Sheet name<input id="sheet-dialog-name" name="name" type="text" required autofocus></label>
+      <p id="sheet-dialog-copy" hidden></p>
+      <p id="sheet-dialog-error" role="alert" hidden></p>
+      <div class="sheet-dialog-actions">
+        <button id="sheet-dialog-save" type="submit" class="cta">Create sheet</button>
+        <button type="button" data-action="sheet-cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="sheet-paste-dialog" aria-labelledby="sheet-paste-heading">
+    <form id="sheet-paste-form">
+      <h2 id="sheet-paste-heading">Paste cells</h2>
+      <p id="sheet-paste-caption"></p>
+      <label for="sheet-clipboard-input" class="sheet-sr">Tab-separated cells</label>
+      <textarea id="sheet-clipboard-input" rows="5" autofocus spellcheck="false" placeholder="Paste tab-separated cells"></textarea>
+      <p id="sheet-paste-error" role="alert" hidden></p>
+      <div class="sheet-dialog-actions">
+        <button type="button" data-action="sheet-paste-cancel">Cancel</button>
+        <button type="button" id="sheet-paste-review" data-action="sheet-paste-review" hidden>Use current revision</button>
+        <button type="submit" class="cta">Paste cells</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function syncSheetsWorkspace() {
+  const inSheets = mode === 'docs' && docsView === 'sheets'
+  $('#editor').dataset.docsView = docsView
+  $('#document-editor').hidden = inSheets
+  $('#sheets-stage').hidden = !inSheets
+  $('#docs-export').hidden = mode !== 'docs' || inSheets
+  $('.bar [data-action=panel]').hidden = inSheets
+  for (const view of ['document', 'sheets']) {
+    $(`[data-action="docs-view:${view}"]`).setAttribute('aria-pressed', String(view === docsView))
+  }
+}
+
+function changeDocsView(next, method = 'pushState') {
+  if (mode !== 'docs' || !['document', 'sheets'].includes(next)) return
+  if (next === 'sheets') {
+    docsDownload?.abort()
+    if ($('#docs-export-menu').matches(':popover-open')) $('#docs-export-menu').hidePopover()
+  }
+  docsView = next
+  syncSheetsWorkspace()
+  panels()
+  if (docsView === 'sheets') revealSheetCell()
+  updateRoute(method)
+}
+
+function sheetCellDisplay(cell) {
+  if (cell?.error) return cell.error
+  if (typeof cell?.value === 'boolean') return cell.value ? 'TRUE' : 'FALSE'
+  return cell?.value ?? ''
+}
+
+function renderSheetGrid() {
+  sheetGridFrame = 0
+  const sheet = currentSheet(), grid = $('#sheet-grid')
+  if (mode !== 'docs' || docsView !== 'sheets' || !sheet || grid.hidden) return
+  const {scrollTop, scrollLeft, clientWidth, clientHeight} = grid
+  const firstRow = Math.max(0, Math.floor(scrollTop / sheetCellHeight) - 1)
+  const lastRow = Math.min(sheetRows - 1, Math.ceil((scrollTop + clientHeight) / sheetCellHeight))
+  const firstCol = Math.max(0, Math.floor(scrollLeft / sheetCellWidth) - 1)
+  const lastCol = Math.min(sheetColumns - 1, Math.ceil((scrollLeft + clientWidth) / sheetCellWidth))
+  const {left, top, right, bottom} = sheetBounds()
+  const heading = []
+  for (let col = firstCol; col <= lastCol; col++) {
+    heading.push(`<div class="sheet-col-head ${col >= left && col <= right ? 'sheet-head-selected' : ''}" role="columnheader"
+      aria-colindex="${col + 2}" style="left:${sheetRowHead + col * sheetCellWidth}px">${sheetColumnName(col)}</div>`)
+  }
+  $('#sheet-columns').innerHTML = heading.join('')
+  const rows = [], labels = []
+  for (let row = firstRow; row <= lastRow; row++) {
+    const y = (row + 1) * sheetCellHeight
+    labels.push(`<div class="sheet-row-head ${row >= top && row <= bottom ? 'sheet-head-selected' : ''}" aria-hidden="true"
+      style="top:${y}px">${row + 1}</div>`)
+    const cells = []
+    for (let col = firstCol; col <= lastCol; col++) {
+      const address = sheetAddress([col, row]), cell = sheetCell(sheet, address)
+      const selected = col >= left && col <= right && row >= top && row <= bottom
+      const active = col === sheetActive[0] && row === sheetActive[1]
+      const draft = sheetDrafts.has(sheetDraftKey(sheet.id, address))
+      const display = escape(sheetCellDisplay(cell))
+      const title = cell?.spill_from ? `Spilled from ${cell.spill_from}` : cell?.spill_range ? `Spills into ${cell.spill_range}` : ''
+      cells.push(`<div class="sheet-cell${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}
+        ${typeof cell?.value === 'number' ? ' sheet-number' : ''}" id="sheet-cell-${address}" data-cell="${address}"
+        role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}"
+        ${title ? `title="${escape(title)}"` : ''} style="left:${sheetRowHead + col * sheetCellWidth}px">${display}${cell?.spill_from || cell?.spill_range ? '<i class="sheet-spill" aria-hidden="true"></i>' : ''}</div>`)
+    }
+    rows.push(`<div class="sheet-data-row" role="row" aria-rowindex="${row + 2}" style="top:${y}px">${cells.join('')}</div>`)
+  }
+  $('#sheet-rows').innerHTML = labels.join('')
+  $('#sheet-cells').innerHTML = rows.join('')
+  const active = `sheet-cell-${sheetAddress(sheetActive)}`
+  if (document.getElementById(active)) grid.setAttribute('aria-activedescendant', active)
+  else grid.removeAttribute('aria-activedescendant')
+}
+
+function queueSheetGrid() {
+  if (!sheetGridFrame) sheetGridFrame = requestAnimationFrame(renderSheetGrid)
+}
+
+function revealSheetCell() {
+  const grid = $('#sheet-grid')
+  const [column, row] = sheetActive
+  const x = sheetRowHead + column * sheetCellWidth, y = (row + 1) * sheetCellHeight
+  if (x < grid.scrollLeft + sheetRowHead) grid.scrollLeft = x - sheetRowHead
+  else if (x + sheetCellWidth > grid.scrollLeft + grid.clientWidth) grid.scrollLeft = x + sheetCellWidth - grid.clientWidth
+  if (y < grid.scrollTop + sheetCellHeight) grid.scrollTop = y - sheetCellHeight
+  else if (y + sheetCellHeight > grid.scrollTop + grid.clientHeight) grid.scrollTop = y + sheetCellHeight - grid.clientHeight
+}
+
+function syncSheetEditor() {
+  const sheet = currentSheet()
+  const address = sheetAddress(sheetActive), cell = sheetCell(sheet, address), draft = selectedSheetDraft()
+  const formula = $('#sheet-formula'), addressBox = $('#sheet-address')
+  if (addressBox !== document.activeElement) addressBox.value = selectedSheetRange()
+  const raw = draft?.input ?? cell?.input ?? ''
+  if (formula.value !== raw) formula.value = raw
+  formula.placeholder = cell?.spill_from ? `Spill from ${cell.spill_from}` : 'Enter a value or formula'
+  formula.readOnly = sheetWorking
+  addressBox.readOnly = sheetWorking
+  const stale = draft && draft.revision !== doc.revision
+  const info = stale ? `Project changed. Saved input: ${cell?.input ?? '(blank)'}`
+    : draft ? 'Unsaved cell edit' : cell?.spill_from ? `Spill from ${cell.spill_from}. Entering a value here can block it.`
+      : cell?.spill_range ? `Formula spills into ${cell.spill_range}.` : ''
+  const message = sheetMessage || info
+  $('#sheet-notice').hidden = !message && !draft
+  $('#sheet-message').textContent = message
+  $('#sheet-review').hidden = !stale
+  $('#sheet-discard').hidden = !draft
+  $('#sheet-review').disabled = $('#sheet-discard').disabled = sheetWorking
+  $('#sheet-commit').disabled = !draft || Boolean(stale) || sheetWorking
+  $('#sheet-open-paste').disabled = sheetWorking
+}
+
+function renderSheets() {
+  const all = workbookSheets()
+  const known = new Set(all.map(sheet => sheet.id))
+  const removed = [...sheetDrafts.values()].filter(draft => !known.has(draft.sheet))
+  const recovery = $('#sheet-recovery'), recoveryInput = $('#sheet-recovery-input')
+  recovery.hidden = !removed.length
+  if (removed.length) {
+    const lines = removed.map(draft => [draft.sheet, draft.cell, draft.input].map(sheetTsvCell).join('\t')).join('\n')
+    if (recoveryInput.value !== lines) recoveryInput.value = lines
+  }
+  const grid = $('#sheet-grid')
+  const previous = grid.dataset.sheetId
+  let sheet = currentSheet()
+  if (!sheet && all.length) {
+    sheet = all[0]
+    sheetId = sheet.id
+  }
+  if (!sheet) sheetId = ''
+  const changed = previous !== sheetId
+  if (changed && sheet) {
+    const remembered = sheetPositions.get(sheetId)
+    sheetActive = remembered?.active ?? sheetActive
+    sheetAnchor = remembered?.anchor ?? sheetActive
+  }
+  grid.dataset.sheetId = sheetId
+  $('#sheet-grid').hidden = $('#sheet-toolbar').hidden = $('#sheet-footer').hidden = !sheet
+  $('#sheet-empty').hidden = Boolean(sheet)
+  const tablist = $('#sheet-tabs')
+  const tabs = all.map(item => `<button type="button" data-action="sheet-select:${escape(item.id)}"
+    aria-pressed="${item.id === sheetId}" title="${escape(item.name)}">${escape(item.name)}</button>`).join('')
+  if (tablist.dataset.tabs !== tabs) {
+    const focused = document.activeElement?.closest('#sheet-tabs [data-action]')
+    tablist.dataset.tabs = tablist.innerHTML = tabs
+    if (focused) tablist.querySelector(`[data-action="${CSS.escape(focused.dataset.action)}"]`)?.focus({preventScroll: true})
+  }
+  $('#sheet-actions [data-action=sheet-add]').disabled = all.length >= 16 || sheetWorking
+  for (const action of ['rename', 'remove']) $('#sheet-actions [data-action=sheet-' + action + ']').disabled = !sheet || sheetWorking
+  if (sheet) {
+    syncSheetEditor()
+    if (changed) revealSheetCell()
+    queueSheetGrid()
+  } else $('#sheet-notice').hidden = true
+}
+
+function switchSheet(id) {
+  if (sheetWorking || !workbookSheets().some(sheet => sheet.id === id)) return
+  sheetPositions.set(sheetId, {active: sheetActive, anchor: sheetAnchor})
+  sheetId = id
+  const position = sheetPositions.get(id)
+  sheetActive = position?.active ?? [0, 0]
+  sheetAnchor = position?.anchor ?? sheetActive
+  sheetMessage = ''
+  renderSheets()
+  revealSheetCell()
+  updateRoute('pushState')
+  $('#sheet-grid').focus({preventScroll: true})
+}
+
+function chooseSheetCell(cell, extend = false, focus = false) {
+  sheetActive = cell
+  if (!extend) sheetAnchor = cell
+  sheetMessage = ''
+  sheetPositions.set(sheetId, {active: sheetActive, anchor: sheetAnchor})
+  syncSheetEditor()
+  revealSheetCell()
+  queueSheetGrid()
+  updateRoute()
+  if (focus) $('#sheet-grid').focus({preventScroll: true})
+}
+
+function moveSheetCell(dx, dy, extend) {
+  chooseSheetCell([Math.min(sheetColumns - 1, Math.max(0, sheetActive[0] + dx)),
+    Math.min(sheetRows - 1, Math.max(0, sheetActive[1] + dy))], extend, true)
+}
+
+function writeSheetDraft(input) {
+  const address = sheetAddress(sheetActive), key = sheetDraftKey(sheetId, address)
+  const original = sheetCell(currentSheet(), address)?.input ?? ''
+  const draft = sheetDrafts.get(key) ?? {sheet: sheetId, cell: address, revision: doc.revision}
+  draft.input = input
+  if (draft.revision === doc.revision && input === original) sheetDrafts.delete(key)
+  else sheetDrafts.set(key, draft)
+  sheetMessage = ''
+  syncSheetEditor()
+  queueSheetGrid()
+}
+
+async function sheetEdit(changes, revision) {
+  if (mode !== 'docs' || docsView !== 'sheets' || sheetWorking || busy) return false
+  sheetWorking = true
+  sheetMessage = ''
+  renderSheets()
+  try {
+    return await apply(changes, revision, message => { sheetMessage = message; say(message) })
+  } finally {
+    sheetWorking = false
+    if (mode === 'docs' && docsView === 'sheets') renderSheets()
+  }
+}
+
+async function commitSheetInput(dx = 0, dy = 0) {
+  if (sheetWorking || busy || !currentSheet()) return
+  const draft = selectedSheetDraft()
+  if (draft) {
+    if (draft.revision !== doc.revision) { syncSheetEditor(); return }
+    if (textBytes(draft.input) > sheetInputLimit) {
+      sheetMessage = 'Cell input can be up to 4,096 bytes.'
+      syncSheetEditor()
+      return
+    }
+    const change = {op: 'set_cell', sheet: draft.sheet, cell: draft.cell, input: draft.input}
+    if (!await sheetEdit([change], draft.revision)) return
+    sheetDrafts.delete(sheetDraftKey(draft.sheet, draft.cell))
+  }
+  if (mode !== 'docs' || docsView !== 'sheets') return
+  if (dx || dy) moveSheetCell(dx, dy)
+  else { renderSheets(); $('#sheet-grid').focus({preventScroll: true}) }
+}
+
+function clearSheetDrafts(id, range) {
+  for (const [key, draft] of sheetDrafts) {
+    if (draft.sheet !== id) continue
+    const [x, y] = parseSheetAddress(draft.cell)
+    if (!range || x >= range.left && x <= range.right && y >= range.top && y <= range.bottom) sheetDrafts.delete(key)
+  }
+}
+
+async function clearSheetRange() {
+  const range = sheetBounds()
+  if ((range.right - range.left + 1) * (range.bottom - range.top + 1) > sheetRangeLimit) {
+    sheetMessage = 'Select up to 16,384 cells to clear at once.'
+    syncSheetEditor()
+    return
+  }
+  const id = sheetId
+  if (await sheetEdit([{op: 'clear_range', sheet: id, range: selectedSheetRange()}], doc.revision)) {
+    clearSheetDrafts(id, range)
+    renderSheets()
+  }
+}
+
+function parseSheetTsv(text) {
+  const rows = []
+  let row = [], cell = '', quoted = false
+  function endCell() {
+    if (textBytes(cell) > sheetInputLimit) throw Error('A pasted cell exceeds 4,096 bytes.')
+    row.push(cell)
+    if (row.length > sheetColumns) throw Error('The pasted range extends past column IV.')
+    cell = ''
+  }
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]
+    if (quoted) {
+      if (char === '"' && text[i + 1] === '"') { cell += '"'; i++ }
+      else if (char === '"') quoted = false
+      else cell += char
+    } else if (char === '"' && !cell) quoted = true
+    else if (char === '\t') endCell()
+    else if (char === '\r' || char === '\n') {
+      if (char === '\r' && text[i + 1] === '\n') i++
+      endCell()
+      rows.push(row)
+      if (rows.length > sheetRangeLimit) throw Error('Paste up to 16,384 cells at once.')
+      row = []
+      if (i === text.length - 1) return rows
+    } else cell += char
+  }
+  if (quoted) throw Error('A quoted cell in the clipboard has no closing quote.')
+  endCell()
+  rows.push(row)
+  return rows
+}
+
+async function pasteSheetCells(event) {
+  if (!currentSheet() || sheetWorking || busy || !event.clipboardData) return
+  const text = event.clipboardData.getData('text/plain')
+  if (!text) return
+  event.preventDefault()
+  await applySheetTsv(text, {sheet: sheetId, cell: sheetActive, revision: doc.revision})
+}
+
+async function applySheetTsv(text, target) {
+  try {
+    if (!text) throw Error('Paste tab-separated text first.')
+    if (textBytes(text) > 32 * 1024 * 1024) throw Error('Clipboard text exceeds 32 MiB.')
+    const values = parseSheetTsv(text)
+    const width = values.reduce((max, row) => Math.max(max, row.length), 0)
+    const [left, top] = target.cell, right = left + width - 1, bottom = top + values.length - 1
+    if (right >= sheetColumns || bottom >= sheetRows) throw Error('The pasted range extends beyond IV65536.')
+    if (width * values.length > sheetRangeLimit) throw Error('Paste up to 16,384 cells at once.')
+    if (values.some(row => row.length !== width)) throw Error('Paste a rectangular range with the same number of cells on every row.')
+    const {sheet: id, revision} = target
+    const start = sheetAddress(target.cell)
+    if (await sheetEdit([{op: 'set_range', sheet: id, start, values}], revision)) {
+      clearSheetDrafts(id, {left, top, right, bottom})
+      if (id === sheetId && mode === 'docs' && docsView === 'sheets') {
+        sheetAnchor = target.cell
+        chooseSheetCell([right, bottom], true)
+      }
+      return true
+    }
+  } catch (error) {
+    sheetMessage = error.message
+    syncSheetEditor()
+  }
+  return false
+}
+
+function openSheetPaste() {
+  const sheet = currentSheet()
+  if (!sheet || sheetWorking || busy) return
+  sheetPasteTarget = {sheet: sheet.id, cell: sheetActive, revision: doc.revision}
+  $('#sheet-paste-caption').textContent = `Pasted cells replace data starting at ${sheetAddress(sheetActive)} in ${sheet.name}.`
+  $('#sheet-clipboard-input').value = ''
+  $('#sheet-paste-error').hidden = $('#sheet-paste-review').hidden = true
+  $('#sheet-paste-dialog').showModal()
+}
+
+async function submitSheetPaste(event) {
+  event.preventDefault()
+  if (!sheetPasteTarget || sheetWorking || busy) return
+  const target = sheetPasteTarget, error = $('#sheet-paste-error')
+  if (target.revision !== doc.revision) {
+    error.textContent = 'The sheet changed. Review before replacing the range.'
+    error.hidden = false
+    $('#sheet-paste-review').hidden = target.sheet !== sheetId
+    return
+  }
+  const button = event.submitter
+  button.disabled = true
+  const saved = await applySheetTsv($('#sheet-clipboard-input').value, target)
+  button.disabled = false
+  if (saved) {
+    $('#sheet-paste-dialog').close()
+    $('#sheet-grid').focus({preventScroll: true})
+  } else {
+    error.textContent = sheetMessage || 'Could not paste these cells.'
+    error.hidden = false
+  }
+}
+
+function sheetTsvCell(value) {
+  const text = String(value ?? '')
+  return /[\t\r\n"]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text
+}
+
+function copySheetCells(event) {
+  const sheet = currentSheet()
+  if (!sheet || !event.clipboardData) return
+  event.preventDefault()
+  const {left, top, right, bottom} = sheetBounds()
+  if ((right - left + 1) * (bottom - top + 1) > sheetRangeLimit) {
+    sheetMessage = 'Select up to 16,384 cells to copy at once.'
+    syncSheetEditor()
+    return
+  }
+  const lines = []
+  for (let row = top; row <= bottom; row++) {
+    const items = []
+    for (let col = left; col <= right; col++) {
+      const cell = sheetCell(sheet, sheetAddress([col, row]))
+      items.push(sheetTsvCell(cell?.input ?? sheetCellDisplay(cell)))
+    }
+    lines.push(items.join('\t'))
+  }
+  event.clipboardData.setData('text/plain', lines.join('\n'))
+}
+
+function sheetGridKey(event) {
+  if (!currentSheet() || event.isComposing || event.keyCode === 229) return
+  const {key} = event
+  const delta = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+    PageUp: [0, -20], PageDown: [0, 20]}[key]
+  if (event.ctrlKey || event.metaKey || event.altKey) return
+  if (delta) {
+    event.preventDefault()
+    moveSheetCell(...delta, event.shiftKey)
+  } else if (key === 'Enter' || key === 'F2') {
+    event.preventDefault()
+    const input = $('#sheet-formula')
+    input.focus({preventScroll: true})
+    if (key === 'Enter') input.select()
+    else input.setSelectionRange(input.value.length, input.value.length)
+  } else if (key === 'Tab' && !event.shiftKey) {
+    // Tab leaves the grid for sheet controls. Enter, then Tab advances a cell.
+    return
+  } else if (key === 'Escape') {
+    event.preventDefault()
+    sheetAction('sheet-discard')
+  } else if (key === 'Delete' || key === 'Backspace') {
+    event.preventDefault()
+    clearSheetRange()
+  } else if ([...key].length === 1) {
+    event.preventDefault()
+    writeSheetDraft(key)
+    $('#sheet-formula').focus({preventScroll: true})
+    $('#sheet-formula').setSelectionRange(key.length, key.length)
+  } else return
+  event.stopPropagation()
+}
+
+function openSheetDialog(action) {
+  if (busy || sheetWorking) return
+  const sheet = currentSheet(), dialog = $('#sheet-dialog'), form = $('#sheet-dialog-form')
+  if (action !== 'add' && !sheet || action === 'add' && workbookSheets().length >= 16) return
+  const removing = action === 'remove'
+  const names = new Set(workbookSheets().map(item => item.name.trim().toLowerCase()))
+  let index = 1
+  while (names.has('sheet ' + index)) index++
+  const name = action === 'add' ? `Sheet ${index}` : sheet.name
+  sheetDialogTarget = {action, id: sheet?.id, revision: doc.revision}
+  $('#sheet-dialog-heading').textContent = action === 'add' ? 'New sheet' : removing ? 'Remove sheet?' : 'Rename sheet'
+  $('#sheet-dialog-label').hidden = removing
+  $('#sheet-dialog-name').disabled = removing
+  $('#sheet-dialog-name').value = name
+  $('#sheet-dialog-copy').hidden = !removing
+  const hasDraft = [...sheetDrafts.values()].some(draft => draft.sheet === sheet?.id)
+  $('#sheet-dialog-copy').textContent = removing
+    ? `Remove “${name}” and its cells? Undo restores saved cells.${hasDraft ? ' This also discards its unsaved drafts.' : ''}` : ''
+  $('#sheet-dialog-error').hidden = true
+  $('#sheet-dialog-save').textContent = action === 'add' ? 'Create sheet' : removing ? 'Remove sheet' : 'Save name'
+  dialog.showModal()
+  if (!removing) form.elements.name.select()
+  else dialog.querySelector('[data-action=sheet-cancel]').focus()
+}
+
+async function submitSheetDialog(event) {
+  event.preventDefault()
+  if (!sheetDialogTarget || sheetWorking || busy) return
+  const dialog = $('#sheet-dialog'), {action, id, revision} = sheetDialogTarget
+  const error = $('#sheet-dialog-error')
+  if (revision !== doc.revision) {
+    error.textContent = 'The project changed. Close and reopen this dialog to review the current sheets.'
+    error.hidden = false
+    return
+  }
+  const name = event.currentTarget.elements.name.value.trim()
+  if (action !== 'remove' && !name) { error.textContent = 'Enter a sheet name.'; error.hidden = false; return }
+  let target = id
+  if (action === 'add') {
+    let i = 1
+    while (workbookSheets().some(item => item.id === 'sheet-' + i)) i++
+    target = 'sheet-' + i
+  }
+  const save = $('#sheet-dialog-save')
+  save.disabled = true
+  const success = await sheetEdit([{op: action + '_sheet', id: target, ...(action !== 'remove' ? {name} : {})}], revision)
+  save.disabled = false
+  if (!success) { error.textContent = sheetMessage || 'Could not save this sheet.'; error.hidden = false; return }
+  if (action === 'remove') {
+    clearSheetDrafts(target)
+    sheetPositions.delete(target)
+    renderSheets()
+    updateRoute()
+  } else switchSheet(target)
+  dialog.close()
+  if (!currentSheet()) $('#sheet-empty button').focus()
+  else $('#sheet-grid').focus({preventScroll: true})
+}
+
+function sheetAction(action, value) {
+  if (mode !== 'docs' || docsView !== 'sheets') return
+  if (action === 'sheet-select') switchSheet(value)
+  else if (action === 'sheet-add' || action === 'sheet-rename' || action === 'sheet-remove') openSheetDialog(action.slice(6))
+  else if (action === 'sheet-cancel' && !sheetWorking) $('#sheet-dialog').close()
+  else if (action === 'sheet-commit') commitSheetInput()
+  else if (action === 'sheet-paste') openSheetPaste()
+  else if (action === 'sheet-paste-cancel' && !sheetWorking) $('#sheet-paste-dialog').close()
+  else if (action === 'sheet-paste-review' && !sheetWorking && sheetPasteTarget?.sheet === sheetId) {
+    sheetPasteTarget.revision = doc.revision
+    $('#sheet-paste-error').hidden = $('#sheet-paste-review').hidden = true
+    $('#sheet-clipboard-input').focus({preventScroll: true})
+  }
+  else if (action === 'sheet-discard-removed' && !sheetWorking) {
+    const ids = new Set(workbookSheets().map(sheet => sheet.id))
+    for (const [key, draft] of sheetDrafts) if (!ids.has(draft.sheet)) sheetDrafts.delete(key)
+    renderSheets()
+  }
+  else if (action === 'sheet-discard' && !sheetWorking) {
+    const draft = selectedSheetDraft()
+    if (draft) {
+      sheetDrafts.delete(sheetDraftKey(draft.sheet, draft.cell))
+      sheetMessage = ''
+      renderSheets()
+    } else chooseSheetCell(sheetActive)
+    $('#sheet-grid').focus({preventScroll: true})
+  } else if (action === 'sheet-review' && !sheetWorking) {
+    const draft = selectedSheetDraft()
+    if (draft) {
+      draft.revision = doc.revision
+      sheetMessage = ''
+      syncSheetEditor()
+      $('#sheet-formula').focus({preventScroll: true})
+    }
+  }
+}
+
+function setupSheets() {
+  const grid = $('#sheet-grid'), formula = $('#sheet-formula'), address = $('#sheet-address')
+  grid.addEventListener('scroll', queueSheetGrid, {passive: true})
+  let viewport
+  new ResizeObserver(() => {
+    const {clientWidth: width, clientHeight: height, scrollLeft, scrollTop} = grid
+    if (mode !== 'docs' || docsView !== 'sheets' || !width || !height) { viewport = null; return }
+    const [column, row] = sheetActive
+    const x = sheetRowHead + column * sheetCellWidth, y = (row + 1) * sheetCellHeight
+    const wasVisible = !viewport || (x >= scrollLeft + sheetRowHead &&
+      x + sheetCellWidth <= scrollLeft + viewport.width && y >= scrollTop + sheetCellHeight &&
+      y + sheetCellHeight <= scrollTop + viewport.height)
+    viewport = {width, height}
+    if (wasVisible) revealSheetCell()
+    queueSheetGrid()
+  }).observe(grid)
+  grid.addEventListener('click', event => {
+    const cell = event.target.closest('[data-cell]')
+    if (cell && !sheetWorking) chooseSheetCell(parseSheetAddress(cell.dataset.cell), event.shiftKey, true)
+  })
+  grid.addEventListener('dblclick', event => {
+    if (event.target.closest('[data-cell]') && !sheetWorking) { formula.focus(); formula.select() }
+  })
+  grid.addEventListener('keydown', sheetGridKey)
+  grid.addEventListener('copy', copySheetCells)
+  grid.addEventListener('paste', pasteSheetCells)
+  formula.addEventListener('input', () => writeSheetDraft(formula.value))
+  formula.addEventListener('keydown', event => {
+    if (event.isComposing) return
+    if (event.key === 'Enter' && event.altKey && !formula.readOnly) {
+      event.preventDefault()
+      formula.setRangeText('\n', formula.selectionStart, formula.selectionEnd, 'end')
+      writeSheetDraft(formula.value)
+      return
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault()
+      const delta = event.shiftKey ? -1 : 1
+      if (event.key === 'Enter') commitSheetInput(0, delta)
+      else if (selectedSheetDraft()) commitSheetInput(delta, 0)
+      else moveSheetCell(delta, 0)
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      sheetAction('sheet-discard')
+    }
+  })
+  address.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      address.value = selectedSheetRange()
+      grid.focus({preventScroll: true})
+    } else if (event.key === 'Enter' && !sheetWorking) {
+      event.preventDefault()
+      const parts = address.value.split(':').map(parseSheetAddress)
+      if (parts.length > 2 || parts.some(part => !part)) {
+        sheetMessage = 'Enter a cell or range between A1 and IV65536.'
+        syncSheetEditor()
+        return
+      }
+      chooseSheetCell(parts[0], false)
+      if (parts[1]) chooseSheetCell(parts[1], true)
+      address.value = selectedSheetRange()
+      grid.focus({preventScroll: true})
+    }
+  })
+  $('#sheet-dialog').addEventListener('cancel', event => { if (sheetWorking) event.preventDefault() })
+  $('#sheet-dialog-form').addEventListener('submit', submitSheetDialog)
+  $('#sheet-paste-dialog').addEventListener('cancel', event => { if (sheetWorking) event.preventDefault() })
+  $('#sheet-paste-form').addEventListener('submit', submitSheetPaste)
+  window.addEventListener('beforeunload', event => {
+    if (sheetDrafts.size) { event.preventDefault(); event.returnValue = '' }
+  })
+}
+
 function docsStage() {
-  return `<section id="docs-stage" aria-label="Writing workspace" hidden>
+  return `<section id="docs-stage" aria-label="Docs workspace" hidden>
+    <div id="docs-views" role="group" aria-label="Docs views">
+      <button type="button" data-action="docs-view:document" aria-pressed="true">${icon('file-text')}Document</button>
+      <button type="button" data-action="docs-view:sheets" aria-pressed="false">${icon('grid-2x2')}Sheets</button>
+    </div>
+    <div id="document-editor">
     <div class="docs-toolbar"><div class="docs-status">
       <span id="docs-state" role="status">Saved</span>
       <span id="docs-hint">Enter starts a new paragraph · Ctrl/⌘+S saves</span></div>
@@ -4911,6 +5631,8 @@ function docsStage() {
       <button type="button" data-action="docs-review" id="docs-review"></button>
     </aside>
     <div class="docs-scroll"><article id="docs-paper" aria-label="Document page"></article></div>
+    </div>
+    ${sheetStage()}
   </section>`
 }
 
@@ -6190,7 +6912,9 @@ function panels() {
   if (mode === 'sculpt') {
     sculptPanels(left, right, focused)
   } else if (mode === 'docs') {
-    renderDocs()
+    syncSheetsWorkspace()
+    if (docsView === 'sheets') renderSheets()
+    else renderDocs()
   } else if (mode === 'audio') {
     left.innerHTML = audioList()
     right.innerHTML = `<div class="tabs"><button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Clip</button>
@@ -6283,8 +7007,8 @@ function panels() {
       || (focused.closest('.layer-controls') ? controls?.querySelector('button:enabled') || controls : null)
     replacement?.focus({preventScroll: true})
   }
-  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? audioClips().length : mode === 'docs' ? paragraphs().length : mode === 'sculpt' ? Number(Boolean(doc.sculpt)) : doc.layers.length
-  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? 'clip' : mode === 'docs' ? 'paragraph' : mode === 'sculpt' ? 'mesh' : 'layer'
+  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? audioClips().length : mode === 'docs' ? (docsView === 'sheets' ? workbookSheets().length : paragraphs().length) : mode === 'sculpt' ? Number(Boolean(doc.sculpt)) : doc.layers.length
+  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? 'clip' : mode === 'docs' ? (docsView === 'sheets' ? 'sheet' : 'paragraph') : mode === 'sculpt' ? 'mesh' : 'layer'
   $('#count').textContent = `${count} ${item}${count === 1 ? '' : item === 'mesh' ? 'es' : 's'}`
   syncBoard()
   $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
@@ -7414,6 +8138,7 @@ function update(next) {
   if (!doc) {
     const initial = fragment()
     mode = initial.mode
+    if (mode === 'docs') restoreSheetRoute()
     boardId = initial.id
     if (mode === 'canvas') tool = 'hand'
     syncWorkspace()
@@ -7841,6 +8566,13 @@ function cliCommands(cli, filePath, shell) {
       command('render', 'mesh.png', ...Object.entries(sculptPngOptions()).flatMap(([key, value]) => ['--' + key, String(value)])),
     ] : [command('place', 'source.obj', '--if-revision', String(doc.revision))]),
   ].join('\n')
+  if (mode === 'docs' && docsView === 'sheets') {
+    const sheet = currentSheet()
+    return sheet ? [
+      command('read-range', sheet.id, selectedSheetRange()),
+      command('set-cell', sheet.id, sheetAddress(sheetActive), '--input', '=SUM(B1:B3)', '--if-revision', String(doc.revision)),
+    ].join('\n') : command('add-sheet', 'sheet-1', '--name', 'Sheet 1', '--if-revision', String(doc.revision))
+  }
   if (mode === 'docs') return [
     commandFor('docs', 'new', 'new-document.json'),
     commandFor('docs', 'import', 'imported-document.json', 'source.txt'),
@@ -8022,6 +8754,8 @@ document.addEventListener('click', async event => {
     $('#png-export').showPopover()
   }
   else if (action.startsWith('sculpt-')) sculptAction(action, value)
+  else if (action === 'docs-view') changeDocsView(value)
+  else if (action.startsWith('sheet-')) sheetAction(action, value)
   else if (action.startsWith('docs-')) docsAction(action, value, control)
   else if (action.startsWith('gradient-')) gradientAction(action, value, control)
   else if (action.startsWith('stroke-')) strokeAction(action, value, control)
@@ -8149,7 +8883,7 @@ document.addEventListener('keydown', event => {
   }
   if (!doc || document.querySelector('dialog[open]') || document.querySelector('[popover]:popover-open') || event.target.isContentEditable) return
   if (mode === 'docs' && (event.target.id === 'docs-text' && (event.isComposing || docsComposing || event.keyCode === 229))) return
-  if (mode === 'docs' && !event.isComposing && !docsComposing) {
+  if (mode === 'docs' && docsView === 'document' && !event.isComposing && !docsComposing) {
     const primary = event.ctrlKey || event.metaKey
     if (primary && (key === 's' || key === 'enter')) {
       event.preventDefault()

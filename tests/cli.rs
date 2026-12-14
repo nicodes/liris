@@ -8057,3 +8057,239 @@ fn text_on_path_preserves_geometry_and_redraws_edited_baselines() {
         curve["typography"]
     );
 }
+
+#[test]
+fn docs_spreadsheets_recalculate_spills_and_keep_shared_history() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    workspace.create_project();
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "art",
+        "--x",
+        "1",
+        "--y",
+        "2",
+        "--width",
+        "4",
+        "--height",
+        "5",
+    ]);
+    let help = docs(&["help"]);
+    for verb in [
+        "add-sheet",
+        "rename-sheet",
+        "remove-sheet",
+        "set-cell",
+        "set-range",
+        "clear-range",
+        "read-range",
+    ] {
+        assert_eq!(help["commands"][verb], docs(&["describe", verb])["syntax"]);
+    }
+    assert_eq!(help["spreadsheet"]["maximum_cells_per_range"], 16_384);
+    let read_help = docs(&["describe", "read-range"]);
+    assert!(
+        !read_help["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option["name"] == "--if-revision")
+    );
+
+    assert_eq!(
+        docs(&["add-sheet", PROJECT, "budget", "--if-revision", "1"]),
+        json!({"revision":2,"action":"add-sheet"})
+    );
+    docs(&[
+        "rename-sheet",
+        PROJECT,
+        "budget",
+        "--name",
+        "Trip budget",
+        "--if-revision",
+        "2",
+    ]);
+    docs(&["add-sheet", PROJECT, "other", "--name", "Previous"]);
+    docs(&["add-paragraph", PROJECT, "notes", "--text", "Trip notes"]);
+    assert_eq!(docs(&["inspect", PROJECT, "notes"])["text"], "Trip notes");
+    let sheets = docs(&["inspect", PROJECT]);
+    assert_eq!(sheets["docs"]["sheets"][0]["name"], "Trip budget");
+    assert_eq!(sheets["docs"]["sheets"][1]["id"], "other");
+    assert_eq!(sheets["layers"][0]["id"], "art");
+
+    let matrix = json!([
+        ["Item", "Qty", "Price", "Cost"],
+        ["Pass", 3, 2.25, "=$B$2*C2"],
+        ["Ticket", 2, 4.5, "=B3*C3"],
+        [true, null, "", "=SUM(D2:D3)"]
+    ]);
+    let mut child = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "set-range",
+                PROJECT,
+                "budget",
+                "A1",
+                "--values",
+                "-",
+                "--if-revision",
+                "5",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(matrix.to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["revision"],
+        6
+    );
+    let read = |range| docs(&["read-range", PROJECT, "budget", range]);
+    let cells = read("A1:E4");
+    assert_eq!(cells["revision"], 6);
+    assert_eq!(cells["sheet"], "budget");
+    assert_eq!(cells["range"], "A1:E4");
+    assert_eq!(cells["rows"][1][3]["value"].as_f64(), Some(6.75));
+    assert_eq!(cells["rows"][2][3]["value"].as_f64(), Some(9.0));
+    assert_eq!(cells["rows"][3][3]["value"].as_f64(), Some(15.75));
+    assert_eq!(cells["rows"][3][0]["value"], true);
+    for column in [1, 2, 4] {
+        assert!(cells["rows"][3][column].is_null());
+    }
+    assert_eq!(cells["rows"][1][3]["input"], "=$B$2*C2");
+
+    docs(&[
+        "set-cell",
+        PROJECT,
+        "budget",
+        "B2",
+        "--input",
+        "4",
+        "--if-revision",
+        "6",
+    ]);
+    assert_eq!(read("D4:D4")["rows"][0][0]["value"].as_f64(), Some(18.0));
+    docs(&[
+        "set-cell",
+        PROJECT,
+        "budget",
+        "F2",
+        "--input",
+        "=SEQUENCE(3,2,10,2)",
+    ]);
+    docs(&["set-cell", PROJECT, "budget", "J2", "--input", "=SUM(F2#)"]);
+    let spill = read("F2:G4");
+    assert_eq!(spill["rows"][0][0]["spill_range"], "F2:G4");
+    assert_eq!(spill["rows"][2][1]["value"].as_f64(), Some(20.0));
+    assert_eq!(spill["rows"][2][1]["spill_from"], "F2");
+    assert!(spill["rows"][2][1].get("input").is_none());
+    assert_eq!(read("J2:J2")["rows"][0][0]["value"].as_f64(), Some(90.0));
+
+    docs(&["set-cell", PROJECT, "budget", "G3", "--input", "8"]);
+    let blocked = read("F2:G4");
+    assert_eq!(blocked["rows"][0][0]["error"], "#SPILL!");
+    assert!(blocked["rows"][0][0]["value"].is_null());
+    assert_eq!(blocked["rows"][1][1]["value"].as_f64(), Some(8.0));
+    docs(&["clear-range", PROJECT, "budget", "G3:G3"]);
+    assert_eq!(read("F2:G4")["rows"], spill["rows"]);
+    docs(&[
+        "set-range",
+        PROJECT,
+        "budget",
+        "A8",
+        "--values",
+        r#"[["=1/0","=C8","=B8","--if-revision","=IFERROR(A8,7)","'=A8"]]"#,
+    ]);
+    let errors = read("A8:F8");
+    assert_eq!(errors["rows"][0][0]["error"], "#DIV/0!");
+    assert_eq!(errors["rows"][0][1]["error"], "#CIRC!");
+    assert_eq!(errors["rows"][0][2]["error"], "#CIRC!");
+    assert_eq!(errors["rows"][0][4]["value"].as_f64(), Some(7.0));
+    assert_eq!(errors["rows"][0][5]["value"], "=A8");
+    docs(&[
+        "set-cell",
+        PROJECT,
+        "budget",
+        "D8",
+        "--input",
+        "--if-revision",
+        "--if-revision",
+        "12",
+    ]);
+    assert_eq!(read("D8:D8")["rows"][0][0]["value"], "--if-revision");
+    assert_eq!(
+        docs(&["read-range", PROJECT, "other", "A1:A1"])["rows"],
+        json!([[null]])
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let persisted = fs::read(&path).unwrap();
+    for invalid in [
+        &["set-cell", PROJECT, "budget", "A1", "--input", "=1+"][..],
+        &["set-cell", PROJECT, "budget", "IW1", "--input", "1"][..],
+        &["set-range", PROJECT, "budget", "IV1", "--values", "[[1,2]]"][..],
+        &[
+            "set-range",
+            PROJECT,
+            "budget",
+            "A1",
+            "--values",
+            "[[1], [2,3]]",
+        ][..],
+        &[
+            "set-range",
+            PROJECT,
+            "budget",
+            "A1",
+            "--values",
+            r#"[[1,{}]]"#,
+        ][..],
+        &["read-range", PROJECT, "budget", "A1:IV65536"][..],
+        &[
+            "set-cell",
+            PROJECT,
+            "budget",
+            "A1",
+            "--input",
+            "1",
+            "--if-revision",
+            "12",
+        ][..],
+        &[
+            "read-range",
+            PROJECT,
+            "budget",
+            "A1:B2",
+            "--if-revision",
+            "13",
+        ][..],
+    ] {
+        workspace.workspace_fails("docs", invalid);
+        assert_eq!(fs::read(&path).unwrap(), persisted);
+    }
+    docs(&["remove-sheet", PROJECT, "other", "--if-revision", "13"]);
+    workspace.workspace_fails("docs", &["read-range", PROJECT, "other", "A1:A1"]);
+    docs(&["undo", PROJECT, "--if-revision", "14"]);
+    assert_eq!(
+        docs(&["read-range", PROJECT, "other", "A1:A1"])["rows"],
+        json!([[null]])
+    );
+    assert_eq!(docs(&["inspect", PROJECT, "notes"])["text"], "Trip notes");
+}

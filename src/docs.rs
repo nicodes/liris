@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 use super::{Document, valid_layer_id};
 
 mod docx;
+mod grid;
+pub(crate) use grid::Input as GridInput;
+pub use grid::{
+    GRID_MAX_CELLS, GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS,
+    GRID_MAX_TOTAL_INPUT_BYTES,
+};
 mod inline;
 pub use docx::DOCX_IMPORT_MAX_BYTES;
 use inline::{
@@ -21,6 +27,16 @@ const MAX_PARAGRAPH_BYTES: usize = 64 * 1024;
 #[serde(deny_unknown_fields)]
 pub(super) struct Docs {
     paragraphs: Vec<Paragraph>,
+    #[serde(
+        default,
+        deserialize_with = "grid::deserialize_sheets",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    sheets: Vec<grid::Sheet>,
+    #[serde(skip)]
+    grid_cache: grid::GridCache,
+    #[serde(skip)]
+    grid_dirty: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

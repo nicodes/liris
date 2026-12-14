@@ -4235,3 +4235,90 @@ fn studio_edits_path_text_and_preserves_clipped_input_through_history() {
     let image = resvg::tiny_skia::Pixmap::decode_png(&png.body).unwrap();
     assert!(image.data().iter().all(|channel| *channel == 0));
 }
+
+#[test]
+fn studio_spreadsheet_batches_share_cli_calculation_and_atomic_history() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_paragraph","id":"notes","text":"Trip notes"},
+        {"op":"add_sheet","id":"totals","name":"Trip totals"},
+        {"op":"add_sheet","id":"next"},
+        {"op":"set_range","sheet":"totals","start":"A1","values":[[2,3,"=A1*B1"],[4,5,"=A2*B2"],[null,null,"=SUM(C1:C2)"]]},
+        {"op":"set_cell","sheet":"totals","cell":"E1","input":"=SEQUENCE(2,2,10,2)"},
+        {"op":"set_cell","sheet":"totals","cell":"G1","input":"=SUM(E1#)"}
+    ]})).assert_status(200);
+    let before = studio.get("/state").json();
+    let cells = &before["docs"]["sheets"][0]["cells"];
+    assert_eq!(before["docs"]["paragraphs"][0]["text"], "Trip notes");
+    assert_eq!(cells["C3"]["value"].as_f64(), Some(26.0));
+    assert_eq!(cells["G1"]["value"].as_f64(), Some(52.0));
+    assert_eq!(cells["F2"]["spill_from"], "E1");
+    assert!(cells.get("A3").is_none());
+
+    let read = workspace
+        .liris()
+        .args(["docs", "read-range", "main.json", "totals", "A1:C3"])
+        .output()
+        .unwrap();
+    assert!(
+        read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    let read: Value = serde_json::from_slice(&read.stdout).unwrap();
+    assert_eq!(read["revision"], 1);
+    assert_eq!(read["rows"][2][2], cells["C3"]);
+    assert!(read["rows"][2][0].is_null());
+
+    let stored = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"clear_range","sheet":"totals","range":"A1:C3"}]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_cell","sheet":"totals","cell":"A1","input":"9"},
+                {"op":"set_cell","sheet":"totals","cell":"B1","input":"=SUM("}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), stored);
+    assert_eq!(studio.get("/state").json()["docs"], before["docs"]);
+
+    let edit = workspace
+        .liris()
+        .args([
+            "docs",
+            "set-cell",
+            "main.json",
+            "totals",
+            "A1",
+            "--input",
+            "8",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        edit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edit.stderr)
+    );
+    let updated = studio.get("/state").json();
+    assert_eq!(updated["revision"], 2);
+    assert_eq!(
+        updated["docs"]["sheets"][0]["cells"]["C3"]["value"].as_f64(),
+        Some(44.0)
+    );
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["docs"], before["docs"]);
+}
