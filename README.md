@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 67e7adfc21279e941b0332ce2b63bd41d9eede417ad3fa5314c1f8ee288deec5 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1e84c94929db5f0cd89609fa692953ae30763f6540c1741dec38615fc96d1d47 -->
 
 # Liris
 
@@ -1349,6 +1349,25 @@ Each material and tile starts with a single implicit layer named **Base** with I
 Blend modes are `normal`, `multiply`, `screen` and `add`. Blending uses linear light. The CLI takes opacity from 0 to 1. Studio shows percentages. PNG and GLB export use the saved composite. **Flatten** keeps the composite as a single texture, discarding hidden layers and individual settings. Undo restores them. Flatten before replacing a layered PNG.
 
 A tile can have up to 16 layers including the base. Each explicit layer and the saved composite count separately toward the project’s 16,777,216 texture pixels, including hidden layers and duplicate images. For example, a single 2048 × 2048 tile has room for three layers plus the composite. A full 4096 × 4096 texture can only be painted as a plain texture.
+
+### Paint a layer mask
+
+In the texture editor, select a layer and choose **Add mask**. A white background shows the layer. Black hides it. Set the paint target to **Layer mask** to paint gray values. In Studio, 100% ink reveals and 0% hides. Use the eraser to bring back the background. Select **Composite** to check the result.
+
+```sh
+liris sculpt add-texture-mask reopened-model.json --material Default --tile 1001 --layer glint --background black
+liris sculpt paint-texture-mask reopened-model.json --material Default --tile 1001 --layer glint --points '[[40,42],[92,62],[168,50]]' --value 0.85 --size 52 --hardness 0.4
+liris sculpt export-texture-mask reopened-model.json glint-mask.png --material Default --tile 1001 --layer glint
+liris sculpt set-texture-mask reopened-model.json --material Default --tile 1001 --layer glint --enabled false
+liris sculpt set-texture-mask reopened-model.json --material Default --tile 1001 --layer glint --enabled true --background white
+liris sculpt invert-texture-mask reopened-model.json --material Default --tile 1001 --layer glint
+liris sculpt clear-texture-mask reopened-model.json --material Default --tile 1001 --layer glint
+liris sculpt remove-texture-mask reopened-model.json --material Default --tile 1001 --layer glint
+```
+
+The CLI takes a linear `--value` from 0 to 1, defaulting to 1. The other brush settings and pixel coordinates match `paint-texture`. A mask changes the layer’s contribution to the composite without changing its paint. Changing the background preserves painted areas. Inverting changes both the background and painted values. Clearing keeps the current background. Disabling bypasses the mask and keeps it for later.
+
+**Download mask** and `export-texture-mask` save the enabled mask across the entire tile as a 16-bit grayscale PNG. Use `-` for standard output. A mask counts as another tile image toward the texture pixel limit, even when disabled.
 
 ## Write in Docs
 

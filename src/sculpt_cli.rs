@@ -32,6 +32,13 @@ pub(super) const VERBS: &[&str] = &[
     "duplicate-texture-layer",
     "remove-texture-layer",
     "flatten-texture",
+    "add-texture-mask",
+    "set-texture-mask",
+    "paint-texture-mask",
+    "invert-texture-mask",
+    "clear-texture-mask",
+    "remove-texture-mask",
+    "export-texture-mask",
     "remove-texture",
     "export-texture",
     "apply",
@@ -413,27 +420,49 @@ pub(super) fn edit_texture(verb: &str, args: &[String]) -> Result<Value> {
         tile.ok_or("Expected --tile UDIM")?,
     )?;
     let mut change = match verb {
-        "paint-texture" => {
-            let mut layer = None;
-            fields.retain(|&(flag, value)| {
-                if flag == "--layer" && layer.is_none() {
-                    layer = Some(value);
-                    false
-                } else {
-                    true
-                }
-            });
-            let mut change = crate::photo::stamp_fields(verb, fields)?;
-            if let Some(layer) = layer {
-                change["layer"] = json!(layer);
-            }
-            change
-        }
+        "paint-texture" | "paint-texture-mask" => texture_stroke(verb, fields)?,
         "create-texture" => create_texture_fields(fields)?,
         _ => texture_layer_fields(verb, fields)?,
     };
     change["material"] = json!(material);
     change["tile"] = json!(tile);
+    Ok(change)
+}
+
+fn texture_stroke(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> {
+    let mut brush = Vec::new();
+    let mut options = json!({});
+    for (flag, value) in fields {
+        let (key, parsed) = match flag {
+            "--layer" => ("layer", json!(value)),
+            "--value" if verb == "paint-texture-mask" => (
+                "value",
+                json!(
+                    value
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|n| (0.0..=1.0).contains(n))
+                        .ok_or("--value requires a number from 0 through 1")?
+                ),
+            ),
+            _ => {
+                brush.push((flag, value));
+                continue;
+            }
+        };
+        if options.get(key).is_some() {
+            return Err(format!("Repeated {verb} option {flag}"));
+        }
+        options[key] = parsed;
+    }
+    if verb == "paint-texture-mask" && options.get("layer").is_none() {
+        return Err("Provide --layer ID".into());
+    }
+    let mut change = crate::photo::stamp_fields(verb, brush)?;
+    change
+        .as_object_mut()
+        .unwrap()
+        .append(options.as_object_mut().unwrap());
     Ok(change)
 }
 
@@ -445,6 +474,16 @@ fn texture_layer_fields(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> 
             ("add-texture-layer" | "set-texture-layer" | "duplicate-texture-layer", "--name")
             | ("add-texture-layer", "--background")
             | ("duplicate-texture-layer", "--new-layer") => json!(value),
+            ("add-texture-mask" | "set-texture-mask", "--background")
+                if matches!(value, "black" | "white") =>
+            {
+                json!(value)
+            }
+            ("set-texture-mask", "--enabled") => json!(
+                value
+                    .parse::<bool>()
+                    .map_err(|_| "--enabled requires true or false")?
+            ),
             ("set-texture-layer", "--visible") => json!(
                 value
                     .parse::<bool>()
@@ -480,6 +519,15 @@ fn texture_layer_fields(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> 
     }
     if verb == "duplicate-texture-layer" && change.get("new_layer").is_none() {
         return Err("Provide --new-layer NEW_ID".into());
+    }
+    if verb == "add-texture-mask" && change.get("background").is_none() {
+        return Err("Provide --background black or white".into());
+    }
+    if verb == "set-texture-mask"
+        && change.get("enabled").is_none()
+        && change.get("background").is_none()
+    {
+        return Err("Provide --enabled or --background".into());
     }
     if verb == "set-texture-layer" && change.as_object().is_some_and(|fields| fields.len() == 1) {
         return Err("Provide at least one texture layer setting".into());
@@ -566,4 +614,44 @@ pub(super) fn export_texture(snapshot: &Snapshot, args: &[String]) -> Result<Opt
     Ok(Some(json!({
         "revision":snapshot.revision,"output":target,"bytes":bytes,"material":material,"tile":tile
     })))
+}
+
+pub(super) fn texture_mask_help() -> Value {
+    json!({
+        "state":"sculpt.textures[].layers[].mask",
+        "limits":{"layers_per_tile":liris::SCULPT_TEXTURE_MAX_LAYERS,"mask_pixels_count_against_texture_budget":true,"texture_pixel_budget":liris::SCULPT_TEXTURE_MAX_PIXELS},
+        "behavior":"A texture layer has at most one editable mask. Painting adds a scalar amount of white. Erase removes coverage and exposes the background. Disabled masks and hidden layers cannot be painted.",
+        "inversion":"Inversion changes painted values and the background in one edit. Clear removes painted coverage while keeping the background.",
+        "export":"Exports the evaluated whole tile as 16-bit grayscale PNG, including outside UV coverage. Disabled masks cannot be exported.",
+        "route":"GET [PROJECT_PREFIX]/texture-mask.png?revision=N&material=NAME&tile=UDIM&layer=ID",
+        "paint_example":{"op":"paint_texture_mask","material":"Stone","tile":1001,"layer":"base","points":[[4.5,4.5]],"value":0.5}
+    })
+}
+
+pub(super) fn export_texture_mask(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err("Expected OUTPUT.png or - with material, tile and layer options".into());
+    };
+    let fields = edit_texture("export-texture-mask", flags)?;
+    let material = fields["material"].as_str().unwrap();
+    let tile = fields["tile"].as_u64().unwrap() as u32;
+    let layer = fields["layer"].as_str().unwrap();
+    if target == "-" {
+        return crate::write_binary_stdout(
+            &snapshot.document.texture_mask_png(material, tile, layer)?,
+        );
+    }
+    let path = Path::new(target);
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    {
+        return Err("Expected a .png output path or - for stdout".into());
+    }
+    let bytes = snapshot
+        .write_texture_mask_png(path, material, tile, layer)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"material":material,"tile":tile,"layer":layer}),
+    ))
 }

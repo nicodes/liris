@@ -8645,3 +8645,60 @@ fn studio_sculpt_texture_layers_use_revisioned_atomic_batches() {
     assert_eq!(studio.get("/state").json(), before);
     assert_eq!(before["sculpt"]["textures"][0]["layers"][1]["id"], "ink");
 }
+
+#[test]
+fn studio_sculpt_texture_mask_has_guarded_png_and_batch_rollback() {
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    let imported = workspace
+        .liris()
+        .args(["sculpt", "import", "main.json", "mesh.obj"])
+        .output()
+        .unwrap();
+    assert!(imported.status.success());
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create_texture","material":"Stone","tile":1001,"width":8,"height":8},
+        {"op":"add_texture_mask","material":"Stone","tile":1001,"layer":"base","background":"white"}
+    ]})).assert_status(200);
+    let before = studio.get("/state").json();
+    let target = "/texture-mask.png?material=Stone&tile=1001&layer=base";
+    let response = studio.get(&format!("{target}&revision=1"));
+    response.assert_status(200);
+    assert!(response.headers.contains("content-type: image/png"));
+    let cli = workspace
+        .liris()
+        .args([
+            "sculpt",
+            "export-texture-mask",
+            "main.json",
+            "-",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--layer",
+            "base",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(response.body, cli.stdout);
+    studio
+        .get(&format!("{target}&revision=0"))
+        .assert_status(409);
+    studio
+        .get("/texture-mask.png?material=Stone&tile=1001&revision=1")
+        .assert_status(400);
+    studio.post("/apply",json!({"revision":1,"changes":[
+        {"op":"set_texture_mask","material":"Stone","tile":1001,"layer":"base","enabled":false},
+        {"op":"paint_texture_mask","material":"Stone","tile":1001,"layer":"base","points":[[2,2]]}
+    ]})).assert_status(422);
+    assert_eq!(studio.get("/state").json(), before);
+}

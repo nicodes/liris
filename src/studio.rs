@@ -395,7 +395,8 @@ pub(super) fn help() -> Value {
     help["sculpt_routes"]["texture_edits"] = json!({
         "route":"POST [PROJECT_PREFIX]/apply",
         "scope":crate::sculpt_cli::texture_edit_help(),
-        "layers":crate::sculpt_cli::texture_layer_help()
+        "layers":crate::sculpt_cli::texture_layer_help(),
+        "masks":crate::sculpt_cli::texture_mask_help()
     });
     help["midi_import"] = midi_import::help();
     help["audio_exports"] = json!({
@@ -1292,6 +1293,37 @@ impl Studio {
         attachment(PNG, body, &export_filename(&info.filename, None, ".png"))
     }
 
+    fn texture_mask(
+        &self,
+        project: Option<&str>,
+        request: TextureUpload,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != request.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let layer = request
+            .layer
+            .as_deref()
+            .ok_or_else(|| ApiError::invalid("Texture mask layer is required"))?;
+        let bytes = snapshot
+            .document
+            .texture_mask_png(&request.material, request.tile, layer)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            PNG,
+            body,
+            &export_filename(&info.filename, None, "-texture-mask.png"),
+        )
+    }
+
     fn mesh(
         &self,
         project: Option<&str>,
@@ -1942,7 +1974,7 @@ impl Post {
                 if operation == "set-texture" {
                     return Ok(Self::SetTexture(
                         id.map(str::to_owned),
-                        parse_texture_query(query)?,
+                        parse_texture_query(query, false)?,
                     ));
                 }
                 if let Some((format, label)) = match operation {
@@ -2828,6 +2860,7 @@ struct TextureUpload {
     revision: u64,
     material: String,
     tile: u32,
+    layer: Option<String>,
 }
 
 struct SheetImport {
@@ -2901,11 +2934,18 @@ fn decode_form_query_field(field: &str, context: &str) -> ApiResult<String> {
         .map_err(|_| ApiError::invalid(format!("Expected UTF-8 {context} query parameters")))
 }
 
-fn parse_texture_query(query: Option<&str>) -> ApiResult<TextureUpload> {
-    let required = || ApiError::invalid("Texture upload requires revision, material and tile");
+fn parse_texture_query(query: Option<&str>, mask: bool) -> ApiResult<TextureUpload> {
+    let required = || {
+        ApiError::invalid(if mask {
+            "Texture mask export requires revision, material, tile and layer"
+        } else {
+            "Texture upload requires revision, material and tile"
+        })
+    };
     let mut revision = None;
     let mut material = None;
     let mut tile = None;
+    let mut layer = None;
     for pair in query.ok_or_else(required)?.split('&') {
         let (name, value) = pair.split_once('=').ok_or_else(required)?;
         let name = decode_form_query_field(name, "texture")?;
@@ -2931,6 +2971,7 @@ fn parse_texture_query(query: Option<&str>) -> ApiResult<TextureUpload> {
             "tile" if tile.is_none() => {
                 tile = Some(crate::sculpt_cli::texture_tile(&value).map_err(ApiError::invalid)?);
             }
+            "layer" if mask && layer.is_none() && !value.is_empty() => layer = Some(value),
             _ => {
                 return Err(ApiError::invalid(format!(
                     "Unknown or repeated texture query parameter {name}"
@@ -2938,10 +2979,14 @@ fn parse_texture_query(query: Option<&str>) -> ApiResult<TextureUpload> {
             }
         }
     }
+    if mask && layer.is_none() {
+        return Err(required());
+    }
     Ok(TextureUpload {
         revision: revision.ok_or_else(required)?,
         material: material.ok_or_else(required)?,
         tile: tile.ok_or_else(required)?,
+        layer,
     })
 }
 
@@ -3456,6 +3501,17 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return Ok(response(StatusCode::OK, media, bytes));
             }
             let (project, endpoint) = project_route(path);
+            if endpoint == "texture-mask.png" {
+                let request = parse_texture_query(parts.uri.query(), true)?;
+                let slot = Arc::clone(&studio.mesh_reads)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is serving another mesh. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || studio.texture_mask(project.as_deref(), request, slot))
+                    .await;
+            }
             if let Some(output) = match endpoint {
                 "mesh.json" => Some(MeshOutput::Json),
                 "export.obj" => Some(MeshOutput::Obj),

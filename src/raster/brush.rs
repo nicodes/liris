@@ -103,6 +103,61 @@ pub(crate) struct TextureStroke {
     settings: DabSettings,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TextureMaskStroke {
+    pub(crate) material: String,
+    pub(crate) tile: u32,
+    pub(crate) layer: String,
+    points: Vec<BrushPoint>,
+    #[serde(default = "default_mask_value")]
+    value: f64,
+    #[serde(default)]
+    mode: Mode,
+    #[serde(flatten)]
+    settings: DabSettings,
+}
+
+fn default_mask_value() -> f64 {
+    1.0
+}
+
+pub(crate) struct MaskDeposit {
+    pub(crate) coverage: Vec<f32>,
+    pub(crate) opacity: f64,
+    pub(crate) value: f64,
+    pub(crate) erase: bool,
+}
+
+impl TextureMaskStroke {
+    pub(crate) fn deposits(
+        &self,
+        size: (u32, u32),
+        work: &mut u64,
+    ) -> Result<Option<MaskDeposit>, String> {
+        if !(0.0..=1.0).contains(&self.value) {
+            return Err("texture mask brush value must be between 0 and 1".into());
+        }
+        self.settings.validate()?;
+        let profile = BrushProfile::Sculpt;
+        let dabs = self.settings.dabs_with_profile(&self.points, profile)?;
+        let coverage = self.settings.mask_with_profile(
+            dabs,
+            size.0 as usize,
+            size.1 as usize,
+            0,
+            profile,
+            work,
+        )?;
+        Ok(coverage.map(|coverage| MaskDeposit {
+            coverage,
+            opacity: self.settings.opacity,
+            value: self.value,
+            erase: matches!(self.mode, Mode::Erase),
+        }))
+    }
+}
+
 impl TextureStroke {
     pub(crate) fn painted_image(
         &self,

@@ -15284,3 +15284,107 @@ fn sculpt_texture_layers_support_guarded_compositing_and_flatten_undo() {
     sculpt(&["undo", PROJECT]);
     assert_eq!(inspect()["sculpt"]["textures"][0], stack);
 }
+
+#[test]
+fn sculpt_texture_mask_cli_exports_linear_sixteen_bit_and_undoes() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "mesh.obj"]);
+    sculpt(&[
+        "create-texture",
+        PROJECT,
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--width",
+        "8",
+        "--height",
+        "8",
+    ]);
+    let command = |verb, args: &[&str]| {
+        let mut flags = vec![
+            verb,
+            PROJECT,
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--layer",
+            "base",
+        ];
+        flags.extend_from_slice(args);
+        sculpt(&flags)
+    };
+    command(
+        "add-texture-mask",
+        &["--background", "black", "--if-revision", "1"],
+    );
+    command(
+        "paint-texture-mask",
+        &["--points", "[[4.5,4.5]]", "--size", "3", "--value", "0.5"],
+    );
+    let render = || {
+        workspace
+            .workspace_command(
+                "sculpt",
+                &[
+                    "export-texture-mask",
+                    PROJECT,
+                    "-",
+                    "--material",
+                    "Stone",
+                    "--tile",
+                    "1001",
+                    "--layer",
+                    "base",
+                ],
+            )
+            .output()
+            .unwrap()
+    };
+    let png = render();
+    assert!(
+        png.status.success(),
+        "{}",
+        String::from_utf8_lossy(&png.stderr)
+    );
+    let mut reader = png::Decoder::new(std::io::Cursor::new(&png.stdout))
+        .read_info()
+        .unwrap();
+    let mut bytes = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut bytes).unwrap();
+    assert_eq!(frame.color_type, png::ColorType::Grayscale);
+    assert_eq!(frame.bit_depth, png::BitDepth::Sixteen);
+    let center = (4 * 8 + 4) * 2;
+    assert_eq!(
+        u16::from_be_bytes(bytes[center..center + 2].try_into().unwrap()),
+        32768
+    );
+    command("invert-texture-mask", &[]);
+    assert_ne!(render().stdout, png.stdout);
+    sculpt(&["undo", PROJECT]);
+    assert_eq!(render().stdout, png.stdout);
+    command("set-texture-mask", &["--enabled", "false"]);
+    assert!(!render().status.success());
+    command("set-texture-mask", &["--enabled", "true"]);
+    let args = [
+        "export-texture-mask",
+        PROJECT,
+        "mask.PNG",
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--layer",
+        "base",
+    ];
+    sculpt(&args);
+    workspace.workspace_fails("sculpt", &args);
+    assert_eq!(fs::read(workspace.0.join("mask.PNG")).unwrap(), png.stdout);
+    command("clear-texture-mask", &[]);
+    assert_ne!(render().stdout, png.stdout);
+    command("remove-texture-mask", &[]);
+    assert!(!render().status.success());
+}

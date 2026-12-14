@@ -14668,6 +14668,7 @@ function sculptTextureEditorDialog() {
         </div>
       </div>
       <div class="sculpt-paint-settings">
+        <label id="sculpt-mask-value-label" hidden>Mask ink (%)<input id="sculpt-mask-value" type="number" min="0" max="100" step="any" value="100"></label>
         <label>Diameter (px)<input id="sculpt-paint-size" type="number" min="0.5" max="5000" step="any" value="20"></label>
         <label>Opacity (%)<input id="sculpt-paint-opacity" type="number" min="0" max="100" step="any" value="100"></label>
         <label>Hardness (%)<input id="sculpt-paint-hardness" type="number" min="0" max="100" step="any" value="100"></label>
@@ -14677,6 +14678,7 @@ function sculptTextureEditorDialog() {
         <div id="sculpt-paint-surface">
           <canvas id="sculpt-paint-canvas" tabindex="0" aria-label="Texture painting surface" aria-describedby="sculpt-paint-help"></canvas>
           <canvas id="sculpt-paint-overlay" aria-hidden="true"></canvas>
+          <svg id="sculpt-mask-stroke" aria-hidden="true" hidden><polyline fill="none" stroke-linecap="round" stroke-linejoin="round"></polyline></svg>
           <span id="sculpt-paint-cursor" hidden></span>
         </div>
       </div>
@@ -14719,7 +14721,158 @@ function sculptSelectedLayer(editor,texture) {
 }
 
 function sculptLayerSource(editor,texture) {
-  return editor.composite?texture?.asset:sculptSelectedLayer(editor,texture)?.asset
+  const layer=sculptSelectedLayer(editor,texture)
+  return editor.composite?texture?.asset:sculptMaskPaintTarget(editor,layer)?sculptMaskPath(editor,layer):layer?.asset
+}
+
+function sculptMaskPanel() {
+  return `<section id="sculpt-mask-controls" aria-label="Texture layer mask">
+    <h4 id="sculpt-mask-title">Mask</h4>
+    <div class="sculpt-mask-options">
+      <label class="sculpt-layer-field">Background<select id="sculpt-mask-background"><option value="white">White · Reveal</option><option value="black">Black · Hide</option></select></label>
+      <button type="button" id="sculpt-mask-add">Add mask</button>
+    </div>
+    <div id="sculpt-mask-existing" hidden>
+      <label class="sculpt-mask-enabled"><input type="checkbox" id="sculpt-mask-enabled"> Mask enabled</label>
+      <label class="sculpt-layer-field">Paint target<select id="sculpt-mask-target"><option value="color">Layer color</option><option value="mask">Layer mask</option></select></label>
+      <div class="sculpt-layer-actions">
+        <button type="button" id="sculpt-mask-invert">Invert</button>
+        <button type="button" id="sculpt-mask-clear">Clear</button>
+        <button type="button" id="sculpt-mask-remove">Remove</button>
+        <button type="button" id="sculpt-mask-download" title="Save the evaluated mask as 16-bit grayscale PNG">Download mask</button>
+      </div>
+    </div>
+    <p class="muted" id="sculpt-mask-hint"></p>
+    <p id="sculpt-mask-status" role="status" hidden></p>
+  </section>`
+}
+
+function sculptMaskPath(editor,layer,revision=doc.revision) {
+  const query=new URLSearchParams({material:editor.material,tile:editor.tile,layer:layer.id,revision})
+  return projectPrefix+'/texture-mask.png?'+query
+}
+
+function sculptMaskPaintTarget(editor,layer) {
+  return Boolean(editor.maskTarget && !editor.composite && layer?.mask?.enabled)
+}
+
+function syncSculptMask(editor,layer,blocked) {
+  const mask=layer?.mask, target=sculptMaskPaintTarget(editor,layer)
+  const pending=editor.maskPending?.id===layer?.id?editor.maskPending:null
+  if (!mask?.enabled) editor.maskTarget=false
+  const background=$('#sculpt-mask-background')
+  if (mask) background.value=pending?.background ?? mask.background
+  else if (editor.maskLayer!==layer?.id) background.value='white'
+  editor.maskLayer=layer?.id
+  $('#sculpt-mask-existing').hidden=!mask
+  $('#sculpt-mask-add').hidden=Boolean(mask)
+  $('#sculpt-mask-add').disabled=blocked || !layer
+  background.disabled=blocked || !layer
+  $('#sculpt-mask-enabled').checked=Boolean(pending?.enabled ?? mask?.enabled)
+  $('#sculpt-mask-target').value=editor.maskTarget?'mask':'color'
+  for (const action of ['enabled','target','invert','clear','remove','download']) {
+    const control=$('#sculpt-mask-'+action)
+    control.disabled=blocked || !mask ||
+      (['target','download'].includes(action) && !mask.enabled) ||
+      (action==='target' && editor.composite) || (action==='download' && Boolean(editor.maskDownload))
+  }
+  $('#sculpt-mask-value-label').hidden=!target || editor.tool==='erase'
+  $('#sculpt-mask-value').disabled=blocked
+  $('#sculpt-paint-color-label').hidden=target || editor.tool==='erase'
+  $('#sculpt-mask-hint').textContent=!mask?'White reveals the layer. Black hides it.':
+    !mask.enabled?'Enable the mask to view, paint or download it.':
+      target?'White reveals, black hides. Erasing restores the background.':'Paint color or switch to the mask. Use Composite to view the masked texture.'
+  const status=$('#sculpt-mask-status')
+  status.textContent=editor.maskStatus ?? ''
+  status.hidden=!status.textContent
+}
+
+async function downloadSculptMask(editor,layer) {
+  if (editor.maskDownload || !layer.mask?.enabled || editor.working || editor.stroke || editor.layerDraft) return
+  const revision=doc.revision, controller=new AbortController()
+  editor.maskDownload=controller
+  editor.maskStatus='Preparing mask PNG…'
+  syncSculptTextureEditor()
+  try {
+    const response=await fetch(sculptMaskPath(editor,layer,revision),{signal:controller.signal})
+    if (response.status===409) throw Error('The project changed. Download again from the latest mask.')
+    if (!response.ok) await jsonReply(response)
+    const blob=await response.blob()
+    if (textureEditor!==editor || controller.signal.aborted || editor.maskDownload!==controller) return
+    const current=await readState(stateTag)
+    if (textureEditor!==editor || controller.signal.aborted || editor.maskDownload!==controller) return
+    if (current && current.next.revision>doc.revision) acceptState(current)
+    if (doc.revision!==revision || current && current.next.revision!==revision ||
+        sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture)?.id!==layer.id)
+      throw Error('The project or selected layer changed. Download again after review.')
+    if (blob.type.split(';')[0]!=='image/png' || !blob.size) throw Error('Studio did not return a mask PNG.')
+    const disposition=response.headers.get('Content-Disposition') ?? ''
+    const filename=/filename="([a-z0-9][a-z0-9._-]*[.]png)"/i.exec(disposition)?.[1]
+    saveDownload(blob,filename || `mask-${editor.tile}-${layer.id}.png`)
+    editor.maskStatus='Download started.'
+  } catch(error) {
+    if (!controller.signal.aborted) editor.maskStatus=error.message || 'Could not download the mask.'
+  } finally {
+    if (textureEditor===editor && editor.maskDownload===controller) {
+      editor.maskDownload=undefined
+      syncSculptTextureEditor()
+    }
+  }
+}
+
+function setupSculptTextureMasks() {
+  $('#sculpt-mask-controls').addEventListener('change',event=>{
+    const control=event.target, editor=textureEditor
+    if (!editor || editor.working || editor.stroke || editor.layerDraft) return
+    const layer=sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture)
+    if (!layer?.mask) return
+    if (control.id==='sculpt-mask-target') {
+      editor.maskTarget=control.value==='mask'
+      editor.maskStatus=''
+      syncSculptTextureEditor()
+    } else if (['sculpt-mask-enabled','sculpt-mask-background'].includes(control.id)) {
+      const field=control.id==='sculpt-mask-enabled'?{enabled:control.checked}:{background:control.value}
+      editor.maskPending={id:layer.id,...field}
+      saveSculptPaint(editor,{op:'set_texture_mask',material:editor.material,tile:editor.tile,layer:layer.id,...field},doc.revision)
+        .finally(()=>{
+          editor.maskPending=undefined
+          if (textureEditor===editor) syncSculptTextureEditor()
+        })
+    }
+  })
+  $('#sculpt-mask-controls').addEventListener('click',event=>{
+    const control=event.target.closest('button'), editor=textureEditor
+    if (!control || !editor || editor.working || editor.stroke || editor.layerDraft) return
+    const layer=sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture)
+    if (!layer) return
+    const action=control.id.slice('sculpt-mask-'.length), revision=doc.revision
+    if (action==='download') {downloadSculptMask(editor,layer);return}
+    if (action==='add' ? Boolean(layer.mask) : !layer.mask || !['invert','clear','remove'].includes(action)) return
+    if (['clear','remove'].includes(action) && !window.confirm(action==='clear'?
+      'Clear the mask strokes and keep its background? Undo restores the strokes.':
+      'Remove this mask and keep the layer color? Undo restores the mask.')) return
+    const fields=action==='add'?{background:$('#sculpt-mask-background').value}:{}
+    editor.maskStatus=''
+    saveSculptPaint(editor,{op:action+'_texture_mask',material:editor.material,tile:editor.tile,layer:layer.id,...fields},
+      revision,undefined,()=>{
+        if (action==='add') {editor.maskTarget=true;editor.composite=false}
+        if (action==='remove') editor.maskTarget=false
+      })
+  })
+}
+
+function clearSculptMaskTrace() {
+  const trace=$('#sculpt-mask-stroke')
+  trace.setAttribute('hidden','')
+  trace.firstElementChild.removeAttribute('points')
+}
+
+function showSculptMaskTrace(editor,stroke) {
+  const trace=$('#sculpt-mask-stroke'), line=trace.firstElementChild, points=stroke.payload.points
+  trace.setAttribute('viewBox',`0 0 ${editor.texture.width} ${editor.texture.height}`)
+  line.setAttribute('stroke-width',stroke.payload.size)
+  line.setAttribute('points',(points.length===1?[...points,[points[0][0]+.0001,points[0][1]]]:points).map(([x,y])=>`${x},${y}`).join(' '))
+  trace.removeAttribute('hidden')
 }
 
 function sculptTextureLayersPanel() {
@@ -14753,6 +14906,7 @@ function sculptTextureLayersPanel() {
       <button type="submit" id="sculpt-layer-add">Add layer</button>
     </form>
     <p id="sculpt-layer-hint" class="muted"></p>
+    ${sculptMaskPanel()}
   </section>`
 }
 
@@ -14801,6 +14955,7 @@ function syncSculptLayerControls(editor,texture) {
     'Show this layer before painting.':'Paint edits the selected layer. Use Composite to see the saved result.'
   for (const tool of ['brush','eraser']) $('#sculpt-paint-'+tool).disabled=blocked || editor.composite || !visible || Boolean(draft)
   if (editor.composite || !visible || draft) $('#sculpt-paint-cursor').hidden=true
+  syncSculptMask(editor,layer,blocked || Boolean(draft))
 }
 
 function nextSculptLayerId(layers) {
@@ -14819,7 +14974,7 @@ function setupSculptLayerControls() {
     const layer=sculptSelectedLayer(editor,texture)
     if (!layer) return
     if (field==='select') {
-      if (!editor.layerDraft) {editor.layer=control.value;editor.composite=false}
+      if (!editor.layerDraft) {editor.layer=control.value;editor.composite=false;editor.maskTarget=false;editor.maskStatus=''}
     } else if (field==='composite') editor.composite=control.checked
     else if (['name','opacity','blend','visible'].includes(field)) {
       const value=field==='visible'?control.checked:control.value
@@ -14914,8 +15069,8 @@ function syncSculptTextureEditor() {
   $('#sculpt-paint-redo').disabled = blocked || editor.layerDraft || !editor.redo || editor.revision !== doc.revision
   $('#sculpt-paint-brush').setAttribute('aria-pressed', String(editor.tool === 'normal'))
   $('#sculpt-paint-eraser').setAttribute('aria-pressed', String(editor.tool === 'erase'))
-  $('#sculpt-paint-color-label').hidden = editor.tool === 'erase'
   if (!slot) {
+    if (editor.stroke) finishSculptPaint(false)
     clearSculptPaintImage(editor)
     sculptPaintStatus('The mesh or tile changed. Close the editor and choose a texture again.')
     return
@@ -14926,6 +15081,7 @@ function syncSculptTextureEditor() {
     return
   }
   if (!texture) {
+    if (editor.stroke) finishSculptPaint(false)
     clearSculptPaintImage(editor)
     sculptPaintStatus('This texture was removed. Close the editor to choose another slot.')
     return
@@ -14952,7 +15108,7 @@ function clearSculptPaintImage(editor) {
 
 async function loadSculptPaintImage(editor, texture, source) {
   editor.load?.abort()
-  const asset = pngAssetPath(source), controller = new AbortController()
+  const asset = sculptMaskPaintTarget(editor,sculptSelectedLayer(editor,texture))?source:pngAssetPath(source), controller = new AbortController()
   if (!asset) return
   editor.asset = source
   editor.loadedAsset=null
@@ -15157,6 +15313,7 @@ function appendSculptPaint(editor, point) {
 function previewSculptPaint(editor, stroke) {
   stroke.raf = 0
   if (editor.stroke !== stroke) return
+  if (stroke.payload.op==='paint_texture_mask') {showSculptMaskTrace(editor,stroke);return}
   const points = stroke.payload.points, round = Math.fround
   const step = Math.max(.25, round(round(2 * round(stroke.radius)) * round(stroke.payload.spacing)))
   let dabs = 0, work = 0
@@ -15193,6 +15350,15 @@ function beginSculptPaint(editor, point, pointer) {
   const payload = sculptPaintSettings(editor)
   if (!payload) return false
   if (texture.layers?.length) payload.layer=layer.id
+  if (sculptMaskPaintTarget(editor,layer)) {
+    const field=$('#sculpt-mask-value')
+    if (editor.tool!=='erase' && (!field.value || !field.checkValidity())) {field.reportValidity();return false}
+    const {color,...brush}=payload
+    editor.stroke={pointer,revision:doc.revision,payload:{...brush,op:'paint_texture_mask',layer:layer.id,
+      value:editor.tool==='erase'?1:field.valueAsNumber/100}}
+    appendSculptPaint(editor,point)
+    return true
+  }
   const {savedCanvas} = editor, {width, height} = savedCanvas, context = savedCanvas.getContext('2d')
   const base = context.getImageData(0, 0, width, height), preview = context.createImageData(width, height)
   preview.data.set(base.data)
@@ -15208,6 +15374,7 @@ function finishSculptPaint(commit) {
   const editor = textureEditor, stroke = editor?.stroke
   if (!stroke) return
   editor.stroke = null
+  clearSculptMaskTrace()
   cancelAnimationFrame(stroke.raf)
   const canvas = $('#sculpt-paint-canvas')
   if (stroke.pointer != null && canvas.hasPointerCapture(stroke.pointer)) canvas.releasePointerCapture(stroke.pointer)
@@ -15257,6 +15424,7 @@ async function saveSculptPaint(editor, change, revision, history, onSave) {
 function setupSculptTextureEditor() {
   const dialog = $('#sculpt-texture-editor'), canvas = $('#sculpt-paint-canvas')
   setupSculptLayerControls()
+  setupSculptTextureMasks()
   $('#sculpt-paint-done').addEventListener('click', () => dialog.close())
   dialog.addEventListener('cancel', event => {
     if (textureEditor?.working || textureEditor?.stroke || textureEditor?.layerDraft) {
@@ -15270,6 +15438,7 @@ function setupSculptTextureEditor() {
     if (!editor) return
     finishSculptPaint(false)
     clearSculptPaintImage(editor)
+    editor.maskDownload?.abort()
     textureEditor = null
     const opener = $('#sculpt-texture-paint') || $('#sculpt-texture-create')
     if (opener?.getClientRects().length) opener.focus({preventScroll:true})
@@ -18384,7 +18553,9 @@ function cliCommands(cli, filePath, shell) {
           ...(texture ? [command('paint-texture', ...slot, '--points',
             JSON.stringify([[texture.width / 2, texture.height / 2]]), '--size', '20',
             ...(texture.layers?.length?['--layer',texture.layers.at(-1).id]:[]),'--if-revision', String(doc.revision)),
-            command('add-texture-layer',...slot,'--layer',nextSculptLayerId(sculptTextureLayers(texture)),'--if-revision',String(doc.revision))]
+            command('add-texture-layer',...slot,'--layer',nextSculptLayerId(sculptTextureLayers(texture)),'--if-revision',String(doc.revision)),
+            ...((layer)=>layer.mask?[command('export-texture-mask','mask.png',...slot,'--layer',layer.id,'--if-revision',String(doc.revision))]:
+              [command('add-texture-mask',...slot,'--layer',layer.id,'--background','white','--if-revision',String(doc.revision))])(sculptTextureLayers(texture).at(-1))]
             : [command('create-texture', ...slot, '--width', '512', '--height', '512', '--background', 'transparent', '--if-revision', String(doc.revision))]),
           ...(texture ? [command('export-texture', 'texture.png', ...slot),
             command('remove-texture', ...slot, '--if-revision', String(doc.revision))] : []),

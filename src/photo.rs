@@ -412,14 +412,16 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
             json!({"name":"--offset","type":"comma-separated-number-pair","required":false}),
             json!({"name":"--source-layer","type":"raster-layer-id","required":false,"default":"target layer"}),
         ]);
-    } else if matches!(verb, "paint" | "paint-texture") {
+    } else if matches!(verb, "paint" | "paint-texture" | "paint-texture-mask") {
         if verb == "paint" {
             options.push(json!({"name":"--target","type":"enum","values":["pixels","mask"],"default":"pixels"}));
         }
-        options.extend([
-            json!({"name":"--color","type":"hex-rgb","default":"#000000"}),
+        if verb != "paint-texture-mask" {
+            options.push(json!({"name":"--color","type":"hex-rgb","default":"#000000"}));
+        }
+        options.push(
             json!({"name":"--mode","type":"enum","values":["normal","erase"],"default":"normal"}),
-        ]);
+        );
     }
     options.push(json!({"name":"--pressure","type":"enum","values":["none","size","opacity","both"],"default":"none"}));
     options
@@ -479,7 +481,10 @@ pub(super) fn stamp_fields<'a>(
                 json!(finite_number(value, flag)?)
             }
             "--pressure" => json!(value),
-            "--color" | "--mode" if matches!(verb, "paint" | "paint-texture") => json!(value),
+            "--color" if matches!(verb, "paint" | "paint-texture") => json!(value),
+            "--mode" if matches!(verb, "paint" | "paint-texture" | "paint-texture-mask") => {
+                json!(value)
+            }
             "--target" if verb == "paint" => {
                 if !matches!(value, "pixels" | "mask") {
                     return Err("Paint target must be pixels or mask".into());

@@ -675,6 +675,24 @@ enum Change {
         material: String,
         tile: u32,
     },
+    AddTextureMask(sculpt::texture::AddTextureMask),
+    SetTextureMask(sculpt::texture::SetTextureMask),
+    PaintTextureMask(raster::TextureMaskStroke),
+    InvertTextureMask {
+        material: String,
+        tile: u32,
+        layer: String,
+    },
+    ClearTextureMask {
+        material: String,
+        tile: u32,
+        layer: String,
+    },
+    RemoveTextureMask {
+        material: String,
+        tile: u32,
+        layer: String,
+    },
     PaintTexture(raster::TextureStroke),
     RemoveTexture {
         material: String,
@@ -1039,6 +1057,12 @@ impl Change {
             | Self::DuplicateTextureLayer(_)
             | Self::RemoveTextureLayer { .. }
             | Self::FlattenTexture { .. }
+            | Self::AddTextureMask(_)
+            | Self::SetTextureMask(_)
+            | Self::PaintTextureMask(_)
+            | Self::InvertTextureMask { .. }
+            | Self::ClearTextureMask { .. }
+            | Self::RemoveTextureMask { .. }
             | Self::PaintTexture(_)
             | Self::RemoveTexture { .. }
             | Self::Roll { .. }
@@ -1722,6 +1746,44 @@ impl Document {
                 layer,
             } => self.remove_texture_layer(&material, tile, &layer, processed_pixels)?,
             Change::FlattenTexture { material, tile } => self.flatten_texture(&material, tile)?,
+            Change::AddTextureMask(args) => self.add_texture_mask(args, processed_pixels)?,
+            Change::SetTextureMask(args) => self.set_texture_mask(args, processed_pixels)?,
+            Change::PaintTextureMask(stroke) => {
+                self.paint_texture_mask(stroke, processed_pixels)?
+            }
+            Change::InvertTextureMask {
+                material,
+                tile,
+                layer,
+            } => self.edit_texture_mask(
+                &material,
+                tile,
+                &layer,
+                sculpt::texture::MaskEdit::Invert,
+                processed_pixels,
+            )?,
+            Change::ClearTextureMask {
+                material,
+                tile,
+                layer,
+            } => self.edit_texture_mask(
+                &material,
+                tile,
+                &layer,
+                sculpt::texture::MaskEdit::Clear,
+                processed_pixels,
+            )?,
+            Change::RemoveTextureMask {
+                material,
+                tile,
+                layer,
+            } => self.edit_texture_mask(
+                &material,
+                tile,
+                &layer,
+                sculpt::texture::MaskEdit::Remove,
+                processed_pixels,
+            )?,
             Change::PaintTexture(stroke) => self.paint_texture(stroke, processed_pixels)?,
             Change::RemoveTexture { material, tile } => self.remove_texture(&material, tile)?,
             Change::SetTimeline { fps, frames } => self.set_timeline(Timeline { fps, frames })?,

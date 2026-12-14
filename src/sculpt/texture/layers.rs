@@ -16,6 +16,10 @@ use crate::{
     raster::{Assets, decode_texture_png},
 };
 
+mod mask;
+use mask::Mask;
+pub(crate) use mask::{AddTextureMask, MaskEdit, SetTextureMask};
+
 pub const SCULPT_TEXTURE_MAX_LAYERS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -37,6 +41,12 @@ pub(crate) struct Layer {
     opacity: f64,
     blend: Blend,
     visible: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) mask: Option<Mask>,
 }
 
 pub(super) fn deserialize_stack<'de, D: Deserializer<'de>>(
@@ -122,6 +132,7 @@ impl Layer {
             opacity: 1.0,
             blend: Blend::Normal,
             visible: true,
+            mask: None,
         }
     }
 
@@ -130,6 +141,9 @@ impl Layer {
         validate_name(&self.name)?;
         if !valid_digest(&self.asset) || !(0.0..=1.0).contains(&self.opacity) {
             return Err("invalid texture layer asset or opacity".into());
+        }
+        if let Some(mask) = &self.mask {
+            mask.validate()?;
         }
         Ok(())
     }
@@ -183,7 +197,8 @@ impl Texture {
     }
 
     pub(super) fn pixel_cost(&self) -> u64 {
-        pixel_count(self.width, self.height) * (1 + self.layers.as_ref().map_or(0, Vec::len) as u64)
+        pixel_count(self.width, self.height)
+            * (1 + self.layers.as_deref().map_or(0, stack_assets) as u64)
     }
 
     pub(super) fn paint_source<'a>(&'a self, id: Option<&str>) -> Result<&'a str, String> {
@@ -200,6 +215,10 @@ impl Texture {
             }
         }
     }
+}
+
+fn stack_assets(stack: &[Layer]) -> usize {
+    stack.len() + stack.iter().filter(|layer| layer.mask.is_some()).count()
 }
 
 fn layer_limit() -> String {
@@ -280,7 +299,7 @@ impl Document {
         let mut stack = texture.stack();
         let name = args.name.unwrap_or_else(|| args.layer.clone());
         validate_new(&stack, &args.layer, &name)?;
-        sculpt.check_stack_pixels(index, stack.len() + 1)?;
+        sculpt.check_stack_pixels(index, stack_assets(&stack) + 1)?;
         let color = blank_fill(args.background.as_deref().unwrap_or("transparent"))?;
         let pixels = pixel_count(texture.width, texture.height);
         charge(work, pixels)?;
@@ -399,17 +418,19 @@ impl Document {
         work: &mut u64,
     ) -> Result<(), String> {
         let sculpt = self.sculpt.as_mut().expect("texture slot");
-        sculpt.check_stack_pixels(index, stack.len())?;
+        sculpt.check_stack_pixels(index, stack_assets(&stack))?;
         let texture = &mut sculpt.textures[index];
         let same_keys = visible_key(texture.stack().iter()) == visible_key(stack.iter());
         if !same_keys {
             if let Some(layer) = direct_layer(&stack) {
                 texture.asset.clone_from(&layer.asset);
             } else {
-                let visible = visible_layers(&stack).count();
+                let visible = visible_layers(&stack)
+                    .map(|layer| 1 + u64::from(layer.mask_enabled().is_some()))
+                    .sum::<u64>();
                 charge(
                     work,
-                    pixel_count(texture.width, texture.height) * (1 + visible as u64),
+                    pixel_count(texture.width, texture.height) * (1 + visible),
                 )?;
                 let pixels = composite(&self.assets, texture.width, texture.height, &stack)?;
                 let image = encode_image(texture.width, texture.height, pixels)?;
@@ -432,11 +453,14 @@ fn visible_layers(stack: &[Layer]) -> impl Iterator<Item = &Layer> {
 fn direct_layer(stack: &[Layer]) -> Option<&Layer> {
     let mut visible = visible_layers(stack);
     let first = visible.next()?;
-    (visible.next().is_none() && first.opacity == 1.0 && matches!(first.blend, Blend::Normal))
-        .then_some(first)
+    (visible.next().is_none()
+        && first.opacity == 1.0
+        && matches!(first.blend, Blend::Normal)
+        && first.mask_enabled().is_none())
+    .then_some(first)
 }
 
-type VisibleKey<'a> = (&'a str, u64, u8);
+type VisibleKey<'a> = (&'a str, u64, u8, Option<(&'a str, u8)>);
 
 fn visible_key<'a>(stack: impl Iterator<Item = &'a Layer>) -> Vec<VisibleKey<'a>> {
     stack
@@ -446,6 +470,9 @@ fn visible_key<'a>(stack: impl Iterator<Item = &'a Layer>) -> Vec<VisibleKey<'a>
                 layer.asset.as_str(),
                 layer.opacity.to_bits(),
                 layer.blend as u8,
+                layer
+                    .mask_enabled()
+                    .map(|mask| (mask.asset.as_str(), mask.background_key())),
             )
         })
         .collect()
@@ -456,10 +483,14 @@ fn stack_key(texture: &Texture, stack: &[Layer]) -> [u8; 32] {
     hash.update(texture.width.to_le_bytes());
     hash.update(texture.height.to_le_bytes());
     hash.update(texture.asset.as_bytes());
-    for (asset, opacity, blend) in visible_key(stack.iter()) {
+    for (asset, opacity, blend, mask) in visible_key(stack.iter()) {
         hash.update(asset.as_bytes());
         hash.update(opacity.to_le_bytes());
-        hash.update([blend]);
+        hash.update([blend, u8::from(mask.is_some())]);
+        if let Some((asset, background)) = mask {
+            hash.update(asset.as_bytes());
+            hash.update([background]);
+        }
     }
     hash.finalize().into()
 }
@@ -533,8 +564,24 @@ fn composite(assets: &Assets, width: u32, height: u32, stack: &[Layer]) -> Resul
             return Err("Sculpt texture layer dimensions do not match its slot".into());
         }
         let pixels = decode_texture_png(&image.png)?;
-        for (dst, src) in result.iter_mut().zip(pixels.chunks_exact(4)) {
-            let sa = f32::from(src[3]) * (layer.opacity as f32 / 255.0);
+        let mask = layer.mask_enabled();
+        let mask_pixels = mask
+            .map(|mask| {
+                let image = assets
+                    .image(&mask.asset)
+                    .ok_or("missing packed texture mask image")?;
+                if (image.width, image.height) != (width, height) {
+                    return Err("Sculpt texture mask dimensions do not match its slot".into());
+                }
+                decode_texture_png(&image.png)
+            })
+            .transpose()?;
+        for (index, (dst, src)) in result.iter_mut().zip(pixels.chunks_exact(4)).enumerate() {
+            let mut sa = f32::from(src[3]) * (layer.opacity as f32 / 255.0);
+            if let (Some(mask), Some(samples)) = (mask, &mask_pixels) {
+                let offset = index * 4;
+                sa *= f32::from(mask.amount(&samples[offset..offset + 4])) / 65535.0;
+            }
             if sa == 0.0 {
                 continue;
             }

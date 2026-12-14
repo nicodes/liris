@@ -92,6 +92,25 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes the evaluated 16-bit texture mask without replacing an existing file.
+    pub fn write_texture_mask_png(
+        &self,
+        path: &Path,
+        material: &str,
+        tile: u32,
+        layer: &str,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let png = self
+            .document
+            .texture_mask_png(material, tile, layer)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &png, false)?;
+        Ok(png.len())
+    }
+
     /// Writes an embedded binary glTF export without replacing an existing file.
     pub fn write_glb(&self, path: &Path) -> Result<usize, ProjectError> {
         if optional_metadata(path)?.is_some() {

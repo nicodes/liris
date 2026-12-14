@@ -27,7 +27,7 @@ use crate::{
 mod adjust;
 mod brush;
 mod clone_stamp;
-pub(crate) use brush::{Stroke, TextureStroke};
+pub(crate) use brush::{Stroke, TextureMaskStroke, TextureStroke};
 pub(crate) use clone_stamp::{CloneStroke, SampleMode};
 mod jpeg;
 mod sequence;

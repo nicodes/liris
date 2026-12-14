@@ -305,6 +305,36 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             };
             (vec![], options, syntax, format!("scene.json --material Stone --tile 1001{example}"))
         }
+        "add-texture-mask" | "set-texture-mask" | "paint-texture-mask" | "invert-texture-mask"
+        | "clear-texture-mask" | "remove-texture-mask" | "export-texture-mask" => {
+            let mut options = vec![option("material","exact-material-name",true),option("tile","udim-integer",true),option("layer","texture-layer-id",true)];
+            let mut args = vec![];
+            let syntax = match verb {
+                "add-texture-mask" | "set-texture-mask" => {
+                    options.push(option("background","black|white",verb == "add-texture-mask"));
+                    if verb == "set-texture-mask" { options.push(option("enabled","true|false",false)); }
+                    if verb == "add-texture-mask" { "--material NAME --tile UDIM --layer ID --background black|white" }
+                    else { "--material NAME --tile UDIM --layer ID [--background black|white] [--enabled BOOL]" }
+                }
+                "paint-texture-mask" => {
+                    options.extend(photo::stamp_options(verb));
+                    options.push(option("value","number-0-through-1",false));
+                    "--material NAME --tile UDIM --layer ID --points JSON [--value N] [--mode normal|erase] [--size N] [--opacity N] [--flow N] [--spacing N] [--hardness N] [--pressure MODE]"
+                }
+                "export-texture-mask" => {
+                    args.push(argument("output","png-file-or-stdout",true));
+                    "OUTPUT.png|- --material NAME --tile UDIM --layer ID"
+                }
+                _ => "--material NAME --tile UDIM --layer ID",
+            };
+            let (prefix, suffix) = match verb {
+                "add-texture-mask" | "set-texture-mask" => (""," --background white"),
+                "paint-texture-mask" => (""," --points '[[4.5,4.5]]' --value 0.5"),
+                "export-texture-mask" => (" mask.png",""),
+                _ => ("",""),
+            };
+            (args,options,syntax,format!("scene.json{prefix} --material Stone --tile 1001 --layer base{suffix}"))
+        }
         "set-texture" | "remove-texture" | "export-texture" => {
             let (arguments, syntax, example) = match verb {
                 "set-texture" => (
@@ -1842,6 +1872,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["batch_example"] = json!([help[verb.replace('-', "_")]]);
             description["texture_layers"] = help;
         }
+        "add-texture-mask"
+        | "set-texture-mask"
+        | "paint-texture-mask"
+        | "invert-texture-mask"
+        | "clear-texture-mask"
+        | "remove-texture-mask"
+        | "export-texture-mask" => {
+            description["texture_masks"] = sculpt_cli::texture_mask_help();
+        }
         "set-texture" => {
             description["behavior"] = json!(
                 "Embeds a PNG as the base color for an exact material name and a UDIM tile covered by that material. Replaces a plain texture in the selected slot. Flatten a layered texture before replacing it. Use - for PNG stdin."
@@ -2534,6 +2573,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "duplicate_texture_layer",
                 "remove_texture_layer",
                 "flatten_texture",
+                "add_texture_mask",
+                "set_texture_mask",
+                "paint_texture_mask",
+                "invert_texture_mask",
+                "clear_texture_mask",
+                "remove_texture_mask",
                 "remove_texture"
             ]);
             description["batch_example"] =
@@ -2706,6 +2751,7 @@ fn help(workspace: Workspace) -> Value {
         help["mesh_import"] = sculpt_cli::mesh_import_help();
         help["glb"] = sculpt_cli::glb_help();
         help["texture_layers"] = sculpt_cli::texture_layer_help();
+        help["texture_masks"] = sculpt_cli::texture_mask_help();
         help["texture_options"] = json!(
             "Use create-texture and paint-texture for embedded UDIM base colors, or set-texture, remove-texture and export-texture to manage PNGs. Inspect the material names and their eligible UDIM tiles."
         );
@@ -3024,6 +3070,15 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("set-mesh", flags) => sculpt_cli::set_mesh(flags)?,
         ("remove-mesh", []) => json!({}),
+        (
+            "add-texture-mask"
+            | "set-texture-mask"
+            | "paint-texture-mask"
+            | "invert-texture-mask"
+            | "clear-texture-mask"
+            | "remove-texture-mask",
+            flags,
+        ) => sculpt_cli::edit_texture(op, flags)?,
         ("remove-texture", flags) => sculpt_cli::remove_texture(flags)?,
         (
             "create-texture"
@@ -3514,6 +3569,7 @@ fn run() -> Result<Option<Value>> {
             | "clear-motion-path"
             | "set-texture"
             | "export-texture"
+            | "export-texture-mask"
             | "export-midi"
             | "export-stems"
             | "export-prototype"
@@ -3535,6 +3591,12 @@ fn run() -> Result<Option<Value>> {
             | "duplicate-texture-layer"
             | "remove-texture-layer"
             | "flatten-texture"
+            | "add-texture-mask"
+            | "set-texture-mask"
+            | "paint-texture-mask"
+            | "invert-texture-mask"
+            | "clear-texture-mask"
+            | "remove-texture-mask"
             | "preview-merge"
             | "preview"
     ) {
@@ -3569,6 +3631,7 @@ fn run() -> Result<Option<Value>> {
             op.as_str(),
             "export-prototype"
                 | "export-colors"
+                | "export-texture-mask"
                 | "preview-colors"
                 | "slides"
                 | "export-slides"
@@ -3661,6 +3724,7 @@ fn run() -> Result<Option<Value>> {
                 "preview" => canvas::prototype_args(&snapshot, args).map(Some),
                 "export-prototype" => canvas::export_prototype(&snapshot, args),
                 "export-colors" => canvas::export_colors(&snapshot, args),
+                "export-texture-mask" => sculpt_cli::export_texture_mask(&snapshot, args),
                 "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
                 "slides" => docs_cli::slides(&snapshot, args).map(Some),
                 "export-slides" => docs_cli::export_slides(&snapshot, args),
