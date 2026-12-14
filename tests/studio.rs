@@ -3815,3 +3815,148 @@ fn studio_jpeg_download_matches_cli_and_guards_revision_and_options() {
     studio.get("/export.png?frame=1").assert_status(200);
     assert_eq!(fs::read(&studio.project).unwrap(), before);
 }
+
+#[test]
+fn studio_paint_applies_one_guarded_stroke_and_shares_undo_with_cli() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post_png(
+            "/place-png?id=tile&revision=0&x=5&y=7",
+            "tile.png",
+            &support::photo_png([80, 140, 200, 255]),
+        )
+        .assert_status(200);
+    let initial = studio.get("/state").json();
+    let original = &initial["layers"][0]["raster"]["asset"];
+    let stroke = json!({
+        "op":"paint","id":"@selection","points":[[0.5,0.5,0.5]],"size":10,
+        "mode":"erase","pressure":"opacity"
+    });
+    studio
+        .post("/apply", json!({"revision":1,"changes":[stroke]}))
+        .assert_status(200);
+    let after = studio.get("/state").json();
+    assert_eq!(after["revision"], 2);
+    let tile = &after["layers"][0];
+    assert_eq!(tile["x"], 5.0);
+    assert_eq!(tile["y"], 7.0);
+    let asset = tile["raster"]["asset"].as_str().unwrap();
+    assert_ne!(asset, original.as_str().unwrap());
+    let asset_png = studio.get(&format!("/assets/{asset}.png"));
+    asset_png.assert_status(200);
+    let image = resvg::tiny_skia::Pixmap::decode_png(&asset_png.body).unwrap();
+    assert!(
+        image
+            .data()
+            .chunks_exact(4)
+            .all(|pixel| pixel[3].abs_diff(127) <= 1)
+    );
+    let rendered = studio.get("/export.png");
+    rendered.assert_status(200);
+    let image = resvg::tiny_skia::Pixmap::decode_png(&rendered.body).unwrap();
+    assert!(image.pixel(5, 7).unwrap().alpha().abs_diff(127) <= 1);
+    assert_eq!(image.pixel(0, 0).unwrap().alpha(), 0);
+    let persisted = fs::read(&studio.project).unwrap();
+    studio
+        .post("/apply", json!({"revision":1,"changes":[stroke]}))
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"paint","id":"tile","points":[[0.5,0.5]],"mode":"erase"},
+                {"op":"paint","id":"missing","points":[[0.5,0.5]]}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), persisted);
+
+    let undo = workspace
+        .liris()
+        .args(["photo", "undo", "main.json", "--if-revision", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        undo.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undo.stderr)
+    );
+    let restored = studio.get("/state").json();
+    assert_eq!(restored["revision"], 3);
+    assert_eq!(restored["layers"][0]["raster"]["asset"], *original);
+}
+
+#[test]
+fn studio_can_create_a_photo_project_with_a_blank_paint_target() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    for background in [Value::Null, json!(8), json!("white")] {
+        studio
+            .post(
+                "/new",
+                json!({"name":"Invalid New","width":16,"height":12,"background":background}),
+            )
+            .assert_status(400);
+    }
+    let started = studio.post(
+        "/new",
+        json!({
+            "name":"Blank Photo","width":12.5,"height":9.25,"background":"transparent"
+        }),
+    );
+    started.assert_status(201);
+    let info = started.json();
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let state = studio.get(&format!("{prefix}/state")).json();
+    assert_eq!(state["selection"], "image");
+    assert_eq!(state["layers"][0]["raster"]["width"], 13);
+    assert_eq!(state["layers"][0]["raster"]["height"], 9);
+    let transparent = studio.get(&format!("{prefix}/export.png"));
+    transparent.assert_status(200);
+    assert!(
+        resvg::tiny_skia::Pixmap::decode_png(&transparent.body)
+            .unwrap()
+            .data()
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+
+    let apply = format!("{prefix}/apply");
+    studio
+        .post(
+            &apply,
+            json!({"revision":0,"changes":[
+                {"op":"paint","id":"@selection","points":[[3.5,3.5]],"size":5,"color":"#22aaff"}
+            ]}),
+        )
+        .assert_status(200);
+    let painted = studio.get(&format!("{prefix}/export.png"));
+    let painted = resvg::tiny_skia::Pixmap::decode_png(&painted.body).unwrap();
+    assert_eq!(painted.pixel(3, 3).unwrap().alpha(), 255);
+
+    studio
+        .post(
+            &apply,
+            json!({"revision":1,"changes":[
+                {"op":"add_raster","id":"paper","width":3,"x":1.5,"background":"#123456"}
+            ]}),
+        )
+        .assert_status(200);
+    let state = studio.get(&format!("{prefix}/state")).json();
+    assert_eq!(state["selection"], "paper");
+    let layer = state["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["id"] == "paper")
+        .unwrap();
+    assert_eq!(layer["x"], 1.5);
+    assert_eq!(layer["raster"]["width"], 3);
+    assert_eq!(layer["raster"]["height"], 9);
+    let root = studio.get("/state").json();
+    assert_eq!(root["revision"], 0);
+    assert_eq!(root["layers"], json!([]));
+}

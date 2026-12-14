@@ -66,6 +66,9 @@ function updateRoute(method = 'replaceState') {
 }
 
 function changeView(nextMode, nextId, method) {
+  if (drag?.brush) endPhotoStroke(false)
+  photoBrushCursor = null
+  if ($('#brush-options').matches(':popover-open')) $('#brush-options').hidePopover()
   stopVideo(false)
   imageExportController?.abort()
   if ($('#png-export').matches(':popover-open')) $('#png-export').hidePopover()
@@ -218,6 +221,12 @@ function toolbar() {
   if (mode === 'docs' || mode === 'sculpt') return ''
   if (mode === 'photo' || mode === 'video') {
     return button('tool:select', 'mouse-pointer-2', mode === 'video' ? 'Select layer (V)' : 'Select and move (V)', tool === 'select' ? 'active' : '')
+      + (mode === 'photo'
+        ? button('tool:brush', 'photo-brush', 'Brush (P)', tool === 'brush' ? 'active' : '')
+          + button('tool:eraser', 'photo-eraser', 'Eraser (E)', tool === 'eraser' ? 'active' : '')
+          + `<button type="button" id="brush-settings" class="icon" popovertarget="brush-options"
+            aria-haspopup="dialog" aria-label="Brush settings" title="Brush settings">${icon('palette')}</button>`
+        : '')
       + button('tool:hand', 'hand', 'Pan (H)', tool === 'hand' ? 'active' : '')
       + button('tool:zoom', 'zoom-in', 'Zoom (Z)', tool === 'zoom' ? 'active' : '')
       + separator + button('bounds', 'scan', 'Toggle selection bounds (B)', bounds ? 'active' : '')
@@ -424,8 +433,10 @@ function mount() {
       <div class="boardlabel"><span>${escape(project.name)}</span><span id="dimensions"></span></div>
       <svg id="art" role="img" aria-label="${escape(project.name)} artboard"></svg>
       <svg id="point-overlay" aria-hidden="true"></svg>
+      <svg id="brush-overlay" aria-hidden="true"></svg>
       <div id="box" hidden>${transformHandles}<small></small></div>
-    </div></div><div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
+    </div></div><span class="visually-hidden" id="brush-keyboard-help">Move the brush with arrow keys. Shift moves ten pixels. Space applies a dab. Undo reverses the last stroke.</span>
+    <div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
     ${audioStage()}
     ${docsStage()}
     ${sculptStage()}
@@ -438,8 +449,10 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}</section>`
+  </footer>${arrangeDialog()}${photoBrushSettings()}${newRasterDialog()}</section>`
   setupArrange()
+  setupPhotoBrush()
+  setupNewRaster()
   const menu = $('#project-menu')
   menu.addEventListener('beforetoggle', event => {
     if (event.newState === 'open') loadProjects()
@@ -970,7 +983,7 @@ function rasterAdjustments(layer) {
         <div class="adjustment-actions">
           <button type="submit" name="intent" value="apply" class="cta" aria-label="Apply adjustment">Apply</button>
           <button type="submit" name="intent" value="reset" formnovalidate ${layer.raster.original ? '' : 'disabled'}
-            title="Restore the original image pixels">Reset to original</button>
+            title="Restore the original pixels and remove brush strokes and adjustments">Reset to original</button>
         </div>
       </fieldset>
     </form>
@@ -978,7 +991,7 @@ function rasterAdjustments(layer) {
       <p role="status">The project changed while you were editing. Review the image before applying.</p>
       <button type="button" data-action="review-adjust:${layer.id}">Use latest pixels</button>
     </div>` : ''}
-    <p class="muted">${layer.locked ? 'Unlock this layer to adjust it.' : 'Applies to current pixels. Undo reverses each adjustment.'}</p>
+    <p class="muted">${layer.locked ? 'Unlock this layer to adjust it.' : 'Undo reverses the last edit. Reset restores the original pixels and clears brush strokes and adjustments.'}</p>
   </section>`
 }
 
@@ -1600,7 +1613,7 @@ function properties(layer) {
     <div class="pair">${field(layer, 'x', 'X')}${field(layer, 'y', 'Y')}</div>
     <div class="pair">${field(layer, 'width', 'W', 'min="0.001"')}${field(layer, 'height', 'H', 'min="0.001"')}</div></div>
     ${affineEditor(layer)}
-    ${layer.stroke === undefined ? '' : `<div class="block"><h3>Stroke</h3>${paint(layer, 'stroke', 'Stroke')}
+    ${raster || layer.stroke === undefined ? '' : `<div class="block"><h3>Stroke</h3>${paint(layer, 'stroke', 'Stroke')}
     <div class="pair">${field(layer, 'stroke_width', 'Width', 'min="0.001"')}</div>
     ${mode === 'draw' ? strokeStyleForm(layer) : ''}</div>`}`
 }
@@ -1638,7 +1651,8 @@ function syncWorkspace() {
   document.title = `Liris ${name} · ${project.name}`
   $('#sheet').dataset.tool = tool
   $('.tools').innerHTML = toolbar()
-  $('.tools').setAttribute('aria-label', video ? 'Video preview tools' : 'Canvas tools')
+  $('.tools').setAttribute('aria-label', video ? 'Video preview tools' : photo ? 'Photo tools' : 'Canvas tools')
+  updatePhotoBrushUI()
 }
 
 function boardList(board) {
@@ -2178,7 +2192,10 @@ async function toggleVideo() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { stopVideo(); stopAudio() }
+  if (document.hidden) {
+    if (drag?.brush) endPhotoStroke(false)
+    stopVideo(); stopAudio()
+  }
 })
 
 function videoAction(action, value, control) {
@@ -3310,10 +3327,511 @@ async function editAudioClip(form) {
   }
 }
 
+const photoBrushFields = {
+  size: ['Size', 20, .5, 5000, 'px'],
+  hardness: ['Hardness', 100, 0, 100, '%'],
+  opacity: ['Opacity', 100, 0, 100, '%'],
+  flow: ['Flow', 100, 0, 100, '%'],
+  spacing: ['Spacing', 10, 0, 1000, '%'],
+}
+const photoBrush = {
+  ...Object.fromEntries(Object.entries(photoBrushFields).map(([key, [, value]]) => [key, value])),
+  color: '#000000', pressure: 'none',
+}
+const isPhotoBrush = () => mode === 'photo' && (tool === 'brush' || tool === 'eraser')
+const photoBrushMaxPoints = 8192
+let photoBrushSource, photoBrushCursor
+
+function photoBrushSettings() {
+  return `<section id="brush-options" popover role="dialog" aria-labelledby="brush-heading">
+    <h2 id="brush-heading">Brush settings</h2>
+    <div class="brush-settings-grid">
+      <label id="brush-color-field" for="brush-color">Color</label>
+      <input id="brush-color" aria-label="Brush color" type="color" value="${photoBrush.color}">
+      ${Object.entries(photoBrushFields).map(([key, [label, value, min, max, unit]]) => `
+        <label for="brush-${key}">${label}</label><div class="brush-number">
+          <input id="brush-${key}" aria-label="${label} (${unit === '%' ? 'percent' : 'source pixels'})"
+            type="number" inputmode="decimal" value="${value}" min="${min}" max="${max}" step="any"><span>${unit}</span>
+        </div>`).join('')}
+      <label for="brush-pressure">Pen pressure</label>
+      <select id="brush-pressure"><option value="none">None</option><option value="size">Size</option>
+        <option value="opacity">Opacity</option><option value="both">Size &amp; opacity</option></select>
+    </div>
+    <p class="muted">Size is measured in source pixels. Spacing is a percentage of brush size.</p>
+    <p id="brush-problem" role="status" hidden></p>
+  </section>`
+}
+
+function brushTarget() {
+  const layer = displayedLayer()
+  if (layer?.kind !== 'raster' || grouping || lockedNodes.has(layer.id) || !layer.visible) return null
+  for (let parent = parents.get(layer.id); parent; parent = parents.get(parent)) {
+    if (groups.get(parent)?.visible === false) return null
+  }
+  return layer
+}
+
+function brushSettingsProblem() {
+  for (const [field, [label,, min, max, unit]] of Object.entries(photoBrushFields)) {
+    if (!Number.isFinite(photoBrush[field]) || photoBrush[field] < min || photoBrush[field] > max) {
+      return `Enter ${label.toLowerCase()} from ${min} to ${max}${unit === '%' ? '%' : ' px'}.`
+    }
+  }
+  return ''
+}
+
+function brushPayload(layer, points) {
+  return {op: 'paint', id: layer.id, points, size: photoBrush.size, hardness: photoBrush.hardness / 100,
+    opacity: photoBrush.opacity / 100, flow: photoBrush.flow / 100, spacing: photoBrush.spacing / 100,
+    color: photoBrush.color, pressure: photoBrush.pressure, mode: tool === 'eraser' ? 'erase' : 'normal'}
+}
+
+function sourceToWorld(layer) {
+  return worldMatrices.get(layer.id)?.translate(layer.x, layer.y)
+    .scale(layer.width / layer.raster.width, layer.height / layer.raster.height)
+}
+
+function photoBrushInverse(layer) {
+  const viewMatrix = $('#art').getScreenCTM(), source = sourceToWorld(layer)
+  if (!viewMatrix || !source) return null
+  const inverse = DOMMatrix.fromMatrix(viewMatrix).multiply(source).inverse()
+  return matrixValues(inverse).every(Number.isFinite) ? inverse : null
+}
+
+function brushSourcePoint(event, inverse, pressureOverride) {
+  const {x, y} = inverse.transformPoint({x: event.clientX, y: event.clientY})
+  const pressure = pressureOverride ?? (event.pointerType === 'pen' ? Math.min(1, Math.max(0, event.pressure)) : 1)
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(pressure) ? [x, y, pressure] : null
+}
+
+function pointInBrushImage(point, layer) {
+  return point && point[0] >= 0 && point[0] < layer.raster.width && point[1] >= 0 && point[1] < layer.raster.height
+}
+
+function smallBrushCanvas(layer) {
+  const canvas = document.createElement('canvas')
+  const {width, height} = layer.raster
+  const ratio = Math.min(1, 512 / Math.max(width, height))
+  canvas.width = Math.max(1, Math.round(width * ratio))
+  canvas.height = Math.max(1, Math.round(height * ratio))
+  return canvas
+}
+
+function prepareBrushSource(layer) {
+  const asset = layer.raster.asset
+  if (photoBrushSource?.asset !== asset) {
+    const source = {asset}
+    source.promise = (async () => {
+      const href = pngAssetPath(asset)
+      if (!href) throw new Error('Invalid image asset')
+      const response = await fetch(href)
+      if (!response.ok) throw new Error('Image preview unavailable')
+      const bitmap = await createImageBitmap(await response.blob())
+      try {
+        const canvas = smallBrushCanvas(layer)
+        canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+        return canvas
+      } finally { bitmap.close() }
+    })()
+    source.promise.catch(() => { if (photoBrushSource === source) photoBrushSource = null })
+    photoBrushSource = source
+  }
+  return photoBrushSource.promise
+}
+
+function brushPressureFactors(settings, value) {
+  const sizing = settings.pressure === 'size' || settings.pressure === 'both'
+  const strength = settings.pressure === 'opacity' || settings.pressure === 'both'
+  return [sizing ? value : 1, strength ? value : 1]
+}
+
+function showPhotoBrushCursor() {
+  const overlay = $('#brush-overlay')
+  if (!overlay) return
+  overlay.replaceChildren()
+  const layer = isPhotoBrush() && brushTarget()
+  const cursor = photoBrushCursor
+  if (!layer || cursor?.id !== layer.id || !pointInBrushImage(cursor.point, layer) || brushSettingsProblem()) return
+  const board = activeBoard(), matrix = sourceToWorld(layer)
+  if (!matrix || !matrixValues(matrix).every(Number.isFinite)) return
+  overlay.setAttribute('viewBox', `${board.x} ${board.y} ${board.width} ${board.height}`)
+  const [x, y, value] = cursor.point
+  const [diameter] = brushPressureFactors(photoBrush, value)
+  const group = svgEl('g', {transform: svgMatrix(matrixValues(matrix))})
+  const attributes = {cx: x, cy: y, r: photoBrush.size * diameter / 2, fill: 'none', 'vector-effect': 'non-scaling-stroke'}
+  group.append(svgEl('circle', {...attributes, class: 'brush-cursor-edge'}), svgEl('circle', {...attributes, class: 'brush-cursor-line'}))
+  overlay.append(group)
+}
+
+function updatePhotoBrushUI() {
+  const painting = isPhotoBrush(), layer = painting && brushTarget(), stage = $('#stage')
+  stage.toggleAttribute('data-brush', Boolean(layer))
+  if (painting) {
+    stage.tabIndex = 0
+    stage.setAttribute('aria-label', 'Photo brush canvas')
+    stage.setAttribute('aria-describedby', 'brush-keyboard-help')
+  } else {
+    stage.removeAttribute('tabindex')
+    stage.removeAttribute('aria-label')
+    stage.removeAttribute('aria-describedby')
+  }
+  $('#brush-color-field').hidden = $('#brush-color').hidden = tool === 'eraser'
+  const problem = painting ? brushSettingsProblem() || (!layer ? 'Select an unlocked, visible image layer to paint.' : '') : ''
+  $('#brush-problem').textContent = problem
+  $('#brush-problem').hidden = !problem
+  if (layer) prepareBrushSource(layer).catch(() => {})
+  showPhotoBrushCursor()
+}
+
+function setupPhotoBrush() {
+  for (const key of [...Object.keys(photoBrushFields), 'pressure', 'color']) {
+    $('#brush-' + key).addEventListener('input', event => {
+      photoBrush[key] = key === 'pressure' || key === 'color' ? event.target.value : event.target.valueAsNumber
+      updatePhotoBrushUI()
+    })
+  }
+  $('#stage').addEventListener('pointerleave', () => {
+    if (!drag?.brush) { photoBrushCursor = null; showPhotoBrushCursor() }
+  })
+}
+
+const photoBrushProfiles = [
+  [.007, .653], [.180, .551], [.344, .463], [.493, .375], [.632, .286],
+  [.722, .224], [.811, .168], [.878, .118], [1, 0],
+]
+
+const photoBrushCoverage = [.434, .512, .615, .710, .819, .949, .949, .949, .949]
+
+function brushPreviewKernel(dabRadius, hardness, x, y) {
+  const radius = Math.max(.65, dabRadius)
+  let peak = (dabRadius / radius) ** 2
+  const index = Math.min(7, Math.floor(hardness * 8)), t = hardness * 8 - index
+  const [a, b] = photoBrushProfiles[index], [c, d] = photoBrushProfiles[index + 1]
+  const coverage = photoBrushCoverage[index] + (photoBrushCoverage[index + 1] - photoBrushCoverage[index]) * t
+  const minimum = Math.min(radius * .19 + .43, 1.18, radius * .62)
+  const tiny = Math.max(0, 4 - radius) * Math.min(radius, 1) * Math.max(0, 1 - 1.6 * hardness)
+  let core = Math.min((a + (c - a) * t) * radius - .075 * tiny, radius - minimum)
+  const sigma = Math.max((b + (d - b) * t) * radius + .065 * tiny, minimum)
+  const unit = value => Math.max(0, Math.min(1, value))
+  const correction = unit((4 - radius) * 2) * unit((.625 - hardness) * 32)
+  if (correction > 0) {
+    const target = coverage * radius ** 2
+    const extra = Math.max(0, target - sigma ** 2)
+    const linear = Math.sqrt(Math.PI) * sigma
+    const correctedCore = (2 * extra) / (Math.hypot(linear, 2 * Math.sqrt(extra)) + linear)
+    core += (correctedCore - core) * correction
+    peak *= 1 + (Math.min(1, target / sigma ** 2) - 1) * correction
+  }
+  const reach = core + 3.1 * sigma
+  const alpha = distance => {
+    const feather = (distance - core) / sigma
+    return feather >= 3.1 ? 0 : Math.min(1, peak * Math.exp(-(Math.max(0, feather) ** 2)))
+  }
+  const stabilize = unit((1.5 - dabRadius) * 2)
+  let work = 0
+  if (stabilize > 0 && peak > 0) {
+    const fx = x - Math.floor(x), fy = y - Math.floor(y), extent = Math.ceil(reach) + 1
+    let area = 0
+    for (let row = -extent; row <= extent; row++) {
+      for (let column = -extent; column <= extent; column++) {
+        area += alpha(Math.hypot(column + .5 - fx, row + .5 - fy))
+      }
+    }
+    work = (2 * extent + 1) ** 2
+    if (area > 0) peak *= 1 + (Math.PI * dabRadius ** 2 * coverage / area - 1) * stabilize
+  }
+  return {alpha, reach, work}
+}
+
+function brushPreviewDab(stroke, x, y, pressure) {
+  const {payload, mask, coverage} = stroke
+  const [diameter, peak] = brushPressureFactors(payload, pressure)
+  const dabRadius = payload.size * diameter / 2
+  if (dabRadius <= 0 || peak <= 0 || !payload.flow || !payload.opacity) return 0
+  const kernel = brushPreviewKernel(dabRadius, payload.hardness, x, y)
+  const {reach} = kernel
+  const dx = stroke.layer.raster.width / mask.width, dy = stroke.layer.raster.height / mask.height
+  const left = Math.max(0, Math.floor((x - reach) / dx)), right = Math.min(mask.width, Math.ceil((x + reach) / dx))
+  const top = Math.max(0, Math.floor((y - reach) / dy)), bottom = Math.min(mask.height, Math.ceil((y + reach) / dy))
+  if (right <= left || bottom <= top) return kernel.work
+  const image = stroke.maskImage.data
+  const [red, green, blue] = stroke.color
+  for (let row = top; row < bottom; row++) {
+    const dy2 = ((row + .5) * dy - y) ** 2
+    for (let col = left; col < right; col++) {
+      const at = row * mask.width + col, prior = coverage[at]
+      if (peak <= prior) continue
+      const distance = Math.sqrt(((col + .5) * dx - x) ** 2 + dy2)
+      const strength = payload.flow * kernel.alpha(distance)
+      if (!strength) continue
+      const amount = prior + (peak - prior) * strength
+      coverage[at] = amount
+      const pixel = at * 4
+      image[pixel] = red
+      image[pixel + 1] = green
+      image[pixel + 2] = blue
+      image[pixel + 3] = Math.round(amount * 255)
+    }
+  }
+  stroke.dirty = stroke.dirty
+    ? [Math.min(stroke.dirty[0], left), Math.min(stroke.dirty[1], top),
+      Math.max(stroke.dirty[2], right), Math.max(stroke.dirty[3], bottom)]
+    : [left, top, right, bottom]
+  return kernel.work + (right - left) * (bottom - top)
+}
+
+function drawBrushPreview(stroke) {
+  if (!stroke.context || stroke.raf || drag?.brush !== stroke || stroke.work >= 30_000_000 || stroke.dabs >= 16_384) return
+  stroke.raf = requestAnimationFrame(() => {
+    stroke.raf = 0
+    if (drag?.brush !== stroke) return
+    const points = stroke.payload.points
+    const step = pressure => Math.max(.25, stroke.payload.size * stroke.payload.spacing *
+      brushPressureFactors(stroke.payload, pressure)[0])
+    const end = Math.min(stroke.previewIndex + 128, points.length)
+    const budget = Math.min(450_000, 30_000_000 - stroke.work)
+    let work = 0, dabs = 0
+    const maxDabs = Math.min(256, 16_384 - stroke.dabs)
+    if (stroke.previewIndex === 0) {
+      work += brushPreviewDab(stroke, ...points[0])
+      stroke.previewIndex = 1
+      dabs++
+      stroke.remaining = step(points[0][2])
+    }
+    while (stroke.previewIndex < end && work < budget && dabs < maxDabs) {
+      const index = stroke.previewIndex
+      const [x, y, p] = points[index], [ax, ay, ap] = points[index - 1]
+      const length = Math.hypot(x - ax, y - ay)
+      if (!Number.isFinite(length)) { stroke.previewIndex = points.length; break }
+      const lengthLimit = length - Math.max(length * 1e-12, 1e-12)
+      if (stroke.remaining < lengthLimit) {
+        const t = stroke.remaining / length
+        const pressure = ap + (p - ap) * t
+        work += brushPreviewDab(stroke, ax + (x - ax) * t, ay + (y - ay) * t, pressure)
+        stroke.remaining += step(pressure)
+        dabs++
+      } else {
+        stroke.remaining = Math.max(0, stroke.remaining - length)
+        stroke.previewIndex++
+      }
+    }
+    stroke.work += work
+    stroke.dabs += dabs
+    if (stroke.dirty) {
+      const [left, top, right, bottom] = stroke.dirty
+      stroke.context.putImageData(stroke.maskImage, 0, 0, left, top, right - left, bottom - top)
+      stroke.dirty = null
+      const output = stroke.output
+      output.globalCompositeOperation = 'copy'
+      output.globalAlpha = 1
+      output.drawImage(stroke.base, 0, 0)
+      output.globalCompositeOperation = stroke.payload.mode === 'erase' ? 'destination-out' : 'source-over'
+      output.globalAlpha = stroke.payload.opacity
+      output.drawImage(stroke.mask, 0, 0)
+    }
+    if (stroke.previewIndex < points.length) drawBrushPreview(stroke)
+  })
+}
+
+function startPhotoStroke(event, stage) {
+  const layer = brushTarget()
+  const problem = brushSettingsProblem()
+  if (!layer || problem) { say(problem || 'Select an unlocked, visible image layer to paint.'); return }
+  const inverse = photoBrushInverse(layer)
+  if (!inverse) { say('This image transform is too small or large for painting.'); return }
+  const point = brushSourcePoint(event, inverse)
+  if (!pointInBrushImage(point, layer)) return
+  const stroke = {layer, payload: brushPayload(layer, [point]), inverse, previewIndex: 0, remaining: 0, raf: 0, work: 0, dabs: 0}
+  drag = {pointer: event.pointerId, revision: doc.revision, brush: stroke}
+  stage.focus({preventScroll: true})
+  stage.setPointerCapture(event.pointerId)
+  event.preventDefault()
+  photoBrushCursor = {id: layer.id, point}
+  showPhotoBrushCursor()
+  prepareBrushSource(layer).then(base => {
+    if (drag?.brush !== stroke) return
+    const canvas = smallBrushCanvas(layer), mask = smallBrushCanvas(layer)
+    const output = canvas.getContext('2d'), context = mask.getContext('2d')
+    output.drawImage(base, 0, 0)
+    const color = stroke.payload.color.slice(1).match(/../g).map(pair => parseInt(pair, 16))
+    const maskImage = context.createImageData(mask.width, mask.height)
+    const coverage = new Float32Array(mask.width * mask.height)
+    Object.assign(stroke, {canvas, context, output, mask, base, color, maskImage, coverage})
+    draw()
+    drawBrushPreview(stroke)
+  }).catch(() => {})
+}
+
+function appendPhotoBrushPoint(stroke, point) {
+  if (!point) return true
+  const points = stroke.payload.points, prior = points.at(-1)
+  if (point[0] === prior[0] && point[1] === prior[1]) return true
+  if (points.length >= photoBrushMaxPoints) {
+    endPhotoStroke(false)
+    say('Stroke was too long. Paint a shorter stroke.')
+    return false
+  }
+  points.push(point)
+  return true
+}
+
+function movePhotoBrush(event) {
+  if (!isPhotoBrush() || drag && drag.pointer !== event.pointerId) return
+  const stroke = drag?.brush, layer = stroke?.layer || brushTarget()
+  if (!layer || !stroke && !event.target.closest('#sheet')) {
+    if (photoBrushCursor) { photoBrushCursor = null; showPhotoBrushCursor() }
+    return
+  }
+  const inverse = stroke?.inverse ?? photoBrushInverse(layer)
+  if (!inverse) return
+  const point = brushSourcePoint(event, inverse)
+  if (stroke) {
+    for (const sample of event.getCoalescedEvents?.() ?? []) {
+      if (!appendPhotoBrushPoint(stroke, brushSourcePoint(sample, inverse))) return
+    }
+    if (!appendPhotoBrushPoint(stroke, point)) return
+    drawBrushPreview(stroke)
+  }
+  const hoverPoint = !stroke && point && event.pointerType === 'pen' && !event.buttons ? [point[0], point[1], 1] : point
+  photoBrushCursor = hoverPoint ? {id: layer.id, point: hoverPoint} : null
+  showPhotoBrushCursor()
+}
+
+function endPhotoStroke(commit, event) {
+  const {pointer, revision, brush: stroke} = drag
+  if (commit && event) {
+    const last = stroke.payload.points.at(-1)
+    if (!appendPhotoBrushPoint(stroke, brushSourcePoint(event, stroke.inverse, last[2]))) return
+  }
+  const stage = $('#stage')
+  drag = null
+  cancelAnimationFrame(stroke.raf)
+  if (stage.hasPointerCapture(pointer)) stage.releasePointerCapture(pointer)
+  if (event?.pointerType === 'touch' || !commit) photoBrushCursor = null
+  draw()
+  if (commit && brushTarget()?.id === stroke.layer.id) {
+    apply([stroke.payload], revision)
+  }
+}
+
+function photoBrushKey(event, key) {
+  if (!isPhotoBrush() || event.target.id !== 'stage' || event.ctrlKey || event.metaKey || event.altKey) return false
+  const directions = {arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1]}
+  const direction = directions[key]
+  if (!direction && key !== ' ') return false
+  event.preventDefault()
+  const layer = brushTarget(), problem = brushSettingsProblem()
+  if (!layer || problem || busy) return true
+  const {width, height} = layer.raster
+  const point = photoBrushCursor?.id === layer.id ? photoBrushCursor.point : [Math.floor(width / 2) + .5, Math.floor(height / 2) + .5, 1]
+  if (direction) {
+    const step = event.shiftKey ? 10 : 1
+    point[0] = Math.min(width - .5, Math.max(.5, point[0] + step * direction[0]))
+    point[1] = Math.min(height - .5, Math.max(.5, point[1] + step * direction[1]))
+    point[2] = 1
+    photoBrushCursor = {id: layer.id, point}
+    showPhotoBrushCursor()
+  } else if (!event.repeat && pointInBrushImage(point, layer)) {
+    apply([brushPayload(layer, [[point[0], point[1], 1]])], doc.revision)
+  }
+  return true
+}
+
+let newRasterTarget, newRasterOpener
+
+function newRasterDialog() {
+  return `<dialog id="new-raster" aria-labelledby="new-raster-title">
+    <form id="new-raster-form">
+      <h2 id="new-raster-title">New image layer</h2>
+      <p id="new-raster-board" class="muted"></p>
+      <fieldset class="photo-background-fields">
+        <label for="new-raster-background">Background</label>
+        <select id="new-raster-background" name="background" autofocus>
+          <option value="transparent">Transparent</option><option value="white">White</option><option value="custom">Custom color</option>
+        </select>
+        <label for="new-raster-color" data-background-color hidden>Color</label>
+        <input id="new-raster-color" name="background_color" type="color" value="#ffffff" data-background-color hidden disabled>
+      </fieldset>
+      <p id="new-raster-error" class="png-warning" role="alert" hidden></p>
+      <div class="project-form-actions"><button type="button" id="cancel-new-raster">Cancel</button>
+        <button type="submit" class="cta">Add layer</button></div>
+    </form>
+  </dialog>`
+}
+
+function syncPhotoBackground(form) {
+  const custom = form.elements.background.value === 'custom'
+  for (const control of form.querySelectorAll('[data-background-color]')) control.hidden = !custom
+  form.elements.background_color.disabled = !custom
+}
+
+function photoBackgroundValue(form) {
+  const choice = form.elements.background.value
+  return choice === 'transparent' ? 'transparent' : choice === 'white' ? '#FFFFFF' : form.elements.background_color.value.toUpperCase()
+}
+
+function photoSizeProblem(width, height) {
+  width = Math.round(width)
+  height = Math.round(height)
+  return width > PNG_MAX_SIDE || height > PNG_MAX_SIDE || width * height > PNG_MAX_PIXELS
+    ? 'Use dimensions within 16,384 px per side and 9 million pixels total.' : ''
+}
+
+function openNewRaster(control) {
+  if (mode !== 'photo' || busy || drag) return
+  const board = activeBoard(), dialog = $('#new-raster'), form = $('#new-raster-form')
+  newRasterTarget = {board: board.id, revision: doc.revision}
+  newRasterOpener = control.closest('aside')
+  form.reset()
+  syncPhotoBackground(form)
+  $('#new-raster-board').textContent = `${board.name} · ${Math.round(board.width)} × ${Math.round(board.height)} px`
+  const problem = photoSizeProblem(board.width, board.height)
+  $('#new-raster-error').textContent = problem
+  $('#new-raster-error').hidden = !problem
+  form.querySelector('button[type=submit]').disabled = Boolean(problem)
+  dialog.showModal()
+}
+
+function setupNewRaster() {
+  const dialog = $('#new-raster'), form = $('#new-raster-form')
+  const error = $('#new-raster-error'), cancel = $('#cancel-new-raster'), submit = form.querySelector('[type=submit]')
+  form.elements.background.addEventListener('change', () => syncPhotoBackground(form))
+  cancel.addEventListener('click', () => dialog.close())
+  dialog.addEventListener('cancel', event => { if (busy) event.preventDefault() })
+  dialog.addEventListener('close', () => newRasterOpener?.querySelector('[data-action="photo-new-layer"]')?.focus({preventScroll: true}))
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    if (mode !== 'photo' || !newRasterTarget || busy || drag || submit.disabled) return
+    const {board, revision} = newRasterTarget
+    if (revision !== doc.revision) {
+      error.textContent = 'The project changed. Reopen New layer to use the current artboard.'
+      error.hidden = false
+      return
+    }
+    const background = photoBackgroundValue(form)
+    cancel.disabled = submit.disabled = form.querySelector('fieldset').disabled = true
+    error.hidden = true
+    const saved = await apply([{op: 'add_raster', id: uniqueLayerId('image'), board, background}], revision, message => {
+      error.textContent = message
+      error.hidden = false
+    })
+    cancel.disabled = submit.disabled = form.querySelector('fieldset').disabled = false
+    if (saved) {
+      grouping = false
+      groupPicks.clear()
+      focusedGroup = null
+      dialog.close()
+      panels()
+      draw()
+    }
+  })
+}
+
 function photoTools() {
   return `<div class="photo-tools" role="group" aria-label="Photo files">
     <button type="button" data-action="open-png" aria-description="Open JPEG, PNG or OpenRaster as a new project">${icon('folder-open')}Open image…</button>
     <button type="button" class="cta" data-action="place-png" aria-description="Place JPEG or PNG as a layer">${icon('plus')}Place image…</button>
+    <button type="button" data-action="photo-new-layer">${icon('layers-3')}New layer…</button>
     <small class="photo-formats muted">JPEG &amp; PNG · Open ORA projects</small>
   </div>`
 }
@@ -5226,6 +5744,13 @@ function svgEl(name, attrs) {
 function artwork(layer, attributes = {}, dashBudget) {
   const {x, y, width, height} = layer
   if (layer.kind === 'raster') {
+    const brush = drag?.brush
+    if (brush?.canvas && brush.layer.id === layer.id) {
+      const surface = svgEl('foreignObject', {x, y, width, height, opacity: layer.opacity,
+        'data-layer': layer.id, 'data-brush-preview': '', 'pointer-events': 'none'})
+      surface.append(brush.canvas)
+      return surface
+    }
     const asset = layer.raster.asset
     let cached = rasterNodes.get(layer.id)
     if (!cached || cached.asset !== asset) {
@@ -5239,6 +5764,7 @@ function artwork(layer, attributes = {}, dashBudget) {
       rasterNodes.set(layer.id, cached)
     }
     const {node} = cached
+    node.removeAttribute('transform')
     for (const [key, value] of Object.entries({x, y, width, height, opacity: layer.opacity, 'data-layer': layer.id})) {
       node.setAttribute(key, value)
     }
@@ -5608,11 +6134,13 @@ function view() {
   sheet.style.setProperty('--zoom', zoom)
   $('.pct').textContent = Math.round(zoom * 100) + '%'
   drawPathOverlay()
+  showPhotoBrushCursor()
 }
 
 function draw() {
   if (mode === 'sculpt') { loadSculptGeometry(); return }
   if (mode === 'audio' || mode === 'docs') return
+  updatePhotoBrushUI()
   const board = activeBoard()
   const {width, height} = board
   const art = $('#art'), sheet = $('#sheet'), box = $('#box')
@@ -6016,7 +6544,12 @@ async function reloadState() {
 function openNewProject() {
   const dialog = $('#new-project')
   $('#project-menu').hidePopover()
-  dialog.querySelector('form').reset()
+  const form = dialog.querySelector('form')
+  form.reset()
+  const photo = mode === 'photo'
+  form.elements.name.value = photo ? 'Untitled photo' : 'Untitled drawing'
+  $('#photo-project-background').disabled = $('#photo-project-background').hidden = !photo
+  syncPhotoBackground(form)
   $('#new-project-error').hidden = true
   dialog.showModal()
   $('#project-title').select()
@@ -6025,6 +6558,7 @@ function openNewProject() {
 const newProject = $('#new-project')
 const projectForm = newProject.querySelector('form')
 const preset = $('#project-preset')
+projectForm.elements.background.addEventListener('change', () => syncPhotoBackground(projectForm))
 preset.addEventListener('change', () => {
   if (preset.value === 'custom') return
   const [width, height] = preset.value.split('x')
@@ -6059,6 +6593,15 @@ projectForm.addEventListener('submit', async event => {
     return
   }
 
+  const photo = mode === 'photo'
+  const sizeProblem = photo && photoSizeProblem(width, height)
+  if (sizeProblem) {
+    error.textContent = sizeProblem
+    error.hidden = false
+    fields.width.focus()
+    return
+  }
+  const background = photo ? photoBackgroundValue(projectForm) : undefined
   const submit = projectForm.querySelector('[type=submit]')
   const cancel = $('#cancel-new-project')
   error.hidden = true
@@ -6069,7 +6612,7 @@ projectForm.addEventListener('submit', async event => {
     const created = await request('/new', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({name, width, height}),
+      body: JSON.stringify({name, width, height, ...(photo ? {background} : {})}),
     })
     location.assign(openProject(created.url))
   } catch (failure) {
@@ -6271,6 +6814,7 @@ function update(next) {
   }
   const prior = doc && activeBoard().id
   if (doc && next.revision !== doc.revision) {
+    if (drag?.brush) endPhotoStroke(false)
     stopVideo(false)
     stopAudio(false)
     audioMix = null
@@ -6336,7 +6880,7 @@ function connection(label, offline = false) {
 }
 
 async function edit(action, changes, revision = doc.revision, reportError = say) {
-  if (busy || drag?.handle) return
+  if (busy || drag?.handle || drag?.brush) return
   busy = true
   connection('Saving…')
   let saved = false
@@ -6744,12 +7288,17 @@ function cliCommands(cli, filePath, shell) {
   if (mode === 'photo') {
     const {x, y} = activeBoard()
     return [
-      commandFor('photo', 'import', 'new-photo.json', 'source.jpg'),
+      commandFor('photo', 'new', 'new-photo.json', '--width', '1080', '--height', '1080', '--background', 'transparent'),
+      commandFor('photo', 'import', 'new-import.json', 'source.jpg'),
+      command('add-layer', uniqueLayerId('image'), '--board', activeBoard().id, '--background', 'transparent'),
       commandFor('photo', 'import', 'new-layered-photo.json', 'source.ora'),
       command('place', uniqueLayerId('image'), 'source.jpg', '--x', String(x), '--y', String(y),
         '--if-revision', String(doc.revision)),
-      ...(displayedLayer()?.kind === 'raster' ? [command('adjust', displayedLayer().id, '--exposure', '1',
-        '--if-revision', String(doc.revision))] : []),
+      ...(displayedLayer()?.kind === 'raster' ? [
+        command('paint', displayedLayer().id, '--points', '[[10.5,12.5],[24.5,20.5,0.6]]', '--size', '20',
+          '--pressure', 'both', '--if-revision', String(doc.revision)),
+        command('adjust', displayedLayer().id, '--exposure', '1', '--if-revision', String(doc.revision)),
+      ] : []),
       command('export', 'layered-photo.ora'),
       render,
       renderJpeg,
@@ -6801,8 +7350,11 @@ async function setup() {
 
 function setTool(value) {
   if (drag || mode === 'canvas' && !['hand', 'zoom'].includes(value)
-    || (mode === 'photo' || mode === 'video') && !['select', 'hand', 'zoom'].includes(value)) return
+    || mode === 'video' && !['select', 'hand', 'zoom'].includes(value)
+    || mode === 'photo' && !['select', 'hand', 'zoom', 'brush', 'eraser'].includes(value)) return
   if (value !== 'pen') pen = null
+  photoBrushCursor = null
+  if ($('#brush-options').matches(':popover-open')) $('#brush-options').hidePopover()
   tool = value
   $('#sheet').dataset.tool = tool
   $('.tools').innerHTML = toolbar()
@@ -6832,6 +7384,7 @@ document.addEventListener('click', async event => {
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
+  else if (action === 'photo-new-layer') openNewRaster(control)
   else if (action === 'photo-export-ora') downloadOra()
   else if (action === 'photo-export-png' || action === 'photo-export-jpeg') {
     $('#photo-export-menu').hidePopover()
@@ -6897,7 +7450,11 @@ document.addEventListener('click', async event => {
     const layer = doc.layers.find(layer => layer.id === value)
     set(value, action, !layer[action])
   } else if (action === 'fill' && selected()) set(doc.selection, 'fill', value)
-  else if (action === 'tool') setTool(value)
+  else if (action === 'tool') {
+    const focused = document.activeElement === control
+    setTool(value)
+    if (focused) $(`.tools [data-action="tool:${CSS.escape(value)}"]`)?.focus({preventScroll: true})
+  }
   else if (action === 'grid' || action === 'bounds') {
     if (action === 'grid') grid = !grid
     else bounds = !bounds
@@ -6948,6 +7505,10 @@ document.addEventListener('change', event => {
 
 document.addEventListener('keydown', event => {
   const key = event.key.toLowerCase()
+  if (drag?.brush) {
+    if (key === 'escape') { event.preventDefault(); endPhotoStroke(false) }
+    return
+  }
   if (drag?.handle) {
     if (key === 'escape') {
       event.preventDefault()
@@ -7007,6 +7568,7 @@ document.addEventListener('keydown', event => {
     finishPen()
     return
   }
+  if (photoBrushKey(event, key)) return
   const primary = event.ctrlKey || event.metaKey
   const layerAction = !event.shiftKey && (
     primary && !event.altKey && key === 'd' ? 'duplicate'
@@ -7034,6 +7596,7 @@ document.addEventListener('keydown', event => {
   }
   let action = {v: 'tool:select', a: 'tool:direct', p: 'tool:pen', h: 'tool:hand', r: 'tool:rectangle', e: 'tool:ellipse', z: 'tool:zoom',
     g: 'grid', b: 'bounds', '0': 'fit', '+': 'plus', '-': 'minus'}[key]
+  if (mode === 'photo' && (key === 'p' || key === 'e')) action = key === 'p' ? 'tool:brush' : 'tool:eraser'
   if (event.ctrlKey || event.metaKey) action = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : undefined
   if (!event.altKey && action) {
     event.preventDefault()
@@ -7127,6 +7690,10 @@ function endHandle(commit) {
 document.addEventListener('pointerdown', event => {
   const stage = event.target.closest('#stage'), sheet = event.target.closest('#sheet')
   if (!doc || !stage || busy || drag || event.button !== 0 || event.target.closest('.tools')) return
+  if (isPhotoBrush()) {
+    if (sheet) startPhotoStroke(event, stage)
+    return
+  }
   const handle = event.target.closest('[data-handle]')
   if (handle) {
     if (tool === 'select') startHandle(event, handle.dataset.handle, stage)
@@ -7187,6 +7754,7 @@ document.addEventListener('pointerdown', event => {
 })
 
 document.addEventListener('pointermove', event => {
+  if (isPhotoBrush()) { movePhotoBrush(event); return }
   if (drag?.pointer !== event.pointerId) return
   if (drag.handle) {
     moveHandle(event.clientX, event.clientY, event.shiftKey, event.altKey)
@@ -7226,6 +7794,7 @@ document.addEventListener('pointermove', event => {
 
 function finish(event) {
   if (drag?.pointer !== event.pointerId) return
+  if (drag.brush) { endPhotoStroke(event.type === 'pointerup', event); return }
   if (drag.handle) {
     if (event.type === 'pointerup') {
       moveHandle(event.clientX, event.clientY, event.shiftKey, event.altKey)
@@ -7269,6 +7838,7 @@ function finish(event) {
 document.addEventListener('pointerup', finish)
 document.addEventListener('pointercancel', finish)
 document.addEventListener('lostpointercapture', event => {
+  if (drag?.brush && drag.pointer === event.pointerId) endPhotoStroke(false)
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 

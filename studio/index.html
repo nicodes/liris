@@ -29,6 +29,14 @@
         <label>Height (px)<input name="height" type="number" value="1080" min="1" max="4294967295" step="any" inputmode="decimal" required></label>
       </div>
     </div>
+    <fieldset id="photo-project-background" class="photo-background-fields" hidden disabled>
+      <label for="project-background">Image background</label>
+      <select id="project-background" name="background">
+        <option value="transparent">Transparent</option><option value="white">White</option><option value="custom">Custom color</option>
+      </select>
+      <label for="project-background-color" data-background-color hidden>Color</label>
+      <input id="project-background-color" name="background_color" type="color" value="#ffffff" data-background-color hidden disabled>
+    </fieldset>
     <p id="new-project-error" role="alert" hidden></p>
     <div class="project-form-actions">
       <button id="cancel-new-project" type="button">Cancel</button>

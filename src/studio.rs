@@ -158,7 +158,11 @@ pub(super) fn help() -> Value {
         ],
         "startup_output":{"url":"http://127.0.0.1:PORT/","project":"ABSOLUTE_PATH","library":"ABSOLUTE_PATH"},
         "licenses":"/licenses",
-        "new_project":{"route":"POST /new","dimensions":{"type":"number","minimum":1,"maximum":u32::MAX}},
+        "new_project":{
+            "route":"POST /new",
+            "dimensions":{"type":"number","minimum":1,"maximum":u32::MAX},
+            "background":{"type":"transparent-or-hex-rgb","required":false,"initial_raster_id":crate::photo::BLANK_ID}
+        },
         "layer_edits":{
             "route":"POST [PROJECT_PREFIX]/apply",
             "example":{"op":"set","id":"mark","name":"Foreground wash","blend":"multiply"},
@@ -240,6 +244,14 @@ pub(super) fn help() -> Value {
             "docx_scope":crate::docs_cli::DOCX_SCOPE,
             "inline_formatting":crate::docs_cli::inline_format_help(),
             "format_text":{"op":"format_text","id":"title","start":0,"end":5,"bold":true}
+        },
+        "paint_edits":{
+            "route":"POST [PROJECT_PREFIX]/apply",
+            "example":crate::photo::paint_example(),
+            "add_layer_example":{"op":"add_raster","id":"retouch","background":"transparent"},
+            "add_layer_defaults":crate::photo::RASTER_LAYER_DEFAULTS,
+            "coordinates":crate::photo::PAINT_COORDINATES,
+            "cli_describe":"liris photo describe paint"
         },
         "photo_routes":{
             "import_ora":"POST /import-ora",
@@ -747,8 +759,16 @@ impl Studio {
                 let payload: NewProject =
                     decode(&body, "Provide a project name, width, and height")?;
                 let name = checked_title(&payload.name)?;
-                let document = Document::new_sized(payload.width, payload.height)
-                    .map_err(ApiError::invalid)?;
+                let document = match payload.background {
+                    Some(background) => Document::new_photo(
+                        payload.width,
+                        payload.height,
+                        &background,
+                        crate::photo::BLANK_ID,
+                    ),
+                    None => Document::new_sized(payload.width, payload.height),
+                }
+                .map_err(ApiError::invalid)?;
                 Ok(json_reply(
                     StatusCode::CREATED,
                     self.library.create(name, document)?,
@@ -896,6 +916,14 @@ struct NewProject {
     name: String,
     width: f64,
     height: f64,
+    #[serde(default, deserialize_with = "present_background")]
+    background: Option<String>,
+}
+
+fn present_background<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]

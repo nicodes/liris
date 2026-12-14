@@ -1,8 +1,6 @@
 use serde::Deserialize;
 
-use super::{Document, decode_rgba, digest, encode_image};
-
-const MAX_ADJUSTMENT_PIXELS: u64 = 36_000_000;
+use super::{Document, MAX_RASTER_EDIT_PIXELS, decode_rgba, encode_image};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -93,9 +91,9 @@ impl Document {
             std::mem::replace(&mut raster.asset, original)
         } else {
             let next_pixels = *processed_pixels + raster.pixels();
-            if next_pixels > MAX_ADJUSTMENT_PIXELS {
+            if next_pixels > MAX_RASTER_EDIT_PIXELS {
                 return Err(format!(
-                    "raster adjustments exceed the {MAX_ADJUSTMENT_PIXELS} pixel batch limit"
+                    "raster adjustments exceed the {MAX_RASTER_EDIT_PIXELS} pixel batch limit"
                 ));
             }
 
@@ -107,24 +105,12 @@ impl Document {
             let (width, height, mut rgba) = decode_rgba(&source.png, true)?;
             adjustment.apply(&mut rgba);
             let image = encode_image(width, height, rgba)?;
-            let asset = digest(&image.png);
-            self.assets.0.entry(asset.clone()).or_insert(image);
-            let previous = std::mem::replace(&mut raster.asset, asset);
-            raster.original.get_or_insert_with(|| previous.clone());
+            let previous = self.install_raster_image(index, image);
             *processed_pixels = next_pixels;
             previous
         };
 
-        // A superseded adjustment may be neither a displayed raster nor a
-        // retained original. Drop its compressed bytes before the next step.
-        if !self
-            .layers
-            .iter()
-            .filter_map(|layer| layer.raster.as_ref())
-            .any(|raster| raster.references().any(|asset| asset == previous))
-        {
-            self.assets.0.remove(&previous);
-        }
+        self.prune_raster_asset(&previous);
         Ok(())
     }
 }
@@ -335,10 +321,10 @@ mod tests {
     #[test]
     fn processing_budget_accumulates_and_reset_has_no_pixel_charge() {
         let mut doc = swatch();
-        let mut budget = MAX_ADJUSTMENT_PIXELS - 2;
+        let mut budget = MAX_RASTER_EDIT_PIXELS - 2;
         doc.adjust_raster("swatch", Adjustment::Invert {}, &mut budget)
             .unwrap();
-        assert_eq!(budget, MAX_ADJUSTMENT_PIXELS);
+        assert_eq!(budget, MAX_RASTER_EDIT_PIXELS);
         let before = doc.inspect();
         assert!(
             doc.adjust_raster("swatch", Adjustment::Invert {}, &mut budget)
@@ -348,7 +334,7 @@ mod tests {
         assert_eq!(doc.inspect(), before);
         doc.adjust_raster("swatch", Adjustment::Reset {}, &mut budget)
             .unwrap();
-        assert_eq!(budget, MAX_ADJUSTMENT_PIXELS);
+        assert_eq!(budget, MAX_RASTER_EDIT_PIXELS);
         assert_eq!(current_pixels(&doc, 0), COLORS);
     }
 }

@@ -7177,3 +7177,290 @@ fn shared_jpeg_render_preserves_static_options_and_supports_video_frames() {
     assert!(!workspace.0.join("new.jpg").exists());
     assert!(!workspace.0.join("new.png").exists());
 }
+
+#[test]
+fn photo_paint_replaces_only_the_target_asset_and_exports_the_new_pixels() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let source = support::photo_png([0, 0, 255, 255]);
+    fs::write(workspace.0.join("source.png"), source).unwrap();
+    photo(&["import", PROJECT, "source.png"]);
+    photo(&["duplicate", PROJECT, "image-1", "copy"]);
+    photo(&["move", PROJECT, "copy", "--x", "12", "--y", "10"]);
+    let before = photo(&["inspect", PROJECT, "image-1"])["raster"]["asset"].clone();
+    assert_eq!(
+        photo(&["inspect", PROJECT, "copy"])["raster"]["asset"],
+        before
+    );
+    photo(&["select", PROJECT, "image-1"]);
+    let description = photo(&["paint", "--help"]);
+    assert_eq!(photo(&["help"])["commands"]["paint"], description["syntax"]);
+    assert_eq!(description["options"][0]["maximum_items"], 8192);
+    assert_eq!(description["batch_example"][0]["op"], "paint");
+
+    let stroke = [
+        "paint",
+        PROJECT,
+        "@selection",
+        "--points",
+        "[[0.5,0.5],[1.5,1.5,1]]",
+        "--size",
+        "20",
+        "--hardness",
+        "1",
+        "--opacity",
+        "1",
+        "--flow",
+        "1",
+        "--spacing",
+        "0.1",
+        "--color",
+        "#ff0000",
+        "--mode",
+        "normal",
+        "--pressure",
+        "both",
+        "--if-revision",
+        "3",
+    ];
+    assert_eq!(photo(&stroke), json!({"revision":4,"action":"paint"}));
+    let painted = photo(&["inspect", PROJECT, "image-1"])["raster"]["asset"].clone();
+    assert_ne!(painted, before);
+    assert_eq!(
+        photo(&["inspect", PROJECT, "copy"])["raster"]["asset"],
+        before
+    );
+    let pixels = |project| {
+        let output = workspace
+            .workspace_command("photo", &["render", project, "-"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        decode_rgba_png(&output.stdout).2
+    };
+    assert_eq!(pixels(PROJECT), [255, 0, 0, 255].repeat(4));
+    photo(&["export", PROJECT, "paint.ora"]);
+    photo(&["import", "reopened.json", "paint.ora"]);
+    assert_eq!(pixels("reopened.json"), pixels(PROJECT));
+
+    let path = workspace.0.join(PROJECT);
+    let persisted = fs::read(&path).unwrap();
+    workspace.workspace_fails("photo", &stroke);
+    let invalid: &[&[&str]] = &[
+        &["--points", "null"],
+        &["--points", "[]"],
+        &["--points", "[[0.5]]"],
+        &["--points", "[[0.5,0.5,1.1]]"],
+        &["--points", "[[0.5,0.5]]", "--pressure", "always"],
+        &["--points", "[[0.5,0.5]]", "--size", "0.49"],
+        &["--points", "[[0.5,0.5]]", "--flow", "1.1"],
+        &["--points", "[[0.5,0.5]]", "--spacing", "-1"],
+        &["--points", "[[0.5,0.5]]", "--color", "none"],
+        &["--points", "[[0.5,0.5]]", "--mode", "screen"],
+        &["--points", "[[0.5,0.5]]", "--hardness", "NaN"],
+        &["--points", "[[0.5,0.5]]", "--points", "[[1,1]]"],
+    ];
+    for flags in invalid {
+        let mut args = vec!["paint", PROJECT, "image-1"];
+        args.extend_from_slice(flags);
+        workspace.workspace_fails("photo", &args);
+        assert_eq!(fs::read(&path).unwrap(), persisted);
+    }
+    let mut child = workspace
+        .workspace_command("photo", &["apply", PROJECT, "-"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let excess = json!([{"op":"paint","id":"image-1","points":vec![[0.5,0.5];8193]}]);
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(excess.to_string().as_bytes())
+        .unwrap();
+    assert!(!child.wait_with_output().unwrap().status.success());
+    assert_eq!(fs::read(&path).unwrap(), persisted);
+
+    photo(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(pixels(PROJECT), [0, 0, 255, 255].repeat(4));
+    photo(&["redo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(
+        photo(&["inspect", PROJECT, "image-1"])["raster"]["asset"],
+        painted
+    );
+    photo(&["set", PROJECT, "image-1", "--locked", "true"]);
+    let locked = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "photo",
+        &["paint", PROJECT, "image-1", "--points", "[[0.5,0.5]]"],
+    );
+    assert_eq!(fs::read(&path).unwrap(), locked);
+}
+
+#[test]
+fn photo_can_start_with_a_paintable_layer_or_add_one_on_a_fractional_board() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let new = photo(&["new", "--help"]);
+    assert_eq!(new["options"][3]["default"], "image");
+    assert_eq!(
+        photo(&["add-layer", "--help"])["batch_example"][0]["op"],
+        "add_raster"
+    );
+    assert_eq!(
+        photo(&[
+            "new",
+            PROJECT,
+            "--width",
+            "4.5",
+            "--height",
+            "3.25",
+            "--background",
+            "#174263"
+        ])["revision"],
+        0
+    );
+    let initial = photo(&["inspect", PROJECT]);
+    assert_eq!(initial["width"], 4.5);
+    assert_eq!(initial["height"], 3.25);
+    assert_eq!(initial["selection"], "image");
+    assert_eq!(initial["layers"][0]["raster"]["width"], 5);
+    assert_eq!(initial["layers"][0]["raster"]["height"], 3);
+    let output = workspace
+        .workspace_command("photo", &["render", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        &decode_rgba_png(&output.stdout).2[..4],
+        &[0x17, 0x42, 0x63, 255]
+    );
+
+    photo(&[
+        "new",
+        "transparent.json",
+        "--width",
+        "8",
+        "--height",
+        "8",
+        "--background",
+        "transparent",
+        "--id",
+        "ink",
+    ]);
+    let blank = photo(&["inspect", "transparent.json"]);
+    assert_eq!(blank["selection"], "ink");
+    photo(&[
+        "paint",
+        "transparent.json",
+        "@selection",
+        "--points",
+        "[[0.5,0.5]]",
+    ]);
+    assert_ne!(
+        photo(&["inspect", "transparent.json", "ink"])["raster"]["asset"],
+        blank["layers"][0]["raster"]["asset"]
+    );
+
+    photo(&["new", "empty.json", "--width", "8", "--height", "8"]);
+    assert_eq!(photo(&["inspect", "empty.json"])["layers"], json!([]));
+    workspace.workspace_ok(
+        "canvas",
+        &[
+            "add-board",
+            "empty.json",
+            "side",
+            "--name",
+            "Side",
+            "--x",
+            "-2.5",
+            "--y",
+            "9.25",
+            "--width",
+            "6.5",
+            "--height",
+            "5.49",
+        ],
+    );
+    assert_eq!(
+        photo(&[
+            "add-layer",
+            "empty.json",
+            "ink",
+            "--board",
+            "side",
+            "--width",
+            "3",
+            "--if-revision",
+            "1"
+        ]),
+        json!({"revision":2,"action":"add-layer"})
+    );
+    let placed = photo(&["inspect", "empty.json", "ink"]);
+    assert_eq!(placed["x"], -2.5);
+    assert_eq!(placed["y"], 9.25);
+    assert_eq!(placed["raster"]["width"], 3);
+    assert_eq!(placed["raster"]["height"], 5);
+    assert_eq!(photo(&["inspect", "empty.json"])["selection"], "ink");
+
+    let path = workspace.0.join("empty.json");
+    let before = fs::read(&path).unwrap();
+    let bad: &[&[&str]] = &[
+        &["add-layer", "empty.json", "ink"],
+        &["add-layer", "empty.json", "other", "--board", "missing"],
+        &["add-layer", "empty.json", "other", "--width", "2.5"],
+        &[
+            "add-layer",
+            "empty.json",
+            "other",
+            "--width",
+            "1000000",
+            "--height",
+            "1000000",
+        ],
+        &["add-layer", "empty.json", "other", "--if-revision", "1"],
+        &[
+            "new",
+            "empty.json",
+            "--width",
+            "8",
+            "--height",
+            "8",
+            "--background",
+            "transparent",
+        ],
+        &[
+            "new",
+            "invalid.json",
+            "--width",
+            "8",
+            "--height",
+            "8",
+            "--background",
+            "none",
+        ],
+        &[
+            "new",
+            "invalid.json",
+            "--width",
+            "8",
+            "--height",
+            "8",
+            "--id",
+            "raster",
+        ],
+    ];
+    for args in bad {
+        workspace.workspace_fails("photo", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    assert!(!workspace.0.join("invalid.json").exists());
+    photo(&["undo", "empty.json", "--if-revision", "2"]);
+    assert_eq!(photo(&["inspect", "empty.json"])["layers"], json!([]));
+}

@@ -55,7 +55,7 @@ pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_S
 use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
-use raster::{Adjustment, AssetRecord, Assets, Raster};
+use raster::{Adjustment, AssetRecord, Assets, BlankRaster, Raster, Stroke};
 pub use raster::{JPEG_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES};
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use sculpt::{
@@ -500,6 +500,8 @@ enum Change {
         #[serde(default, deserialize_with = "present")]
         property: Option<KeyProperty>,
     },
+    Paint(Stroke),
+    AddRaster(BlankRaster),
     Adjust {
         id: String,
         adjustment: Adjustment,
@@ -562,10 +564,12 @@ impl Change {
             | Self::Transform { id, .. }
             | Self::Clip { id, .. }
             | Self::Unclip { id, .. }
+            | Self::Paint(Stroke { id, .. })
             | Self::Adjust { id, .. }
             | Self::SetKey { id, .. }
             | Self::RemoveKey { id, .. } => Some(id),
-            Self::Align(_)
+            Self::AddRaster(_)
+            | Self::Align(_)
             | Self::Distribute(_)
             | Self::MoveClip { .. }
             | Self::TrimClip { .. }
@@ -1130,6 +1134,8 @@ impl Document {
                 property,
             } => self.remove_key(&id, frame, property)?,
             Change::Boolean { id, mode, members } => self.combine(id, mode, members)?,
+            Change::Paint(stroke) => self.paint_raster(stroke, processed_pixels)?,
+            Change::AddRaster(options) => self.add_blank_raster(options, processed_pixels)?,
             Change::Adjust { id, adjustment } => {
                 self.adjust_raster(&id, adjustment, processed_pixels)?
             }

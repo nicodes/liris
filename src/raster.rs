@@ -18,12 +18,15 @@ use crate::{
 };
 
 mod adjust;
+mod brush;
+pub(crate) use brush::Stroke;
 mod jpeg;
 pub(crate) use adjust::Adjustment;
 pub use jpeg::JPEG_IMPORT_MAX_BYTES;
 
 /// Maximum compressed size for a PNG accepted by Photo.
 pub const PNG_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_RASTER_EDIT_PIXELS: u64 = 36_000_000;
 const MAX_ASSETS: usize = 128;
 const MAX_ASSET_PIXELS: u64 = 72_000_000;
 pub(super) const RENDER_ASSET_PREFIX: &str = "liris-raster:";
@@ -454,6 +457,38 @@ fn encode_image(width: u32, height: u32, rgba: Vec<u8>) -> Result<Image, String>
     })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BlankRaster {
+    id: String,
+    #[serde(default, deserialize_with = "super::present")]
+    background: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    board: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    width: Option<u32>,
+    #[serde(default, deserialize_with = "super::present")]
+    height: Option<u32>,
+    #[serde(default, deserialize_with = "super::present")]
+    x: Option<f64>,
+    #[serde(default, deserialize_with = "super::present")]
+    y: Option<f64>,
+}
+
+fn blank_fill(background: &str) -> Result<[u8; 4], String> {
+    if background == "transparent" {
+        return Ok([0; 4]);
+    }
+    let hex = background
+        .strip_prefix('#')
+        .filter(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("raster background must be transparent or #RRGGBB")?;
+    let rgb = u32::from_str_radix(hex, 16)
+        .map_err(|_| "raster background must be transparent or #RRGGBB")?;
+    let [_, r, g, b] = rgb.to_be_bytes();
+    Ok([r, g, b, 255])
+}
+
 /// Prepared PNG or JPEG raster placement.
 pub struct Placement {
     id: String,
@@ -508,6 +543,64 @@ impl Placement {
 }
 
 impl Document {
+    /// Creates a Photo project with one selected, native-size blank raster layer.
+    pub fn new_photo(width: f64, height: f64, background: &str, id: &str) -> Result<Self, String> {
+        let mut document = Self::new_sized(width, height)?;
+        document.add_blank_raster(
+            BlankRaster {
+                id: id.into(),
+                background: Some(background.into()),
+                board: None,
+                width: None,
+                height: None,
+                x: None,
+                y: None,
+            },
+            &mut 0,
+        )?;
+        Ok(document)
+    }
+
+    pub(super) fn add_blank_raster(
+        &mut self,
+        options: BlankRaster,
+        processed_pixels: &mut u64,
+    ) -> Result<(), String> {
+        let (width, height, x, y) = {
+            let boards = self.artboards();
+            let board = match options.board.as_deref() {
+                None => &boards[0],
+                Some(id) => boards
+                    .iter()
+                    .find(|board| board.id == id)
+                    .ok_or_else(|| format!("unknown artboard {id:?}"))?,
+            };
+            (
+                options.width.unwrap_or_else(|| board.width.round() as u32),
+                options
+                    .height
+                    .unwrap_or_else(|| board.height.round() as u32),
+                options.x.unwrap_or(board.x),
+                options.y.unwrap_or(board.y),
+            )
+        };
+        validate_dimensions(width, height)?;
+        let fill = blank_fill(options.background.as_deref().unwrap_or("transparent"))?;
+        let pixels = pixel_count(width, height);
+        let next = *processed_pixels + pixels;
+        if next > MAX_RASTER_EDIT_PIXELS {
+            return Err(format!(
+                "raster creation exceeds the {MAX_RASTER_EDIT_PIXELS} pixel batch limit"
+            ));
+        }
+        let placement = Placement::from_encoded(&[], &options.id, x, y, "raster", |_| {
+            encode_image(width, height, fill.repeat(pixels as usize))
+        })?;
+        self.apply_raster(placement)?;
+        *processed_pixels = next;
+        Ok(())
+    }
+
     /// Creates a native-size document containing one selected raster layer.
     pub fn from_png(bytes: &[u8], id: &str) -> Result<Self, String> {
         Self::from_raster(Placement::new(bytes, id, 0.0, 0.0)?)
@@ -549,6 +642,30 @@ impl Document {
         }
         self.selection = Some(id);
         Ok(())
+    }
+
+    fn install_raster_image(&mut self, index: usize, image: Image) -> String {
+        let raster = self.layers[index]
+            .raster
+            .as_mut()
+            .expect("checked raster layer");
+        let asset = digest(&image.png);
+        self.assets.0.entry(asset.clone()).or_insert(image);
+        let previous = std::mem::replace(&mut raster.asset, asset);
+        raster.original.get_or_insert_with(|| previous.clone());
+        previous
+    }
+
+    fn prune_raster_asset(&mut self, previous: &str) {
+        // Drop a superseded intermediate before running the next batch step.
+        if !self
+            .layers
+            .iter()
+            .filter_map(|layer| layer.raster.as_ref())
+            .any(|raster| raster.references().any(|asset| asset == previous))
+        {
+            self.assets.0.remove(previous);
+        }
     }
 
     pub(super) fn write_raster_defs(
@@ -851,5 +968,63 @@ mod tests {
                 .to_string()
                 .contains("duplicate")
         );
+    }
+    #[test]
+    fn blank_rasters_follow_board_origin_rounding_and_overrides() {
+        let mut doc = Document::new_photo(12.5, 8.49, "#345678", "photo").unwrap();
+        assert_eq!(doc.artboards()[0].width, 12.5);
+        let first = &doc.inspect()["layers"][0];
+        assert_eq!(
+            (
+                first["raster"]["width"].as_u64(),
+                first["raster"]["height"].as_u64()
+            ),
+            (Some(13), Some(8))
+        );
+        assert_eq!(
+            decode_rgba(
+                doc.asset_png(first["raster"]["asset"].as_str().unwrap())
+                    .unwrap(),
+                true
+            )
+            .unwrap()
+            .2,
+            [52, 86, 120, 255].repeat(104)
+        );
+        doc.edit(&[
+            serde_json::json!({"op":"add_board","id":"small","name":"Small","x":-2.25,"y":5.5,"width":7.5,"height":8.75}),
+            serde_json::json!({"op":"add_raster","id":"paper","board":"small","x":9.75,"height":2}),
+            serde_json::json!({"op":"add_raster","id":"same","board":"small","height":2}),
+        ]).unwrap();
+        let state = doc.inspect();
+        let paper = &state["layers"][1];
+        let same = &state["layers"][2];
+        assert_eq!(paper["raster"], same["raster"]);
+        assert_eq!(paper["raster"]["width"], 8);
+        assert_eq!(paper["raster"]["height"], 2);
+        assert_eq!(paper["x"], 9.75);
+        assert_eq!(same["x"], -2.25);
+        assert_eq!(same["y"], 5.5);
+        assert_eq!(state["selection"], "same");
+        let asset = same["raster"]["asset"].as_str().unwrap();
+        assert_eq!(
+            decode_rgba(doc.asset_png(asset).unwrap(), true).unwrap().2,
+            vec![0; 64]
+        );
+        assert!(
+            doc.edit(&[serde_json::json!({"op":"add_raster","id":"invalid","width":2.5})])
+                .is_err()
+        );
+        assert!(
+            doc.edit(&[serde_json::json!({"op":"add_raster","id":"invalid","board":"missing"})])
+                .is_err()
+        );
+        assert!(
+            doc.edit(&[serde_json::json!({"op":"add_raster","id":"invalid","width":0})])
+                .is_err()
+        );
+        assert_eq!(doc.inspect(), state);
+        let loaded: Document = serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+        assert_eq!(loaded.inspect(), state);
     }
 }

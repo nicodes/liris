@@ -16,7 +16,9 @@ pub(super) const VERBS: &[&str] = &[
     "new",
     "import",
     "place",
+    "add-layer",
     "adjust",
+    "paint",
     "inspect",
     "bounds",
     "select",
@@ -247,6 +249,130 @@ pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
     input
         .edit(&input.read(source)?, id, x, y)
         .map_err(|error| error.to_string())
+}
+
+pub(super) const BLANK_ID: &str = "image";
+pub(super) const RASTER_LAYER_DEFAULTS: &str = "Creates a selected raster layer. The target defaults to the first artboard. Dimensions default to its size rounded to the nearest pixel, with halves rounded up. Position defaults to the artboard origin and the background defaults to transparent.";
+
+fn raster_options(flags: &[String], new_project: bool) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each raster layer option".into());
+    }
+    let mut options = json!({});
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let value = &pair[1];
+        let parsed = match flag {
+            "--width" | "--height" if new_project => json!(finite_number(value, flag)?),
+            "--width" | "--height" => json!(
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|number| *number > 0 && value.bytes().all(|byte| byte.is_ascii_digit()))
+                    .ok_or_else(|| format!("{flag} requires a positive integer"))?
+            ),
+            "--x" | "--y" if !new_project => json!(finite_number(value, flag)?),
+            "--background" => json!(value),
+            "--id" if new_project => json!(value),
+            "--board" if !new_project => json!(value),
+            _ => return Err(format!("Unknown raster layer option {flag}")),
+        };
+        let key = &flag[2..];
+        if options.get(key).is_some() {
+            return Err(format!("Repeated {flag}"));
+        }
+        options[key] = parsed;
+    }
+    Ok(options)
+}
+
+pub(super) fn new_document(project: &ProjectFile, flags: &[String]) -> Result<Document> {
+    let options = raster_options(flags, true)?;
+    let size = |key: &str| {
+        options[key]
+            .as_f64()
+            .ok_or_else(|| format!("Provide --{key}"))
+    };
+    let (width, height) = (size("width")?, size("height")?);
+    if let Some(background) = options["background"].as_str() {
+        project
+            .check_new_destination()
+            .map_err(|error| error.to_string())?;
+        Document::new_photo(
+            width,
+            height,
+            background,
+            options["id"].as_str().unwrap_or(BLANK_ID),
+        )
+    } else if options.get("id").is_none() {
+        Document::new_sized(width, height)
+    } else {
+        Err("--id requires --background for photo new".into())
+    }
+}
+
+pub(super) fn add_layer(id: &str, flags: &[String]) -> Result<Value> {
+    let mut options = raster_options(flags, false)?;
+    options["op"] = json!("add_raster");
+    options["id"] = json!(id);
+    Ok(options)
+}
+
+pub(super) fn paint_options() -> Vec<Value> {
+    vec![
+        json!({"name":"--points","type":"json-array","required":true,"minimum_items":1,"maximum_items":8192,
+         "item":"[x,y] or [x,y,pressure]","pressure_minimum":0,"pressure_maximum":1,"pressure_default":1}),
+        json!({"name":"--size","type":"number","minimum":0.5,"maximum":5000,"default":20}),
+        json!({"name":"--hardness","type":"number","minimum":0,"maximum":1,"default":1}),
+        json!({"name":"--opacity","type":"number","minimum":0,"maximum":1,"default":1}),
+        json!({"name":"--flow","type":"number","minimum":0,"maximum":1,"default":1}),
+        json!({"name":"--spacing","type":"number","minimum":0,"maximum":10,"default":0.1}),
+        json!({"name":"--color","type":"hex-rgb","default":"#000000"}),
+        json!({"name":"--mode","type":"enum","values":["normal","erase"],"default":"normal"}),
+        json!({"name":"--pressure","type":"enum","values":["none","size","opacity","both"],"default":"none"}),
+    ]
+}
+
+pub(super) fn paint_example() -> Value {
+    json!({"op":"paint","id":"@selection","points":[[10.5,12.5],[24.5,20.5,0.6]],"size":12,
+           "hardness":0.8,"color":"#224477","pressure":"both"})
+}
+
+pub(super) const PAINT_COORDINATES: &str = "Use continuous source-image pixel coordinates, independent of the layer position, scale and rotation. Pixel centers are at half coordinates. Brush size is a diameter in source pixels, and spacing is a fraction of the diameter. Point pressure defaults to 1.";
+
+pub(super) fn paint(id: &str, flags: &[String]) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each paint option".into());
+    }
+    let mut change = json!({"id":id});
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let value = &pair[1];
+        let parsed = match flag {
+            "--points" => {
+                let points: Value = serde_json::from_str(value)
+                    .map_err(|error| format!("Invalid --points JSON: {error}"))?;
+                if !points.is_array() {
+                    return Err("--points requires a JSON array of [x,y] or [x,y,pressure]".into());
+                }
+                points
+            }
+            "--size" | "--hardness" | "--opacity" | "--flow" | "--spacing" => {
+                json!(finite_number(value, flag)?)
+            }
+            "--color" | "--mode" | "--pressure" => json!(value),
+            _ => return Err(format!("Unknown paint option {flag}")),
+        };
+        let key = &flag[2..];
+        if change.get(key).is_some() {
+            return Err(format!("Repeated paint option {flag}"));
+        }
+        change[key] = parsed;
+    }
+    if change.get("points").is_none() {
+        return Err("Specify --points with a JSON array of [x,y] or [x,y,pressure]".into());
+    }
+    Ok(change)
 }
 
 pub(super) fn adjustment(flags: &[String]) -> Result<Value> {

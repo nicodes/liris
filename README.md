@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 37c4dcbaac4d48074418553c9240cd532b9ad656d52f303988dea2464239dd8f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4e09c85ff593bfe7222a431e25c8538e3712f959dab038bfb745756aa1c09331 -->
 
 # Liris
 
@@ -273,9 +273,28 @@ Use `set` in Draw, Photo or Video. Opacity ranges from 0 to 1 in the CLI and fro
 
 New groups use `pass-through` so their children can blend with layers below the group. Choose `normal` to blend the children against a transparent background first. Other group blend modes combine the finished group with the layers below it. Group opacity applies to the composite. To ungroup, remove any clip, show the group and restore full opacity and `pass-through`.
 
+## Paint on an image or a blank layer
+
+In Photo, choose **New project** and pick a transparent, white or custom background. Use **New layer** to put paint on its own transparent image above existing artwork. Select the image and press **P** for Brush or **E** for Eraser. Open the brush settings to change color, size, softness and pen pressure. Drag to paint, release to commit one undo step or press Escape to cancel before release. With the artwork focused, use arrow keys to move the brush, Shift to move ten pixels and Space to stamp a dot.
+
+```sh
+liris photo new retouch.json --width 320 --height 200 --background '#354976'
+liris photo add-layer retouch.json ink
+liris photo paint retouch.json ink --points '[[20,110,0.3],[100,60,1],[250,120,0.7]]' --size 24 --pressure size --hardness 0.5 --opacity 0.8 --color '#ffc885'
+liris photo paint retouch.json ink --points '[[145,40],[145,130]]' --size 12 --mode erase
+liris photo render retouch.json retouch.png
+liris photo export retouch.json retouch.ora
+```
+
+`photo new` without a background starts with an empty artboard. Supply `--background transparent` or a quoted `#RRGGBB` value to create an initial image named `image`. Use `--id` to choose its ID. `add-layer` defaults to transparent at the board origin, with the board dimensions rounded to whole pixels. Use `--board`, `--x`, `--y`, `--width`, `--height` and `--background` to override those defaults.
+
+Pass 1 to 8,192 points as `[x,y]` or `[x,y,pressure]` in the original image's pixels, independent of its position, scaling or rotation. The upper-left pixel center is `[0.5,0.5]`. Pressure ranges from 0 to 1 and defaults to 1. Choose `--pressure size`, `opacity`, `both` or `none` (default). The brush starts black with a 20 px diameter. Set `--size` from 0.5 to 5,000 and `--spacing` from 0 to 10 diameters (default 0.1, minimum step 0.25 px). Hardness, flow per dab and opacity per stroke each range from 0 to 1 and default to 1. Studio shows these settings and spacing as percentages.
+
+A stroke may place up to 65,536 dabs. Paint counts the image, each clipped dab rectangle and any additional sampling for tiny brushes toward the shared limit of 36 million pixels for layer creation, painting and color adjustments per batch. In `photo apply`, use `add_raster` and `paint` with explicit layer IDs when creating and painting in a single batch. `@selection` refers to the selection before the batch. **Reset to original** clears all paint, erasures and color adjustments on the image.
+
 ## Adjust image colors
 
-Select an unlocked image in Photo. In **Adjustments**, choose an effect and apply it to the current pixels. Each adjustment keeps the alpha channel, layer position and opacity intact. **Undo** reverses the last edit. **Reset to original** restores the pixels from when the image was imported or placed. The original stays in the project even when earlier undo steps expire.
+Select an unlocked image in Photo. In **Adjustments**, choose an effect and apply it to the current pixels. Each adjustment keeps the alpha channel, layer position and opacity intact. **Undo** reverses the last edit. **Reset to original** restores the pixels from when the image was created, imported or placed. The original stays in the project even when earlier undo steps expire.
 
 ```sh
 liris photo adjust montage.json lake --exposure 0.5

@@ -361,6 +361,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "OUTPUT|- --format txt|md|docx",
             "story.json story.md --format md".into(),
         ),
+        "new" if workspace == Workspace::Photo => (
+            vec![],
+            vec![dimension("width", true), dimension("height", true),
+                option("background", "transparent-or-hex-rgb", false),
+                json!({"name":"--id","type":"new-layer-id","required":false,"default":photo::BLANK_ID,"requires":"--background"})],
+            "--width N --height N [--background transparent|#RRGGBB [--id ID]]",
+            "drawing.json --width 192.5 --height 96.25 --background transparent".into(),
+        ),
         "new" => (
             vec![],
             vec![dimension("width", true), dimension("height", true)],
@@ -470,6 +478,25 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![],
             "SOURCE.svg or - for stdin",
             "drawing.json drawing.svg".into(),
+        ),
+        "add-layer" => (
+            vec![argument("id", "new-layer-id", true)],
+            vec![
+                json!({"name":"--background","type":"transparent-or-hex-rgb","required":false,"default":"transparent"}),
+                option("board", "artboard-id", false),
+                option("width", "positive-integer", false),
+                option("height", "positive-integer", false),
+                option("x", "number", false),
+                option("y", "number", false),
+            ],
+            "ID [--background transparent|#RRGGBB] [--board ID] [--width W] [--height H] [--x X] [--y Y]",
+            "drawing.json retouch --board main --background transparent".into(),
+        ),
+        "paint" => (
+            vec![argument("id", "raster-layer-id", true)],
+            photo::paint_options(),
+            "ID --points JSON [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--color #RRGGBB] [--mode normal|erase] [--pressure none|size|opacity|both]",
+            "drawing.json image-1 --points '[[10.5,12.5],[24.5,20.5,0.6]]' --size 12 --color '#224477' --pressure both".into(),
         ),
         "adjust" => (
             vec![layer()],
@@ -1039,6 +1066,22 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ]);
             }
         }
+        "add-layer" => {
+            description["behavior"] = json!(photo::RASTER_LAYER_DEFAULTS);
+            description["batch_example"] = json!([{"op":"add_raster","id":"retouch","board":"main","background":"transparent"}]);
+        }
+        "new" if workspace == Workspace::Photo => {
+            description["behavior"] = json!(
+                "Use --background transparent or #RRGGBB to create a selected raster layer ready for painting. Without --background the artboard starts empty. The destination must be new."
+            );
+        }
+        "paint" => {
+            description["behavior"] = json!(
+                "Paints or erases an unlocked raster layer in one undoable edit per stroke. Use @selection for the active raster layer. For long point lists, pass a batch on stdin with liris photo apply PROJECT -."
+            );
+            description["coordinates"] = json!(photo::PAINT_COORDINATES);
+            description["batch_example"] = json!([photo::paint_example()]);
+        }
         "adjust" => {
             description["exactly_one_of"] = json!(photo::ADJUST_FLAGS);
             description["behavior"] = json!(
@@ -1411,6 +1454,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "clip",
                 "unclip",
                 "adjust",
+                "paint",
+                "add_raster",
                 "boolean",
                 "add_board",
                 "set_board",
@@ -1558,7 +1603,10 @@ fn help(workspace: Workspace) -> Value {
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
         if workspace == Workspace::Photo {
             help["image_options"] = json!(
-                "Import opens a new project from PNG or OpenRaster. Place adds an embedded PNG. Export writes SVG or layered OpenRaster. Use describe import and describe export for formats and scope."
+                "Import opens a new project from PNG, JPEG or OpenRaster. Place adds an embedded PNG or JPEG. Export writes SVG or layered OpenRaster. Use describe import and describe export for formats and scope."
+            );
+            help["paint_options"] = json!(
+                "Use new --background transparent or add-layer to create a blank raster layer. Use paint for round brush or eraser strokes in source-image pixels. See paint --help for input points and pressure, flow, opacity, hardness, diameter and spacing."
             );
         }
         help["edit_options"] =
@@ -1748,6 +1796,8 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("group", _) => return Err("Expected a group ID and at least two members".into()),
         ("transform", [id, flags @ ..]) => json!({"id":id,"matrix":transform_matrix(flags)?}),
         ("clip", [id, mask]) => json!({"id":id,"mask":mask}),
+        ("add-layer", [id, flags @ ..]) => return Ok(vec![photo::add_layer(id, flags)?]),
+        ("paint", [id, flags @ ..]) => photo::paint(id, flags)?,
         ("adjust", [id, flags @ ..]) => {
             json!({"id":id,"adjustment":photo::adjustment(flags)?})
         }
@@ -2104,6 +2154,8 @@ fn run() -> Result<Option<Value>> {
             | "add-paragraph"
             | "set-paragraph"
             | "format-text"
+            | "paint"
+            | "add-layer"
             | "set-texture"
             | "export-texture"
     ) {
@@ -2155,6 +2207,8 @@ fn run() -> Result<Option<Value>> {
     if creates_project {
         let document = if op == "new" && workspace == Workspace::Docs {
             docs_cli::new(args)?
+        } else if op == "new" && workspace == Workspace::Photo {
+            photo::new_document(&project, args)?
         } else if op == "new" {
             let p = props(args)?;
             if args.len() != 4 {

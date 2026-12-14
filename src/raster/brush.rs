@@ -1,0 +1,575 @@
+use serde::Deserialize;
+
+use super::{Document, MAX_RASTER_EDIT_PIXELS, decode_rgba, encode_image};
+
+pub(crate) const MAX_BRUSH_POINTS: usize = 8192;
+const MAX_DABS: usize = 65_536;
+const MIN_STEP: f64 = 0.25;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(untagged)]
+enum BrushPoint {
+    Position([f64; 2]),
+    WithPressure([f64; 3]),
+}
+
+impl BrushPoint {
+    fn coordinates(self) -> [f64; 3] {
+        match self {
+            Self::Position([x, y]) => [x, y, 1.0],
+            Self::WithPressure(point) => point,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    #[default]
+    Normal,
+    Erase,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Pressure {
+    #[default]
+    None,
+    Size,
+    Opacity,
+    Both,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    size: f64,
+    hardness: f64,
+    opacity: f64,
+    flow: f64,
+    spacing: f64,
+    color: String,
+    mode: Mode,
+    pressure: Pressure,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            size: 20.0,
+            hardness: 1.0,
+            opacity: 1.0,
+            flow: 1.0,
+            spacing: 0.1,
+            color: "#000000".into(),
+            mode: Mode::Normal,
+            pressure: Pressure::None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Stroke {
+    pub(crate) id: String,
+    points: Vec<BrushPoint>,
+    #[serde(flatten)]
+    settings: Settings,
+}
+
+#[derive(Clone, Copy)]
+struct Dab {
+    x: f64,
+    y: f64,
+    radius: f64,
+    opacity: f64,
+}
+
+impl Settings {
+    fn validate(&self) -> Result<[u8; 3], String> {
+        if !(0.5..=5000.0).contains(&self.size) {
+            return Err("brush size must be between 0.5 and 5000 pixels".into());
+        }
+        if !(0.0..=10.0).contains(&self.spacing) {
+            return Err("brush spacing must be between 0 and 10 brush diameters".into());
+        }
+        for (value, name) in [
+            (self.hardness, "hardness"),
+            (self.flow, "flow"),
+            (self.opacity, "opacity"),
+        ] {
+            if !(0.0..=1.0).contains(&value) {
+                return Err(format!("brush {name} must be between 0 and 1"));
+            }
+        }
+        let hex = self
+            .color
+            .strip_prefix('#')
+            .filter(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .ok_or("brush color must be #RRGGBB")?;
+        let rgb = u32::from_str_radix(hex, 16).map_err(|_| "brush color must be #RRGGBB")?;
+        let [_, r, g, b] = rgb.to_be_bytes();
+        Ok([r, g, b])
+    }
+
+    fn dab(&self, [x, y, pressure]: [f64; 3]) -> Dab {
+        let radius = self.size
+            * 0.5
+            * if matches!(self.pressure, Pressure::Size | Pressure::Both) {
+                pressure
+            } else {
+                1.0
+            };
+        let opacity = if matches!(self.pressure, Pressure::Opacity | Pressure::Both) {
+            pressure
+        } else {
+            1.0
+        };
+        Dab {
+            x,
+            y,
+            radius,
+            opacity,
+        }
+    }
+
+    fn step(&self, radius: f64) -> f64 {
+        (2.0 * radius * self.spacing).max(MIN_STEP)
+    }
+}
+
+impl Stroke {
+    fn dabs(&self) -> Result<Vec<Dab>, String> {
+        if self.points.is_empty() || self.points.len() > MAX_BRUSH_POINTS {
+            return Err(format!(
+                "a brush stroke requires 1 to {MAX_BRUSH_POINTS} points"
+            ));
+        }
+        let points: Vec<_> = self
+            .points
+            .iter()
+            .map(|point| point.coordinates())
+            .collect();
+        for &[x, y, pressure] in &points {
+            if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&pressure) {
+                return Err(
+                    "brush points require finite coordinates and pressure between 0 and 1".into(),
+                );
+            }
+        }
+        let step = self.settings.step(self.settings.size * 0.5);
+        let length: f64 = points
+            .windows(2)
+            .map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]))
+            .sum();
+        if !length.is_finite() || length > step * MAX_DABS as f64 {
+            return Err(format!("brush path exceeds the {MAX_DABS} dab work limit"));
+        }
+        let mut dabs = Vec::with_capacity(((length / step).ceil() as usize).max(1));
+        let initial = self.settings.dab(points[0]);
+        dabs.push(initial);
+        let mut remaining = self.settings.step(initial.radius);
+        for pair in points.windows(2) {
+            let [a, b] = [pair[0], pair[1]];
+            let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+            let length = dx.hypot(dy);
+            if length == 0.0 {
+                continue;
+            }
+            let mut along = remaining;
+            // The segment end belongs to the next segment, if there is one.
+            while along < length - (length * 1e-12).max(1e-12) {
+                if dabs.len() >= MAX_DABS {
+                    return Err(format!("brush path exceeds the {MAX_DABS} dab work limit"));
+                }
+                let t = along / length;
+                let dab = self.settings.dab([
+                    dx.mul_add(t, a[0]),
+                    dy.mul_add(t, a[1]),
+                    (b[2] - a[2]).mul_add(t, a[2]).clamp(0.0, 1.0),
+                ]);
+                dabs.push(dab);
+                along += self.settings.step(dab.radius);
+            }
+            remaining = (along - length).max(0.0);
+        }
+        Ok(dabs)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Kernel {
+    core: f64,
+    inverse_sigma: f64,
+    reach: f64,
+    peak: f64,
+}
+
+impl Kernel {
+    fn new(radius: f64, hardness: f64) -> Self {
+        // A subpixel dab spreads its coverage rather than depositing a fully
+        // opaque pixel whenever it lands precisely on a sample center.
+        let sample_radius = radius.max(0.65);
+        let peak = (radius / sample_radius).powi(2);
+        let radius = sample_radius;
+        // Radial feather curves expressed as fractions of the brush radius.
+        // Interpolate the measured response between hardness settings.
+        const PROFILES: [(f64, f64); 9] = [
+            (0.007, 0.653),
+            (0.180, 0.551),
+            (0.344, 0.463),
+            (0.493, 0.375),
+            (0.632, 0.286),
+            (0.722, 0.224),
+            (0.811, 0.168),
+            (0.878, 0.118),
+            (1.000, 0.000),
+        ];
+        let index = (hardness * 8.0).floor().min(7.0) as usize;
+        let t = hardness * 8.0 - index as f64;
+        let (a, b) = (PROFILES[index], PROFILES[index + 1]);
+        let floor = (radius * 0.19 + 0.43).min(1.18).min(radius * 0.62);
+        let tiny = (4.0 - radius).max(0.0) * radius.min(1.0) * (1.0 - 1.6 * hardness).max(0.0);
+        let core = (((b.0 - a.0).mul_add(t, a.0)) * radius - 0.075 * tiny).min(radius - floor);
+        let sigma = (((b.1 - a.1).mul_add(t, a.1)) * radius + 0.065 * tiny).max(floor);
+        let correction =
+            ((4.0 - radius) * 2.0).clamp(0.0, 1.0) * ((0.625 - hardness) * 32.0).clamp(0.0, 1.0);
+        let (core, peak) = if correction > 0.0 {
+            let target = coverage_fraction(index, t) * radius * radius;
+            let sigma_squared = sigma * sigma;
+            // The integral over a flat core and a Gaussian rim is
+            // π(core² + √π core σ + σ²). Solve for a smaller core when
+            // the antialiasing floor makes a tiny feather too broad.
+            let extra = (target - sigma_squared).max(0.0);
+            let linear = std::f64::consts::PI.sqrt() * sigma;
+            let corrected_core = 2.0 * extra / (linear.hypot(2.0 * extra.sqrt()) + linear);
+            let corrected_peak = (target / sigma_squared).min(1.0);
+            (
+                (corrected_core - core).mul_add(correction, core),
+                ((corrected_peak - 1.0).mul_add(correction, 1.0)) * peak,
+            )
+        } else {
+            (core, peak)
+        };
+        Self {
+            core,
+            inverse_sigma: sigma.recip(),
+            reach: core + 3.1 * sigma,
+            peak,
+        }
+    }
+
+    fn alpha(self, distance: f64) -> f64 {
+        if distance <= self.core {
+            return self.peak.min(1.0);
+        }
+        let feather = (distance - self.core) * self.inverse_sigma;
+        if feather >= 3.1 {
+            0.0
+        } else {
+            (self.peak * (-feather * feather).exp()).min(1.0)
+        }
+    }
+
+    fn stabilize_subpixel(self, dab: Dab, hardness: f64) -> Self {
+        let correction = ((1.5 - dab.radius) * 2.0).clamp(0.0, 1.0);
+        if correction == 0.0 || self.peak == 0.0 {
+            return self;
+        }
+        let t = hardness * 8.0;
+        let index = (t as usize).min(7);
+        let target = std::f64::consts::PI
+            * dab.radius
+            * dab.radius
+            * coverage_fraction(index, t - index as f64);
+        // Sum the stamp over its fractional sample grid before clipping. A
+        // stroke at a canvas edge must not inherit the off-canvas coverage.
+        let (x, y) = (dab.x.rem_euclid(1.0), dab.y.rem_euclid(1.0));
+        let extent = self.reach.ceil() as i32 + 1;
+        let mut sampled = 0.0;
+        for row in -extent..=extent {
+            for column in -extent..=extent {
+                let dx = f64::from(column) + 0.5 - x;
+                let dy = f64::from(row) + 0.5 - y;
+                sampled += self.alpha((dx * dx + dy * dy).sqrt());
+            }
+        }
+        if sampled == 0.0 {
+            return self;
+        }
+        let gain = (target / sampled - 1.0).mul_add(correction, 1.0);
+        Self {
+            peak: self.peak * gain,
+            ..self
+        }
+    }
+
+    fn scan_work(self, dab: Dab) -> u64 {
+        if dab.radius >= 1.5 || self.peak == 0.0 {
+            0
+        } else {
+            (2 * (self.reach.ceil() as u64 + 1) + 1).pow(2)
+        }
+    }
+}
+
+fn coverage_fraction(index: usize, t: f64) -> f64 {
+    const COVERAGE: [f64; 9] = [
+        0.434, 0.512, 0.615, 0.710, 0.819, 0.949, 0.949, 0.949, 0.949,
+    ];
+    (COVERAGE[index + 1] - COVERAGE[index]).mul_add(t, COVERAGE[index])
+}
+
+type Rect = [usize; 4];
+
+fn clip_dab(dab: Dab, kernel: Kernel, width: usize, height: usize) -> Rect {
+    let edge = |value: f64, size: usize| value.clamp(0.0, size as f64) as usize;
+    [
+        edge((dab.x - kernel.reach).floor(), width),
+        edge((dab.y - kernel.reach).floor(), height),
+        edge((dab.x + kernel.reach).ceil(), width),
+        edge((dab.y + kernel.reach).ceil(), height),
+    ]
+}
+
+fn draw_dab(mask: &mut [f32], width: usize, dab: Dab, kernel: Kernel, rect: Rect, flow: f64) {
+    let [left, top, right, bottom] = rect;
+    for y in top..bottom {
+        let dy = y as f64 + 0.5 - dab.y;
+        for x in left..right {
+            let dx = x as f64 + 0.5 - dab.x;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let pixel = &mut mask[y * width + x];
+            let prior = f64::from(*pixel);
+            if dab.opacity > prior {
+                let strength = flow * kernel.alpha(distance);
+                *pixel = (dab.opacity - prior).mul_add(strength, prior) as f32;
+            }
+        }
+    }
+}
+
+fn composite(rgba: &mut [u8], mask: &[f32], color: [u8; 3], settings: &Settings) -> bool {
+    let mut changed = false;
+    for (pixel, &amount) in rgba.chunks_exact_mut(4).zip(mask) {
+        let deposit = f64::from(amount) * settings.opacity;
+        if deposit <= 0.0 {
+            continue;
+        }
+        let before = [pixel[0], pixel[1], pixel[2], pixel[3]];
+        let old_alpha = f64::from(pixel[3]) / 255.0;
+        let underlying = old_alpha * (1.0 - deposit);
+        let alpha = match settings.mode {
+            Mode::Erase => underlying,
+            Mode::Normal => underlying + deposit,
+        };
+        let encoded_alpha = (255.0 * alpha).round() as u8;
+        if matches!(settings.mode, Mode::Normal) && encoded_alpha > 0 {
+            for (channel, source) in pixel[..3].iter_mut().zip(color) {
+                *channel = ((f64::from(*channel) * underlying + f64::from(source) * deposit)
+                    / alpha)
+                    .round() as u8;
+            }
+        }
+        pixel[3] = encoded_alpha;
+        changed |= pixel != before;
+    }
+    changed
+}
+
+impl Document {
+    pub(crate) fn paint_raster(
+        &mut self,
+        stroke: Stroke,
+        processed_pixels: &mut u64,
+    ) -> Result<(), String> {
+        let index = self.unlocked_index(&stroke.id)?;
+        let raster = self.layers[index]
+            .raster
+            .as_ref()
+            .ok_or_else(|| format!("layer {:?} is not a raster", stroke.id))?;
+        let settings = &stroke.settings;
+        let color = settings.validate()?;
+        let dabs = stroke.dabs()?;
+        if settings.flow == 0.0 || settings.opacity == 0.0 {
+            return Ok(());
+        }
+        let (width, height) = (raster.width as usize, raster.height as usize);
+        let mut work = raster.pixels();
+        let mut visible = Vec::new();
+        for dab in dabs
+            .into_iter()
+            .filter(|dab| dab.radius > 0.0 && dab.opacity > 0.0)
+        {
+            let kernel = Kernel::new(dab.radius, settings.hardness);
+            let rect = clip_dab(dab, kernel, width, height);
+            let [left, top, right, bottom] = rect;
+            if right > left && bottom > top {
+                work += (right - left) as u64 * (bottom - top) as u64 + kernel.scan_work(dab);
+                if work + *processed_pixels > MAX_RASTER_EDIT_PIXELS {
+                    return Err(format!(
+                        "raster paint exceeds the {MAX_RASTER_EDIT_PIXELS} pixel work limit"
+                    ));
+                }
+                visible.push((dab, kernel, rect));
+            }
+        }
+        if visible.is_empty() {
+            return Ok(());
+        }
+        *processed_pixels += work;
+        let source = self
+            .assets
+            .0
+            .get(&raster.asset)
+            .ok_or_else(|| format!("missing raster asset {:?}", raster.asset))?;
+        let (image_width, image_height, mut rgba) = decode_rgba(&source.png, true)?;
+        let mut mask = vec![0.0; width * height];
+        for (dab, kernel, rect) in visible {
+            let kernel = kernel.stabilize_subpixel(dab, settings.hardness);
+            draw_dab(&mut mask, width, dab, kernel, rect, settings.flow);
+        }
+        if composite(&mut rgba, &mask, color, settings) {
+            let image = encode_image(image_width, image_height, rgba)?;
+            let previous = self.install_raster_image(index, image);
+            self.prune_raster_asset(&previous);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn pixels(doc: &Document, layer: usize) -> Vec<u8> {
+        let state = doc.inspect();
+        let asset = state["layers"][layer]["raster"]["asset"].as_str().unwrap();
+        decode_rgba(doc.asset_png(asset).unwrap(), true).unwrap().2
+    }
+
+    #[test]
+    fn paint_blends_and_erases_alpha_once_per_stroke_and_can_reset() {
+        let mut doc = Document::new_photo(32.0, 32.0, "#204060", "tile").unwrap();
+        let original = pixels(&doc, 0);
+        doc.edit(&[json!({
+            "op":"paint","id":"@selection","points":[[4,16],[26,16]],
+            "size":8,"color":"#a0c0e0","opacity":0.5
+        })])
+        .unwrap();
+        let at = (16 * 32 + 16) * 4;
+        let painted = pixels(&doc, 0);
+        assert_eq!(&painted[at..at + 4], &[96, 128, 160, 255]);
+        doc.edit(&[json!({
+            "op":"paint","id":"tile","points":[[4,16],[26,16]],
+            "size":8,"mode":"erase","opacity":0.5
+        })])
+        .unwrap();
+        let erased = pixels(&doc, 0);
+        assert_eq!(&erased[at..at + 4], &[96, 128, 160, 128]);
+        doc.edit(&[json!({"op":"adjust","id":"tile","adjustment":{"kind":"reset"}})])
+            .unwrap();
+        assert_eq!(pixels(&doc, 0), original);
+    }
+
+    #[test]
+    fn round_feather_matches_measured_hardness_and_pressure_coverage() {
+        for (hardness, pressure, point, measured_area) in [
+            (1.0, "none", json!([32, 32]), 194.78),
+            (1.0, "size", json!([32, 32, 0.5]), 47.63),
+            (1.0, "both", json!([32, 32, 0.5]), 23.80),
+            (0.5, "none", json!([32, 32]), 161.20),
+            (0.0, "none", json!([32, 32]), 87.22),
+        ] {
+            let mut doc = Document::new_photo(64.0, 64.0, "transparent", "image").unwrap();
+            doc.edit(&[json!({
+                "op":"paint","id":"image","points":[point],
+                "color":"#39a432","size":16,"hardness":hardness,"pressure":pressure,
+            })])
+            .unwrap();
+            let area: f64 = pixels(&doc, 0)
+                .chunks_exact(4)
+                .map(|pixel| f64::from(pixel[3]) / 255.0)
+                .sum();
+            assert!(
+                (area / measured_area - 1.0).abs() < 0.015,
+                "measured {measured_area}, got {area}"
+            );
+        }
+    }
+
+    #[test]
+    fn tiny_feathers_keep_coverage_close_across_hardness_and_sample_phase() {
+        for (size, hardness, expected) in [
+            (2.0, 0.375, 2.23),
+            (2.0, 0.5, 2.57),
+            (4.0, 0.5, 10.29),
+            (7.0, 0.5, 31.52),
+        ] {
+            let mut doc = Document::new_photo(24.0, 24.0, "transparent", "image").unwrap();
+            doc.edit(&[json!({
+                "op":"paint","id":"image","points":[[12,12]],
+                "size":size,"hardness":hardness,
+            })])
+            .unwrap();
+            let area: f64 = pixels(&doc, 0)
+                .chunks_exact(4)
+                .map(|pixel| f64::from(pixel[3]) / 255.0)
+                .sum();
+            assert!((area - expected).abs() <= 0.18, "{size} {hardness}: {area}");
+        }
+        let mut center_coverage = Vec::new();
+        for center in [[8.0, 8.0], [8.5, 8.5]] {
+            let mut doc = Document::new_photo(16.0, 16.0, "transparent", "image").unwrap();
+            doc.edit(&[json!({"op":"paint","id":"image","points":[center],"size":0.5})])
+                .unwrap();
+            let alpha: Vec<_> = pixels(&doc, 0)
+                .chunks_exact(4)
+                .map(|pixel| pixel[3])
+                .collect();
+            assert!(alpha.iter().all(|&value| value < 64));
+            center_coverage.push(alpha.into_iter().map(u32::from).sum::<u32>());
+        }
+        assert!(center_coverage[0].abs_diff(center_coverage[1]) <= 3);
+        assert!(center_coverage[0] > 0);
+    }
+
+    #[test]
+    fn paint_ignores_empty_dabs_and_rejects_invalid_or_excessive_work_atomically() {
+        let mut doc = Document::new_photo(32.0, 32.0, "transparent", "image").unwrap();
+        let initial = doc.inspect();
+        for point in [
+            json!([14, 14, 0]),
+            json!([14.5, 14.5, 1e-20]),
+            json!([1e300, 1e300, 1]),
+        ] {
+            doc.edit(&[json!({
+                "op":"paint","id":"image","points":[point],"pressure":"both"
+            })])
+            .unwrap();
+            assert_eq!(doc.inspect(), initial);
+        }
+        for invalid in [
+            json!({"op":"paint","id":"image","points":[]}),
+            json!({"op":"paint","id":"image","points":[[1,2,3,4]]}),
+            json!({"op":"paint","id":"image","points":[[1,2,-0.01]]}),
+            json!({"op":"paint","id":"image","points":[[1,2]],"hardness":null}),
+            json!({"op":"paint","id":"image","points":[[1,2]],"flow":1.1}),
+            json!({"op":"paint","id":"image","points":[[1,2]],"color":"red"}),
+            json!({"op":"paint","id":"image","points":[[1,2]],"blend":"normal"}),
+            json!({"op":"paint","id":"image","points":[[-1e200,0],[1e200,0]]}),
+        ] {
+            let valid = json!({"op":"paint","id":"image","points":[[16,16]],"color":"#ffe000"});
+            assert!(doc.edit(&[valid, invalid.clone()]).is_err(), "{invalid}");
+            assert_eq!(doc.inspect(), initial);
+        }
+        let stroke = serde_json::from_value(json!({"id":"image","points":[[16,16]]})).unwrap();
+        assert!(
+            doc.paint_raster(stroke, &mut (MAX_RASTER_EDIT_PIXELS - 1))
+                .is_err()
+        );
+        assert_eq!(doc.inspect(), initial);
+    }
+}

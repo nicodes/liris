@@ -592,4 +592,10 @@
 </symbol><symbol viewBox="0 0 24 24" id="slash">
   <path d="M22 2 2 22" />
 </symbol><symbol id="trash-2" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0-1 14H6L5 6m5 4v6m4-6v6"/></symbol>
+<symbol viewBox="0 0 24 24" id="photo-brush">
+  <path d="m10 16 10-11a1.4 1.4 0 0 0-2-2L7 13m3 3c0 4-4 5-7 4 1-1 1-2 1-3a3 3 0 0 1 6-1Z"/>
+</symbol>
+<symbol viewBox="0 0 24 24" id="photo-eraser">
+  <path d="m8 20-4-4a2 2 0 0 1 0-3l9-9a2 2 0 0 1 3 0l4 4a2 2 0 0 1 0 3l-9 9H8Zm0-11 7 7m-4 4h10"/>
+</symbol>
 </svg>
