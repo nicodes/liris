@@ -1,9 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    fs::File,
-    io::{self, Read},
-    path::Path,
-};
+use std::{collections::BTreeMap, io, path::Path};
 
 use liris::{
     DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, Document, GRID_MAX_CELLS,
@@ -13,7 +8,7 @@ use liris::{
 };
 use serde_json::{Value, json};
 
-use crate::Result;
+use crate::{Result, read_source};
 
 pub(super) const VERBS: &[&str] = &[
     "new",
@@ -354,30 +349,6 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
             "xlsx" => Document::from_xlsx(&bytes),
             _ => Document::from_txt(&bytes),
         }
-    }
-}
-
-fn read_source(source: &str, limit: usize, format: &str) -> Result<Vec<u8>> {
-    let read = |source: &mut dyn Read| -> Result<Vec<u8>> {
-        let mut data = Vec::new();
-        source
-            .take((limit + 1) as u64)
-            .read_to_end(&mut data)
-            .map_err(|error| error.to_string())?;
-        if data.len() > limit {
-            return Err(format!(
-                "{} input exceeds {limit} bytes",
-                format.to_ascii_uppercase()
-            ));
-        }
-        Ok(data)
-    };
-    if source == "-" {
-        read(&mut io::stdin().lock())
-    } else {
-        let mut file =
-            File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
-        read(&mut file)
     }
 }
 

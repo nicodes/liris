@@ -26,6 +26,8 @@ pub(super) const VERBS: &[&str] = &[
     "export-prototype",
     "colors",
     "export-colors",
+    "preview-colors",
+    "import-colors",
     "add-color",
     "set-color",
     "remove-color",
@@ -822,4 +824,44 @@ pub(super) fn export_colors(snapshot: &Snapshot, args: &[String]) -> Result<Opti
     Ok(Some(
         json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":name,"collection":collection}),
     ))
+}
+
+pub(super) fn palette_import_help() -> Value {
+    json!({
+        "input":"UTF-8 DTCG JSON with one collection and supported opaque sRGB colors. Accepts #RGB, #RRGGBB and nested groups. Color aliases are unsupported.",
+        "modes":"The first source mode maps to Base. Other modes match by display name or are added. Import keeps the active mode.",
+        "updates":"Names match exactly. Use --update to replace matching colors without changing their IDs or bindings.",
+        "maximum_input_bytes":liris::COLOR_IMPORT_MAX_BYTES,
+        "route":"POST [PROJECT_PREFIX]/preview-colors",
+        "request":{"revision":0,"json":"DTCG JSON source as a string"},
+        "preview_fields":["revision","collection","added","updated","colors","modes"],
+        "apply":{"op":"import_colors","json":"DTCG JSON source as a string","update":false}
+    })
+}
+
+fn read_palette(source: &str) -> Result<String> {
+    let bytes = crate::read_source(source, liris::COLOR_IMPORT_MAX_BYTES, "DTCG color")?;
+    String::from_utf8(bytes).map_err(|_| "DTCG color input must be UTF-8".into())
+}
+
+pub(crate) fn preview_color_import(snapshot: &Snapshot, source: &str) -> Result<Value> {
+    let mut preview = snapshot.document.preview_color_import(source)?;
+    preview["revision"] = json!(snapshot.revision);
+    Ok(preview)
+}
+
+pub(super) fn preview_colors(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let [source] = args else {
+        return Err("Expected INPUT.json or - for stdin".into());
+    };
+    preview_color_import(snapshot, &read_palette(source)?)
+}
+
+pub(super) fn import_colors(args: &[String]) -> Result<Value> {
+    let (source, update) = match args {
+        [source] => (source, false),
+        [source, flag] if flag == "--update" => (source, true),
+        _ => return Err("Expected INPUT.json or - for stdin with optional --update".into()),
+    };
+    Ok(json!({"json":read_palette(source)?,"update":update}))
 }

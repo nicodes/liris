@@ -946,6 +946,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "OUTPUT.html|- [--start BOARD]",
             "drawing.json preview.html --start main".into(),
         ),
+        "preview-colors" => (
+            vec![argument("input","dtcg-json-file-or-stdin",true)],
+            vec![], "INPUT.json|-", "drawing.json palette.json".into(),
+        ),
+        "import-colors" => (
+            vec![argument("input","dtcg-json-file-or-stdin",true)],
+            vec![json!({"name":"--update","type":"switch","required":false})],
+            "INPUT.json|- [--update]","drawing.json palette.json --update".into(),
+        ),
         "export-colors" => (
             vec![argument("output","json-css-file-or-stdout",true)],
             vec![option("format","dtcg|css",false),option("collection","string",false)],
@@ -1551,6 +1560,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["color_tokens"] = canvas::color_help();
         }
         "export-colors" => description["palette_export"] = canvas::palette_help(),
+        "preview-colors" | "import-colors" => {
+            description["palette_import"] = canvas::palette_import_help();
+        }
         "export-prototype" => {
             description["prototype_export"] = canvas::prototype_export_help();
         }
@@ -2335,6 +2347,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "set_interaction",
                 "clear_interaction",
                 "add_color",
+                "import_colors",
                 "set_color",
                 "remove_color",
                 "bind_color",
@@ -2561,6 +2574,7 @@ fn help(workspace: Workspace) -> Value {
         help["prototype_export"] = canvas::prototype_export_help();
         help["color_tokens"] = canvas::color_help();
         help["palette_export"] = canvas::palette_help();
+        help["palette_import"] = canvas::palette_import_help();
         help["coordinates"] =
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
@@ -2620,6 +2634,30 @@ fn import_svg(project: &ProjectFile, source: &str) -> Result<Document> {
     };
     let svg = std::str::from_utf8(&bytes).map_err(|e| format!("Invalid SVG UTF-8: {e}"))?;
     Document::from_svg(svg)
+}
+
+fn read_source(source: &str, limit: usize, format: &str) -> Result<Vec<u8>> {
+    let read = |source: &mut dyn Read| -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        source
+            .take((limit + 1) as u64)
+            .read_to_end(&mut data)
+            .map_err(|error| error.to_string())?;
+        if data.len() > limit {
+            return Err(format!(
+                "{} input exceeds {limit} bytes",
+                format.to_ascii_uppercase()
+            ));
+        }
+        Ok(data)
+    };
+    if source == "-" {
+        read(&mut io::stdin().lock())
+    } else {
+        let mut file =
+            File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
+        read(&mut file)
+    }
 }
 
 fn data<R: Read>(r: R) -> Result<Vec<u8>> {
@@ -2893,6 +2931,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             properties
         }
         ("align" | "distribute", _) => arrange_cli::parse(op, a)?,
+        ("import-colors", _) => canvas::import_colors(a)?,
         ("set-interaction" | "clear-interaction", _) => canvas::interaction(op, a)?,
         (
             "add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color"
@@ -3368,6 +3407,7 @@ fn run() -> Result<Option<Value>> {
             op.as_str(),
             "export-prototype"
                 | "export-colors"
+                | "preview-colors"
                 | "preview"
                 | "preview-edit"
                 | "lanes"
@@ -3454,6 +3494,7 @@ fn run() -> Result<Option<Value>> {
                 "preview" => canvas::prototype_args(&snapshot, args).map(Some),
                 "export-prototype" => canvas::export_prototype(&snapshot, args),
                 "export-colors" => canvas::export_colors(&snapshot, args),
+                "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
                 "export-otio" => video::InterchangeFormat::Otio.export(&snapshot, args),
                 "export-fcpxml" => video::InterchangeFormat::Fcpxml.export(&snapshot, args),
                 "export-midi" => BeatExport::Midi.export(&snapshot, args),

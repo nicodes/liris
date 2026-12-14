@@ -602,7 +602,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${prototypeDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${newRasterDialog()}${typeDialogs()}
+  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${newRasterDialog()}${typeDialogs()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -622,6 +622,7 @@ function mount() {
   </dialog></section>`
   setupArrange()
   setupPrototypePreview()
+  setupPaletteImport()
   setupPhotoBrush()
   setupNewRaster()
   setupType()
@@ -3624,6 +3625,194 @@ async function downloadProjectColors(format) {
   }
 }
 
+const paletteImportLimit=8*1024*1024
+let paletteImport
+function paletteImportDialog() {
+  return `<dialog id="project-color-import-dialog" aria-labelledby="project-color-import-title">
+    <h2 id="project-color-import-title">Import project colors</h2>
+    <div class="project-color-import-body">
+      <p>Choose a DTCG JSON file with one collection of opaque sRGB colors. Nested groups become slash-separated names. Aliases are unsupported. Up to 8 MiB.</p>
+      <label class="project-color-field">Palette file<input id="project-color-import-file" type="file" accept=".json,application/json" aria-describedby="project-color-import-filename"></label>
+      <p id="project-color-import-filename" class="muted" hidden></p>
+      <p id="project-color-import-status" role="status" aria-live="polite" hidden></p>
+      <section id="project-color-import-result" aria-label="Palette preview" hidden></section>
+      <label id="project-color-import-update-label" hidden><input type="checkbox" id="project-color-import-updates"> Update matching colors</label>
+      <p id="project-color-import-update-help" class="muted" hidden>Matching names keep their IDs and paint links. Linked artwork uses the updated colors.</p>
+    </div>
+    <div class="project-color-actions project-color-import-footer">
+      <button type="button" id="project-color-import-close">Cancel</button>
+      <button type="button" id="project-color-import-preview" hidden>Preview again</button>
+      <button type="button" id="project-color-import-confirm" class="cta" disabled>Import colors</button>
+    </div>
+  </dialog>`
+}
+
+function syncPaletteImport() {
+  const state=paletteImport
+  if (!state) return
+  const preview=state.preview, stale=state.stale || preview && preview.revision!==doc.revision
+  const filename=$('#project-color-import-filename')
+  filename.textContent=state.filename ?? ''
+  filename.hidden=!state.filename || Boolean($('#project-color-import-file').files[0])
+  const status=$('#project-color-import-status'), consent=$('#project-color-import-updates')
+  const message=state.message || (stale?'The project changed. Preview again before importing.':'')
+  status.textContent=message
+  status.hidden=!message
+  if (stale || !preview || !preview.updated) consent.checked=false
+  consent.disabled=Boolean(stale || state.read || state.saving)
+  $('#project-color-import-confirm').disabled=Boolean(!preview || stale || state.read || state.saving || busy || (preview.updated && !consent.checked))
+  $('#project-color-import-preview').hidden=!state.json || Boolean(preview && !stale && !state.message)
+  $('#project-color-import-preview').disabled=Boolean(state.read || state.saving)
+  $('#project-color-import-file').disabled=Boolean(state.saving)
+  $('#project-color-import-close').disabled=Boolean(state.saving)
+}
+
+function showPaletteImportPreview(preview,page=0) {
+  const result=$('#project-color-import-result')
+  result.hidden=!preview
+  $('#project-color-import-update-label').hidden=!preview?.updated
+  $('#project-color-import-update-help').hidden=!preview?.updated
+  if (!preview) {
+    result.replaceChildren()
+    return
+  }
+  const start=page*100, displayed=preview.colors.slice(start,start+100)
+  result.innerHTML=`<h3>${escape(preview.collection)}</h3>
+    <p>${preview.added} new · ${preview.updated} ${preview.updated===1?'update':'updates'}</p>
+    <ul class="project-color-import-list" tabindex="0" aria-label="Colors in the collection">
+      ${displayed.map(color=>`<li><span class="project-color-import-swatch" style="--token-color:${colorSwatch(color.value)}"></span>
+        <span>${escape(color.name)}</span><code>${escape(color.value)}</code>${color.update?'<small>Update</small>':''}</li>`).join('')}
+    </ul>
+    ${preview.colors.length>100?`<div class="project-color-actions">
+      <button type="button" data-palette-page="${page-1}" ${page?'':'disabled'}>Previous</button>
+      <button type="button" data-palette-page="${page+1}" ${start+displayed.length<preview.colors.length?'':'disabled'}>Next</button>
+      <p class="muted">${start+1}–${start+displayed.length} of ${preview.colors.length}</p>
+    </div>`:''}
+    <p class="muted">Modes ${escape(['Base',...preview.modes.map(item=>item.name)].join(', '))}. The active mode stays selected.</p>`
+}
+
+async function previewPaletteImport(state,refresh=false) {
+  if (paletteImport!==state || !state.json || state.saving) return
+  state.read?.abort()
+  const read=new AbortController()
+  state.read=read
+  state.preview=null
+  state.stale=false
+  state.message='Preparing preview…'
+  showPaletteImportPreview(null)
+  syncPaletteImport()
+  try {
+    if (refresh) await reloadState()
+    if (paletteImport!==state || state.read!==read) return
+    const revision=doc.revision
+    const response=await fetch(projectPrefix+'/preview-colors',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({revision,json:state.json}),signal:read.signal})
+    const data=await response.json().catch(()=>null)
+    if (paletteImport!==state || state.read!==read) return
+    if (response.status===409) {
+      state.stale=true
+      state.message=''
+      return
+    }
+    if (!response.ok) throw Error(data?.error || `Could not preview colors (HTTP ${response.status}).`)
+    if (!data || data.revision!==revision || !Array.isArray(data.colors) || !Array.isArray(data.modes))
+      throw Error('Studio did not return a palette preview.')
+    state.preview=data
+    state.message=''
+    showPaletteImportPreview(data)
+  } catch(error) {
+    if (!read.signal.aborted && paletteImport===state && state.read===read)
+      state.message=error.message || 'Could not preview the palette.'
+  } finally {
+    if (paletteImport===state && state.read===read) {
+      state.read=undefined
+      syncPaletteImport()
+    }
+  }
+}
+
+function openPaletteImport() {
+  if (mode!=='canvas' || busy || drag || paletteImport) return
+  paletteImport={}
+  const dialog=$('#project-color-import-dialog')
+  $('#project-color-import-file').value=''
+  showPaletteImportPreview(null)
+  syncPaletteImport()
+  dialog.showModal()
+  $('#project-color-import-file').focus()
+}
+
+function setupPaletteImport() {
+  const dialog=$('#project-color-import-dialog')
+  $('#project-color-import-close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('cancel',event=>{if(paletteImport?.saving) event.preventDefault()})
+  dialog.addEventListener('close',()=>{
+    paletteImport?.read?.abort()
+    paletteImport=undefined
+    $('#project-color-import')?.focus({preventScroll:true})
+  })
+  $('#project-color-import-file').addEventListener('click',event=>{event.target.value=''})
+  $('#project-color-import-file').addEventListener('change',async event=>{
+    const state=paletteImport, file=event.target.files[0]
+    if (!state || !file || state.saving) return
+    state.read?.abort()
+    const read=new AbortController()
+    state.read=read
+    state.json=undefined
+    state.filename=file.name
+    state.preview=null
+    state.stale=false
+    state.message='Reading palette…'
+    showPaletteImportPreview(null)
+    syncPaletteImport()
+    try {
+      if (!file.size || file.size>paletteImportLimit) throw Error('Choose a JSON file between 1 byte and 8 MiB.')
+      const bytes=await file.arrayBuffer()
+      if (read.signal.aborted || paletteImport!==state) return
+      try {state.json=new TextDecoder('utf-8',{fatal:true}).decode(bytes)}
+      catch {throw Error('Choose a UTF-8 encoded JSON file.')}
+      state.message=''
+      await previewPaletteImport(state)
+    } catch(error) {
+      if (!read.signal.aborted && paletteImport===state) state.message=error.message
+    } finally {
+      if (paletteImport===state && state.read===read) {
+        state.read=undefined
+        syncPaletteImport()
+      }
+    }
+  })
+  $('#project-color-import-preview').addEventListener('click',()=>previewPaletteImport(paletteImport,true))
+  $('#project-color-import-updates').addEventListener('input',syncPaletteImport)
+  $('#project-color-import-result').addEventListener('click',event=>{
+    const button=event.target.closest('[data-palette-page]'), preview=paletteImport?.preview
+    if (!button || !preview) return
+    const page=Number(button.dataset.palettePage)
+    showPaletteImportPreview(preview,page)
+    $('.project-color-import-list')?.focus()
+  })
+  $('#project-color-import-confirm').addEventListener('click',async()=>{
+    const state=paletteImport, preview=state?.preview, update=$('#project-color-import-updates').checked
+    if (!preview || state.stale || preview.revision!==doc.revision || state.read || state.saving || busy || drag || (preview.updated && !update)) return
+    state.saving=true
+    state.message='Importing colors…'
+    syncPaletteImport()
+    let error=''
+    const saved=await apply([{op:'import_colors',json:state.json,update}],preview.revision,message=>{error=message})
+    if (paletteImport!==state) return
+    state.saving=false
+    if (saved) {
+      projectColorError=`Imported ${preview.added} new colors and updated ${preview.updated}.`
+      dialog.close()
+      if (mode==='canvas') panels()
+    } else {
+      state.stale=true
+      state.message=error || 'Could not import the palette. Preview again before retrying.'
+      syncPaletteImport()
+    }
+  })
+}
+
 function projectColorsInspector() {
   const colors = projectColors()
   const active=activeColorMode(), modes=projectColorModes()
@@ -3679,6 +3868,7 @@ function projectColorsInspector() {
       ${missing?'<p class="muted">This color was removed. Discard the draft before adding it again.</p>':''}
     </form>
     ${colors.length?projectColorBindingOptions(colors):''}
+    <div class="project-color-actions project-color-import-entry"><button type="button" id="project-color-import" data-action="project-color-import">Import JSON…</button></div>
     ${colorExportPanel(colors.length>0)}
     ${recovery.colors.length || recovery.links.length ? '<button type="button" data-action="project-color-discard-missing">Discard unavailable drafts</button>' : ''}
     <p id="project-color-status" class="muted" role="status" ${projectColorError?'':'hidden'}>${escape(projectColorError)}</p>
@@ -3801,6 +3991,7 @@ async function applyProjectColor(form, remove = false) {
 
 function projectColorAction(action,value,control) {
   if(mode!=='canvas'||busy)return
+  if(action==='project-color-import') {openPaletteImport();return}
   if(action==='project-color-export') {downloadProjectColors(value);return}
   if(action.startsWith('project-color-mode-')) {projectModeAction(action);return}
   const form=control.closest('form'), id=form?.dataset.id
@@ -14545,6 +14736,7 @@ function renderSculpt() {
 }
 
 function panels() {
+  syncPaletteImport()
   rememberVideoDetails()
   const left = $('#layers'), right = $('#inspector')
   const focused = document.activeElement
@@ -16738,6 +16930,8 @@ function cliCommands(cli, filePath, shell) {
       command('boards'),
       ...typeExamples,
       command('fit-board', id, ...(savedFitSelection() ? ['--target', '@selection'] : []), '--if-revision', String(doc.revision)),
+      command('preview-colors', 'palette.json', '--if-revision', String(doc.revision)),
+      command('import-colors', 'palette.json', '--if-revision', String(doc.revision)),
       ...(projectColors().length ? [
         command('export-colors', 'palette.json', '--collection', colorExportCollection.trim() || 'Project', '--if-revision', String(doc.revision)),
         command('export-colors', 'palette.css', '--collection', colorExportCollection.trim() || 'Project', '--if-revision', String(doc.revision)),

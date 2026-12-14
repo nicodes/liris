@@ -10,7 +10,7 @@ use super::{ColorMode, ColorToken, Document, presentation, valid_hex_paint};
 use crate::bounded_output::LimitedOutput;
 
 pub const COLOR_EXPORT_MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_TOKEN_DEPTH: usize = 32;
+pub(super) const MAX_TOKEN_DEPTH: usize = 32;
 const MAX_TREE_NODES: usize = 65_536;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -118,7 +118,7 @@ impl<'a> Group<'a> {
     }
 }
 
-fn validate_dtcg_key(key: &str) -> Result<(), String> {
+pub(super) fn validate_dtcg_key(key: &str) -> Result<(), String> {
     if key.is_empty() || key.starts_with('$') || key.contains(['.', '{', '}']) {
         return Err(format!("unsupported DTCG path component {key:?}"));
     }
@@ -126,15 +126,15 @@ fn validate_dtcg_key(key: &str) -> Result<(), String> {
 }
 
 #[derive(Serialize)]
-struct Srgb {
+pub(super) struct Srgb {
     #[serde(rename = "colorSpace")]
     color_space: &'static str,
     components: [f64; 3],
-    hex: String,
+    pub(super) hex: String,
 }
 
 impl Srgb {
-    fn parse(literal: &str) -> Result<Self, String> {
+    pub(super) fn parse(literal: &str) -> Result<Self, String> {
         if !valid_hex_paint(literal) {
             return Err(format!("invalid color literal {literal:?}"));
         }

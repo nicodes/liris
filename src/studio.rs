@@ -375,6 +375,7 @@ pub(super) fn help() -> Value {
     );
     help["color_tokens"] = crate::canvas::color_help();
     help["palette_export"] = crate::canvas::palette_help();
+    help["palette_import"] = crate::canvas::palette_import_help();
     help["prototype"] = crate::canvas::prototype_help();
     help["prototype_export"] = crate::canvas::prototype_export_help();
     help["linked_clips"] = json!({
@@ -1530,6 +1531,21 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
+            Post::PreviewColors(project) => {
+                let request: PreviewColors = decode(&body, "Invalid color import preview")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let preview = crate::canvas::preview_color_import(&snapshot, &request.json)
+                    .map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, preview))
+            }
             Post::Prototype(project) => {
                 let request: PrototypeRequest = decode(&body, "Invalid prototype request")?;
                 let (_, path) = self.map_project(project.as_deref())?;
@@ -1641,6 +1657,13 @@ struct PrototypeRequest {
     clicks: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewColors {
+    revision: u64,
+    json: String,
+}
+
 fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResult<T> {
     serde_json::from_slice(body).map_err(|error| ApiError::invalid(format!("{message}: {error}")))
 }
@@ -1655,6 +1678,7 @@ enum Post {
     PlaceMov(Option<String>, MovPlacement),
     PreviewEdit(Option<String>),
     Prototype(Option<String>),
+    PreviewColors(Option<String>),
     ImportAudio(AudioFormat),
     ImportMidi(liris::MidiSplitMode),
     MidiInfo(liris::MidiSplitMode),
@@ -1761,6 +1785,12 @@ impl Post {
                         id.map(str::to_owned),
                         parse_import_sheet_query(query)?,
                     ));
+                }
+                if operation == "preview-colors" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Color import preview takes JSON options"));
+                    }
+                    return Ok(Self::PreviewColors(id.map(str::to_owned)));
                 }
                 if operation == "prototype" {
                     if query.is_some() {
@@ -3008,7 +3038,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             crate::video::sequence::UPLOAD_MAX_BYTES,
             "Expected PNG sequence JSON of at most 24 MiB",
         ),
-        Post::Prototype(..) | Post::PreviewEdit(..) | Post::Edit(..) => {
+        Post::PreviewColors(..) | Post::Prototype(..) | Post::PreviewEdit(..) | Post::Edit(..) => {
             (JSON, EDIT_LIMIT, "Expected a JSON body of at most 32 MiB")
         }
     };

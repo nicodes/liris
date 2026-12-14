@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6af165f135ca9959f8da605d443269c9bf87ad0f06c9dc7dc7e455e7f0aa2aee -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d8dc490ed0aa04bc1b6ef0146689626d8b28565f2274568e82f7fdece7f6eac8 -->
 
 # Liris
 
@@ -426,6 +426,24 @@ The file extension selects DTCG JSON or CSS. Use `--format dtcg` or `--format cs
 DTCG JSON stores solid sRGB colors. Slashes in display names create groups, so `Buttons/Primary` puts Primary inside Buttons. Extra modes use an extension. Readers that ignore it see Base. Use distinct names and avoid a name that doubles as a group path.
 
 CSS declares custom properties on `:root`. With the collection Brand, add `data-brand="Night"` to a container to apply the Night values. A color named `Buttons/Primary` becomes `--buttons-primary`. Duplicate CSS names get numeric suffixes. Each download is limited to 8 MiB.
+
+### Import a palette
+
+Choose **Canvas → Project colors → Import JSON** to review the Base swatches, other mode names and any matches before saving. To try the same workflow from the CLI, use the JSON file from the previous example.
+
+```sh
+liris canvas new brand-review.json --width 240 --height 160
+liris canvas preview-colors brand-review.json palette.json
+liris canvas import-colors brand-review.json palette.json --if-revision 0
+liris canvas colors brand-review.json
+liris canvas import-colors brand-review.json palette.json --update --if-revision 1
+```
+
+Both commands accept a file or `-` for standard input. Preview returns the current revision, collection, colors, extra modes and counts. Use that revision when importing. If another editor makes a change, preview again.
+
+Exact color names require explicit confirmation or `--update`. Matching colors keep their IDs and layer bindings. Replacing a color changes every bound layer, including locked layers. Use undo to reverse the import in one step.
+
+Import accepts one DTCG JSON collection up to 8 MiB. Use opaque sRGB values, `#RGB` or `#RRGGBB`. Nested groups become slash-separated names. The first mode maps to Base. Other modes match by name or are added, and the active mode stays selected. Aliases, ambiguous matches and duplicate JSON keys are rejected.
 
 ## Render a PNG
 

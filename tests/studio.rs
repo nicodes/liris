@@ -8094,3 +8094,43 @@ fn studio_canvas_palette_exports_match_cli_and_are_revision_guarded() {
         .assert_status(400);
     assert_eq!(studio.get("/state").json(), before);
 }
+
+#[test]
+fn studio_canvas_palette_import_preview_is_read_only_and_apply_guarded() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let source = r##"{"Project":{"Swatch":{"$type":"color","$value":"#123"}}}"##;
+    let before = studio.get("/state").json();
+    let preview = studio.post("/preview-colors", json!({"revision":0,"json":source}));
+    preview.assert_status(200);
+    let preview = preview.json();
+    assert_eq!(preview["revision"], 0);
+    assert_eq!(preview["added"], 1);
+    assert_eq!(preview["colors"][0]["name"], "Swatch");
+    assert_eq!(studio.get("/state").json(), before);
+    studio
+        .post("/preview-colors", json!({"revision":1,"json":source}))
+        .assert_status(409);
+    studio
+        .post("/preview-colors", json!({"revision":0,"json":"malformed"}))
+        .assert_status(422);
+    studio
+        .post("/preview-colors", json!({"revision":0,"json":{}}))
+        .assert_status(400);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"import_colors","json":source}]}),
+        )
+        .assert_status(200);
+    let after = studio.get("/state").json();
+    assert_eq!(after["color_tokens"][0]["id"], preview["colors"][0]["id"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"import_colors","json":source}]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), after);
+}

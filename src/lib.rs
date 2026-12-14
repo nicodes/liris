@@ -14,7 +14,8 @@ mod bounded_output;
 mod bounds;
 mod color_tokens;
 pub use color_tokens::{
-    COLOR_EXPORT_MAX_BYTES, ColorFormat, MAX_COLOR_MODE_VALUES, MAX_COLOR_MODES,
+    COLOR_EXPORT_MAX_BYTES, COLOR_IMPORT_MAX_BYTES, ColorFormat, MAX_COLOR_MODE_VALUES,
+    MAX_COLOR_MODES,
 };
 use color_tokens::{ColorMode, ColorToken, PaintField};
 mod docs;
@@ -855,6 +856,11 @@ enum Change {
     RemoveColorMode {
         id: String,
     },
+    ImportColors {
+        json: String,
+        #[serde(default)]
+        update: bool,
+    },
     UseColorMode {
         id: String,
     },
@@ -991,6 +997,7 @@ impl Change {
             | Self::AddColorMode { .. }
             | Self::RenameColorMode { .. }
             | Self::RemoveColorMode { .. }
+            | Self::ImportColors { .. }
             | Self::UseColorMode { .. } => None,
         }
     }
@@ -1800,6 +1807,7 @@ impl Document {
             Change::RenameColorMode { id, name } => self.rename_color_mode(&id, name)?,
             Change::RemoveColorMode { id } => self.remove_color_mode(&id)?,
             Change::UseColorMode { id } => self.use_color_mode(&id)?,
+            Change::ImportColors { json, update } => self.import_colors(&json, update)?,
             Change::RemoveColor { id } => self.remove_color(&id)?,
             Change::BindColor { id, field, token } => self.bind_color(&id, field, token)?,
             Change::UnbindColor { id, field } => self.unbind_color(&id, field)?,

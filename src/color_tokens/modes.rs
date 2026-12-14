@@ -9,7 +9,7 @@ use super::{Document, PaintField, presentation, valid_layer_id, validate_value};
 
 pub const MAX_COLOR_MODES: usize = 32;
 pub const MAX_COLOR_MODE_VALUES: usize = 32_768;
-const MAX_MODE_KEY_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_MODE_KEY_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const BASE: &str = "base";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

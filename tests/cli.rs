@@ -14326,3 +14326,118 @@ fn canvas_palette_export_preserves_base_and_modes_in_json_and_css() {
     );
     assert_eq!(canvas(&["colors", PROJECT]), state);
 }
+
+#[test]
+fn canvas_palette_import_previews_and_updates_bound_colors_from_stdin() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "50", "--height", "50"]);
+    workspace.ok(&["new", "source.json", "--width", "50", "--height", "50"]);
+    canvas(&[
+        "apply",
+        "source.json",
+        r##"[
+        {"op":"add_color","id":"ink","name":"Brand/Ink","value":"#123"},
+        {"op":"add_color","id":"surface","name":"Surface","value":"#fff"},
+        {"op":"add_color_mode","id":"dark","name":"Dark"},
+        {"op":"set_color","id":"ink","value":"#abc","mode":"dark"}
+    ]"##,
+    ]);
+    canvas(&[
+        "export-colors",
+        "source.json",
+        "palette.json",
+        "--collection",
+        "Studio Colors",
+    ]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"add_color","id":"native-ink","name":"Brand/Ink","value":"#000"},
+        {"op":"add_color_mode","id":"night","name":"Dark"},
+        {"op":"use_color_mode","id":"night"},
+        {"op":"create","id":"button","kind":"rectangle","x":0,"y":0,"width":10,"height":10},
+        {"op":"bind_color","id":"button","field":"fill","token":"native-ink"}
+    ]"##,
+    ]);
+    for verb in ["preview-colors", "import-colors"] {
+        let help = canvas(&["describe", verb]);
+        assert!(
+            help["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|option| option["name"] == "--if-revision")
+        );
+    }
+    let before = canvas(&["colors", PROJECT]);
+    let preview = canvas(&[
+        "preview-colors",
+        PROJECT,
+        "palette.json",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(preview["revision"], 1);
+    assert_eq!(preview["collection"], "Studio Colors");
+    assert_eq!(preview["added"], 1);
+    assert_eq!(preview["updated"], 1);
+    assert!(
+        preview["colors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|color| color["update"] == true && color["id"] == "native-ink")
+    );
+    workspace.workspace_fails("canvas", &["import-colors", PROJECT, "palette.json"]);
+    workspace.workspace_fails(
+        "canvas",
+        &[
+            "import-colors",
+            PROJECT,
+            "palette.json",
+            "--update",
+            "--if-revision",
+            "0",
+        ],
+    );
+    assert_eq!(canvas(&["colors", PROJECT]), before);
+    let mut child = workspace
+        .workspace_command(
+            "canvas",
+            &[
+                "import-colors",
+                PROJECT,
+                "-",
+                "--update",
+                "--if-revision",
+                "1",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&fs::read(workspace.0.join("palette.json")).unwrap())
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let after = canvas(&["colors", PROJECT]);
+    assert_eq!(after["active_color_mode"], "night");
+    let ink = workspace.ok(&["inspect", PROJECT, "button"]);
+    assert_eq!(ink["fill_token"], "native-ink");
+    let hex = ink["fill"].as_str().unwrap().to_ascii_lowercase();
+    assert!(matches!(hex.as_str(), "#abc" | "#aabbcc"));
+    canvas(&["undo", PROJECT]);
+    assert_eq!(canvas(&["colors", PROJECT])["resolved"], before["resolved"]);
+}

@@ -1835,3 +1835,20 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #project-color-export{margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
 #project-color-export p{margin:5px 0;font-size:11px;line-height:1.4;overflow-wrap:anywhere}
 #project-color-export .project-color-actions{margin-bottom:0}
+
+.project-color-import-entry{margin-top:10px}
+#project-color-import-dialog{width:min(520px,calc(100vw - 24px));max-height:calc(100dvh - 20px);padding:14px}
+#project-color-import-dialog[open]{display:flex;flex-direction:column}
+#project-color-import-dialog h2{margin:0 0 8px}
+.project-color-import-body{min-height:0;overflow:auto;overflow-wrap:anywhere;font-size:13px}
+.project-color-import-body p{margin:6px 0}
+.project-color-import-body h3{margin:8px 0 3px;font-size:14px}
+#project-color-import-file{width:100%;max-width:100%}
+#project-color-import-status{color:var(--ink)}
+.project-color-import-list{list-style:none;margin:8px 0;padding:0 5px;overflow:auto;max-height:180px;border:1px solid var(--line);border-radius:5px}
+.project-color-import-list li{display:grid;grid-template-columns:16px minmax(0,1fr) auto auto;align-items:center;gap:6px;padding:5px 0}
+.project-color-import-list li + li{border-top:1px solid var(--line)}
+.project-color-import-list small{color:var(--muted)}
+.project-color-import-swatch{width:14px;height:14px;border:1px solid var(--line);border-radius:3px;background:var(--token-color)}
+#project-color-import-update-label:not([hidden]){display:flex;align-items:center;gap:7px;margin:8px 0 3px}
+.project-color-import-footer{flex:none;justify-content:flex-end;margin:8px 0 0}

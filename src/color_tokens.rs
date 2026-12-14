@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use super::{Document, Layer, Shape, presentation, valid_hex_paint, valid_layer_id};
 
 mod export;
+mod import;
+pub use import::COLOR_IMPORT_MAX_BYTES;
 mod modes;
 pub use export::{COLOR_EXPORT_MAX_BYTES, ColorFormat};
 
