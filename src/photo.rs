@@ -329,10 +329,12 @@ pub(super) const MASK_FROM: &[&str] = &["reveal", "hide", "alpha"];
 
 pub(super) fn mask_help() -> Value {
     json!({
-        "layer":"An unlocked still raster can have one mask. The raster.mask object reports the asset digest, enabled flag and density.",
+        "layer":"An unlocked still raster can have one mask. The raster.mask object reports asset, enabled, density, feather, and feather_asset when feather is positive.",
         "paint":"Use paint --target mask to modify the mask in source-image pixels. Erase reveals with white. Paint and other raster tools edit underlying pixels by default.",
         "add_mask":{"op":"add_mask","id":"@selection","from":"alpha"},
-        "set_mask":{"op":"set_mask","id":"@selection","enabled":true,"density":0.5},
+        "set_mask":{"op":"set_mask","id":"@selection","enabled":true,"density":0.5,"feather":2.5},
+        "feather":{"minimum":0,"maximum":liris::MASK_FEATHER_MAX,"default":0,"unit":"source pixels",
+            "behavior":"Softens mask edges while retaining the editable original mask asset. Painting updates the feathered preview. Disabling preserves settings. Applying an enabled mask bakes feather and density, and removal discards the mask and its feather."},
         "paint_mask":{"op":"paint","id":"@selection","target":"mask","points":[[18.5,20.5,0.7]],"size":12,"pressure":"opacity"},
         "remove_mask":{"op":"remove_mask","id":"@selection"},
         "apply_mask":{"op":"apply_mask","id":"@selection"},
@@ -369,14 +371,26 @@ pub(super) fn mask_edit(verb: &str, id: &str, flags: &[String]) -> Result<Value>
                         }
                         change["density"] = json!(density);
                     }
-                    "--enabled" | "--density" => {
+                    "--feather" if change.get("feather").is_none() => {
+                        let feather = finite_number(value, flag)?;
+                        if !(0.0..=liris::MASK_FEATHER_MAX).contains(&feather) {
+                            return Err(format!(
+                                "Mask feather must be between 0 and {} source pixels",
+                                liris::MASK_FEATHER_MAX
+                            ));
+                        }
+                        change["feather"] = json!(feather);
+                    }
+                    "--enabled" | "--density" | "--feather" => {
                         return Err(format!("Repeated mask option {flag}"));
                     }
                     _ => return Err(format!("Unknown mask option {flag}")),
                 }
             }
         }
-        ("set-mask", _) => return Err("Specify --enabled true|false or --density N".into()),
+        ("set-mask", _) => {
+            return Err("Specify --enabled true|false, --density N, or --feather N".into());
+        }
         _ => return Err(format!("Expected {verb} ID")),
     }
     Ok(change)

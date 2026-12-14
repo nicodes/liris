@@ -7004,3 +7004,104 @@ fn studio_keep_area_matches_cli_and_geometric_apng_and_lottie_samples() {
         .assert_status(200);
     assert_eq!(studio.get("/export.png?frame=2").body, sampled.body);
 }
+
+#[test]
+fn studio_mask_feather_asset_and_render_match_guarded_cli_edits() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let row = [
+        [64, 128, 192, 0],
+        [64, 128, 192, 0],
+        [64, 128, 192, 0],
+        [64, 128, 192, 0],
+        [64, 128, 192, 255],
+        [64, 128, 192, 255],
+        [64, 128, 192, 255],
+        [64, 128, 192, 255],
+    ];
+    studio
+        .post_png(
+            "/place-png?id=edge&revision=0&x=0&y=0",
+            "edge.png",
+            &support::clone_png_row(&row),
+        )
+        .assert_status(200);
+    let apply = |revision, changes: Value| {
+        studio.post("/apply", json!({"revision":revision,"changes":changes}))
+    };
+    apply(1, json!([{"op":"add_mask","id":"edge","from":"alpha"}])).assert_status(200);
+    let mask = || studio.get("/state").json()["layers"][0]["raster"]["mask"].clone();
+    let original = mask();
+    let before = fs::read(&studio.project).unwrap();
+    let change = json!({"op":"set_mask","id":"edge","feather":2.5,"density":0.75});
+    apply(1, json!([change])).assert_status(409);
+    apply(
+        2,
+        json!([change,{"op":"set_mask","id":"edge","feather":1001}]),
+    )
+    .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    apply(2, json!([change])).assert_status(200);
+    let softened = mask();
+    assert_eq!(softened["asset"], original["asset"]);
+    let digest = softened["feather_asset"].as_str().unwrap();
+    let url = format!("/assets/{digest}.png");
+    let asset = studio.get(&url);
+    asset.assert_status(200);
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(&asset.body));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut decoder = decoder.read_info().unwrap();
+    let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
+    let info = decoder.next_frame(&mut pixels).unwrap();
+    assert_eq!((info.width, info.height), (8, 1));
+    assert!(
+        pixels[..info.buffer_size()]
+            .chunks_exact(4)
+            .all(|pixel| pixel[..3] == [255, 255, 255])
+    );
+    assert!(pixels[4 * 3 + 3] > 0);
+    assert!(pixels[4 * 4 + 3] < 255);
+    let image = studio.get("/export.png");
+    image.assert_status(200);
+    let rendered = workspace
+        .liris()
+        .args(["photo", "render", "main.json", "-"])
+        .output()
+        .unwrap();
+    assert!(rendered.status.success());
+    assert_eq!(rendered.stdout, image.body);
+
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(mask(), original);
+    let edit = workspace
+        .liris()
+        .args([
+            "photo",
+            "set-mask",
+            "main.json",
+            "edge",
+            "--density",
+            "0.75",
+            "--feather",
+            "2.5",
+            "--if-revision",
+            "4",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        edit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edit.stderr)
+    );
+    assert_eq!(mask(), softened);
+    assert_eq!(studio.get(&url).body, asset.body);
+    assert_eq!(studio.get("/export.png").body, image.body);
+    apply(5, json!([{"op":"set","id":"edge","locked":true}])).assert_status(200);
+    let locked = fs::read(&studio.project).unwrap();
+    apply(6, json!([{"op":"set_mask","id":"edge","feather":0}])).assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), locked);
+}

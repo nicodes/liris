@@ -610,9 +610,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "set-mask" => (
             vec![argument("id", "raster-layer-id", true)],
-            vec![option("enabled","boolean",false),json!({"name":"--density","type":"number","minimum":0,"maximum":1,"required":false})],
-            "ID [--enabled true|false] [--density N]",
-            "drawing.json image-1 --density 0.5".into(),
+            vec![
+                option("enabled","boolean",false),
+                json!({"name":"--density","type":"number","minimum":0,"maximum":1,"required":false}),
+                json!({"name":"--feather","type":"number","minimum":0,"maximum":liris::MASK_FEATHER_MAX,"unit":"source pixels","required":false}),
+            ],
+            "ID [--enabled true|false] [--density N] [--feather N]",
+            "drawing.json image-1 --density 0.5 --feather 2.5".into(),
         ),
         "remove-mask" | "apply-mask" => (
             vec![argument("id", "raster-layer-id", true)],
@@ -1462,10 +1466,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "add-mask" =>
                     "Adds one mask. The default reveals all pixels. Hide starts fully masked. Alpha copies the original transparency into the mask.",
                 "set-mask" =>
-                    "Changes mask density, enabled state, or both. Density 0 reveals the underlying layer completely.",
+                    "Changes mask density, feather, enabled state, or any combination. Density 0 reveals the underlying layer completely.",
                 "remove-mask" => "Removes the mask and keeps the underlying pixels.",
                 _ =>
-                    "Bakes the enabled mask and its density into pixel alpha and removes the mask. A disabled mask is removed without changing the pixels.",
+                    "Bakes the enabled mask, feather and density into pixel alpha and removes the mask. A disabled mask is removed without changing the pixels.",
             });
             description["selection_alias"] = json!("@selection");
             if verb == "set-mask" {

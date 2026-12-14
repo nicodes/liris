@@ -4,12 +4,26 @@ use serde::{Deserialize, Serialize};
 
 use super::{Document, Image, MAX_RASTER_EDIT_PIXELS, decode_rgba, digest, encode_image};
 
+/// Maximum radius of a raster mask feather in native pixels.
+pub const MASK_FEATHER_MAX: f64 = 1000.0;
+
+mod feather;
+pub(super) use feather::Derived;
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RasterMask {
     pub(crate) asset: String,
     pub(crate) enabled: bool,
     pub(crate) density: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) feather: f64,
+    #[serde(skip)]
+    feather_cache: feather::Cache,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -26,7 +40,21 @@ impl RasterMask {
         if !(0.0..=1.0).contains(&self.density) {
             return Err("raster mask density must be from 0 to 1".into());
         }
+        if !(0.0..=MASK_FEATHER_MAX).contains(&self.feather) {
+            return Err("raster mask feather must be from 0 to 1000 pixels".into());
+        }
         Ok(())
+    }
+
+    pub(super) fn feathered(&self, original: &Image) -> Result<Option<&Derived>, String> {
+        if self.feather == 0.0 {
+            return Ok(None);
+        }
+        self.feather_cache
+            .get_or_init(|| feather::derive(&original.png, self.feather))
+            .as_ref()
+            .map(Some)
+            .map_err(Clone::clone)
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -113,6 +141,8 @@ impl Document {
             asset,
             enabled: true,
             density: 1.0,
+            feather: 0.0,
+            feather_cache: Default::default(),
         });
         Ok(())
     }
@@ -122,6 +152,7 @@ impl Document {
         id: &str,
         enabled: Option<bool>,
         density: Option<f64>,
+        feather: Option<f64>,
     ) -> Result<(), String> {
         let index = self.mask_index(id)?;
         let mask = self.layers[index]
@@ -131,14 +162,20 @@ impl Document {
             .mask
             .as_mut()
             .ok_or("raster layer has no mask")?;
-        if enabled.is_none() && density.is_none() {
-            return Err("mask edit requires enabled or density".into());
+        if enabled.is_none() && density.is_none() && feather.is_none() {
+            return Err("mask edit requires enabled, density or feather".into());
         }
         if let Some(enabled) = enabled {
             mask.enabled = enabled;
         }
         if let Some(density) = density {
             mask.density = density;
+        }
+        if let Some(feather) = feather
+            && feather != mask.feather
+        {
+            mask.feather = if feather == 0.0 { 0.0 } else { feather };
+            mask.feather_cache = Default::default();
         }
         mask.validate()
     }
@@ -153,18 +190,70 @@ impl Document {
         let raster = self.layers[index].raster.as_ref().expect("checked raster");
         let mask = raster.mask.as_ref().ok_or("raster layer has no mask")?;
         if mask.enabled {
-            charge(work, 3 * raster.pixels())?;
-            let mut rgba = self.read_mask_pixels(&raster.asset)?;
-            let source = self.read_mask_pixels(&mask.asset)?;
-            let density = mask.density;
-            for (pixel, masked) in rgba.chunks_exact_mut(4).zip(source.chunks_exact(4)) {
-                let weight = density.mul_add(f64::from(masked[3]) / 255.0, 1.0 - density);
-                pixel[3] = (f64::from(pixel[3]) * weight).round() as u8;
-            }
-            drop(source);
+            let passes = if mask.feather > 0.0 { 4 } else { 3 };
+            charge(work, passes * raster.pixels())?;
+            let rgba = self.masked_raster_pixels(&raster.asset, mask)?;
             self.replace_mask_baseline(index, encode_image(raster.width, raster.height, rgba)?);
         }
         self.drop_raster_mask(index)
+    }
+
+    fn mask_alpha(&self, mask: &RasterMask) -> Result<Vec<u8>, String> {
+        let original = self
+            .assets
+            .0
+            .get(&mask.asset)
+            .ok_or("missing raster mask asset")?;
+        match mask.feathered(original)? {
+            Some(derived) => derived.alpha(),
+            None => Ok(decode_rgba(&original.png, true)?
+                .2
+                .chunks_exact(4)
+                .map(|p| p[3])
+                .collect()),
+        }
+    }
+
+    fn multiply_mask_alpha(rgba: &mut [u8], source: Vec<u8>, density: f64) {
+        for (pixel, masked) in rgba.chunks_exact_mut(4).zip(source) {
+            let weight = density.mul_add(f64::from(masked) / 255.0, 1.0 - density);
+            pixel[3] = (f64::from(pixel[3]) * weight).round() as u8;
+        }
+    }
+
+    fn masked_raster_pixels(&self, asset: &str, mask: &RasterMask) -> Result<Vec<u8>, String> {
+        let source = self.mask_alpha(mask)?;
+        let mut rgba = self.read_mask_pixels(asset)?;
+        Self::multiply_mask_alpha(&mut rgba, source, mask.density);
+        Ok(rgba)
+    }
+
+    pub(super) fn masked_render_image(
+        &self,
+        raster: &super::Raster,
+        mask: &RasterMask,
+    ) -> Result<(Image, bool), String> {
+        let original = self
+            .assets
+            .0
+            .get(raster.display_asset())
+            .ok_or("missing raster render asset")?;
+        let alpha = self.mask_alpha(mask)?;
+        if alpha.iter().all(|opacity| *opacity == 255) {
+            return Ok((original.clone(), false));
+        }
+        let mut rgba = decode_rgba(&original.png, true)?.2;
+        Self::multiply_mask_alpha(&mut rgba, alpha, mask.density);
+        let png = super::encode_png(raster.width, raster.height, rgba)?;
+        Ok((
+            Image {
+                png: std::sync::Arc::new(png),
+                white_rgb: original.white_rgb,
+                width: raster.width,
+                height: raster.height,
+            },
+            true,
+        ))
     }
 
     fn read_mask_pixels(&self, asset: &str) -> Result<Vec<u8>, String> {
@@ -179,8 +268,11 @@ impl Document {
         self.assets.0.entry(asset.clone()).or_insert(image);
         let raster = self.layers[index].raster.as_mut().expect("checked raster");
         let mask = raster.mask.as_mut().expect("checked raster mask");
-        let previous = std::mem::replace(&mut mask.asset, asset);
-        self.prune_raster_asset(&previous);
+        if mask.asset != asset {
+            let previous = std::mem::replace(&mut mask.asset, asset);
+            mask.feather_cache = Default::default();
+            self.prune_raster_asset(&previous);
+        }
     }
 
     fn drop_raster_mask(&mut self, index: usize) -> Result<(), String> {
@@ -417,6 +509,142 @@ mod tests {
         ] {
             assert!(doc.edit(&[change]).is_err());
             assert_eq!(doc.inspect(), before);
+        }
+    }
+
+    #[test]
+    fn feather_assets_are_transient_and_apply_matches_preview_alpha() {
+        let original: Vec<u8> = (0..48)
+            .flat_map(|x| [72, 135, 166, if x < 24 { 0 } else { 255 }])
+            .collect();
+        let image = encode_image(48, 1, original).unwrap();
+        let mut doc = Document::from_png(&image.png, "art").unwrap();
+        doc.edit(&[json!({"op":"add_mask","id":"art","from":"alpha"})])
+            .unwrap();
+        let before = doc.inspect()["layers"][0]["raster"].clone();
+        assert_eq!(before["mask"]["feather"], 0.0);
+        doc.edit(&[json!({"op":"set_mask","id":"art","feather":4,"density":0.75})])
+            .unwrap();
+        let raster = &doc.inspect()["layers"][0]["raster"];
+        assert_eq!(raster["asset"], before["asset"]);
+        assert_eq!(raster["mask"]["asset"], before["mask"]["asset"]);
+        let asset = raster["mask"]["feather_asset"].as_str().unwrap();
+        let bytes = doc.asset_png(asset).unwrap();
+        assert_eq!(digest(bytes), asset);
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        decoder.set_transformations(png::Transformations::EXPAND);
+        let mut reader = decoder.read_info().unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut rgba).unwrap();
+        assert!(rgba.chunks_exact(4).all(|p| p[..3] == [255; 3]));
+        assert!((115..=116).contains(&rgba[23 * 4 + 3]));
+        let stored = serde_json::to_value(&doc).unwrap();
+        assert!(
+            stored["layers"][0]["raster"]["mask"]
+                .get("feather_asset")
+                .is_none()
+        );
+        assert!(!stored.to_string().contains(asset));
+        let mut reopened: Document = serde_json::from_value(stored).unwrap();
+        assert_eq!(reopened.inspect(), doc.inspect());
+        assert!(doc.svg().unwrap().contains("data:image/png;base64"));
+        let before = rendered(&doc);
+        reopened
+            .edit(&[json!({"op":"apply_mask","id":"art"})])
+            .unwrap();
+        assert!(reopened.asset_png(asset).is_none());
+        for (before, baked) in before
+            .chunks_exact(4)
+            .zip(rendered(&reopened).chunks_exact(4))
+        {
+            assert!((i16::from(before[3]) - i16::from(baked[3])).abs() <= 1);
+        }
+    }
+
+    #[test]
+    fn feather_updates_do_not_change_raw_mask_and_paint_invalidates_derived_digest() {
+        let mut doc = Document::new_photo(8.0, 6.0, "#4c8394", "art").unwrap();
+        doc.edit(&[
+            json!({"op":"add_mask","id":"art","from":"hide"}),
+            json!({"op":"set_mask","id":"art","feather":1000,"enabled":false}),
+        ])
+        .unwrap();
+        let before = doc.inspect();
+        let mask = &before["layers"][0]["raster"]["mask"];
+        let before_digest = mask["feather_asset"].as_str().unwrap();
+        assert!(doc.asset_png(before_digest).is_some());
+        let visible = rendered(&doc);
+        doc.edit(&[json!({"op":"paint","id":"art","target":"mask","mode":"erase","points":[[0.5,0.5]],"size":4})]).unwrap();
+        assert_ne!(
+            doc.inspect()["layers"][0]["raster"]["mask"]["feather_asset"],
+            before_digest
+        );
+        assert_eq!(rendered(&doc), visible);
+        assert!(doc.asset_png(before_digest).is_none());
+        let state = doc.inspect();
+        for bad in [json!(-0.1), json!(1000.1), json!(null)] {
+            assert!(
+                doc.edit(&[json!({"op":"set_mask","id":"art","feather":bad})])
+                    .is_err()
+            );
+            assert_eq!(doc.inspect(), state);
+        }
+        doc.edit(&[json!({"op":"set_mask","id":"art","feather":0})])
+            .unwrap();
+        assert!(
+            serde_json::to_value(&doc).unwrap()["layers"][0]["raster"]["mask"]
+                .get("feather")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn native_transformed_masks_match_baking_before_interpolation() {
+        use std::f64::consts::PI;
+        let (width, height) = (96, 64);
+        let rgba = (0..height)
+            .flat_map(|y| {
+                (0..width).flat_map(move |x| {
+                    [
+                        x as u8,
+                        (2 * y) as u8,
+                        164,
+                        if x < width / 2 { 96 } else { 255 },
+                    ]
+                })
+            })
+            .collect::<Vec<_>>();
+        let image = encode_image(width, height, rgba).unwrap();
+        let (sin, cos) = (24.0 * PI / 180.0).sin_cos();
+        for (from, density, feather) in [
+            ("reveal", 1.0, 0.0),
+            ("hide", 0.5, 0.0),
+            ("alpha", 0.7, 3.75),
+        ] {
+            let mut doc = Document::new(96, 84).unwrap();
+            doc.apply_raster(Placement::new(&image.png, "art", 14.0, 12.0).unwrap())
+                .unwrap();
+            doc.edit(&[
+                json!({"op":"set","id":"art","width":72,"height":48}),
+                json!({"op":"create","id":"back","kind":"rectangle","x":14,"y":16,"width":16,"height":4,"fill":"#268827"}),
+                json!({"op":"group","id":"g","members":["back","art"]}),
+                json!({"op":"set","id":"g","opacity":0.8}),
+                json!({"op":"transform","id":"art","matrix":[cos*0.5,sin*0.5,-sin*1.25,cos*1.25,12,0]}),
+                json!({"op":"add_mask","id":"art","from":from}),
+                json!({"op":"set_mask","id":"art","density":density,"feather":feather}),
+            ]).unwrap();
+            assert!(doc.svg().unwrap().contains("<mask "));
+            let mut baked = doc.clone();
+            baked
+                .edit(&[json!({"op":"apply_mask","id":"art"})])
+                .unwrap();
+            for scale in [1, 2] {
+                assert_eq!(
+                    doc.render_png(None, scale, None).unwrap(),
+                    baked.render_png(None, scale, None).unwrap(),
+                    "{from} mask, feather {feather}, {scale}x"
+                );
+            }
         }
     }
 }

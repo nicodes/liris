@@ -1551,3 +1551,9 @@ dialog button{background:#ffffff0d}
 .video-keep-area button[aria-pressed=true] .video-keep-area-switch::after{left:10px;background:#fff}
 .video-keep-area p{margin:4px 0 0;font-size:10px}
 #video-keep-area-preview:empty{display:none}
+
+.photo-mask-feather{flex:1 1 100%;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px;align-items:center;margin:3px 0}
+.photo-mask-feather span{display:flex;align-items:center;gap:3px;color:var(--muted)}
+#photo-mask-feather-slider{width:100%;min-width:0;margin:0;accent-color:var(--primary);height:24px}
+#photo-mask-feather{width:59px;background:var(--input);color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:4px 5px;font:inherit}
+#photo-mask-feather::-webkit-inner-spin-button{appearance:none}

@@ -35,6 +35,7 @@ mod png_render;
 mod presentation;
 mod project;
 mod raster;
+pub use raster::MASK_FEATHER_MAX;
 mod sculpt;
 mod stroke_style;
 mod svg_import;
@@ -700,6 +701,8 @@ enum Change {
         enabled: Option<bool>,
         #[serde(default, deserialize_with = "present")]
         density: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        feather: Option<f64>,
     },
     RemoveMask {
         id: String,
@@ -1034,6 +1037,17 @@ impl Document {
                 state["layers"][index]["motion_paths"] =
                     serde_json::to_value(paths).expect("motion path samples are JSON serializable");
             }
+            if let Some(mask) = layer
+                .raster
+                .as_ref()
+                .and_then(|raster| raster.mask.as_ref())
+            {
+                let info = &mut state["layers"][index]["raster"]["mask"];
+                info["feather"] = Value::from(mask.feather);
+                if let Some(asset) = self.inspected_feather_asset(mask) {
+                    info["feather_asset"] = Value::String(asset.to_owned());
+                }
+            }
             state["layers"][index]["onion"] = Value::Bool(layer.onion);
             state["layers"][index]["keep_area"] = Value::Bool(layer.keep_area);
             if let Some(raster) = &layer.raster
@@ -1062,15 +1076,19 @@ impl Document {
 
     /// Exports the first artboard in document order.
     pub fn svg(&self) -> Result<String, String> {
-        self.svg_viewport(None, true)
+        self.svg_viewport(None, None)
     }
 
     /// Exports the viewport with the supplied artboard ID.
     pub fn svg_for_board(&self, id: &str) -> Result<String, String> {
-        self.svg_viewport(Some(id), true)
+        self.svg_viewport(Some(id), None)
     }
 
-    fn svg_viewport(&self, id: Option<&str>, embed_assets: bool) -> Result<String, String> {
+    fn svg_viewport(
+        &self,
+        id: Option<&str>,
+        native_assets: Option<&mut raster::NativeRasterAssets>,
+    ) -> Result<String, String> {
         self.validate()?;
         let boards = self.artboards();
         let board = match id {
@@ -1092,7 +1110,7 @@ impl Document {
         );
         let visible = self.svg_visible_nodes()?;
         let paints = SvgPaintIds {
-            rasters: self.write_raster_defs(&mut output, embed_assets, &visible),
+            rasters: self.write_raster_defs(&mut output, &visible, native_assets)?,
             gradients: self.write_gradient_defs(&mut output, &visible),
         };
         self.write_svg_layers(&mut output, &paints, &visible)?;
@@ -1505,7 +1523,8 @@ impl Document {
                 id,
                 enabled,
                 density,
-            } => self.set_raster_mask(&id, enabled, density)?,
+                feather,
+            } => self.set_raster_mask(&id, enabled, density, feather)?,
             Change::RemoveMask { id } => self.remove_raster_mask(&id)?,
             Change::ApplyMask { id } => self.apply_raster_mask(&id, processed_pixels)?,
             Change::AddRaster(options) => self.add_blank_raster(options, processed_pixels)?,

@@ -1,4 +1,5 @@
 mod mask;
+pub use mask::MASK_FEATHER_MAX;
 pub(crate) use mask::MaskOrigin;
 use mask::RasterMask;
 mod repair;
@@ -47,6 +48,53 @@ pub(super) const RENDER_ASSET_PREFIX: &str = "liris-raster:";
 pub(super) struct RasterIds {
     images: BTreeMap<String, String>,
     masks: BTreeMap<String, String>,
+    native_layers: BTreeMap<String, String>,
+}
+
+/// PNGs composed in source space for a single native render plan.
+#[derive(Default)]
+pub(super) struct NativeRasterAssets {
+    images: BTreeMap<String, Image>,
+    pub(super) encoded_bytes: u64,
+}
+
+impl NativeRasterAssets {
+    fn masked_asset(
+        &mut self,
+        document: &Document,
+        raster: &Raster,
+        mask: &RasterMask,
+    ) -> Result<String, String> {
+        // Private resolver key only. Include every input to the composed image.
+        let key = format!(
+            "masked-{}-{}-{:016x}-{:016x}",
+            raster.display_asset(),
+            mask.asset,
+            mask.feather.to_bits(),
+            mask.density.to_bits()
+        );
+        if !self.images.contains_key(&key) {
+            let bytes_per_pixel = if mask.feather > 0.0 { 12 } else { 8 };
+            if self.encoded_bytes + raster.pixels() * bytes_per_pixel > super::PNG_MAX_SURFACE_BYTES
+            {
+                return Err("PNG composition exceeds the native mask scratch limit".into());
+            }
+            let (image, newly_encoded) = document.masked_render_image(raster, mask)?;
+            if newly_encoded {
+                let total = self.encoded_bytes + image.png.len() as u64;
+                if total > super::MAX_FILE_BYTES {
+                    return Err("PNG composition exceeds the 32 MiB source PNG cache limit".into());
+                }
+                self.encoded_bytes = total;
+            }
+            self.images.insert(key.clone(), image);
+        }
+        Ok(key)
+    }
+
+    pub(super) fn png(&self, key: &str) -> Option<Arc<Vec<u8>>> {
+        self.images.get(key).map(|image| Arc::clone(&image.png))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -178,7 +226,15 @@ impl Assets {
         sculpt: Option<&Sculpt>,
     ) -> Result<Self, String> {
         let mut referenced = BTreeMap::new();
+        let (mut feather_masks, mut feather_pixels) = (0, 0);
         for raster in layers.iter().filter_map(|layer| layer.raster.as_ref()) {
+            if raster.mask.as_ref().is_some_and(|mask| mask.feather > 0.0) {
+                feather_masks += 1;
+                feather_pixels += raster.pixels();
+                if feather_masks > MAX_ASSETS || feather_pixels > MAX_RASTER_EDIT_PIXELS {
+                    return Err("document exceeds the feathered mask pixel or count budget".into());
+                }
+            }
             for asset in raster.references() {
                 let image = self
                     .0
@@ -723,11 +779,32 @@ impl Document {
 
     /// Returns normalized PNG bytes only for an asset referenced in this document.
     pub fn asset_png(&self, asset: &str) -> Option<&[u8]> {
-        self.assets.0.get(asset).map(|image| image.png.as_slice())
+        self.raster_image(asset).map(|image| image.png.as_slice())
     }
 
     pub(super) fn raster_png(&self, asset: &str) -> Option<Arc<Vec<u8>>> {
         self.assets.0.get(asset).map(|image| Arc::clone(&image.png))
+    }
+
+    fn raster_image(&self, asset: &str) -> Option<&Image> {
+        self.assets.0.get(asset).or_else(|| {
+            if !valid_digest(asset) {
+                return None;
+            }
+            self.layers
+                .iter()
+                .filter_map(|layer| layer.raster.as_ref()?.mask.as_ref())
+                .find_map(|mask| {
+                    let source = self.assets.0.get(&mask.asset)?;
+                    let feathered = mask.feathered(source).ok()??;
+                    (feathered.asset == asset).then_some(&feathered.image)
+                })
+        })
+    }
+
+    pub(super) fn inspected_feather_asset<'a>(&'a self, mask: &'a RasterMask) -> Option<&'a str> {
+        let source = self.assets.0.get(&mask.asset)?;
+        Some(mask.feathered(source).ok()??.asset.as_str())
     }
 
     pub(super) fn apply_raster(&mut self, placement: Placement) -> Result<(), String> {
@@ -780,9 +857,10 @@ impl Document {
     pub(super) fn write_raster_defs(
         &self,
         output: &mut String,
-        embedded: bool,
         visible: &HashSet<&str>,
-    ) -> RasterIds {
+        mut native_assets: Option<&mut NativeRasterAssets>,
+    ) -> Result<RasterIds, String> {
+        let embedded = native_assets.is_none();
         let ids: HashSet<_> = self
             .layers
             .iter()
@@ -791,6 +869,7 @@ impl Document {
             .collect();
         let mut bindings = RasterIds::default();
         let mut masks = Vec::new();
+        let mut derivatives = BTreeMap::new();
         for (index, (layer, raster)) in self
             .layers
             .iter()
@@ -805,15 +884,34 @@ impl Document {
                     }
                     images.entry(asset.to_owned()).or_insert(id);
                 };
+            if let Some(native) = native_assets.as_deref_mut()
+                && let Some(mask) = raster.mask.as_ref().filter(|mask| mask.active())
+            {
+                let key = native.masked_asset(self, raster, mask)?;
+                bind_image(&mut bindings.images, &key, format!("_liris_raster_{index}"));
+                bindings.native_layers.insert(layer.id.clone(), key);
+                continue;
+            }
             bind_image(
                 &mut bindings.images,
                 raster.display_asset(),
                 format!("_liris_raster_{index}"),
             );
             if let Some(mask) = raster.mask.as_ref().filter(|mask| mask.active()) {
+                let source = self
+                    .assets
+                    .0
+                    .get(&mask.asset)
+                    .ok_or("missing raster mask asset")?;
+                let asset = if let Some(feathered) = mask.feathered(source)? {
+                    derivatives.insert(feathered.asset.as_str(), &feathered.image);
+                    feathered.asset.as_str()
+                } else {
+                    &mask.asset
+                };
                 bind_image(
                     &mut bindings.images,
-                    &mask.asset,
+                    asset,
                     format!("_liris_mask_image_{index}"),
                 );
                 let mut id = format!("_liris_alpha_mask_{index}");
@@ -821,15 +919,20 @@ impl Document {
                     id.push('_');
                 }
                 bindings.masks.insert(layer.id.clone(), id);
-                masks.push((layer.id.as_str(), raster, mask));
+                masks.push((layer.id.as_str(), raster, mask, asset));
             }
         }
         if bindings.images.is_empty() {
-            return bindings;
+            return Ok(bindings);
         }
         output.push_str("  <defs>\n");
         for (digest, id) in &bindings.images {
-            let image = &self.assets.0[digest];
+            let image = native_assets
+                .as_deref()
+                .and_then(|native| native.images.get(digest))
+                .or_else(|| derivatives.get(digest.as_str()).copied())
+                .or_else(|| self.assets.0.get(digest))
+                .ok_or("missing raster SVG asset")?;
             write!(
                 output,
                 "  <image id=\"{id}\" width=\"{}\" height=\"{}\" href=\"",
@@ -849,24 +952,28 @@ impl Document {
             }
             output.push_str("\"/>\n");
         }
-        for (layer, raster, mask) in masks {
+        for (layer, raster, mask, asset) in masks {
             mask.write_svg(
                 output,
                 &bindings.masks[layer],
-                &bindings.images[&mask.asset],
+                &bindings.images[asset],
                 raster.width,
                 raster.height,
             );
         }
         output.push_str("  </defs>\n");
-        bindings
+        Ok(bindings)
     }
 }
 
 impl Layer {
     pub(super) fn write_raster_svg(&self, output: &mut String, ids: &RasterIds) {
         let raster = self.raster.as_ref().expect("validated raster layer");
-        let image_id = &ids.images[raster.display_asset()];
+        let asset = ids
+            .native_layers
+            .get(&self.id)
+            .map_or(raster.display_asset(), String::as_str);
+        let image_id = &ids.images[asset];
         write!(
             output,
             "  <use id=\"{}\" href=\"#{image_id}\" opacity=\"{}\" transform=\"",

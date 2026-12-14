@@ -1,11 +1,16 @@
 mod blend;
 
+use std::cell::RefCell;
+
 use resvg::{
     tiny_skia::{Color, IntSize, Pixmap, Transform},
     usvg,
 };
 
-use crate::{Document, MAX_FILE_BYTES, raster::RENDER_ASSET_PREFIX};
+use crate::{
+    Document, MAX_FILE_BYTES,
+    raster::{NativeRasterAssets, RENDER_ASSET_PREFIX},
+};
 
 /// Highest integer supersampling scale supported by PNG export.
 pub const PNG_MAX_SCALE: u32 = 8;
@@ -25,6 +30,7 @@ pub(super) struct PngPlan<'a> {
     pub(super) pixels: u64,
     pub(super) source_pixels: u64,
     source_peak: u64,
+    native_assets: RefCell<NativeRasterAssets>,
 }
 
 impl<'a> PngPlan<'a> {
@@ -85,6 +91,7 @@ impl<'a> PngPlan<'a> {
             pixels,
             source_pixels,
             source_peak,
+            native_assets: RefCell::default(),
         })
     }
 
@@ -93,7 +100,9 @@ impl<'a> PngPlan<'a> {
         document: &Document,
         mut svg_budget: Option<&mut usize>,
     ) -> Result<Vec<u8>, String> {
-        let svg = document.svg_viewport(self.board, false)?;
+        let mut native_assets = self.native_assets.borrow_mut();
+        let svg = document.svg_viewport(self.board, Some(&mut native_assets))?;
+        let native_assets: &NativeRasterAssets = &native_assets;
         if let Some(budget) = svg_budget.as_deref_mut() {
             *budget = budget
                 .checked_sub(svg.len())
@@ -105,8 +114,10 @@ impl<'a> PngPlan<'a> {
             image_href: usvg::ImageHrefResolver {
                 resolve_data: Box::new(|_, _, _, _| None),
                 resolve_string: Box::new(|href, _, _| {
-                    document
-                        .raster_png(href.strip_prefix(RENDER_ASSET_PREFIX)?)
+                    let key = href.strip_prefix(RENDER_ASSET_PREFIX)?;
+                    native_assets
+                        .png(key)
+                        .or_else(|| document.raster_png(key))
                         .map(usvg::ImageKind::PNG)
                 }),
             },
@@ -117,8 +128,9 @@ impl<'a> PngPlan<'a> {
 
         // resvg clips unfiltered composition surfaces to their target. Estimate
         // peak scratch as though all isolated groups on a branch fill the board.
-        let estimate =
-            self.pixels * (4 + scratch_bytes_per_pixel(tree.root())) + self.source_peak * 8;
+        let estimate = self.pixels * (4 + scratch_bytes_per_pixel(tree.root()))
+            + self.source_peak * 8
+            + native_assets.encoded_bytes;
         if estimate > PNG_MAX_SURFACE_BYTES {
             return Err(format!(
                 "PNG composition exceeds {} MiB of raster surfaces",

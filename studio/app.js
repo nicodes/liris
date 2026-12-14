@@ -1146,6 +1146,9 @@ function rasterAdjustments(layer) {
 }
 
 let photoMaskTarget, photoMaskDecision, photoMaskBrushColor = '#000000'
+const photoMaskMaxFeather = 1000
+const photoMaskFeather = mask => mask?.feather ?? 0
+const photoMaskPreviewAsset = mask => photoMaskFeather(mask) > 0 && pngAssetPath(mask.feather_asset) ? mask.feather_asset : mask.asset
 
 function photoMaskInspector(layer) {
   const {mask, sequence} = layer.raster
@@ -1153,6 +1156,8 @@ function photoMaskInspector(layer) {
   const locked = lockedNodes.has(layer.id)
   const id = escape(layer.id)
   const selected = photoMaskTarget === layer.id
+  const feather = photoMaskFeather(mask)
+  const sliderMax = feather > 100 ? photoMaskMaxFeather : 100
   return `<section class="block photo-layer-mask" aria-labelledby="photo-mask-heading">
     <h3 id="photo-mask-heading">Layer mask</h3>
     ${!mask ? `<form id="photo-mask-add" data-layer-id="${id}" data-revision="${doc.revision}">
@@ -1173,6 +1178,13 @@ function photoMaskInspector(layer) {
         <input id="photo-mask-density" type="number" min="0" max="100" step="any" inputmode="decimal"
           value="${Number((mask.density * 100).toPrecision(12))}" ${locked ? 'disabled' : ''}>%
       </label>
+      <div class="photo-mask-feather">
+        <label for="photo-mask-feather">Feather</label>
+        <input id="photo-mask-feather-slider" aria-label="Feather slider" aria-valuetext="${feather} pixels"
+          type="range" min="0" max="${sliderMax}" step="0.1" value="${feather}" ${locked ? 'disabled' : ''}>
+        <span><input id="photo-mask-feather" aria-label="Feather in pixels" type="number" min="0" max="${photoMaskMaxFeather}"
+          step="any" inputmode="decimal" value="${feather}" ${locked ? 'disabled' : ''}> px</span>
+      </div>
     </div>
     <div class="photo-mask-actions">
       <button data-action="photo-mask-resolve:remove" type="button" ${locked ? 'disabled' : ''}>Remove mask…</button>
@@ -7488,6 +7500,8 @@ function syncPhotoStrokeReview() {
     currentAsset ? `${maskStroke ? 'Mask' : 'Target'} pixels ${currentAsset === (maskStroke ? target.mask?.asset : target.asset) ? 'unchanged' : 'changed'}.` : '',
     maskStroke && currentMask && (currentMask.enabled !== target.mask?.enabled || currentMask.density !== target.mask?.density)
       ? 'Mask settings changed.' : '',
+    currentMask && photoMaskFeather(currentMask) !== photoMaskFeather(target.mask)
+      ? `Mask feather changed from ${photoMaskFeather(target.mask)} to ${photoMaskFeather(currentMask)} px.` : '',
     currentSample?.raster?.asset ? `Sample pixels ${currentSample.raster.asset === source.asset ? 'unchanged' : 'changed'}.` : '',
   ].filter(Boolean).join(' ') : reviewed == null ? '' : 'The saved revision changed again. Review the latest version before applying.'
   $('#photo-stroke-review-changes').textContent = comparison
@@ -7683,7 +7697,7 @@ function prepareBrushSource(layer, asset = layer.raster.asset) {
       } finally { bitmap.close() }
     })()
     source.promise.catch(() => { if (photoBrushSources.get(asset) === source) photoBrushSources.delete(asset) })
-    if (photoBrushSources.size >= 2) photoBrushSources.delete(photoBrushSources.keys().next().value)
+    if (photoBrushSources.size >= 3) photoBrushSources.delete(photoBrushSources.keys().next().value)
     photoBrushSources.set(asset, source)
   }
   return photoBrushSources.get(asset).promise
@@ -7795,7 +7809,11 @@ function updatePhotoBrushUI() {
   $('#brush-problem').hidden = !problem
   if (layer && tool !== 'heal' && !repairing) {
     prepareBrushSource(layer).catch(() => {})
-    if (maskPainting && layer.raster.mask.enabled) prepareBrushSource(layer, layer.raster.mask.asset).catch(() => {})
+    if (maskPainting && layer.raster.mask.enabled) {
+      const mask = layer.raster.mask
+      prepareBrushSource(layer, mask.asset).catch(() => {})
+      if (photoMaskFeather(mask)) prepareBrushSource(layer, photoMaskPreviewAsset(mask)).catch(() => {})
+    }
     const source = retouch && retouchSourceLayer(retouch, layer)
     if (source && source.id !== layer.id) prepareBrushSource(source).catch(() => {})
   }
@@ -7935,8 +7953,38 @@ function brushPreviewDab(stroke, x, y, pressure) {
   return kernel.work + (right - left) * (bottom - top)
 }
 
+function brushFeatherPass(source, target, lines, length, stride, nextLine, radius, blend) {
+  const narrow = (1 - blend) / (2 * radius + 1), wide = blend / (2 * radius + 3)
+  for (let line = 0; line < lines; line++) {
+    const start = line * nextLine, last = length - 1
+    const at = position => source[start + stride * Math.max(0, Math.min(last, position))]
+    let sum = source[start] * (radius + 1)
+    for (let i = 1; i <= Math.min(radius, last); i++) sum += source[start + i * stride]
+    sum += Math.max(0, radius - last) * source[start + last * stride]
+    for (let i = 0; i < length; i++) {
+      const left = at(i - radius - 1), right = at(i + radius + 1)
+      target[start + i * stride] = sum * narrow + (sum + left + right) * wide
+      sum += right - at(i - radius)
+    }
+  }
+}
+
+function brushFeatherDelta(feather, width, height) {
+  let source = feather.change, target = feather.scratch
+  const radius = Math.floor((Math.sqrt(4 * feather.sigma ** 2 + 1) - 1) / 2)
+  const blend = Math.max(0, Math.min(1, (feather.sigma ** 2 - radius * (radius + 1)) / (2 * (radius + 1))))
+  for (let pass = 0; pass < 6; pass++) {
+    const horizontal = pass % 2 === 0
+    brushFeatherPass(source, target, horizontal ? height : width, horizontal ? width : height,
+      horizontal ? 1 : width, horizontal ? width : 1, radius, blend)
+    source = target
+    target = target === feather.scratch ? feather.filtered : feather.scratch
+  }
+  return source
+}
+
 function composeMaskPreview(stroke, [left, top, right, bottom]) {
-  const {visibility, originalMask, strength, gray, density} = stroke.layerMask
+  const {visibility, originalMask, strength, gray, density, feather} = stroke.layerMask
   const {coverage, output, base, payload} = stroke
   const {width} = strength
   for (let y = top; y < bottom; y++) {
@@ -7944,10 +7992,21 @@ function composeMaskPreview(stroke, [left, top, right, bottom]) {
       const index = y * width + x, at = 4 * index
       const alpha = originalMask.data[at + 3]
       const repaired = alpha + (gray - alpha) * coverage[index] * payload.opacity
-      strength.data[at + 3] = 255 - (255 - repaired) * density
+      if (feather) {
+        feather.change[index] = repaired - alpha
+      } else strength.data[at + 3] = 255 - (255 - repaired) * density
     }
   }
-  visibility.putImageData(strength, 0, 0, left, top, right - left, bottom - top)
+  if (feather) {
+    // Blur only the change made by this stroke. The saved feathered mask supplies the baseline.
+    const blurred = brushFeatherDelta(feather, width, strength.height)
+    for (let i = 0; i < blurred.length; i++) {
+      const at = i * 4 + 3
+      const corrected = Math.max(0, Math.min(255, feather.saved.data[at] + blurred[i]))
+      strength.data[at] = 255 - (255 - corrected) * density
+    }
+    visibility.putImageData(strength, 0, 0)
+  } else visibility.putImageData(strength, 0, 0, left, top, right - left, bottom - top)
   output.globalCompositeOperation = 'copy'
   output.drawImage(base, 0, 0)
   output.globalCompositeOperation = 'destination-in'
@@ -8005,6 +8064,10 @@ function drawBrushPreview(stroke) {
         output.drawImage(stroke.mask, 0, 0)
       }
       stroke.dirty = null
+      if (stroke.layerMask?.feather && !stroke.featherPreviewVisible) {
+        stroke.featherPreviewVisible = true
+        draw()
+      }
     }
     if (stroke.previewIndex < points.length) drawBrushPreview(stroke)
   })
@@ -8038,8 +8101,12 @@ function startPhotoStroke(event, stage) {
   if (stroke.payload.op === 'heal' || stroke.payload.op === 'repair') return
   const layerMask = stroke.payload.target === 'mask' ? layer.raster.mask : null
   if (layerMask && !layerMask.enabled) return
+  const feather = photoMaskFeather(layerMask)
+  const featherAsset = feather && layerMask.feather_asset
+  if (feather && !pngAssetPath(featherAsset)) return
   Promise.all([prepareBrushSource(layer), retouch && prepareBrushSource(retouch.source),
-    layerMask && prepareBrushSource(layer, layerMask.asset)]).then(([base, source, maskBase]) => {
+    layerMask && prepareBrushSource(layer, layerMask.asset),
+    featherAsset && prepareBrushSource(layer, featherAsset)]).then(([base, source, maskBase, featherBase]) => {
     if (drag?.brush !== stroke) return
     const canvas = smallBrushCanvas(layer), mask = smallBrushCanvas(layer)
     const output = canvas.getContext('2d'), context = mask.getContext('2d')
@@ -8054,9 +8121,17 @@ function startPhotoStroke(event, stage) {
       const maskGray = stroke.payload.mode === 'erase' ? 255 : Math.round((30 * color[0] + 59 * color[1] + 11 * color[2]) / 100)
       stroke.layerMask = {visibility, originalMask, strength: visibility.createImageData(maskBase.width, maskBase.height),
         gray: maskGray, density: layerMask.density}
-      composeMaskPreview(stroke, [0, 0, maskBase.width, maskBase.height])
+      if (featherBase) {
+        const pixels = maskBase.width * maskBase.height
+        stroke.layerMask.feather = {change: new Float32Array(pixels), scratch: new Float32Array(pixels),
+          filtered: new Float32Array(pixels),
+          saved: featherBase.getContext('2d').getImageData(0, 0, maskBase.width, maskBase.height),
+          sigma: Math.sqrt(feather ** 2 + 1 / 6) * Math.max(maskBase.width, maskBase.height) /
+            Math.max(layer.raster.width, layer.raster.height)}
+      }
+      if (!featherBase) composeMaskPreview(stroke, [0, 0, maskBase.width, maskBase.height])
     } else output.drawImage(base, 0, 0)
-    draw()
+    if (!featherBase) draw()
     drawBrushPreview(stroke)
   }).catch(() => {})
 }
@@ -11515,7 +11590,7 @@ function artwork(layer, attributes = {}, dashBudget) {
   const {x, y, width, height} = layer
   if (layer.kind === 'raster') {
     const brush = drag?.brush
-    if (brush?.canvas && brush.layer.id === layer.id) {
+    if (brush?.canvas && brush.layer.id === layer.id && (!brush.layerMask?.feather || brush.featherPreviewVisible)) {
       const surface = svgEl('foreignObject', {x, y, width, height, opacity: layer.opacity,
         'data-layer': layer.id, 'data-brush-preview': '', 'pointer-events': 'none'})
       surface.append(brush.canvas)
@@ -11622,14 +11697,14 @@ function scene(art, draft) {
     if (layerMask?.enabled && layerMask.density > 0) {
       const shape = artwork(layer, attrs, dashBudget)
       const brush = drag?.brush
-      if (brush?.canvas && brush.layer.id === layer.id && brush.layerMask) return shape
+      if (brush?.canvas && brush.layer.id === layer.id && brush.layerMask && (!brush.layerMask.feather || brush.featherPreviewVisible)) return shape
       const {x, y, width, height} = layer
       const id = 'studio-layer-mask-' + defs.childElementCount
       const box = {x, y, width, height}
       const definition = svgEl('mask', {id, ...box, maskUnits: 'userSpaceOnUse',
         maskContentUnits: 'userSpaceOnUse', 'mask-type': 'alpha'})
       if (layerMask.density < 1) definition.append(svgEl('rect', {...box, fill: 'white', opacity: 1 - layerMask.density}))
-      const asset = pngAssetPath(layerMask.asset)
+      const asset = pngAssetPath(photoMaskPreviewAsset(layerMask))
       if (asset) definition.append(svgEl('image', {...box, href: asset, preserveAspectRatio: 'none'}))
       defs.append(definition)
       shape.setAttribute('mask', `url(#${id})`)
@@ -13139,6 +13214,12 @@ document.addEventListener('paste', event => {
 })
 
 document.addEventListener('input', event => {
+  if (event.target.id === 'photo-mask-feather-slider') {
+    const slider = event.target
+    $('#photo-mask-feather').value = slider.value
+    slider.setAttribute('aria-valuetext', slider.value + ' pixels')
+    return
+  }
   if (rememberStrokeInput(event.target) || rememberGradientInput(event.target) || rememberNodeAppearance(event.target)) return
   if (event.target.id === 'docs-text') { writeDocsDraft('text', event.target.value); return }
   if (rememberSculptEdit(event.target)) return
@@ -13481,7 +13562,7 @@ function cliCommands(cli, filePath, shell) {
         ...(displayedLayer().raster.mask ? [
           command('paint', displayedLayer().id, '--target', 'mask', '--color', '#000000',
             '--points', '[[32.5,30.5]]', '--if-revision', String(doc.revision)),
-          command('set-mask', displayedLayer().id, '--density', '0.75', '--if-revision', String(doc.revision)),
+          command('set-mask', displayedLayer().id, '--density', '0.75', '--feather', '8.5', '--if-revision', String(doc.revision)),
         ] : displayedLayer().raster.sequence ? [] : [
           command('add-mask', displayedLayer().id, '--from', 'reveal', '--if-revision', String(doc.revision)),
         ]),
@@ -13730,6 +13811,10 @@ document.addEventListener('change', event => {
       if (!input.value || !input.checkValidity()) { say('Enter a mask density from 0% to 100%.'); panels(); return }
       const density = input.valueAsNumber / 100
       if (density !== mask.density) apply([{op: 'set_mask', id: layer.id, density}], revision)
+    } else if (input.id === 'photo-mask-feather' || input.id === 'photo-mask-feather-slider') {
+      if (!input.value || !input.checkValidity()) { say('Enter a feather radius from 0 to 1000 pixels.'); panels(); return }
+      const feather = input.valueAsNumber
+      if (feather !== photoMaskFeather(mask)) apply([{op: 'set_mask', id: layer.id, feather}], revision)
     }
     return
   }

@@ -12541,3 +12541,114 @@ fn keep_area_cli_preserves_keys_and_switches_geometric_and_follow_sampling() {
     );
     assert_eq!(fs::read(path).unwrap(), locked);
 }
+
+#[test]
+fn photo_mask_feather_cli_reads_preserved_assets_and_bakes_current_edge() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let row = [
+        [64, 128, 192, 0],
+        [64, 128, 192, 0],
+        [64, 128, 192, 0],
+        [64, 128, 192, 0],
+        [64, 128, 192, 255],
+        [64, 128, 192, 255],
+        [64, 128, 192, 255],
+        [64, 128, 192, 255],
+    ];
+    fs::write(workspace.0.join("edge.png"), support::clone_png_row(&row)).unwrap();
+    photo(&["import", PROJECT, "edge.png", "--id", "edge"]);
+    photo(&["add-mask", PROJECT, "edge", "--from", "alpha"]);
+    let mask = || photo(&["inspect", PROJECT, "edge"])["raster"]["mask"].clone();
+    let render = || {
+        let output = workspace
+            .workspace_command("photo", &["render", PROJECT, "-"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        decode_rgba_png(&output.stdout).2
+    };
+    let original = mask();
+    assert_eq!(original["feather"], 0.0);
+    assert!(original.get("feather_asset").is_none());
+    let sharp = render();
+    let help = photo(&["describe", "set-mask"]);
+    assert_eq!(
+        help["layer_mask"]["feather"]["maximum"].as_f64(),
+        Some(1000.0)
+    );
+    assert_eq!(help["batch_example"][0]["feather"], 2.5);
+    let path = workspace.0.join(PROJECT);
+    let saved = fs::read(&path).unwrap();
+    for flags in [
+        &["--feather", "1000.01"][..],
+        &["--feather", "-1"],
+        &["--feather", "NaN"],
+        &["--feather", "2", "--feather", "3"],
+        &["--feather", "2", "--if-revision", "0"],
+    ] {
+        let mut args = vec!["set-mask", PROJECT, "edge"];
+        args.extend(flags);
+        workspace.workspace_fails("photo", &args);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+
+    photo(&[
+        "set-mask",
+        PROJECT,
+        "@selection",
+        "--feather",
+        "2.5",
+        "--density",
+        "0.75",
+        "--enabled",
+        "true",
+        "--if-revision",
+        "1",
+    ]);
+    let softened = mask();
+    assert_eq!(softened["asset"], original["asset"]);
+    assert_eq!(softened["feather"], 2.5);
+    assert_eq!(softened["density"], 0.75);
+    assert!(softened["feather_asset"].is_string());
+    let soft = render();
+    assert_ne!(soft, sharp);
+    assert!(soft[4 * 3 + 3] > sharp[4 * 3 + 3]);
+    assert!(soft[4 * 4 + 3] < sharp[4 * 4 + 3]);
+
+    photo(&[
+        "paint",
+        PROJECT,
+        "edge",
+        "--target",
+        "mask",
+        "--points",
+        "[[1.5,0.5]]",
+        "--size",
+        "4",
+        "--mode",
+        "erase",
+    ]);
+    let painted = mask();
+    assert_ne!(painted["asset"], softened["asset"]);
+    assert_ne!(painted["feather_asset"], softened["feather_asset"]);
+    let edited = render();
+    photo(&["set-mask", PROJECT, "edge", "--enabled", "false"]);
+    assert_eq!(mask()["feather_asset"], painted["feather_asset"]);
+    assert!(render().chunks_exact(4).all(|pixel| pixel[3] == 255));
+    photo(&["set-mask", PROJECT, "edge", "--enabled", "true"]);
+    assert_eq!(render(), edited);
+    photo(&["apply-mask", PROJECT, "edge", "--if-revision", "5"]);
+    assert!(mask().is_null());
+    let baked = render();
+    for (baked, mask) in baked.chunks_exact(4).zip(edited.chunks_exact(4)) {
+        assert_eq!(baked[3], mask[3]);
+    }
+    photo(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(mask(), painted);
+    assert_eq!(render(), edited);
+}

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e170484f59f39df95f741f9fffd1f75558ca01843477d042e1621ea170bb728d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dc56af7d0394d341206eb25e0b4077ed1709370c8fa1c7fac7bfd014241b097a -->
 
 # Liris
 
@@ -393,7 +393,7 @@ In Photo select an unlocked still image. Under **Layer mask**, choose **Reveal a
 liris photo new masked.json --width 160 --height 96 --background '#238489'
 liris photo add-mask masked.json image
 liris photo paint masked.json image --target mask --color '#000000' --size 24 --points '[[36,48],[124,48]]' --if-revision 1
-liris photo set-mask masked.json image --enabled true --density 0.75
+liris photo set-mask masked.json image --enabled true --density 0.75 --feather 4.25
 liris photo render masked.json preview-mask.png
 liris photo apply-mask masked.json image
 liris photo export masked.json applied.ora
@@ -405,9 +405,11 @@ Each image can have one mask. Use `--from hide` for a fully hidden image or `--f
 
 Use `--target mask` for mask strokes. Omitting the target paints the image pixels. On a mask, grays reveal the image partially and colors are converted to brightness. Use `set-mask` with `--enabled false` to bypass the mask, or lower `--density` to weaken it. The CLI uses 0 to 1 and Studio uses 0% to 100%.
 
+Use **Feather** or `--feather` to soften edges before density is applied. Enter a radius from 0 to 1000 in source pixels. The brush edits the original mask, so returning to 0 restores its sharp edges. The brush preview during a stroke is approximate. Up to 128 masks covering 36 million source pixels in total can have a positive radius, including disabled masks.
+
 **Remove mask** discards the mask and keeps the image. **Apply mask** combines the enabled mask with the image alpha and removes the mask. Applying a disabled mask just discards it. Applying an enabled mask or creating one from alpha gives **Reset to original** a new starting image. Use **Undo** to restore the previous state.
 
-For an atomic batch use `add_mask`, `paint` with `"target":"mask"`, `set_mask`, `remove_mask` and `apply_mask`. Use `liris photo describe add-mask` for examples. Inspect the layer’s `raster.mask` for the mask asset, enabled state and density.
+For an atomic batch use `add_mask`, `paint` with `"target":"mask"`, `set_mask`, `remove_mask` and `apply_mask`. Use `liris photo describe add-mask` for examples. Inspect the layer’s `raster.mask` for the original mask asset, enabled state, density and feather radius. With a positive radius, `feather_asset` identifies the generated preview PNG before density is applied. Only the original mask and its settings are saved.
 
 The project and SVG can include hidden pixels. Render a PNG to share the visible result. OpenRaster export requires applying or removing every layer mask first.
 
