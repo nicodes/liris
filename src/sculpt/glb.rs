@@ -281,7 +281,7 @@ impl Primitive {
     }
 }
 
-fn srgb_to_linear(v: f64) -> f64 {
+pub(super) fn srgb_to_linear(v: f64) -> f64 {
     if v <= 0.04045 {
         v / 12.92
     } else {

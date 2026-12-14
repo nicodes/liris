@@ -258,12 +258,21 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     Ok(Some(result))
 }
 
-pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv] [--projection ortho|perspective] [--width N] [--height N] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--background #RRGGBB|transparent]";
+pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv|material|roughness|metallic] [--projection ortho|perspective] [--width N] [--height N] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--background #RRGGBB|transparent]";
+
+pub(super) fn material_preview_help() -> Value {
+    json!({
+        "material":"Deterministic studio lighting with physically based shading, using the saved base color, roughness and metallic maps.",
+        "roughness":"Unlit grayscale. Unpainted roughness defaults to 0.5.",
+        "metallic":"Unlit grayscale. Unpainted metallic defaults to 0.",
+        "scope":"Camera, projection and shared texture layer settings apply to these views."
+    })
+}
 
 pub(super) fn render_option_help() -> Vec<Value> {
     let defaults = SculptRenderOptions::default();
     vec![
-        json!({"name":"--view","type":"enum","required":false,"values":["shaded","color","wire","uv"],"default":defaults.view}),
+        json!({"name":"--view","type":"enum","required":false,"values":["shaded","color","wire","uv","material","roughness","metallic"],"default":defaults.view}),
         json!({"name":"--projection","type":"enum","required":false,"values":["ortho","perspective"],"default":defaults.projection}),
         json!({"name":"--width","type":"integer","required":false,"minimum":1,"maximum":SCULPT_PNG_MAX_DIMENSION,"default":defaults.width}),
         json!({"name":"--height","type":"integer","required":false,"minimum":1,"maximum":SCULPT_PNG_MAX_DIMENSION,"default":defaults.height}),
@@ -723,7 +732,7 @@ pub(crate) fn texture_channel(raw: &str) -> Result<&str> {
 pub(super) fn texture_channel_help() -> Value {
     json!({
         "state":"sculpt.textures[].layers[].roughness and metallic",
-        "behavior":"Paint independent linear scalar channels. Roughness defaults to 0.5 and metallic to 0. Fill replaces the channel with a value at full coverage. Erase requires an existing channel. Layers share opacity, blend, visibility, order and masks. Flatten retains scalar composites. GLB interchange bakes scalar composites and restores them as editable base-layer channels. These channels do not change Sculpt preview lighting.",
+        "behavior":"Paint independent linear scalar channels. Roughness defaults to 0.5 and metallic to 0. Fill replaces the channel with a value at full coverage. Erase requires an existing channel. Layers share opacity, blend, visibility, order and masks. Flatten retains scalar composites. GLB interchange bakes scalar composites and restores them as editable base-layer channels. The material preview uses both channels, and the roughness and metallic views show each channel as unlit grayscale.",
         "route":"GET [PROJECT_PREFIX]/texture-channel.png?material=NAME&tile=UDIM&channel=NAME&revision=N[&layer=ID]",
         "export":"Exports a 16-bit grayscale composite. Specify a layer to export its scalar paint over the default, without layer properties.",
         "fill_texture_channel":{"op":"fill_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"roughness","value":0.3},

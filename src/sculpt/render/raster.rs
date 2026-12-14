@@ -7,6 +7,7 @@ const BAND_HEIGHT: u32 = 32;
 const MAX_BAND_REFERENCES: usize = 2_000_000;
 const MAX_SCANLINES: usize = 12_000_000;
 const MAX_SAMPLES: usize = 128_000_000;
+const MAX_MATERIAL_SAMPLES: usize = 48_000_000;
 const SAMPLES_PER_PIXEL: usize = 4;
 const SUBPIXEL: [f64; 2] = [0.25, 0.75];
 const UV_HALF_WIDTH: f64 = 0.5;
@@ -161,31 +162,39 @@ impl RasterPrimitive for Triangle {
             }
             sample.depth = sample.depth.max(depth);
         } else if depth >= sample.depth {
-            let base = if textures.has_material(self.material) {
-                textures.color(
-                    self.material,
-                    interpolated_uv(self.vertices, weights),
-                    self.color,
-                )
+            let uv = if textures.has_material(self.material) {
+                interpolated_uv(self.vertices, weights)
             } else {
-                self.color
+                [-1.0; 2]
             };
-            let light = if view == View::Shaded {
-                let normal = interpolated_normal(self.vertices, weights, self.facing);
-                LIGHTS.iter().fold(0.32, |light, &(direction, strength)| {
-                    light + dot(normal, direction).max(0.0) * strength
-                })
-            } else {
-                1.0
+            let rgb = match view {
+                View::Roughness | View::Metallic => [textures.scalar(self.material, uv, view); 3],
+                View::Material => {
+                    let (base, scalars) = textures.material(self.material, uv, self.color);
+                    let normal = interpolated_normal(self.vertices, weights, self.facing);
+                    textures
+                        .lighting
+                        .as_ref()
+                        .expect("material lighting")
+                        .shade(point, normal, base, scalars)
+                }
+                _ => {
+                    let base = textures.color(self.material, uv, self.color);
+                    let light = if view == View::Shaded {
+                        let normal = interpolated_normal(self.vertices, weights, self.facing);
+                        LIGHTS.iter().fold(0.32, |light, &(direction, strength)| {
+                            light + dot(normal, direction).max(0.0) * strength
+                        })
+                    } else {
+                        1.0
+                    };
+                    base.map(|channel| channel * light)
+                }
             };
+            let [r, g, b] = rgb.map(byte);
             *sample = Sample {
                 depth,
-                color: [
-                    byte(base[0] * light),
-                    byte(base[1] * light),
-                    byte(base[2] * light),
-                    255,
-                ],
+                color: [r, g, b, 255],
             };
         }
     }
@@ -309,6 +318,7 @@ fn bin(
     primitives: &[impl RasterPrimitive],
     width: u32,
     height: u32,
+    sample_limit: usize,
 ) -> Result<Vec<Vec<BandPrimitive>>, String> {
     let mut bands = vec![Vec::new(); height.div_ceil(BAND_HEIGHT) as usize];
     let mut references = 0;
@@ -342,8 +352,8 @@ fn bin(
             });
         }
     }
-    if bounding_samples > MAX_SAMPLES as u64 {
-        check_sample_work(primitives, &bands, width)?;
+    if bounding_samples > sample_limit as u64 {
+        check_sample_work(primitives, &bands, width, sample_limit)?;
     }
     Ok(bands)
 }
@@ -354,6 +364,7 @@ fn check_sample_work(
     primitives: &[impl RasterPrimitive],
     bands: &[Vec<BandPrimitive>],
     width: u32,
+    sample_limit: usize,
 ) -> Result<(), String> {
     let mut work = 0;
     for entry in bands.iter().flatten() {
@@ -362,7 +373,7 @@ fn check_sample_work(
             for offset in SUBPIXEL {
                 if let Some((left, right)) = primitive.span(f64::from(y) + offset) {
                     work += screen_range(left, right, width).len() * 2;
-                    if work > MAX_SAMPLES {
+                    if work > sample_limit {
                         return Err("Sculpt PNG exceeds the raster work limit".into());
                     }
                 }
@@ -378,7 +389,12 @@ pub(super) fn rasterize(
 ) -> Result<Vec<u8>, String> {
     let width = config.width as usize;
     let height = config.height as usize;
-    let bands = bin(primitives, config.width, config.height)?;
+    let sample_limit = if config.view == View::Material {
+        MAX_MATERIAL_SAMPLES
+    } else {
+        MAX_SAMPLES
+    };
+    let bands = bin(primitives, config.width, config.height, sample_limit)?;
     let mut pixels = Vec::with_capacity(width * height * 4);
     let mut samples =
         vec![Sample::CLEAR; width * height.min(BAND_HEIGHT as usize) * SAMPLES_PER_PIXEL];
@@ -533,8 +549,10 @@ mod tests {
         let primitives: Vec<_> = (0..20)
             .map(|_| Triangle::new(vertices, [1.0; 3], 0).unwrap())
             .collect();
+        assert!(bin(&primitives[..7], 2048, 2048, MAX_MATERIAL_SAMPLES).is_err());
+        assert!(bin(&primitives[..7], 2048, 2048, MAX_SAMPLES).is_ok());
         assert!(
-            bin(&primitives, 2048, 2048)
+            bin(&primitives, 2048, 2048, MAX_SAMPLES)
                 .err()
                 .unwrap()
                 .contains("work limit")
@@ -559,7 +577,7 @@ mod tests {
             .map(|_| Triangle::new(vertices, [1.0; 3], 0).unwrap())
             .collect();
         assert!(
-            bin(&primitives, 1024, 4096)
+            bin(&primitives, 1024, 4096, MAX_SAMPLES)
                 .err()
                 .unwrap()
                 .contains("work limit")

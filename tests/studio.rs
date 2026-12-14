@@ -8816,3 +8816,58 @@ fn studio_glb_material_channels_restore_through_guarded_placement() {
         .assert_status(200);
     assert!(studio.get("/state").json().get("sculpt").is_none());
 }
+
+#[test]
+fn studio_sculpt_material_views_match_cli_and_pin_revision() {
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    let created = workspace
+        .liris()
+        .args(["sculpt", "import", "main.json", "mesh.obj"])
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create_texture","material":"Stone","tile":1001,"width":8,"height":8,"background":"#263c62"},
+        {"op":"fill_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"roughness","value":0.1},
+        {"op":"fill_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"metallic","value":0.8}
+    ]})).assert_status(200);
+    for view in ["material", "roughness", "metallic"] {
+        let response = studio.get(&format!(
+            "/sculpt.png?revision=1&view={view}&width=120&height=90&projection=perspective"
+        ));
+        response.assert_status(200);
+        assert!(response.headers.contains("content-type: image/png"));
+        let cli = workspace
+            .liris()
+            .args([
+                "sculpt",
+                "render",
+                "main.json",
+                "-",
+                "--view",
+                view,
+                "--width",
+                "120",
+                "--height",
+                "90",
+                "--projection",
+                "perspective",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(response.body, cli.stdout);
+        studio
+            .get(&format!("/sculpt.png?revision=0&view={view}"))
+            .assert_status(409);
+    }
+    studio
+        .get("/sculpt.png?revision=1&view=unknown")
+        .assert_status(400);
+}

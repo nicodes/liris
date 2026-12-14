@@ -2409,8 +2409,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
         }
         "render" if workspace == Workspace::Sculpt => {
+            description["material_preview"] = sculpt_cli::material_preview_help();
             description["behavior"] = json!(
-                "Renders the saved mesh as a PNG. Shaded, color, and wireframe views use the saved mesh transform and camera angles in degrees. Color shows unlit base colors. Shaded uses the same textures with lighting. The UV view uses UV coordinates and zoom. Use - to write raw PNG bytes to stdout. File output refuses existing destinations."
+                "Renders the saved mesh as a PNG. The camera and saved mesh transform apply to mesh views. Color shows unlit base colors and shaded uses standard lighting. Material uses physically based studio lighting. Roughness and metallic show the isolated scalar channels in unlit grayscale. The UV view uses UV coordinates and zoom. Use - to write raw PNG bytes to stdout. File output refuses existing destinations."
             );
             description["limits"] = json!({
                 "maximum_width": SCULPT_PNG_MAX_DIMENSION,
@@ -2792,7 +2793,7 @@ fn help(workspace: Workspace) -> Value {
             "Use create-texture and paint-texture for embedded UDIM base colors, or set-texture, remove-texture and export-texture to manage PNGs. Inspect the material names and their eligible UDIM tiles."
         );
         help["raster_options"] = json!(
-            "Use render to export shaded, color, wireframe or UV views of the saved mesh as PNG. See render --help for camera options and image size limits."
+            "Use render for shaded, color, wireframe, UV, material, roughness or metallic PNG views. See render --help for camera options and image size limits."
         );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Docs {

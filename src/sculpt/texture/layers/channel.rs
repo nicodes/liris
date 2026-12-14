@@ -274,6 +274,18 @@ impl Texture {
         })
     }
 
+    pub(in crate::sculpt) fn evaluate_scalar_channel(
+        &self,
+        assets: &Assets,
+        channel: Channel,
+    ) -> Result<Option<Vec<u16>>, String> {
+        let stack = self.layers.as_deref().unwrap_or_default();
+        if contributors(stack, channel).next().is_none() {
+            return Ok(None);
+        }
+        evaluate(assets, (self.width, self.height), stack, channel).map(Some)
+    }
+
     pub(in crate::sculpt) fn evaluate_scalar_channels(
         &self,
         assets: &Assets,

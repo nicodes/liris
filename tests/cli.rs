@@ -4590,7 +4590,15 @@ fn sculpt_renders_png_to_new_files_and_stdout_without_editing_project() {
     assert_eq!(describe["limits"]["maximum_pixels"], 4194304);
     assert_eq!(
         describe["options"][0]["values"],
-        json!(["shaded", "color", "wire", "uv"])
+        json!([
+            "shaded",
+            "color",
+            "wire",
+            "uv",
+            "material",
+            "roughness",
+            "metallic"
+        ])
     );
     assert_eq!(describe["options"][2]["default"], 960);
     assert_eq!(describe["options"][3]["default"], 720);
@@ -15624,4 +15632,94 @@ fn sculpt_glb_material_channels_round_trip_as_editable_layers() {
     assert_ne!(layer()["metallic"], restored["metallic"]);
     sculpt(&["undo", "packed.json"]);
     assert_eq!(layer(), restored);
+}
+
+#[test]
+fn sculpt_material_preview_cli_reads_scalar_maps_without_changing_color() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "mesh.obj"]);
+    let help = sculpt(&["describe", "render"]);
+    let view = help["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["name"] == "--view")
+        .unwrap();
+    for name in [
+        "shaded",
+        "color",
+        "wire",
+        "uv",
+        "material",
+        "roughness",
+        "metallic",
+    ] {
+        assert!(
+            view["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == name)
+        );
+    }
+    let render = |view| {
+        let result = workspace
+            .workspace_command(
+                "sculpt",
+                &[
+                    "render", PROJECT, "-", "--view", view, "--width", "160", "--height", "120",
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    let original = render("roughness");
+    let (_, _, pixels) = decode_rgba_png(&original);
+    assert!(
+        pixels
+            .chunks_exact(4)
+            .any(|pixel| pixel == [128, 128, 128, 255])
+    );
+    sculpt(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create_texture","material":"Stone","tile":1001,"width":8,"height":8,"background":"#123456"}
+    ]"##,
+    ]);
+    let material = render("material");
+    let color = render("color");
+    sculpt(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"fill_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"roughness","value":0.2},
+        {"op":"fill_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"metallic","value":0.75}
+    ]"#,
+    ]);
+    assert_ne!(render("material"), material);
+    assert_eq!(render("color"), color);
+    let (_, _, pixels) = decode_rgba_png(&render("roughness"));
+    assert!(
+        pixels
+            .chunks_exact(4)
+            .any(|pixel| pixel == [51, 51, 51, 255])
+    );
+    let (_, _, pixels) = decode_rgba_png(&render("metallic"));
+    assert!(
+        pixels
+            .chunks_exact(4)
+            .any(|pixel| pixel == [191, 191, 191, 255])
+    );
+    sculpt(&["undo", PROJECT]);
+    assert_eq!(render("material"), material);
+    workspace.workspace_fails("sculpt", &["render", PROJECT, "-", "--view", "unknown"]);
 }

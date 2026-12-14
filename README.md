@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 30c932d40e63c08ad8dc7d672bf48def94f6e6e86ffadd65d259334ddc2032f7 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7aff66960776582e5c8d793be21b9faff18030aafc945e1fc9887d5aff93a185 -->
 
 # Liris
 
@@ -1247,10 +1247,15 @@ OBJ input and output are limited to 8 MiB each. Use triangles or convex polygons
 
 ### Render a mesh preview
 
+In **Material views**, choose **Material** to see how base color, roughness and metallic respond to fixed studio lights. To check a mask or a painted patch on the model, choose **Roughness** or **Metallic**. These two views show the saved values in grayscale from black (0) to white (1). Unpainted areas use 0.5 for roughness and 0 for metallic. Apply or discard pending transforms before previewing or exporting these views.
+
 Choose **Perspective** to switch from the default orthographic view. Use **PNG** beside **Model** to download the current view with a transparent or solid background. Studio uses the saved mesh and leaves out viewport guides. **CLI setup** shows the equivalent command for the current camera.
 
 ```sh
 liris sculpt render model.json shaded.png --projection perspective --yaw 45 --pitch 15
+liris sculpt render model.json material.png --view material --projection perspective
+liris sculpt render model.json rough-view.png --view roughness
+liris sculpt render model.json metal-view.png --view metallic
 liris sculpt render model.json edges.png --view wire --background '#20242d'
 liris sculpt render model.json layout.png --view uv --width 1024 --height 1024
 ```
@@ -1388,7 +1393,7 @@ CLI values range from 0 to 1. Studio shows percentages. The defaults are 0.5 for
 
 `export-texture-channel` writes the evaluated channel as a 16-bit grayscale PNG. Use `-` for stdout. Pass `--layer ID` to inspect a single layer over the default value without its mask, opacity or blend settings. Flattening a texture with channel data keeps a single explicit base layer with the baked channels. To replace the texture, remove the channels and flatten again.
 
-Studio lighting currently uses base color. The texture editor previews each material channel separately.
+The **Material** preview uses both channels. **Shaded** keeps the simpler lighting based on color. Use the channel PNG commands for full-resolution linear data without the camera projection.
 
 ### Share material maps in GLB
 

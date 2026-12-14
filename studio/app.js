@@ -14327,6 +14327,8 @@ const meshPercent = new Intl.NumberFormat(undefined, {style: 'percent', maximumF
 let sculptGeometry, sculptLoad, sculptDownload, sculptPlace, sculptDraft, sculptError = '', sculptReadError = ''
 let sculptModelMessage=''
 let sculptProjection = 'ortho', sculptPngDownload, sculptPngError = '', sculptPngSize
+const sculptViewNames={shaded:'Shaded',color:'Color',wire:'Wireframe',uv:'UV',material:'Material',roughness:'Roughness',metallic:'Metallic'}
+const nativeSculptMaterialView=view=>['material','roughness','metallic'].includes(view)
 let sculptView = 'shaded', sculptFrame, sculptFrameAsset, sculptRaf = 0, sculptGpu
 const sculptCamera = {azimuth: .63, elevation: .38, zoom: 1, uvZoom: 1}
 const sculptPointers = new Map()
@@ -14350,6 +14352,12 @@ function sculptStage() {
         <button type="button" data-action="sculpt-view:wire" aria-pressed="false">Wireframe</button>
         <button type="button" data-action="sculpt-view:uv" aria-pressed="false">UV</button>
       </div>
+      <select id="sculpt-material-view" aria-label="Material display">
+        <option value="">Material views</option>
+        <option value="material">Material</option>
+        <option value="roughness">Roughness</option>
+        <option value="metallic">Metallic</option>
+      </select>
       <div class="ctrl" role="group" aria-label="Viewport controls">
         <button type="button" class="sculpt-projection" data-action="sculpt-projection" aria-label="Perspective projection"
           title="Toggle perspective projection" aria-pressed="false">${icon('axis-3d')}<span>Perspective</span></button>
@@ -14382,7 +14390,10 @@ function sculptStage() {
         <p id="sculpt-load-message" role="status">Loading mesh…</p>
         <button type="button" data-action="sculpt-retry" id="sculpt-retry" hidden>Retry preview</button>
       </div>
-      <p id="sculpt-hint" hidden></p>
+      <div class="sculpt-view-status">
+        <p id="sculpt-hint" role="status" hidden></p>
+        <button type="button" id="sculpt-native-retry" data-action="sculpt-native-retry" hidden>Retry preview</button>
+      </div>
     </div>
     <p class="sculpt-error" id="sculpt-error" role="alert" hidden></p>
   </section>`
@@ -14464,11 +14475,12 @@ function syncSculptPngFields() {
       : solid && !/^#[0-9a-f]{6}$/i.test($('#sculpt-png-hex').value) ? 'Enter a color in #RRGGBB format.' : ''
   $('#sculpt-png-color').hidden = !solid
   $('#sculpt-png-hex').disabled = !solid
-  const message = warning || sculptPngError
+  const draftWarning=nativeSculptMaterialView(view) && sculptDraft ? 'Apply or discard transform edits before exporting this view.' : ''
+  const message = warning || draftWarning || sculptPngError
   $('#sculpt-png-error').hidden = !message
   $('#sculpt-png-error').textContent = message
-  $('#sculpt-png-download').disabled = Boolean(warning) || !!sculptDownload || !doc.sculpt || !form.checkValidity()
-  const name = {shaded: 'Shaded', color: 'Color', wire: 'Wireframe', uv: 'UV'}[view]
+  $('#sculpt-png-download').disabled = Boolean(warning || draftWarning) || !!sculptDownload || !doc.sculpt || !form.checkValidity()
+  const name = sculptViewNames[view]
   const projectionName = projection === 'perspective' ? 'Perspective' : 'Orthographic'
   $('#sculpt-png-camera').textContent = `${name}${view === 'uv' ? '' : ' · ' + projectionName} · ${meshNumber.format(zoom)}× zoom`
 }
@@ -14510,19 +14522,31 @@ async function exportSculptPng(event) {
   event.preventDefault()
   if (mode !== 'sculpt' || !doc.sculpt || sculptDownload || $('#sculpt-png-download').disabled) return
   const options = sculptPngOptions(true)
-  const controller = new AbortController()
+  const controller = new AbortController(), revision=doc.revision
   sculptDownload = sculptPngDownload = controller
+  if (nativeSculptMaterialView(options.view)) cancelSculptNativeFrame()
   sculptPngError = ''
   $('#sculpt-png-status').hidden = $('#sculpt-png-cancel').hidden = false
   syncSculptStage()
   let downloaded = false
   try {
-    const query = new URLSearchParams({revision: doc.revision, ...options})
-    const response = await fetch(`${projectPrefix}/sculpt.png?${query}`, {signal: controller.signal})
+    const query = new URLSearchParams({revision, ...options})
+    const url=`${projectPrefix}/sculpt.png?${query}`
+    const stillCurrent=()=>sculptPngDownload===controller && mode==='sculpt' && doc.revision===revision &&
+      JSON.stringify(sculptPngOptions(true))===JSON.stringify(options)
+    const response=nativeSculptMaterialView(options.view)?await fetchSculptRender(url,controller.signal,stillCurrent):
+      await fetch(url,{signal:controller.signal})
     if (!response.ok) await jsonReply(response)
     if (response.headers.get('Content-Type')?.split(';')[0] !== 'image/png') throw new Error('Studio did not return a PNG image.')
     const blob = await response.blob()
-    if (controller.signal.aborted || mode !== 'sculpt') return
+    if (controller.signal.aborted || mode !== 'sculpt' || sculptPngDownload!==controller) return
+    if (nativeSculptMaterialView(options.view)) {
+      const current=await readState(stateTag)
+      if (controller.signal.aborted || sculptPngDownload!==controller || mode!=='sculpt') return
+      if (current && current.next.revision>doc.revision) acceptState(current)
+      if (!stillCurrent() || sculptDraft || current && current.next.revision!==revision)
+        throw Error('The project or view changed. Download again from the latest preview.')
+    }
     saveDownload(blob, project.filename.replace(/\.svg$/i, '') + '.png')
     downloaded = true
     const popover = $('#sculpt-png-export')
@@ -14797,7 +14821,7 @@ function syncSculptChannels(editor,layer,blocked) {
   $('#sculpt-paint-eraser').disabled ||= scalar && !layer?.[channel]
   const defaultValue=channel==='roughness'?'50%':'0%'
   $('#sculpt-channel-hint').textContent=scalar?
-    `${editor.composite?'Saved composite':'Selected layer over the default '+defaultValue}. Included in GLB and channel PNG exports. Studio lighting previews use color only.`:''
+    `${editor.composite?'Saved composite':'Selected layer over the default '+defaultValue}. Included in GLB and channel PNG exports. See these maps in Material, Roughness or Metallic view.`:''
   const status=$('#sculpt-channel-status')
   status.textContent=editor.channelStatus ?? ''
   status.hidden=!status.textContent
@@ -14805,7 +14829,7 @@ function syncSculptChannels(editor,layer,blocked) {
   if (scalar) $('#sculpt-paint-color-label').hidden=true
 }
 
-async function fetchSculptScalar(url,signal,current) {
+async function fetchSculptRender(url,signal,current) {
   const delays=[150,300,600,1200,1800,2400]
   for (let attempt=0;;attempt++) {
     signal.throwIfAborted()
@@ -14834,7 +14858,7 @@ async function downloadSculptChannel(editor,layer,channel) {
   editor.channelStatus='Preparing channel PNG…'
   syncSculptTextureEditor()
   try {
-    const response=await fetchSculptScalar(sculptChannelPath(editor,channel,layer,revision),controller.signal,
+    const response=await fetchSculptRender(sculptChannelPath(editor,channel,layer,revision),controller.signal,
       ()=>valid() && doc.revision===revision)
     if (response.status===409) throw Error('The project changed. Download again from the latest channel.')
     if (!response.ok) await jsonReply(response)
@@ -14956,7 +14980,7 @@ async function downloadSculptMask(editor,layer) {
   editor.maskStatus='Preparing mask PNG…'
   syncSculptTextureEditor()
   try {
-    const response=await fetchSculptScalar(sculptMaskPath(editor,layer,revision),controller.signal,
+    const response=await fetchSculptRender(sculptMaskPath(editor,layer,revision),controller.signal,
       ()=>textureEditor===editor && editor.maskDownload===controller && doc.revision===revision &&
         sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture)?.id===layer.id)
     if (response.status===409) throw Error('The project changed. Download again from the latest mask.')
@@ -15290,7 +15314,7 @@ async function loadSculptPaintImage(editor, texture, source) {
   editor.load = controller
   sculptPaintLoadStatus('Loading texture preview…')
   try {
-    const response=scalar?await fetchSculptScalar(asset,controller.signal,current):await fetch(asset,{signal:controller.signal})
+    const response=scalar?await fetchSculptRender(asset,controller.signal,current):await fetch(asset,{signal:controller.signal})
     if (!response.ok) {
       if (response.status===503) throw Error('The texture renderer is busy. Retry the preview.')
       if (response.status===409) throw Error('The texture changed. Retry to load the latest preview.')
@@ -15856,12 +15880,16 @@ function syncSculptStage() {
     control.disabled = !ready
     if (control.dataset.action.startsWith('sculpt-view:')) control.setAttribute('aria-pressed', String(control.dataset.action === 'sculpt-view:' + sculptView))
   }
+  const materialView=$('#sculpt-material-view')
+  materialView.disabled=!ready
+  materialView.value=nativeSculptMaterialView(sculptView)?sculptView:''
   const projection = $('[data-action="sculpt-projection"]')
   projection.disabled = !ready || sculptView === 'uv'
   projection.setAttribute('aria-pressed', String(sculptProjection === 'perspective' && sculptView !== 'uv'))
   $('#sculpt-error').hidden = !sculptError
   $('#sculpt-error').textContent = sculptError
   if (ready) scheduleSculptRender()
+  else if (sculptNativeRequest || sculptNativeFrame) cancelSculptNativeFrame(true)
 }
 
 const meshKey = mesh => mesh && JSON.stringify([mesh.asset, mesh.transform])
@@ -16077,6 +16105,23 @@ async function sculptAction(action, value) {
   } else if (action === 'sculpt-fit') fitSculpt()
   else if (action === 'sculpt-zoom') zoomSculpt(value === 'in' ? 1.2 : 1 / 1.2)
   else if (action === 'sculpt-retry') loadSculptGeometry(true)
+  else if (action === 'sculpt-native-retry') {
+    const view=sculptView, prior=sculptNativeFailure
+    const retry=$('#sculpt-native-retry')
+    retry.disabled=true
+    try {
+      const latest=await readState(stateTag)
+      if (mode!=='sculpt' || sculptView!==view || sculptNativeFailure!==prior) return
+      if (latest && latest.next.revision>doc.revision) acceptState(latest)
+      sculptNativeFailure=null
+    } catch(error) {
+      if (mode==='sculpt' && sculptView===view && sculptNativeFailure===prior)
+        sculptNativeFailure={key:prior.key,message:error.message || 'Could not check the saved project.'}
+    } finally {
+      retry.disabled=false
+      if (mode==='sculpt') scheduleSculptRender()
+    }
+  }
   else if (action === 'sculpt-export') exportSculptModel(value || 'obj')
   else if (action === 'sculpt-discard') {
     sculptDraft = null
@@ -16135,6 +16180,11 @@ function orbitSculpt(dx, dy) {
 }
 
 function setupSculptViewport() {
+  $('#sculpt-material-view').addEventListener('change',event=>{
+    if (mode!=='sculpt') return
+    sculptView=nativeSculptMaterialView(event.target.value)?event.target.value:'shaded'
+    syncSculptStage()
+  })
   const view = $('#sculpt-viewport')
   new ResizeObserver(scheduleSculptRender).observe(view)
   view.addEventListener('keydown', event => {
@@ -16331,28 +16381,31 @@ function requestSculptNativeFrame(width, height) {
   const key = new URLSearchParams(options).toString()
   if (sculptNativeRequest?.key === key) return key
   cancelSculptNativeFrame()
-  if (sculptNativeFrame?.key === key || sculptNativeFailure === key) return key
+  if (sculptNativeFrame?.key === key || sculptNativeFailure?.key === key) return key
   const controller = new AbortController()
   sculptNativeRequest = {key, controller}
-  sculptNativeTimer = setTimeout(() => fetchSculptNativeFrame(key, options.revision, controller), 90)
+  sculptNativeTimer = setTimeout(() => fetchSculptNativeFrame(key, options.revision, controller), nativeSculptMaterialView(options.view)?160:90)
   return key
 }
 
 async function fetchSculptNativeFrame(key, revision, controller) {
-  const {signal} = controller
+  const {signal}=controller, view=new URLSearchParams(key).get('view')
+  const current=()=>!signal.aborted && mode==='sculpt' && doc.revision===revision &&
+    sculptNativeRequest?.controller===controller && sculptView===view && !(sculptDraft && nativeSculptMaterialView(view))
   try {
-    const response = await fetch(`${projectPrefix}/sculpt.png?${key}`, {signal})
-    if (!response.ok) throw Error('Texture preview unavailable')
+    const response=await fetchSculptRender(`${projectPrefix}/sculpt.png?${key}`,signal,current)
+    if (response.status===409) throw Error('Project changed. Retry the preview.')
+    if (!response.ok) await jsonReply(response)
     if (response.headers.get('Content-Type')?.split(';')[0] !== 'image/png') throw Error('Invalid texture preview')
     const image = await createImageBitmap(await response.blob())
-    if (signal.aborted || mode !== 'sculpt' || doc.revision !== revision) {
+    if (!current()) {
       image.close()
       return
     }
     sculptNativeFrame?.image.close()
-    sculptNativeFrame = {image, key, revision}
-  } catch {
-    if (!signal.aborted) sculptNativeFailure = key
+    sculptNativeFrame = {image, key, revision, view}
+  } catch(error) {
+    if (current()) sculptNativeFailure={key,message:error.message || 'Preview unavailable.'}
   } finally {
     if (sculptNativeRequest?.controller === controller) sculptNativeRequest = null
     if (!signal.aborted) scheduleSculptRender()
@@ -16658,12 +16711,13 @@ function renderSculpt() {
   const view = $('#sculpt-viewport'), axis = $('#sculpt-axis')
   if (view.hidden || !sculptFrame) return
   const uv = sculptView === 'uv', glCanvas = $('#sculpt-gl'), cpuCanvas = $('#sculpt-cpu')
-  if (!uv && sculptGpu === undefined) sculptGpu = sculptGL(glCanvas)
-  const textures = !uv && sculptView !== 'wire' ? sculptTextures() : []
+  const material=nativeSculptMaterialView(sculptView), draftBlocked=material && Boolean(sculptDraft)
+  if (!uv && !material && sculptGpu === undefined) sculptGpu = sculptGL(glCanvas)
+  const textures = !uv && !material && sculptView !== 'wire' ? sculptTextures() : []
   const atlas = sculptGpu && textures.length ? sculptAtlas(sculptGpu, textures) : null
   if (!sculptTextures().length) clearSculptAtlas(sculptGpu)
   const waiting = atlas?.phase === 'loading'
-  const native = textures.length && (!sculptGpu || atlas?.phase === 'fallback')
+  const native = material || textures.length && (!sculptGpu || atlas?.phase === 'fallback')
   const gpu = !uv && !waiting && !native && sculptGpu
   glCanvas.hidden = !gpu
   cpuCanvas.hidden = Boolean(gpu)
@@ -16671,7 +16725,9 @@ function renderSculpt() {
   const canvas = gpu ? glCanvas : cpuCanvas
   const dpr = Math.min(2, devicePixelRatio || 1)
   const width = Math.max(1, Math.round(view.clientWidth * dpr)), height = Math.max(1, Math.round(view.clientHeight * dpr))
-  const nativeKey = native ? requestSculptNativeFrame(width, height) : null
+  if (draftBlocked && (sculptNativeRequest || sculptNativeFrame)) cancelSculptNativeFrame(true)
+  const nativeKey = native && !draftBlocked && !sculptPngDownload ? requestSculptNativeFrame(width, height) : null
+  const failed=sculptNativeFailure?.key===nativeKey?sculptNativeFailure:null
   if (!native && (sculptNativeRequest || sculptNativeFrame)) cancelSculptNativeFrame(true)
   if (canvas.width !== width) canvas.width = width
   if (canvas.height !== height) canvas.height = height
@@ -16687,7 +16743,7 @@ function renderSculpt() {
       if (uv) drawSculptUV(ctx, width, height, dpr)
       else if (native) {
         const frame = sculptNativeFrame
-        if (frame?.revision === doc.revision) ctx.drawImage(frame.image, 0, 0, width, height)
+        if (frame?.revision === doc.revision && frame.view===sculptView && !failed) ctx.drawImage(frame.image, 0, 0, width, height)
       } else if (!waiting) sampled = drawSculptCPU(ctx, width, height, axes, scale)
     }
   }
@@ -16702,9 +16758,11 @@ function renderSculpt() {
   const hint = $('#sculpt-hint')
   const message = uv ? 'UV coordinates · Scroll or pinch to zoom' : 'Drag to orbit · Scroll or pinch to zoom'
   let status = ''
-  if (waiting) status = 'Loading textures…'
-  else if (native) status = sculptNativeFrame?.key === nativeKey ? 'Native texture preview'
-    : sculptNativeFailure === nativeKey ? 'Texture preview unavailable' : 'Rendering texture preview…'
+  $('#sculpt-native-retry').hidden=!failed || draftBlocked
+  if (draftBlocked) status='Apply or discard transform edits to preview this view'
+  else if (waiting) status = 'Loading textures…'
+  else if (native) status = sculptNativeFrame?.key === nativeKey ? (material?sculptViewNames[sculptView]+' preview':'Native texture preview')
+    : failed ? failed.message : sculptPngDownload ? 'Rendering download…' : 'Rendering preview…'
   else if (!uv && !gpu) status = sampled ? 'Simplified preview' : 'Software preview'
   const hintText = status ? `${message} · ${status}` : message
   if (hint.textContent !== hintText) hint.textContent = hintText

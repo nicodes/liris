@@ -2,6 +2,7 @@ use crate::png_render::encode_png;
 
 use super::{Document, EvaluatedMesh, Point, dot};
 
+mod material;
 mod raster;
 pub(super) mod texture;
 
@@ -66,9 +67,15 @@ impl SculptRenderOptions {
         let view = match self.view.as_str() {
             "shaded" => View::Shaded,
             "color" => View::Color,
+            "material" => View::Material,
+            "roughness" => View::Roughness,
+            "metallic" => View::Metallic,
             "wire" => View::Wire,
             "uv" => View::Uv,
-            _ => return Err("Sculpt PNG view must be shaded, color, wire or uv".into()),
+            _ => return Err(
+                "Sculpt PNG view must be shaded, color, material, roughness, metallic, wire or uv"
+                    .into(),
+            ),
         };
         let perspective = match self.projection.as_str() {
             "ortho" => false,
@@ -119,6 +126,9 @@ fn parse_background(value: &str) -> Result<[u8; 4], String> {
 enum View {
     Shaded,
     Color,
+    Material,
+    Roughness,
+    Metallic,
     Wire,
     Uv,
 }
@@ -148,8 +158,11 @@ impl Document {
     pub fn render_mesh_png(&self, options: &SculptRenderOptions) -> Result<Vec<u8>, String> {
         let mut config = options.config()?;
         let mesh = self.evaluated_mesh()?;
-        if matches!(config.view, View::Shaded | View::Color) {
-            config.textures = Sampler::load(self, &mesh)?;
+        if !matches!(config.view, View::Wire | View::Uv) {
+            config.textures = Sampler::load(self, &mesh, config.view)?;
+        }
+        if config.view == View::Material {
+            config.textures.lighting = Some(Box::new(material::Lighting::new(&config)));
         }
         let pixels = if config.view == View::Uv {
             rasterize(&uv_segments(&mesh, &config), &config)?
@@ -211,7 +224,17 @@ fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle>
         .filter_map(|(&indices, &material)| {
             Triangle::new(
                 indices.map(|index| vertices[index as usize]),
-                mesh.material_srgb(material as usize),
+                if config.view == View::Material {
+                    mesh.material_colors
+                        .get(material as usize)
+                        .copied()
+                        .flatten()
+                        .unwrap_or_else(|| {
+                            COLORS[material as usize % COLORS.len()].map(super::glb::srgb_to_linear)
+                        })
+                } else {
+                    mesh.material_srgb(material as usize)
+                },
                 material as usize,
             )
         })
@@ -432,6 +455,113 @@ mod tests {
         assert!(point[2] > point[0] && point[0] > point[1]);
         assert!(point[2] < 220);
         assert_eq!(point[3], 255);
+    }
+
+    #[test]
+    fn scalar_views_sample_masked_channels_and_match_saved_history() {
+        use crate::{EditBatch, ProjectEdit, ProjectFile};
+
+        let obj = FRONT.replace("f 1/", "usemtl Sheet\nf 1/");
+        let mesh = Document::from_obj(obj.as_bytes()).unwrap();
+        let edit = [
+            json!({"op":"create_texture","material":"Sheet","tile":1001,"width":2,"height":2,"background":"#e03491"}),
+            json!({"op":"fill_texture_channel","material":"Sheet","tile":1001,"layer":"base","channel":"roughness","value":0.25}),
+            json!({"op":"fill_texture_channel","material":"Sheet","tile":1001,"layer":"base","channel":"metallic","value":1}),
+            json!({"op":"add_texture_mask","material":"Sheet","tile":1001,"layer":"base","background":"black"}),
+        ];
+        let directory = std::env::temp_dir().join(format!(
+            "liris-test-material-preview-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let file = ProjectFile::new(directory.join("view.json"));
+        file.create(mesh.clone()).unwrap();
+        let masked = file
+            .update(
+                Some(0),
+                ProjectEdit::Batch(EditBatch::try_from(edit.to_vec()).unwrap()),
+            )
+            .unwrap();
+        let show = json!({"op":"set_texture_mask","material":"Sheet","tile":1001,"layer":"base","enabled":false});
+        let shown = file
+            .update(
+                Some(1),
+                ProjectEdit::Batch(EditBatch::try_from(vec![show]).unwrap()),
+            )
+            .unwrap();
+        for projection in ["ortho", "perspective"] {
+            for (view, default, value) in [("roughness", 128, 64), ("metallic", 0, 255)] {
+                let opts = SculptRenderOptions {
+                    projection: projection.into(),
+                    view: view.into(),
+                    ..options()
+                };
+                let render = |doc: &Document| decoded(&doc.render_mesh_png(&opts).unwrap()).2;
+                let blank = render(&mesh);
+                let visible = render(&shown.document);
+                assert_eq!(render(&masked.document), blank);
+                assert_eq!(
+                    pixel(&blank, opts.width, 54, 48),
+                    [default, default, default, 255]
+                );
+                assert_eq!(
+                    pixel(&visible, opts.width, 54, 48),
+                    [value, value, value, 255]
+                );
+                assert_eq!(pixel(&visible, opts.width, 0, 0), [0; 4]);
+                assert!(
+                    visible
+                        .chunks_exact(4)
+                        .zip(blank.chunks_exact(4))
+                        .all(|(p, q)| p[3] == q[3])
+                );
+            }
+        }
+        let undo = file.update(Some(2), ProjectEdit::Undo).unwrap();
+        let opts = SculptRenderOptions {
+            view: "material".into(),
+            ..options()
+        };
+        assert_eq!(
+            undo.document.render_mesh_png(&opts).unwrap(),
+            masked.document.render_mesh_png(&opts).unwrap()
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn material_lighting_distinguishes_smooth_rough_and_metallic() {
+        let obj = FRONT.replace("f 1/", "usemtl Sheet\nf 1/");
+        let mut mesh = Document::from_obj(obj.as_bytes()).unwrap();
+        mesh.edit(&[
+            json!({"op":"create_texture","material":"Sheet","tile":1001,"width":1,"height":1,"background":"#9d6030"}),
+            json!({"op":"fill_texture_channel","material":"Sheet","tile":1001,"layer":"base","channel":"roughness","value":0.15}),
+        ]).unwrap();
+        for projection in ["ortho", "perspective"] {
+            let opts = SculptRenderOptions {
+                projection: projection.into(),
+                view: "material".into(),
+                ..options()
+            };
+            let render = |doc: &Document| doc.render_mesh_png(&opts).unwrap();
+            let smooth = render(&mesh);
+            assert_eq!(smooth, render(&mesh));
+            let mut rough = mesh.clone();
+            rough.edit(&[json!({"op":"fill_texture_channel","material":"Sheet","tile":1001,"layer":"base","channel":"roughness","value":0.9})]).unwrap();
+            let mut metal = rough.clone();
+            metal.edit(&[json!({"op":"fill_texture_channel","material":"Sheet","tile":1001,"layer":"base","channel":"metallic","value":1})]).unwrap();
+            let at_center = |bytes: &[u8]| pixel(&decoded(bytes).2, opts.width, 54, 48);
+            let matte = at_center(&render(&rough));
+            let polished = at_center(&smooth);
+            let metallic = at_center(&render(&metal));
+            assert!(
+                polished[0] > matte[0],
+                "{projection}: {polished:?} vs {matte:?}"
+            );
+            assert_ne!(matte, metallic);
+            assert!(metallic[0] > metallic[1] && metallic[1] > metallic[2]);
+            assert_eq!(metallic[3], 255);
+        }
     }
 
     #[test]

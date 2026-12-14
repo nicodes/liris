@@ -2120,3 +2120,19 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .sculpt-summary .sculpt-material-list>li{display:grid;gap:3px;padding:4px 0;min-width:0}
 .sculpt-material-name{display:flex;align-items:center;gap:6px;min-width:0}
 .sculpt-material-name span{overflow-wrap:anywhere}
+
+#sculpt-material-view{min-height:30px;min-width:0;max-width:100%;padding:4px 6px;border:1px solid #444957;border-radius:6px;background:#20242e;color:#e3e7f0;font:inherit;font-size:11px}
+.sculpt-view-status{position:absolute;bottom:16px;left:14px;display:flex;gap:5px;align-items:center;max-width:calc(100% - 94px);z-index:1;pointer-events:none}
+.sculpt-view-status #sculpt-hint{position:static;max-width:none;margin:0;overflow-wrap:anywhere}
+#sculpt-native-retry{pointer-events:auto;flex:none;border:1px solid var(--line);background:var(--surface);min-height:28px;padding:5px 7px;font-size:11px}
+@media(max-width:600px){
+  .sculpt-bar{flex-wrap:wrap;gap:4px}
+  .sculpt-view-status{left:8px;bottom:9px;max-width:calc(100% - 75px);align-items:flex-start;flex-direction:column}
+}
+#sculpt-stage{container:sculpt-viewport / inline-size}
+@container sculpt-viewport (max-width:570px){
+  .sculpt-bar{padding-inline:6px}
+  .sculpt-modes button{font-size:11px;padding-inline:5px}
+  .sculpt-bar .sculpt-projection span{display:none}
+  .sculpt-bar .ctrl button{padding-inline:5px}
+}

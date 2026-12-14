@@ -328,7 +328,7 @@ pub(super) fn help() -> Value {
             "place":"POST [PROJECT_PREFIX]/place-obj?revision=N",
             "mesh":"GET [PROJECT_PREFIX]/mesh.json?revision=N",
             "export":"GET [PROJECT_PREFIX]/export.obj?revision=N",
-            "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv&projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&background=transparent|%23RRGGBB]",
+            "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv|material|roughness|metallic&projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&background=transparent|%23RRGGBB]",
             "png_media_type":PNG,
             "set_texture":"POST [PROJECT_PREFIX]/set-texture?revision=N&material=NAME&tile=UDIM",
             "remove_texture":{"op":"remove_texture","material":"NAME","tile":1001},
@@ -393,6 +393,7 @@ pub(super) fn help() -> Value {
         "scope":crate::video::link_help()
     });
     help["timeline_edits"]["shape_key"] = crate::video::shape_key_help();
+    help["sculpt_routes"]["material_preview"] = crate::sculpt_cli::material_preview_help();
     help["sculpt_routes"]["texture_edits"] = json!({
         "route":"POST [PROJECT_PREFIX]/apply",
         "scope":crate::sculpt_cli::texture_edit_help(),
