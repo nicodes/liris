@@ -375,6 +375,7 @@ pub(super) fn help() -> Value {
     );
     help["slides"] = crate::docs_cli::slide_help();
     help["slide_export"] = crate::docs_cli::slide_export_help();
+    help["slide_render"] = crate::docs_cli::slide_render_help();
     help["slide_import"] = crate::docs_cli::slide_import_help();
     help["slide_outline"] = crate::docs_cli::outline_help();
     help["color_tokens"] = crate::canvas::color_help();
@@ -1006,6 +1007,36 @@ impl Studio {
         let filename = export_filename(&info.filename, sheet_suffix, extension);
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(media, body, &filename)
+    }
+
+    fn render_slide(
+        &self,
+        project: Option<&str>,
+        options: SlideRender,
+        format: liris::SlideImageFormat,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != options.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let (media, suffix) = match format {
+            liris::SlideImageFormat::Png | liris::SlideImageFormat::TransparentPng => {
+                (PNG, "-slide.png")
+            }
+            liris::SlideImageFormat::Jpeg => (JPEG, "-slide.jpg"),
+        };
+        let bytes = snapshot
+            .document
+            .render_slide(&options.id, options.scale, format)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(media, body, &export_filename(&info.filename, None, suffix))
     }
 
     fn export_slides(
@@ -2063,6 +2094,49 @@ struct WavPlacement {
 struct BeatQuery {
     revision: u64,
     fields: BTreeMap<String, String>,
+}
+
+struct SlideRender {
+    revision: u64,
+    id: String,
+    scale: u32,
+    transparent: bool,
+}
+
+fn parse_slide_render(query: Option<&str>, png: bool) -> ApiResult<SlideRender> {
+    let invalid =
+        || ApiError::invalid("Slide render requires revision=N and id=ID with optional scale=N");
+    let mut revision = None;
+    let mut id = None;
+    let mut scale = None;
+    let mut transparent = None;
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = decode_form_query_field(key, "slide render")?;
+        let value = decode_form_query_field(value, "slide render")?;
+        match key.as_str() {
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(value.parse().map_err(|_| invalid())?);
+            }
+            "id" if id.is_none() && !value.is_empty() => id = Some(value),
+            "scale" if scale.is_none() => {
+                scale = Some(crate::docs_cli::slide_scale(&value).map_err(ApiError::invalid)?)
+            }
+            "transparent" if png && transparent.is_none() => {
+                transparent =
+                    Some(value.parse::<bool>().map_err(|_| {
+                        ApiError::invalid("Slide transparency must be true or false")
+                    })?);
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(SlideRender {
+        revision: revision.ok_or_else(invalid)?,
+        id: id.ok_or_else(invalid)?,
+        scale: scale.unwrap_or(1),
+        transparent: transparent.unwrap_or(false),
+    })
 }
 
 fn parse_named_export(
@@ -3196,6 +3270,28 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     })?;
                 return blocking(move || studio.mesh(project.as_deref(), revision, obj, slot))
                     .await;
+            }
+            if let Some(format) = match endpoint {
+                "slide.png" => Some(liris::SlideImageFormat::Png),
+                "slide.jpg" => Some(liris::SlideImageFormat::Jpeg),
+                _ => None,
+            } {
+                let options = parse_slide_render(parts.uri.query(), endpoint == "slide.png")?;
+                let format = if options.transparent {
+                    liris::SlideImageFormat::TransparentPng
+                } else {
+                    format
+                };
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.render_slide(project.as_deref(), options, format, slot)
+                })
+                .await;
             }
             if endpoint == "slides.pptx" {
                 let (revision, visible) =

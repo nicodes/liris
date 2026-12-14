@@ -456,6 +456,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![json!({"name":"--format","type":"enum","values":docs_cli::OUTLINE_FORMATS,"default":"auto","required":false}),option("after","slide-id",false)],
             "INPUT|- [--format auto|markdown|text] [--after ID]","story.json outline.md --after intro".into(),
         ),
+        "render-slide" => (
+            vec![argument("id","slide-id",true),argument("output","png-jpeg-file-or-stdout",true)],
+            vec![option("format","png|jpeg",false),option("scale","integer-1-through-4",false),json!({"name":"--transparent","type":"switch","required":false})],
+            "ID OUTPUT.png|OUTPUT.jpg|- [--format png|jpeg] [--scale 1|2|3|4] [--transparent]",
+            "story.json intro slide.png --scale 2".into(),
+        ),
         "export-slides" => (
             vec![argument("output","pptx-file-or-stdout",true)],
             vec![json!({"name":"--visible","type":"switch","required":false})],
@@ -1935,6 +1941,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "preview-outline" | "import-outline" => {
             description["slide_outline"] = docs_cli::outline_help()
         }
+        "render-slide" => description["slide_render"] = docs_cli::slide_render_help(),
         "export-slides" => description["slide_export"] = docs_cli::slide_export_help(),
         "slides" | "add-slide" | "set-slide" | "duplicate-slide" | "move-slide"
         | "remove-slide" | "set-slide-theme" => {
@@ -2650,6 +2657,7 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Docs {
         help["slides"] = docs_cli::slide_help();
         help["slide_export"] = docs_cli::slide_export_help();
+        help["slide_render"] = docs_cli::slide_render_help();
         help["slide_import"] = docs_cli::slide_import_help();
         help["slide_outline"] = docs_cli::outline_help();
         help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
@@ -3393,6 +3401,8 @@ fn run() -> Result<Option<Value>> {
         (arrange_cli::option_start(&input)..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
+    } else if op == "render-slide" {
+        (2..input.len()).find(|&i| input[i] == "--if-revision")
     } else if matches!(op.as_str(), "set-cell" | "set-range" | "format-range") {
         (2..input.len())
             .step_by(2)
@@ -3484,6 +3494,7 @@ fn run() -> Result<Option<Value>> {
                 | "preview-colors"
                 | "slides"
                 | "export-slides"
+                | "render-slide"
                 | "preview-outline"
                 | "preview"
                 | "preview-edit"
@@ -3574,6 +3585,7 @@ fn run() -> Result<Option<Value>> {
                 "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
                 "slides" => docs_cli::slides(&snapshot, args).map(Some),
                 "export-slides" => docs_cli::export_slides(&snapshot, args),
+                "render-slide" => docs_cli::render_slide(&snapshot, args),
                 "preview-outline" => docs_cli::outline_preview_args(&snapshot, args).map(Some),
                 "export-otio" => video::InterchangeFormat::Otio.export(&snapshot, args),
                 "export-fcpxml" => video::InterchangeFormat::Fcpxml.export(&snapshot, args),

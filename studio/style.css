@@ -1982,3 +1982,24 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   .slides-tools{flex-wrap:wrap}
   #slides-outline-open{order:1}
 }
+
+.slides-export-tabs{display:flex;gap:4px;margin:2px 0 8px;border-bottom:1px solid var(--line);padding-bottom:5px}
+.slides-export-tabs button{min-height:30px;padding:5px 9px;font-size:12px}
+.slides-export-tabs button[aria-pressed="true"]{background:var(--input);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink)}
+.slides-export-footer{gap:6px}
+#slide-render-title{font-size:14px;font-weight:650;margin:3px 0}
+#slide-render-scope{margin-top:2px}
+.slide-render-warning{padding:6px 8px;background:#4b3c21;color:#fff2d5;border:1px solid #73572b;border-radius:5px}
+.slide-render-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.75fr) auto;gap:6px;align-items:end}
+.slide-render-controls label{display:grid;min-width:0;gap:2px;color:var(--muted);font-size:11px}
+.slide-render-controls select{width:100%;min-height:29px;border:1px solid var(--line);border-radius:5px;background:var(--input);color:var(--ink);padding:3px}
+#slide-render-dimensions{padding:6px 0;color:var(--muted);font-size:11px;white-space:nowrap}
+#slide-render-preview{display:grid;place-items:center;aspect-ratio:16/9;margin:8px 0;background:#111219;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+#slide-render-image{display:block;width:100%;height:100%;object-fit:contain}
+#slide-render-image[hidden]{display:none}
+#slide-render-placeholder{font-size:12px;color:var(--muted)}
+.slide-render-feedback{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.slide-render-feedback button{min-height:30px;border:1px solid var(--line)}
+.slide-render-background:not([hidden]){display:flex;align-items:center;gap:5px;margin:7px 0 0;font-size:11px;color:var(--muted)}
+#slide-render-preview.transparent{background-color:#e8e9eb;background-image:conic-gradient(#d0d1d5 25%,transparent 0 50%,#d0d1d5 0 75%,transparent 0);background-size:16px 16px}
+#slide-render-preview.transparent #slide-render-placeholder{color:#363946}

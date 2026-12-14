@@ -1,0 +1,355 @@
+use resvg::tiny_skia::{Color, FillRule, Paint, Path, Pixmap, Transform};
+
+use super::{
+    Document, Slide, SlideTheme,
+    artwork::{Artwork, BOTTOM, COLUMN_GAP, HEIGHT, Palette, SIDES, TEXT_GAP, TOP, WIDE, WIDTH},
+};
+use crate::{
+    jpeg_render::{JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES, encode_jpeg},
+    png_render::encode_png,
+};
+
+mod text;
+use text::Typeface;
+
+pub const SLIDE_IMAGE_MAX_SCALE: u32 = 4;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SlideImageFormat {
+    Png,
+    TransparentPng,
+    Jpeg,
+}
+
+struct Ink {
+    path: Path,
+    x: f32,
+    y: f32,
+    color: Color,
+}
+
+pub(super) struct SlideRenderPlan {
+    background: Color,
+    ink: Vec<Ink>,
+}
+
+impl SlideRenderPlan {
+    pub(super) fn new(slide: &Slide, theme: SlideTheme) -> Result<Self, String> {
+        let artwork = Artwork::new(slide.layout, &Palette::from(theme));
+        let background = color(artwork.background);
+        let mut ink = Vec::new();
+        if artwork.blank {
+            return Ok(Self { background, ink });
+        }
+
+        let title = prepare_text(&slide.title);
+        let body = if artwork.has_body {
+            prepare_text(&slide.body)
+        } else {
+            String::new()
+        };
+        let secondary = if artwork.columns {
+            prepare_text(&slide.secondary)
+        } else {
+            String::new()
+        };
+        let has_body = !body.is_empty() || !secondary.is_empty();
+        let gap = if !title.is_empty() && has_body {
+            TEXT_GAP
+        } else {
+            0.0
+        };
+        let mut heading = Typeface::new(true)?;
+        let mut copy = Typeface::new(false)?;
+        let available = BOTTOM - TOP;
+        let column = artwork.body_width();
+
+        for step in (8..=20).rev() {
+            let factor = f64::from(step) / 20.0;
+            let Some(title) = heading.fit(
+                &title,
+                artwork.title_size * factor,
+                1.04,
+                WIDE,
+                available - gap,
+            )?
+            else {
+                continue;
+            };
+            let body_room = available - title.height - gap;
+            if body_room < 0.0 {
+                continue;
+            }
+            let Some(left) =
+                copy.fit(&body, artwork.body_size * factor, 1.35, column, body_room)?
+            else {
+                continue;
+            };
+            let Some(right) = copy.fit(
+                &secondary,
+                artwork.body_size * factor,
+                1.35,
+                column,
+                body_room,
+            )?
+            else {
+                continue;
+            };
+            let used = title.height + gap + left.height.max(right.height);
+            let top = if artwork.centered {
+                (f64::from(HEIGHT) - used) * 0.5
+            } else {
+                TOP
+            };
+            let baseline = top + title.height + gap;
+            for (text, paint, x, y) in [
+                (title, artwork.ink, SIDES, top),
+                (left, artwork.body_ink, SIDES, baseline),
+                (
+                    right,
+                    artwork.body_ink,
+                    SIDES + column + COLUMN_GAP,
+                    baseline,
+                ),
+            ] {
+                if let Some(path) = text.path {
+                    ink.push(Ink {
+                        path,
+                        x: x as f32,
+                        y: y as f32,
+                        color: color(paint),
+                    });
+                }
+            }
+            return Ok(Self { background, ink });
+        }
+        Err("slide text does not fit at a readable font size".into())
+    }
+
+    pub(super) fn render(&self, scale: u32, transparent: bool) -> Result<Pixmap, String> {
+        if !(1..=SLIDE_IMAGE_MAX_SCALE).contains(&scale) {
+            return Err(format!(
+                "slide image scale must be from 1 to {SLIDE_IMAGE_MAX_SCALE}"
+            ));
+        }
+        let mut pixels = Pixmap::new(WIDTH * scale, HEIGHT * scale)
+            .ok_or("cannot allocate slide image surface")?;
+        if !transparent {
+            pixels.fill(self.background);
+        }
+        let scale = scale as f32;
+        for ink in &self.ink {
+            let mut paint = Paint::default();
+            paint.set_color(ink.color);
+            let transform =
+                Transform::from_row(scale, 0.0, 0.0, scale, ink.x * scale, ink.y * scale);
+            pixels.fill_path(&ink.path, &paint, FillRule::Winding, transform, None);
+        }
+        Ok(pixels)
+    }
+}
+
+fn prepare_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\t', "    ")
+}
+
+fn color(hex: &str) -> Color {
+    let rgb = u32::from_str_radix(hex, 16).expect("static slide palette");
+    Color::from_rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255)
+}
+
+impl Document {
+    /// Renders an explicitly named slide, including a hidden slide, without speaker notes.
+    pub fn render_slide(
+        &self,
+        id: &str,
+        scale: u32,
+        format: SlideImageFormat,
+    ) -> Result<Vec<u8>, String> {
+        if !(1..=SLIDE_IMAGE_MAX_SCALE).contains(&scale) {
+            return Err(format!(
+                "slide image scale must be from 1 to {SLIDE_IMAGE_MAX_SCALE}"
+            ));
+        }
+        let deck = self
+            .docs
+            .as_ref()
+            .and_then(|docs| docs.deck.as_ref())
+            .ok_or("document has no slide deck")?;
+        let slide = &deck.slides[deck.index(id)?];
+        let transparent = format == SlideImageFormat::TransparentPng;
+        let pixels = SlideRenderPlan::new(slide, deck.theme)?.render(scale, transparent)?;
+        let width = pixels.width();
+        let height = pixels.height();
+        let mut rgba = pixels.take();
+        // PNG stores unassociated alpha; tiny-skia's surface is premultiplied.
+        if transparent {
+            for pixel in rgba.chunks_exact_mut(4) {
+                let alpha = u16::from(pixel[3]);
+                if alpha > 0 && alpha < 255 {
+                    for value in &mut pixel[..3] {
+                        *value = ((u16::from(*value) * 255 + alpha / 2) / alpha) as u8;
+                    }
+                }
+            }
+        }
+        match format {
+            SlideImageFormat::Png | SlideImageFormat::TransparentPng => {
+                encode_png(width, height, rgba)
+            }
+            SlideImageFormat::Jpeg => {
+                encode_jpeg(width, height, rgba, JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn deck() -> Document {
+        let mut doc = Document::new_docs().unwrap();
+        doc.edit(&[
+            json!({"op":"set_slide_theme","theme":"midnight"}),
+            json!({"op":"add_slide","id":"columns","layout":"two-column","title":"Trail notes","body":"Left Café",
+                "secondary":"Right Résumé","notes":"\u{10ffff}","hidden":true}),
+            json!({"op":"add_slide","id":"blank","layout":"blank","title":"\u{10ffff}","body":"Ignored"}),
+            json!({"op":"add_slide","id":"section","layout":"section","title":"Trail"}),
+            json!({"op":"add_slide","id":"unsupported","title":"Glyph \u{10ffff}"}),
+        ]).unwrap();
+        doc
+    }
+
+    #[test]
+    fn renders_deterministic_straight_alpha_and_theme_pixels() {
+        let doc = deck();
+        let bytes = doc
+            .render_slide("columns", 2, SlideImageFormat::Png)
+            .unwrap();
+        assert_eq!(
+            bytes,
+            doc.render_slide("columns", 2, SlideImageFormat::Png)
+                .unwrap()
+        );
+        let opaque = Pixmap::decode_png(&bytes).unwrap();
+        assert_eq!([opaque.width(), opaque.height()], [1920, 1080]);
+        assert_eq!(
+            opaque.pixel(0, 0).unwrap().demultiply(),
+            resvg::tiny_skia::ColorU8::from_rgba(23, 29, 50, 255)
+        );
+        let section = doc
+            .render_slide("section", 1, SlideImageFormat::Png)
+            .unwrap();
+        assert_eq!(
+            Pixmap::decode_png(&section)
+                .unwrap()
+                .pixel(0, 0)
+                .unwrap()
+                .red(),
+            245
+        );
+
+        let bytes = doc
+            .render_slide("columns", 1, SlideImageFormat::TransparentPng)
+            .unwrap();
+        let translucent = Pixmap::decode_png(&bytes).unwrap();
+        assert_eq!(translucent.pixel(0, 0).unwrap().alpha(), 0);
+        assert!(
+            translucent
+                .pixels()
+                .iter()
+                .any(|pixel| (1..255).contains(&pixel.alpha()))
+        );
+        assert!(
+            translucent
+                .pixels()
+                .iter()
+                .any(|pixel| pixel.alpha() == 255)
+        );
+        let blank = doc
+            .render_slide("blank", 1, SlideImageFormat::TransparentPng)
+            .unwrap();
+        assert!(
+            Pixmap::decode_png(&blank)
+                .unwrap()
+                .data()
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+    }
+
+    #[test]
+    fn svg_free_jpeg_and_layout_specific_columns() {
+        let doc = deck();
+        let png = doc
+            .render_slide("columns", 1, SlideImageFormat::TransparentPng)
+            .unwrap();
+        let image = Pixmap::decode_png(&png).unwrap();
+        let ink_rows = image.pixels().chunks_exact(WIDTH as usize).skip(130);
+        assert!(
+            ink_rows
+                .clone()
+                .any(|row| row[80..455].iter().any(|pixel| pixel.alpha() > 0))
+        );
+        assert!(
+            ink_rows
+                .clone()
+                .any(|row| row[500..880].iter().any(|pixel| pixel.alpha() > 0))
+        );
+        assert!(
+            ink_rows
+                .clone()
+                .all(|row| row[462..498].iter().all(|pixel| pixel.alpha() == 0))
+        );
+
+        let jpeg = doc
+            .render_slide("blank", 1, SlideImageFormat::Jpeg)
+            .unwrap();
+        let decoded = Document::from_jpeg(&jpeg, "image").unwrap();
+        assert_eq!(decoded.inspect()["width"], 960);
+        assert_eq!(decoded.inspect()["height"], 540);
+    }
+
+    #[test]
+    fn wraps_shrinks_and_rejects_unrenderable_slides() {
+        let mut doc = deck();
+        assert!(
+            doc.render_slide("unsupported", 1, SlideImageFormat::Png)
+                .unwrap_err()
+                .contains("missing")
+        );
+        assert!(
+            doc.render_slide("missing", 1, SlideImageFormat::Png)
+                .is_err()
+        );
+        assert!(doc.render_slide("blank", 0, SlideImageFormat::Png).is_err());
+        assert!(doc.render_slide("blank", 5, SlideImageFormat::Png).is_err());
+        let paragraph = "We follow the west path after the short bend. ".repeat(60);
+        doc.edit(&[json!({"op":"add_slide","id":"wrap","title":"Walk","body":paragraph})])
+            .unwrap();
+        let plan = SlideRenderPlan::new(
+            &doc.docs.as_ref().unwrap().deck.as_ref().unwrap().slides[4],
+            SlideTheme::Paper,
+        )
+        .unwrap();
+        assert_eq!(plan.ink.len(), 2);
+        for ink in &plan.ink {
+            let bounds = ink.path.bounds();
+            assert!(f64::from(ink.x + bounds.left()) >= SIDES - 0.01);
+            assert!(f64::from(ink.x + bounds.right()) <= SIDES + WIDE + 0.01);
+            assert!(f64::from(ink.y + bounds.top()) >= TOP - 0.01);
+            assert!(f64::from(ink.y + bounds.bottom()) <= BOTTOM + 0.01);
+        }
+        doc.edit(&[json!({"op":"set_slide","id":"wrap","body":"row\n".repeat(260)})])
+            .unwrap();
+        assert!(
+            doc.render_slide("wrap", 1, SlideImageFormat::Png)
+                .unwrap_err()
+                .contains("does not fit")
+        );
+    }
+}

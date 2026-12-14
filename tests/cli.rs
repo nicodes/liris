@@ -14768,3 +14768,105 @@ fn docs_outline_previews_and_imports_as_one_guarded_edit() {
     docs(&["undo", PROJECT]);
     assert_eq!(docs(&["slides", PROJECT])["slides"], before["slides"]);
 }
+
+#[test]
+fn docs_render_slide_pins_hidden_slide_png_and_jpeg_outputs() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "add-slide",
+        PROJECT,
+        "hero",
+        "--title",
+        "Editable slide",
+        "--body",
+        "Body",
+        "--notes",
+        "Speaker only",
+        "--hidden",
+        "true",
+    ]);
+    let png = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "render-slide",
+                PROJECT,
+                "hero",
+                "-",
+                "--scale",
+                "2",
+                "--if-revision",
+                "1",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        png.status.success(),
+        "{}",
+        String::from_utf8_lossy(&png.stderr)
+    );
+    assert_eq!(&png.stdout[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(
+        u32::from_be_bytes(png.stdout[16..20].try_into().unwrap()),
+        1920
+    );
+    assert_eq!(
+        u32::from_be_bytes(png.stdout[20..24].try_into().unwrap()),
+        1080
+    );
+    let transparent = docs(&[
+        "render-slide",
+        PROJECT,
+        "hero",
+        "transparent.png",
+        "--transparent",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(transparent["transparent"], true);
+    let (_, _, rgba) = decode_rgba_png(&fs::read(workspace.0.join("transparent.png")).unwrap());
+    assert_eq!(rgba[3], 0);
+    let summary = docs(&["render-slide", PROJECT, "hero", "hero.JPEG"]);
+    assert_eq!(summary["format"], "jpeg");
+    assert_eq!(summary["revision"], 1);
+    let jpeg = fs::read(workspace.0.join("hero.JPEG")).unwrap();
+    assert_eq!(&jpeg[..3], b"\xff\xd8\xff");
+    for args in [
+        vec!["render-slide", PROJECT, "hero", "hero.JPEG"],
+        vec![
+            "render-slide",
+            PROJECT,
+            "hero",
+            "-",
+            "--format",
+            "jpeg",
+            "--transparent",
+        ],
+        vec![
+            "render-slide",
+            PROJECT,
+            "hero",
+            "bad.png",
+            "--if-revision",
+            "0",
+        ],
+        vec!["render-slide", PROJECT, "missing", "bad.png"],
+        vec!["render-slide", PROJECT, "hero", "bad.png", "--scale", "5"],
+        vec![
+            "render-slide",
+            PROJECT,
+            "hero",
+            "bad.png",
+            "--format",
+            "jpeg",
+        ],
+    ] {
+        workspace.workspace_fails("docs", &args);
+    }
+    assert_eq!(fs::read(workspace.0.join("hero.JPEG")).unwrap(), jpeg);
+    assert!(!workspace.0.join("bad.png").exists());
+    assert_eq!(docs(&["slides", PROJECT])["revision"], 1);
+}

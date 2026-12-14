@@ -1,16 +1,13 @@
 use std::fmt::Write as _;
 
 use super::{Palette, SlideLayout, open_xml};
-use crate::docs::slides::Slide;
+use crate::docs::slides::{
+    Slide,
+    artwork::{Artwork, BOTTOM, COLUMN_GAP, SIDES, TEXT_GAP, TOP, WIDE},
+};
 
 pub(super) const COLOR_MAP: &str = r#"<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>"#;
 const COLOR_OVERRIDE: &str = "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>";
-const SIDES: f64 = 76.8;
-const TOP: f64 = 67.2;
-const WIDE: f64 = 960.0 - SIDES * 2.0;
-const BOTTOM: f64 = 540.0 - TOP;
-const COLUMN_GAP: f64 = 38.4;
-const TEXT_GAP: f64 = 28.8;
 const MAX_PART_XML_BYTES: usize = 2 * 1024 * 1024;
 const RUN_OPEN: &str = "<a:p><a:r><a:t xml:space=\"preserve\">";
 const RUN_CLOSE: &str = "</a:t></a:r></a:p>";
@@ -76,48 +73,33 @@ fn common(
     slide: &Slide,
     for_layout: bool,
 ) -> Result<(), String> {
-    let reversed = matches!(layout, SlideLayout::Section | SlideLayout::TitleOnly);
-    let (bg, ink) = if reversed {
-        (palette.ink, palette.background)
-    } else {
-        (palette.background, palette.ink)
-    };
+    let artwork = Artwork::new(layout, palette);
     xml.push_str("<p:cSld name=\"");
     escape(xml, name)?;
     xml.push_str("\">");
-    background(xml, bg);
+    background(xml, artwork.background);
     start_tree(xml);
-    if matches!(layout, SlideLayout::Blank) {
+    if artwork.blank {
         xml.push_str("</p:spTree></p:cSld>");
         return Ok(());
     }
 
-    let big = matches!(layout, SlideLayout::Title | SlideLayout::Section);
-    let has_body = !matches!(layout, SlideLayout::TitleOnly);
     let title_style = BoxStyle {
-        color: ink,
+        color: artwork.ink,
         font: "Georgia",
-        size: if big { 72.96 } else { 51.84 },
+        size: artwork.title_size,
         leading: 104_000,
         bold: true,
     };
     let body_style = BoxStyle {
-        color: if matches!(layout, SlideLayout::Title) {
-            palette.accent
-        } else {
-            ink
-        },
+        color: artwork.body_ink,
         font: "Arial",
-        size: 25.44,
+        size: artwork.body_size,
         leading: 135_000,
         bold: false,
     };
-    let columns = matches!(layout, SlideLayout::TwoColumn);
-    let body_width = if columns {
-        (WIDE - COLUMN_GAP) * 0.5
-    } else {
-        WIDE
-    };
+    let columns = artwork.columns;
+    let body_width = artwork.body_width();
 
     let title_height = text_height(&slide.title, WIDE, title_style).max(title_style.size * 1.14);
     let body_height = text_height(&slide.body, body_width, body_style).max(if columns {
@@ -126,7 +108,7 @@ fn common(
         0.0
     });
     let draw_title = for_layout || !slide.title.is_empty();
-    let draw_body = has_body
+    let draw_body = artwork.has_body
         && (for_layout || !slide.body.is_empty() || (columns && !slide.secondary.is_empty()));
     let gap = if draw_title && draw_body {
         TEXT_GAP
@@ -142,17 +124,13 @@ fn common(
     } else {
         0.0
     };
-    let vertical = matches!(
-        layout,
-        SlideLayout::Title | SlideLayout::Section | SlideLayout::TitleOnly
-    );
     let body_height = if draw_body {
         body_height.max(body_style.size * 1.4)
     } else {
         0.0
     };
     let total = title_height + gap + body_height;
-    let top = if vertical {
+    let top = if artwork.centered {
         ((540.0 - total) * 0.5).max(TOP)
     } else {
         TOP

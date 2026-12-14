@@ -8321,3 +8321,75 @@ fn studio_docs_outline_preview_matches_guarded_apply() {
         }
     }
 }
+
+#[test]
+fn studio_renders_pinned_slide_images_with_cli_parity() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"add_slide","id":"intro","title":"Morning","notes":"Private note","hidden":true}
+    ]})).assert_status(200);
+    for (ext, format, media) in [("png", "png", "image/png"), ("jpg", "jpeg", "image/jpeg")] {
+        let response = studio.get(&format!("/slide.{ext}?revision=1&id=intro"));
+        response.assert_status(200);
+        assert!(response.headers.contains(&format!("content-type: {media}")));
+        assert!(response.headers.contains(&format!("-slide.{ext}")));
+        let cli = workspace
+            .liris()
+            .args([
+                "docs",
+                "render-slide",
+                "main.json",
+                "intro",
+                "-",
+                "--format",
+                format,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(response.body, cli.stdout);
+    }
+    let transparent = studio.get("/slide.png?revision=1&id=intro&transparent=true");
+    transparent.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args([
+            "docs",
+            "render-slide",
+            "main.json",
+            "intro",
+            "-",
+            "--transparent",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(transparent.body, cli.stdout);
+    studio
+        .get("/slide.jpg?revision=1&id=intro&transparent=true")
+        .assert_status(400);
+    studio
+        .get("/slide.png?revision=0&id=intro")
+        .assert_status(409);
+    studio.get("/slide.jpg?revision=1").assert_status(400);
+    studio
+        .get("/slide.png?revision=1&id=intro&scale=0")
+        .assert_status(400);
+    studio
+        .get("/slide.png?revision=1&id=intro&id=intro")
+        .assert_status(400);
+    studio
+        .get("/slide.png?revision=1&id=missing")
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+}

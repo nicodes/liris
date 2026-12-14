@@ -3,7 +3,7 @@ use std::io::Write as _;
 
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use super::{Document, SlideLayout, SlideTheme};
+use super::{Document, SlideLayout, artwork::Palette};
 use crate::bounded_output::LimitedOutput;
 
 mod art;
@@ -65,38 +65,6 @@ impl SlideLayout {
             Self::TwoColumn => "Two Column",
             Self::TitleOnly => "Title Only",
             Self::Blank => "Blank",
-        }
-    }
-}
-
-struct Palette {
-    name: &'static str,
-    background: &'static str,
-    ink: &'static str,
-    accent: &'static str,
-}
-
-impl From<SlideTheme> for Palette {
-    fn from(value: SlideTheme) -> Self {
-        match value {
-            SlideTheme::Paper => Self {
-                name: "Paper",
-                background: "F7F1E5",
-                ink: "26263F",
-                accent: "754A42",
-            },
-            SlideTheme::Midnight => Self {
-                name: "Midnight",
-                background: "171D32",
-                ink: "F5F6FF",
-                accent: "A5B8FF",
-            },
-            SlideTheme::Citrus => Self {
-                name: "Citrus",
-                background: "F1F5A9",
-                ink: "1F3022",
-                accent: "4D6943",
-            },
         }
     }
 }

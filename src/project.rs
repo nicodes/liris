@@ -100,6 +100,25 @@ impl Snapshot {
         Ok(obj.len())
     }
 
+    /// Writes a single slide image without replacing an existing file.
+    pub fn write_slide(
+        &self,
+        path: &Path,
+        id: &str,
+        scale: u32,
+        format: crate::SlideImageFormat,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let image = self
+            .document
+            .render_slide(id, scale, format)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &image, false)?;
+        Ok(image.len())
+    }
+
     /// Writes an editable PowerPoint presentation without replacing an existing file.
     pub fn write_pptx(&self, path: &Path, visible: bool) -> Result<usize, ProjectError> {
         if optional_metadata(path)?.is_some() {

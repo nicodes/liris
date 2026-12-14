@@ -12951,11 +12951,16 @@ function slideArtwork(slide,theme,thumbnail=false) {
 }
 
 const slidesPptxType='application/vnd.openxmlformats-officedocument.presentationml.presentation'
-let slidesExportRequest, slidesExportMessage=''
+let slidesExportRequest, slidesExportMessage='', slidesExportView='pptx', slidesExportOpener
+let slideRender, slideRenderMessage=''
 function slidesExportDialog() {
-  return `<dialog id="slides-export-dialog" aria-labelledby="slides-export-title" aria-describedby="slides-export-help">
-    <h2 id="slides-export-title">Export PowerPoint</h2>
-    <div class="slides-export-body">
+  return `<dialog id="slides-export-dialog" aria-labelledby="slides-export-title">
+    <h2 id="slides-export-title">Export slides</h2>
+    <div class="slides-export-tabs" role="group" aria-label="Slide export type">
+      <button id="slides-export-powerpoint" type="button" aria-pressed="true">PowerPoint</button>
+      <button id="slides-export-image" type="button" aria-pressed="false">Slide image</button>
+    </div>
+    <div class="slides-export-body" id="slides-export-pptx-panel">
       <p id="slides-export-help">Download an editable .pptx from the saved deck. The export uses the saved text fields for each slide’s layout.</p>
       <section class="slides-export-option" aria-labelledby="slides-export-visible-title">
         <h3 id="slides-export-visible-title">Visible slides</h3>
@@ -12970,8 +12975,214 @@ function slidesExportDialog() {
       <p id="slides-export-availability" class="muted" hidden></p>
       <p id="slides-export-status" role="status" hidden></p>
     </div>
-    <footer class="slides-export-footer"><button id="slides-export-close" type="button">Close</button></footer>
+    ${slideRenderPanel()}
+    <footer class="slides-export-footer"><button id="slides-export-close" type="button">Close</button>
+      <button class="cta" id="slide-render-save" type="button" hidden disabled>${icon('download')}Download image</button>
+    </footer>
   </dialog>`
+}
+
+function slideRenderPanel() {
+  return `<div class="slides-export-body" id="slide-render-panel" hidden>
+    <p id="slide-render-title"></p>
+    <p class="muted" id="slide-render-scope">Renders the saved text for the current layout. Speaker notes are omitted.</p>
+    <p id="slide-render-hidden" class="slide-render-warning" hidden>This slide is hidden in the deck and will be included in the image.</p>
+    <div class="slide-render-controls">
+      <label>Format<select id="slide-render-format"><option value="png">PNG</option><option value="jpeg">JPEG</option></select></label>
+      <label>Scale<select id="slide-render-scale"><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option></select></label>
+      <output id="slide-render-dimensions" aria-label="Image dimensions"></output>
+    </div>
+    <label class="slide-render-background" id="slide-render-background"><input type="checkbox" id="slide-render-transparent"> Transparent background</label>
+    <figure id="slide-render-preview" aria-label="Rendered slide preview">
+      <img id="slide-render-image" alt="Rendered slide" hidden>
+      <span id="slide-render-placeholder">Preview appears here</span>
+    </figure>
+    <div class="slide-render-feedback">
+      <p id="slide-render-status" role="status" hidden></p>
+      <button type="button" id="slide-render-refresh">Refresh preview</button>
+    </div>
+  </div>`
+}
+
+function clearSlideRender() {
+  slideRender?.controller.abort()
+  if (slideRender?.url) URL.revokeObjectURL(slideRender.url)
+  slideRender=undefined
+  const image=$('#slide-render-image')
+  if (image) {
+    image.hidden=true
+    image.removeAttribute('src')
+  }
+}
+
+function syncSlideRender() {
+  const active=slidesExportView==='image' && $('#slides-export-dialog').open
+  if (!active) return
+  const slide=savedSlide(), dimensions=$('#slide-render-dimensions'), scale=Number($('#slide-render-scale').value)
+  if (slideRender && (slideRender.id!==slide?.id || slideRender.revision!==doc.revision)) {
+    clearSlideRender()
+    slideRenderMessage='The saved slide or selection changed. Refresh the preview.'
+  }
+  const scope=$('#slide-render-scope')
+  scope.textContent=slideDrafts.has(slide?.id)?'Renders the saved layout and text. Unsaved changes and speaker notes are omitted.':
+    'Renders the saved text for the current layout. Speaker notes are omitted.'
+  $('#slide-render-title').textContent=slide ? slideLabel(slide,deckSlides().indexOf(slide)) : 'No slide selected'
+  $('#slide-render-hidden').hidden=!slide?.hidden
+  const png=$('#slide-render-format').value==='png'
+  $('#slide-render-background').hidden=!png
+  $('#slide-render-transparent').disabled=!png
+  $('#slide-render-preview').classList.toggle('transparent',png && $('#slide-render-transparent').checked)
+  dimensions.textContent=`${960*scale} × ${540*scale} px`
+  $('#slide-render-placeholder').hidden=Boolean(slideRender?.blob)
+  const status=$('#slide-render-status')
+  status.textContent=slideRenderMessage
+  status.hidden=!slideRenderMessage
+  $('#slide-render-save').disabled=!slideRender?.blob || Boolean(slideRender.checking)
+  $('#slide-render-refresh').disabled=!slide || Boolean(slideRender?.loading || slideRender?.checking)
+}
+
+function waitForSlideRender(signal,delay) {
+  return new Promise(resolve=>{
+    if (signal.aborted) {resolve();return}
+    const done=()=>{
+      clearTimeout(timer)
+      signal.removeEventListener('abort',done)
+      resolve()
+    }
+    const timer=setTimeout(done,delay)
+    signal.addEventListener('abort',done,{once:true})
+  })
+}
+
+async function requestSlideRender(url,render) {
+  const signal=render.controller.signal, backoff=[150,300,600,1200,1800,2400]
+  for (let attempt=0; slideRender===render && !signal.aborted; attempt++) {
+    const response=await fetch(url,{signal})
+    if (response.status!==503 || attempt===backoff.length) return response
+    await response.body?.cancel()
+    if (slideRender!==render || signal.aborted) return null
+    slideRenderMessage='Waiting for the render queue…'
+    syncSlideRender()
+    await waitForSlideRender(signal,backoff[attempt])
+  }
+  return null
+}
+
+async function loadSlideRender(refresh=false) {
+  const dialog=$('#slides-export-dialog')
+  if (!dialog.open || slidesExportView!=='image' || mode!=='docs' || docsView!=='slides') return
+  const slide=savedSlide()
+  clearSlideRender()
+  if (!slide) {syncSlideRender();return}
+  const format=$('#slide-render-format').value, scale=Number($('#slide-render-scale').value), ext=format==='jpeg'?'jpg':'png'
+  const controller=new AbortController()
+  const render={controller,id:slide.id,revision:doc.revision,loading:true}
+  slideRender=render
+  slideRenderMessage='Rendering preview…'
+  syncSlideRender()
+  try {
+    if (!refresh) await waitForSlideRender(controller.signal,180)
+    if (slideRender!==render || controller.signal.aborted) return
+    if (refresh) {
+      const current=await readState()
+      if (slideRender!==render) return
+      render.revision=current.next.revision
+      if (current.next.revision>=doc.revision) acceptState(current)
+    }
+    if (slideRender!==render || render.revision!==doc.revision || savedSlide()?.id!==render.id) return
+    const query=new URLSearchParams({revision:render.revision,id:render.id,scale})
+    if (format==='png' && $('#slide-render-transparent').checked) query.set('transparent','true')
+    const response=await requestSlideRender(projectPrefix+'/slide.'+ext+'?'+query,render)
+    if (!response || slideRender!==render || controller.signal.aborted) return
+    if (!response.ok) {
+      const data=await response.json().catch(()=>null)
+      throw Error(response.status===409?'The deck changed. Refresh the preview to use the latest revision.':
+        (data?.error || `Could not render slide (HTTP ${response.status}).`))
+    }
+    const blob=await response.blob()
+    if (slideRender!==render || controller.signal.aborted || savedSlide()?.id!==render.id || doc.revision!==render.revision) return
+    if (!blob.size || blob.type.split(';')[0]!=='image/'+format) throw Error('Studio did not return a slide image.')
+    const disposition=response.headers.get('Content-Disposition') ?? ''
+    render.filename=new RegExp('filename="([a-z0-9][a-z0-9._-]*[.]'+ext+')"','i').exec(disposition)?.[1]
+      || project.filename.replace(/\.[^.]+$/,'')+'-'+render.id+'.'+ext
+    render.url=URL.createObjectURL(blob)
+    const image=$('#slide-render-image')
+    image.src=render.url
+    await image.decode()
+    if (slideRender!==render || controller.signal.aborted) return
+    if (image.naturalWidth!==960*scale || image.naturalHeight!==540*scale) throw Error('Studio returned unexpected image dimensions.')
+    render.blob=blob
+    image.hidden=false
+    slideRenderMessage=''
+  } catch(error) {
+    if (slideRender===render && !controller.signal.aborted) {
+      if (render.url) URL.revokeObjectURL(render.url)
+      render.url=undefined
+      $('#slide-render-image').removeAttribute('src')
+      slideRenderMessage=error.message || 'Could not render the preview.'
+    }
+  } finally {
+    if (slideRender===render) {
+      render.loading=false
+      syncSlideRender()
+    }
+  }
+}
+
+async function saveSlideRender() {
+  const render=slideRender
+  if (!render?.blob || render.checking || doc.revision!==render.revision || savedSlide()?.id!==render.id) return
+  render.checking=true
+  slideRenderMessage='Checking saved revision…'
+  syncSlideRender()
+  try {
+    const current=await readState(stateTag)
+    if (slideRender!==render || render.controller.signal.aborted) return
+    if (current && current.next.revision!==render.revision) {
+      clearSlideRender()
+      slideRenderMessage='The deck changed. Refresh the preview before downloading.'
+      if (current.next.revision>doc.revision) acceptState(current)
+      syncSlideRender()
+      return
+    }
+    if (document.querySelector('#slides-export-dialog').open && slidesExportView==='image' &&
+        savedSlide()?.id===render.id && doc.revision===render.revision) {
+      saveDownload(render.blob,render.filename)
+      slideRenderMessage='Download started.'
+    }
+  } catch(error) {
+    if (slideRender===render) slideRenderMessage=error.message || 'Could not check the project revision.'
+  } finally {
+    if (slideRender===render) {
+      render.checking=false
+      syncSlideRender()
+    }
+  }
+}
+
+function setSlidesExportView(view) {
+  if (view!=='image') clearSlideRender()
+  if (view!=='pptx') {
+    slidesExportRequest?.abort()
+    slidesExportRequest=undefined
+    slidesExportMessage=''
+  }
+  slidesExportView=view
+  syncSlidesExport()
+  if (view==='image') loadSlideRender()
+}
+
+function openSlidesExport(opener,view) {
+  const dialog=$('#slides-export-dialog')
+  if (!deckSlides().length || dialog.open) return
+  slidesExportMessage=''
+  slideRenderMessage=''
+  slidesExportOpener=opener
+  dialog.showModal()
+  setSlidesExportView(view)
+  const first=view==='image'?$('#slide-render-format'):$('#slides-export-visible')
+  if (first.disabled) $('#slides-export-close').focus()
+  else first.focus()
 }
 
 function syncSlidesExport() {
@@ -12980,7 +13191,7 @@ function syncSlidesExport() {
   if (!trigger) return
   const status=$('#slides-export-status'), availability=$('#slides-export-availability')
   trigger.disabled=!deck.length
-  trigger.title=deck.length?'Export PowerPoint':'Add a slide to export PowerPoint'
+  trigger.title=deck.length?'Export slides':'Add a slide to export PowerPoint'
   $('#slides-export-visible').disabled=running || !visible
   $('#slides-export-full').disabled=running || !deck.length
   $('#slides-export-close').textContent=running?'Cancel download':'Close'
@@ -12988,9 +13199,18 @@ function syncSlidesExport() {
   availability.hidden=visible
   status.textContent=slidesExportMessage
   status.hidden=!slidesExportMessage
+  const image=slidesExportView==='image'
+  $('#slides-export-powerpoint').setAttribute('aria-pressed',String(!image))
+  $('#slides-export-image').setAttribute('aria-pressed',String(image))
+  $('#slides-export-image').disabled=!savedSlide()
+  $('#slides-export-pptx-panel').hidden=image
+  $('#slide-render-panel').hidden=!image
+  $('#slide-render-save').hidden=!image
+  syncSlideRender()
 }
 
 function closeSlidesExport() {
+  clearSlideRender()
   slidesExportRequest?.abort()
   slidesExportRequest=undefined
   const dialog=$('#slides-export-dialog')
@@ -13036,21 +13256,25 @@ async function downloadSlidesPptx(visible) {
 
 function setupSlidesExport() {
   const dialog=$('#slides-export-dialog')
-  $('#slides-export').addEventListener('click',()=>{
-    if (!deckSlides().length || dialog.open) return
-    slidesExportMessage=''
-    syncSlidesExport()
-    dialog.showModal()
-    const first=$('#slides-export-visible')
-    if (first.disabled) $('#slides-export-close').focus()
-    else first.focus()
-  })
+  $('#slides-export').addEventListener('click',event=>openSlidesExport(event.currentTarget,'pptx'))
+  $('#slides-export-powerpoint').addEventListener('click',()=>setSlidesExportView('pptx'))
+  $('#slides-export-image').addEventListener('click',()=>setSlidesExportView('image'))
+  $('#slide-render-format').addEventListener('change',()=>loadSlideRender())
+  $('#slide-render-scale').addEventListener('change',()=>loadSlideRender())
+  $('#slide-render-transparent').addEventListener('input',()=>loadSlideRender())
+  $('#slide-render-refresh').addEventListener('click',()=>loadSlideRender(true))
+  $('#slide-render-save').addEventListener('click',saveSlideRender)
   $('#slides-export-visible').addEventListener('click',()=>downloadSlidesPptx(true))
   $('#slides-export-full').addEventListener('click',()=>downloadSlidesPptx(false))
   $('#slides-export-close').addEventListener('click',closeSlidesExport)
   dialog.addEventListener('cancel',event=>{event.preventDefault();closeSlidesExport()})
   dialog.addEventListener('close',()=>{
-    if (mode==='docs' && docsView==='slides') $('#slides-export')?.focus()
+    if (mode==='docs' && docsView==='slides') {
+      const opener=slidesExportOpener?.isConnected?slidesExportOpener:document.getElementById(slidesExportOpener?.id)
+      const focus=opener ?? $('#slides-export')
+      focus?.focus({preventScroll:true})
+    }
+    slidesExportOpener=undefined
   })
 }
 
@@ -13380,7 +13604,7 @@ function slidesStage() {
       <button id="slides-outline-open" type="button" aria-haspopup="dialog">From outline…</button>
       <label for="slides-theme">Theme</label><select id="slides-theme">${Object.entries(slideThemes).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select>
       <span class="spacer"></span>
-      <button id="slides-export" type="button" aria-haspopup="dialog" aria-label="Export PowerPoint" title="Export PowerPoint">${icon('download')}<span>Export</span></button>
+      <button id="slides-export" type="button" aria-haspopup="dialog" aria-label="Export slides" title="Export slides">${icon('download')}<span>Export</span></button>
       <button id="slides-present" type="button" class="cta">${icon('play')}Present</button>
     </header>
     <p id="slides-status" role="status" hidden></p>
@@ -13455,6 +13679,7 @@ function slideEditor(saved,index,total) {
       <button type="button" id="slide-up" aria-label="Move slide earlier" title="Move slide earlier" ${index<=0||slideBusy?'disabled':''}>Earlier</button>
       <button type="button" id="slide-down" aria-label="Move slide later" title="Move slide later" ${index>=total-1||slideBusy?'disabled':''}>Later</button>
       <button type="button" id="slide-remove">Remove…</button>
+      <button type="button" id="slide-export-image" aria-haspopup="dialog">Export image…</button>
     </div>
   </form>`
 }
@@ -13609,6 +13834,8 @@ function setupSlides() {
       applySlide({op:'add_slide',id,layout:slides.length?'content':'title'},doc.revision,()=>{slideId=id}).then(()=>$('#slide-title')?.focus())
     } else if (['slides-outline-open','slides-outline-empty'].includes(button.id)) {
       openSlideOutline(button)
+    } else if (saved && button.id==='slide-export-image') {
+      openSlidesExport(button,'image')
     } else if (button.id==='slides-present') {
       const visible=slides.filter(item=>!item.hidden)
       if (!visible.length) return
@@ -17580,6 +17807,9 @@ function cliCommands(cli, filePath, shell) {
       command('add-slide',nextSlideId(),'--title','A new slide',...revision),
       ...(slide?[command('set-slide',slide.id,'--notes','Speaker notes',...revision),
         command('duplicate-slide',slide.id,nextSlideId(),...revision),
+        command('render-slide',slide.id,'slide.png','--scale',$('#slide-render-scale').value,
+          ...($('#slide-render-transparent').checked?['--transparent']:[]),...revision),
+        command('render-slide',slide.id,'slide.jpg','--format','jpeg','--scale',$('#slide-render-scale').value,...revision),
         command('move-slide',slide.id,'0',...revision),
         command('remove-slide',slide.id,...revision)]:[]),
       command('set-slide-theme','midnight',...revision),

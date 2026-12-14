@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0cc2dccedaea1f3af30af1409e84b003152aadc7bf65f784c68eaa154a796d52 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2311ebfe866c322b7b6db4a7d6e6e63c95b44bfceacc244c116118d8fd7c0a36 -->
 
 # Liris
 
@@ -1529,6 +1529,19 @@ Preview returns the project revision and proposed slide IDs, titles and body tex
 Automatic mode looks for Markdown headings with one to six `#` characters followed by a space or the end of a line. Each heading starts a slide. Text before the first heading is skipped. List items become plain lines. If there are no headings, the importer uses the text outline format.
 
 In a text outline, each unindented line starts a slide. Indent body lines with a tab or at least two spaces. Use `--format text` to treat heading markers literally. Blank lines are ignored.
+
+### Save a slide as an image
+
+Select a slide in **Docs → Slides** and choose **Export → Slide image**. Preview the saved slide, choose PNG or JPEG and download the result. Speaker notes stay out of the image. You can export a hidden slide by selecting it explicitly.
+
+```sh
+liris docs render-slide trails.json intro opening.png --scale 2 --if-revision 9
+liris docs render-slide trails.json kit supplies.jpg
+liris docs render-slide trails.json intro overlay.png --transparent
+liris docs render-slide trails.json intro - --format png > title-slide.png
+```
+
+Use `--scale` from 1 to 4 for output from 960 × 540 to 3840 × 2160 pixels. The filename selects the format. Standard output defaults to PNG. Use `--transparent` on PNG to omit the background for overlays. JPEG uses quality 90. The CLI and Studio use the same renderer with bundled DejaVu fonts. Line breaks and letter spacing can differ from the browser editor and PowerPoint. Shorten text that cannot fit or choose characters the export fonts support.
 
 ### Export a PowerPoint presentation
 

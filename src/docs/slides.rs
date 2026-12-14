@@ -6,11 +6,14 @@ use serde_json::{Value, json};
 use super::{Document, valid_layer_id};
 use crate::present;
 
+mod artwork;
 mod outline;
 mod pptx;
+mod render;
 pub use outline::OUTLINE_MAX_BYTES;
 pub(crate) use outline::OutlineImport;
 pub use pptx::{PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES};
+pub use render::{SLIDE_IMAGE_MAX_SCALE, SlideImageFormat};
 
 pub const MAX_SLIDES: usize = 512;
 pub const MAX_SLIDE_TITLE_BYTES: usize = 1024;

@@ -22,7 +22,8 @@ use inline::{
 pub(crate) use inline::{Marks, Run};
 pub use slides::{
     MAX_DECK_TEXT_BYTES, MAX_SLIDE_FIELD_BYTES, MAX_SLIDE_TITLE_BYTES, MAX_SLIDES,
-    OUTLINE_MAX_BYTES, PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES,
+    OUTLINE_MAX_BYTES, PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES, SLIDE_IMAGE_MAX_SCALE,
+    SlideImageFormat,
 };
 pub(crate) use slides::{OutlineImport, SlidePatch, SlideTheme};
 

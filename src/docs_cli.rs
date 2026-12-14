@@ -22,6 +22,7 @@ pub(super) const VERBS: &[&str] = &[
     "remove-paragraph",
     "slides",
     "export-slides",
+    "render-slide",
     "preview-outline",
     "import-outline",
     "add-slide",
@@ -768,4 +769,86 @@ pub(crate) fn preview_outline(
 pub(super) fn outline_preview_args(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
     let input = outline_input(args)?;
     preview_outline(snapshot, &input.text, input.format, input.after)
+}
+
+pub(super) fn slide_render_help() -> Value {
+    json!({
+        "routes":["GET [PROJECT_PREFIX]/slide.png?revision=N&id=ID[&scale=N][&transparent=true|false]","GET [PROJECT_PREFIX]/slide.jpg?revision=N&id=ID[&scale=N]"],
+        "formats":["png","jpeg"],"base_dimensions":[960,540],"maximum_scale":liris::SLIDE_IMAGE_MAX_SCALE,"default_scale":1,"jpeg_quality":liris::JPEG_DEFAULT_QUALITY,
+        "scope":"Renders one slide by ID, including hidden slides when named explicitly. Uses text in the active layout and omits speaker notes.",
+        "output":"Infer PNG or JPEG from .png, .jpg or .jpeg, or use --format for stdout. Stdout defaults to PNG. Use --transparent for PNG with no slide background. File output refuses existing destinations.",
+        "file_response":["revision","id","output","bytes","format","scale","transparent"]
+    })
+}
+
+pub(crate) fn slide_scale(raw: &str) -> Result<u32> {
+    match raw {
+        "1" => Ok(1),
+        "2" => Ok(2),
+        "3" => Ok(3),
+        "4" => Ok(4),
+        _ => Err("Slide scale must be 1, 2, 3 or 4".into()),
+    }
+}
+
+pub(super) fn render_slide(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    use liris::SlideImageFormat::{Jpeg, Png, TransparentPng};
+
+    let [id, target, flags @ ..] = args else {
+        return Err("Expected slide ID and OUTPUT.png, OUTPUT.jpg or -".into());
+    };
+    let mut format = None;
+    let mut scale = None;
+    let mut transparent = false;
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        match flag.as_str() {
+            "--format" if format.is_none() => {
+                format = Some(match flags.next().map(String::as_str) {
+                    Some("png") => Png,
+                    Some("jpeg") => Jpeg,
+                    _ => return Err("--format requires png or jpeg".into()),
+                })
+            }
+            "--scale" if scale.is_none() => {
+                scale = Some(slide_scale(flags.next().ok_or("Missing --scale value")?)?)
+            }
+            "--transparent" if !transparent => transparent = true,
+            flag => return Err(format!("Unknown or repeated slide render option {flag}")),
+        }
+    }
+    let scale = scale.unwrap_or(1);
+    let path = Path::new(target);
+    let chosen = if target == "-" {
+        format.unwrap_or(Png)
+    } else {
+        let inferred = match path.extension() {
+            Some(ext) if ext.eq_ignore_ascii_case("png") => Png,
+            Some(ext) if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") => {
+                Jpeg
+            }
+            _ => return Err("Expected a .png, .jpg or .jpeg output path".into()),
+        };
+        if let Some(explicit) = format
+            && !matches!((explicit, &inferred), (Png, Png) | (Jpeg, Jpeg))
+        {
+            return Err("--format conflicts with the output extension".into());
+        }
+        inferred
+    };
+    let (format, name) = match (chosen, transparent) {
+        (Jpeg, true) => return Err("--transparent is only available for PNG".into()),
+        (Jpeg, false) => (Jpeg, "jpeg"),
+        (_, true) => (TransparentPng, "png"),
+        (_, false) => (Png, "png"),
+    };
+    if target == "-" {
+        return crate::write_binary_stdout(&snapshot.document.render_slide(id, scale, format)?);
+    }
+    let bytes = snapshot
+        .write_slide(path, id, scale, format)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"id":id,"output":target,"bytes":bytes,"scale":scale,"format":name,"transparent":transparent}),
+    ))
 }
