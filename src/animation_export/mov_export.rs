@@ -193,7 +193,7 @@ fn output_error(error: std::io::Error) -> String {
 
 // Continued-fraction approximation bounded to a million ticks per video
 // frame. The resulting numerator is at most 240 million for a valid timeline.
-fn frame_rate(fps: f64) -> (u32, u32) {
+pub(crate) fn frame_rate(fps: f64) -> (u32, u32) {
     const MAX_DEN: u64 = 1_000_000;
     let mut older = (0_u64, 1_u64);
     let mut current = (1_u64, 0_u64);

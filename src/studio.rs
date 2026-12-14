@@ -375,6 +375,10 @@ pub(super) fn help() -> Value {
         "route":"GET [PROJECT_PREFIX]/video-lanes[?revision=N]",
         "scope":crate::video::lanes_help()
     });
+    help["otio_export"] = json!({
+        "route":"GET [PROJECT_PREFIX]/export.otio.zip?revision=N",
+        "scope":crate::video::otio_help()
+    });
     help["quicktime_export"] = quicktime_help();
     help["quicktime_placement"] = json!({
         "route":"POST [PROJECT_PREFIX]/place-mov?revision=N&id=ID[&start=N][&from=N][&to=N][&silent=true]",
@@ -822,6 +826,34 @@ impl Studio {
         let filename = export_filename(&info.filename, sheet_suffix, extension);
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(media, body, &filename)
+    }
+
+    fn export_otio(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        slot: OwnedSemaphorePermit,
+        cancelled: &AtomicBool,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = snapshot
+            .document
+            .export_otio_cancellable(|| cancelled.load(Ordering::Relaxed))
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            crate::video::OTIO_MEDIA_TYPE,
+            body,
+            &export_filename(&info.filename, None, ".otio.zip"),
+        )
     }
 
     fn export_ora(
@@ -2468,6 +2500,21 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     })?;
                 return blocking(move || studio.mesh(project.as_deref(), revision, obj, slot))
                     .await;
+            }
+            if endpoint == "export.otio.zip" {
+                let revision = required_revision(parts.uri.query(), "OpenTimelineIO export")?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    studio.export_otio(project.as_deref(), revision, slot, &cancelled)
+                })
+                .await;
             }
             if endpoint == "export.ora" {
                 let revision = required_revision(parts.uri.query(), "OpenRaster export")?;

@@ -131,6 +131,6 @@ mod tests {
     #[test]
     fn refuses_encoder_output_above_the_byte_budget() {
         let error = encode_jpeg(8, 8, vec![255; 8 * 8 * 4], 100, 64).unwrap_err();
-        assert!(error.contains("encoded JPEG exceeds 32 MiB"), "{error}");
+        assert!(error.contains("encoded JPEG exceeds 64 bytes"), "{error}");
     }
 }

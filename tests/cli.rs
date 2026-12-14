@@ -10386,3 +10386,114 @@ fn video_span_preview_matches_committed_linked_offsets_without_writing() {
         );
     }
 }
+
+#[test]
+fn video_export_otio_packages_full_sources_without_overwriting_or_editing() {
+    use std::io::Read;
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let source = workspace.0.join("frames");
+    fs::create_dir(&source).unwrap();
+    for frame in 0..4 {
+        fs::write(
+            source.join(format!("take{frame}.png")),
+            support::photo_png([frame * 60, 20, 90, 255]),
+        )
+        .unwrap();
+    }
+    video(&["new", PROJECT, "--width", "2", "--height", "2"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "8"]);
+    video(&["place-sequence", PROJECT, "first", "frames", "--start", "1"]);
+    video(&[
+        "place-sequence",
+        PROJECT,
+        "second",
+        "frames",
+        "--start",
+        "4",
+    ]);
+    video(&["set-span", PROJECT, "first", "--start", "2", "--end", "4"]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", PROJECT, "tone", "tone.wav", "--start", "8000"],
+    );
+    let help = video(&["describe", "export-otio"]);
+    assert_eq!(help["opentimelineio"]["maximum_bytes"], 64 * 1024 * 1024);
+    assert_eq!(help["options"][0]["name"], "--if-revision");
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let report = video(&["export-otio", PROJECT, "cut.otio.zip", "--if-revision", "5"]);
+    assert_eq!(report["format"], "otio");
+    assert_eq!(report["revision"], 5);
+    let bytes = fs::read(workspace.0.join("cut.otio.zip")).unwrap();
+    assert_eq!(report["bytes"], bytes.len());
+    let output = workspace
+        .workspace_command("video", &["export-otio", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, bytes);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut names: Vec<_> = zip.file_names().map(Result::unwrap).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["media/audio-1.wav", "media/clip-1.mov", "timeline.otio"]
+    );
+    let manifest: Value = serde_json::from_reader(zip.by_name("timeline.otio").unwrap()).unwrap();
+    assert_eq!(manifest["OTIO_SCHEMA"], "Timeline.1");
+    let tracks = manifest["tracks"]["children"].as_array().unwrap();
+    assert_eq!(tracks.len(), 2);
+    let clips: Vec<_> = tracks[0]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|child| child["OTIO_SCHEMA"] == "Clip.2")
+        .collect();
+    assert_eq!(clips.len(), 2);
+    assert_eq!(
+        clips[0]["source_range"]["start_time"]["value"].as_f64(),
+        Some(1.0)
+    );
+    let media = &clips[0]["media_references"]["DEFAULT_MEDIA"];
+    assert_eq!(media["target_url"], "media/clip-1.mov");
+    assert_eq!(
+        media["available_range"]["duration"]["value"].as_f64(),
+        Some(4.0)
+    );
+    let mut wav = Vec::new();
+    zip.by_name("media/audio-1.wav")
+        .unwrap()
+        .read_to_end(&mut wav)
+        .unwrap();
+    assert_eq!(wav, support::pulse_wav(2, 48_000));
+    let mut mov = Vec::new();
+    zip.by_name("media/clip-1.mov")
+        .unwrap()
+        .read_to_end(&mut mov)
+        .unwrap();
+    assert_eq!(support::mov_tracks(&mov), [(*b"vide", *b"jpeg")]);
+    for args in [
+        &["export-otio", PROJECT, "cut.otio.zip"][..],
+        &["export-otio", PROJECT, "stale.zip", "--if-revision", "4"],
+        &["export-otio", PROJECT, "wrong.otio"],
+    ] {
+        workspace.workspace_fails("video", args);
+    }
+    workspace.fails(&["export-otio", PROJECT, "-"]);
+    assert!(!workspace.0.join("stale.zip").exists());
+    assert!(!workspace.0.join("wrong.otio").exists());
+    assert_eq!(fs::read(workspace.0.join("cut.otio.zip")).unwrap(), bytes);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    video(&["set-key", PROJECT, "first", "--frame", "2", "--x", "1"]);
+    let unsupported = fs::read(&path).unwrap();
+    workspace.workspace_fails("video", &["export-otio", PROJECT, "unsupported.zip"]);
+    assert!(!workspace.0.join("unsupported.zip").exists());
+    assert_eq!(fs::read(path).unwrap(), unsupported);
+}

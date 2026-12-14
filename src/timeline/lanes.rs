@@ -7,34 +7,38 @@ use super::{LayerSpan, layer_sequence};
 use crate::Document;
 
 #[derive(Serialize)]
-struct VideoLane<'a> {
-    lane: usize,
-    id: &'a str,
-    start: u32,
-    end: u32,
+pub(crate) struct VideoLane<'a> {
+    pub(crate) lane: usize,
+    pub(crate) id: &'a str,
+    pub(crate) start: u32,
+    pub(crate) end: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    source_in: Option<u32>,
+    pub(crate) source_in: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    source_out: Option<u32>,
-    locked: bool,
-    visible: bool,
+    pub(crate) source_out: Option<u32>,
+    pub(crate) locked: bool,
+    pub(crate) visible: bool,
 }
 
 impl Document {
     /// Projects the current timeline into compact picture and audio lanes without editing it.
     pub fn video_lanes(&self) -> Result<Value, String> {
         let timeline = self.require_timeline()?;
+        let video = self.video_lane_items()?;
+        let audio = self.audio_lane_items(&video, timeline.fps)?;
+        Ok(json!({
+            "frames":timeline.frames,"fps":timeline.fps,
+            "sample_rate":self.audio.as_ref().map(|audio| audio.sample_rate),
+            "video":video,"audio":audio,
+        }))
+    }
+
+    pub(crate) fn video_lane_items(&self) -> Result<Vec<VideoLane<'_>>, String> {
         let mut coverage = Coverage::default();
         let mut video = Vec::new();
-        let mut linked_spans = HashMap::new();
-        let has_links = self.has_audio_links();
-
         for layer in &self.layers {
             let Some(span) = layer.span else { continue };
             let lane = coverage.assign(span);
-            if has_links {
-                linked_spans.insert(layer.id.as_str(), span);
-            }
             let (source_in, source_out) = if let Some(sequence) = layer_sequence(layer) {
                 let source_in = sequence.index_at(span.start).ok_or_else(|| {
                     format!(
@@ -64,17 +68,34 @@ impl Document {
             });
         }
         video.sort_unstable_by_key(|item| (item.lane, item.start));
-        let (audio, sample_rate) = if let Some(audio) = &self.audio {
-            (
-                audio.video_lanes(timeline.fps, &linked_spans)?,
-                Some(audio.sample_rate),
-            )
-        } else {
-            (Vec::new(), None)
+        Ok(video)
+    }
+
+    pub(crate) fn audio_lane_items<'a>(
+        &'a self,
+        video: &[VideoLane<'a>],
+        fps: f64,
+    ) -> Result<Vec<crate::audio::AudioLane<'a>>, String> {
+        let Some(audio) = &self.audio else {
+            return Ok(Vec::new());
         };
-        Ok(json!({
-            "frames":timeline.frames,"fps":timeline.fps,"sample_rate":sample_rate,"video":video,"audio":audio,
-        }))
+        let linked_spans = if self.has_audio_links() {
+            video
+                .iter()
+                .map(|lane| {
+                    (
+                        lane.id,
+                        LayerSpan {
+                            start: lane.start,
+                            end: lane.end,
+                        },
+                    )
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        audio.video_lanes(fps, &linked_spans)
     }
 }
 

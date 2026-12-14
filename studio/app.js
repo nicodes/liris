@@ -402,7 +402,7 @@ function mount() {
       <form id="png-form">
         <div class="png-field" id="png-format-field" hidden>
           <label for="png-format">Output</label>
-          <select id="png-format"><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="mov">QuickTime (MOV)</option></select>
+          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="mov">QuickTime (MOV)</option><option value="otio">OpenTimelineIO (ZIP)</option></select>
         </div>
         <fieldset id="apng-options" hidden disabled>
           <div class="apng-range">
@@ -418,9 +418,9 @@ function mount() {
           <p id="gif-note" class="muted" hidden>GIF uses up to 256 colors and hard-edged transparency. Choose a solid background for translucent artwork. Short delays can play slowly in some viewers.</p>
           <p id="gif-speed" class="muted" role="status" hidden></p>
         </fieldset>
-        <div class="png-field">
+        <div class="png-field" id="png-scale-field">
           <label for="png-scale">Scale</label>
-          <select id="png-scale" autofocus>${Array.from({length: 8}, (_, index) => {
+          <select id="png-scale">${Array.from({length: 8}, (_, index) => {
             const scale = index + 1
             return `<option value="${scale}">${scale}×</option>`
           }).join('')}</select>
@@ -485,6 +485,11 @@ function mount() {
           </div>
           <p class="muted" id="mov-note"></p>
         </fieldset>
+        <div id="otio-scope" hidden>
+          <p><strong>Whole saved timeline</strong> in a ZIP with editable cuts, gaps and audio placement.</p>
+          <p>Includes full untrimmed sources, including unused frames and samples around cuts. Picture is recompressed as Motion JPEG and audio is packaged as normalized WAV.</p>
+          <p>For straight cuts on image sequences. Transforms, effects and mix edits may prevent export. Up to 64 MiB.</p>
+        </div>
         <output id="png-size" for="png-scale" aria-label="Output dimensions"></output>
         <p id="png-limit" class="png-warning" role="status" hidden></p>
         <p id="png-error" class="png-warning" role="alert" hidden></p>
@@ -10133,6 +10138,8 @@ const pngFilename = () => imageFilename('png')
 const ANIMATION_MAX_FRAMES = 600
 const ANIMATION_MAX_PIXELS = 240_000_000
 const GUARDED_IMAGE_MAX_BYTES = 32 * 1024 * 1024
+const OTIO_MAX_BYTES = 64 * 1024 * 1024
+const otioFilename = () => project.filename.replace(/\.svg$/i, '') + '.otio.zip'
 const GIF_PLAYBACK_FPS = 50
 const gifMaxPlays = 65_536
 const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', mov: 'QuickTime'}
@@ -10207,9 +10214,9 @@ function updatePngSize() {
   $('#png-format-field').hidden = !imageWorkspace
   format.disabled = !imageWorkspace || busy
   for (const option of format.options) {
-    if (Object.hasOwn(timedExportLabels, option.value)) option.hidden = option.disabled = !video
+    if (option.value === 'otio' || Object.hasOwn(timedExportLabels, option.value)) option.hidden = option.disabled = !video
   }
-  if (!video && Object.hasOwn(timedExportLabels, format.value)) format.value = 'still'
+  if (!video && (format.value === 'otio' || Object.hasOwn(timedExportLabels, format.value))) format.value = 'still'
   format.options[0].text = video ? 'Still PNG' : 'PNG'
   format.options[1].text = video ? 'Still JPEG' : 'JPEG'
   const output = format.value
@@ -10217,6 +10224,22 @@ function updatePngSize() {
   const jpeg = output === 'jpeg', gif = output === 'gif', movie = output === 'mov'
   const label = jpeg ? 'JPEG' : timedExportLabels[output] ?? 'PNG'
   syncImageEncodingControls(output, busy)
+  const interchange = output === 'otio'
+  for (const id of ['png-artboard', 'png-scale-field', 'png-size']) $('#' + id).hidden = interchange
+  $('#otio-scope').hidden = !interchange
+  if (interchange) {
+    $('#png-background-field').hidden = $('#png-color-field').hidden = true
+    $('#png-background').disabled = $('#png-hex').disabled = true
+    $('#apng-options').hidden = $('#apng-options').disabled = true
+    $('#png-limit').hidden = true
+    const control = $('#png-download')
+    control.disabled = busy
+    if (!busy) {
+      control.dataset.format = output
+      control.innerHTML = icon('download') + 'Download ZIP'
+    }
+    return {output, label: 'OpenTimelineIO', interchange}
+  }
   const settings = movie ? movieSettings() : jpeg ? jpegSettings() : null
   const board = settings?.board ?? activeBoard(), scale = Number($('#png-scale').value)
   const width = Math.round(board.width * scale), height = Math.round(board.height * scale)
@@ -10272,6 +10295,11 @@ function updatePngSize() {
 }
 
 async function validImageExport(blob, output) {
+  if (output === 'otio') {
+    if (blob.size < 30 || blob.type.split(';')[0] !== 'application/zip') return false
+    const header = new DataView(await blob.slice(0, 4).arrayBuffer())
+    return header.getUint32(0) === 0x504b0304
+  }
   if (output === 'mov') {
     if (blob.size < 32 || blob.type.split(';')[0] !== 'video/quicktime') return false
     const data = await blob.slice(0, 12).arrayBuffer()
@@ -10373,35 +10401,38 @@ async function downloadPng(event) {
   if (form.getAttribute('aria-busy') === 'true') return
   const settings = updatePngSize()
   if (!settings) return
-  const {output, label, timed, options, encoding, board} = settings
+  const {output, label, timed, options, encoding, board, interchange} = settings
   const movie = output === 'mov'
-  const controller = timed || encoding ? new AbortController() : null
+  const controller = timed || encoding || interchange ? new AbortController() : null
   const cancel = $('#apng-cancel'), status = $('#png-status')
   const error = $('#png-error'), control = $('#png-download')
-  const solid = !encoding && $('#png-background').value === 'solid'
-  const hex = $('#png-hex').value
-  if (solid && !pngHex.test(hex)) return
-  const params = new URLSearchParams({scale: $('#png-scale').value})
-  if (doc.artboards) params.set('board', board.id)
-  if (controller) params.set('revision', String(doc.revision))
-  if (encoding) {
-    params.set('quality', String(encoding.quality))
-    if (encoding.background) params.set('background', encoding.background)
-  }
-  if (timed) {
-    params.set('from', String(options.from))
-    params.set('to', String(options.to))
-    if (movie) params.set('audio', encoding.audio)
-    else params.set('loop', String(options.loop))
-  } else if (mode === 'video' && doc.timeline) params.set('frame', String(videoFrame))
-  if (solid) params.set('background', hex)
   const extension = movie ? 'mov' : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
-  const filename = imageFilename(extension, board)
+  const filename = interchange ? otioFilename() : imageFilename(extension, board)
+  const params = new URLSearchParams()
+  if (controller) params.set('revision', String(doc.revision))
+  if (!interchange) {
+    const solid = !encoding && $('#png-background').value === 'solid'
+    const hex = $('#png-hex').value
+    if (solid && !pngHex.test(hex)) return
+    params.set('scale', $('#png-scale').value)
+    if (doc.artboards) params.set('board', board.id)
+    if (encoding) {
+      params.set('quality', String(encoding.quality))
+      if (encoding.background) params.set('background', encoding.background)
+    }
+    if (timed) {
+      params.set('from', String(options.from))
+      params.set('to', String(options.to))
+      if (movie) params.set('audio', encoding.audio)
+      else params.set('loop', String(options.loop))
+    } else if (mode === 'video' && doc.timeline) params.set('frame', String(videoFrame))
+    if (solid) params.set('background', hex)
+  }
   const disabled = new Map()
   error.hidden = status.hidden = true
   form.setAttribute('aria-busy', 'true')
   control.disabled = true
-  control.textContent = movie ? 'Rendering movie…' : timed ? 'Rendering animation…' : 'Rendering…'
+  control.textContent = interchange ? 'Packaging timeline…' : movie ? 'Rendering movie…' : timed ? 'Rendering animation…' : 'Rendering…'
   imageExportController = controller
   cancel.hidden = !controller
   if (controller) {
@@ -10414,17 +10445,18 @@ async function downloadPng(event) {
     cancel.focus()
   }
   try {
-    const endpoint = '/export.' + (timed ? output : extension) + '?'
+    const endpoint = '/export.' + (interchange ? 'otio.zip' : timed ? output : extension) + '?'
     const response = await fetch(projectPrefix + endpoint + params, controller ? {signal: controller.signal} : undefined)
     if (!response.ok) {
       const problem = await response.json().catch(() => null)
       throw new Error(problem?.error || `${label} export failed (HTTP ${response.status})`)
     }
-    const encodedTooLarge = `${label} exceeds 32 MiB. ${movie ? 'Shorten the range or lower the scale or quality.'
+    const maxBytes = interchange ? OTIO_MAX_BYTES : GUARDED_IMAGE_MAX_BYTES
+    const encodedTooLarge = interchange ? 'The OpenTimelineIO package exceeds 64 MiB.' : `${label} exceeds 32 MiB. ${movie ? 'Shorten the range or lower the scale or quality.'
       : encoding ? 'Lower the scale or quality.' : 'Shorten the range or lower the scale.'}`
-    if (controller && Number(response.headers.get('Content-Length')) > GUARDED_IMAGE_MAX_BYTES) throw new Error(encodedTooLarge)
+    if (controller && Number(response.headers.get('Content-Length')) > maxBytes) throw new Error(encodedTooLarge)
     const blob = await response.blob()
-    if (controller && blob.size > GUARDED_IMAGE_MAX_BYTES) throw new Error(encodedTooLarge)
+    if (controller && blob.size > maxBytes) throw new Error(encodedTooLarge)
     if (!await validImageExport(blob, output)) {
       throw new Error(`Studio did not receive a valid ${label} file`)
     }
@@ -10445,7 +10477,7 @@ async function downloadPng(event) {
   } catch (failure) {
     if (controller?.signal.aborted) {
       if (popover.matches(':popover-open')) {
-        status.textContent = movie ? 'Movie export canceled.' : timed ? 'Animation export canceled.' : 'JPEG export canceled.'
+        status.textContent = interchange ? 'Timeline export canceled.' : movie ? 'Movie export canceled.' : timed ? 'Animation export canceled.' : 'JPEG export canceled.'
         status.hidden = false
       }
     } else {
@@ -11273,6 +11305,7 @@ function cliCommands(cli, filePath, shell) {
     return [
       ...importMovie,
       command('lanes', '--if-revision', revision),
+      command('export-otio', otioFilename(), '--if-revision', revision),
       ...(layer?.span ? [command('preview-edit', JSON.stringify({op: 'move_span', id: layer.id, start: layer.span.start}),
         '--if-revision', revision)] : []),
       command('place-mov', nextMovieLayerId(), 'source.mov', '--start', String(videoFrame),

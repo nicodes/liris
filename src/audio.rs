@@ -6,6 +6,7 @@ use super::{Document, valid_layer_id};
 
 mod fade;
 mod lanes;
+pub(crate) use lanes::AudioLane;
 mod linked;
 pub(crate) use linked::LinkedAudioEdit;
 mod pool;

@@ -346,6 +346,9 @@ dialog button{background:#ffffff0d}
 .png-color{display:flex;align-items:center;gap:5px;min-width:0}
 .png-color input[type="color"]{width:23px;height:23px;flex:none;padding:0;background:none;cursor:pointer}
 .png-color input[type="text"]{font:11px var(--mono)}
+#otio-scope{display:grid;gap:6px;padding:9px 10px;border:1px solid var(--line);
+  border-radius:6px;background:var(--input);color:var(--muted);font-size:11px;line-height:1.45}
+#otio-scope strong{color:var(--ink);font-weight:650}
 #png-size{color:var(--muted);font:12px var(--mono)}
 .png-warning{font-size:11px;line-height:1.4;color:#ffb7b2;overflow-wrap:anywhere}
 #png-download{justify-self:start;padding:7px 10px}

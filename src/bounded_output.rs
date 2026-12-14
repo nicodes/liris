@@ -24,7 +24,15 @@ impl Write for LimitedOutput {
             .len()
             .checked_add(bytes.len())
             .filter(|size| *size <= limit)
-            .ok_or_else(|| io::Error::other(format!("encoded {} exceeds 32 MiB", self.format)))?;
+            .ok_or_else(|| {
+                let unit = 1024 * 1024;
+                let limit = if self.limit.is_multiple_of(unit) {
+                    format!("{} MiB", self.limit / unit)
+                } else {
+                    format!("{} bytes", self.limit)
+                };
+                io::Error::other(format!("encoded {} exceeds {limit}", self.format))
+            })?;
         if needed > self.bytes.capacity() {
             let capacity = self
                 .bytes

@@ -449,6 +449,17 @@ fn open_png_limited(
     Ok(reader)
 }
 
+pub(crate) fn png_is_opaque(bytes: &[u8]) -> Result<bool, String> {
+    let mut reader = open_png(bytes, true)?;
+    while let Some(row) = reader.next_row().map_err(decode_error)? {
+        if row.data().chunks_exact(4).any(|pixel| pixel[3] != 255) {
+            return Ok(false);
+        }
+    }
+    reader.finish().map_err(decode_error)?;
+    Ok(true)
+}
+
 fn decode_rgba(bytes: &[u8], stored: bool) -> Result<(u32, u32, Vec<u8>), String> {
     decode_pixels(open_png(bytes, stored)?)
 }

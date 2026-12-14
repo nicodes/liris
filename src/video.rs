@@ -43,11 +43,48 @@ pub(super) const VERBS: &[&str] = &[
     "undo",
     "redo",
     "export",
+    "export-otio",
     "render",
     "bounce",
     "describe",
     "help",
 ];
+
+pub(super) const OTIO_MEDIA_TYPE: &str = "application/zip";
+
+pub(super) fn otio_help() -> Value {
+    json!({
+        "format":"OpenTimelineIO (ZIP)",
+        "media_type":OTIO_MEDIA_TYPE,
+        "maximum_bytes":liris::OTIO_MAX_BYTES,
+        "contents":"The ZIP contains timeline.otio and relative media references under media/. Sources are deduplicated. Full sources, including unused trim handles, are included as recompressed Motion JPEG MOV and normalized WAV.",
+        "scope":"Exports saved straight cuts of timed image sequences at the origin that match viewport dimensions, plus compatible linked or independent audio. Uses the entire timeline. Unsupported artwork, motion, compositing or audio settings fail the export.",
+        "output":"Use a .zip destination or - for ZIP bytes on stdout. File export refuses existing destinations.",
+        "file_response":["revision","output","bytes","format"]
+    })
+}
+
+pub(super) fn export_otio(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [output] = args else {
+        return Err("Expected liris video export-otio PROJECT FILE.zip|-".into());
+    };
+    if output == "-" {
+        return crate::write_binary_stdout(&snapshot.document.export_otio()?);
+    }
+    let path = std::path::Path::new(output);
+    if !path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+    {
+        return Err("OpenTimelineIO package output requires a .zip filename or -".into());
+    }
+    let bytes = snapshot
+        .write_otio(path)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":output,"bytes":bytes,"format":"otio"}),
+    ))
+}
 
 pub(super) const MAX_FPS: u32 = 240;
 pub(super) const MAX_FRAMES: u32 = 1_000_000;

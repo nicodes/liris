@@ -954,6 +954,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             format!("drawing.json '{}'", batch_example(workspace)),
         ),
         "undo" | "redo" => (vec![], vec![], "", "drawing.json".into()),
+        "export-otio" => (
+            vec![argument("output", "zip-file-or-stdout", true)],
+            vec![],
+            "FILE.zip|-",
+            "scene.json timeline.otio.zip --if-revision 12".into(),
+        ),
         "export" if workspace == Workspace::Photo => (
             vec![argument(
                 "output",
@@ -1249,6 +1255,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["batch_example"] = json!([{"op":"fit_board","id":"main"}]);
             description["targeted_batch_example"] =
                 json!([{"op":"fit_board","id":"main","target":"@selection"}]);
+        }
+        "export-otio" => {
+            description["opentimelineio"] = video::otio_help();
         }
         "export" if !matches!(workspace, Workspace::Docs | Workspace::Sculpt) => {
             description["mutually_exclusive"] = json!(["--board", "--range"]);
@@ -2033,6 +2042,7 @@ fn help(workspace: Workspace) -> Value {
     if workspace == Workspace::Video {
         help["image_sequence"] = video::sequence::help();
         help["cut_edit"] = video::cut_help();
+        help["opentimelineio"] = video::otio_help();
         help["span_preview"] = video::span_preview_help();
         help["timeline_lanes"] = video::lanes_help();
         help["linked_clips"] = video::link_help();
@@ -2754,7 +2764,8 @@ fn run() -> Result<Option<Value>> {
     }
     let args = &input[..];
     let merge_read = matches!(op.as_str(), "preview-merge" | "merge");
-    let revisioned_read = merge_read || matches!(op.as_str(), "preview-edit" | "lanes");
+    let revisioned_read =
+        merge_read || matches!(op.as_str(), "preview-edit" | "lanes" | "export-otio");
     let read_only = revisioned_read
         || matches!(
             op.as_str(),
@@ -2826,6 +2837,7 @@ fn run() -> Result<Option<Value>> {
             }
             return match op.as_str() {
                 "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
+                "export-otio" => video::export_otio(&snapshot, args),
                 "lanes" if args.is_empty() => video::lanes(&snapshot).map(Some),
                 "lanes" => Err("Expected liris video lanes PROJECT [--if-revision N]".into()),
                 "preview-merge" => docs_cli::preview_merge(&snapshot, args).map(Some),

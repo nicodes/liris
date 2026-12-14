@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d51b8c16c134b632695d4f5c03c9ed6ebf31f0e6213beeaf0331d11cde05b1d0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9fec12d3488e555e575a8de8d878d123937383baf4d42a931774350777a89abd -->
 
 # Liris
 
@@ -671,6 +671,18 @@ liris video preview-edit review.json '{"op":"set_span","id":"reprise","start":2,
 ```
 
 Each preview reports the saved revision, the before and after ranges, the signed frame shift for keys in `layers[].key_shift` and any linked sound changes. The requested range must fit the timeline and available footage. A trim keeps at least one frame. If a key would move outside the timeline or a linked clip is locked, the edit fails.
+
+### Send an editable timeline to another editor
+
+In Video open **Export** and choose **OpenTimelineIO (ZIP)**. This packages the whole saved timeline, including cuts, gaps and separate sound clips. Unzip the package and open `timeline.otio` in an editor that supports OpenTimelineIO. Keep the `media` folder beside it.
+
+```sh
+liris video export-otio review.json edit.otio.zip --if-revision 10
+```
+
+**Check the full footage before sharing.** Anyone with the ZIP can see and hear unused frames and samples around your cuts. Each distinct source in the current edit is included once. Picture sources are recompressed as silent Motion JPEG movies. Sound sources are normalized WAV files. Undo history stays out of the package.
+
+Use visible, opaque image sequences that match the project size at the origin. Straight cuts and overlapping tracks are supported. Remove transforms, animation, vector artwork, fades, gain changes and muted clips before exporting. Keep all sound inside the timeline. Across all full sources, stay within 600 picture frames and 240 million pixels. The timeline can have up to 4,096 picture and sound clips combined. Each movie must fit in 32 MiB and the ZIP in 64 MiB. Use `-` as the destination for binary output on standard output.
 
 ## Inspect a mesh in Sculpt
 

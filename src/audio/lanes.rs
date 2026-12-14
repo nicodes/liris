@@ -5,21 +5,31 @@ use std::{
 
 use serde::Serialize;
 
-use super::Audio;
+use super::{Audio, WavDepth};
 use crate::timeline::{LayerSpan, frame_sample};
 
 #[derive(Serialize)]
 pub(crate) struct AudioLane<'a> {
-    lane: usize,
-    id: &'a str,
-    start: u32,
-    end: u32,
-    sample_start: u32,
-    sample_end: u32,
-    offset: u32,
-    linked_layer: Option<&'a str>,
-    locked: bool,
-    muted: bool,
+    pub(crate) lane: usize,
+    pub(crate) id: &'a str,
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+    pub(crate) sample_start: u32,
+    pub(crate) sample_end: u32,
+    pub(crate) offset: u32,
+    pub(crate) linked_layer: Option<&'a str>,
+    pub(crate) locked: bool,
+    pub(crate) muted: bool,
+    #[serde(skip)]
+    pub(crate) asset: &'a str,
+    #[serde(skip)]
+    pub(crate) source_frames: u32,
+    #[serde(skip)]
+    pub(crate) channels: u16,
+    #[serde(skip)]
+    pub(crate) bit_depth: WavDepth,
+    #[serde(skip)]
+    pub(crate) has_mix_effects: bool,
 }
 
 impl Audio {
@@ -57,6 +67,13 @@ impl Audio {
                 linked_layer: link,
                 locked: clip.locked,
                 muted: clip.muted,
+                asset: &clip.asset,
+                source_frames: clip.source_frames,
+                channels: clip.channels,
+                bit_depth: clip.bit_depth,
+                has_mix_effects: clip.gain_db != 0.0
+                    || clip.fade_in.is_some()
+                    || clip.fade_out.is_some(),
             });
         }
 

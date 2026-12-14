@@ -5595,3 +5595,164 @@ fn studio_span_preview_matches_cli_and_rejects_stale_and_invalid_edits() {
     assert_eq!(state["layers"][0]["keyframes"][0]["frame"], 3);
     assert_eq!(state["layers"][1]["span"], json!({"start":4,"end":8}));
 }
+
+#[test]
+fn studio_otio_download_matches_guarded_cli_and_rejects_invalid_requests() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    let studio = {
+        workspace.draw(&["new", "main.json", "--width", "2", "--height", "2"]);
+        workspace.serve(&["main.json", "--title", "Editorial Cut"])
+    };
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":12,"frames":8}]}),
+        )
+        .assert_status(200);
+    let frames: Vec<_> = (0..4)
+        .map(|frame| {
+            json!({
+                "name":format!("take{frame}.png"),
+                "png":STANDARD.encode(support::photo_png([frame * 60,20,90,255]))
+            })
+        })
+        .collect();
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":1,"id":"take","start":2,"frames":frames}),
+        )
+        .assert_status(200);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[{"op":"set_span","id":"take","start":3,"end":5}]}),
+        )
+        .assert_status(200);
+    let before = fs::read(&studio.project).unwrap();
+    let export = studio.get("/export.otio.zip?revision=3");
+    export.assert_status(200);
+    assert!(export.headers.contains("content-type: application/zip"));
+    assert!(export.headers.contains("editorial-cut.otio.zip"));
+    let cli = workspace
+        .liris()
+        .args([
+            "video",
+            "export-otio",
+            "main.json",
+            "-",
+            "--if-revision",
+            "3",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(export.body, cli.stdout);
+    for query in [
+        "",
+        "?width=2",
+        "?revision=-3",
+        "?revision=3&revision=3",
+        "?revision=3&frame=0",
+    ] {
+        studio
+            .get(&format!("/export.otio.zip{query}"))
+            .assert_status(400);
+    }
+    studio.get("/export.otio.zip?revision=2").assert_status(409);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[
+                {"op":"create","id":"untimed","kind":"rectangle","x":0,"y":0,"width":2,"height":2}
+            ]}),
+        )
+        .assert_status(200);
+    studio.get("/export.otio.zip?revision=4").assert_status(422);
+}
+
+#[test]
+fn disconnecting_otio_download_releases_the_shared_export_slot() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.draw(&["new", "main.json", "--width", "512", "--height", "512"]);
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":12,"frames":48}]}),
+        )
+        .assert_status(200);
+    let mut images = Vec::new();
+    for color in [[30, 110, 210, 255], [170, 90, 40, 255]] {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 512, 512);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&color.repeat(512 * 512)).unwrap();
+        writer.finish().unwrap();
+        images.push(STANDARD.encode(bytes));
+    }
+    let frames: Vec<_> = (0..48)
+        .map(|frame| {
+            json!({
+                "name":format!("take{frame}.png"),
+                "png":images[frame % images.len()]
+            })
+        })
+        .collect();
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":1,"id":"take","frames":frames}),
+        )
+        .assert_status(200);
+    let probe = || studio.get("/export.png?board=missing");
+    let wait_for_free = || {
+        let until = Instant::now() + IO_TIMEOUT;
+        loop {
+            let response = probe();
+            if response.status == 404 {
+                break;
+            }
+            response.assert_status(503);
+            assert!(
+                Instant::now() < until,
+                "disconnected OTIO export still holds the render slot"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let until = Instant::now() + IO_TIMEOUT;
+    let client = loop {
+        wait_for_free();
+        let mut client = TcpStream::connect(&studio.authority).unwrap();
+        write!(
+            client,
+            "GET /export.otio.zip?revision=2 HTTP/1.1\r\nHost: {}\r\n\r\n",
+            studio.authority
+        )
+        .unwrap();
+        thread::sleep(Duration::from_millis(5));
+        let response = probe();
+        if response.status == 503 {
+            break client;
+        }
+        response.assert_status(404);
+        drop(client);
+        assert!(
+            Instant::now() < until,
+            "OTIO export never acquired the render slot"
+        );
+    };
+    client.shutdown(Shutdown::Both).unwrap();
+    wait_for_free();
+    studio.get("/export.png").assert_status(200);
+}
