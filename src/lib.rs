@@ -17,6 +17,8 @@ mod gradient;
 mod groups;
 pub use gradient::MAX_GRADIENT_STOPS;
 use gradient::{Gradient, SvgPaintIds};
+mod mov_import;
+pub use mov_import::MOV_IMPORT_MAX_BYTES;
 mod openraster;
 pub use openraster::ORA_MAX_BYTES;
 use openraster::OpenRasterInfo;

@@ -541,6 +541,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID IMAGE.png|IMAGE.jpg|IMAGE.jpeg|- --x X --y Y [--format png|jpeg|jpg]",
             "drawing.json decal decal.png --x 12 --y 6".into(),
         ),
+        "import" if workspace == Workspace::Video => (
+            vec![argument("source", "mov-or-svg-file-or-stdin", true)],
+            vec![
+                json!({"name":"--format","type":"enum","values":["mov","svg"],"required":false}),
+                json!({"name":"--id","type":"new-layer-id","required":false,"default":video::movie_import::DEFAULT_ID,"formats":["mov"]}),
+            ],
+            video::movie_import::SYNTAX,
+            "scene.json footage.mov --id source".into(),
+        ),
         "import" => (
             vec![argument("source", "svg-file-or-stdin", true)],
             vec![],
@@ -1590,6 +1599,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
             description["limits"] = json!({"maximum_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES, "maximum_output_sample_frames_by_bit_depth":audio::depth_frame_limits()});
         }
+        "import" if workspace == Workspace::Video => {
+            description["quicktime_import"] = video::movie_import::help();
+        }
         "import" | "place" if workspace == Workspace::Photo => {
             description["format"] =
                 json!("8-bit RGB or RGBA PNG, or 8-bit grayscale or three-channel JPEG");
@@ -1942,6 +1954,7 @@ fn help(workspace: Workspace) -> Value {
         help["image_sequence"] = video::sequence::help();
         help["cut_edit"] = video::cut_help();
         help["quicktime"] = video::quicktime::help();
+        help["quicktime_import"] = video::movie_import::help();
         help["sound_options"] = json!(
             "Use bounce to export the project's audio mix for an inclusive video frame range. Choose 16-bit PCM, 24-bit PCM, or 32-bit float with --bit-depth."
         );
@@ -2012,6 +2025,17 @@ fn help(workspace: Workspace) -> Value {
             json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
     }
     help
+}
+
+fn import_svg(project: &ProjectFile, source: &str) -> Result<Document> {
+    project.check_new_destination().map_err(|e| e.to_string())?;
+    let bytes = if source == "-" {
+        data(std::io::stdin().lock())?
+    } else {
+        data(File::open(source).map_err(|e| format!("Cannot open {source}: {e}"))?)?
+    };
+    let svg = std::str::from_utf8(&bytes).map_err(|e| format!("Invalid SVG UTF-8: {e}"))?;
+    Document::from_svg(svg)
 }
 
 fn data<R: Read>(r: R) -> Result<Vec<u8>> {
@@ -2686,6 +2710,8 @@ fn run() -> Result<Option<Value>> {
             sculpt_cli::import(&project, args)?
         } else if workspace == Workspace::Docs {
             docs_cli::import(&project, args)?
+        } else if workspace == Workspace::Video {
+            video::movie_import::import(&project, args)?
         } else {
             let [source] = args else {
                 return Err(format!(
@@ -2693,15 +2719,7 @@ fn run() -> Result<Option<Value>> {
                     workspace.name()
                 ));
             };
-            project.check_new_destination().map_err(|e| e.to_string())?;
-            let bytes = if source == "-" {
-                data(std::io::stdin().lock())?
-            } else {
-                let f = File::open(source).map_err(|e| format!("Cannot open {source}: {e}"))?;
-                data(f)?
-            };
-            let svg = std::str::from_utf8(&bytes).map_err(|e| format!("Invalid SVG UTF-8: {e}"))?;
-            Document::from_svg(svg)?
+            import_svg(&project, source)?
         };
         let saved = project.create(document).map_err(|e| e.to_string())?;
         return Ok(Some(json!({"revision":saved.revision,"action":op})));

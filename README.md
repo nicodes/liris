@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 084bbe11e5fe6c96310e6a457a5e9d41cbad3aee12099c4d3c938d13f32a8c26 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 77947893a9d4900392bdd84aeb3c0fd3631f7d471b7e2fd2416ab1dc40861427 -->
 
 # Liris
 
@@ -578,6 +578,22 @@ liris video render scene.json - --format mov --audio none --background '#183452'
 The first command saves three frames with the same audio range as `opening.wav`, encoded as 16-bit stereo PCM. The second streams the whole timeline without audio. Use a new filename for shell redirection, which can overwrite a file. The CLI protects existing files when you pass a destination directly.
 
 MOV stores each frame as a JPEG. Quality ranges from 1 to 100 and defaults to 90. Transparent areas use black unless you set a background color. Use `--scale` and `--board` to choose the output size and artboard. The animation work limits and WAV range limits apply. The entire movie must fit in 32 MiB.
+
+### Open a short QuickTime movie
+
+In Video choose **Open MOV**. Liris creates a new local project and embeds the decoded frames and sound. The original movie can then be moved. Multi-frame footage becomes one timed image sequence. A one-frame movie opens as a timed still. If present, the sound opens as a separate clip named `soundtrack` in Audio. Trimming the picture leaves the sound alone.
+
+```sh
+liris video import review.json cut.mov --id take
+liris video inspect review.json
+liris video render review.json first-frame.png --frame 0
+liris audio bounce review.json soundtrack.wav
+liris video import picture.json - --format mov < silent.mov
+```
+
+The image layer defaults to `video`. For a movie on standard input, specify `--format mov`. Standard input otherwise expects SVG.
+
+Use a self-contained, fixed-rate QuickTime file with one Motion JPEG video track and optional stereo 16-bit little-endian PCM at 44.1 or 48 kHz. H.264, AAC, edit lists, rotated footage and external media references are unsupported. Import accepts 1 to 128 frames, 72 million decoded pixels in total and files up to 32 MiB. Unique normalized images and the WAV asset each have a 16 MiB limit. The saved project must also fit in 32 MiB. For larger projects, export a shorter range or use a smaller artboard.
 
 ## Inspect a mesh in Sculpt
 

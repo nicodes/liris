@@ -364,6 +364,12 @@ pub(super) fn help() -> Value {
         "examples":["liris studio drawing.json", "liris studio drawing.json --port 4391 --title Drawing"]
     });
     help["quicktime_export"] = quicktime_help();
+    help["quicktime_import"] = json!({
+        "route":"POST /import-mov",
+        "media_type":crate::video::movie_import::MEDIA_TYPE,
+        "filename_header":"X-Liris-Filename",
+        "options":crate::video::movie_import::help()
+    });
     help
 }
 
@@ -1093,6 +1099,14 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
+            Post::ImportMov => {
+                let document = Document::from_mov(&body, crate::video::movie_import::DEFAULT_ID)
+                    .map_err(render_error)?;
+                let info = self
+                    .library
+                    .create(imported_title(filename, ".mov"), document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
             Post::ImportWav => {
                 let document =
                     Document::from_wav(&body, crate::audio::DEFAULT_ID).map_err(render_error)?;
@@ -1210,6 +1224,7 @@ enum Post {
     PlaceSequence(Option<String>),
     PreviewEdit(Option<String>),
     ImportWav,
+    ImportMov,
     ImportTxt,
     ImportDocx,
     ImportXlsx,
@@ -1255,6 +1270,7 @@ impl Post {
             "/import-obj" if query.is_none() => Ok(Self::ImportObj),
             "/import-obj" => Err(ApiError::invalid("OBJ import does not take query options")),
             "/import-wav" if query.is_none() => Ok(Self::ImportWav),
+            "/import-mov" if query.is_none() => Ok(Self::ImportMov),
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
@@ -2255,6 +2271,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             PNG,
             PNG_IMPORT_MAX_BYTES,
             "Choose a valid PNG upload within the input byte limit",
+        ),
+        Post::ImportMov => (
+            crate::video::movie_import::MEDIA_TYPE,
+            liris::MOV_IMPORT_MAX_BYTES,
+            "Choose a QuickTime file of at most 32 MiB",
         ),
         Post::ImportWav | Post::PlaceWav(..) => (
             WAV,

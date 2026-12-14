@@ -10,7 +10,21 @@ const MAX_SCAN_PIXELS: u64 = 240_000_000;
 const MAX_SEGMENTS: usize = 16_384;
 
 pub(super) fn normalized_jpeg(bytes: &[u8]) -> Result<Image, String> {
+    normalize(Jpeg::parse(bytes)?)
+}
+
+pub(super) fn normalized_mov_jpeg(bytes: &[u8], dimensions: (u32, u32)) -> Result<Image, String> {
     let jpeg = Jpeg::parse(bytes)?;
+    if (jpeg.width as u32, jpeg.height as u32) != dimensions {
+        return Err("JPEG dimensions do not match the MOV sample description".into());
+    }
+    if jpeg.orientation != 1 || jpeg.scans != 1 {
+        return Err("MOV JPEG samples must use native orientation and one scan".into());
+    }
+    normalize(jpeg)
+}
+
+fn normalize(jpeg: Jpeg) -> Result<Image, String> {
     let output = if jpeg.channels == 1 {
         ColorSpace::Luma
     } else {
@@ -52,6 +66,7 @@ struct Jpeg {
     height: usize,
     channels: usize,
     orientation: u16,
+    scans: usize,
 }
 
 impl Jpeg {
@@ -94,6 +109,7 @@ impl Jpeg {
                     height,
                     channels,
                     orientation: orientation.unwrap_or(1),
+                    scans,
                 });
             }
             if matches!(marker, 0x00 | 0x01 | 0xd0..=0xd8) {

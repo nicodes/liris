@@ -2,7 +2,10 @@ use std::{fmt, sync::Arc};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use super::{Assets, Raster, decode_pixels, digest, encode_image, open_png, pixel_count};
+use super::{
+    Assets, Image, Raster, decode_pixels, digest, encode_image, jpeg::normalized_mov_jpeg,
+    open_png, pixel_count, validate_dimensions,
+};
 use crate::{Document, timeline::LayerSpan, valid_layer_id};
 
 /// Shortest accepted PNG sequence.
@@ -109,7 +112,7 @@ impl SequencePlacement {
                 "PNG sequence requires {SEQUENCE_MIN_FRAMES} to {SEQUENCE_MAX_FRAMES} frames"
             ));
         }
-        let end = start
+        start
             .checked_add(frames.len() as u32)
             .ok_or("PNG sequence span overflows")?;
         let mut ordered = Vec::with_capacity(frames.len());
@@ -161,23 +164,59 @@ impl SequencePlacement {
             let image = decode_pixels(reader)
                 .and_then(|(w, h, rgba)| encode_image(w, h, rgba))
                 .map_err(|error| format!("sequence frame {name:?}: {error}"))?;
-            let key = digest(&image.png);
-            if !assets.0.contains_key(&key) {
-                normalized_bytes += image.png.len();
-                if normalized_bytes > SEQUENCE_MAX_BYTES {
-                    return Err("normalized PNG sequence exceeds 16 MiB of unique assets".into());
-                }
-                assets.insert(key.clone(), image);
-            }
-            digests.push(key);
+            digests.push(pack_frame(&mut assets, &mut normalized_bytes, image)?);
         }
-        let (width, height) = expected.expect("validated nonempty sequence");
+        let dimensions = expected.expect("validated nonempty sequence");
+        Self::finish(id, (x, y), start, dimensions, digests, assets)
+    }
+
+    pub(crate) fn from_mov(
+        frames: &[&[u8]],
+        id: &str,
+        dimensions: (u32, u32),
+    ) -> Result<Self, String> {
+        if !valid_layer_id(id) {
+            return Err(format!("invalid movie layer ID {id:?}"));
+        }
+        if !(1..=SEQUENCE_MAX_FRAMES).contains(&frames.len()) {
+            return Err(format!(
+                "MOV requires 1 to {SEQUENCE_MAX_FRAMES} video frames"
+            ));
+        }
+        validate_dimensions(dimensions.0, dimensions.1)?;
+        if pixel_count(dimensions.0, dimensions.1) * frames.len() as u64 > SEQUENCE_MAX_PIXELS {
+            return Err(format!(
+                "MOV exceeds the {SEQUENCE_MAX_PIXELS} decoded pixel limit"
+            ));
+        }
+        let mut assets = Assets::default();
+        let mut normalized_bytes = 0;
+        let mut digests = Vec::with_capacity(frames.len());
+        for (index, jpeg) in frames.iter().enumerate() {
+            let image = normalized_mov_jpeg(jpeg, dimensions)
+                .map_err(|error| format!("MOV frame {index}: {error}"))?;
+            digests.push(pack_frame(&mut assets, &mut normalized_bytes, image)?);
+        }
+        Self::finish(id, (0.0, 0.0), 0, dimensions, digests, assets)
+    }
+
+    fn finish(
+        id: &str,
+        (x, y): (f64, f64),
+        start: u32,
+        (width, height): (u32, u32),
+        digests: Vec<String>,
+        assets: Assets,
+    ) -> Result<Self, String> {
+        let end = start
+            .checked_add(digests.len() as u32)
+            .ok_or("sequence span overflows")?;
         let raster = Raster {
             asset: digests[0].clone(),
             original: None,
             width,
             height,
-            sequence: Some(Sequence {
+            sequence: (digests.len() > 1).then(|| Sequence {
                 start: i64::from(start),
                 frames: Arc::new(digests),
             }),
@@ -192,6 +231,22 @@ impl SequencePlacement {
             assets,
         })
     }
+}
+
+fn pack_frame(
+    assets: &mut Assets,
+    normalized_bytes: &mut usize,
+    image: Image,
+) -> Result<String, String> {
+    let key = digest(&image.png);
+    if !assets.0.contains_key(&key) {
+        *normalized_bytes += image.png.len();
+        if *normalized_bytes > SEQUENCE_MAX_BYTES {
+            return Err("normalized PNG sequence exceeds 16 MiB of unique assets".into());
+        }
+        assets.insert(key.clone(), image);
+    }
+    Ok(key)
 }
 
 fn frame_number(name: &str) -> Result<(&str, u64), String> {

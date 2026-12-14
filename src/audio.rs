@@ -200,6 +200,37 @@ impl Document {
         Ok(document)
     }
 
+    pub(super) fn import_mov_soundtrack<'a>(
+        &mut self,
+        sample_rate: u32,
+        frames: u32,
+        chunks: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<(), String> {
+        let pcm_bytes = frames as usize * 4;
+        if pcm_bytes + 44 > WAV_IMPORT_MAX_BYTES {
+            return Err("MOV soundtrack exceeds the 16 MiB WAV asset limit".into());
+        }
+        let mut wav = header(Format {
+            sample_rate,
+            frames,
+            channels: 2,
+            depth: WavDepth::Pcm16,
+        });
+        let expected = wav.len() + pcm_bytes;
+        wav.try_reserve_exact(pcm_bytes)
+            .map_err(|error| format!("cannot allocate MOV soundtrack: {error}"))?;
+        for chunk in chunks {
+            if chunk.len() > expected - wav.len() {
+                return Err("MOV soundtrack chunks exceed the declared sample count".into());
+            }
+            wav.extend_from_slice(chunk);
+        }
+        if wav.len() != expected {
+            return Err("MOV soundtrack chunks do not match the declared sample count".into());
+        }
+        self.apply_wav(WavPlacement::new(&wav, "soundtrack", 0)?)
+    }
+
     /// Returns normalized WAV bytes for an asset referenced by a current clip.
     pub fn asset_wav(&self, asset: &str) -> Option<&[u8]> {
         self.audio_assets

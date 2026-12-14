@@ -5152,3 +5152,56 @@ fn studio_quicktime_download_matches_video_cli_and_guards_query_revisions() {
         .assert_status(422);
     assert_eq!(fs::read(&studio.project).unwrap(), persisted);
 }
+
+#[test]
+fn studio_imports_quicktime_as_a_new_project_and_rejects_bad_uploads() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","kind":"rectangle","id":"badge","x":1,"y":2,"width":8,"height":6,"fill":"#2244aa"},
+        {"op":"set_timeline","fps":12,"frames":2},
+        {"op":"set_key","id":"badge","frame":0,"x":1},
+        {"op":"set_key","id":"badge","frame":1,"x":10}
+    ]})).assert_status(200);
+    let persisted = fs::read(&studio.project).unwrap();
+    let movie = studio.get("/export.mov?revision=1&audio=none");
+    movie.assert_status(200);
+    let upload = |media: &str, origin: &str, length: usize, file: &[u8]| {
+        studio.raw(&format!(
+            "POST /import-mov HTTP/1.1\r\nHost: {}\r\nOrigin: {origin}\r\nContent-Type: {media}\r\nContent-Length: {length}\r\nX-Liris-Filename: Field%20notes.MOV\r\n\r\n",
+            studio.authority,
+        ), file)
+    };
+    let origin = format!("http://{}", studio.authority);
+    upload(
+        "video/quicktime",
+        "http://example.invalid",
+        movie.body.len(),
+        &movie.body,
+    )
+    .assert_status(403);
+    upload("application/octet-stream", &origin, 3, b"bad").assert_status(400);
+    upload("video/quicktime", &origin, 32 * 1024 * 1024 + 1, b"").assert_status(400);
+    upload("video/quicktime", &origin, 3, b"bad").assert_status(422);
+    assert_eq!(studio.get("/projects").json().as_array().unwrap().len(), 1);
+
+    let imported = upload("video/quicktime", &origin, movie.body.len(), &movie.body);
+    imported.assert_status(201);
+    let info = imported.json();
+    assert_eq!(info["name"], "Field notes");
+    let url = info["url"].as_str().unwrap();
+    let state = studio.get(&format!("{url}state")).json();
+    assert_eq!(state["revision"], 0);
+    assert_eq!(state["timeline"]["frames"], 2);
+    assert_eq!(state["layers"][0]["id"], "video");
+    let sequence = state["layers"][0]["raster"]["sequence"]["frames"]
+        .as_array()
+        .unwrap();
+    assert_eq!(sequence.len(), 2);
+    assert_ne!(sequence[0], sequence[1]);
+    studio
+        .get(&format!("{url}export.png?frame=1"))
+        .assert_status(200);
+    assert_eq!(fs::read(&studio.project).unwrap(), persisted);
+}

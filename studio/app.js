@@ -309,6 +309,7 @@ function mount() {
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
         <button type="button" data-action="open-png" title="JPEG, PNG or OpenRaster">${icon('image')}Open image as project…</button>
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
+        <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV as project…</button>
         <button type="button" data-action="audio-open">${icon('waves')}Open WAV as project…</button>
         <button type="button" data-action="audio-place">${icon('plus')}Place WAV…</button>
         <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX as project…</button>
@@ -322,6 +323,7 @@ function mount() {
     <input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden>
     <input id="open-png-file" type="file" accept=".jpg,.jpeg,.png,.ora,image/jpeg,image/png,${ORA_MEDIA}" hidden>
     <input id="place-png-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
+    <input id="open-mov-file" type="file" accept=".mov,video/quicktime" hidden>
     <input id="open-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
     <input id="place-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
     <input id="sculpt-texture-file" type="file" accept=".png,image/png" hidden>
@@ -533,6 +535,7 @@ function mount() {
   $('#svg-file').addEventListener('change', importSvg)
   $('#open-png-file').addEventListener('change', importPhoto)
   $('#place-png-file').addEventListener('change', placePhoto)
+  $('#open-mov-file').addEventListener('change', importMov)
   $('#open-wav-file').addEventListener('change', event => loadWav(event, false))
   $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
   $('#open-doc-file').addEventListener('change', importDocs)
@@ -2220,6 +2223,17 @@ function syncBoard() {
 
 function videoTransport() {
   return `<section id="video-transport" aria-label="Timeline transport" hidden>
+    <div id="video-empty-timeline" hidden>
+      <div>
+        <h2>Start a video timeline</h2>
+        <p class="muted">${movImportScope}</p>
+      </div>
+      <div class="video-empty-actions">
+        <button type="button" class="cta" id="video-empty-open-mov" data-action="video-open-mov">${icon('folder-open')}Open MOV…</button>
+        <button type="button" data-action="video-settings">Create timeline…</button>
+      </div>
+    </div>
+    <div id="video-import-status" class="muted" role="status" hidden></div>
     <div class="video-transport-main">
       <div class="video-playback">
         ${button('video-start', 'arrow-left', 'First frame')}
@@ -2234,12 +2248,16 @@ function videoTransport() {
       ${button('video-settings', 'settings-2', 'Timeline settings')}
     </div>
     <div class="video-sound-row">
-      <button type="button" data-action="video-mute" aria-label="Mute preview audio" aria-pressed="false">${icon('waves')}Sound</button>
-      <span id="video-sound-status" class="muted" role="status"></span>
-      <span class="spacer"></span>
-      <button type="button" data-action="video-sequence-open" aria-label="Place PNG sequence">${icon('file-image')}Place PNGs</button>
-      <button type="button" id="video-wav-settings" popovertarget="video-wav-export" aria-haspopup="dialog"
-        aria-label="Export Video WAV">${icon('download')}Export WAV</button>
+      <div class="video-sound-preview">
+        <button type="button" data-action="video-mute" aria-label="Mute preview audio" aria-pressed="false">${icon('waves')}Sound</button>
+        <span id="video-sound-status" class="muted" role="status"></span>
+      </div>
+      <div class="video-media-actions">
+        <button type="button" id="video-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV…</button>
+        <button type="button" data-action="video-sequence-open" aria-label="Place PNG sequence">${icon('file-image')}Place PNGs</button>
+        <button type="button" id="video-wav-settings" popovertarget="video-wav-export" aria-haspopup="dialog"
+          aria-label="Export Video WAV">${icon('download')}Export WAV</button>
+      </div>
     </div>
     <section id="video-wav-export" class="video-wav" popover role="dialog" aria-labelledby="video-wav-title">
       <h2 id="video-wav-title">Export Video WAV</h2>
@@ -2274,6 +2292,55 @@ function videoTransport() {
       <div id="video-markers" aria-label="Layer keyframes"></div>
     </div>
   </section>`
+}
+
+const movImportMedia = 'video/quicktime'
+const movImportMaxBytes = 32 * 1024 * 1024
+const movImportScope = 'Open a Motion JPEG MOV as a new project. Supports optional stereo PCM16, 1–128 frames, and files up to 32 MiB.'
+
+function chooseMov() {
+  if (busy || importing || drag) return
+  const menu = $('#project-menu')
+  if (menu.matches(':popover-open')) menu.hidePopover()
+  $('#open-mov-file').click()
+}
+
+function movImportStatus(message, error = false) {
+  const status = $('#video-import-status')
+  status.hidden = !message
+  status.textContent = message
+  status.classList.toggle('error', error)
+  if (message && mode !== 'video') say(message)
+}
+
+async function importMov(event) {
+  const input = event.currentTarget, file = input.files[0]
+  input.value = ''
+  if (!file || importing || busy || drag) return
+  if (!/\.mov$/i.test(file.name) && file.type !== movImportMedia) {
+    movImportStatus('Choose a QuickTime MOV file.', true)
+    return
+  }
+  if (!file.size || file.size > movImportMaxBytes) {
+    movImportStatus('Choose a nonempty MOV file of at most 32 MiB.', true)
+    return
+  }
+  importing = true
+  const controls = document.querySelectorAll('[data-action="video-open-mov"]')
+  for (const control of controls) control.disabled = true
+  movImportStatus('Opening MOV…')
+  try {
+    const created = await request('/import-mov', {method: 'POST',
+      headers: {'Content-Type': movImportMedia, 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file})
+    if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
+    movImportStatus('')
+    location.assign(created.url + boardHash('video'))
+  } catch (error) {
+    movImportStatus(error.message || 'Could not open this MOV file.', true)
+  } finally {
+    importing = false
+    for (const control of controls) control.disabled = false
+  }
 }
 
 const sequenceMaxFiles = 128, sequenceMaxBytes = 16 * 1024 * 1024
@@ -2916,6 +2983,8 @@ function updateVideoTransport() {
   }
   const keys = selectedVideoKeys()
   const transport = $('#video-transport')
+  transport.toggleAttribute('data-empty-timeline', !timeline)
+  $('#video-empty-timeline').hidden = Boolean(timeline)
   const [previous, next] = adjacentVideoKeys(keys)
   const controls = {
     start: videoFrame === 0, previous: previous === undefined,
@@ -10176,7 +10245,12 @@ function cliCommands(cli, filePath, shell) {
   }
   if (mode === 'video') {
     const layer = videoLayer(), revision = String(doc.revision)
+    const importMovie = [
+      commandFor('video', 'import', 'imported-video.json', 'source.mov'),
+      commandFor('video', 'import', 'imported-stream.json', '-', '--format', 'mov'),
+    ]
     if (!doc.timeline) return [
+      ...importMovie,
       command('set-timeline', '--fps', '24', '--frames', '120', '--if-revision', revision),
       renderJpeg,
     ].join('\n')
@@ -10189,6 +10263,7 @@ function cliCommands(cli, filePath, shell) {
       ? ['--from', String(movieRange.from), '--to', String(movieRange.to)] : batchRange
     const movieQuality = Number.isInteger(movie.quality) && movie.quality >= 1 && movie.quality <= 100 ? movie.quality : 90
     return [
+      ...importMovie,
       ...(doc.timeline.frames >= 2 ? [command('place-sequence', uniqueLayerId('sequence'), 'frames', '--start',
         String(Math.min(videoFrame, doc.timeline.frames - 2)), '--x', '0', '--y', '0', '--if-revision', revision)] : []),
       ...(layer ? [
@@ -10326,6 +10401,7 @@ document.addEventListener('click', async event => {
     if (value !== mode) changeView(value, activeBoard().id, 'pushState')
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
+  else if (action === 'video-open-mov') chooseMov()
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
   else if (action === 'type-on-path') openTypeEditor(null, displayedLayer(), control, true)
   else if (action === 'type-edit') {

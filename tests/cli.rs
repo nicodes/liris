@@ -9648,3 +9648,112 @@ fn video_quicktime_exports_motion_jpeg_with_opt_inferred_audio_and_no_clobber() 
     assert!(!workspace.0.join("bad.png").exists());
     assert_eq!(fs::read(workspace.0.join("clip.MoV")).unwrap(), bytes);
 }
+
+#[test]
+fn video_imports_quicktime_from_file_and_stream_and_preserves_svg() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "32", "--height", "24"]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[{"op":"create","id":"badge","kind":"rectangle","x":1,"y":1,"width":8,"height":6,"fill":"#2244aa"},
+        {"op":"set_timeline","fps":12,"frames":2},{"op":"set_key","id":"badge","frame":0,"x":1},{"op":"set_key","id":"badge","frame":1,"x":15}]"##,
+    ]);
+    std::fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", PROJECT, "tone", "tone.wav", "--start", "0"],
+    );
+    video(&["render", PROJECT, "clip.MoV"]);
+
+    let help = video(&["describe", "import"]);
+    assert_eq!(
+        help["quicktime_import"]["maximum_mov_bytes"],
+        32 * 1024 * 1024
+    );
+    assert_eq!(
+        video(&["import", "opened.json", "clip.MoV", "--id", "take"])["revision"],
+        0
+    );
+    let state = video(&["inspect", "opened.json"]);
+    assert_eq!(state["timeline"]["frames"], 2);
+    assert_eq!(state["timeline"]["fps"], 12.0);
+    assert_eq!(state["layers"][0]["id"], "take");
+    assert_eq!(
+        state["layers"][0]["raster"]["sequence"]["frames"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(state["audio"]["clips"][0]["id"], "soundtrack");
+
+    let bytes = fs::read(workspace.0.join("clip.MoV")).unwrap();
+    let mut child = workspace
+        .workspace_command("video", &["import", "stream.json", "-", "--format", "mov"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&bytes).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        video(&["inspect", "stream.json"])["layers"][0]["id"],
+        "video"
+    );
+
+    let original = fs::read(workspace.0.join("opened.json")).unwrap();
+    workspace.workspace_fails("video", &["import", "opened.json", "clip.MoV"]);
+    assert_eq!(fs::read(workspace.0.join("opened.json")).unwrap(), original);
+    fs::write(workspace.0.join("broken.mov"), b"not a movie").unwrap();
+    fs::File::create(workspace.0.join("large.mov"))
+        .unwrap()
+        .set_len(32 * 1024 * 1024 + 1)
+        .unwrap();
+    fs::write(workspace.0.join("art.svg"), br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="16"><rect id="mark" width="4" height="5"/></svg>"#).unwrap();
+    for args in [
+        &["import", "bad.json", "broken.mov"][..],
+        &["import", "bad.json", "large.mov"],
+        &["import", "bad.json", "art.svg", "--id", "mark"],
+        &["import", "bad.json", "clip.MoV", "--format", "mjpeg"],
+        &["import", "bad.json", "clip.MoV", "--id", "a", "--id", "b"],
+    ] {
+        workspace.workspace_fails("video", args);
+        assert!(!workspace.0.join("bad.json").exists());
+    }
+    video(&["import", "vector.json", "art.svg"]);
+    assert_eq!(
+        video(&["inspect", "vector.json"])["layers"][0]["id"],
+        "mark"
+    );
+    let mut child = workspace
+        .workspace_command("video", &["import", "vector-stdin.json", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&fs::read(workspace.0.join("art.svg")).unwrap())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        video(&["inspect", "vector-stdin.json"])["layers"][0]["id"],
+        "mark"
+    );
+}
