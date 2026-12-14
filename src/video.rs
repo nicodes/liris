@@ -1,3 +1,4 @@
+pub(crate) mod lottie;
 pub(crate) mod movie_import;
 pub(crate) mod quicktime;
 pub(crate) mod sequence;

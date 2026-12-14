@@ -6,7 +6,9 @@ use super::{
 };
 
 mod gif_export;
+mod lottie;
 mod mov_export;
+pub use lottie::{LOTTIE_MAX_BYTES, LottieMode};
 mod sprite_sheet;
 pub use gif_export::{GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS};
 pub(crate) use mov_export::frame_rate;

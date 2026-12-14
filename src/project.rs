@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::{
     AnimationExport, AnimationOptions, Change, Delimiter, Document, DocumentData, DocumentView,
-    MergeFormat, SPRITE_SHEET_MAX_ZIP_BYTES, SpriteSheetExport, SpriteSheetOptions,
+    LottieMode, MergeFormat, SPRITE_SHEET_MAX_ZIP_BYTES, SpriteSheetExport, SpriteSheetOptions,
     animation_export::AnimationPlan,
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     docs::SheetImport,
@@ -334,6 +334,24 @@ impl Snapshot {
             ));
         }
         directory.completed = true;
+        Ok(summary)
+    }
+
+    /// Writes a self-contained Lottie animation without replacing an existing file.
+    pub fn write_lottie(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+        mode: LottieMode,
+    ) -> Result<AnimationExport, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, summary) = self
+            .document
+            .lottie_export(options, mode, || false)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
         Ok(summary)
     }
 
@@ -2362,6 +2380,34 @@ mod tests {
         let invalid = workspace.0.join("error.gif");
         assert!(snapshot.write_gif(&invalid, options, 65537).is_err());
         assert!(!invalid.exists());
+    }
+
+    #[test]
+    fn lottie_snapshot_writes_self_contained_json_without_clobber() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("project.json"));
+        let mut doc = Document::new(4, 3).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":2})])
+            .unwrap();
+        let saved = file.create(doc).unwrap();
+        let path = workspace.0.join("animation.json");
+        let summary = saved
+            .write_lottie(&path, AnimationOptions::default(), LottieMode::Frames)
+            .unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(summary.bytes, bytes.len() as u64);
+        assert_eq!(
+            bytes,
+            saved
+                .document
+                .render_lottie(AnimationOptions::default(), LottieMode::Frames)
+                .unwrap()
+        );
+        assert!(matches!(
+            saved.write_lottie(&path, AnimationOptions::default(), LottieMode::Vector),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 
     #[test]

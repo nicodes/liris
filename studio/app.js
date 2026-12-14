@@ -406,7 +406,7 @@ function mount() {
       <form id="png-form">
         <div class="png-field" id="png-format-field" hidden>
           <label for="png-format">Output</label>
-          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="sprite-sheet">Sprite sheet (ZIP)</option><option value="mov">QuickTime (MOV)</option><option value="otio">OpenTimelineIO (ZIP)</option><option value="fcpxml">Final Cut Pro XML (ZIP)</option></select>
+          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="sprite-sheet">Sprite sheet (ZIP)</option><option value="lottie">Lottie JSON</option><option value="mov">QuickTime (MOV)</option><option value="otio">OpenTimelineIO (ZIP)</option><option value="fcpxml">Final Cut Pro XML (ZIP)</option></select>
         </div>
         <fieldset id="apng-options" hidden disabled>
           <div class="apng-range">
@@ -422,6 +422,16 @@ function mount() {
             </div>
             <p class="muted" id="sprite-note">Includes a PNG and TexturePacker JSON. Padding and empty cells stay transparent.</p>
             <p class="muted" id="sprite-speed" hidden>JSON frame timing is capped at 50 fps.</p>
+          </fieldset>
+          <fieldset id="lottie-options" hidden disabled aria-label="Lottie options">
+            <div class="png-field" id="lottie-mode-field">
+              <label for="lottie-mode">Output type</label>
+              <select id="lottie-mode" aria-describedby="lottie-mode-note lottie-note">
+                <option value="vector">Editable vectors</option><option value="frames">Rendered frames</option>
+              </select>
+            </div>
+            <p class="muted" id="lottie-mode-note"></p>
+            <p class="muted" id="lottie-note">Silent. Starts at frame 0. Up to 32 MiB.</p>
           </fieldset>
           <div class="png-field" id="apng-loop-field">
             <label for="apng-loop">Play count</label>
@@ -10782,7 +10792,7 @@ const timelinePackageFormats = {
 const GIF_PLAYBACK_FPS = 50
 const gifMaxPlays = 65_536
 const spriteExport = 'sprite-sheet'
-const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', mov: 'QuickTime', [spriteExport]: 'Sprite sheet'}
+const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', mov: 'QuickTime', lottie: 'Lottie JSON', [spriteExport]: 'Sprite sheet'}
 const apngRangeTouched = {from: false, to: false}
 let imageExportController = null
 
@@ -10881,7 +10891,7 @@ function updatePngSize() {
   $('#png-format-field').hidden = !imageWorkspace
   format.disabled = !imageWorkspace || busy
   for (const option of format.options) {
-    if ([spriteExport, 'apng', 'gif'].includes(option.value)) option.hidden = option.disabled = !animation
+    if ([spriteExport, 'apng', 'gif', 'lottie'].includes(option.value)) option.hidden = option.disabled = !animation
     else if (Object.hasOwn(timelinePackageFormats, option.value) || Object.hasOwn(timedExportLabels, option.value)) {
       option.hidden = option.disabled = !video
     }
@@ -10892,7 +10902,9 @@ function updatePngSize() {
   const output = format.value
   const timed = Object.hasOwn(timedExportLabels, output)
   const jpeg = output === 'jpeg', gif = output === 'gif', movie = output === 'mov', sprite = output === spriteExport
-  const hasLoop = timed && !movie && !sprite
+  const lottie = output === 'lottie'
+  const lottieMode = lottie ? $('#lottie-mode').value : null
+  const hasLoop = timed && !movie && !sprite && !lottie
   const label = jpeg ? 'JPEG' : timedExportLabels[output] ?? 'PNG'
   syncImageEncodingControls(output, busy)
   const packageFormat = timelinePackageFormats[output]
@@ -10901,6 +10913,13 @@ function updatePngSize() {
   $('#otio-scope').hidden = !interchange
   $('#sprite-options').hidden = !sprite
   $('#sprite-options').disabled = !sprite || busy
+  $('#lottie-options').hidden = !lottie
+  $('#lottie-options').disabled = !lottie || busy
+  if (lottie) {
+    $('#lottie-mode-note').textContent = lottieMode === 'frames'
+      ? 'Embeds a PNG for each frame. Works with complex artwork and produces larger files with no editable shapes.'
+      : 'Keeps compatible shapes editable. Choose Rendered frames for unsupported layers, effects or appearance.'
+  }
   $('#sprite-size').hidden = true
   if (interchange) {
     $('#timeline-package-manifest').textContent = packageFormat.manifest
@@ -10954,7 +10973,10 @@ function updatePngSize() {
     (sheet.width > PNG_MAX_SIDE || sheet.height > PNG_MAX_SIDE || sheet.width * sheet.height > PNG_MAX_PIXELS)
   if (sheetHasSize) {
     $('#sprite-size').hidden = false
-    $('#sprite-size').textContent = `Sheet ${sheet.width} × ${sheet.height} px · ${sheet.columns} ${sheet.columns === 1 ? 'col' : 'cols'} × ${sheet.rows} ${sheet.rows === 1 ? 'row' : 'rows'}`
+    $('#sprite-size').replaceChildren(
+      document.createTextNode(`Sheet ${sheet.width} × ${sheet.height} px · `),
+      Object.assign(document.createElement('span'), {textContent: `${sheet.columns} × ${sheet.rows} grid`}),
+    )
   }
   const limit = $('#png-limit')
   const rangesInvalid = timed && !count
@@ -10962,7 +10984,7 @@ function updatePngSize() {
   const pixelsExceeded = timed && count * pixels > ANIMATION_MAX_PIXELS
   const qualityInvalid = settings && (!Number.isInteger(settings.quality) || settings.quality < 1 || settings.quality > 100)
   const opaqueColorInvalid = settings?.background != null && !pngHex.test(settings.background)
-  const badSolid = sprite && $('#png-background').value === 'solid' && !pngHex.test($('#png-hex').value)
+  const badSolid = (sprite || lottie) && $('#png-background').value === 'solid' && !pngHex.test($('#png-hex').value)
   let problem = ''
   if (qualityInvalid) problem = 'Enter a whole quality from 1 to 100.'
   else if (opaqueColorInvalid || badSolid) problem = 'Enter a background color in #RRGGBB format.'
@@ -10979,12 +11001,24 @@ function updatePngSize() {
   control.disabled = Boolean(problem) || busy
   if (!busy && control.dataset.format !== output) {
     control.dataset.format = output
-    control.innerHTML = icon('download') + 'Download ' + (sprite ? 'ZIP' : movie ? 'MOV' : gif ? 'GIF' : timed ? 'APNG' : label)
+    control.innerHTML = icon('download') + 'Download ' + (sprite ? 'ZIP' : lottie ? 'JSON' : movie ? 'MOV' : gif ? 'GIF' : timed ? 'APNG' : label)
   }
-  return problem ? null : {output, label, timed, options, encoding: settings, board, sheet}
+  return problem ? null : {output, label, timed, options, encoding: settings, board, sheet, lottieMode}
 }
 
 async function validImageExport(blob, output) {
+  if (output === 'lottie') {
+    if (blob.type.split(';')[0] !== 'application/json') return false
+    try {
+      const animation = JSON.parse(await blob.text())
+      return typeof animation?.v === 'string' && Number.isFinite(animation.fr) && animation.fr > 0
+        && animation.ip === 0 && Number.isFinite(animation.op) && animation.op > 0
+        && Number.isInteger(animation.w) && animation.w > 0 && Number.isInteger(animation.h) && animation.h > 0
+        && Array.isArray(animation.layers) && (animation.assets === undefined || Array.isArray(animation.assets))
+    } catch {
+      return false
+    }
+  }
   if (output === spriteExport || Object.hasOwn(timelinePackageFormats, output)) {
     if (blob.size < 30 || blob.type.split(';')[0] !== 'application/zip') return false
     const header = new DataView(await blob.slice(0, 4).arrayBuffer())
@@ -11063,6 +11097,7 @@ function setupPngExport() {
   for (const id of ['sprite-columns', 'sprite-padding']) {
     $('#' + id).addEventListener('input', () => { clearError(); updatePngSize() })
   }
+  $('#lottie-mode').addEventListener('change', () => { clearError(); updatePngSize() })
   $('#apng-cancel').addEventListener('click', () => imageExportController?.abort())
   $('#png-scale').addEventListener('change', () => { clearError(); updatePngSize() })
   background.addEventListener('change', () => { clearError(); updatePngSize() })
@@ -11080,12 +11115,12 @@ function setupPngExport() {
   picker.addEventListener('input', () => {
     clearError()
     hex.value = picker.value.toUpperCase()
-    if ($('#png-format').value === spriteExport) updatePngSize()
+    if ([spriteExport, 'lottie'].includes($('#png-format').value)) updatePngSize()
   })
   hex.addEventListener('input', () => {
     clearError()
     if (pngHex.test(hex.value)) picker.value = hex.value
-    if ($('#png-format').value === spriteExport) updatePngSize()
+    if ([spriteExport, 'lottie'].includes($('#png-format').value)) updatePngSize()
   })
   form.addEventListener('submit', downloadPng)
 }
@@ -11096,12 +11131,12 @@ async function downloadPng(event) {
   if (form.getAttribute('aria-busy') === 'true') return
   const settings = updatePngSize()
   if (!settings) return
-  const {output, label, timed, options, encoding, board, interchange, sheet} = settings
+  const {output, label, timed, options, encoding, board, interchange, sheet, lottieMode} = settings
   const movie = output === 'mov'
   const controller = timed || encoding || interchange ? new AbortController() : null
   const cancel = $('#apng-cancel'), status = $('#png-status')
   const error = $('#png-error'), control = $('#png-download')
-  const extension = sheet ? 'sprite-sheet.zip' : movie ? 'mov' : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
+  const extension = sheet ? 'sprite-sheet.zip' : lottieMode ? 'lottie.json' : movie ? 'mov' : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
   const filename = interchange ? timelinePackageFilename(output) : imageFilename(extension, board)
   const params = new URLSearchParams()
   if (controller) params.set('revision', String(doc.revision))
@@ -11122,7 +11157,8 @@ async function downloadPng(event) {
       else if (sheet) {
         if (sheet.explicit != null) params.set('columns', String(sheet.explicit))
         if (sheet.padding) params.set('padding', String(sheet.padding))
-      } else params.set('loop', String(options.loop))
+      } else if (lottieMode) params.set('lottie_mode', lottieMode)
+      else params.set('loop', String(options.loop))
     } else if (mode === 'video' && doc.timeline) params.set('frame', String(videoFrame))
     if (solid) params.set('background', hex)
   }
@@ -11130,7 +11166,7 @@ async function downloadPng(event) {
   error.hidden = status.hidden = true
   form.setAttribute('aria-busy', 'true')
   control.disabled = true
-  control.textContent = interchange ? 'Packaging timeline…' : sheet ? 'Rendering sprite sheet…' : movie ? 'Rendering movie…' : timed ? 'Rendering animation…' : 'Rendering…'
+  control.textContent = interchange ? 'Packaging timeline…' : sheet ? 'Rendering sprite sheet…' : lottieMode ? 'Exporting Lottie…' : movie ? 'Rendering movie…' : timed ? 'Rendering animation…' : 'Rendering…'
   imageExportController = controller
   cancel.hidden = !controller
   if (controller) {
@@ -11143,11 +11179,16 @@ async function downloadPng(event) {
     cancel.focus()
   }
   try {
-    const endpoint = '/export.' + (interchange ? output + '.zip' : timed && !sheet ? output : extension) + '?'
+    const endpoint = '/export.' + (interchange ? output + '.zip' : timed && !sheet && !lottieMode ? output : extension) + '?'
     const response = await fetch(projectPrefix + endpoint + params, controller ? {signal: controller.signal} : undefined)
     if (!response.ok) {
       const problem = await response.json().catch(() => null)
-      throw new Error(problem?.error || `${label} export failed (HTTP ${response.status})`)
+      const message = problem?.error || `${label} export failed (HTTP ${response.status})`
+      const guidance = lottieMode === 'vector' && response.status === 422
+        ? message.replace(/\s*[;.]\s*(?:use|choose) (?:frames mode|--lottie-mode frames)[.!]?\s*$/i,
+          '. Choose Rendered frames to export this artwork.')
+        : message
+      throw new Error(guidance)
     }
     const maxBytes = interchange ? OTIO_MAX_BYTES : sheet ? SPRITE_ZIP_MAX_BYTES : GUARDED_IMAGE_MAX_BYTES
     const encodedTooLarge = interchange ? `The ${label} package exceeds 64 MiB.`
@@ -11176,7 +11217,7 @@ async function downloadPng(event) {
   } catch (failure) {
     if (controller?.signal.aborted) {
       if (popover.matches(':popover-open')) {
-        status.textContent = interchange ? 'Timeline export canceled.' : sheet ? 'Sprite sheet export canceled.' : movie ? 'Movie export canceled.' : timed ? 'Animation export canceled.' : 'JPEG export canceled.'
+        status.textContent = interchange ? 'Timeline export canceled.' : sheet ? 'Sprite sheet export canceled.' : lottieMode ? 'Lottie export canceled.' : movie ? 'Movie export canceled.' : timed ? 'Animation export canceled.' : 'JPEG export canceled.'
         status.hidden = false
       }
     } else {
@@ -11926,8 +11967,11 @@ function cliCommands(cli, filePath, shell) {
     ...(doc.artboards ? ['--board', jpeg.board.id] : []), '--scale', $('#png-scale').value,
     ...(jpeg.background && pngHex.test(jpeg.background) ? ['--background', jpeg.background] : []),
     ...(mode === 'video' && doc.timeline ? ['--frame', String(videoFrame)] : []))
-  const spriteExample = doc.timeline && (mode === 'draw' || mode === 'video') ? [
+  const animationExamples = doc.timeline && (mode === 'draw' || mode === 'video') ? [
     command('render', imageFilename('sprite-sheet.zip', board), '--format', spriteExport,
+      '--from', '0', '--to', String(Math.min(doc.timeline.frames - 1, 3)),
+      ...(doc.artboards ? ['--board', board.id] : [])),
+    command('render', imageFilename('lottie.json', board), '--format', 'lottie', '--lottie-mode', $('#lottie-mode').value,
       '--from', '0', '--to', String(Math.min(doc.timeline.frames - 1, 3)),
       ...(doc.artboards ? ['--board', board.id] : [])),
   ] : []
@@ -12058,7 +12102,7 @@ function cliCommands(cli, filePath, shell) {
         '--background', pngHex.test(movie.background) ? movie.background : '#000000',
         '--quality', String(movieQuality), '--audio', movie.audio),
       command('render', 'frames', '--format', 'sequence', ...batchRange, ...board),
-      ...spriteExample,
+      ...animationExamples,
     ].join('\n')
   }
   if (mode === 'canvas') {
@@ -12115,7 +12159,7 @@ function cliCommands(cli, filePath, shell) {
     ] : [command('export', '-')]),
     render,
     renderJpeg,
-    ...spriteExample,
+    ...animationExamples,
   ].join('\n')
 }
 

@@ -750,14 +750,11 @@ impl Document {
             if layer.keyframes.is_empty() {
                 continue;
             }
-            let split = layer.keyframes.partition_point(|key| key.frame <= frame);
-            let (before, after) = layer.keyframes.split_at(split);
-            let value = |property: KeyProperty| sample(before, after, frame, property);
-            let motion = Motion::sampled(value, layer.width, layer.height);
-            layer.x = value(KeyProperty::X).unwrap_or(layer.x);
-            layer.y = value(KeyProperty::Y).unwrap_or(layer.y);
-            layer.opacity = value(KeyProperty::Opacity).unwrap_or(layer.opacity);
-            if let Some(motion) = motion {
+            let sample = layer.animation_sample(frame);
+            layer.x = sample.x;
+            layer.y = sample.y;
+            layer.opacity = sample.opacity;
+            if let Some(motion) = sample.motion {
                 if motion.collapsed() {
                     layer.visible = false;
                     absent.insert(index);
@@ -812,13 +809,34 @@ fn effective_span(layer: &Layer, timeline: Timeline) -> LayerSpan {
     })
 }
 
+pub(crate) struct AnimationSample {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) opacity: f64,
+    pub(crate) motion: Option<Motion>,
+}
+
+impl Layer {
+    pub(crate) fn animation_sample(&self, frame: u32) -> AnimationSample {
+        let split = self.keyframes.partition_point(|key| key.frame <= frame);
+        let (before, after) = self.keyframes.split_at(split);
+        let value = |property: KeyProperty| sample(before, after, frame, property);
+        AnimationSample {
+            x: value(KeyProperty::X).unwrap_or(self.x),
+            y: value(KeyProperty::Y).unwrap_or(self.y),
+            opacity: value(KeyProperty::Opacity).unwrap_or(self.opacity),
+            motion: Motion::sampled(value, self.width, self.height),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
-struct Motion {
-    rotation: f64,
-    scale_x: f64,
-    scale_y: f64,
-    anchor_x: f64,
-    anchor_y: f64,
+pub(crate) struct Motion {
+    pub(crate) rotation: f64,
+    pub(crate) scale_x: f64,
+    pub(crate) scale_y: f64,
+    pub(crate) anchor_x: f64,
+    pub(crate) anchor_y: f64,
 }
 
 impl Motion {
@@ -841,7 +859,7 @@ impl Motion {
         })
     }
 
-    fn collapsed(self) -> bool {
+    pub(crate) fn collapsed(self) -> bool {
         self.scale_x == 0.0 || self.scale_y == 0.0
     }
 

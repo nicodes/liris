@@ -2952,6 +2952,7 @@ fn renders_an_animated_range_and_one_based_png_sequence_from_the_same_snapshot()
             "gif",
             "sequence",
             "sprite-sheet",
+            "lottie",
             "jpeg",
             "jpg",
             "mov"
@@ -11414,4 +11415,188 @@ fn sprite_sheet_cli_writes_guarded_png_json_pair_and_deterministic_zip() {
         "canvas",
         &["render", PROJECT, "failed.png", "--format", "sprite-sheet"],
     );
+}
+
+#[test]
+fn lottie_cli_exports_vector_and_explicit_png_frames_with_no_overwrite() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "8", "--height", "6"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"mark","kind":"rectangle","x":0,"y":0,"width":2,"height":2,"fill":"#2299cc"},
+        {"op":"set_timeline","fps":12,"frames":4},
+        {"op":"set_key","id":"mark","frame":0,"x":0},
+        {"op":"set_key","id":"mark","frame":3,"x":6}
+    ]"##,
+    ]);
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let help = draw(&["describe", "render"]);
+    assert_eq!(help["lottie"]["mode"]["default"], "vector");
+    assert!(help["lottie"]["maximum_bytes"].as_u64().unwrap() > 0);
+    assert!(help.get("sprite_sheet").is_some());
+    let result = draw(&[
+        "render",
+        PROJECT,
+        "shape.lottie.json",
+        "--format",
+        "lottie",
+        "--from",
+        "1",
+        "--to",
+        "2",
+        "--scale",
+        "2",
+    ]);
+    assert_eq!(result["revision"], 1);
+    assert_eq!(result["format"], "lottie");
+    assert_eq!(result["mode"], "vector");
+    assert_eq!(result["from"], 1);
+    assert_eq!(result["to"], 2);
+    assert_eq!(result["frames"], 2);
+    assert_eq!(result["fps"], 12.0);
+    assert_eq!(result["width"], 16);
+    assert_eq!(result["height"], 12);
+    let vector_bytes = fs::read(workspace.0.join("shape.lottie.json")).unwrap();
+    let vector: Value = serde_json::from_slice(&vector_bytes).unwrap();
+    assert_eq!(vector["ip"].as_f64(), Some(0.0));
+    assert_eq!(vector["op"].as_f64(), Some(2.0));
+    assert_eq!(vector["fr"].as_f64(), Some(12.0));
+    assert!(
+        vector["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|layer| layer["ty"] == 4)
+    );
+    let pipe = workspace
+        .workspace_command(
+            "video",
+            &[
+                "render",
+                PROJECT,
+                "-",
+                "--format",
+                "lottie",
+                "--lottie-mode",
+                "vector",
+                "--from",
+                "1",
+                "--to",
+                "2",
+                "--scale",
+                "2",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        pipe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pipe.stderr)
+    );
+    assert_eq!(pipe.stdout, vector_bytes);
+
+    for (flag, value) in [
+        ("--frame", "0"),
+        ("--loop", "0"),
+        ("--quality", "90"),
+        ("--columns", "1"),
+        ("--padding", "0"),
+        ("--lottie-mode", "auto"),
+        ("--from", "4"),
+    ] {
+        workspace.workspace_fails(
+            "draw",
+            &[
+                "render",
+                PROJECT,
+                "invalid.json",
+                "--format",
+                "lottie",
+                flag,
+                value,
+            ],
+        );
+    }
+    workspace.workspace_fails(
+        "draw",
+        &["render", PROJECT, "invalid.json", "--lottie-mode", "frames"],
+    );
+    workspace.workspace_fails(
+        "draw",
+        &["render", PROJECT, "other.png", "--format", "lottie"],
+    );
+    workspace.workspace_fails(
+        "canvas",
+        &["render", PROJECT, "invalid.json", "--format", "lottie"],
+    );
+    workspace.workspace_fails("draw", &["render", PROJECT, PROJECT, "--format", "lottie"]);
+    workspace.workspace_fails(
+        "draw",
+        &["render", PROJECT, "shape.lottie.json", "--format", "lottie"],
+    );
+    assert!(!workspace.0.join("invalid.json").exists());
+    assert!(!workspace.0.join("other.png").exists());
+    assert_eq!(
+        fs::read(workspace.0.join("shape.lottie.json")).unwrap(),
+        vector_bytes
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    fs::write(
+        workspace.0.join("raster.png"),
+        support::photo_png([200, 30, 100, 255]),
+    )
+    .unwrap();
+    workspace.workspace_ok(
+        "photo",
+        &[
+            "place",
+            PROJECT,
+            "pixels",
+            "raster.png",
+            "--x",
+            "0",
+            "--y",
+            "0",
+        ],
+    );
+    let raster_project = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "draw",
+        &["render", PROJECT, "unsupported.json", "--format", "lottie"],
+    );
+    assert!(!workspace.0.join("unsupported.json").exists());
+    let report = draw(&[
+        "render",
+        PROJECT,
+        "frames.json",
+        "--format",
+        "lottie",
+        "--lottie-mode",
+        "frames",
+        "--from",
+        "1",
+        "--to",
+        "2",
+    ]);
+    assert_eq!(report["mode"], "frames");
+    assert_eq!(report["frames"], 2);
+    let frames: Value =
+        serde_json::from_slice(&fs::read(workspace.0.join("frames.json")).unwrap()).unwrap();
+    let assets = frames["assets"].as_array().unwrap();
+    let data = assets[0]["p"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("data:image/png;base64,")
+        .unwrap();
+    let (width, height, pixels) = decode_rgba_png(&STANDARD.decode(data).unwrap());
+    assert_eq!((width, height), (8, 6));
+    assert_eq!(&pixels[..4], &[200, 30, 100, 255]);
+    assert_eq!(fs::read(&path).unwrap(), raster_project);
 }

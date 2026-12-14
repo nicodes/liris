@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e95c994d296b376df6e7a93c235bac709214a3fa022d3bdd52212b377bf304b9 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9e71c943583bd32aaa8fdc8adfc7dc32004c934e074ddefc658cf42f20cd006c -->
 
 # Liris
 
@@ -534,6 +534,21 @@ The first command creates `badge-run.png` and `badge-run.json` together. Choose 
 The sheet includes a full cell for every frame, including holds. Cells run left to right, then top to bottom. Automatic layout rounds the square root of the frame count up to a whole column. Set 1 to 600 columns, up to the number of frames. Unused cells and gaps stay transparent even with a solid background. The whole sheet must fit 9 million pixels with at most 16,384 pixels per side.
 
 The TexturePacker JSON frame map uses the filename stem with the original one-based frame number. Timeline frame 3 is `badge-run_0004` in the first example. Each entry includes an untrimmed rectangle and a duration in milliseconds. Durations use the same rounding and 50 fps playback limit as GIF. The metadata records the original frame rate.
+
+### Export a Lottie animation
+
+In Draw or Video choose **Lottie JSON** in the export settings. **Editable vectors** keeps supported shapes and their motion editable. Choose **Rendered frames** to include raster images, masks or other unsupported artwork as composited PNG frames. Both produce a single self-contained, silent JSON file.
+
+```sh
+liris draw render scene.json motion.json --format lottie --from 6 --to 9
+liris video render scene.json painted.json --format lottie --lottie-mode frames --scale 2 --background '#ffffff'
+```
+
+Use a `.json` destination or `-` for JSON on standard output. Frame numbers are zero-based and inclusive. The exported range starts at time zero, keeps its source frame rate and ends just after the last selected frame. For example, frames 6 through 9 become four frames with an exclusive out point of 4. Set looping in the player.
+
+Vector mode supports ungrouped rectangles, ellipses and paths with solid paints and normal blending. Motion includes position, opacity, rotation, scale and pivot. Liris samples animated properties at the original frame rate. Playback between frames can differ from the original curves. For editable text, convert it to outlines first. Groups, clipping masks, gradients, raster layers, unsupported transforms and blend modes require rendered frames. Liris reports unsupported artwork instead of automatically changing modes.
+
+Rendered frames preserve the visible composite at the chosen scale. Identical images share one embedded PNG. This mode loses shape editability and can produce large files. Both modes use the animation range and pixel limits above, with a 32 MiB JSON limit. For complex artwork, shorten the range or reduce the scale.
 
 ### Place a PNG sequence in Video
 

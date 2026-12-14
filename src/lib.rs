@@ -42,9 +42,9 @@ mod timeline;
 mod typography;
 pub use animation_export::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
-    GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS, MOV_MAX_BYTES, MovAudioTrack,
-    SPRITE_SHEET_MAX_PADDING, SPRITE_SHEET_MAX_ZIP_BYTES, SpriteSheet, SpriteSheetExport,
-    SpriteSheetOptions,
+    GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS, LOTTIE_MAX_BYTES, LottieMode, MOV_MAX_BYTES,
+    MovAudioTrack, SPRITE_SHEET_MAX_PADDING, SPRITE_SHEET_MAX_ZIP_BYTES, SpriteSheet,
+    SpriteSheetExport, SpriteSheetOptions,
 };
 use arrange::Arrange;
 pub use artboards::Artboard;

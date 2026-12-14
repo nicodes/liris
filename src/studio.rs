@@ -371,6 +371,10 @@ pub(super) fn help() -> Value {
         "inspection":"GET [PROJECT_PREFIX]/state",
         "scope":crate::video::link_help()
     });
+    help["lottie_export"] = json!({
+        "route":"GET [PROJECT_PREFIX]/export.lottie.json?revision=N[&board=ID][&scale=N][&background=%23RRGGBB][&from=N][&to=N][&lottie_mode=vector|frames]",
+        "scope":crate::video::lottie::help()
+    });
     help["sprite_sheet_export"] = json!({
         "route":"GET [PROJECT_PREFIX]/export.sprite-sheet.zip?revision=N[&board=ID][&scale=N][&background=%23RRGGBB][&from=N][&to=N][&columns=N][&padding=N]",
         "media_type":crate::video::INTERCHANGE_MEDIA_TYPE,
@@ -768,6 +772,13 @@ impl Studio {
                         ".gif",
                         document
                             .render_gif_cancellable(animation, loops, cancelled)
+                            .map_err(render_error)?,
+                    ),
+                    AnimationRender::Lottie(mode) => (
+                        JSON,
+                        ".lottie.json",
+                        document
+                            .render_lottie_cancellable(animation, mode, cancelled)
                             .map_err(render_error)?,
                     ),
                     AnimationRender::SpriteSheet { columns, padding } => (
@@ -1953,6 +1964,7 @@ enum AnimatedImage {
     Gif,
     Mov,
     SpriteSheet,
+    Lottie,
 }
 
 impl AnimatedImage {
@@ -1962,6 +1974,7 @@ impl AnimatedImage {
             Self::Gif => "GIF",
             Self::Mov => "QuickTime",
             Self::SpriteSheet => "Sprite sheet",
+            Self::Lottie => "Lottie",
         }
     }
 }
@@ -1970,6 +1983,7 @@ enum AnimationRender {
     Apng(u32),
     Gif(u32),
     SpriteSheet { columns: Option<u32>, padding: u32 },
+    Lottie(liris::LottieMode),
     Mov { quality: u8, include_audio: bool },
 }
 
@@ -2161,6 +2175,7 @@ fn parse_image_query(
     let animated = animation.is_some();
     let mov = animation == Some(AnimatedImage::Mov);
     let sprite_sheet = animation == Some(AnimatedImage::SpriteSheet);
+    let lottie = animation == Some(AnimatedImage::Lottie);
     let media = if jpeg {
         "JPEG"
     } else {
@@ -2178,6 +2193,7 @@ fn parse_image_query(
     let mut include_audio = None;
     let mut columns = None;
     let mut padding = None;
+    let mut lottie_mode = None;
     if let Some(query) = query {
         for pair in query.split('&') {
             let (key, value) = pair.split_once('=').ok_or_else(|| {
@@ -2238,7 +2254,14 @@ fn parse_image_query(
                     include_audio =
                         Some(crate::video::quicktime::audio(&value).map_err(ApiError::invalid)?);
                 }
-                "loop" if mov || sprite_sheet => {
+                "lottie_mode" if lottie && lottie_mode.is_none() => {
+                    lottie_mode =
+                        Some(crate::video::lottie::mode(&value).map_err(ApiError::invalid)?);
+                }
+                "lottie_mode" if lottie => {
+                    return Err(ApiError::invalid("Repeated Lottie query key lottie_mode"));
+                }
+                "loop" if mov || sprite_sheet || lottie => {
                     return Err(ApiError::invalid(format!(
                         "{media} export does not accept loop"
                     )));
@@ -2310,6 +2333,7 @@ fn parse_image_query(
                 columns,
                 padding: padding.unwrap_or(0),
             },
+            AnimatedImage::Lottie => AnimationRender::Lottie(lottie_mode.unwrap_or_default()),
             AnimatedImage::Mov => AnimationRender::Mov {
                 quality: quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY),
                 include_audio: include_audio.unwrap_or(true),
@@ -2672,12 +2696,14 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     | "export.jpg"
                     | "export.mov"
                     | "export.sprite-sheet.zip"
+                    | "export.lottie.json"
             ) {
                 let animation = match endpoint {
                     "export.apng" => Some(AnimatedImage::Apng),
                     "export.gif" => Some(AnimatedImage::Gif),
                     "export.mov" => Some(AnimatedImage::Mov),
                     "export.sprite-sheet.zip" => Some(AnimatedImage::SpriteSheet),
+                    "export.lottie.json" => Some(AnimatedImage::Lottie),
                     _ => None,
                 };
                 let options =

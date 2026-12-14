@@ -1471,11 +1471,11 @@ fn disconnecting_an_animated_export_client_releases_the_shared_render_slot() {
             thread::sleep(Duration::from_millis(5));
         }
     };
-    for format in ["apng", "gif", "mov", "sprite-sheet.zip"] {
-        let query = if format == "sprite-sheet.zip" {
-            "&to=23&columns=5"
-        } else {
-            ""
+    for format in ["apng", "gif", "mov", "sprite-sheet.zip", "lottie.json"] {
+        let query = match format {
+            "sprite-sheet.zip" => "&to=23&columns=5",
+            "lottie.json" => "&lottie_mode=frames&to=15",
+            _ => "",
         };
         let until = Instant::now() + IO_TIMEOUT;
         let client = loop {
@@ -6346,4 +6346,98 @@ fn studio_sprite_sheet_download_matches_cli_and_checks_revision_and_options() {
         .get("/export.sprite-sheet.zip?revision=1&padding=16384")
         .assert_status(422);
     assert_eq!(fs::read(&studio.project).unwrap(), saved);
+}
+
+#[test]
+fn studio_lottie_payload_modes_match_cli_and_enforce_revision_and_options() {
+    let workspace = Workspace::new();
+    workspace.draw(&["new", "main.json", "--width", "8", "--height", "6"]);
+    let studio = workspace.serve(&["main.json", "--title", "Character motion"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"mark","kind":"rectangle","x":0,"y":0,"width":2,"height":2,"fill":"#2299cc"},
+        {"op":"set_timeline","fps":12,"frames":4}
+    ]})).assert_status(200);
+    let saved = fs::read(&studio.project).unwrap();
+    for mode in ["vector", "frames"] {
+        let response = studio.get(&format!("/export.lottie.json?revision=1&board=main&scale=2&background=%23123456&from=1&to=2&lottie_mode={mode}"));
+        response.assert_status(200);
+        assert!(response.headers.contains("content-type: application/json"));
+        assert!(
+            response
+                .headers
+                .contains("character-motion-main.lottie.json")
+        );
+        assert_eq!(response.json()["op"].as_f64(), Some(2.0));
+        let output = workspace
+            .liris()
+            .args([
+                "draw",
+                "render",
+                "main.json",
+                "-",
+                "--format",
+                "lottie",
+                "--board",
+                "main",
+                "--scale",
+                "2",
+                "--background",
+                "#123456",
+                "--from",
+                "1",
+                "--to",
+                "2",
+                "--lottie-mode",
+                mode,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(response.body, output.stdout);
+    }
+    let default = studio.get("/export.lottie.json?revision=1");
+    default.assert_status(200);
+    assert_eq!(
+        default.body,
+        studio
+            .get("/export.lottie.json?revision=1&lottie_mode=vector")
+            .body
+    );
+    for query in [
+        "",
+        "?revision=1&lottie_mode=auto",
+        "?revision=1&lottie_mode=frames&%6cottie_mode=vector",
+        "?revision=1&frame=0",
+        "?revision=1&loop=0",
+        "?revision=1&columns=4",
+        "?revision=1&quality=90",
+    ] {
+        studio
+            .get(&format!("/export.lottie.json{query}"))
+            .assert_status(400);
+    }
+    studio
+        .get("/export.lottie.json?revision=0")
+        .assert_status(409);
+    studio
+        .get("/export.lottie.json?revision=1&board=missing")
+        .assert_status(404);
+    assert_eq!(fs::read(&studio.project).unwrap(), saved);
+    studio
+        .post_png(
+            "/place-png?id=photo&revision=1&x=0&y=0",
+            "photo.png",
+            &support::photo_png([200, 30, 100, 255]),
+        )
+        .assert_status(200);
+    studio
+        .get("/export.lottie.json?revision=2")
+        .assert_status(422);
+    studio
+        .get("/export.lottie.json?revision=2&lottie_mode=frames")
+        .assert_status(200);
 }

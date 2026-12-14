@@ -1026,7 +1026,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 option("background", "hex-rgb", false),
             ];
             let syntax = if workspace.supports_timeline() {
-                let mut formats = vec!["apng", "gif", "sequence", "sprite-sheet", "jpeg", "jpg"];
+                let mut formats = vec!["apng", "gif", "sequence", "sprite-sheet", "lottie", "jpeg", "jpg"];
                 if workspace == Workspace::Video {
                     formats.push("mov");
                 }
@@ -1039,9 +1039,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ]);
                 if workspace == Workspace::Video {
                     options.push(json!({"name":"--audio","type":"enum","values":video::quicktime::AUDIO_MODES,"required":false,"default":"auto","requires_format":"mov"}));
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.zip|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet|mov] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--loop N] [--audio auto|none]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie|mov] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--audio auto|none]"
                 } else {
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.zip|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--loop N]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N]"
                 }
             } else {
                 options.push(json!({"name":"--format","type":"enum","required":false,"values":["jpeg","jpg"]}));
@@ -1055,6 +1055,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 options.extend([
                     json!({"name":"--columns","type":"integer","minimum":1,"maximum":ANIMATION_MAX_FRAMES,"requires_format":"sprite-sheet","required":false}),
                     json!({"name":"--padding","type":"integer","minimum":0,"maximum":liris::SPRITE_SHEET_MAX_PADDING,"default":0,"requires_format":"sprite-sheet","required":false}),
+                    json!({"name":"--lottie-mode","type":"enum","values":video::lottie::MODES,"default":"vector","requires_format":"lottie","required":false}),
                 ]);
             }
             (
@@ -1924,6 +1925,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             }
             if workspace.supports_timeline() {
                 description["sprite_sheet"] = video::sprite_sheet::help();
+                description["lottie"] = video::lottie::help();
                 description["frame_behavior"] = json!(
                     "The default renders the base artwork. Supply --frame N to evaluate an existing timeline at a zero-based frame below the frame count."
                 );
@@ -1947,6 +1949,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     json!(format!("liris {namespace} render scene.json animation.gif --format gif --from 6 --to 9 --loop 2")),
                     json!(format!("liris {namespace} render scene.json frames --format sequence --from 6 --to 9")),
                     json!(format!("liris {namespace} render scene.json sprites.png --format sprite-sheet --columns 4 --padding 2")),
+                    json!(format!("liris {namespace} render scene.json animation.json --format lottie --lottie-mode frames")),
                 ]);
             }
         }
@@ -2538,6 +2541,8 @@ fn render_image(
     let mut sheet_columns = None;
     let mut sheet_padding = None;
     let mut sprite_sheet = false;
+    let mut lottie = false;
+    let mut lottie_mode = None;
     let mut options = AnimationOptions::default();
     let animated = workspace.supports_timeline();
     for pair in flags.chunks_exact(2) {
@@ -2564,25 +2569,29 @@ fn render_image(
             "--padding" if animated && sheet_padding.is_none() => {
                 sheet_padding = Some(video::sprite_sheet::padding(value)?)
             }
+            "--lottie-mode" if animated && lottie_mode.is_none() => {
+                lottie_mode = Some(video::lottie::mode(value)?)
+            }
             "--format" if !explicit_format => {
                 explicit_format = true;
                 jpeg = matches!(value, "jpeg" | "jpg");
                 mov = value == "mov" && workspace == Workspace::Video;
                 sprite_sheet = animated && value == "sprite-sheet";
-                if !jpeg && !mov && !sprite_sheet {
+                lottie = animated && value == "lottie";
+                if !jpeg && !mov && !sprite_sheet && !lottie {
                     animation = Some(match value {
                         "apng" if animated => AnimationFormat::Apng,
                         "gif" if animated => AnimationFormat::Gif,
                         "sequence" if animated => AnimationFormat::Sequence,
                         _ if workspace == Workspace::Video => {
                             return Err(
-                                "Render format must be jpeg, jpg, apng, gif, sequence, sprite-sheet, or mov"
+                                "Render format must be jpeg, jpg, apng, gif, sequence, sprite-sheet, lottie, or mov"
                                     .into(),
                             );
                         }
                         _ if animated => {
                             return Err(
-                                "Render format must be jpeg, jpg, apng, gif, sequence, or sprite-sheet".into()
+                                "Render format must be jpeg, jpg, apng, gif, sequence, sprite-sheet, or lottie".into()
                             );
                         }
                         _ => return Err("Render format must be jpeg or jpg".into()),
@@ -2599,7 +2608,8 @@ fn render_image(
             flag @ ("--board" | "--scale" | "--background" | "--quality" | "--format") => {
                 return Err(format!("Repeated render option {flag}"));
             }
-            flag @ ("--frame" | "--from" | "--to" | "--loop" | "--columns" | "--padding")
+            flag @ ("--frame" | "--from" | "--to" | "--loop" | "--columns" | "--padding"
+            | "--lottie-mode")
                 if animated =>
             {
                 return Err(format!("Repeated render option {flag}"));
@@ -2608,6 +2618,21 @@ fn render_image(
         }
     }
     options.scale = scale.unwrap_or(1);
+    if lottie {
+        if frame.is_some()
+            || loops.is_some()
+            || quality.is_some()
+            || include_audio.is_some()
+            || sheet_columns.is_some()
+            || sheet_padding.is_some()
+        {
+            return Err("Lottie export supports only --lottie-mode, --from, --to, --board, --scale, and --background".into());
+        }
+        return video::lottie::render(&snapshot, target, options, lottie_mode.unwrap_or_default());
+    }
+    if lottie_mode.is_some() {
+        return Err("--lottie-mode requires --format lottie".into());
+    }
     if sprite_sheet {
         if frame.is_some() || loops.is_some() || quality.is_some() || include_audio.is_some() {
             return Err(
