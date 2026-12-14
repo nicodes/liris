@@ -593,6 +593,21 @@ enum Change {
         new_id: String,
         frame: u32,
     },
+    Slip {
+        id: String,
+        frames: i32,
+    },
+    Roll {
+        left: String,
+        right: String,
+        frames: i32,
+    },
+    Slide {
+        left: String,
+        id: String,
+        right: String,
+        frames: i32,
+    },
     Paint(Stroke),
     Clone(CloneStroke),
     AddRaster(BlankRaster),
@@ -669,7 +684,9 @@ impl Change {
             | Self::SetSpan { id, .. }
             | Self::ClearSpan { id }
             | Self::MoveSpan { id, .. }
-            | Self::SplitLayer { id, .. } => Some(id),
+            | Self::SplitLayer { id, .. }
+            | Self::Slip { id, .. }
+            | Self::Slide { id, .. } => Some(id),
             Self::AddText(_)
             | Self::AddRaster(_)
             | Self::Align(_)
@@ -694,6 +711,7 @@ impl Change {
             | Self::SetMesh(..)
             | Self::RemoveMesh {}
             | Self::RemoveTexture { .. }
+            | Self::Roll { .. }
             | Self::SetTimeline { .. }
             | Self::Boolean { .. }
             | Self::AddBoard { .. }
@@ -795,6 +813,14 @@ impl Document {
                         ..
                     }) if id == "@selection" => {
                         *id = self.resolve_selection(id)?.to_owned();
+                    }
+                    Change::Roll { left, right, .. } | Change::Slide { left, right, .. } => {
+                        if left == "@selection" {
+                            *left = self.resolve_selection(left)?.to_owned();
+                        }
+                        if right == "@selection" {
+                            *right = self.resolve_selection(right)?.to_owned();
+                        }
                     }
                     Change::Group { members, .. } => self.resolve_member_selections(members)?,
                     Change::Boolean { members, .. } => self.resolve_member_selections(members)?,
@@ -1309,6 +1335,9 @@ impl Document {
             Change::ClearSpan { id } => self.clear_span(&id)?,
             Change::MoveSpan { id, start } => self.move_span(&id, start)?,
             Change::SplitLayer { id, new_id, frame } => self.split_layer(&id, new_id, frame)?,
+            Change::Slip { .. } | Change::Roll { .. } | Change::Slide { .. } => {
+                self.apply_cut(&change)?
+            }
             Change::AddBoard {
                 id,
                 name,

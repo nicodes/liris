@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 798248c6ac721a356a4e9bb2d9178f8f190dbc94336591ebb0eb9f70a28c52a4 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 229a553b99c40a3c0d8e15a5ab82abdf161ffe969b0f2e2d7d4c89f399ae43a7 -->
 
 # Liris
 
@@ -478,6 +478,29 @@ Use 2 to 128 same-size PNGs. Names must share a prefix and finish with consecuti
 The project embeds its frames, so moving the source directory is safe after placement. Inspect `raster.sequence.frames` for the ordered image IDs and `raster.sequence.start` for the timeline position of the first source image. A trimmed sequence can move far enough left that its source starts before zero. Use `sample` to read the displayed image ID in `raster.frame_asset` at an active frame. The base artwork uses the first image.
 
 Trimming keeps the hidden source frames. Clearing a range restores the available footage within the timeline. A split shares the source and keeps two independent ranges. To edit a single image in Photo, render the frame and import that PNG. Painting directly on a sequence, adjusting its pixels and exporting it as OpenRaster are unsupported.
+
+### Preview and edit cuts
+
+Use **Slip** to change the source frames inside a shot while keeping its position and duration. **Roll** moves one cut between two shots, giving one shot the frames the other loses. **Slide** moves a shot and its keyframes, trimming its two neighbors to fit. These edits work on unlocked PNG sequence layers. Neighboring shots must share a parent and meet at a cut without a gap or overlap.
+
+This example reuses the four PNGs above for a three-shot timeline. Each shot starts with two visible frames and one spare frame at each end. Previewing a slide by three frames shows that only one frame is available.
+
+```sh
+liris video new cuts.json --width 144 --height 96
+liris video set-timeline cuts.json --fps 12 --frames 8
+liris video place-sequence cuts.json first sequence
+liris video place-sequence cuts.json middle sequence --start 2
+liris video place-sequence cuts.json last sequence --start 4
+liris video apply cuts.json '[{"op":"set_span","id":"first","start":1,"end":3},{"op":"set_span","id":"middle","start":3,"end":5},{"op":"set_span","id":"last","start":5,"end":7}]'
+liris video preview-edit cuts.json '{"op":"slide","left":"first","id":"middle","right":"last","frames":3}' --if-revision 5
+liris video slide cuts.json first middle last --frames 3 --if-revision 5
+liris video undo cuts.json
+liris video slip cuts.json middle --frames -1
+liris video undo cuts.json
+liris video roll cuts.json first middle --frames 1
+```
+
+The preview reports the requested and applied offsets, allowed limits, and each affected shot’s old and new ranges. A positive slip selects later source frames. A positive roll or slide moves the cut or shot later. The edit stops at the available footage, the timeline edge or a keyframe limit and keeps at least one frame per shot. Pass the preview revision to the edit to guard against another writer changing the project.
 
 ## Edit and mix WAV clips
 

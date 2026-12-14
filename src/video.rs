@@ -22,6 +22,10 @@ pub(super) const VERBS: &[&str] = &[
     "set-timeline",
     "set-key",
     "place-sequence",
+    "slip",
+    "roll",
+    "slide",
+    "preview-edit",
     "set-span",
     "clear-span",
     "move-span",
@@ -141,6 +145,57 @@ pub(super) fn span_edit(verb: &str, args: &[String]) -> Result<Value> {
         }
         _ => Err(format!("Invalid timing arguments. See {verb} --help")),
     }
+}
+
+pub(super) fn cut_help() -> Value {
+    json!({
+        "layers":"Use unlocked PNG sequence layers. Roll and slide require distinct sibling layers with abutting spans in the specified order. Use @selection for the active layer ID.",
+        "frames":"Specify a signed integer frame delta. Zero is valid. The edit clamps to available source frames, nonempty ranges, and timeline and key bounds.",
+        "slip":{"op":"slip","id":"middle","frames":2},
+        "roll":{"op":"roll","left":"left","right":"middle","frames":-2},
+        "slide":{"op":"slide","left":"left","id":"middle","right":"right","frames":2},
+        "preview":{"deltas":["requested_frames","applied_frames","min_frames","max_frames"],
+            "layers":[{"id":"layer-id","before":{"start":"timeline frame","end":"exclusive timeline frame","source_in":"source frame","source_out":"exclusive source frame"},
+                      "after":{"start":"timeline frame","end":"exclusive timeline frame","source_in":"source frame","source_out":"exclusive source frame"}}]}
+    })
+}
+
+pub(super) fn cut_edit(verb: &str, args: &[String]) -> Result<Value> {
+    let mut args = args.iter();
+    let Some(id) = args.next() else {
+        return Err(format!("Expected layer IDs and --frames N for {verb}"));
+    };
+    let mut fields = match verb {
+        "slip" => json!({"id":id}),
+        "roll" => json!({"left":id,"right":args.next().ok_or("Expected a right layer ID")?}),
+        _ => json!({"left":id,"id":args.next().ok_or("Expected a middle layer ID")?,
+                    "right":args.next().ok_or("Expected a right layer ID")?}),
+    };
+    let (Some(flag), Some(frames), None) = (args.next(), args.next(), args.next()) else {
+        return Err(format!(
+            "Expected layer IDs followed by --frames N for {verb}"
+        ));
+    };
+    if flag != "--frames" {
+        return Err(format!("Expected --frames N for {verb}"));
+    }
+    fields["frames"] = json!(
+        frames
+            .parse::<i32>()
+            .map_err(|_| "Expected a signed integer frame delta")?
+    );
+    Ok(fields)
+}
+
+pub(super) fn preview_edit(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let [change] = args else {
+        return Err("Expected liris video preview-edit PROJECT JSON".into());
+    };
+    let change = serde_json::from_str(change)
+        .map_err(|error| format!("Invalid preview edit JSON: {error}"))?;
+    let mut preview = snapshot.document.preview_edit(change)?;
+    preview["revision"] = json!(snapshot.revision);
+    Ok(preview)
 }
 
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_timeline","fps":12,"frames":24},{"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1},{"op":"set_key","id":"badge","frame":15,"x":104,"y":60,"opacity":0.25,"rotation":90,"scale_x":1.25,"easing":{"rotation":"ease-out"}}]"#;

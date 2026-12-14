@@ -1,0 +1,456 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{LayerSpan, Timeline, layer_sequence};
+use crate::{Change, Document, groups::Hierarchy};
+
+#[derive(Clone, Copy, Serialize)]
+struct CutPosition {
+    start: u32,
+    end: u32,
+    source_in: u32,
+    source_out: u32,
+}
+
+#[derive(Serialize)]
+struct LayerCut {
+    id: String,
+    before: CutPosition,
+    after: CutPosition,
+    #[serde(skip)]
+    index: usize,
+    #[serde(skip)]
+    origin: i64,
+    #[serde(skip)]
+    shift_keys: bool,
+}
+
+#[derive(Serialize)]
+struct CutPlan {
+    requested_frames: i32,
+    applied_frames: i32,
+    min_frames: i32,
+    max_frames: i32,
+    layers: Vec<LayerCut>,
+}
+
+struct Track<'a> {
+    id: &'a str,
+    index: usize,
+    start: i64,
+    end: i64,
+    origin: i64,
+    source_end: i64,
+}
+
+impl Track<'_> {
+    fn position(start: i64, end: i64, origin: i64) -> CutPosition {
+        CutPosition {
+            start: start as u32,
+            end: end as u32,
+            source_in: (start - origin) as u32,
+            source_out: (end - origin) as u32,
+        }
+    }
+
+    fn edit(&self, start: i64, end: i64, origin: i64, shift_keys: bool) -> LayerCut {
+        LayerCut {
+            id: self.id.to_owned(),
+            before: Self::position(self.start, self.end, self.origin),
+            after: Self::position(start, end, origin),
+            index: self.index,
+            origin,
+            shift_keys,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Delta {
+    requested: i32,
+    min: i32,
+    max: i32,
+    applied: i32,
+}
+
+impl Delta {
+    fn new(requested: i32, min: i64, max: i64) -> Result<Self, String> {
+        // Each source and key constraint includes zero on a valid document.
+        let min = i32::try_from(min).map_err(|_| "edit minimum exceeds signed frame bounds")?;
+        let max = i32::try_from(max).map_err(|_| "edit maximum exceeds signed frame bounds")?;
+        if min > 0 || max < 0 {
+            return Err("sequence edit has no valid frame range".into());
+        }
+        Ok(Self {
+            requested,
+            min,
+            max,
+            applied: requested.clamp(min, max),
+        })
+    }
+
+    fn plan(self, layers: Vec<LayerCut>) -> CutPlan {
+        CutPlan {
+            requested_frames: self.requested,
+            applied_frames: self.applied,
+            min_frames: self.min,
+            max_frames: self.max,
+            layers,
+        }
+    }
+
+    fn frames(self) -> i64 {
+        i64::from(self.applied)
+    }
+}
+
+impl Document {
+    /// Previews one slip, roll, or slide without changing the document.
+    pub fn preview_edit(&self, change: Value) -> Result<Value, String> {
+        let change = Change::deserialize(change).map_err(|error| error.to_string())?;
+        let plan = self.plan_cut(&change)?;
+        serde_json::to_value(plan).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn apply_cut(&mut self, change: &Change) -> Result<(), String> {
+        let plan = self.plan_cut(change)?;
+        for edit in plan.layers {
+            let layer = &mut self.layers[edit.index];
+            layer.span = Some(LayerSpan {
+                start: edit.after.start,
+                end: edit.after.end,
+            });
+            layer
+                .raster
+                .as_mut()
+                .and_then(|raster| raster.sequence.as_mut())
+                .expect("planned PNG sequence layer")
+                .start = edit.origin;
+            if edit.shift_keys {
+                for key in &mut layer.keyframes {
+                    // The planner bounds the first and last frame, keeping all keys in range.
+                    key.frame = (i64::from(key.frame) + i64::from(plan.applied_frames)) as u32;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn cut_track<'a>(&'a self, id: &'a str, timeline: Timeline) -> Result<Track<'a>, String> {
+        let id = self.resolve_selection(id)?;
+        let index = self.unlocked_index(id)?;
+        let layer = &self.layers[index];
+        let sequence =
+            layer_sequence(layer).ok_or_else(|| format!("layer {id:?} is not a PNG sequence"))?;
+        let span = layer
+            .span
+            .ok_or_else(|| format!("PNG sequence layer {id:?} has no span"))?;
+        span.validate(timeline)?;
+        sequence.contains(span)?;
+        let (origin, source_end) = sequence.bounds()?;
+        Ok(Track {
+            id,
+            index,
+            start: i64::from(span.start),
+            end: i64::from(span.end),
+            origin,
+            source_end,
+        })
+    }
+
+    fn plan_cut(&self, change: &Change) -> Result<CutPlan, String> {
+        let (ids, requested): (&[&str], i32) = match change {
+            Change::Slip { id, frames } => (&[id], *frames),
+            Change::Roll {
+                left,
+                right,
+                frames,
+            } => (&[left, right], *frames),
+            Change::Slide {
+                left,
+                id,
+                right,
+                frames,
+            } => (&[left, id, right], *frames),
+            _ => return Err("preview only supports slip, roll, and slide edits".into()),
+        };
+        let timeline = self.require_timeline()?;
+        let tracks = ids
+            .iter()
+            .map(|id| self.cut_track(id, timeline))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.check_cut_tracks(&tracks)?;
+        match tracks.as_slice() {
+            [track] => {
+                let delta = Delta::new(
+                    requested,
+                    track.origin - track.start,
+                    track.source_end - track.end,
+                )?;
+                Ok(delta.plan(vec![track.edit(
+                    track.start,
+                    track.end,
+                    track.origin - delta.frames(),
+                    false,
+                )]))
+            }
+            [left, right] => {
+                let delta = Delta::new(
+                    requested,
+                    (left.start + 1 - left.end).max(right.origin - right.start),
+                    (left.source_end - left.end).min(right.end - 1 - right.start),
+                )?;
+                let cut = left.end + delta.frames();
+                Ok(delta.plan(vec![
+                    left.edit(left.start, cut, left.origin, false),
+                    right.edit(cut, right.end, right.origin, false),
+                ]))
+            }
+            [left, middle, right] => {
+                let mut min = (left.start + 1 - middle.start).max(right.origin - middle.end);
+                let mut max = (left.source_end - middle.start).min(right.end - 1 - middle.end);
+                let keys = &self.layers[middle.index].keyframes;
+                if let (Some(first), Some(last)) = (keys.first(), keys.last()) {
+                    min = min.max(-i64::from(first.frame));
+                    max = max.min(i64::from(timeline.frames) - 1 - i64::from(last.frame));
+                }
+                // The unchanged outer neighbors bound the middle to the timeline.
+                let delta = Delta::new(requested, min, max)?;
+                let start = middle.start + delta.frames();
+                let end = middle.end + delta.frames();
+                Ok(delta.plan(vec![
+                    left.edit(left.start, start, left.origin, false),
+                    middle.edit(start, end, middle.origin + delta.frames(), true),
+                    right.edit(end, right.end, right.origin, false),
+                ]))
+            }
+            _ => unreachable!("only the three supported edit shapes produce tracks"),
+        }
+    }
+
+    fn check_cut_tracks(&self, tracks: &[Track<'_>]) -> Result<(), String> {
+        if tracks.len() == 1 {
+            return Ok(());
+        }
+        let hierarchy = Hierarchy::new(self)?;
+        let parent = hierarchy.parents.get(tracks[0].id);
+        for (index, track) in tracks.iter().enumerate() {
+            if tracks[..index]
+                .iter()
+                .any(|prior| prior.index == track.index)
+            {
+                return Err("sequence edit requires distinct layers".into());
+            }
+            if hierarchy.parents.get(track.id) != parent {
+                return Err("sequence edit requires sibling layers".into());
+            }
+        }
+        if tracks.windows(2).any(|pair| pair[0].end != pair[1].start) {
+            return Err(
+                "sequence edit requires immediately abutting spans in the named order".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::{png_render::encode_png, raster::SequencePlacement};
+
+    fn scene() -> Document {
+        let mut doc = Document::new(8, 8).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":24,"frames":24})])
+            .unwrap();
+        let frames = (0..8)
+            .map(|frame| {
+                let rgba = vec![frame as u8 * 29, 128, 65, 255];
+                (format!("{frame}.png"), encode_png(1, 1, rgba).unwrap())
+            })
+            .collect::<Vec<_>>();
+        for (id, start) in [("mid", 3), ("right", 6), ("left", 0)] {
+            doc.apply_sequence(SequencePlacement::new(&frames, id, start, 0.0, 0.0).unwrap())
+                .unwrap();
+        }
+        doc.edit(&[
+            json!({"op":"set_span","id":"left","start":1,"end":4}),
+            json!({"op":"set_span","id":"mid","start":4,"end":7}),
+            json!({"op":"set_span","id":"right","start":7,"end":10}),
+        ])
+        .unwrap();
+        doc
+    }
+
+    #[test]
+    fn slip_preview_maps_source_without_moving_keys_or_span() {
+        let mut doc = scene();
+        doc.edit(&[json!({"op":"set_key","id":"mid","frame":3,"x":1})])
+            .unwrap();
+        let initial = doc.inspect();
+        let change = json!({"op":"slip","id":"mid","frames":i32::MAX});
+        let preview = doc.preview_edit(change.clone()).unwrap();
+        assert_eq!(
+            preview,
+            json!({
+                "requested_frames":i32::MAX,"applied_frames":4,"min_frames":-1,"max_frames":4,
+                "layers":[{"id":"mid","before":{"start":4,"end":7,"source_in":1,"source_out":4},
+                    "after":{"start":4,"end":7,"source_in":5,"source_out":8}}]
+            })
+        );
+        assert_eq!(doc.inspect(), initial);
+        doc.edit(&[change]).unwrap();
+        let state = doc.inspect();
+        assert_eq!(state["layers"][0]["raster"]["sequence"]["start"], -1);
+        assert_eq!(
+            state["layers"][0]["keyframes"],
+            initial["layers"][0]["keyframes"]
+        );
+        assert_eq!(state["layers"][0]["span"], initial["layers"][0]["span"]);
+        assert_eq!(state["layers"][1], initial["layers"][1]);
+        assert_eq!(state["layers"][2], initial["layers"][2]);
+        assert_eq!(
+            doc.sample_frame(6).unwrap()["layers"][0]["raster"]["frame_asset"],
+            initial["layers"][0]["raster"]["sequence"]["frames"][7]
+        );
+        let zero = json!({"op":"slip","id":"mid","frames":1});
+        assert_eq!(doc.preview_edit(zero.clone()).unwrap()["applied_frames"], 0);
+        doc.edit(&[zero]).unwrap();
+        assert_eq!(doc.inspect(), state);
+    }
+
+    #[test]
+    fn roll_changes_shared_cut_and_preserves_sources_tracks_and_stacking() {
+        let mut doc = scene();
+        doc.edit(&[
+            json!({"op":"set_key","id":"left","frame":20,"rotation":90}),
+            json!({"op":"set_key","id":"mid","frame":0,"opacity":1}),
+        ])
+        .unwrap();
+        let before = doc.inspect();
+        let change = json!({"op":"roll","left":"left","right":"mid","frames":i32::MIN});
+        let preview = doc.preview_edit(change.clone()).unwrap();
+        assert_eq!(
+            preview,
+            json!({
+                "requested_frames":i32::MIN,"applied_frames":-1,"min_frames":-1,"max_frames":2,
+                "layers":[
+                    {"id":"left","before":{"start":1,"end":4,"source_in":1,"source_out":4},
+                        "after":{"start":1,"end":3,"source_in":1,"source_out":3}},
+                    {"id":"mid","before":{"start":4,"end":7,"source_in":1,"source_out":4},
+                        "after":{"start":3,"end":7,"source_in":0,"source_out":4}}
+                ]
+            })
+        );
+        doc.edit(&[change]).unwrap();
+        let state = doc.inspect();
+        assert_eq!(state["layers"][0]["span"], json!({"start":3,"end":7}));
+        assert_eq!(state["layers"][2]["span"], json!({"start":1,"end":3}));
+        for index in 0..3 {
+            for field in ["id", "keyframes", "raster"] {
+                assert_eq!(
+                    state["layers"][index][field],
+                    before["layers"][index][field]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn slide_clamps_to_middle_key_bounds_and_keeps_outer_keys_fixed() {
+        let mut doc = scene();
+        doc.edit(&[
+            json!({"op":"set_key","id":"mid","frame":0,"x":1,"easing":{"x":"ease-out"}}),
+            json!({"op":"set_key","id":"mid","frame":22,"x":4}),
+            json!({"op":"set_key","id":"left","frame":23,"y":3}),
+            json!({"op":"set_key","id":"right","frame":0,"y":5}),
+        ])
+        .unwrap();
+        let original = doc.inspect();
+        let change = json!({"op":"slide","left":"left","id":"mid","right":"right","frames":99});
+        let preview = doc.preview_edit(change.clone()).unwrap();
+        assert_eq!(preview["min_frames"], 0);
+        assert_eq!(preview["max_frames"], 1);
+        assert_eq!(preview["applied_frames"], 1);
+        assert_eq!(
+            preview["layers"][0]["after"],
+            json!({"start":1,"end":5,"source_in":1,"source_out":5})
+        );
+        assert_eq!(
+            preview["layers"][1]["after"],
+            json!({"start":5,"end":8,"source_in":1,"source_out":4})
+        );
+        assert_eq!(
+            preview["layers"][2]["after"],
+            json!({"start":8,"end":10,"source_in":2,"source_out":4})
+        );
+        doc.edit(&[change]).unwrap();
+        let after = doc.inspect();
+        assert_eq!(after["layers"][0]["raster"]["sequence"]["start"], 4);
+        assert_eq!(after["layers"][0]["keyframes"][0]["frame"], 1);
+        assert_eq!(
+            after["layers"][0]["keyframes"][0]["easing"],
+            json!({"x":"ease-out"})
+        );
+        assert_eq!(after["layers"][0]["keyframes"][1]["frame"], 23);
+        for index in 1..3 {
+            assert_eq!(
+                after["layers"][index]["keyframes"],
+                original["layers"][index]["keyframes"]
+            );
+            assert_eq!(
+                after["layers"][index]["raster"],
+                original["layers"][index]["raster"]
+            );
+        }
+    }
+
+    #[test]
+    fn requires_explicit_abutting_unlocked_siblings_and_rejects_invalid_batches() {
+        let mut doc = scene();
+        let saved = doc.inspect();
+        for invalid in [
+            json!({"op":"roll","left":"right","right":"mid","frames":0}),
+            json!({"op":"roll","left":"left","right":"left","frames":0}),
+            json!({"op":"roll","left":"left","right":"right","frames":0}),
+            json!({"op":"slide","left":"left","id":"mid","right":"missing","frames":0}),
+            json!({"op":"slip","id":"left","frames":2.5}),
+            json!({"op":"slip","id":"left","frames":2147483648i64}),
+            json!({"op":"slip","id":"left","frames":0,"extra":true}),
+        ] {
+            assert!(doc.preview_edit(invalid.clone()).is_err());
+            assert!(
+                doc.edit(&[json!({"op":"slip","id":"left","frames":1}), invalid])
+                    .is_err()
+            );
+            assert_eq!(doc.inspect(), saved);
+        }
+        doc.edit(&[
+            json!({"op":"group","id":"nested","members":["left","mid"]}),
+            json!({"op":"select","id":"left"}),
+        ])
+        .unwrap();
+        let cross_group = json!({"op":"slide","left":"left","id":"mid","right":"right","frames":1});
+        assert!(
+            doc.preview_edit(cross_group)
+                .unwrap_err()
+                .contains("sibling")
+        );
+        let roll = json!({"op":"roll","left":"@selection","right":"mid","frames":1});
+        assert!(doc.preview_edit(roll.clone()).is_ok());
+        // The original, selected left layer remains the explicit operand throughout this batch.
+        assert!(
+            doc.edit(&[json!({"op":"select","id":"right"}), roll.clone()])
+                .is_ok()
+        );
+        assert_eq!(doc.inspect()["selection"], "right");
+        doc.edit(&[
+            json!({"op":"select","id":"left"}),
+            json!({"op":"set","id":"mid","locked":true}),
+        ])
+        .unwrap();
+        assert!(doc.preview_edit(roll).unwrap_err().contains("locked"));
+    }
+}

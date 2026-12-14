@@ -173,6 +173,15 @@ fn merge_routes_help() -> Value {
     })
 }
 
+fn cut_preview_help() -> Value {
+    json!({
+        "route":"POST [PROJECT_PREFIX]/preview-edit",
+        "maximum_json_bytes":EDIT_LIMIT,
+        "request":{"revision":"integer","change":{"op":"slip","id":"layer","frames":2}},
+        "scope":crate::video::cut_help()
+    })
+}
+
 fn sequence_upload_help() -> Value {
     json!({
         "route":"POST [PROJECT_PREFIX]/place-sequence",
@@ -268,6 +277,7 @@ pub(super) fn help() -> Value {
             "maximum_bytes":liris::JPEG_MAX_BYTES
         },
         "sequence_upload":sequence_upload_help(),
+        "cut_preview":cut_preview_help(),
         "timeline_edits":{
             "route":"POST [PROJECT_PREFIX]/apply",
             "set_key_example":{"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6},
@@ -1087,6 +1097,24 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
+            Post::PreviewEdit(project) => {
+                let request: PreviewEdit = decode(&body, "Invalid cut preview body")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut preview = snapshot
+                    .document
+                    .preview_edit(request.change)
+                    .map_err(render_error)?;
+                preview["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, preview))
+            }
             Post::Edit(id, operation) => {
                 let (_, path) = self.map_project(id.as_deref())?;
                 let (revision, edit, action) = match operation {
@@ -1146,6 +1174,13 @@ struct Revision {
     revision: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewEdit {
+    revision: u64,
+    change: Value,
+}
+
 fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResult<T> {
     serde_json::from_slice(body).map_err(|error| ApiError::invalid(format!("{message}: {error}")))
 }
@@ -1157,6 +1192,7 @@ enum Post {
     ImportRaster(RasterInput),
     PlaceRaster(RasterInput, Option<String>, PlaceOptions),
     PlaceSequence(Option<String>),
+    PreviewEdit(Option<String>),
     ImportWav,
     ImportTxt,
     ImportDocx,
@@ -1239,6 +1275,12 @@ impl Post {
                         id.map(str::to_owned),
                         parse_import_sheet_query(query)?,
                     ));
+                }
+                if operation == "preview-edit" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Cut preview takes JSON options"));
+                    }
+                    return Ok(Self::PreviewEdit(id.map(str::to_owned)));
                 }
                 if operation == "place-sequence" {
                     if query.is_some() {
@@ -2186,7 +2228,9 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             crate::video::sequence::UPLOAD_MAX_BYTES,
             "Expected PNG sequence JSON of at most 24 MiB",
         ),
-        Post::Edit(..) => (JSON, EDIT_LIMIT, "Expected a JSON body of at most 32 MiB"),
+        Post::PreviewEdit(..) | Post::Edit(..) => {
+            (JSON, EDIT_LIMIT, "Expected a JSON body of at most 32 MiB")
+        }
     };
     let content_type = single_header(headers, CONTENT_TYPE)
         .ok()

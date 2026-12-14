@@ -818,6 +818,30 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID DIRECTORY [--start N] [--x X] [--y Y]",
             "scene.json walk walk-frames --start 12 --x 16 --y 24".into(),
         ),
+        "slip" => (
+            vec![layer()],
+            vec![option("frames","signed-frame-delta",true)],
+            "ID --frames N",
+            "scene.json middle --frames 2".into(),
+        ),
+        "roll" => (
+            vec![argument("left","layer-id",true),argument("right","layer-id",true)],
+            vec![option("frames","signed-frame-delta",true)],
+            "LEFT RIGHT --frames N",
+            "scene.json left middle --frames -2".into(),
+        ),
+        "slide" => (
+            vec![argument("left","layer-id",true),layer(),argument("right","layer-id",true)],
+            vec![option("frames","signed-frame-delta",true)],
+            "LEFT ID RIGHT --frames N",
+            "scene.json left middle right --frames 2".into(),
+        ),
+        "preview-edit" => (
+            vec![argument("change","cut-edit-json-object",true)],
+            vec![],
+            "JSON",
+            r#"scene.json '{"op":"slide","left":"left","id":"middle","right":"right","frames":2}'"#.into(),
+        ),
         "set-span" => (
             vec![layer()],
             vec![option("start","zero-based-frame",true),option("end","exclusive-end-frame",true)],
@@ -1605,6 +1629,29 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["revision_behavior"] =
                 json!("Places and selects one layer in one undoable edit.");
         }
+        "slip" | "roll" | "slide" | "preview-edit" => {
+            let cut = video::cut_help();
+            if verb == "preview-edit" {
+                description["behavior"] = json!(
+                    "Returns the requested and clamped deltas and each layer's before and after ranges without changing the project. Add --if-revision to check a saved revision."
+                );
+            } else {
+                let behavior = match verb {
+                    "slip" => {
+                        "Shifts the source in and out frames together while the layer's timeline span and keys stay fixed."
+                    }
+                    "roll" => {
+                        "Moves the shared cut between adjacent layers while their outside edges and source origins stay fixed."
+                    }
+                    _ => {
+                        "Moves the middle layer, its source origin and its keys together. Adjusts the two adjacent cuts and preserves the outside edges."
+                    }
+                };
+                description["behavior"] = json!(behavior);
+                description["batch_example"] = json!([cut[verb]]);
+            }
+            description["cut_edit"] = cut;
+        }
         "set-span" | "clear-span" | "move-span" | "split-layer" => {
             let (example, behavior) = match verb {
                 "set-span" => (
@@ -1780,6 +1827,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "clear_span",
                 "move_span",
                 "split_layer",
+                "slip",
+                "roll",
+                "slide",
                 "remove_key",
                 "move_clip",
                 "trim_clip",
@@ -1875,6 +1925,7 @@ fn help(workspace: Workspace) -> Value {
     }
     if workspace == Workspace::Video {
         help["image_sequence"] = video::sequence::help();
+        help["cut_edit"] = video::cut_help();
         help["sound_options"] = json!(
             "Use bounce to export the project's audio mix for an inclusive video frame range. Choose 16-bit PCM, 24-bit PCM, or 32-bit float with --bit-depth."
         );
@@ -2189,6 +2240,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("remove-clip", [id]) => json!({"id":id}),
         ("set-timeline", flags) => props(flags)?,
         ("set-span" | "clear-span" | "move-span" | "split-layer", _) => video::span_edit(op, a)?,
+        ("slip" | "roll" | "slide", _) => video::cut_edit(op, a)?,
         ("set-key" | "remove-key", [id, flags @ ..]) => {
             let mut properties = props(flags)?;
             if op == "set-key" {
@@ -2543,7 +2595,8 @@ fn run() -> Result<Option<Value>> {
     }
     let args = &input[..];
     let merge_read = matches!(op.as_str(), "preview-merge" | "merge");
-    let read_only = merge_read
+    let revisioned_read = merge_read || op == "preview-edit";
+    let read_only = revisioned_read
         || matches!(
             op.as_str(),
             "selection"
@@ -2560,7 +2613,7 @@ fn run() -> Result<Option<Value>> {
                 | "read-range"
         );
     let creates_project = matches!(op.as_str(), "new" | "import");
-    if expected.is_some() && ((read_only && !merge_read) || creates_project) {
+    if expected.is_some() && ((read_only && !revisioned_read) || creates_project) {
         return Err("Revision checks apply to edits only".into());
     }
     if creates_project {
@@ -2609,7 +2662,7 @@ fn run() -> Result<Option<Value>> {
     if read_only {
         let snapshot = project.read().map_err(|e| e.to_string())?;
         let revision = snapshot.revision;
-        if merge_read {
+        if revisioned_read {
             if let Some(expected) = expected
                 && expected != revision
             {
@@ -2618,10 +2671,10 @@ fn run() -> Result<Option<Value>> {
                 }
                 .to_string());
             }
-            return if op == "preview-merge" {
-                docs_cli::preview_merge(&snapshot, args).map(Some)
-            } else {
-                docs_cli::merge(&snapshot, args)
+            return match op.as_str() {
+                "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
+                "preview-merge" => docs_cli::preview_merge(&snapshot, args).map(Some),
+                _ => docs_cli::merge(&snapshot, args),
             };
         }
         if op == "read-range" {

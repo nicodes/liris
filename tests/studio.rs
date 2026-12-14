@@ -4936,3 +4936,130 @@ fn studio_places_png_sequence_from_base64_and_shares_cli_frame_output() {
         .assert_status(200);
     assert_eq!(studio.get("/state").json()["layers"], json!([]));
 }
+
+#[test]
+fn studio_cut_preview_is_revision_guarded_and_matches_cli_and_commit() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":12,"frames":12}]}),
+        )
+        .assert_status(200);
+    let frames: Vec<_> = (0..6)
+        .map(|frame| {
+            json!({
+                "name":format!("frame_{frame}.png"),
+                "png":STANDARD.encode(support::photo_png([frame*20,0,170,255]))
+            })
+        })
+        .collect();
+    for (revision, id, start) in [(1, "left", 0), (2, "right", 2)] {
+        studio
+            .post(
+                "/place-sequence",
+                json!({"revision":revision,"id":id,"start":start,"frames":frames}),
+            )
+            .assert_status(200);
+    }
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[
+                {"op":"set_span","id":"left","start":1,"end":3},
+                {"op":"set_span","id":"right","start":3,"end":6}
+            ]}),
+        )
+        .assert_status(200);
+
+    let request = json!({"op":"roll","left":"left","right":"right","frames":-9});
+    let persisted = fs::read(&studio.project).unwrap();
+    let preview = studio.post("/preview-edit", json!({"revision":4,"change":request}));
+    preview.assert_status(200);
+    let preview = preview.json();
+    assert_eq!(preview["revision"], 4);
+    assert_eq!(preview["requested_frames"], -9);
+    assert_eq!(preview["applied_frames"], -1);
+    assert_eq!(preview["layers"][0]["after"]["end"], 2);
+    assert_eq!(preview["layers"][1]["after"]["start"], 2);
+    let cli = workspace
+        .liris()
+        .args([
+            "video",
+            "preview-edit",
+            "main.json",
+            &request.to_string(),
+            "--if-revision",
+            "4",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap(),
+        preview
+    );
+
+    studio
+        .post("/preview-edit", json!({"revision":3,"change":request}))
+        .assert_status(409);
+    studio
+        .post("/preview-edit", json!({"change":request}))
+        .assert_status(400);
+    studio
+        .post(
+            "/preview-edit?revision=4",
+            json!({"revision":4,"change":request}),
+        )
+        .assert_status(400);
+    studio
+        .post(
+            "/preview-edit",
+            json!({"revision":4,"change":request,"unexpected":true}),
+        )
+        .assert_status(400);
+    studio
+        .post(
+            "/preview-edit",
+            json!({"revision":4,"change":{"op":"clear_span","id":"right"}}),
+        )
+        .assert_status(422);
+    studio
+        .post(
+            "/preview-edit",
+            json!({"revision":4,"change":{"op":"roll","left":"right","right":"left","frames":1}}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), persisted);
+    studio
+        .post("/apply", json!({"revision":4,"changes":[request]}))
+        .assert_status(200);
+    let committed = studio.get("/state").json();
+    assert_eq!(committed["revision"], 5);
+    for index in 0..2 {
+        let range = &preview["layers"][index]["after"];
+        assert_eq!(
+            committed["layers"][index]["span"],
+            json!({"start":range["start"],"end":range["end"]})
+        );
+    }
+    studio
+        .post("/undo", json!({"revision":5}))
+        .assert_status(200);
+    let undone = studio.get("/state").json();
+    assert_eq!(undone["revision"], 6);
+    for index in 0..2 {
+        let range = &preview["layers"][index]["before"];
+        assert_eq!(
+            undone["layers"][index]["span"],
+            json!({"start":range["start"],"end":range["end"]})
+        );
+    }
+}

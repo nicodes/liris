@@ -9312,3 +9312,186 @@ fn video_places_numbered_png_sequence_and_keeps_source_mapping_through_span_edit
     video(&["redo", PROJECT, "--if-revision", "6"]);
     assert_eq!(pixel("0"), [255, 0, 0, 255]);
 }
+
+#[test]
+fn video_cut_edits_clamp_and_preview_without_writing_project_history() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let source = workspace.0.join("frames");
+    fs::create_dir(&source).unwrap();
+    for frame in 0..8 {
+        fs::write(
+            source.join(format!("frame_{frame}.png")),
+            support::photo_png([frame * 30, 20, 90, 255]),
+        )
+        .unwrap();
+    }
+    video(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "16"]);
+    for (id, start) in [("left", "0"), ("middle", "3"), ("right", "6")] {
+        video(&["place-sequence", PROJECT, id, "frames", "--start", start]);
+    }
+    video(&[
+        "apply",
+        PROJECT,
+        r#"[
+          {"op":"set_span","id":"left","start":1,"end":4},
+          {"op":"set_span","id":"middle","start":4,"end":7},
+          {"op":"set_span","id":"right","start":7,"end":10},
+          {"op":"set_key","id":"middle","frame":2,"x":0},
+          {"op":"set_key","id":"middle","frame":12,"x":5}
+        ]"#,
+    ]);
+    let help = video(&["help"]);
+    for verb in ["slip", "roll", "slide", "preview-edit"] {
+        let describe = video(&["describe", verb]);
+        assert_eq!(help["commands"][verb], describe["syntax"]);
+        assert!(
+            describe["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|option| option["name"] == "--if-revision")
+        );
+    }
+
+    let path = workspace.0.join(PROJECT);
+    let original = fs::read(&path).unwrap();
+    let slip_change = r#"{"op":"slip","id":"middle","frames":99}"#;
+    let preview = video(&["preview-edit", PROJECT, slip_change, "--if-revision", "5"]);
+    assert_eq!(preview["revision"], 5);
+    assert_eq!(preview["requested_frames"], 99);
+    assert_eq!(preview["applied_frames"], 4);
+    assert_eq!(preview["min_frames"], -1);
+    assert_eq!(preview["max_frames"], 4);
+    assert_eq!(preview["layers"][0]["id"], "middle");
+    assert_eq!(
+        preview["layers"][0]["before"],
+        json!({"start":4,"end":7,"source_in":1,"source_out":4})
+    );
+    assert_eq!(
+        preview["layers"][0]["after"],
+        json!({"start":4,"end":7,"source_in":5,"source_out":8})
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let middle_keys = video(&["inspect", PROJECT, "middle"])["keyframes"].clone();
+    video(&[
+        "slip",
+        PROJECT,
+        "middle",
+        "--frames",
+        "99",
+        "--if-revision",
+        "5",
+    ]);
+    let slipped = video(&["inspect", PROJECT, "middle"]);
+    assert_eq!(slipped["span"], json!({"start":4,"end":7}));
+    assert_eq!(slipped["raster"]["sequence"]["start"], -1);
+    assert_eq!(slipped["keyframes"], middle_keys);
+    video(&["undo", PROJECT, "--if-revision", "6"]);
+
+    let roll_change = r#"{"op":"roll","left":"left","right":"middle","frames":99}"#;
+    let roll = video(&["preview-edit", PROJECT, roll_change, "--if-revision", "7"]);
+    assert_eq!(roll["min_frames"], -1);
+    assert_eq!(roll["max_frames"], 2);
+    assert_eq!(roll["applied_frames"], 2);
+    assert_eq!(
+        roll["layers"][0]["after"],
+        json!({"start":1,"end":6,"source_in":1,"source_out":6})
+    );
+    assert_eq!(
+        roll["layers"][1]["after"],
+        json!({"start":6,"end":7,"source_in":3,"source_out":4})
+    );
+    video(&[
+        "roll",
+        PROJECT,
+        "left",
+        "middle",
+        "--frames",
+        "99",
+        "--if-revision",
+        "7",
+    ]);
+    assert_eq!(
+        video(&["inspect", PROJECT, "middle"])["raster"]["sequence"]["start"],
+        3
+    );
+    assert_eq!(
+        video(&["inspect", PROJECT, "middle"])["span"],
+        json!({"start":6,"end":7})
+    );
+    video(&["undo", PROJECT, "--if-revision", "8"]);
+
+    let slide_change = r#"{"op":"slide","left":"left","id":"middle","right":"right","frames":99}"#;
+    let slide = video(&["preview-edit", PROJECT, slide_change]);
+    assert_eq!(slide["revision"], 9);
+    assert_eq!(slide["min_frames"], -1);
+    assert_eq!(slide["max_frames"], 2);
+    assert_eq!(slide["applied_frames"], 2);
+    assert_eq!(
+        slide["layers"][1]["after"],
+        json!({"start":6,"end":9,"source_in":1,"source_out":4})
+    );
+    video(&[
+        "slide",
+        PROJECT,
+        "left",
+        "middle",
+        "right",
+        "--frames",
+        "99",
+        "--if-revision",
+        "9",
+    ]);
+    let middle = video(&["inspect", PROJECT, "middle"]);
+    assert_eq!(middle["span"], json!({"start":6,"end":9}));
+    assert_eq!(middle["raster"]["sequence"]["start"], 5);
+    assert_eq!(middle["keyframes"][0]["frame"], 4);
+    assert_eq!(middle["keyframes"][1]["frame"], 14);
+    assert_eq!(
+        video(&["inspect", PROJECT, "right"])["span"],
+        json!({"start":9,"end":10})
+    );
+
+    let current = fs::read(&path).unwrap();
+    let invalid: &[&[&str]] = &[
+        &["preview-edit", PROJECT, slide_change, "--if-revision", "9"],
+        &[
+            "preview-edit",
+            PROJECT,
+            r#"{"op":"clear_span","id":"middle"}"#,
+        ],
+        &["preview-edit", PROJECT, "[]"],
+        &["roll", PROJECT, "right", "middle", "--frames", "-1"],
+        &["roll", PROJECT, "left", "right", "--frames", "-1"],
+        &["slip", PROJECT, "middle", "--frames", "2147483648"],
+        &[
+            "slide",
+            PROJECT,
+            "left",
+            "middle",
+            "right",
+            "--frames",
+            "0",
+            "--if-revision",
+            "9",
+        ],
+    ];
+    for args in invalid {
+        workspace.workspace_fails("video", args);
+        assert_eq!(fs::read(&path).unwrap(), current);
+    }
+    assert_eq!(
+        video(&[
+            "slip",
+            PROJECT,
+            "middle",
+            "--frames",
+            "0",
+            "--if-revision",
+            "10"
+        ])["revision"],
+        11
+    );
+}

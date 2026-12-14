@@ -5,6 +5,8 @@ use serde_json::Value;
 
 use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
 
+mod cuts;
+
 /// Inclusive timeline frames and their corresponding half-open PCM sample range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct VideoAudioRange {

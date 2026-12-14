@@ -544,6 +544,7 @@ function mount() {
     view.scrollLeft = audioLength() ? $('#audio-grid').clientWidth * audioPosition() / audioLength() - view.clientWidth / 2 : 0
   })
   setupPngExport()
+  setupVideoCut()
   setupVideoSequence()
   setupVideoWav()
   setupAudioBounce()
@@ -2235,6 +2236,7 @@ function videoTransport() {
       </form>
     </section>
     ${videoSequenceDialog()}
+    ${videoCutDialog()}
     <div id="video-span-row" hidden>
       <button type="button" id="video-span-shortcut" data-action="video-span-controls" aria-label="Edit selected layer timing">
         ${icon('clock-3')}Layer timing <strong id="video-span-details"></strong>
@@ -2477,6 +2479,331 @@ function sequencePlacementRange(layer) {
     : {start: 0, end: doc.timeline.frames}
 }
 
+const videoCutModes = {
+  slip: 'Choose a different part of the source. The clip stays in place.',
+  roll: 'Move one cut between the selected clip and its neighbor. The outer edges stay fixed.',
+  slide: 'Move the selected clip and its keys. Both neighboring clips adjust to meet it.',
+}
+let videoCut
+
+function videoCutDialog() {
+  return `<dialog id="video-cut-dialog" aria-labelledby="video-cut-heading">
+    <form id="video-cut-form" novalidate>
+      <header class="video-cut-header"><div>
+        <h2 id="video-cut-heading">Footage edit</h2><p id="video-cut-layer" class="muted"></p>
+      </div><button type="button" data-action="video-cut-close" aria-label="Close footage edit">${icon('x')}</button></header>
+      <div class="video-cut-modes" role="group" aria-label="Footage edit">
+        ${Object.keys(videoCutModes).map(mode => `<button type="button" data-action="video-cut-mode:${mode}" aria-pressed="false">${mode[0].toUpperCase() + mode.slice(1)}</button>`).join('')}
+      </div>
+      <p class="muted" id="video-cut-description"></p>
+      <label id="video-cut-roll-field" for="video-cut-roll-neighbor" hidden>Adjacent clip
+        <select id="video-cut-roll-neighbor"></select>
+      </label>
+      <div id="video-cut-slide-fields" hidden>
+        <label for="video-cut-left">Earlier clip<select id="video-cut-left"></select></label>
+        <label for="video-cut-right">Later clip<select id="video-cut-right"></select></label>
+      </div>
+      <div class="video-cut-delta">
+        <label for="video-cut-frames">Shift in frames</label>
+        <div class="video-cut-stepper">
+          <button type="button" data-action="video-cut-step:-1" aria-label="Decrease shift by one frame">−</button>
+          <input id="video-cut-frames" type="number" min="-2147483648" max="2147483647" step="1" value="0">
+          <button type="button" data-action="video-cut-step:1" aria-label="Increase shift by one frame">+</button>
+        </div>
+      </div>
+      <p id="video-cut-status" role="status"></p>
+      <p id="video-cut-error" role="alert" hidden></p>
+      <div id="video-cut-preview" hidden></div>
+      <footer class="video-cut-actions">
+        <button type="button" data-action="video-cut-close">Cancel</button>
+        <button type="button" data-action="video-cut-review" hidden>Review latest</button>
+        <button type="submit" id="video-cut-apply" class="cta" disabled>Apply shift</button>
+      </footer>
+    </form>
+  </dialog>`
+}
+
+function videoCutNeighbors(layer) {
+  const earlier = [], later = []
+  if (layer?.span) {
+    const parent = parents.get(layer.id)
+    for (const item of doc.layers) {
+      if (item.id === layer.id || !item.raster?.sequence || !item.span
+          || lockedNodes.has(item.id) || parents.get(item.id) !== parent) continue
+      if (item.span.end === layer.span.start) earlier.push(item)
+      if (item.span.start === layer.span.end) later.push(item)
+    }
+  }
+  return {earlier, later}
+}
+
+function updateVideoCutOptions() {
+  const layer = layers.get(videoCut.id)
+  const {earlier, later} = videoCutNeighbors(layer)
+  videoCut.neighbors = {earlier, later}
+  for (const [selector, items] of [['#video-cut-left', earlier], ['#video-cut-right', later],
+    ['#video-cut-roll-neighbor', [...earlier, ...later]]]) {
+    const select = $(selector), previous = select.value
+    const roll = selector === '#video-cut-roll-neighbor'
+    const options = items.map(item => {
+      const side = item.span.end === layer.span.start ? 'Earlier' : 'Later'
+      const name = title(item)
+      const ambiguous = items.some(other => other.id !== item.id && title(other) === name
+        && other.span.start === item.span.start && other.span.end === item.span.end)
+      const label = `${roll ? side + ' · ' : ''}${name}${ambiguous ? ' (' + item.id + ')' : ''} · ${videoSpanLabel(item.span)}`
+      return new Option(label, item.id)
+    })
+    const replaced = previous && !items.some(item => item.id === previous)
+    if (replaced) videoCut.replacements.add(selector)
+    else if (previous) videoCut.replacements.delete(selector)
+    if (!options.length) select.replaceChildren(new Option('None available', ''))
+    else if (videoCut.replacements.has(selector)) select.replaceChildren(new Option('Choose a replacement…', ''), ...options)
+    else select.replaceChildren(...options)
+    if (previous && !replaced) select.value = previous
+    select.disabled = !options.length
+  }
+  $('#video-cut-layer').textContent = layer ? title(layer) : 'Selected clip removed'
+}
+
+function videoCutRequest() {
+  const {earlier, later} = videoCut.neighbors
+  const {id, mode} = videoCut, layer = layers.get(id)
+  if (!layer?.raster?.sequence || !doc.timeline) return {problem: 'This PNG sequence is no longer available.'}
+  if (lockedNodes.has(id)) return {problem: 'Unlock the selected clip before editing its footage.'}
+  const frames = $('#video-cut-frames').valueAsNumber
+  if (!Number.isInteger(frames) || frames < -2147483648 || frames > 2147483647) return {problem: 'Enter a whole signed frame shift.'}
+  let change = {op: 'slip', id, frames}, ids = [id]
+  if (mode === 'roll') {
+    const neighbor = $('#video-cut-roll-neighbor').value
+    if (!neighbor) return {problem: earlier.length || later.length
+      ? 'The previous neighbor is unavailable. Choose a replacement for this cut.'
+      : 'Roll needs an unlocked sequence clip that touches either end.'}
+    const fromEarlier = earlier.some(item => item.id === neighbor)
+    const left = fromEarlier ? neighbor : id
+    const right = fromEarlier ? id : neighbor
+    change = {op: 'roll', left, right, frames}
+    ids = [left, right]
+  }
+  if (mode === 'slide') {
+    const left = $('#video-cut-left').value, right = $('#video-cut-right').value
+    if (!left || !right) return {problem: earlier.length && later.length
+      ? 'A previous neighbor is unavailable. Choose a replacement before sliding.'
+      : 'Slide needs unlocked sequence clips touching both ends.'}
+    change = {op: 'slide', left, id, right, frames}
+    ids = [left, id, right]
+  }
+  const pending = ids.map(id => layers.get(id)).find(item =>
+    item && (videoSpanDrafts.has(item.id) || videoSpanHasKeyDraft(item)))
+  if (pending) return {problem: `Save or discard the timing or keyframe draft for ${title(pending)} before editing its footage.`}
+  return {change}
+}
+
+const signedVideoCut = value => value < 0 ? `−${-value}` : value > 0 ? `+${value}` : '0'
+const videoCutShift = value => `${signedVideoCut(value)} ${Math.abs(value) === 1 ? 'frame' : 'frames'}`
+const videoCutRange = (start, end) => end === start + 1 ? String(start) : `${start}–${end - 1}`
+
+function renderVideoCutPreview(result) {
+  const output = $('#video-cut-preview')
+  output.hidden = !result
+  if (!result) {
+    output.replaceChildren()
+    return
+  }
+  const source = videoCut.mode === 'slip'
+  const first = source ? 0 : Math.min(...result.layers.map(item => Math.min(item.before.start, item.after.start)))
+  const last = source ? layers.get(videoCut.id).raster.sequence.frames.length
+    : Math.max(...result.layers.map(item => Math.max(item.before.end, item.after.end)))
+  const bars = state => result.layers.map((item, i) => {
+    const timing = item[state]
+    const start = source ? timing.source_in : timing.start
+    const end = source ? timing.source_out : timing.end
+    return `<span class="video-cut-band band-${i}" style="left:${100 * (start - first) / (last - first)}%;width:${100 * (end - start) / (last - first)}%"></span>`
+  }).join('')
+  const stripLabel = source ? 'Source' : 'Timeline'
+  const pair = (before, after) => before === after ? escape(before)
+    : `<span class="muted">${escape(before)}</span><span aria-hidden="true"> → </span><strong>${escape(after)}</strong>`
+  output.innerHTML = `<div class="video-cut-strips" aria-hidden="true">
+    <span>${stripLabel} before</span><div>${bars('before')}</div><span>${stripLabel} after</span><div>${bars('after')}</div>
+    </div>
+    <div class="video-cut-ranges">${result.layers.map((item, i) => {
+      const layer = layers.get(item.id)
+      const role = item.id === videoCut.id ? 'Selected' : i === 0 ? 'Earlier' : 'Later'
+      const {before, after} = item
+      return `<section>
+        <h3><i class="video-cut-band band-${i}" aria-hidden="true"></i>${escape(layer ? title(layer) : item.id)}<small>${role}</small></h3>
+        <dl><dt>Timeline</dt><dd>${pair(videoCutRange(before.start, before.end), videoCutRange(after.start, after.end))}</dd>
+        <dt>Source</dt><dd>${pair(videoCutRange(before.source_in, before.source_out), videoCutRange(after.source_in, after.source_out))}</dd></dl>
+      </section>`
+    }).join('')}</div><p class="muted">Ranges show the first and last included frames.</p>`
+}
+
+function syncVideoCut() {
+  if (!videoCut) return
+  const target = videoCut, stale = target.conflict || target.revision !== doc.revision
+  const {change, problem} = videoCutRequest()
+  const approved = target.result && target.signature === JSON.stringify(change) && !stale
+  const result = approved ? target.result : null
+  const status = $('#video-cut-status')
+  const limits = result ? `Allowed range ${signedVideoCut(result.min_frames)} to ${signedVideoCut(result.max_frames)}.` : ''
+  status.textContent = stale ? 'Project changed. Review the latest cut before applying.'
+    : target.applying ? 'Applying footage edit…' : problem || (target.controller || target.timer ? 'Checking cut…'
+      : result ? (result.applied_frames !== result.requested_frames
+        ? `Limited to ${videoCutShift(result.applied_frames)}. ${limits}`
+        : result.applied_frames ? `Shift ${videoCutShift(result.applied_frames)}. ${limits}` : `No change. ${limits}`) : '')
+  status.hidden = !status.textContent
+  const error = $('#video-cut-error')
+  error.hidden = !target.error || stale
+  error.textContent = target.error || ''
+  $('#video-cut-description').textContent = videoCutModes[target.mode]
+  $('#video-cut-roll-field').hidden = target.mode !== 'roll'
+  $('#video-cut-slide-fields').hidden = target.mode !== 'slide'
+  $('[data-action="video-cut-review"]').hidden = !stale
+  $('[data-action="video-cut-review"]').disabled = target.applying || target.reviewing
+  const form = $('#video-cut-form')
+  form.querySelectorAll('[data-action^="video-cut-mode:"]').forEach(button => {
+    button.disabled = target.applying
+    button.setAttribute('aria-pressed', String(button.dataset.action === 'video-cut-mode:' + target.mode))
+  })
+  for (const input of form.querySelectorAll('input, select, [data-action="video-cut-close"], [data-action^="video-cut-step:"]')) {
+    input.disabled = target.applying || (input.tagName === 'SELECT' && ![...input.options].some(option => option.value))
+  }
+  $('#video-cut-apply').disabled = Boolean(!result?.applied_frames || target.applying || busy || drag)
+  if (target.displayed !== result) {
+    renderVideoCutPreview(result)
+    target.displayed = result
+  }
+}
+
+function stopVideoCutPreview(target) {
+  clearTimeout(target.timer)
+  target.timer = null
+  target.controller?.abort()
+  target.controller = null
+}
+
+function scheduleVideoCutPreview(delay = 160) {
+  const target = videoCut
+  if (!target || target.applying) return
+  stopVideoCutPreview(target)
+  target.result = null
+  target.error = ''
+  const {change} = videoCutRequest()
+  if (change && !target.conflict && target.revision === doc.revision) {
+    target.timer = setTimeout(() => previewVideoCut(target, change), delay)
+  }
+  syncVideoCut()
+}
+
+async function previewVideoCut(target, change) {
+  target.timer = null
+  if (target !== videoCut || target.revision !== doc.revision) { syncVideoCut(); return }
+  const controller = new AbortController()
+  target.controller = controller
+  syncVideoCut()
+  try {
+    const response = await fetch(projectPrefix + '/preview-edit', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, signal: controller.signal,
+      body: JSON.stringify({revision: target.revision, change}),
+    })
+    if (target !== videoCut || controller.signal.aborted) return
+    if (response.status === 409) target.conflict = true
+    const result = await jsonReply(response)
+    if (target !== videoCut || controller.signal.aborted || result.revision !== doc.revision) return
+    target.signature = JSON.stringify(change)
+    target.result = result
+  } catch (error) {
+    if (!controller.signal.aborted && target === videoCut) target.error = error.message
+  } finally {
+    if (target === videoCut && target.controller === controller) {
+      target.controller = null
+      syncVideoCut()
+    }
+  }
+}
+
+function openVideoCut() {
+  const layer = videoLayer()
+  if (!layer?.raster?.sequence || busy || drag || lockedNodes.has(layer.id)) return
+  stopVideo()
+  videoCut = {id: layer.id, mode: 'slip', revision: doc.revision, replacements: new Set()}
+  $('#video-cut-frames').value = 0
+  for (const selector of ['#video-cut-left', '#video-cut-right', '#video-cut-roll-neighbor']) $(selector).replaceChildren()
+  updateVideoCutOptions()
+  scheduleVideoCutPreview(0)
+  $('#video-cut-dialog').showModal()
+  $('#video-cut-frames').focus()
+  $('#video-cut-frames').select()
+}
+
+async function applyVideoCut(event) {
+  event.preventDefault()
+  const target = videoCut
+  if (mode !== 'video' || !target || target.applying || busy || drag || target.conflict || target.revision !== doc.revision) return
+  const {change} = videoCutRequest()
+  if (!target.result?.applied_frames || target.signature !== JSON.stringify(change)) return
+  target.applying = true
+  syncVideoCut()
+  let error
+  const accepted = await apply([change], target.revision, message => { error = message })
+  target.applying = false
+  if (accepted && target === videoCut) {
+    $('#video-cut-dialog').close()
+    say(`${target.mode[0].toUpperCase() + target.mode.slice(1)} applied.`)
+  } else if (target === videoCut) {
+    target.error = error || 'The footage edit could not be applied.'
+    if (/revision conflict/i.test(target.error)) target.conflict = true
+    syncVideoCut()
+  }
+}
+
+async function videoCutAction(action, value) {
+  const target = videoCut
+  if (action === 'video-cut-open') { openVideoCut(); return }
+  if (!target || target.applying) return
+  if (action === 'video-cut-close') $('#video-cut-dialog').close()
+  else if (action === 'video-cut-mode' && Object.hasOwn(videoCutModes, value)) {
+    target.mode = value
+    scheduleVideoCutPreview(0)
+  } else if (action === 'video-cut-step') {
+    const input = $('#video-cut-frames'), delta = Number(value)
+    if (delta !== 1 && delta !== -1) return
+    const current = Number.isInteger(input.valueAsNumber) ? input.valueAsNumber : 0
+    input.value = Math.max(-2147483648, Math.min(2147483647, current + delta))
+    scheduleVideoCutPreview()
+  } else if (action === 'video-cut-review' && !target.reviewing) {
+    target.reviewing = true
+    syncVideoCut()
+    try {
+      await reloadState()
+      if (target !== videoCut) return
+      target.revision = doc.revision
+      target.conflict = false
+      updateVideoCutOptions()
+      scheduleVideoCutPreview(0)
+      $('#video-cut-frames').focus()
+    } catch (error) {
+      if (target === videoCut) {
+        target.error = error.message
+        say(error.message)
+      }
+    } finally {
+      target.reviewing = false
+      syncVideoCut()
+    }
+  }
+}
+
+function setupVideoCut() {
+  const dialog = $('#video-cut-dialog'), form = $('#video-cut-form')
+  dialog.addEventListener('cancel', event => { if (videoCut?.applying) event.preventDefault() })
+  dialog.addEventListener('close', () => {
+    if (videoCut) stopVideoCutPreview(videoCut)
+    videoCut = null
+  })
+  form.addEventListener('input', () => scheduleVideoCutPreview())
+  form.addEventListener('submit', applyVideoCut)
+}
+
 function sampleVideoLayer(layer, draft, previewEasing = false) {
   const channels = videoChannels.get(layer.id)
   if (!doc.timeline || (!channels && !draft)) return layer
@@ -2600,6 +2927,7 @@ function updateVideoTransport() {
   const layer = videoLayer()
   syncVideoSpan(layer, timeline && layer ? videoLayerSpan(layer) : null)
   syncSequencePlacement()
+  syncVideoCut()
 }
 
 const hasVideoAudio = () => Boolean(doc.timeline && doc.audio)
@@ -2870,7 +3198,8 @@ document.addEventListener('visibilitychange', () => {
 
 function videoAction(action, value, control) {
   if (mode !== 'video') return
-  if (action === 'video-sequence-open') openVideoSequence()
+  if (action.startsWith('video-cut-')) videoCutAction(action, value)
+  else if (action === 'video-sequence-open') openVideoSequence()
   else if (action === 'video-sequence-cancel' && !sequencePlacing) $('#video-sequence-dialog').close()
   else if (action === 'video-sequence-review') reviewVideoSequence()
   else if (action === 'video-span-controls') {
@@ -2942,7 +3271,9 @@ function videoSpanInspector() {
   const span = videoLayerSpan(layer), draft = videoSpanDrafts.get(layer.id)
   const source = layer.raster?.sequence, limit = sequencePlacementRange(layer)
   return `<section class="block video-span-panel" id="video-span-panel" aria-label="Layer timing">
-    <h3>Layer timing</h3>
+    <div class="video-span-heading"><h3>Layer timing</h3>
+      ${source ? '<button type="button" data-action="video-cut-open">Slip, roll, slide…</button>' : ''}
+    </div>
     ${source ? `<p id="video-sequence-info" class="muted">PNG sequence · ${source.frames.length} source frames · ${layer.raster.width} × ${layer.raster.height} px</p>` : ''}
     <p id="video-span-summary" class="muted"></p>
     <form data-video-span="${escape(layer.id)}" data-revision="${draft?.revision ?? doc.revision}" novalidate>
@@ -3005,6 +3336,8 @@ function syncVideoSpan(layer, span) {
   const draft = videoSpanDrafts.get(layer.id), fields = draft?.fields ?? {}
   const stale = Boolean(draft && draft.revision !== doc.revision)
   const disabled = Boolean(lockedNodes.has(layer.id) || playback || busy || drag)
+  const cut = form.closest('section').querySelector('[data-action="video-cut-open"]')
+  if (cut) cut.disabled = disabled
   const hasRange = Object.hasOwn(fields, 'start') || Object.hasOwn(fields, 'end')
   const hasMove = Object.hasOwn(fields, 'move')
   const keyDraft = videoSpanHasKeyDraft(layer)
