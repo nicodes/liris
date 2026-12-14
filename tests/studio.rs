@@ -1436,7 +1436,7 @@ fn studio_exports_revision_checked_apng_with_inclusive_range_and_loop_count() {
 }
 
 #[test]
-fn disconnecting_an_apng_client_releases_the_shared_render_slot() {
+fn disconnecting_an_animated_export_client_releases_the_shared_render_slot() {
     let workspace = Workspace::new();
     workspace.draw(&["new", "main.json", "--width", "600", "--height", "600"]);
     let studio = workspace.serve(&["main.json"]);
@@ -1465,38 +1465,39 @@ fn disconnecting_an_apng_client_releases_the_shared_render_slot() {
             response.assert_status(503);
             assert!(
                 Instant::now() < until,
-                "disconnected APNG export still holds the render slot"
+                "disconnected animation export still holds the render slot"
             );
             thread::sleep(Duration::from_millis(5));
         }
     };
-    let until = Instant::now() + IO_TIMEOUT;
-    let apng_client = loop {
+    for format in ["apng", "gif"] {
+        let until = Instant::now() + IO_TIMEOUT;
+        let client = loop {
+            wait_for_free();
+            let mut client = TcpStream::connect(&studio.authority).unwrap();
+            write!(
+                client,
+                "GET /export.{format}?revision=1 HTTP/1.1\r\nHost: {}\r\n\r\n",
+                studio.authority,
+            )
+            .unwrap();
+            thread::sleep(Duration::from_millis(5));
+            let response = probe();
+            if response.status == 503 {
+                break client;
+            }
+            // The probe can win the slot. Retry from a known free state.
+            response.assert_status(404);
+            drop(client);
+            assert!(
+                Instant::now() < until,
+                "{format} export never acquired the render slot"
+            );
+        };
+        client.shutdown(Shutdown::Both).unwrap();
         wait_for_free();
-        let mut client = TcpStream::connect(&studio.authority).unwrap();
-        write!(
-            client,
-            "GET /export.apng?revision=1 HTTP/1.1\r\nHost: {}\r\n\r\n",
-            studio.authority,
-        )
-        .unwrap();
-        thread::sleep(Duration::from_millis(5));
-        let response = probe();
-        if response.status == 503 {
-            break client;
-        }
-        // If the probe won the slot, this export may itself have received
-        // 503. Close it and retry from a known free state.
-        response.assert_status(404);
-        drop(client);
-        assert!(
-            Instant::now() < until,
-            "APNG export never acquired the render slot"
-        );
-    };
-    apng_client.shutdown(Shutdown::Both).unwrap();
-    wait_for_free();
-    studio.get("/export.png").assert_status(200);
+        studio.get("/export.png").assert_status(200);
+    }
 }
 
 #[test]
@@ -3479,4 +3480,99 @@ fn studio_docs_inline_formatting_shares_cli_and_keeps_direct_marks_in_docx() {
         .post("/undo", json!({"revision":2}))
         .assert_status(200);
     assert_eq!(studio.get("/export.docx?revision=3").body, saved.body);
+}
+
+#[test]
+fn studio_gif_download_matches_cli_and_rejects_invalid_or_stale_ranges() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "GIF Test"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","kind":"rectangle","id":"badge","x":2,"y":1,"width":5,"height":4,"fill":"#ff6535"},
+        {"op":"set_timeline","fps":24,"frames":8},
+        {"op":"set_key","id":"badge","frame":1,"x":8},
+        {"op":"set_key","id":"badge","frame":5,"x":20}
+    ]})).assert_status(200);
+    let before = fs::read(&studio.project).unwrap();
+    let gif = studio
+        .get("/export.gif?revision=1&from=2&to=5&loop=4&scale=2&background=%23225887&board=main");
+    gif.assert_status(200);
+    assert!(gif.headers.contains("content-type: image/gif"));
+    assert!(
+        gif.headers
+            .contains("content-disposition: attachment; filename=\"gif-test-main.gif\"")
+    );
+    assert!(gif.headers.contains("cache-control: no-store"));
+    let cli = workspace
+        .liris()
+        .args([
+            "video",
+            "render",
+            "main.json",
+            "-",
+            "--format",
+            "gif",
+            "--from",
+            "2",
+            "--to",
+            "5",
+            "--loop",
+            "4",
+            "--scale",
+            "2",
+            "--background",
+            "#225887",
+            "--board",
+            "main",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(gif.body, cli.stdout);
+    let (repeat, frames) = support::read_gif(&gif.body);
+    assert_eq!(repeat, gif::Repeat::Finite(3));
+    assert_eq!(frames.len(), 4);
+    for (frame, delay) in frames.iter().zip([4, 4, 5, 4]) {
+        assert_eq!(frame.delay, delay);
+        assert_eq!(frame.size, (128, 64));
+        assert_eq!(&frame.pixels[..4], &[0x22, 0x58, 0x87, 255]);
+    }
+    for invalid in [
+        "",
+        "revision=1&loop=65537",
+        "revision=1&loop=-1",
+        "revision=1&loop=2&%6coop=3",
+        "revision=1&frame=2",
+        "revision=1&unknown=2",
+    ] {
+        studio
+            .get(&format!("/export.gif?{invalid}"))
+            .assert_status(400);
+    }
+    studio.get("/export.gif?revision=0").assert_status(409);
+    studio
+        .get("/export.gif?revision=1&from=5&to=1")
+        .assert_status(422);
+    studio
+        .get("/export.gif?revision=1&board=unknown")
+        .assert_status(404);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"set_timeline","fps":101,"frames":8}]}),
+        )
+        .assert_status(200);
+    studio.get("/export.gif?revision=1").assert_status(409);
+    let fast = studio.get("/export.gif?revision=2");
+    fast.assert_status(200);
+    let (_, frames) = support::read_gif(&fast.body);
+    assert_eq!(frames.len(), 8);
+    assert!(frames.iter().all(|frame| frame.delay == 2));
+    studio.get("/export.apng?revision=2").assert_status(200);
 }

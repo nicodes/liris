@@ -2946,7 +2946,7 @@ fn renders_an_animated_range_and_one_based_png_sequence_from_the_same_snapshot()
     let help = video(&["describe", "render"]);
     assert_eq!(
         help["options"][4]["values"],
-        serde_json::json!(["apng", "sequence"])
+        serde_json::json!(["apng", "gif", "sequence"])
     );
     assert_eq!(help["animation_limits"]["maximum_frames"], 600);
     assert_eq!(
@@ -6630,4 +6630,128 @@ fn docs_inline_scalar_ranges_preserve_marks_through_text_edits_and_docx() {
         "7",
     ]);
     assert!(inspect().get("runs").is_none());
+}
+
+#[test]
+fn gif_cli_exports_one_frame_per_key_with_range_relative_delays_and_loop_counts() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    for namespace in ["draw", "video", "vector"] {
+        let render = workspace.workspace_ok(namespace, &["describe", "render"]);
+        assert_eq!(render["animation_limits"]["maximum_gif_playback_fps"], 50.0);
+        assert_eq!(render["animation_limits"]["maximum_gif_plays"], 65_536);
+        assert_eq!(
+            render["animation_limits"]["maximum_gif_bytes"],
+            32 * 1024 * 1024
+        );
+        assert!(render["options"].as_array().unwrap().iter().any(|option| {
+            option["name"] == "--format"
+                && option["values"].as_array().unwrap().contains(&json!("gif"))
+        }));
+    }
+    video(&["new", PROJECT, "--width", "32", "--height", "16"]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","id":"badge","kind":"rectangle","x":2,"y":4,"width":6,"height":5,"fill":"#ff6535"},
+        {"op":"set_timeline","fps":29.97,"frames":20},
+        {"op":"set_key","id":"badge","frame":0,"opacity":0.51,"easing":{"opacity":"hold"}},
+        {"op":"set_key","id":"badge","frame":7,"opacity":0.49,"easing":{"opacity":"hold"}},
+        {"op":"set_key","id":"badge","frame":8,"opacity":0.51}
+    ]"##,
+    ]);
+    let project = workspace.0.join(PROJECT);
+    let before = fs::read(&project).unwrap();
+    let options = [
+        "--format", "gif", "--from", "6", "--to", "10", "--scale", "2", "--board", "main",
+    ];
+    let mut args = vec!["render", PROJECT, "preview.gif", "--loop", "3"];
+    args.extend(options);
+    let report = video(&args);
+    let file = workspace.0.join("preview.gif");
+    let bytes = fs::read(&file).unwrap();
+    assert_eq!(report["format"], "gif");
+    assert_eq!(report["board"], "main");
+    assert_eq!(report["from"], 6);
+    assert_eq!(report["to"], 10);
+    assert_eq!(report["frames"], 5);
+    assert_eq!(report["loop"], 3);
+    assert_eq!(report["bytes"], bytes.len());
+
+    let raw = |flags: &[&str]| {
+        let output = workspace
+            .workspace_command("draw", &["render", PROJECT, "-"])
+            .args(options)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    assert_eq!(raw(&["--loop", "3"]), bytes);
+    let (repeat, frames) = support::read_gif(&bytes);
+    assert_eq!(repeat, gif::Repeat::Finite(2));
+    assert_eq!(frames.len(), 5);
+    for (index, (frame, delay)) in frames.iter().zip([3, 4, 3, 3, 4]).enumerate() {
+        assert_eq!(frame.size, (64, 32));
+        assert_eq!(frame.delay, delay);
+        let alpha = frame.pixels[(10 * 64 + 6) * 4 + 3];
+        assert_eq!(alpha, if index == 1 { 0 } else { 255 });
+        assert_eq!(frame.pixels[3], 0);
+    }
+    assert_eq!(support::read_gif(&raw(&[])).0, gif::Repeat::Infinite);
+    let once = raw(&["--loop", "1"]);
+    assert_eq!(support::read_gif(&once).0, gif::Repeat::Finite(0));
+    assert!(!once.windows(11).any(|bytes| bytes == b"NETSCAPE2.0"));
+    assert_eq!(
+        support::read_gif(&raw(&["--loop", "65536"])).0,
+        gif::Repeat::Finite(u16::MAX)
+    );
+    let (_, opaque) = support::read_gif(&raw(&["--background", "#152b75"]));
+    assert_eq!(&opaque[0].pixels[..4], &[0x15, 0x2b, 0x75, 255]);
+    assert!(
+        opaque
+            .iter()
+            .all(|frame| frame.pixels.chunks_exact(4).all(|pixel| pixel[3] == 255))
+    );
+
+    let fail = |args: &[&str]| workspace.workspace_fails("video", args);
+    fail(&["render", PROJECT, "preview.gif", "--format", "gif"]);
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    for flags in [
+        &["--loop", "65537"][..],
+        &["--loop", "-1"],
+        &["--loop", "1", "--loop", "2"],
+        &["--frame", "3"],
+        &["--from", "7", "--to", "6"],
+        &["--to", "20"],
+    ] {
+        let mut args = vec!["render", PROJECT, "invalid.gif", "--format", "gif"];
+        args.extend_from_slice(flags);
+        fail(&args);
+        assert!(!workspace.0.join("invalid.gif").exists());
+    }
+    assert_eq!(fs::read(&project).unwrap(), before);
+    video(&["set-timeline", PROJECT, "--fps", "100.01", "--frames", "20"]);
+    let faster = video(&[
+        "render",
+        PROJECT,
+        "fast-timeline.gif",
+        "--format",
+        "gif",
+        "--from",
+        "6",
+        "--to",
+        "10",
+    ]);
+    assert_eq!(faster["fps"], 50.0);
+    assert_eq!(faster["frames"], 5);
+    let (_, frames) = support::read_gif(&fs::read(workspace.0.join("fast-timeline.gif")).unwrap());
+    assert_eq!(frames.len(), 5);
+    assert!(frames.iter().all(|frame| frame.delay == 2));
 }

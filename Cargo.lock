@@ -456,6 +456,7 @@ name = "liris"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "gif",
  "http-body-util",
  "hyper",
  "hyper-util",

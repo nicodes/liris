@@ -31,6 +31,7 @@ use stroke_style::StrokeStyle;
 mod timeline;
 pub use animation_export::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
+    GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS,
 };
 pub use artboards::Artboard;
 use artboards::BoardPatch;

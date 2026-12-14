@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 482e39d02dcc0cd78fefdca6c74765cf33069f6ccf549e0215101d27c09c3e18 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0f5d2d1b11ffb38ad66407cbe42e10b7a7639a002bfdb46f5a58340d14f3d288 -->
 
 # Liris
 
@@ -304,17 +304,22 @@ Choose `linear` for constant speed, `hold` to keep the first value until the nex
 
 ### Export an animation
 
-In Video choose **Export PNG** to download a still frame or animated PNG (APNG). For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
+In Video choose **Export image** to download a still PNG, animated PNG (APNG) or animated GIF. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
 
 ```sh
 liris video render scene.json motion.png --format apng
+liris video render scene.json badge.gif --format gif --loop 2 --background '#ffffff'
 liris video render scene.json excerpt.png --format apng --from 6 --to 9 --scale 2 --background '#ffffff' --loop 3
 liris draw render scene.json sequence --format sequence --from 6 --to 9
 ```
 
-Both endpoints are inclusive and zero-based. Omit them for the full timeline. Use `-` as the APNG output to write binary data to standard output. For individual PNGs, give the CLI a new directory. Sequence filenames count from one, so frames 6 through 9 produce `frame_00007.png` through `frame_00010.png`. Existing files and directories are protected. An interruption may leave an incomplete sequence.
+Both endpoints are inclusive and zero-based. Omit them for the full timeline. Use `-` as the GIF or APNG output to write binary data to standard output. For individual PNGs, give the CLI a new directory. Sequence filenames count from one, so frames 6 through 9 produce `frame_00007.png` through `frame_00010.png`. Existing files and directories are protected. An interruption may leave an incomplete sequence.
 
-A single animated export accepts up to 600 frames, 240 million output pixels and 240 million input image pixels across the range. The usual per-frame PNG limits apply. Animated PNGs are limited to 32 MiB. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data and blend processing. Each additional pixel processed for hue, saturation, color or luminosity counts as one byte toward that budget. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo accepts static PNGs and layered OpenRaster files.
+GIF stores one image per frame with a palette of up to 256 colors. A transparent background reserves one palette entry. Pixels below half opacity become transparent and the rest become opaque. Choose a solid background to blend translucent artwork against that color. Use APNG to preserve partial transparency.
+
+GIF delays use hundredths of a second. Liris rounds the accumulated time at each frame boundary. Above 50 fps, GIF keeps every frame and plays at 50 fps, so the animation lasts longer. Use APNG for the original speed. GIF accepts a play count of 0 for continuous playback or 1 through 65,536 for a finite number of plays.
+
+A single animated export accepts up to 600 frames, 240 million output pixels and 240 million input image pixels across the range. The usual per-frame PNG limits apply. GIF and APNG files are limited to 32 MiB each. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data and blend processing. Each additional pixel processed for hue, saturation, color or luminosity counts as one byte toward that budget. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo accepts static PNGs and layered OpenRaster files.
 
 ## Edit and mix WAV clips
 
@@ -332,7 +337,7 @@ liris audio bounce sound.json mix.wav --start 3600 --end 12000
 liris audio place scene.json voice source.wav --start 0
 ```
 
-Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the last clip, including silence. Use `-` for WAV input on standard input or bounce output on standard output. Animated PNGs are silent.
+Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the last clip, including silence. Use `-` for WAV input on standard input or bounce output on standard output. GIFs and animated PNGs are silent.
 
 Use mono or stereo WAV files up to 16 MiB, all at the same rate of 44.1 or 48 kHz. You can mix signed 16-bit PCM, signed 24-bit PCM and 32-bit IEEE float clips. Float samples must be finite. Extensible WAV input requires matching valid and container bit counts and a standard mono or stereo channel mask or an unspecified mask.
 

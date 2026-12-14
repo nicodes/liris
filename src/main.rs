@@ -730,12 +730,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             let syntax = if workspace.supports_timeline() {
                 options.extend([
                     frame(false),
-                    json!({"name":"--format","type":"enum","required":false,"values":["apng","sequence"]}),
+                    json!({"name":"--format","type":"enum","required":false,"values":["apng","gif","sequence"]}),
                     option("from", "zero-based-frame", false),
                     option("to", "zero-based-frame", false),
                     json!({"name":"--loop","type":"nonnegative-integer","required":false,"default":0,"maximum":u32::MAX}),
                 ]);
-                "OUTPUT.png|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N | --format apng|sequence [--from N] [--to N] [--loop N]]"
+                "OUTPUT.png|OUTPUT.gif|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N | --format apng|gif|sequence [--from N] [--to N] [--loop N]]"
             } else {
                 "OUTPUT.png|- [--board ID] [--scale N] [--background #RRGGBB]"
             };
@@ -1289,16 +1289,23 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     "The default renders the base artwork. Supply --frame N to evaluate an existing timeline at a zero-based frame below the frame count."
                 );
                 description["animation_behavior"] = json!(
-                    "With --format apng or sequence, export the whole timeline or an inclusive zero-based range. Each frame uses the same fractional dimension rounding as PNG. --loop sets the APNG playback count and 0 repeats forever. Use - for APNG bytes on stdout. Sequences require a new directory and use one-based filenames such as frame_00001.png."
+                    "With --format apng, gif, or sequence, export the whole timeline or an inclusive zero-based range. Each frame uses the same fractional dimension rounding as PNG. APNG and GIF use --loop for total plays, with 0 repeating forever. Use - for APNG or GIF bytes on stdout. Sequences require a new directory and use one-based filenames such as frame_00001.png."
                 );
                 description["animation_limits"] = json!({
                     "maximum_frames": ANIMATION_MAX_FRAMES,
                     "maximum_total_pixels": ANIMATION_MAX_PIXELS,
-                    "maximum_apng_bytes": APNG_MAX_BYTES
+                    "maximum_apng_bytes": APNG_MAX_BYTES,
+                    "maximum_gif_bytes": liris::GIF_MAX_BYTES,
+                    "maximum_gif_playback_fps": liris::GIF_MAX_FPS,
+                    "maximum_gif_plays": liris::GIF_MAX_LOOPS
                 });
+                description["gif_behavior"] = json!(
+                    "GIF stores one image per source frame, with cumulative timing rounded to centiseconds. Timing uses at least two centiseconds per frame, so timelines above 50 fps play at 50 fps with all source frames included. File metadata reports that effective rate. Up to 65536 total plays are supported. On transparent backgrounds alpha below 128 becomes transparent. A supplied #RRGGBB background produces opaque frames."
+                );
                 description["examples"].as_array_mut().unwrap().extend([
                     json!(format!("liris {namespace} render scene.json frame.png --frame 9")),
                     json!(format!("liris {namespace} render scene.json animation.png --format apng --loop 0")),
+                    json!(format!("liris {namespace} render scene.json animation.gif --format gif --from 6 --to 9 --loop 2")),
                     json!(format!("liris {namespace} render scene.json frames --format sequence --from 6 --to 9")),
                 ]);
             }
@@ -1405,7 +1412,7 @@ fn help(workspace: Workspace) -> Value {
     }
     if workspace.supports_timeline() {
         help["timeline_options"] = json!(
-            "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale and anchor. Add --ease or --easing to change interpolation independently by channel. Use sample or render --frame N to evaluate the result. Use render --format apng or sequence for a frame range. Default inspect and exports use the base artwork."
+            "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale and anchor. Add --ease or --easing to change interpolation independently by channel. Use sample or render --frame N to evaluate the result. Use render --format apng, gif, or sequence for a frame range. Default inspect and exports use the base artwork."
         );
     }
     if workspace == Workspace::Video {
@@ -1737,6 +1744,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
 #[derive(Clone, Copy)]
 enum AnimationFormat {
     Apng,
+    Gif,
     Sequence,
 }
 
@@ -1790,8 +1798,9 @@ fn render_png(
             "--format" if animated && format.is_none() => {
                 format = Some(match value {
                     "apng" => AnimationFormat::Apng,
+                    "gif" => AnimationFormat::Gif,
                     "sequence" => AnimationFormat::Sequence,
-                    _ => return Err("Render format must be apng or sequence".into()),
+                    _ => return Err("Render format must be apng, gif, or sequence".into()),
                 });
             }
             flag @ ("--board" | "--scale" | "--background") => {
@@ -1806,7 +1815,7 @@ fn render_png(
     options.scale = scale.unwrap_or(1);
     if let Some(format) = format {
         if frame.is_some() {
-            return Err("--frame cannot be combined with --format apng or sequence".into());
+            return Err("--frame cannot be combined with --format apng, gif, or sequence".into());
         }
         return render_animation(&snapshot, target, options, format, loops);
     }
@@ -1862,9 +1871,17 @@ fn render_animation(
                 "apng",
             )
         }
+        AnimationFormat::Gif => {
+            let loops = video::gif_loop_count(loops.unwrap_or(0))?;
+            if target == "-" {
+                let data = snapshot.document.render_gif(options, loops)?;
+                return write_binary_stdout(&data);
+            }
+            (snapshot.write_gif(path, options, loops), "gif")
+        }
         AnimationFormat::Sequence => {
             if loops.is_some() {
-                return Err("--loop applies only to APNG export".into());
+                return Err("--loop applies only to APNG and GIF export".into());
             }
             if target == "-" {
                 return Err("A PNG sequence requires a new output directory".into());
@@ -1880,7 +1897,7 @@ fn render_animation(
     if let Some(board) = options.board {
         result["board"] = json!(board);
     }
-    if matches!(format, AnimationFormat::Apng) {
+    if matches!(format, AnimationFormat::Apng | AnimationFormat::Gif) {
         result["loop"] = json!(loops.unwrap_or(0));
     }
     Ok(Some(result))

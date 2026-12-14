@@ -185,3 +185,25 @@ pub fn decode_depth_wav(wav: &[u8]) -> DecodedDepthWav<'_> {
         samples,
     }
 }
+
+pub struct GifFrame {
+    pub size: (u16, u16),
+    pub delay: u16,
+    pub pixels: Vec<u8>,
+}
+
+pub fn read_gif(data: &[u8]) -> (gif::Repeat, Vec<GifFrame>) {
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut reader = options.read_info(std::io::Cursor::new(data)).unwrap();
+    let mut frames = Vec::new();
+    while let Some(frame) = reader.read_next_frame().unwrap() {
+        assert_eq!((frame.left, frame.top), (0, 0));
+        frames.push(GifFrame {
+            size: (frame.width, frame.height),
+            delay: frame.delay,
+            pixels: frame.buffer.to_vec(),
+        });
+    }
+    (reader.repeat(), frames)
+}

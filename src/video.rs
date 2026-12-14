@@ -138,6 +138,16 @@ pub(super) fn loop_count(value: &str) -> Result<u32> {
         .ok_or_else(|| format!("Expected an integer APNG loop count from 0 to {}", u32::MAX))
 }
 
+pub(super) fn gif_loop_count(loops: u32) -> Result<u32> {
+    if loops > liris::GIF_MAX_LOOPS {
+        return Err(format!(
+            "GIF loop count must be from 0 to {}",
+            liris::GIF_MAX_LOOPS
+        ));
+    }
+    Ok(loops)
+}
+
 fn unsigned_number(value: &str) -> Option<u32> {
     value
         .parse()

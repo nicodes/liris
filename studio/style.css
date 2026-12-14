@@ -845,3 +845,5 @@ dialog button{background:#ffffff0d}
 .docs-text-preview{white-space:pre-wrap;min-height:1.3em}
 #docs-format-hint{font-size:10px}
 @media(max-width:350px){#docs-format-hint{display:none}}
+#gif-note,#gif-speed{font-size:11px;line-height:1.4}
+.bar #png-download{font-size:12px;gap:6px}

@@ -173,6 +173,24 @@ impl Snapshot {
         Ok(summary)
     }
 
+    /// Writes a GIF without replacing an existing file. Zero plays loops indefinitely.
+    pub fn write_gif(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+        loops: u32,
+    ) -> Result<AnimationExport, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, summary) = self
+            .document
+            .gif_export(options, loops)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(summary)
+    }
+
     /// Writes numbered PNG frames to a new directory using this immutable snapshot.
     pub fn write_png_sequence(
         &self,
@@ -1333,6 +1351,31 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("missing raster asset"));
+    }
+
+    #[test]
+    fn writes_gif_from_snapshot_only_once() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("animation.gif");
+        let mut doc = Document::new(12, 8).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":2})])
+            .unwrap();
+        let snapshot = ProjectFile::new(workspace.0.join("project.json"))
+            .create(doc)
+            .unwrap();
+        let options = AnimationOptions::default();
+        let summary = snapshot.write_gif(&path, options, 2).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(summary.bytes, bytes.len() as u64);
+        assert_eq!(bytes, snapshot.document.render_gif(options, 2).unwrap());
+        assert!(matches!(
+            snapshot.write_gif(&path, options, 1),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let invalid = workspace.0.join("error.gif");
+        assert!(snapshot.write_gif(&invalid, options, 65537).is_err());
+        assert!(!invalid.exists());
     }
 
     #[test]

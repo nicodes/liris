@@ -62,6 +62,7 @@ const OBJ: &str = "model/obj";
 const SVG: &str = "image/svg+xml";
 const PNG: &str = "image/png";
 const APNG: &str = "image/apng";
+const GIF: &str = "image/gif";
 const WAV: &str = "audio/wav";
 const HTML: &str = "text/html; charset=utf-8";
 const INDEX: &[u8] = include_bytes!("../studio/index.html");
@@ -175,6 +176,15 @@ pub(super) fn help() -> Value {
         "video_audio_export":"GET [PROJECT_PREFIX]/video.wav?revision=N[&from=N][&to=N][&bit_depth=16|24|32f]",
         "animation_export":"GET [PROJECT_PREFIX]/export.apng?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
         "wav_bounce":wav_bounce_capabilities(),
+        "gif_export":"GET [PROJECT_PREFIX]/export.gif?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
+        "gif_limits":{
+            "maximum_bytes":liris::GIF_MAX_BYTES,
+            "maximum_playback_fps":liris::GIF_MAX_FPS,
+            "minimum_frame_delay_centiseconds":2,
+            "maximum_plays":liris::GIF_MAX_LOOPS,
+            "maximum_frames":liris::ANIMATION_MAX_FRAMES,
+            "maximum_total_pixels":liris::ANIMATION_MAX_PIXELS
+        },
         "audio_routes":{
             "import":"POST /import-wav",
             "place":"POST [PROJECT_PREFIX]/place-wav?id=ID&start=N&revision=N",
@@ -468,10 +478,10 @@ impl Studio {
         Ok(reply)
     }
 
-    fn export_png(
+    fn export_image(
         &self,
         project: Option<&str>,
-        options: PngOptions,
+        options: ImageOptions,
         slot: OwnedSemaphorePermit,
         cancelled: Option<&AtomicBool>,
     ) -> ApiResult<Reply> {
@@ -479,7 +489,7 @@ impl Studio {
         let snapshot = ProjectFile::new(path)
             .read()
             .map_err(ApiError::unavailable)?;
-        if let PngSource::Animation { revision, .. } = options.source
+        if let ImageSource::Animation { revision, .. } = options.source
             && revision != snapshot.revision
         {
             return Err(ApiError::edit(ProjectError::Conflict {
@@ -491,21 +501,26 @@ impl Studio {
             require_export_board(&snapshot.document, board)?;
         }
         let background = options.background.as_deref();
-        let (media, bytes) = match options.source {
-            PngSource::Frame(frame) => {
+        let (media, extension, bytes) = match options.source {
+            ImageSource::Frame(frame) => {
                 let document = match frame {
                     Some(frame) => snapshot.document.at_frame(frame).map_err(render_error)?,
                     None => snapshot.document,
                 };
                 (
                     PNG,
+                    ".png",
                     document
                         .render_png(board, options.scale, background)
                         .map_err(render_error)?,
                 )
             }
-            PngSource::Animation {
-                from, to, loops, ..
+            ImageSource::Animation {
+                format,
+                from,
+                to,
+                loops,
+                ..
             } => {
                 let animation = AnimationOptions {
                     board,
@@ -514,18 +529,29 @@ impl Studio {
                     from,
                     to,
                 };
-                let bytes = snapshot
-                    .document
-                    .render_apng_cancellable(animation, loops, || {
-                        cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed))
-                    })
-                    .map_err(render_error)?;
-                (APNG, bytes)
+                let cancelled = || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed));
+                let document = &snapshot.document;
+                match format {
+                    AnimatedImage::Apng => (
+                        APNG,
+                        ".png",
+                        document
+                            .render_apng_cancellable(animation, loops, cancelled)
+                            .map_err(render_error)?,
+                    ),
+                    AnimatedImage::Gif => (
+                        GIF,
+                        ".gif",
+                        document
+                            .render_gif_cancellable(animation, loops, cancelled)
+                            .map_err(render_error)?,
+                    ),
+                }
             }
         };
-        let filename = export_filename(&info.filename, board, ".png");
+        let filename = export_filename(&info.filename, board, extension);
         // Keep the slot through response transmission so slow clients cannot
-        // accumulate completed PNG buffers while another export renders.
+        // accumulate rendered image buffers while another export renders.
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(media, body, &filename)
     }
@@ -1215,9 +1241,25 @@ impl AsRef<[u8]> for SlottedBody {
     }
 }
 
-enum PngSource {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnimatedImage {
+    Apng,
+    Gif,
+}
+
+impl AnimatedImage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Apng => "APNG",
+            Self::Gif => "GIF",
+        }
+    }
+}
+
+enum ImageSource {
     Frame(Option<u32>),
     Animation {
+        format: AnimatedImage,
         revision: u64,
         from: Option<u32>,
         to: Option<u32>,
@@ -1225,9 +1267,9 @@ enum PngSource {
     },
 }
 
-struct PngOptions {
+struct ImageOptions {
     board: Option<String>,
-    source: PngSource,
+    source: ImageSource,
     scale: u32,
     background: Option<String>,
 }
@@ -1337,7 +1379,12 @@ fn parse_sculpt_png_query(query: Option<&str>) -> ApiResult<(u64, SculptRenderOp
     Ok((revision, options))
 }
 
-fn parse_png_query(query: Option<&str>, animated: bool) -> ApiResult<PngOptions> {
+fn parse_image_query(
+    query: Option<&str>,
+    animation: Option<AnimatedImage>,
+) -> ApiResult<ImageOptions> {
+    let animated = animation.is_some();
+    let media = animation.map_or("PNG", AnimatedImage::name);
     let mut board = None;
     let mut frame = None;
     let mut scale = None;
@@ -1407,33 +1454,41 @@ fn parse_png_query(query: Option<&str>, animated: bool) -> ApiResult<PngOptions>
                     loops = Some(crate::video::loop_count(&value).map_err(ApiError::invalid)?);
                 }
                 "frame" if animated => {
-                    return Err(ApiError::invalid(
-                        "APNG exports use from and to instead of frame",
-                    ));
+                    return Err(ApiError::invalid(format!(
+                        "{media} exports use from and to instead of frame",
+                    )));
                 }
                 "board" | "scale" | "background" | "frame" => {
                     return Err(ApiError::invalid(format!("Repeated PNG query key {key:?}")));
                 }
                 "revision" | "from" | "to" | "loop" if animated => {
                     return Err(ApiError::invalid(format!(
-                        "Repeated APNG query key {key:?}"
+                        "Repeated {media} query key {key:?}"
                     )));
                 }
                 _ => return Err(ApiError::invalid(format!("Unknown PNG query key {key:?}"))),
             }
         }
     }
-    let source = if animated {
-        PngSource::Animation {
-            revision: revision.ok_or_else(|| ApiError::invalid("APNG export requires revision"))?,
+    let source = if let Some(format) = animation {
+        let loops = loops.unwrap_or(0);
+        let loops = if format == AnimatedImage::Gif {
+            crate::video::gif_loop_count(loops).map_err(ApiError::invalid)?
+        } else {
+            loops
+        };
+        ImageSource::Animation {
+            format,
+            revision: revision
+                .ok_or_else(|| ApiError::invalid(format!("{media} export requires revision")))?,
             from,
             to,
-            loops: loops.unwrap_or(0),
+            loops,
         }
     } else {
-        PngSource::Frame(frame)
+        ImageSource::Frame(frame)
     };
-    Ok(PngOptions {
+    Ok(ImageOptions {
         board,
         source,
         scale: scale.unwrap_or(1),
@@ -1694,23 +1749,27 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 })
                 .await;
             }
-            if matches!(endpoint, "export.png" | "export.apng") {
-                let options = parse_png_query(parts.uri.query(), endpoint == "export.apng")?;
+            if matches!(endpoint, "export.png" | "export.apng" | "export.gif") {
+                let animation = match endpoint {
+                    "export.apng" => Some(AnimatedImage::Apng),
+                    "export.gif" => Some(AnimatedImage::Gif),
+                    _ => None,
+                };
+                let options = parse_image_query(parts.uri.query(), animation)?;
                 let slot = Arc::clone(&studio.png_exports)
                     .try_acquire_owned()
                     .map_err(|_| {
                         ApiError::unavailable("Studio is rendering another PNG. Try again.")
                     })?;
                 let project = project.map(str::to_owned);
-                let cancelled =
-                    (endpoint == "export.apng").then(|| Arc::new(AtomicBool::new(false)));
+                let cancelled = animation.map(|_| Arc::new(AtomicBool::new(false)));
                 // Dropping the HTTP handler does not stop a running blocking
                 // task. Signal the renderer to stop at its next frame boundary.
                 let _cancel_on_drop = cancelled
                     .as_ref()
                     .map(|flag| CancelOnDrop(Arc::clone(flag)));
                 return blocking(move || {
-                    studio.export_png(project.as_deref(), options, slot, cancelled.as_deref())
+                    studio.export_image(project.as_deref(), options, slot, cancelled.as_deref())
                 })
                 .await;
             }
