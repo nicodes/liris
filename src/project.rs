@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::{
     AnimationExport, AnimationOptions, Change, Document, DocumentData, DocumentView,
     animation_export::AnimationPlan,
-    audio::{WavPlacement, WavePool, WaveRecord},
+    audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     raster::{AssetRecord, Assets, Placement},
     sculpt::{MeshPool, MeshRecord, ObjPlacement, SculptRenderOptions, TexturePlacement},
 };
@@ -206,9 +206,20 @@ impl Snapshot {
         start: Option<u32>,
         end: Option<u32>,
     ) -> Result<usize, ProjectError> {
+        self.write_wav_bounce_with_depth(path, start, end, WavDepth::Pcm16)
+    }
+
+    /// Writes a stereo WAV at the chosen depth without replacing an existing file.
+    pub fn write_wav_bounce_with_depth(
+        &self,
+        path: &Path,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+    ) -> Result<usize, ProjectError> {
         let wav = self
             .document
-            .bounce_wav(start, end)
+            .bounce_wav_with_depth(start, end, depth)
             .map_err(ProjectError::InvalidDocument)?;
         store(path, &wav, false)?;
         Ok(wav.len())
@@ -1603,6 +1614,56 @@ mod tests {
             )
             .unwrap();
         assert_eq!(moved_art.document.inspect()["audio"], edited_state["audio"]);
+    }
+
+    #[test]
+    fn mixed_wav_depths_share_history_assets_and_bounce_without_clobbering() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("mixed.json");
+        let file = ProjectFile::new(&path);
+        let wave = crate::audio::tests::tone(2, 48_000, 96);
+        let base = Document::from_wav(&wave, "original").unwrap();
+        let float = base
+            .bounce_wav_with_depth(None, None, WavDepth::Float32)
+            .unwrap();
+        file.create(base).unwrap();
+        file.update(
+            Some(0),
+            ProjectEdit::place_wav(&float, "first", 96).unwrap(),
+        )
+        .unwrap();
+        file.update(
+            Some(1),
+            ProjectEdit::place_wav(&float, "second", 192).unwrap(),
+        )
+        .unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["audio_assets"].as_array().unwrap().len(), 2);
+        assert!(
+            saved["document"]["audio"]["clips"][0]
+                .get("bit_depth")
+                .is_none()
+        );
+        assert_eq!(saved["document"]["audio"]["clips"][2]["bit_depth"], "32f");
+        let complete = file.read().unwrap();
+        let state = complete.document.inspect();
+        let output = workspace.0.join("bounce.wav");
+        let expected = complete
+            .document
+            .bounce_wav_with_depth(None, None, WavDepth::Pcm24)
+            .unwrap();
+        complete
+            .write_wav_bounce_with_depth(&output, None, None, WavDepth::Pcm24)
+            .unwrap();
+        assert!(
+            complete
+                .write_wav_bounce_with_depth(&output, None, None, WavDepth::Float32)
+                .is_err()
+        );
+        assert_eq!(fs::read(output).unwrap(), expected);
+        file.update(Some(2), ProjectEdit::Undo).unwrap();
+        let restored = file.update(Some(3), ProjectEdit::Redo).unwrap();
+        assert_eq!(restored.document.inspect(), state);
     }
 
     #[test]

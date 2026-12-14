@@ -3244,3 +3244,127 @@ fn studio_key_easing_batches_drive_preview_exports_and_share_cli_undo() {
         .assert_status(200);
     assert_eq!(studio.get("/export.png?frame=4").body, held.body);
 }
+
+#[test]
+fn studio_wav_depth_downloads_match_cli_and_respect_revision_and_duration_limits() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let setup = studio.get("/setup").json();
+    assert_eq!(
+        setup["wav_bounce"]["bit_depths"],
+        json!(["16", "24", "32f"])
+    );
+    assert_eq!(setup["wav_bounce"]["default_bit_depth"], "16");
+    assert_eq!(
+        setup["wav_bounce"]["maximum_output_sample_frames_by_bit_depth"]["32f"],
+        liris::WavDepth::Float32.max_frames()
+    );
+    let wav = support::depth_wav("32f", [1.25, -1.25]);
+    studio
+        .post_wav("/place-wav?id=over&start=0&revision=0", "float.wav", &wav)
+        .assert_status(200);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"set_timeline","fps":12,"frames":3}]}),
+        )
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    let clip = &state["audio"]["clips"][0];
+    assert_eq!(clip["bit_depth"], "32f");
+    let asset = studio.get(&format!("/assets/{}.wav", clip["asset"].as_str().unwrap()));
+    asset.assert_status(200);
+    let source = support::decode_depth_wav(&asset.body);
+    assert_eq!(
+        (
+            source.format,
+            source.bits,
+            source.frames,
+            source.fact_frames
+        ),
+        (3, 32, 32, Some(32))
+    );
+    assert_eq!(
+        f32::from_le_bytes(source.samples[..4].try_into().unwrap()),
+        1.25
+    );
+
+    let before = fs::read(&studio.project).unwrap();
+    for (depth, code, bits) in [("16", 1, 16), ("24", 1, 24), ("32f", 3, 32)] {
+        let audio = studio.get(&format!(
+            "/bounce.wav?revision=2&start=0&end=4000&bit_depth={depth}"
+        ));
+        let video = studio.get(&format!(
+            "/video.wav?revision=2&from=0&to=0&bit_depth={depth}"
+        ));
+        audio.assert_status(200);
+        video.assert_status(200);
+        assert_eq!(audio.body, video.body);
+        assert!(video.headers.contains("content-type: audio/wav"));
+        let wave = support::decode_depth_wav(&video.body);
+        assert_eq!((wave.format, wave.bits, wave.frames), (code, bits, 4000));
+        let cli = workspace
+            .liris()
+            .args([
+                "video",
+                "bounce",
+                "main.json",
+                "-",
+                "--from",
+                "0",
+                "--to",
+                "0",
+                "--bit-depth",
+                depth,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(cli.stdout, video.body);
+        if depth == "16" {
+            assert_eq!(
+                studio.get("/video.wav?revision=2&from=0&to=0").body,
+                video.body
+            );
+        }
+    }
+
+    studio
+        .get("/video.wav?revision=1&bit_depth=32f")
+        .assert_status(409);
+    studio
+        .get("/bounce.wav?revision=1&bit_depth=24")
+        .assert_status(409);
+    for invalid in [
+        "bit_depth=32",
+        "bit_depth=32F",
+        "bit_depth=24&%62it_depth=16",
+        "bit_depth=",
+    ] {
+        studio
+            .get(&format!("/bounce.wav?revision=2&{invalid}"))
+            .assert_status(400);
+        studio
+            .get(&format!("/video.wav?revision=2&{invalid}"))
+            .assert_status(400);
+    }
+    let oversized = liris::WavDepth::Float32.max_frames() + 1;
+    studio
+        .get(&format!(
+            "/bounce.wav?revision=2&end={oversized}&bit_depth=32f"
+        ))
+        .assert_status(422);
+    studio
+        .post_wav(
+            "/place-wav?id=wrong&start=0&revision=2&bit_depth=24",
+            "float.wav",
+            &wav,
+        )
+        .assert_status(400);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+}

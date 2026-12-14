@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a5f0430ed9276c9d1a391cce1495d2d79a2d67495c4dea43aa97f8f88b141722 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6bbd75519eb0d85cb74043c25a9f8b1f8bda0aa3c6376958134382f2ad5fdc04 -->
 
 # Liris
 
@@ -334,7 +334,26 @@ liris audio place scene.json voice source.wav --start 0
 
 Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the last clip, including silence. Use `-` for WAV input on standard input or bounce output on standard output. Animated PNGs are silent.
 
-Use mono or stereo PCM16 WAV files up to 16 MiB, all at the same rate of 44.1 or 48 kHz. Projects embed audio and accept up to 128 clips within the 32 MiB project limit. The last clip or bounce must end by sample frame 8,388,597.
+Use mono or stereo WAV files up to 16 MiB, all at the same rate of 44.1 or 48 kHz. You can mix signed 16-bit PCM, signed 24-bit PCM and 32-bit IEEE float clips. Float samples must be finite. Extensible WAV input requires matching valid and container bit counts and a standard mono or stereo channel mask or an unspecified mask.
+
+Projects embed audio and accept up to 128 clips within the 32 MiB project limit. The last clip or bounce must end by sample frame 8,388,597.
+
+### Choose the WAV bit depth
+
+Choose **Bit depth** in **Bounce WAV** in Audio or **Export WAV** in Video. The CLI accepts the same choices with `--bit-depth`. The default is 16-bit PCM. The mixer keeps the source precision until export. Integer formats round and clip peaks at full scale without dithering. Choose float to preserve peaks above full scale for further editing.
+
+```sh
+liris audio bounce sound.json mix-24.wav --bit-depth 24
+liris audio bounce sound.json mix-float.wav --bit-depth 32f
+```
+
+A stereo WAV export can contain up to 32 MiB. If a mix exceeds the limit, select a shorter range or choose a lower bit depth.
+
+| Bit depth | CLI value | Maximum sample frames |
+| --- | --- | ---: |
+| 16-bit PCM | `16` | 8,388,597 |
+| 24-bit PCM | `24` | 5,592,398 |
+| 32-bit float | `32f` | 4,194,297 |
 
 ### Split clips and create fades
 
@@ -356,7 +375,7 @@ In the animation example, `scene.json` now has both a timeline and an audio clip
 
 ```sh
 liris video bounce scene.json scene.wav
-liris video bounce scene.json opening.wav --from 0 --to 2
+liris video bounce scene.json opening.wav --from 0 --to 2 --bit-depth 24
 ```
 
 Frame ranges include the first and last frame. At 12 fps and 48 kHz, frames 0 through 2 contain 12,000 sample frames. For fractional rates, Liris rounds down the sample position at the start of the first frame and the start of the frame following the last one. The latter boundary is exclusive. The WAV includes silence where no clips play. The Audio bounce limit applies. Use `-` to send the WAV to standard output.

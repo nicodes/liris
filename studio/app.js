@@ -76,6 +76,7 @@ function changeView(nextMode, nextId, method) {
     stopAudio(false)
     audioMix = null
     audioDownload?.abort()
+    if ($('#audio-bounce-export').matches(':popover-open')) $('#audio-bounce-export').hidePopover()
   }
   if (mode === 'docs') docsDownload?.abort()
   if (mode === 'photo' && nextMode !== 'photo') {
@@ -312,7 +313,20 @@ function mount() {
         <p class="muted docs-file-scope">${docxScope}</p>
         <p class="muted" id="docs-export-note">Downloads the saved revision.</p>
       </section>
-      <button type="button" class="cta" id="audio-bounce" data-action="audio-bounce" aria-label="Download WAV mix" hidden>${icon('download')}Bounce WAV</button>
+      <button type="button" class="cta" id="audio-bounce" popovertarget="audio-bounce-export" aria-haspopup="dialog" aria-label="Bounce WAV mix" hidden>${icon('download')}Bounce WAV</button>
+      <section id="audio-bounce-export" class="video-wav" popover role="dialog" aria-labelledby="audio-bounce-title">
+        <h2 id="audio-bounce-title">Bounce WAV mix</h2>
+        <form id="audio-bounce-form">
+          ${wavDepthField('audio-bounce-depth')}
+          <output id="audio-bounce-info"></output>
+          <p id="audio-bounce-limit" class="png-warning" role="status" hidden></p>
+          <p id="audio-bounce-error" class="png-warning" role="alert" hidden></p>
+          <div class="png-actions">
+            <button type="submit" class="cta">${icon('download')}Download WAV</button>
+            <button type="button" id="audio-bounce-cancel" hidden>Cancel export</button>
+          </div>
+        </form>
+      </section>
       <a class="cta" aria-label="Export SVG" title="Download SVG" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Export SVG</a>
       <button class="cta png-settings" id="png-settings" popovertarget="png-export" type="button"
         aria-haspopup="dialog" aria-label="PNG export settings" title="Export PNG">${icon('chevron-down')}</button>
@@ -436,6 +450,7 @@ function mount() {
   })
   setupPngExport()
   setupVideoWav()
+  setupAudioBounce()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
   $('#video-frame').addEventListener('change', event => seekVideo(event.target.valueAsNumber))
   $('#active-board').addEventListener('change', event => {
@@ -1571,6 +1586,7 @@ function videoTransport() {
           <input id="video-wav-from" type="number" min="0" step="1" value="0" required autofocus>
           <input id="video-wav-to" type="number" min="0" step="1" value="0" required>
         </div>
+        ${wavDepthField('video-wav-depth')}
         <output id="video-wav-info"></output>
         <p id="video-wav-limit" class="png-warning" role="status" hidden></p>
         <p id="video-wav-error" class="png-warning" role="alert" hidden></p>
@@ -1734,11 +1750,15 @@ function updateVideoWav() {
     if (!videoWavTouched[key] && open) input.value = key === 'from' ? 0 : end
   }
   const range = videoWavRange()
+  const depth = $('#video-wav-depth')
+  depth.disabled = !hasAudio || Boolean(videoWavDownload)
+  const length = range && range.stop - range.first
   const exceeds = range && range.stop > AUDIO_MAX_FRAME
   const notice = $('#video-wav-limit')
   const text = !hasAudio ? 'Create a timeline and add audio to export a mix.'
     : !range ? `Enter an inclusive range from 0 to ${end}.`
-      : exceeds ? `The range ends past sample ${AUDIO_MAX_FRAME.toLocaleString()}. Choose an earlier last frame.` : ''
+      : exceeds ? `The range ends past sample ${AUDIO_MAX_FRAME.toLocaleString()}. Choose an earlier last frame.`
+        : length > wavMaxFrames(depth.value) ? 'This mix exceeds 32 MiB. Shorten the range or choose a lower depth.' : ''
   notice.hidden = !text
   if (notice.textContent !== text) notice.textContent = text
   $('#video-wav-info').textContent = range && !exceeds
@@ -1763,6 +1783,11 @@ function setupVideoWav() {
     $('#video-wav-status').hidden = true
     updateVideoWav()
   })
+  $('#video-wav-depth').addEventListener('change', () => {
+    $('#video-wav-error').hidden = true
+    $('#video-wav-status').hidden = true
+    updateVideoWav()
+  })
   $('#video-wav-form').addEventListener('submit', downloadVideoWav)
   $('#video-wav-cancel').addEventListener('click', () => videoWavDownload?.abort())
 }
@@ -1770,10 +1795,12 @@ function setupVideoWav() {
 async function downloadVideoWav(event) {
   event.preventDefault()
   const range = videoWavRange()
-  if (mode !== 'video' || videoWavDownload || !range || range.stop > AUDIO_MAX_FRAME) return
+  const depth = $('#video-wav-depth').value
+  if (mode !== 'video' || videoWavDownload || !range || range.stop > AUDIO_MAX_FRAME ||
+      range.stop - range.first > wavMaxFrames(depth)) return
   const controller = new AbortController()
   videoWavDownload = controller
-  const query = new URLSearchParams({revision: doc.revision, from: range.from, to: range.to})
+  const query = new URLSearchParams({revision: doc.revision, from: range.from, to: range.to, bit_depth: depth})
   const filename = project.filename.replace(/\.(svg|wav)$/i, '') + '-video.wav'
   const popover = $('#video-wav-export')
   const form = event.currentTarget
@@ -1911,7 +1938,7 @@ async function toggleVideo() {
       if (!current()) return
       if (!audioMix || audioMix.revision !== revision) {
         const wave = await readBounce(revision, controller.signal)
-        const buffer = await audioContext.decodeAudioData(await wave.arrayBuffer())
+        const buffer = await decodeMix(wave)
         if (!current()) return
         audioMix = {revision, buffer}
       }
@@ -2414,6 +2441,13 @@ async function removeVideoKey() {
 
 const AUDIO_MAX_FRAME = 8_388_597
 const WAV_MAX_BYTES = 16 * 1024 * 1024
+const wavDepthLabels = {'16': '16-bit PCM', '24': '24-bit PCM', '32f': '32-bit float'}
+const wavSampleBytes = {'16': 2, '24': 3, '32f': 4}
+const wavMaxFrames = depth => Math.floor((32 * 1024 * 1024 - (depth === '32f' ? 56 : 44)) / (2 * wavSampleBytes[depth]))
+function wavDepthField(id) {
+  return `<label class="wav-depth" for="${id}">Bit depth<select id="${id}">${Object.entries(wavDepthLabels)
+    .map(([depth, label]) => `<option value="${depth}">${label}</option>`).join('')}</select></label>`
+}
 let audioClipId, audioHead = 0, audioZoom = 1, audioPlacement
 let audioContext, audioPlayer, audioStarting, audioMix, audioDownload
 const audioDrafts = new Map(), waveformCache = new Map()
@@ -2451,7 +2485,7 @@ function audioStage() {
     </div>
     <div id="audio-empty" class="audio-empty" hidden>
       ${icon('waves')}<h2>No audio clips</h2>
-      <p class="muted">Open a PCM16 WAV as its own project or place it at the playhead in this project.</p>
+      <p class="muted">Open a WAV as its own project or place it at the playhead. Supports 16-bit, 24-bit and 32-bit float.</p>
       ${audioFiles()}
     </div>
     <div id="audio-arrangement" class="audio-scroll" hidden>
@@ -2557,7 +2591,7 @@ function audioInspector() {
   return `<section class="block audio-clip-heading">
     <div class="line"><span class="audio-track-icon">${icon('waves')}</span><strong>${escape(audioName(clip))}</strong>
       <span class="spacer"></span>${button('audio-lock', clip.locked ? 'lock' : 'lock-open', clip.locked ? 'Unlock clip' : 'Lock clip')}</div>
-    <p class="muted">${audioRate().toLocaleString()} Hz · ${clip.channels === 1 ? 'Mono' : 'Stereo'}</p>
+    <p class="muted">${audioRate().toLocaleString()} Hz · ${clip.channels === 1 ? 'Mono' : 'Stereo'} · ${wavDepthLabels[clip.bit_depth ?? '16']}</p>
     <div class="audio-clip-actions">
       <button type="button" data-action="audio-mute" ${clip.locked ? 'disabled' : ''}>${clip.muted ? 'Unmute' : 'Mute'}</button>
       <button type="button" data-action="audio-delete" ${clip.locked ? 'disabled' : ''}>${icon('trash-2')}Delete clip</button>
@@ -2572,32 +2606,58 @@ function audioInspector() {
   </details>`
 }
 
-function decodeWaveform(buffer) {
+function wavSamples(buffer) {
   const bytes = new DataView(buffer)
   if (bytes.byteLength < 44 || bytes.getUint32(0) !== 0x52494646 || bytes.getUint32(8) !== 0x57415645) throw new Error('Invalid WAV')
-  let channels, data
+  let format, channels, bitDepth, sampleRate, data
   for (let offset = 12; offset + 8 <= bytes.byteLength;) {
     const id = bytes.getUint32(offset), size = bytes.getUint32(offset + 4, true)
     const body = offset + 8
     if (body + size > bytes.byteLength) throw new Error('Invalid WAV chunk')
-    if (id === 0x666d7420 && size >= 16 && bytes.getUint16(body, true) === 1 && bytes.getUint16(body + 14, true) === 16) {
+    if (id === 0x666d7420 && size >= 16) {
+      format = bytes.getUint16(body, true)
       channels = bytes.getUint16(body + 2, true)
+      sampleRate = bytes.getUint32(body + 4, true)
+      bitDepth = bytes.getUint16(body + 14, true)
     } else if (id === 0x64617461) data = {offset: body, size}
     offset = body + size + (size & 1)
   }
-  if (!data || ![1, 2].includes(channels) || data.size % (2 * channels)) throw new Error('Unsupported waveform format')
-  const frames = data.size / (2 * channels)
+  const sampleBytes = bitDepth / 8
+  const supported = format === 1 && (bitDepth === 16 || bitDepth === 24) || format === 3 && bitDepth === 32
+  if (!supported || !data || ![1, 2].includes(channels) || !sampleRate || data.size % (sampleBytes * channels)) {
+    throw new Error('Unsupported WAV samples')
+  }
+  const read = bitDepth === 16 ? offset => bytes.getInt16(offset, true) / 32768
+    : bitDepth === 24 ? offset => (bytes.getUint8(offset) | bytes.getUint8(offset + 1) << 8
+      | bytes.getInt8(offset + 2) << 16) / 8388608
+      : offset => bytes.getFloat32(offset, true)
+  return {channels, sampleRate, frames: data.size / (sampleBytes * channels),
+    sample: (frame, channel) => read(data.offset + (frame * channels + channel) * sampleBytes)}
+}
+
+function decodeWaveform(buffer) {
+  const {frames, channels, sample} = wavSamples(buffer)
   const stride = Math.max(1, Math.ceil(frames / 32768))
-  const bins = Math.ceil(frames / stride), low = new Int16Array(bins), high = new Int16Array(bins)
+  const bins = Math.ceil(frames / stride), low = new Float32Array(bins), high = new Float32Array(bins)
   for (let frame = 0; frame < frames; frame++) {
     const bin = Math.floor(frame / stride)
     for (let channel = 0; channel < channels; channel++) {
-      const value = bytes.getInt16(data.offset + 2 * (frame * channels + channel), true)
+      const value = Math.max(-1, Math.min(1, sample(frame, channel)))
       if (value < low[bin]) low[bin] = value
       if (value > high[bin]) high[bin] = value
     }
   }
   return {low, high, stride}
+}
+
+async function decodeMix(blob) {
+  const {channels, sampleRate, frames, sample} = wavSamples(await blob.arrayBuffer())
+  const buffer = audioContext.createBuffer(channels, frames, sampleRate)
+  for (let channel = 0; channel < channels; channel++) {
+    const output = buffer.getChannelData(channel)
+    for (let frame = 0; frame < frames; frame++) output[frame] = sample(frame, channel)
+  }
+  return buffer
 }
 
 function waveform(asset) {
@@ -2656,8 +2716,8 @@ async function paintWaveform(canvas, clip) {
         top = Math.max(top, high[bin])
       }
       const fade = envelope?.[x] ?? 1
-      ctx.moveTo(x + .5, center - top * center * fade / 32768)
-      ctx.lineTo(x + .5, center - bottom * center * fade / 32768 + 1)
+      ctx.moveTo(x + .5, center - top * center * fade)
+      ctx.lineTo(x + .5, center - bottom * center * fade + 1)
     }
     ctx.stroke()
     if (envelope) {
@@ -2729,7 +2789,8 @@ function syncAudioTransport() {
     play.title = state
     play.innerHTML = audioPlayer ? '<span class="pause-bars" aria-hidden="true"></span>' : icon(audioStarting ? 'x' : 'play')
   }
-  $('#audio-bounce').disabled = !end || Boolean(audioDownload)
+  $('#audio-bounce').disabled = !end
+  if ($('#audio-bounce-export').matches(':popover-open')) updateAudioBounce()
   $('#audio-stage [data-action="audio-start"]').disabled = !end
   const split = $('#audio-stage [data-action="audio-split"]'), clip = currentAudioClip()
   split.disabled = busy || !canSplitClip(clip, position)
@@ -2775,8 +2836,9 @@ async function readWav(path, signal) {
   return blob
 }
 
-function readBounce(revision, signal) {
-  return readWav('/bounce.wav?revision=' + revision, signal)
+function readBounce(revision, signal, bitDepth = audioLength() <= wavMaxFrames('32f') ? '32f' : '16') {
+  const query = new URLSearchParams({revision, bit_depth: bitDepth})
+  return readWav('/bounce.wav?' + query, signal)
 }
 
 function saveDownload(blob, filename) {
@@ -2802,7 +2864,7 @@ async function toggleAudio() {
     await audioContext.resume()
     if (!audioMix || audioMix.revision !== revision) {
       const blob = await readBounce(revision, controller.signal)
-      const buffer = await audioContext.decodeAudioData(await blob.arrayBuffer())
+      const buffer = await decodeMix(blob)
       if (controller.signal.aborted || mode !== 'audio' || doc.revision !== revision) return
       audioMix = {revision, buffer}
     }
@@ -2835,20 +2897,66 @@ async function toggleAudio() {
   }
 }
 
-async function downloadBounce() {
-  if (!audioLength() || audioDownload || mode !== 'audio') return
+function updateAudioBounce() {
+  const end = audioLength(), depth = $('#audio-bounce-depth')
+  const limit = $('#audio-bounce-limit')
+  const exceeds = end > wavMaxFrames(depth.value)
+  depth.disabled = Boolean(audioDownload)
+  limit.hidden = !exceeds
+  limit.textContent = exceeds ? 'This mix exceeds 32 MiB at this depth. Choose a lower depth.' : ''
+  $('#audio-bounce-info').textContent = end ? `${end.toLocaleString()} sample frames · ${audioRate().toLocaleString()} Hz stereo` : ''
+  $('#audio-bounce-form [type=submit]').disabled = !end || exceeds || Boolean(audioDownload)
+}
+
+function setupAudioBounce() {
+  const popover = $('#audio-bounce-export')
+  popover.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') updateAudioBounce()
+    else audioDownload?.abort()
+  })
+  $('#audio-bounce-depth').addEventListener('change', () => {
+    $('#audio-bounce-error').hidden = true
+    updateAudioBounce()
+  })
+  $('#audio-bounce-form').addEventListener('submit', downloadBounce)
+  $('#audio-bounce-cancel').addEventListener('click', () => audioDownload?.abort())
+}
+
+async function downloadBounce(event) {
+  event.preventDefault()
+  const depth = $('#audio-bounce-depth').value
+  if (!audioLength() || audioLength() > wavMaxFrames(depth) || audioDownload || mode !== 'audio') return
   const controller = new AbortController()
+  const popover = $('#audio-bounce-export'), form = event.currentTarget
+  const error = $('#audio-bounce-error'), cancel = $('#audio-bounce-cancel'), control = form.querySelector('[type=submit]')
+  const label = control.innerHTML
   audioDownload = controller
-  syncAudioTransport()
+  error.hidden = true
+  cancel.hidden = false
+  form.setAttribute('aria-busy', 'true')
+  control.textContent = 'Rendering WAV…'
+  updateAudioBounce()
+  cancel.focus()
   try {
-    const blob = await readBounce(doc.revision, controller.signal)
+    const blob = await readBounce(doc.revision, controller.signal, depth)
     if (controller.signal.aborted || mode !== 'audio') return
     saveDownload(blob, project.filename.replace(/\.(svg|wav)$/i, '') + '.wav')
-  } catch (error) {
-    if (!controller.signal.aborted) say(error.message || 'WAV bounce failed')
+    popover.hidePopover()
+    $('#audio-bounce').focus()
+  } catch (failure) {
+    if (!controller.signal.aborted) {
+      error.textContent = failure.message || 'WAV bounce failed'
+      error.hidden = false
+    }
   } finally {
-    if (audioDownload === controller) audioDownload = null
-    if (mode === 'audio') syncAudioTransport()
+    audioDownload = null
+    form.removeAttribute('aria-busy')
+    cancel.hidden = true
+    control.innerHTML = label
+    if (mode === 'audio') {
+      syncAudioTransport()
+      if (popover.matches(':popover-open')) control.focus()
+    }
   }
 }
 
@@ -2938,7 +3046,6 @@ async function audioAction(action, value) {
   const clip = currentAudioClip()
   if (action === 'audio-start') seekAudio(0)
   else if (action === 'audio-play') toggleAudio()
-  else if (action === 'audio-bounce') downloadBounce()
   else if (action === 'audio-split') splitAudioClip()
   else if (action === 'audio-clear-fade' && clip) clearAudioFade(value, clip)
   else if (action === 'audio-discard-fades' && clip) {
@@ -6128,7 +6235,7 @@ function cliCommands(cli, filePath, shell) {
         ...(clip.length > 1 ? [command('split-clip', clip.id, nextAudioId(), '--at', String(midpoint),
           '--if-revision', revision)] : []),
       ] : []),
-      command('bounce', 'mix.wav'),
+      command('bounce', 'mix.wav', '--bit-depth', $('#audio-bounce-depth').value),
     ].join('\n')
   }
   if (mode === 'video') {
@@ -6142,7 +6249,7 @@ function cliCommands(cli, filePath, shell) {
       ...(layer ? [command('set-key', layer.id, '--frame', String(videoFrame), '--x', String(sampleVideoLayer(layer).x),
         '--if-revision', revision)] : []),
       command('sample', '--frame', String(videoFrame)),
-      ...(doc.audio ? [command('bounce', project.filename.replace(/\.(svg|wav)$/i, '') + '-video.wav', ...batchRange)] : []),
+      ...(doc.audio ? [command('bounce', project.filename.replace(/\.(svg|wav)$/i, '') + '-video.wav', ...batchRange, '--bit-depth', $('#video-wav-depth').value)] : []),
       render,
       command('render', pngFilename().replace(/\.png$/i, '-animation.png'), '--format', 'apng', ...batchRange, ...board, '--loop', '0'),
       command('render', 'frames', '--format', 'sequence', ...batchRange, ...board),
@@ -6189,7 +6296,7 @@ async function setup() {
     const defaultShell = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(cli) ? 'powershell' : 'posix'
     guide.innerHTML = `<div class="between"><h2 id="guide-heading">CLI setup</h2>${button('close', 'x', 'Close')}</div>
       ${mode === 'video' && doc.timeline ? '<p>Animated PNG and numbered sequence examples use an inclusive zero-based range. The sequence writes to a new directory.</p>' : ''}
-      ${mode === 'audio' ? '<p>Replace <code>source.wav</code> with your PCM16 WAV. Positions use zero-based sample frames. Bounce writes the stereo mix to a new WAV.</p>' : ''}
+      ${mode === 'audio' ? '<p>Use a 16-bit, 24-bit or 32-bit float WAV as <code>source.wav</code>. Positions use zero-based sample frames. Bounce writes the stereo mix to a new WAV.</p>' : ''}
       ${mode === 'photo' ? '<p>Replace <code>source.png</code> with your PNG. Import creates a new project. Place adds an image to this project at the active artboard origin.</p>' : ''}
       ${mode === 'sculpt' ? '<p>Import opens an OBJ in a new project. Place adds one mesh to this project. Export writes a triangulated OBJ to a new file.</p>' : ''}
       <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown.${['canvas', 'draw', 'photo', 'video'].includes(mode) ? ' Render saves a PNG to a new file.' : ''}</p>

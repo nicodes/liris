@@ -104,3 +104,84 @@ pub fn decode_pcm16(wav: &[u8]) -> (u16, u32, Vec<i16>) {
 }
 
 pub const TRIANGLE_OBJ: &[u8] = b"o Peak\nv 0 0 0\nv 2 0 0\nv 0 2 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nusemtl Stone\nf 1/1/1 2/2/1 3/3/1\n";
+
+pub fn depth_wav(depth: &str, samples: [f32; 2]) -> Vec<u8> {
+    let (format, bits) = if depth == "24" {
+        (1_u16, 24_u16)
+    } else {
+        (3, 32)
+    };
+    let block = bits / 8 * 2;
+    let frames = 32_u32;
+    let length = frames * u32::from(block);
+    let fact_bytes = if format == 3 { 12 } else { 0 };
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + fact_bytes + length).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&format.to_le_bytes());
+    wav.extend_from_slice(&2_u16.to_le_bytes());
+    wav.extend_from_slice(&48_000_u32.to_le_bytes());
+    wav.extend_from_slice(&(48_000 * u32::from(block)).to_le_bytes());
+    wav.extend_from_slice(&block.to_le_bytes());
+    wav.extend_from_slice(&bits.to_le_bytes());
+    if format == 3 {
+        wav.extend_from_slice(b"fact");
+        wav.extend_from_slice(&4_u32.to_le_bytes());
+        wav.extend_from_slice(&frames.to_le_bytes());
+    }
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&length.to_le_bytes());
+    for _ in 0..frames {
+        for sample in samples {
+            if depth == "24" {
+                wav.extend_from_slice(&((sample * 8_388_608.0) as i32).to_le_bytes()[..3]);
+            } else {
+                wav.extend_from_slice(&sample.to_le_bytes());
+            }
+        }
+    }
+    wav
+}
+
+pub struct DecodedDepthWav<'a> {
+    pub format: u16,
+    pub bits: u16,
+    pub frames: u32,
+    pub fact_frames: Option<u32>,
+    pub samples: &'a [u8],
+}
+
+pub fn decode_depth_wav(wav: &[u8]) -> DecodedDepthWav<'_> {
+    let u16_at = |offset| u16::from_le_bytes(wav[offset..offset + 2].try_into().unwrap());
+    let u32_at = |offset| u32::from_le_bytes(wav[offset..offset + 4].try_into().unwrap());
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(u32_at(4) as usize + 8, wav.len());
+    assert_eq!(&wav[8..16], b"WAVEfmt ");
+    assert_eq!(u32_at(16), 16);
+    let format = u16_at(20);
+    let bits = u16_at(34);
+    assert_eq!(u16_at(22), 2);
+    assert_eq!(u32_at(24), 48_000);
+    let block = u16_at(32);
+    assert_eq!(block, bits / 4);
+    let (data, fact_frames) = if format == 3 {
+        assert_eq!(&wav[36..40], b"fact");
+        assert_eq!(u32_at(40), 4);
+        (48, Some(u32_at(44)))
+    } else {
+        (36, None)
+    };
+    assert_eq!(&wav[data..data + 4], b"data");
+    let samples = &wav[data + 8..];
+    assert_eq!(u32_at(data + 4) as usize, samples.len());
+    assert_eq!(samples.len() % usize::from(block), 0);
+    DecodedDepthWav {
+        format,
+        bits,
+        frames: (samples.len() / usize::from(block)) as u32,
+        fact_frames,
+        samples,
+    }
+}

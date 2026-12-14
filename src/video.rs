@@ -108,27 +108,19 @@ pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_timeline","fps":12,"frames
 
 pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     let [target, flags @ ..] = args else {
-        return Err("Expected liris video bounce PROJECT OUTPUT.wav|- [--from N] [--to N]".into());
+        return Err("Expected liris video bounce PROJECT OUTPUT.wav|- [--from N] [--to N] [--bit-depth 16|24|32f]".into());
     };
-    if !flags.len().is_multiple_of(2) {
-        return Err("Expected a value for each Video bounce option".into());
-    }
-    let mut from = None;
-    let mut to = None;
-    for pair in flags.chunks_exact(2) {
-        let field = match pair[0].as_str() {
-            "--from" => &mut from,
-            "--to" => &mut to,
-            flag => return Err(format!("Unknown Video bounce option {flag}")),
-        };
-        if field.is_some() {
-            return Err(format!("Repeated Video bounce option {}", pair[0]));
-        }
-        *field = Some(frame_number(&pair[1])?);
-    }
-
-    let range = snapshot.document.video_audio_range(from, to)?;
-    let mut output = audio::bounce_output(snapshot, target, Some(range.start), Some(range.end))?;
+    let options = audio::bounce_options(flags, "--from", "--to", frame_number)?;
+    let range = snapshot
+        .document
+        .video_audio_range(options.start, options.end)?;
+    let mut output = audio::bounce_output(
+        snapshot,
+        target,
+        Some(range.start),
+        Some(range.end),
+        options.depth,
+    )?;
     if let Some(output) = &mut output {
         output["from"] = json!(range.from);
         output["to"] = json!(range.to);

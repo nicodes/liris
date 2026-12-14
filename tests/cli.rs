@@ -3967,7 +3967,7 @@ fn video_bounce_discovers_frame_flags_and_reports_the_actual_wav_range() {
     assert_eq!(help["syntax"], video(&["help"])["commands"]["bounce"]);
     assert_eq!(help["options"][0]["name"], "--from");
     assert_eq!(help["options"][1]["name"], "--to");
-    assert_eq!(help["options"].as_array().unwrap().len(), 2);
+    assert_eq!(help["options"].as_array().unwrap().len(), 3);
     assert_eq!(
         audio(&["describe", "bounce"])["options"][0]["name"],
         "--start"
@@ -6280,4 +6280,161 @@ fn video_easing_edits_target_sparse_channels_and_preserve_key_history() {
     assert_eq!(easing()["rotation"], key["x"]);
     video(&["undo", PROJECT, "--if-revision", "8"]);
     assert!((x("4") - 21.0).abs() < 1e-8);
+}
+
+#[test]
+fn audio_and_video_bounce_wav_depths_preserve_legacy_defaults_and_float_overs() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    for namespace in ["audio", "video"] {
+        let describe = workspace.workspace_ok(namespace, &["describe", "bounce"]);
+        assert_eq!(describe["options"][2]["values"], json!(["16", "24", "32f"]));
+        let limits = &describe["limits"]["maximum_output_sample_frames_by_bit_depth"];
+        assert_eq!(limits["16"], liris::WavDepth::Pcm16.max_frames());
+        assert_eq!(limits["24"], liris::WavDepth::Pcm24.max_frames());
+        assert_eq!(limits["32f"], liris::WavDepth::Float32.max_frames());
+    }
+    fs::write(
+        workspace.0.join("fixed.wav"),
+        support::depth_wav("24", [0.25, -0.25]),
+    )
+    .unwrap();
+    fs::write(
+        workspace.0.join("float.wav"),
+        support::depth_wav("32f", [1.25, -1.25]),
+    )
+    .unwrap();
+    video(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "3"]);
+    audio(&[
+        "place",
+        PROJECT,
+        "fixed",
+        "fixed.wav",
+        "--start",
+        "0",
+        "--if-revision",
+        "1",
+    ]);
+    audio(&[
+        "place",
+        PROJECT,
+        "float",
+        "float.wav",
+        "--start",
+        "0",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(audio(&["inspect", PROJECT, "fixed"])["bit_depth"], "24");
+    assert_eq!(audio(&["inspect", PROJECT, "float"])["bit_depth"], "32f");
+    audio(&["import", "standalone.json", "float.wav"]);
+    assert_eq!(
+        audio(&["inspect", "standalone.json", "clip-1"])["bit_depth"],
+        "32f"
+    );
+    let mix = |namespace: &str, flags: &[&str]| {
+        let output = workspace
+            .workspace_command(namespace, &["bounce", PROJECT, "-"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let default = mix("audio", &[]);
+    assert_eq!(default, mix("audio", &["--bit-depth", "16"]));
+    let legacy = audio(&["bounce", PROJECT, "legacy.wav"]);
+    assert_eq!(
+        legacy,
+        json!({"revision":3,"output":"legacy.wav","bytes":default.len()})
+    );
+    let profile = support::decode_depth_wav(&default);
+    assert_eq!(
+        (
+            profile.format,
+            profile.bits,
+            profile.frames,
+            profile.fact_frames
+        ),
+        (1, 16, 32, None)
+    );
+    assert_eq!(&profile.samples[..4], b"\xff\x7f\x00\x80");
+
+    let pcm24 = mix("audio", &["--bit-depth", "24"]);
+    let fixed = support::decode_depth_wav(&pcm24);
+    assert_eq!(
+        (fixed.format, fixed.bits, fixed.frames, fixed.fact_frames),
+        (1, 24, 32, None)
+    );
+    assert_eq!(&fixed.samples[..6], b"\xff\xff\x7f\x00\x00\x80");
+    let float = mix("audio", &["--bit-depth", "32f"]);
+    let profile = support::decode_depth_wav(&float);
+    assert_eq!(
+        (
+            profile.format,
+            profile.bits,
+            profile.frames,
+            profile.fact_frames
+        ),
+        (3, 32, 32, Some(32))
+    );
+    let floats: Vec<_> = profile
+        .samples
+        .chunks_exact(4)
+        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .collect();
+    assert_eq!(floats, [1.5, -1.5].repeat(32));
+    let exported = audio(&["bounce", PROJECT, "over.wav", "--bit-depth", "32f"]);
+    assert_eq!(exported["bit_depth"], "32f");
+    assert_eq!(fs::read(workspace.0.join("over.wav")).unwrap(), float);
+
+    let video_frame = mix("video", &["--from", "0", "--to", "0", "--bit-depth", "24"]);
+    assert_eq!(
+        video_frame,
+        mix(
+            "audio",
+            &["--start", "0", "--end", "4000", "--bit-depth", "24"]
+        )
+    );
+    let profile = support::decode_depth_wav(&video_frame);
+    assert_eq!(profile.frames, 4000);
+    assert!(profile.samples[32 * 6..].iter().all(|&byte| byte == 0));
+    let video_file = video(&[
+        "bounce",
+        PROJECT,
+        "frame.wav",
+        "--from",
+        "0",
+        "--to",
+        "0",
+        "--bit-depth",
+        "24",
+    ]);
+    assert_eq!(video_file["bit_depth"], "24");
+    assert_eq!(video_file["end"], 4000);
+
+    let limit = (liris::WavDepth::Float32.max_frames() + 1).to_string();
+    for flags in [
+        &["--bit-depth", "32"][..],
+        &["--bit-depth", "float"],
+        &["--bit-depth"],
+        &["--bit-depth", "24", "--bit-depth", "32f"],
+        &["--bit-depth", "32f", "--end", &limit],
+    ] {
+        let mut args = vec!["bounce", PROJECT, "invalid.wav"];
+        args.extend_from_slice(flags);
+        workspace.workspace_fails("audio", &args);
+        assert!(!workspace.0.join("invalid.wav").exists());
+    }
+    workspace.workspace_fails(
+        "audio",
+        &["bounce", PROJECT, "over.wav", "--bit-depth", "24"],
+    );
+    assert_eq!(fs::read(workspace.0.join("over.wav")).unwrap(), float);
 }

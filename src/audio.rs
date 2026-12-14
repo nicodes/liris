@@ -12,12 +12,13 @@ use fade::{Fade, WINDOW_FRAMES};
 pub(crate) use fade::{FadeShape, FadeSide};
 pub(crate) use pool::{WavePool, WaveRecord};
 use pool::{digest, valid_digest};
+pub use wav::WavDepth;
 use wav::{Format, Wave, header};
 
 /// Maximum input or normalized size of an imported WAV.
 pub const WAV_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Last exclusive sample index supported by a 32 MiB stereo PCM16 bounce.
-pub const AUDIO_MAX_END: u32 = ((super::MAX_FILE_BYTES - 44) / 4) as u32;
+pub const AUDIO_MAX_END: u32 = WavDepth::Pcm16.max_frames();
 /// Maximum number of clips in one document.
 pub const AUDIO_MAX_CLIPS: usize = 128;
 /// Minimum supported clip gain in decibels.
@@ -38,6 +39,8 @@ struct Clip {
     id: String,
     asset: String,
     channels: u16,
+    #[serde(default, skip_serializing_if = "WavDepth::is_pcm16")]
+    bit_depth: WavDepth,
     source_frames: u32,
     start: u32,
     offset: u32,
@@ -155,7 +158,7 @@ impl Audio {
     }
 }
 
-/// Prepared PCM16 clip placement. Created by `ProjectEdit::place_wav`.
+/// Prepared WAV clip placement. Created by `ProjectEdit::place_wav`.
 pub struct WavPlacement {
     clip: Clip,
     wave: Wave,
@@ -172,6 +175,7 @@ impl WavPlacement {
             id: id.into(),
             asset: digest(&wave.bytes),
             channels: wave.format.channels,
+            bit_depth: wave.format.depth,
             source_frames: wave.format.frames,
             start,
             offset: 0,
@@ -196,7 +200,7 @@ impl Document {
         Ok(document)
     }
 
-    /// Returns normalized PCM16 bytes for a WAV asset referenced by a current clip.
+    /// Returns normalized WAV bytes for an asset referenced by a current clip.
     pub fn asset_wav(&self, asset: &str) -> Option<&[u8]> {
         self.audio_assets
             .0
@@ -351,9 +355,19 @@ impl Document {
         Ok(())
     }
 
-    /// Mixes signed PCM16 into a stereo WAV at the project sample rate.
+    /// Mixes into a stereo PCM16 WAV at the project sample rate.
     /// The start is inclusive and the end exclusive, in sample frames.
     pub fn bounce_wav(&self, start: Option<u32>, end: Option<u32>) -> Result<Vec<u8>, String> {
+        self.bounce_wav_with_depth(start, end, WavDepth::Pcm16)
+    }
+
+    /// Mixes into a stereo WAV at the chosen depth. The range is half-open.
+    pub fn bounce_wav_with_depth(
+        &self,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+    ) -> Result<Vec<u8>, String> {
         let audio = self.audio.as_ref().ok_or("document has no audio session")?;
         let start = start.unwrap_or(0);
         let end = end.unwrap_or_else(|| audio.clips.iter().map(Clip::end).max().unwrap_or(0));
@@ -363,6 +377,14 @@ impl Document {
             ));
         }
 
+        let frames = end - start;
+        let max_frames = depth.max_frames();
+        if frames > max_frames {
+            return Err(format!(
+                "{}-bit WAV bounce exceeds the {max_frames} frame output limit",
+                depth.as_str()
+            ));
+        }
         let mut clips = Vec::new();
         for clip in audio
             .clips
@@ -382,14 +404,14 @@ impl Document {
             clips.push((clip, wave, 10_f64.powf(db / 20.0)));
         }
 
-        let frames = end - start;
         let mut output = header(Format {
             sample_rate: audio.sample_rate,
             channels: 2,
             frames,
+            depth,
         });
         output
-            .try_reserve_exact(frames as usize * 4)
+            .try_reserve_exact(frames as usize * 2 * depth.sample_bytes())
             .map_err(|error| format!("cannot allocate WAV bounce: {error}"))?;
         const BLOCK: u32 = 4096;
         let mut mix = vec![[0.0_f64; 2]; BLOCK as usize];
@@ -404,18 +426,14 @@ impl Document {
                     let samples = wave.samples(clip.offset + (first - clip.start), last - first);
                     let destination = &mut mix[(first - block) as usize..(last - block) as usize];
                     if clip.fade_in.is_none() && clip.fade_out.is_none() {
-                        add_samples(destination, samples, clip.channels, gain);
+                        add_samples(destination, samples, clip, gain);
                     } else {
                         add_faded_samples(destination, samples, clip, gain, block, first);
                     }
                 }
             }
             for sample in mix.iter().flatten() {
-                let pcm = sample
-                    .round()
-                    .clamp(f64::from(i16::MIN), f64::from(i16::MAX))
-                    as i16;
-                output.extend_from_slice(&pcm.to_le_bytes());
+                depth.encode(*sample, &mut output)?;
             }
         }
         Ok(output)
@@ -431,7 +449,9 @@ fn add_faded_samples(
     first: u32,
 ) {
     let end = first + destination.len() as u32;
-    let bytes_per_frame = usize::from(clip.channels) * 2;
+    let sample_bytes = clip.bit_depth.sample_bytes();
+    let bytes_per_frame = usize::from(clip.channels) * sample_bytes;
+    let decode = clip.bit_depth.decoder();
     let mut start = first;
     // Mixing blocks are a multiple of WINDOW_FRAMES and start at the bounce origin.
     while start < end {
@@ -445,7 +465,7 @@ fn add_faded_samples(
         let source = &samples[offset * bytes_per_frame..(offset + count) * bytes_per_frame];
         let last_gain = clip.envelope(until - 1);
         if first_gain == last_gain {
-            add_samples(destination, source, clip.channels, gain * first_gain);
+            add_samples(destination, source, clip, gain * first_gain);
         } else {
             let step = (last_gain - first_gain) / f64::from(size - 1);
             for (index, (out, raw)) in destination
@@ -454,36 +474,36 @@ fn add_faded_samples(
                 .enumerate()
             {
                 let scaled = gain * (first_gain + step * index as f64);
-                add_frame(out, raw, clip.channels, scaled);
+                add_frame(out, raw, clip.channels, sample_bytes, decode, scaled);
             }
         }
         start = until;
     }
 }
 
-fn add_frame(out: &mut [f64; 2], raw: &[u8], channels: u16, gain: f64) {
-    let left = f64::from(i16::from_le_bytes([raw[0], raw[1]])) * gain;
+fn add_frame(
+    out: &mut [f64; 2],
+    raw: &[u8],
+    channels: u16,
+    sample_bytes: usize,
+    decode: fn(&[u8]) -> f64,
+    gain: f64,
+) {
+    let left = decode(raw) * gain;
     out[0] += left;
     out[1] += if channels == 1 {
         left
     } else {
-        f64::from(i16::from_le_bytes([raw[2], raw[3]])) * gain
+        decode(&raw[sample_bytes..]) * gain
     };
 }
 
-fn add_samples(destination: &mut [[f64; 2]], source: &[u8], channels: u16, gain: f64) {
-    let sample = |raw: &[u8]| f64::from(i16::from_le_bytes([raw[0], raw[1]]));
-    if channels == 1 {
-        for (out, raw) in destination.iter_mut().zip(source.chunks_exact(2)) {
-            let mono = sample(raw) * gain;
-            out[0] += mono;
-            out[1] += mono;
-        }
-    } else {
-        for (out, raw) in destination.iter_mut().zip(source.chunks_exact(4)) {
-            out[0] += sample(raw) * gain;
-            out[1] += sample(&raw[2..]) * gain;
-        }
+fn add_samples(destination: &mut [[f64; 2]], source: &[u8], clip: &Clip, gain: f64) {
+    let sample_bytes = clip.bit_depth.sample_bytes();
+    let decode = clip.bit_depth.decoder();
+    let stride = usize::from(clip.channels) * sample_bytes;
+    for (out, raw) in destination.iter_mut().zip(source.chunks_exact(stride)) {
+        add_frame(out, raw, clip.channels, sample_bytes, decode, gain);
     }
 }
 
@@ -498,6 +518,7 @@ pub(crate) mod tests {
             sample_rate,
             channels,
             frames,
+            depth: WavDepth::Pcm16,
         });
         for frame in 0..frames {
             let cos = (std::f64::consts::TAU * f64::from(frame) / 96.0).cos();
@@ -811,6 +832,7 @@ mod fade_tests {
             sample_rate: 48000,
             channels: 2,
             frames,
+            depth: WavDepth::Pcm16,
         });
         for _ in 0..frames {
             wav.extend_from_slice(&24000_i16.to_le_bytes());
@@ -964,5 +986,78 @@ mod fade_tests {
             corrupt["audio"]["clips"][0]["fade_in"] = bad;
             assert!(serde_json::from_value::<Document>(corrupt).is_err());
         }
+    }
+    #[test]
+    fn mixed_depth_bounces_preserve_source_precision_and_saturate_only_integer_output() {
+        fn stereo(depth: WavDepth, samples: &[f64]) -> Vec<u8> {
+            let mut wave = header(Format {
+                sample_rate: 48000,
+                channels: 2,
+                frames: (samples.len() / 2) as u32,
+                depth,
+            });
+            for sample in samples {
+                depth.encode(*sample, &mut wave).unwrap();
+            }
+            wave
+        }
+        let lsb24 = 1.0 / 8388608.0;
+        let tiny = f64::from(f32::from_bits(1));
+        let pcm = stereo(WavDepth::Pcm24, &[lsb24, -lsb24, 0.5, -0.5, 0.0, 0.0]);
+        let floating = stereo(WavDepth::Float32, &[0.0, 0.0, 1.5, -1.5, tiny, -tiny]);
+        let mut doc = Document::from_wav(&pcm, "pcm").unwrap();
+        doc.apply_wav(WavPlacement::new(&floating, "floating", 0).unwrap())
+            .unwrap();
+        let inspect = doc.inspect();
+        assert_eq!(inspect["audio"]["clips"][0]["bit_depth"], "24");
+        assert_eq!(inspect["audio"]["clips"][1]["bit_depth"], "32f");
+        assert_eq!(
+            doc.bounce_wav_with_depth(None, None, WavDepth::Float32)
+                .unwrap(),
+            stereo(WavDepth::Float32, &[lsb24, -lsb24, 2.0, -2.0, tiny, -tiny]),
+        );
+        assert_eq!(
+            doc.bounce_wav_with_depth(None, None, WavDepth::Pcm24)
+                .unwrap(),
+            stereo(
+                WavDepth::Pcm24,
+                &[lsb24, -lsb24, 1.0 - lsb24, -1.0, 0.0, 0.0]
+            ),
+        );
+        assert_eq!(
+            doc.bounce_wav(None, None).unwrap(),
+            stereo(
+                WavDepth::Pcm16,
+                &[0.0, 0.0, 1.0 - 1.0 / 32768.0, -1.0, 0.0, 0.0]
+            ),
+        );
+        let mono = stereo(WavDepth::Float32, &[f64::from(f32::MAX), 0.0]);
+        doc.apply_wav(WavPlacement::new(&mono, "loud", 0).unwrap())
+            .unwrap();
+        doc.edit(&[json!({"op":"set_clip","id":"loud","gain_db":36})])
+            .unwrap();
+        assert!(
+            doc.bounce_wav_with_depth(None, None, WavDepth::Float32)
+                .unwrap_err()
+                .contains("finite")
+        );
+        assert!(doc.bounce_wav(None, None).is_ok());
+        for depth in [WavDepth::Pcm24, WavDepth::Float32] {
+            assert!(
+                doc.bounce_wav_with_depth(None, Some(depth.max_frames() + 1), depth)
+                    .is_err()
+            );
+            assert!(
+                doc.bounce_wav_with_depth(Some(AUDIO_MAX_END - 1), Some(AUDIO_MAX_END), depth)
+                    .is_ok()
+            );
+        }
+
+        let saved = serde_json::to_value(&doc).unwrap();
+        let loaded: Document = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(loaded.inspect(), doc.inspect());
+        let mut inconsistent = saved;
+        inconsistent["audio"]["clips"][0]["bit_depth"] = json!("16");
+        assert!(serde_json::from_value::<Document>(inconsistent).is_err());
     }
 }

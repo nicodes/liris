@@ -30,6 +30,7 @@ use liris::{
     AnimationOptions, Artboard, DOCX_IMPORT_MAX_BYTES, Document, EditBatch, MAX_FILE_BYTES,
     OBJ_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit,
     ProjectError, ProjectFile, SculptRenderOptions, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
+    WavDepth,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -131,6 +132,16 @@ impl ApiError {
     }
 }
 
+fn wav_bounce_capabilities() -> Value {
+    json!({
+        "bit_depths":crate::audio::WAV_DEPTHS.map(|depth| depth.as_str()),
+        "default_bit_depth":"16",
+        "maximum_output_sample_frames_by_bit_depth":crate::audio::depth_frame_limits(),
+        "maximum_sample_endpoint":liris::AUDIO_MAX_END,
+        "maximum_output_bytes":MAX_FILE_BYTES
+    })
+}
+
 pub(super) fn help() -> Value {
     json!({
         "usage":"liris studio PROJECT [--port N] [--library DIR] [--title NAME] [--progress-port N]",
@@ -161,13 +172,14 @@ pub(super) fn help() -> Value {
             "easing_example":{"op":"set_key","id":"badge","frame":3,"easing":{"rotation":"ease-in-out","x":[0.7,0,0.85,1]}},
             "easing":crate::video::easing_help()
         },
-        "video_audio_export":"GET [PROJECT_PREFIX]/video.wav?revision=N[&from=N&to=N]",
+        "video_audio_export":"GET [PROJECT_PREFIX]/video.wav?revision=N[&from=N][&to=N][&bit_depth=16|24|32f]",
         "animation_export":"GET [PROJECT_PREFIX]/export.apng?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
+        "wav_bounce":wav_bounce_capabilities(),
         "audio_routes":{
             "import":"POST /import-wav",
             "place":"POST [PROJECT_PREFIX]/place-wav?id=ID&start=N&revision=N",
             "asset":"GET [PROJECT_PREFIX]/assets/SHA256.wav",
-            "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N[&start=N&end=N]",
+            "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N[&start=N][&end=N][&bit_depth=16|24|32f]",
             "media_type":"audio/wav",
             "maximum_upload_bytes":WAV_IMPORT_MAX_BYTES
         },
@@ -363,7 +375,7 @@ impl Studio {
                 let mut out = json!({
                     "cli":self.executable.to_string_lossy(), "project":path.to_string_lossy(),
                     "id":info.id,"name":info.name,"filename":info.filename,"url":info.url,
-                    "demo":is_demo
+                    "demo":is_demo, "wav_bounce":wav_bounce_capabilities()
                 });
                 if let Some(port) = self.progress_port {
                     out["progress_url"] = json!(format!("http://localhost:{port}/"));
@@ -661,7 +673,7 @@ impl Studio {
         };
         let bytes = snapshot
             .document
-            .bounce_wav(start, end)
+            .bounce_wav_with_depth(start, end, options.depth)
             .map_err(render_error)?;
         let filename = export_filename(&info.filename, None, suffix);
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
@@ -931,6 +943,7 @@ struct WavPlacement {
 struct WavBounce {
     range: BounceRange,
     revision: u64,
+    depth: WavDepth,
 }
 
 enum BounceRange {
@@ -956,6 +969,7 @@ struct WavQuery {
     start: Option<u32>,
     end: Option<u32>,
     revision: u64,
+    depth: WavDepth,
 }
 
 fn parse_wav_query(query: Option<&str>, operation: WavOperation) -> ApiResult<WavQuery> {
@@ -969,6 +983,7 @@ fn parse_wav_query(query: Option<&str>, operation: WavOperation) -> ApiResult<Wa
     let mut start = None;
     let mut end = None;
     let mut revision = None;
+    let mut depth = None;
     for pair in query.into_iter().flat_map(|query| query.split('&')) {
         let (key, value) = pair
             .split_once('=')
@@ -992,6 +1007,9 @@ fn parse_wav_query(query: Option<&str>, operation: WavOperation) -> ApiResult<Wa
             key if Some(key) == last && end.is_none() => {
                 end = Some(wav_boundary(&value, operation)?);
             }
+            "bit_depth" if !placing && depth.is_none() => {
+                depth = Some(WavDepth::parse(&value).map_err(ApiError::invalid)?);
+            }
             "revision" if revision.is_none() => {
                 revision = Some(
                     value
@@ -1006,7 +1024,8 @@ fn parse_wav_query(query: Option<&str>, operation: WavOperation) -> ApiResult<Wa
             key if key == "revision"
                 || key == first
                 || Some(key) == last
-                || (key == "id" && placing) =>
+                || (key == "id" && placing)
+                || (key == "bit_depth" && !placing) =>
             {
                 return Err(ApiError::invalid(format!("Repeated WAV query key {key:?}")));
             }
@@ -1017,6 +1036,7 @@ fn parse_wav_query(query: Option<&str>, operation: WavOperation) -> ApiResult<Wa
         id,
         start,
         end,
+        depth: depth.unwrap_or(WavDepth::Pcm16),
         revision: revision.ok_or_else(|| ApiError::invalid("WAV requests require revision"))?,
     })
 }
@@ -1718,6 +1738,7 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                         }
                     },
                     revision: options.revision,
+                    depth: options.depth,
                 };
                 return blocking(move || studio.bounce_wav(project.as_deref(), bounce, slot)).await;
             }

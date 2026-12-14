@@ -1,10 +1,10 @@
 use std::{
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::Path,
 };
 
-use liris::{Document, ProjectEdit, ProjectFile, Snapshot, WAV_IMPORT_MAX_BYTES};
+use liris::{Document, ProjectEdit, ProjectFile, Snapshot, WAV_IMPORT_MAX_BYTES, WavDepth};
 use serde_json::{Value, json};
 
 use crate::Result;
@@ -98,30 +98,72 @@ pub(super) fn fade(id: &str, flags: &[String]) -> Result<Value> {
     Ok(json!({"id":id,"side":side,"length":length,"shape":shape.unwrap_or("linear")}))
 }
 
-pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
-    let [target, flags @ ..] = args else {
-        return Err(
-            "Expected liris audio bounce PROJECT OUTPUT.wav|- [--start N] [--end N]".into(),
-        );
-    };
+pub(super) const WAV_DEPTHS: [WavDepth; 3] = [WavDepth::Pcm16, WavDepth::Pcm24, WavDepth::Float32];
+
+pub(super) fn depth_option() -> Value {
+    json!({"name":"--bit-depth","type":"enum","required":false,
+        "values":WAV_DEPTHS.map(|depth| depth.as_str()),"default":"16"})
+}
+
+pub(super) fn depth_frame_limits() -> Value {
+    Value::Object(
+        WAV_DEPTHS
+            .into_iter()
+            .map(|depth| (depth.as_str().to_owned(), json!(depth.max_frames())))
+            .collect(),
+    )
+}
+
+pub(super) struct BounceOptions {
+    pub start: Option<u32>,
+    pub end: Option<u32>,
+    pub depth: Option<WavDepth>,
+}
+
+pub(super) fn bounce_options(
+    flags: &[String],
+    first: &str,
+    last: &str,
+    boundary: fn(&str) -> Result<u32>,
+) -> Result<BounceOptions> {
     if !flags.len().is_multiple_of(2) {
         return Err("Expected a value for each bounce option".into());
     }
-    let mut start = None;
-    let mut end = None;
+    let mut options = BounceOptions {
+        start: None,
+        end: None,
+        depth: None,
+    };
     for pair in flags.chunks_exact(2) {
-        let field = match pair[0].as_str() {
-            "--start" => &mut start,
-            "--end" => &mut end,
+        let flag = pair[0].as_str();
+        if flag == "--bit-depth" {
+            if options.depth.is_some() {
+                return Err("Repeated bounce option --bit-depth".into());
+            }
+            options.depth = Some(WavDepth::parse(&pair[1])?);
+            continue;
+        }
+        let field = match flag {
+            flag if flag == first => &mut options.start,
+            flag if flag == last => &mut options.end,
             flag => return Err(format!("Unknown bounce option {flag}")),
         };
         if field.is_some() {
-            return Err(format!("Repeated bounce option {}", pair[0]));
+            return Err(format!("Repeated bounce option {flag}"));
         }
-        *field = Some(sample_frame(&pair[1])?);
+        *field = Some(boundary(&pair[1])?);
     }
+    Ok(options)
+}
 
-    bounce_output(snapshot, target, start, end)
+pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err(
+            "Expected liris audio bounce PROJECT OUTPUT.wav|- [--start N] [--end N] [--bit-depth 16|24|32f]".into(),
+        );
+    };
+    let options = bounce_options(flags, "--start", "--end", sample_frame)?;
+    bounce_output(snapshot, target, options.start, options.end, options.depth)
 }
 
 pub(super) fn bounce_output(
@@ -129,19 +171,18 @@ pub(super) fn bounce_output(
     target: &str,
     start: Option<u32>,
     end: Option<u32>,
+    depth: Option<WavDepth>,
 ) -> Result<Option<Value>> {
+    let output_depth = depth.unwrap_or(WavDepth::Pcm16);
     if target == "-" {
-        let data = snapshot.document.bounce_wav(start, end)?;
-        let mut stdout = io::stdout().lock();
-        stdout
-            .write_all(&data)
-            .and_then(|()| stdout.flush())
-            .map_err(|e| e.to_string())?;
-        return Ok(None);
+        let data = snapshot
+            .document
+            .bounce_wav_with_depth(start, end, output_depth)?;
+        return crate::write_binary_stdout(&data);
     }
 
     let bytes = snapshot
-        .write_wav_bounce(Path::new(target), start, end)
+        .write_wav_bounce_with_depth(Path::new(target), start, end, output_depth)
         .map_err(|error| error.to_string())?;
     let mut output = json!({"revision":snapshot.revision,"output":target,"bytes":bytes});
     if let Some(start) = start {
@@ -149,6 +190,9 @@ pub(super) fn bounce_output(
     }
     if let Some(end) = end {
         output["end"] = json!(end);
+    }
+    if let Some(depth) = depth {
+        output["bit_depth"] = json!(depth.as_str());
     }
     Ok(Some(output))
 }

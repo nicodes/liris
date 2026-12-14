@@ -85,8 +85,13 @@ impl WavePool {
                     wave.format.sample_rate,
                     wave.format.channels,
                     wave.format.frames,
-                ) != (audio.sample_rate, clip.channels, clip.source_frames)
-                {
+                    wave.format.depth,
+                ) != (
+                    audio.sample_rate,
+                    clip.channels,
+                    clip.source_frames,
+                    clip.bit_depth,
+                ) {
                     return Err(format!(
                         "clip {:?} does not match its WAV asset metadata",
                         clip.id

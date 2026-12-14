@@ -405,14 +405,19 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![
                 option("from", "zero-based-frame", false),
                 option("to", "zero-based-frame", false),
+                audio::depth_option(),
             ],
-            "OUTPUT.wav|- [--from FIRST] [--to LAST]",
+            "OUTPUT.wav|- [--from FIRST] [--to LAST] [--bit-depth 16|24|32f]",
             "scene.json sound.wav --from 6 --to 9".into(),
         ),
         "bounce" => (
             vec![argument("output", "wav-file-or-stdout", true)],
-            vec![sample("start", false), sample("end", false)],
-            "OUTPUT.wav|- [--start N] [--end N]",
+            vec![
+                sample("start", false),
+                sample("end", false),
+                audio::depth_option(),
+            ],
+            "OUTPUT.wav|- [--start N] [--end N] [--bit-depth 16|24|32f]",
             "sound.json mix.wav --start 3600 --end 12000".into(),
         ),
         "import" if workspace == Workspace::Photo => (
@@ -822,6 +827,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .unwrap()
             .push(json!(example));
     }
+    if verb == "bounce" {
+        description["bit_depth"] = json!(
+            "Defaults to signed 16-bit PCM. Select 24 for signed 24-bit PCM or 32f for IEEE float32. Float output preserves finite levels above full scale. Explicit --bit-depth adds a bit_depth string to file output metadata."
+        );
+    }
     match verb {
         "points" | "move-point" => {
             description["coordinates"] = json!(
@@ -1061,7 +1071,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["file_response"] = json!(["revision", "output", "format", "bytes"]);
         }
         "import" | "place" if workspace == Workspace::Audio => {
-            description["format"] = json!("Mono or stereo signed PCM16 WAV at 44.1 or 48 kHz");
+            description["format"] = json!(
+                "Mono or stereo signed PCM16, signed PCM24, or IEEE float32 WAV at 44.1 or 48 kHz"
+            );
             description["limits"] = json!({
                 "maximum_input_bytes": WAV_IMPORT_MAX_BYTES,
                 "maximum_endpoint": AUDIO_MAX_END,
@@ -1114,7 +1126,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "bounce" if workspace == Workspace::Video => {
             description["behavior"] = json!(
-                "Mixes project audio into stereo PCM16 WAV for an inclusive zero-based video frame range. Omitted bounds use the full timeline. Requires a saved timeline and audio session. Uses the stored frame rate, with silence outside clips. Use - for WAV bytes on stdout."
+                "Mixes project audio into stereo WAV for an inclusive zero-based video frame range. Omitted bounds use the full timeline. Requires a saved timeline and audio session. Uses the stored frame rate, with silence outside clips. Use - for WAV bytes on stdout."
             );
             description["file_response"] = json!([
                 "revision",
@@ -1128,14 +1140,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             ]);
             description["sample_range"] =
                 json!("The reported sample start is inclusive and end is exclusive.");
-            description["limits"] = json!({"maximum_sample_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES});
+            description["limits"] = json!({"maximum_sample_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES, "maximum_output_sample_frames_by_bit_depth":audio::depth_frame_limits()});
         }
         "bounce" => {
             description["behavior"] = json!(
-                "Mixes clips into stereo PCM16 WAV. Range boundaries are integer sample frames with an inclusive start and exclusive end. Defaults are zero and the last clip end. Explicit ranges may include tail silence. Use - for WAV bytes on stdout."
+                "Mixes clips into stereo WAV. Range boundaries are integer sample frames with an inclusive start and exclusive end. Defaults are zero and the last clip end. Explicit ranges may include tail silence. Use - for WAV bytes on stdout."
             );
-            description["limits"] =
-                json!({"maximum_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES});
+            description["limits"] = json!({"maximum_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES, "maximum_output_sample_frames_by_bit_depth":audio::depth_frame_limits()});
         }
         "import" | "place" if workspace == Workspace::Photo => {
             description["format"] = json!("8-bit RGB or RGBA PNG");
@@ -1365,7 +1376,7 @@ fn help(workspace: Workspace) -> Value {
     }
     if workspace == Workspace::Video {
         help["sound_options"] = json!(
-            "Use bounce to export the project's audio mix for an inclusive video frame range."
+            "Use bounce to export the project's audio mix for an inclusive video frame range. Choose 16-bit PCM, 24-bit PCM, or 32-bit float with --bit-depth."
         );
     }
     if workspace == Workspace::Draw {
@@ -1411,7 +1422,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Audio {
         help["audio_options"] = json!(
-            "Use integer sample frames, with inclusive start and exclusive end. Imported WAV assets stay embedded. Use split-clip and fade-clip for clip boundaries and fades. Bounce mixes to stereo PCM16."
+            "Use integer sample frames, with inclusive start and exclusive end. Imported WAV assets stay embedded. Use split-clip and fade-clip for clip boundaries and fades. Bounce mixes to stereo WAV with --bit-depth 16, 24 or 32f."
         );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else {

@@ -1,14 +1,119 @@
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use super::WAV_IMPORT_MAX_BYTES;
 
-const HEADER_BYTES: usize = 44;
+const PCM_HEADER_BYTES: usize = 44;
+const FLOAT_HEADER_BYTES: usize = PCM_HEADER_BYTES + 12;
+const SUBFORMAT_TAIL: [u8; 14] = [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
+
+/// Sample representation for WAV sources and stereo bounces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum WavDepth {
+    #[default]
+    #[serde(rename = "16")]
+    Pcm16,
+    #[serde(rename = "24")]
+    Pcm24,
+    #[serde(rename = "32f")]
+    Float32,
+}
+
+impl WavDepth {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "16" => Ok(Self::Pcm16),
+            "24" => Ok(Self::Pcm24),
+            "32f" => Ok(Self::Float32),
+            _ => Err("WAV bit depth must be 16, 24, or 32f".into()),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pcm16 => "16",
+            Self::Pcm24 => "24",
+            Self::Float32 => "32f",
+        }
+    }
+
+    /// Largest stereo bounce duration in sample frames at this depth.
+    pub const fn max_frames(self) -> u32 {
+        ((crate::MAX_FILE_BYTES as usize - self.header_bytes()) / (2 * self.sample_bytes())) as u32
+    }
+
+    pub(super) fn is_pcm16(&self) -> bool {
+        *self == Self::Pcm16
+    }
+
+    const fn header_bytes(self) -> usize {
+        match self {
+            Self::Float32 => FLOAT_HEADER_BYTES,
+            Self::Pcm16 | Self::Pcm24 => PCM_HEADER_BYTES,
+        }
+    }
+
+    pub(super) const fn sample_bytes(self) -> usize {
+        match self {
+            Self::Pcm16 => 2,
+            Self::Pcm24 => 3,
+            Self::Float32 => 4,
+        }
+    }
+
+    fn format_code(self) -> u16 {
+        match self {
+            Self::Float32 => 3,
+            Self::Pcm16 | Self::Pcm24 => 1,
+        }
+    }
+
+    pub(super) fn decoder(self) -> fn(&[u8]) -> f64 {
+        match self {
+            Self::Pcm16 => |raw| f64::from(i16::from_le_bytes([raw[0], raw[1]])) / 32768.0,
+            Self::Pcm24 => {
+                |raw| f64::from(i32::from_le_bytes([0, raw[0], raw[1], raw[2]])) / 2147483648.0
+            }
+            Self::Float32 => |raw| f64::from(f32::from_bits(four(raw))),
+        }
+    }
+
+    pub(super) fn encode(self, sample: f64, output: &mut Vec<u8>) -> Result<(), String> {
+        debug_assert!(sample.is_finite());
+        match self {
+            Self::Pcm16 => {
+                let pcm = (sample * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+                output.extend_from_slice(&pcm.to_le_bytes());
+            }
+            Self::Pcm24 => {
+                let pcm = (sample * 8388608.0).round().clamp(-8388608.0, 8388607.0) as i32;
+                output.extend_from_slice(&pcm.to_le_bytes()[..3]);
+            }
+            Self::Float32 => {
+                let value = sample as f32;
+                if !value.is_finite() {
+                    return Err("WAV float bounce exceeded the finite 32-bit sample range".into());
+                }
+                output.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Format {
     pub(super) sample_rate: u32,
     pub(super) channels: u16,
     pub(super) frames: u32,
+    pub(super) depth: WavDepth,
+}
+
+impl Format {
+    pub(super) fn stride(self) -> usize {
+        usize::from(self.channels) * self.depth.sample_bytes()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -21,7 +126,14 @@ impl Wave {
     pub(super) fn normalize(bytes: &[u8]) -> Result<Self, String> {
         let (format, samples) = parse(bytes)?;
         let mut normalized = header(format);
+        let pad = samples.len() % 2;
+        if normalized.len() + samples.len() + pad > WAV_IMPORT_MAX_BYTES {
+            return Err("normalized WAV exceeds the 16 MiB limit".into());
+        }
         normalized.extend_from_slice(samples);
+        if pad != 0 {
+            normalized.push(0);
+        }
         Ok(Self {
             bytes: Arc::new(normalized),
             format,
@@ -30,8 +142,13 @@ impl Wave {
 
     pub(super) fn from_normalized(bytes: Vec<u8>) -> Result<Self, String> {
         let (format, samples) = parse(&bytes)?;
-        if samples.len() != bytes.len() - HEADER_BYTES || bytes[..HEADER_BYTES] != header(format) {
-            return Err("embedded WAV is not normalized PCM16".into());
+        let header = header(format);
+        let pad = samples.len() % 2;
+        if header.len() + samples.len() + pad != bytes.len()
+            || !bytes.starts_with(&header)
+            || (pad != 0 && bytes.last() != Some(&0))
+        {
+            return Err("embedded WAV is not in normalized form".into());
         }
         Ok(Self {
             bytes: Arc::new(bytes),
@@ -40,8 +157,8 @@ impl Wave {
     }
 
     pub(super) fn samples(&self, start: u32, frames: u32) -> &[u8] {
-        let stride = usize::from(self.format.channels) * 2;
-        let start = HEADER_BYTES + start as usize * stride;
+        let stride = self.format.stride();
+        let start = self.format.depth.header_bytes() + start as usize * stride;
         &self.bytes[start..start + frames as usize * stride]
     }
 }
@@ -52,6 +169,55 @@ fn two(bytes: &[u8]) -> u16 {
 
 fn four(bytes: &[u8]) -> u32 {
     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+fn parse_format(chunk: &[u8]) -> Result<Format, String> {
+    if chunk.len() < 16 {
+        return Err("truncated WAV format chunk".into());
+    }
+    let channels = two(&chunk[2..4]);
+    let sample_rate = four(&chunk[4..8]);
+    if !matches!(channels, 1 | 2) || !matches!(sample_rate, 44_100 | 48_000) {
+        return Err("WAV must use mono or stereo at 44.1 or 48 kHz".into());
+    }
+    let bits = two(&chunk[14..16]);
+    let encoding = match two(&chunk[..2]) {
+        0xfffe => {
+            if chunk.len() != 40 || two(&chunk[16..18]) != 22 || chunk[26..] != SUBFORMAT_TAIL {
+                return Err("WAV extensible format requires a supported subformat GUID".into());
+            }
+            if two(&chunk[18..20]) != bits {
+                return Err("WAV valid bits must equal the container bit depth".into());
+            }
+            let mask = four(&chunk[20..24]);
+            let default_mask = if channels == 1 { 4 } else { 3 };
+            if mask != 0 && mask != default_mask {
+                return Err(
+                    "WAV extensible channel mask must be mono center or stereo left/right".into(),
+                );
+            }
+            two(&chunk[24..26])
+        }
+        code if chunk.len() == 16 || (chunk.len() == 18 && chunk[16..] == [0, 0]) => code,
+        _ => return Err("unsupported WAV format chunk extension".into()),
+    };
+    let depth = match (encoding, bits) {
+        (1, 16) => WavDepth::Pcm16,
+        (1, 24) => WavDepth::Pcm24,
+        (3, 32) => WavDepth::Float32,
+        _ => return Err("WAV must use signed 16-bit or 24-bit PCM, or 32-bit IEEE float".into()),
+    };
+    let format = Format {
+        channels,
+        sample_rate,
+        frames: 0,
+        depth,
+    };
+    let stride = format.stride() as u16;
+    if two(&chunk[12..14]) != stride || four(&chunk[8..12]) != sample_rate * u32::from(stride) {
+        return Err("WAV block alignment or byte rate does not match format".into());
+    }
+    Ok(format)
 }
 
 fn parse(bytes: &[u8]) -> Result<(Format, &[u8]), String> {
@@ -66,6 +232,8 @@ fn parse(bytes: &[u8]) -> Result<(Format, &[u8]), String> {
     }
     let mut format = None;
     let mut samples = None;
+    let mut fact = None;
+    let mut duplicate_fact = false;
     let mut rest = &bytes[12..];
     while !rest.is_empty() {
         if rest.len() < 8 {
@@ -81,35 +249,14 @@ fn parse(bytes: &[u8]) -> Result<(Format, &[u8]), String> {
                 if format.is_some() {
                     return Err("WAV contains more than one format chunk".into());
                 }
-                if !matches!(length, 16 | 18)
-                    || (length == 18 && chunk[16..18] != [0, 0])
-                    || two(&chunk[..2]) != 1
-                    || two(&chunk[14..16]) != 16
-                {
-                    return Err("WAV must use signed 16-bit PCM".into());
-                }
-                let channels = two(&chunk[2..4]);
-                let sample_rate = four(&chunk[4..8]);
-                if !matches!(channels, 1 | 2) || !matches!(sample_rate, 44_100 | 48_000) {
-                    return Err("WAV must use mono or stereo at 44.1 or 48 kHz".into());
-                }
-                let stride = channels * 2;
-                if two(&chunk[12..14]) != stride
-                    || four(&chunk[8..12]) != sample_rate * u32::from(stride)
-                {
-                    return Err("WAV PCM block alignment or byte rate does not match format".into());
-                }
-                format = Some(Format {
-                    sample_rate,
-                    channels,
-                    frames: 0,
-                });
+                format = Some(parse_format(chunk)?);
             }
             b"data" => {
                 if format.is_none() || samples.replace(chunk).is_some() {
                     return Err("WAV requires one data chunk after its format".into());
                 }
             }
+            b"fact" => duplicate_fact |= fact.replace(chunk).is_some(),
             _ => {}
         }
         rest = &rest[8 + length + length % 2..];
@@ -117,29 +264,132 @@ fn parse(bytes: &[u8]) -> Result<(Format, &[u8]), String> {
 
     let mut format = format.ok_or("WAV has no format chunk")?;
     let samples = samples.ok_or("WAV has no data chunk")?;
-    let stride = usize::from(format.channels) * 2;
+    let stride = format.stride();
     if samples.is_empty() || !samples.len().is_multiple_of(stride) {
-        return Err("WAV data must contain complete, nonempty PCM sample frames".into());
+        return Err("WAV data must contain complete, nonempty sample frames".into());
     }
     format.frames = (samples.len() / stride) as u32;
+    if format.depth == WavDepth::Float32 {
+        if duplicate_fact || fact.is_some_and(|chunk| chunk.len() < 4) {
+            return Err("WAV contains an invalid or duplicate float fact chunk".into());
+        }
+        if fact.is_some_and(|chunk| four(chunk) != format.frames) {
+            return Err("WAV float fact frame count does not match the data".into());
+        }
+        if samples
+            .chunks_exact(4)
+            .any(|sample| !f32::from_bits(four(sample)).is_finite())
+        {
+            return Err("WAV float samples must be finite".into());
+        }
+    }
     Ok((format, samples))
 }
 
 pub(super) fn header(format: Format) -> Vec<u8> {
-    let stride = format.channels * 2;
+    let stride = format.stride() as u16;
     let data_bytes = format.frames * u32::from(stride);
-    let mut out = Vec::with_capacity(HEADER_BYTES);
+    let header_bytes = format.depth.header_bytes();
+    let mut out = Vec::with_capacity(header_bytes);
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(data_bytes + 36).to_le_bytes());
+    out.extend_from_slice(&(data_bytes + data_bytes % 2 + header_bytes as u32 - 8).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
     out.extend_from_slice(&16_u32.to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&format.depth.format_code().to_le_bytes());
     out.extend_from_slice(&format.channels.to_le_bytes());
     out.extend_from_slice(&format.sample_rate.to_le_bytes());
     out.extend_from_slice(&(format.sample_rate * u32::from(stride)).to_le_bytes());
     out.extend_from_slice(&stride.to_le_bytes());
-    out.extend_from_slice(&16_u16.to_le_bytes());
+    out.extend_from_slice(&((format.depth.sample_bytes() * 8) as u16).to_le_bytes());
+    if format.depth == WavDepth::Float32 {
+        out.extend_from_slice(b"fact");
+        out.extend_from_slice(&4_u32.to_le_bytes());
+        out.extend_from_slice(&format.frames.to_le_bytes());
+    }
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_bytes.to_le_bytes());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn extensible(mut classic: Vec<u8>, mask: u32) -> Vec<u8> {
+        let mut fmt = classic[12..36].to_vec();
+        fmt[4..8].copy_from_slice(&40_u32.to_le_bytes());
+        fmt[8..10].copy_from_slice(&0xfffe_u16.to_le_bytes());
+        fmt.extend_from_slice(&22_u16.to_le_bytes());
+        fmt.extend_from_slice(&classic[34..36]);
+        fmt.extend_from_slice(&mask.to_le_bytes());
+        fmt.extend_from_slice(&classic[20..22]);
+        fmt.extend_from_slice(&SUBFORMAT_TAIL);
+        classic.splice(12..36, fmt);
+        let len = (classic.len() - 8) as u32;
+        classic[4..8].copy_from_slice(&len.to_le_bytes());
+        classic
+    }
+
+    #[test]
+    fn extensible_and_classic_sources_share_one_normalized_wave() {
+        for depth in [WavDepth::Pcm16, WavDepth::Pcm24, WavDepth::Float32] {
+            let format = Format {
+                sample_rate: 44100,
+                channels: 1,
+                frames: 1,
+                depth,
+            };
+            let mut classic = header(format);
+            depth.encode(0.125, &mut classic).unwrap();
+            if depth == WavDepth::Pcm24 {
+                classic.push(0);
+            }
+            let ext = extensible(classic.clone(), 4);
+            let wave = Wave::normalize(&ext).unwrap();
+            assert_eq!(*wave.bytes, classic);
+            assert_eq!((wave.format.depth.decoder())(wave.samples(0, 1)), 0.125);
+            assert!(Wave::from_normalized(ext.clone()).is_err());
+            for index in [36, 39, 40, 45, 58] {
+                let mut malformed = ext.clone();
+                malformed[index] ^= 0x80;
+                assert!(
+                    Wave::normalize(&malformed).is_err(),
+                    "{depth:?} byte {index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn odd_pcm_precision_and_float_fact_and_finiteness_are_checked() {
+        let format = Format {
+            sample_rate: 48000,
+            channels: 1,
+            frames: 1,
+            depth: WavDepth::Pcm24,
+        };
+        let mut pcm = header(format);
+        pcm.extend_from_slice(&[1, 0, 0, 17]);
+        assert_eq!(Wave::normalize(&pcm).unwrap().bytes.last(), Some(&0));
+        assert!(Wave::from_normalized(pcm.clone()).is_err());
+        pcm.pop();
+        let len = (pcm.len() - 8) as u32;
+        pcm[4..8].copy_from_slice(&len.to_le_bytes());
+        assert!(Wave::normalize(&pcm).is_err());
+
+        let format = Format {
+            depth: WavDepth::Float32,
+            ..format
+        };
+        for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut wav = header(format);
+            wav.extend_from_slice(&sample.to_le_bytes());
+            assert!(Wave::normalize(&wav).unwrap_err().contains("finite"));
+        }
+        let mut wav = header(format);
+        wav.extend_from_slice(&1.5_f32.to_le_bytes());
+        assert!(Wave::normalize(&wav).is_ok());
+        wav[44] = 2;
+        assert!(Wave::normalize(&wav).unwrap_err().contains("frame count"));
+    }
 }

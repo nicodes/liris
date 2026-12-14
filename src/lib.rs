@@ -36,6 +36,7 @@ pub use artboards::Artboard;
 use artboards::BoardPatch;
 pub use audio::{
     AUDIO_MAX_CLIPS, AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, WAV_IMPORT_MAX_BYTES,
+    WavDepth,
 };
 use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
