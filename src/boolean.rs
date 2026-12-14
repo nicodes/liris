@@ -49,6 +49,9 @@ impl Document {
             self.require_root_layer(member, "combine")?;
             *index = self.unlocked_index(member)?;
             let layer = &self.layers[*index];
+            if layer.typography.is_some() {
+                return Err("outline editable text before combining it".into());
+            }
             if layer.gradient.is_some() {
                 return Err("gradient fills are unsupported on boolean operands".into());
             }
@@ -95,6 +98,7 @@ impl Document {
             view_height: Some(path.height),
             transform: None,
             raster: None,
+            typography: None,
             keyframes: Vec::new(),
             opacity: paint.opacity,
             visible: true,

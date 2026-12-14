@@ -11,6 +11,7 @@ resolver = "3"
 [dependencies]
 base64 = "=0.22.1"
 gif = "=0.14.2"
+harfrust = "=0.16.2"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -24,6 +25,7 @@ roxmltree = "0.21.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
+skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }
 svgtypes = "0.16.1"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 unicode-normalization = "0.1"

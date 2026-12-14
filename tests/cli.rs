@@ -7586,3 +7586,310 @@ fn photo_clone_reads_original_pixels_and_rounds_source_offset() {
     );
     assert_eq!(fs::read(&path).unwrap(), locked);
 }
+
+#[test]
+fn editable_typography_embeds_reuses_and_outlines_an_original_font() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let font = support::synthetic_ttf();
+    fs::write(workspace.0.join("fixture.ttf"), &font).unwrap();
+    draw(&["new", PROJECT, "--width", "100", "--height", "100"]);
+    for ns in ["draw", "canvas"] {
+        let workspace_command = |args: &[&str]| workspace.workspace_ok(ns, args);
+        let help = workspace_command(&["help"]);
+        for operation in ["add-text", "set-text", "outline-text"] {
+            assert_eq!(
+                workspace_command(&["describe", operation])["syntax"],
+                help["commands"][operation]
+            );
+        }
+        let apply = workspace_command(&["describe", "apply"]);
+        assert!(
+            apply["operations"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("add_text"))
+        );
+    }
+    assert_eq!(
+        canvas(&[
+            "add-text",
+            PROJECT,
+            "title",
+            "--text",
+            "AB\nB",
+            "--font-file",
+            "fixture.ttf",
+            "--x",
+            "10",
+            "--y",
+            "12",
+            "--size",
+            "20",
+            "--tracking",
+            "50",
+            "--leading",
+            "1.5",
+            "--align",
+            "center",
+            "--fill",
+            "#224466",
+            "--if-revision",
+            "0",
+        ]),
+        json!({"revision":1,"action":"add-text"})
+    );
+    let first = draw(&["inspect", PROJECT, "title"]);
+    assert_eq!(first["kind"], "path");
+    assert_eq!(first["x"], 10.0);
+    assert_eq!(first["y"], 12.0);
+    assert_eq!(first["fill"], "#224466");
+    assert!(first["d"].as_str().is_some_and(|d| d.contains('Z')));
+    // At 20 px per em, advances are 10 and 16 px, plus 1 px tracking.
+    assert_eq!(first["view_width"].as_f64(), Some(27.0));
+    assert_eq!(first["view_height"].as_f64(), Some(50.0));
+    let rendered = workspace.run(&["render", PROJECT, "-"]);
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    let (width, _, rgba) = decode_rgba_png(&rendered.stdout);
+    let alpha = |x, y| rgba[((y * width + x) * 4 + 3) as usize];
+    // A is narrow and tall. B is wider and shorter, starting after the advance and tracking.
+    assert_eq!(alpha(12, 15), 255);
+    assert_eq!(alpha(23, 15), 0);
+    assert_eq!(alpha(17, 24), 255);
+    assert_eq!(alpha(20, 24), 0);
+    assert_eq!(alpha(21, 24), 255);
+    assert_eq!(alpha(32, 24), 255);
+    assert_eq!(alpha(33, 24), 0);
+    let typography = &first["typography"];
+    assert_eq!(typography["family"], "Liris Fixture");
+    assert_eq!(typography["style"], "Regular");
+    assert_eq!(typography["text"], "AB\nB");
+    assert_eq!(typography["size"].as_f64(), Some(20.0));
+    assert_eq!(typography["tracking"].as_f64(), Some(50.0));
+    assert_eq!(typography["leading"].as_f64(), Some(1.5));
+    assert_eq!(typography["align"], "center");
+    let font_id = typography["font"].as_str().unwrap();
+    assert_eq!(font_id.len(), 64);
+    assert!(
+        font_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    assert!(!first.to_string().contains("font_data"));
+
+    fs::remove_file(workspace.0.join("fixture.ttf")).unwrap();
+    draw(&[
+        "add-text",
+        PROJECT,
+        "other",
+        "--text",
+        "B",
+        "--font",
+        font_id,
+        "--x",
+        "55",
+        "--y",
+        "5",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(
+        draw(&["inspect", PROJECT, "other"])["typography"]["font"],
+        font_id
+    );
+    canvas(&[
+        "set-text",
+        PROJECT,
+        "title",
+        "--text",
+        "B",
+        "--size",
+        "24",
+        "--align",
+        "right",
+        "--if-revision",
+        "2",
+    ]);
+    let modified = draw(&["inspect", PROJECT, "title"]);
+    assert_eq!(modified["typography"]["text"], "B");
+    assert_eq!(modified["typography"]["size"].as_f64(), Some(24.0));
+    assert_ne!(modified["d"], first["d"]);
+    assert_eq!(modified["x"], first["x"]);
+    assert_eq!(modified["y"], first["y"]);
+    assert_eq!(modified["fill"], first["fill"]);
+
+    let png = || {
+        let output = workspace
+            .workspace_command("canvas", &["render", PROJECT, "-"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let pixels = png();
+    assert!(
+        decode_rgba_png(&pixels)
+            .2
+            .chunks_exact(4)
+            .any(|pixel| pixel[3] != 0)
+    );
+    draw(&["outline-text", PROJECT, "title", "--if-revision", "3"]);
+    let outlined = draw(&["inspect", PROJECT, "title"]);
+    assert!(outlined.get("typography").is_none());
+    assert_eq!(outlined["d"], modified["d"]);
+    assert_eq!(png(), pixels);
+    draw(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(
+        draw(&["inspect", PROJECT, "title"])["typography"],
+        modified["typography"]
+    );
+
+    let mut child = workspace
+        .workspace_command(
+            "canvas",
+            &[
+                "add-text",
+                PROJECT,
+                "stdin-font",
+                "--text",
+                "AB",
+                "--font-file",
+                "-",
+                "--x",
+                "18",
+                "--y",
+                "56",
+                "--if-revision",
+                "5",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&font).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        draw(&["inspect", PROJECT, "stdin-font"])["typography"]["font"],
+        font_id
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    fs::write(workspace.0.join("bad.ttf"), b"not a font").unwrap();
+    let large = fs::File::create(workspace.0.join("large.ttf")).unwrap();
+    large.set_len((4 * 1024 * 1024) + 1).unwrap();
+    let invalid: &[&[&str]] = &[
+        &["set-text", PROJECT, "title"],
+        &["set-text", PROJECT, "title", "--size", "NaN"],
+        &["set-text", PROJECT, "title", "--leading", "0.1"],
+        &["set-text", PROJECT, "title", "--text", " \n "],
+        &["set-text", PROJECT, "title", "--font-file", "bad.ttf"],
+        &["set-text", PROJECT, "title", "--font-file", "large.ttf"],
+        &[
+            "set-text",
+            PROJECT,
+            "title",
+            "--font-file",
+            "bad.ttf",
+            "--font",
+            font_id,
+        ],
+        &[
+            "set-text",
+            PROJECT,
+            "title",
+            "--text",
+            "AB",
+            "--if-revision",
+            "5",
+        ],
+        &[
+            "add-text", PROJECT, "invalid", "--text", "A", "--x", "0", "--y", "0",
+        ],
+        &[
+            "add-text", PROJECT, "invalid", "--text", "A", "--font", font_id, "--y", "0",
+        ],
+    ];
+    for args in invalid {
+        workspace.workspace_fails("canvas", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    for text in ["A".repeat(1025), "A\n".repeat(64)] {
+        workspace.workspace_fails("canvas", &["set-text", PROJECT, "title", "--text", &text]);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    draw(&["set", PROJECT, "title", "--locked", "true"]);
+    let locked = fs::read(&path).unwrap();
+    workspace.workspace_fails("canvas", &["set-text", PROJECT, "title", "--text", "A"]);
+    workspace.workspace_fails("canvas", &["outline-text", PROJECT, "title"]);
+    assert_eq!(fs::read(&path).unwrap(), locked);
+}
+
+#[test]
+fn editable_type_respects_true_type_embedding_permissions() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let input = workspace.0.join("permission-test.otf");
+    let add = [
+        "add-text",
+        PROJECT,
+        "caption",
+        "--text",
+        "AB",
+        "--font-file",
+        "permission-test.otf",
+        "--x",
+        "4",
+        "--y",
+        "5",
+        "--if-revision",
+        "0",
+    ];
+    for (label, fs_type) in [
+        ("restricted license", 0x0002),
+        ("preview and print only", 0x0004),
+        ("editable with bitmap embedding only", 0x0208),
+    ] {
+        let font = support::synthetic_font::synthetic_ttf_with_permissions(Some(fs_type));
+        fs::write(&input, font).unwrap();
+        let output = workspace
+            .workspace_command("canvas", &add)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{label}");
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            error["error"].as_str().unwrap().contains("embedding"),
+            "{label}: {error}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before, "{label}");
+    }
+    fs::write(
+        &input,
+        support::synthetic_font::synthetic_ttf_with_permissions(Some(0x0008)),
+    )
+    .unwrap();
+    assert_eq!(workspace.workspace_ok("canvas", &add)["revision"], 1);
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT, "caption"])["typography"]["family"],
+        "Liris Fixture"
+    );
+}

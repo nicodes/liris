@@ -4037,3 +4037,106 @@ fn studio_clone_samples_locked_layer_in_local_pixels_and_rolls_back_invalid_batc
     );
     assert_eq!(studio.get("/state").json()["layers"], before["layers"]);
 }
+
+#[test]
+fn studio_edits_typography_with_embedded_fonts_and_shared_cli_history() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let font_data = STANDARD.encode(support::synthetic_ttf());
+    let add = json!({
+        "op":"add_text","id":"caption","text":"AB","font_data":font_data,
+        "x":2.5,"y":4.25,"size":18
+    });
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                add,
+                {"op":"transform","id":"caption","matrix":[1,0.15,0,1,3,2]},
+                {"op":"set","id":"caption","opacity":0.65,"stroke":"#777777","stroke_width":1}
+            ]}),
+        )
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    let first = &state["layers"][0];
+    assert_eq!(first["kind"], "path");
+    assert_eq!(first["typography"]["family"], "Liris Fixture");
+    assert_eq!(first["typography"]["text"], "AB");
+    let font = first["typography"]["font"].as_str().unwrap();
+    assert!(!state.to_string().contains(&font_data));
+    let png = studio.get("/export.png");
+    png.assert_status(200);
+    let original_svg = studio.get("/export.svg");
+    original_svg.assert_status(200);
+    assert!(original_svg.text().contains("<path"));
+    assert!(!original_svg.text().contains("<text"));
+    let cli = workspace
+        .liris()
+        .args([
+            "canvas",
+            "set-text",
+            "main.json",
+            "caption",
+            "--text",
+            "BA",
+            "--font",
+            font,
+            "--align",
+            "right",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let state = studio.get("/state").json();
+    let updated = &state["layers"][0];
+    assert_eq!(updated["typography"]["text"], "BA");
+    assert_eq!(updated["typography"]["align"], "right");
+    assert_eq!(updated["x"], first["x"]);
+    assert_eq!(updated["y"], first["y"]);
+    for field in ["transform", "opacity", "stroke", "stroke_width"] {
+        assert_eq!(updated[field], first[field], "{field}");
+    }
+    let svg = studio.get("/export.svg");
+    let persisted = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"outline_text","id":"caption"}]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"set_text","id":"caption","text":"B"},
+                {"op":"add_text","id":"bad","text":"A","font_data":"b64-invalid#","x":1,"y":1}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), persisted);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[{"op":"outline_text","id":"caption"}]}),
+        )
+        .assert_status(200);
+    let outlined = studio.get("/state").json();
+    assert!(outlined["layers"][0].get("typography").is_none());
+    assert_eq!(studio.get("/export.svg").body, svg.body);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["layers"][0]["typography"],
+        updated["typography"]
+    );
+}

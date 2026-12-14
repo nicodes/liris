@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6face00804b914976c02ba289a1d8aa965169f1c6561209cf3c8e3d826a6e4c9 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 860818e36cd23bd8a93662d3459d5684925b618cc7c59e983722bc87d80eff6a -->
 
 # Liris
 
@@ -52,6 +52,31 @@ liris draw export imported.json revised.svg
 ```
 
 The importer accepts UTF-8 SVG up to 4 MiB with whole or fractional viewport dimensions. When the viewBox and viewport have the same size, the artboard retains the viewBox origin and artwork keeps its original coordinates. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. It approximates elliptical arcs with editable cubic Bézier segments of at most a quarter turn each. Each imported path has a 512 KiB and 32,768 segment limit. It keeps groups with multiple children and groups that carry clipping or appearance settings. It applies the transforms of plain single-child wrappers directly to their contents. It supports affine transforms, solid paint, linear and radial gradient fills and nonzero or even-odd fill rules. A group may reference a local clip path containing one shape in user space. Each use becomes an independently editable mask. Imported path coordinates remain local to the original SVG frame. Unsupported features such as text, external images and gradient strokes produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
+
+## Add and edit text in Draw and Canvas
+
+Choose **Text** or press **T** and click the artboard. Enter the text, choose a static .ttf or .otf file with TrueType outlines, then apply. To reuse the same typeface, select an embedded font in the editor. Liris embeds the complete font in the project so another machine can edit the lettering without the original file. Use only fonts you have permission to embed and share.
+
+This example uses a local font named `lettering.ttf` in the current directory.
+
+```sh
+liris draw new cover.json --width 720 --height 360
+liris draw add-text cover.json title --text 'Night Ferry' --font-file lettering.ttf --size 68 --x 48 --y 105 --fill '#243651'
+liris canvas set-text cover.json title --text 'Last Ferry' --tracking 40
+liris draw inspect cover.json title
+liris canvas render cover.json cover.png
+liris draw export cover.json cover.svg
+liris draw outline-text cover.json title
+liris draw undo cover.json
+```
+
+Use `--font-file -` to read the font from standard input. To reuse an embedded font by ID, pass the value of `typography.font` from `inspect` as `--font ID`. A batch edit can provide that same `font` ID or the file bytes as a standard base64 string in `font_data`. Use `add_text`, `set_text` and `outline_text` in `apply`.
+
+The position is the top-left of the logical text box. Size is in pixels (0.1 to 1,296, default 32). Set `--tracking` in thousandths of an em (−500 to 5,000, default 0). For multiple lines, separate lines with a newline. Use `--leading` to set the distance between baselines as a multiple of the size (0.5 to 10, default 1.2) and `--align left|center|right` to position shorter lines. Each line is shaped in one direction, with one font for the layer. Use separate layers for mixed styles or directions.
+
+Keep the Liris project for editable text. The layer uses vector outlines in `d` and stores the text and settings in `typography`. Use `set-text` to revise the lettering and `set` to change its fill, stroke or dimensions. **Outline text** converts it to an ordinary path for node editing. Undo restores the text layer. SVG exports the shapes of the letters. Opening the exported SVG gives you paths.
+
+Text can contain up to 1,024 Unicode characters and 64 lines with at least one visible glyph. Each font file may use up to 4 MiB. Up to 32 fonts can use a combined 16 MiB including history, subject to the project size limit. Complex outlines may reach the layout limit sooner. Variable fonts, font collections and CFF outlines are unsupported.
 
 ## Style a stroke
 

@@ -32,6 +32,7 @@ mod svg_import;
 pub use stroke_style::MAX_STROKE_DASHES;
 use stroke_style::StrokeStyle;
 mod timeline;
+mod typography;
 pub use animation_export::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
     GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS,
@@ -65,6 +66,8 @@ pub use sculpt::{
 };
 pub use timeline::VideoAudioRange;
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
+pub use typography::FONT_IMPORT_MAX_BYTES;
+use typography::{AddText, FontPool, FontRecord, LayoutValidation, SetText, Typography};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "DocumentData")]
@@ -83,6 +86,7 @@ pub struct Document {
     docs: Option<Docs>,
     sculpt: Option<Sculpt>,
     mesh_assets: MeshPool,
+    font_assets: FontPool,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +116,8 @@ struct DocumentData {
     sculpt: Option<Sculpt>,
     #[serde(default)]
     mesh_assets: Vec<MeshRecord>,
+    #[serde(default)]
+    font_assets: Vec<FontRecord>,
 }
 
 impl TryFrom<DocumentData> for Document {
@@ -121,7 +127,14 @@ impl TryFrom<DocumentData> for Document {
         let assets = Assets::from_records(std::mem::take(&mut data.assets))?;
         let audio_assets = WavePool::from_records(std::mem::take(&mut data.audio_assets))?;
         let mesh_assets = MeshPool::from_records(std::mem::take(&mut data.mesh_assets))?;
-        data.with_assets(&assets, &audio_assets, &mesh_assets)
+        let font_assets = FontPool::from_records(std::mem::take(&mut data.font_assets))?;
+        data.with_assets(
+            &assets,
+            &audio_assets,
+            &mesh_assets,
+            &font_assets,
+            &mut LayoutValidation::default(),
+        )
     }
 }
 
@@ -131,8 +144,13 @@ impl DocumentData {
         assets: &Assets,
         audio_assets: &WavePool,
         mesh_assets: &MeshPool,
+        font_assets: &FontPool,
+        typography: &mut LayoutValidation,
     ) -> Result<Document, String> {
-        if !self.assets.is_empty() || !self.audio_assets.is_empty() || !self.mesh_assets.is_empty()
+        if !self.assets.is_empty()
+            || !self.audio_assets.is_empty()
+            || !self.mesh_assets.is_empty()
+            || !self.font_assets.is_empty()
         {
             return Err("project snapshots must use the shared asset stores".into());
         }
@@ -141,6 +159,8 @@ impl DocumentData {
         let audio_assets = audio_assets.referenced_by(data.audio.as_ref())?;
         let mesh_assets = mesh_assets.referenced_by(data.sculpt.as_ref())?;
         mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
+        let font_assets = font_assets.referenced_by(&data.layers)?;
+        typography.validate(&mut data.layers, &font_assets)?;
         let document = Document {
             width: data.width,
             height: data.height,
@@ -156,6 +176,7 @@ impl DocumentData {
             docs: data.docs,
             sculpt: data.sculpt,
             mesh_assets,
+            font_assets,
         };
         document.validate()?;
         Ok(document)
@@ -190,6 +211,8 @@ struct DocumentView<'a> {
     sculpt: Option<&'a Sculpt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mesh_assets: Option<&'a MeshPool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font_assets: Option<&'a FontPool>,
 }
 
 impl Serialize for Document {
@@ -254,6 +277,12 @@ struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     raster: Option<Raster>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    typography: Option<Typography>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transform: Option<Matrix>,
     opacity: f64,
@@ -283,6 +312,11 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    AddText(AddText),
+    SetText(SetText),
+    OutlineText {
+        id: String,
+    },
     Align(Arrange),
     Distribute(Arrange),
     Create {
@@ -553,6 +587,8 @@ impl Change {
     fn layer_or_group_id_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Create { id, .. }
+            | Self::SetText(SetText { id, .. })
+            | Self::OutlineText { id, .. }
             | Self::Move { id, .. }
             | Self::MovePoint { id, .. }
             | Self::Set { id, .. }
@@ -570,7 +606,8 @@ impl Change {
             | Self::Adjust { id, .. }
             | Self::SetKey { id, .. }
             | Self::RemoveKey { id, .. } => Some(id),
-            Self::AddRaster(_)
+            Self::AddText(_)
+            | Self::AddRaster(_)
             | Self::Align(_)
             | Self::Distribute(_)
             | Self::MoveClip { .. }
@@ -650,6 +687,7 @@ impl Document {
             docs: None,
             sculpt: None,
             mesh_assets: Vec::new(),
+            font_assets: Vec::new(),
         })
     }
 
@@ -670,6 +708,7 @@ impl Document {
     ) -> Result<Self, String> {
         let mut candidate = self.clone();
         let mut processed_pixels = 0;
+        let mut text_work = 0;
         for (index, change) in changes.into_iter().enumerate() {
             let result = change.and_then(|mut change| {
                 if let Some(id) = change.layer_or_group_id_mut()
@@ -700,7 +739,7 @@ impl Document {
                     }
                     _ => {}
                 }
-                candidate.apply(change, &mut processed_pixels)?;
+                candidate.apply(change, &mut processed_pixels, &mut text_work)?;
                 candidate.validate_hierarchy()
             });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
@@ -719,6 +758,8 @@ impl Document {
         candidate.mesh_assets = candidate
             .mesh_assets
             .referenced_by(candidate.sculpt.as_ref())?;
+        candidate.validate_typography_budget()?;
+        candidate.font_assets = candidate.font_assets.referenced_by(&candidate.layers)?;
         if !candidate.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }
@@ -753,6 +794,8 @@ impl Document {
             sculpt: self.sculpt.as_ref(),
             mesh_assets: (include_assets && !self.mesh_assets.is_empty())
                 .then_some(&self.mesh_assets),
+            font_assets: (include_assets && !self.font_assets.is_empty())
+                .then_some(&self.font_assets),
         }
     }
 
@@ -817,8 +860,16 @@ impl Document {
         Ok(output)
     }
 
-    fn apply(&mut self, change: Change, processed_pixels: &mut u64) -> Result<(), String> {
+    fn apply(
+        &mut self,
+        change: Change,
+        processed_pixels: &mut u64,
+        text_work: &mut usize,
+    ) -> Result<(), String> {
         match change {
+            Change::AddText(args) => self.add_text(args, text_work)?,
+            Change::SetText(args) => self.set_text(args, text_work)?,
+            Change::OutlineText { id } => self.outline_text(&id)?,
             Change::Create {
                 kind,
                 id,
@@ -870,6 +921,7 @@ impl Document {
                     view_height: matches!(kind, Shape::Path).then_some(height),
                     transform: None,
                     raster: None,
+                    typography: None,
                     keyframes: Vec::new(),
                     opacity,
                     visible,
@@ -892,6 +944,9 @@ impl Document {
             } => {
                 let index = self.unlocked_index(&id)?;
                 let layer = &mut self.layers[index];
+                if layer.typography.is_some() {
+                    return Err("outline editable text before moving its path points".into());
+                }
                 let path = layer
                     .d
                     .as_mut()
@@ -994,6 +1049,9 @@ impl Document {
                     layer.stroke_style = stroke_style;
                 }
                 if let Some(d) = d {
+                    if layer.typography.is_some() {
+                        return Err("outline editable text before replacing its path data".into());
+                    }
                     layer.d = Some(d);
                 }
                 if let Some(opacity) = opacity {
@@ -1261,6 +1319,8 @@ impl Document {
         }
         self.audio_assets.referenced_by(self.audio.as_ref())?;
         self.mesh_assets.referenced_by(self.sculpt.as_ref())?;
+        self.validate_typography_budget()?;
+        self.font_assets.referenced_by(&self.layers)?;
         self.assets
             .referenced_by(&self.layers, self.sculpt.as_ref())?;
         if !self.assets.within_limits() {

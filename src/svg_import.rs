@@ -824,6 +824,7 @@ fn to_layer(
         view_height: matches!(kind, Shape::Path).then_some(height),
         transform: None,
         raster: None,
+        typography: None,
         keyframes: Vec::new(),
         opacity: paint.opacity,
         visible: paint.visible && paint.displayed,

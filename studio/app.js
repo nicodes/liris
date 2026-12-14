@@ -10,13 +10,20 @@ const colors = ['#FA5737', '#F6B942', '#FFF5D7', '#52B6AD', '#426C9E', '#1C344A'
 const glyphs = {rectangle: 'square', ellipse: 'circle', path: 'spline', raster: 'image', sun: 'sun', clouds: 'cloud',
   peaks: 'mountain', alpine: 'mountain-snow', birds: 'bird', lake: 'waves', pines: 'trees',
   boat: 'sailboat', shore: 'tree-pine'}
-const glyph = layer => project?.demo && Object.hasOwn(glyphs, layer.id)
+const glyph = layer => layer.typography ? 'art-text' : project?.demo && Object.hasOwn(glyphs, layer.id)
   ? glyphs[layer.id] : Object.hasOwn(glyphs, layer.kind) ? glyphs[layer.kind] : 'spline'
 const names = {sky: 'Morning sky', clouds: 'Cirrus clouds', peaks: 'Distant peaks', alpine: 'Summit',
   birds: 'Swifts', hills: 'Foothills', light: 'Reflections', pines: 'Pine forest',
   boat: 'Sailboat', shore: 'Near shore'}
-const title = layer => layer.name || (project?.demo && Object.hasOwn(names, layer.id)
-  ? names[layer.id] : layer.id.replace(/(^|[_.-]+)(\w)/g, (_, space, char) => (space ? ' ' : '') + char.toUpperCase()))
+function title(layer) {
+  if (layer.name) return layer.name
+  if (layer.typography) {
+    const excerpt = Array.from(layer.typography.text.trim().replace(/\s+/g, ' '))
+    if (excerpt.length) return excerpt.slice(0, 36).join('') + (excerpt.length > 36 ? '…' : '')
+  }
+  return project?.demo && Object.hasOwn(names, layer.id)
+    ? names[layer.id] : layer.id.replace(/(^|[_.-]+)(\w)/g, (_, space, char) => (space ? ' ' : '') + char.toUpperCase())
+}
 const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
 let project, importing = false
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false
@@ -237,12 +244,13 @@ function toolbar() {
   if (mode === 'canvas') {
     return button('tool:hand', 'hand', 'Pan (H)', tool === 'hand' ? 'active' : '')
       + button('tool:zoom', 'zoom-in', 'Zoom (Z)', tool === 'zoom' ? 'active' : '')
+      + button('tool:text', 'art-text', 'Text (T)', tool === 'text' ? 'active' : '')
       + separator + button('grid', 'grid-2x2', 'Toggle grid (G)', grid ? 'active' : '')
       + button('fit', 'maximize', 'Fit artboard (0)')
   }
-  return ['select', 'direct', 'pen', 'hand', 'rectangle', 'ellipse', 'zoom'].map((name, index) => button(
-    'tool:' + name, ['mouse-pointer-2', 'spline', 'pen-tool', 'hand', 'square', 'circle', 'zoom-in'][index],
-    ['Select and move (V)', 'Direct select (A)', 'Draw path (P)', 'Pan (H)', 'Draw rectangle (R)', 'Draw ellipse (E)', 'Zoom (Z)'][index],
+  return ['select', 'direct', 'pen', 'hand', 'rectangle', 'ellipse', 'text', 'zoom'].map((name, index) => button(
+    'tool:' + name, ['mouse-pointer-2', 'spline', 'pen-tool', 'hand', 'square', 'circle', 'art-text', 'zoom-in'][index],
+    ['Select and move (V)', 'Direct select (A)', 'Draw path (P)', 'Pan (H)', 'Draw rectangle (R)', 'Draw ellipse (E)', 'Text (T)', 'Zoom (Z)'][index],
     tool === name ? 'active' : '',
   )).join('') + separator + button('bounds', 'scan', 'Toggle selection bounds (B)', bounds ? 'active' : '')
     + button('grid', 'grid-2x2', 'Toggle grid (G)', grid ? 'active' : '') + button('fit', 'maximize', 'Fit artboard (0)')
@@ -455,10 +463,11 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${photoBrushSettings()}${newRasterDialog()}</section>`
+  </footer>${arrangeDialog()}${photoBrushSettings()}${newRasterDialog()}${typeDialogs()}</section>`
   setupArrange()
   setupPhotoBrush()
   setupNewRaster()
+  setupType()
   const menu = $('#project-menu')
   menu.addEventListener('beforetoggle', event => {
     if (event.newState === 'open') loadProjects()
@@ -560,6 +569,7 @@ function booleanOperands() {
   if (members.length !== 2 || members.some(layer => parents.has(layer.id))) {
     return {problem: 'Choose two layers at the top level for Boolean operations.'}
   }
+  if (members.some(layer => layer.typography)) return {problem: 'Outline editable text before combining it with shapes.'}
   if (members.some(layer => layer.kind === 'raster')) return {problem: 'Choose vector shapes or paths to combine them.'}
   if (members.some(layer => layer.locked)) return {problem: 'Unlock both layers before combining them.'}
   if (members.some(layer => !layer.visible || !layer.opacity)) return {problem: 'Both layers must be visible to combine them.'}
@@ -773,7 +783,7 @@ function list() {
       ${group ? button('collapse-group:' + id, expanded ? 'chevron-down' : 'chevron-right', `${expanded ? 'Collapse' : 'Expand'} ${label}`)
         .replace('<button ', `<button aria-expanded="${expanded}" `) : ''}
       <button type="button" class="pick" ${primary} ${mode === 'video' && group ? 'disabled' : ''} title="${tooltip}">${icon(grouping ? (on ? 'check' : 'square') : group ? 'folder-open' : mask ? 'scan' : glyph(node))}
-        <span>${label}</span>${mask ? '<small class="mask-badge">Mask</small>' : ''}</button>
+        <span>${label}</span>${mask ? '<small class="mask-badge">Mask</small>' : node.typography ? '<small class="mask-badge">Text</small>' : ''}</button>
       ${layer && mode !== 'video' ? toggle(layer, 'locked') + toggle(layer, 'visible') : ''}
     </div>${expanded ? group.members.slice().reverse().map(child => row(child, depth + 1)).join('') : ''}`
   }
@@ -1405,6 +1415,12 @@ function strokePathMeasure(layer) {
   if (layer.kind !== 'path') return {length: 2 * (layer.width + layer.height), contours: 1}
   const cached = strokePathLengths.get(layer.id)
   if (cached?.d === layer.d) return cached
+  if (layer.typography) {
+    const outline = svgEl('path', {d: layer.d})
+    const measure = {d: layer.d, length: outline.getTotalLength(), contours: (layer.d.match(/M/g) || []).length}
+    strokePathLengths.set(layer.id, measure)
+    return measure
+  }
   let previous, start, length = 0, contours = 0
   for (const {command, points} of segmentsOf(layer.d)) {
     if (command === 'M') {
@@ -1605,11 +1621,282 @@ async function applyStrokeStyle(form) {
   if (mode === 'draw') { panels(); draw() }
 }
 
+const supportsType = () => mode === 'draw' || mode === 'canvas'
+const typeLimits = {size: [.1, 1296], tracking: [-500, 5000], leading: [.5, 10]}
+const typeDefaults = {text: '', size: 32, align: 'left', tracking: 0, leading: 1.2, font: ''}
+const typeMaxFontBytes = 4 * 1024 * 1024
+let typeDraft, typeOutlineTarget, typeWorking = false, typeOpener
+
+function typeDialogs() {
+  return `<dialog id="type-editor" aria-labelledby="type-heading">
+    <form id="type-form" novalidate>
+      <div class="between"><h2 id="type-heading">Add text</h2><button type="button" class="icon" data-action="type-cancel"
+        aria-label="Close text editor">${icon('x')}</button></div>
+      <label class="type-label" for="type-content">Text</label>
+      <textarea id="type-content" name="text" rows="4" autofocus placeholder="Type your text"></textarea>
+      <div class="type-fields">
+        <label for="type-font">Font</label><select id="type-font" name="font"></select>
+        <label id="type-file-label" for="type-font-file">Font file</label>
+        <input id="type-font-file" type="file" name="font_file" accept=".ttf,.otf,font/ttf,font/otf">
+        <label for="type-size">Size (px)</label>
+        <input id="type-size" type="number" name="size" min=".1" max="1296" step="any" value="32">
+        <label for="type-align">Alignment</label>
+        <select id="type-align" name="align"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select>
+        <label for="type-tracking">Tracking (1/1000 em)</label>
+        <input id="type-tracking" type="number" name="tracking" min="-500" max="5000" step="any" value="0">
+        <label for="type-leading">Line height (× size)</label>
+        <input id="type-leading" type="number" name="leading" min=".5" max="10" step="any" value="1.2">
+      </div>
+      <p id="type-font-help" class="muted">Use static TrueType outlines (.ttf or .otf), up to 4 MiB. CFF outlines and variable fonts are unsupported. Choose a font you have permission to embed.</p>
+      <p id="type-conflict" class="muted" role="status" hidden></p>
+      <p id="type-saved" hidden></p>
+      <p id="type-error" role="alert" hidden></p>
+      <div class="type-actions">
+        <button id="type-save" class="cta" type="submit">Add text</button>
+        <button type="button" id="type-review" data-action="type-review" hidden>Review current project</button>
+        <button type="button" data-action="type-cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="type-outline" aria-labelledby="type-outline-heading">
+    <form id="type-outline-form">
+      <h2 id="type-outline-heading">Outline text?</h2>
+      <p>Converts this text to editable vector paths. To change the words or font again, undo the conversion.</p>
+      <p id="type-outline-error" role="alert" hidden></p>
+      <div class="type-actions"><button class="cta" type="submit">Convert to paths</button>
+        <button type="button" data-action="type-cancel-outline">Cancel</button></div>
+    </form>
+  </dialog>`
+}
+
+function typeInspector(layer) {
+  const type = layer.typography
+  const locked = lockedNodes.has(layer.id)
+  const family = [type.family, type.style].filter(Boolean).join(' · ')
+  const snippet = Array.from(type.text).slice(0, 180).join('')
+  return `<section class="block type-inspector" aria-label="Editable text">
+    <h3>Text</h3>
+    <p class="type-sample">${escape(snippet)}${snippet.length < type.text.length ? '…' : ''}</p>
+    <p class="muted" title="${escape(family)}">${escape(family)} · ${type.size} px</p>
+    <div class="type-actions">
+      <button type="button" class="cta" data-action="type-edit" ${locked ? 'disabled' : ''}>Edit text…</button>
+      <button type="button" data-action="type-outline" ${locked ? 'disabled' : ''}>Outline…</button>
+    </div>
+    ${locked ? '<p class="muted">Unlock this layer to edit or outline its text.</p>' : ''}
+  </section>`
+}
+
+function typeAvailableFonts() {
+  const fonts = new Map()
+  for (const layer of doc.layers) {
+    const type = layer.typography
+    if (!type || !/^[a-f0-9]{64}$/.test(type.font)) continue
+    fonts.set(type.font, [type.family, type.style].filter(Boolean).join(' · ') || 'Embedded font')
+  }
+  return [...fonts].sort((a, b) => a[1].localeCompare(b[1]))
+}
+
+function syncTypeDialog() {
+  if (!typeDraft || !$('#type-editor').open) return
+  const fields = $('#type-form').elements, draft = typeDraft
+  const fonts = [['', 'Choose a local font…'], ...typeAvailableFonts()]
+  const previous = fields.font.options.length ? fields.font.value : draft.base.font
+  if (previous && !fonts.some(([id]) => id === previous)) fonts.push([previous, 'Font no longer available'])
+  if (fields.font.options.length !== fonts.length || fonts.some(([key, name], index) =>
+    fields.font.options[index].value !== key || fields.font.options[index].text !== name)) {
+    fields.font.replaceChildren(...fonts.map(([key, label]) => new Option(label, key)))
+    fields.font.value = previous
+  }
+  const local = fields.font.value === ''
+  $('#type-file-label').hidden = fields.font_file.hidden = !local
+  $('#type-font-help').hidden = !local
+  const latest = draft.id && layers.get(draft.id)
+  const missing = draft.id && !latest?.typography
+  const locked = draft.id && lockedNodes.has(draft.id)
+  const stale = draft.revision !== doc.revision
+  const message = missing ? 'This layer was removed or outlined. Cancel to return to the artwork.'
+    : locked ? 'This layer is locked. Unlock it before saving.'
+      : stale ? 'The project changed. Review the current text before saving your changes.' : ''
+  $('#type-conflict').textContent = message
+  $('#type-conflict').hidden = !message
+  const saved = $('#type-saved')
+  saved.hidden = !stale || !latest?.typography
+  if (!saved.hidden) saved.textContent = 'Saved text\n' + latest.typography.text
+  $('#type-review').hidden = !stale || missing || locked || typeWorking
+  $('#type-save').disabled = Boolean(message) || typeWorking
+  for (const input of fields) if (input.matches('input, textarea, select')) input.disabled = typeWorking
+}
+
+function openTypeEditor(point, layer, opener = document.activeElement) {
+  if (!supportsType() || busy || drag || typeWorking || layer && lockedNodes.has(layer.id)) return
+  const dialog = $('#type-editor'), form = $('#type-form')
+  if (dialog.open) return
+  const base = layer ? {...layer.typography} : {...typeDefaults}
+  typeDraft = {base, revision: doc.revision, id: layer?.id, point}
+  typeOpener = opener
+  form.reset()
+  for (const key of Object.keys(typeDefaults)) {
+    if (key !== 'font') form.elements[key].value = base[key]
+  }
+  form.elements.font.replaceChildren()
+  $('#type-heading').textContent = layer ? 'Edit text' : 'Add text'
+  $('#type-save').textContent = layer ? 'Save text' : 'Add text'
+  $('#type-error').hidden = true
+  dialog.showModal()
+  syncTypeDialog()
+}
+
+function showTypeError(message) {
+  const note = $('#type-error')
+  note.textContent = message
+  note.hidden = !message
+}
+
+function reviewTypeDraft() {
+  if (!typeDraft || !$('#type-editor').open || typeWorking) return
+  const form = $('#type-form'), fields = form.elements
+  const {id, base} = typeDraft
+  const latest = id && layers.get(id)?.typography
+  if (id && (!latest || lockedNodes.has(id))) return
+  if (latest) {
+    for (const key of Object.keys(typeDefaults)) {
+      if (fields[key].value === String(base[key]) && (key !== 'font' || !fields.font_file.files.length)) {
+        if (key === 'font' && ![...fields.font.options].some(option => option.value === latest.font)) {
+          fields.font.add(new Option([latest.family, latest.style].filter(Boolean).join(' · '), latest.font))
+        }
+        fields[key].value = latest[key]
+      }
+    }
+    typeDraft.base = {...latest}
+  }
+  typeDraft.revision = doc.revision
+  showTypeError('')
+  syncTypeDialog()
+  $('#type-save').focus()
+}
+
+async function embeddedFontData(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const chunks = []
+  for (let start = 0; start < bytes.length; start += 8192) chunks.push(String.fromCharCode(...bytes.subarray(start, start + 8192)))
+  return btoa(chunks.join(''))
+}
+
+async function saveTypography(event) {
+  event.preventDefault()
+  if (!typeDraft || typeWorking || busy || drag || !supportsType()) return
+  syncTypeDialog()
+  if ($('#type-save').disabled) return
+  const form = event.currentTarget, fields = form.elements, draft = typeDraft
+  const text = fields.text.value
+  if (!text.trim()) { showTypeError('Enter text that contains a visible character.'); fields.text.focus(); return }
+  if ([...text].length > 1024 || text.split('\n').length > 64) {
+    showTypeError('Text can contain up to 1,024 characters across 64 lines.')
+    fields.text.focus()
+    return
+  }
+  const values = {text, align: fields.align.value}
+  for (const [key, [min, max]] of Object.entries(typeLimits)) {
+    const value = fields[key].valueAsNumber
+    if (!Number.isFinite(value) || value < min || value > max) {
+      showTypeError(`Enter a ${key} from ${min} to ${max}.`)
+      fields[key].focus()
+      return
+    }
+    values[key] = value
+  }
+  const font = fields.font.value, file = fields.font_file.files[0]
+  if (font ? !typeAvailableFonts().some(([id]) => id === font)
+    : !file?.size || file.size > typeMaxFontBytes || !/\.(ttf|otf)$/i.test(file.name)) {
+    showTypeError(font ? 'Choose a font still embedded in this project.' : 'Choose a static TrueType font file of at most 4 MiB.')
+    const input = font ? fields.font : fields.font_file
+    input.focus()
+    return
+  }
+  typeWorking = true
+  syncTypeDialog()
+  showTypeError('')
+  try {
+    if (font) values.font = font
+    else values.font_data = await embeddedFontData(file)
+    if (draft.revision !== doc.revision) return
+    const id = draft.id ?? uniqueLayerId('text')
+    const fields = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== draft.base[key]))
+    if (draft.id && !Object.keys(fields).length) {
+      $('#type-editor').close()
+      return
+    }
+    const change = draft.id ? {op: 'set_text', id, ...fields}
+      : {op: 'add_text', id, ...draft.point, ...values}
+    const changes = draft.id ? [change] : [change, {op: 'select', id}]
+    if (await apply(changes, draft.revision, showTypeError)) {
+      $('#type-editor').close()
+      focusedGroup = null
+      grouping = false
+      groupPicks.clear()
+      tab = mode === 'canvas' ? 'type' : 'design'
+      if (!draft.id) setTool(mode === 'canvas' ? 'hand' : 'select')
+      panels()
+      $('#inspector').classList.add('show')
+      $('#inspector [data-action="type-edit"]')?.focus({preventScroll: true})
+    }
+  } catch (error) {
+    showTypeError(error.message || 'The font file could not be read.')
+  } finally {
+    typeWorking = false
+    syncTypeDialog()
+  }
+}
+
+function openTypeOutline(layer, opener) {
+  if (!supportsType() || busy || drag || !layer?.typography || lockedNodes.has(layer.id)) return
+  typeOpener = opener
+  typeOutlineTarget = {id: layer.id, revision: doc.revision}
+  $('#type-outline-error').hidden = true
+  $('#type-outline').showModal()
+}
+
+function setupType() {
+  for (const dialog of [$('#type-editor'), $('#type-outline')]) {
+    dialog.addEventListener('cancel', event => { if (typeWorking) event.preventDefault() })
+    dialog.addEventListener('close', () => {
+      if (dialog.id === 'type-editor') typeDraft = null
+      else typeOutlineTarget = null
+      if (typeOpener?.isConnected && !$('#inspector').contains(document.activeElement)) typeOpener.focus({preventScroll: true})
+    })
+  }
+  $('#type-font').addEventListener('change', () => { showTypeError(''); syncTypeDialog() })
+  const form = $('#type-form')
+  form.addEventListener('submit', saveTypography)
+  form.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.isComposing) return
+    event.preventDefault()
+    if (!$('#type-save').disabled) form.requestSubmit()
+  })
+  $('#type-outline-form').addEventListener('submit', async event => {
+    event.preventDefault()
+    if (typeWorking || busy || drag || !typeOutlineTarget || !supportsType()) return
+    const {id, revision} = typeOutlineTarget
+    const error = message => { const node = $('#type-outline-error'); node.textContent = message; node.hidden = false }
+    if (revision !== doc.revision) { error('The project changed. Reopen Outline to review the current text.'); return }
+    if (!layers.get(id)?.typography || lockedNodes.has(id)) return
+    typeWorking = true
+    event.submitter.disabled = true
+    try {
+      if (await apply([{op: 'outline_text', id}], revision, error)) $('#type-outline').close()
+    } finally {
+      typeWorking = false
+      event.submitter.disabled = false
+    }
+  })
+}
+
 function properties(layer) {
   if (!layer) return '<div class="block muted">Select a layer to edit its properties.</div>'
   const raster = layer.kind === 'raster'
-  return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? 'Image · ' + layer.raster.width + ' × ' + layer.raster.height : layer.kind}</small></div><span class="spacer"></span>
+  return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? 'Image · ' + layer.raster.width + ' × ' + layer.raster.height : layer.typography ? 'Editable text' : layer.kind}</small></div><span class="spacer"></span>
     ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
+    ${mode === 'draw' && layer.typography ? typeInspector(layer) : ''}
     ${nodeAppearance(layer)}
     ${mode === 'photo' && raster ? rasterAdjustments(layer) : ''}
     ${parents.has(layer.id) ? `<div class="block relationship"><button type="button" data-action="focus-group:${parents.get(layer.id)}">Open parent group</button>
@@ -5824,12 +6111,15 @@ function panels() {
     }
     if (waveformFocus) $('#audio-lanes').querySelector(`[data-action="${CSS.escape(waveformFocus)}"]`)?.focus({preventScroll: true})
   } else if (mode === 'canvas') {
-    const board = activeBoard()
+    const board = activeBoard(), layer = displayedLayer()
+    const editable = Boolean(layer?.typography)
+    if (tab === 'type' && !editable) tab = 'design'
     left.innerHTML = boardList(board)
     right.innerHTML = `<div class="tabs">
       <button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Artboard</button>
       <button data-action="tab:layers" class="${tab === 'layers' ? 'active' : ''}">Layers</button>
-    </div>` + (tab === 'layers' ? groupTools() + list() : boardInspector(board))
+      ${editable ? `<button data-action="tab:type" class="${tab === 'type' ? 'active' : ''}">Text</button>` : ''}
+    </div>` + (tab === 'layers' ? groupTools() + list() : tab === 'type' ? typeInspector(layer) : boardInspector(board))
   } else if (mode === 'video') {
     left.innerHTML = `<div class="panelhead"><h3>Layers</h3></div>${list()}`
     right.innerHTML = `<div class="tabs">
@@ -5903,6 +6193,7 @@ function panels() {
   syncBoard()
   $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
   syncArrange()
+  syncTypeDialog()
 }
 
 function svgEl(name, attrs) {
@@ -6092,7 +6383,7 @@ function geometryBounds(layer, node, art) {
   }
   if (layer.kind === 'path') {
     const matrix = world.translate(layer.x, layer.y).scale(...pathScale(layer))
-    if (matrix.b !== 0 || matrix.c !== 0) {
+    if (!layer.typography && (matrix.b !== 0 || matrix.c !== 0)) {
       // Transform the path itself before measuring so rotating its bounds cannot inflate them.
       const d = segmentsOf(layer.d).map(({command, points}) => command + points.map(([x, y]) => {
         const point = matrix.transformPoint({x, y})
@@ -6220,18 +6511,25 @@ function drawPathOverlay() {
     hints.hidden = true
     return
   }
+  if (supportsType() && tool === 'text') {
+    overlay.replaceChildren()
+    hints.hidden = false
+    hints.textContent = 'Click to place text · Enter places text at the artboard center'
+    return
+  }
   if (mode !== 'draw') {
     overlay.replaceChildren()
     hints.hidden = true
     return
   }
   const selectedLayer = displayedLayer()
-  const pointEditing = tool === 'direct' && selectedLayer?.kind === 'path'
+  const pointEditing = tool === 'direct' && selectedLayer?.kind === 'path' && !selectedLayer.typography
     && (selectedLayer.visible || groups.get(parents.get(selectedLayer.id))?.clip === selectedLayer.id)
   hints.hidden = tool !== 'pen' && tool !== 'direct'
   if (!hints.hidden) hints.textContent = tool === 'pen'
     ? 'Click to add anchors · Drag to curve · Enter to finish · Esc to cancel'
-    : !pointEditing ? 'Select a path to edit anchors and handles'
+    : selectedLayer?.typography ? 'Outline the text to edit its vector points'
+      : !pointEditing ? 'Select a path to edit anchors and handles'
       : selectedLayer.locked ? 'Unlock this path to edit its points' : 'Drag an anchor or handle'
   if (tool !== 'pen' && !pointEditing) { overlay.replaceChildren(); return }
   const board = activeBoard()
@@ -6311,6 +6609,11 @@ function draw() {
   if (mode === 'sculpt') { loadSculptGeometry(); return }
   if (mode === 'audio' || mode === 'docs') return
   updatePhotoBrushUI()
+  if (supportsType() && tool === 'text') {
+    $('#stage').tabIndex = 0
+    $('#stage').setAttribute('aria-label', 'Text placement canvas')
+    $('#stage').setAttribute('aria-describedby', 'tool-hint')
+  }
   const board = activeBoard()
   const {width, height} = board
   const art = $('#art'), sheet = $('#sheet'), box = $('#box')
@@ -6359,7 +6662,7 @@ function draw() {
     art.append(reveal)
   }
   box.hidden = mode === 'canvas' || mode === 'video' || grouping && supportsArrange() || !bounds || (!focusedGroup && !layer?.visible && !mask) || tool === 'pen'
-    || (tool === 'direct' && layer?.kind === 'path') || (!target && !drag?.creating)
+    || tool === 'text' || (tool === 'direct' && layer?.kind === 'path' && !layer.typography) || (!target && !drag?.creating)
   selectionFrame = null
   if (!box.hidden) {
     let geometry = layer ? [layer.x, layer.y, layer.width, layer.height] : [0, 0, 0, 0]
@@ -7149,6 +7452,10 @@ function layerChange(action) {
 function focusLeaf(id) {
   if (busy || drag || pen) return
   focusedGroup = null
+  if (layers.get(id)?.typography) {
+    if (mode === 'canvas') tab = 'type'
+    else if (mode === 'draw') tab = 'design'
+  }
   if (id !== doc.selection) apply([{op: 'select', id}])
   else { panels(); draw() }
 }
@@ -7370,6 +7677,11 @@ function cliCommands(cli, filePath, shell) {
   const commandFor = (workspace, verb, path, ...args) => [powershell ? '&' : '', quote(cli), workspace, verb, quote(path),
     ...args.map(quote)].filter(Boolean).join(' ')
   const command = (verb, ...args) => commandFor(mode, verb, filePath, ...args)
+  const board = activeBoard()
+  const typeExamples = supportsType() ? [
+    command('add-text', uniqueLayerId('text'), '--text', 'Sample text', '--font-file', 'your-font.ttf',
+      '--x', String(board.x + 12), '--y', String(board.y + 12), '--if-revision', String(doc.revision)),
+  ] : []
   const render = command('render', pngFilename(), ...(doc.artboards ? ['--board', activeBoard().id] : []),
     '--scale', '1', ...(mode === 'video' && doc.timeline ? ['--frame', String(videoFrame)] : []))
   const jpeg = jpegSettings()
@@ -7449,6 +7761,7 @@ function cliCommands(cli, filePath, shell) {
     const id = activeBoard().id
     return [
       command('boards'),
+      ...typeExamples,
       command('fit-board', id, ...(savedFitSelection() ? ['--target', '@selection'] : []), '--if-revision', String(doc.revision)),
       command('export', '-', '--board', id),
       render,
@@ -7479,6 +7792,7 @@ function cliCommands(cli, filePath, shell) {
   return [
     command('inspect'),
     command('selection'),
+    ...typeExamples,
     ...(project.demo ? [command('select', 'sun')] : []),
     ...(project.demo || doc.selection ? [
       command('set', '@selection', '--fill', '#F6B942'),
@@ -7496,6 +7810,7 @@ async function setup() {
     const defaultShell = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(cli) ? 'powershell' : 'posix'
     guide.innerHTML = `<div class="between"><h2 id="guide-heading">CLI setup</h2>${button('close', 'x', 'Close')}</div>
       ${mode === 'video' && doc.timeline ? '<p>Animation and numbered sequence examples use an inclusive zero-based range. The sequence writes to a new directory.</p>' : ''}
+      ${supportsType() ? '<p>Replace <code>your-font.ttf</code> with a static TrueType font you have permission to embed.</p>' : ''}
       ${mode === 'audio' ? '<p>Use a 16-bit, 24-bit or 32-bit float WAV as <code>source.wav</code>. Positions use zero-based sample frames. Bounce writes the stereo mix to a new WAV.</p>' : ''}
       ${mode === 'photo' ? '<p>Use your JPEG or PNG filename in place of <code>source.jpg</code>. Import creates a project. Place adds a raster layer at the active artboard origin. JPEG orientation is applied and metadata is omitted. CMYK, YCCK and embedded color profiles are unsupported. Export PNG, JPEG or layered ORA.</p>' : ''}
       ${mode === 'sculpt' ? '<p>Import opens an OBJ in a new project. Place adds one mesh to this project. Export writes a triangulated OBJ to a new file.</p>' : ''}
@@ -7521,7 +7836,7 @@ async function setup() {
 }
 
 function setTool(value) {
-  if (drag || mode === 'canvas' && !['hand', 'zoom'].includes(value)
+  if (drag || mode === 'canvas' && !['hand', 'zoom', 'text'].includes(value)
     || mode === 'video' && !['select', 'hand', 'zoom'].includes(value)
     || mode === 'photo' && !['select', 'hand', 'zoom', 'brush', 'eraser', 'clone'].includes(value)) return
   if (value !== 'pen') pen = null
@@ -7557,6 +7872,14 @@ document.addEventListener('click', async event => {
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
+  else if (action === 'type-edit') {
+    const layer = displayedLayer()
+    if (layer?.typography) openTypeEditor(null, layer, control)
+  }
+  else if (action === 'type-outline') openTypeOutline(displayedLayer(), control)
+  else if (action === 'type-review') reviewTypeDraft()
+  else if (action === 'type-cancel' && !typeWorking) $('#type-editor').close()
+  else if (action === 'type-cancel-outline' && !typeWorking) $('#type-outline').close()
   else if (action === 'photo-new-layer') openNewRaster(control)
   else if (action === 'clone-source') toggleCloneSampling()
   else if (control.id === 'photo-export-svg') $('#photo-export-menu').hidePopover()
@@ -7628,7 +7951,8 @@ document.addEventListener('click', async event => {
   else if (action === 'tool') {
     const focused = document.activeElement === control
     setTool(value)
-    if (focused) $(`.tools [data-action="tool:${CSS.escape(value)}"]`)?.focus({preventScroll: true})
+    if (value === 'text' && supportsType()) $('#stage').focus({preventScroll: true})
+    else if (focused) $(`.tools [data-action="tool:${CSS.escape(value)}"]`)?.focus({preventScroll: true})
   }
   else if (action === 'grid' || action === 'bounds') {
     if (action === 'grid') grid = !grid
@@ -7748,6 +8072,13 @@ document.addEventListener('keydown', event => {
     toggleCloneSampling()
     return
   }
+  if (supportsType() && tool === 'text' && event.target.id === 'stage' && key === 'enter'
+    && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault()
+    const board = activeBoard()
+    openTypeEditor({x: board.x + board.width / 2, y: board.y + board.height / 2})
+    return
+  }
   if (photoBrushKey(event, key)) return
   const primary = event.ctrlKey || event.metaKey
   const layerAction = !event.shiftKey && (
@@ -7776,6 +8107,7 @@ document.addEventListener('keydown', event => {
   }
   let action = {v: 'tool:select', a: 'tool:direct', p: 'tool:pen', h: 'tool:hand', r: 'tool:rectangle', e: 'tool:ellipse', z: 'tool:zoom',
     g: 'grid', b: 'bounds', '0': 'fit', '+': 'plus', '-': 'minus'}[key]
+  if (supportsType() && key === 't') action = 'tool:text'
   if (mode === 'photo') action = {p: 'tool:brush', e: 'tool:eraser', s: 'tool:clone'}[key] ?? action
   if (event.ctrlKey || event.metaKey) action = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : undefined
   if (!event.altKey && action) {
@@ -7870,6 +8202,23 @@ function endHandle(commit) {
 document.addEventListener('pointerdown', event => {
   const stage = event.target.closest('#stage'), sheet = event.target.closest('#sheet')
   if (!doc || !stage || busy || drag || event.button !== 0 || event.target.closest('.tools')) return
+  if (supportsType() && tool === 'text') {
+    if (sheet) {
+      const node = event.target.closest('[data-layer]')
+      const layer = node && layers.get(node.dataset.layer)
+      const screen = $('#art').getScreenCTM()
+      const point = screen && new DOMPoint(event.clientX, event.clientY).matrixTransform(screen.inverse())
+      if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
+        event.preventDefault()
+        if (layer?.typography) openTypeEditor(null, layer, stage)
+        else {
+          const snap = value => Math.abs(value - Math.round(value)) <= .00005 ? Math.round(value) : value
+          openTypeEditor({x: snap(point.x), y: snap(point.y)}, null, stage)
+        }
+      }
+    }
+    return
+  }
   if (isPhotoBrush()) {
     if (sheet) startPhotoStroke(event, stage)
     return

@@ -18,6 +18,7 @@ use crate::{
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     raster::{AssetRecord, Assets, Placement},
     sculpt::{MeshPool, MeshRecord, ObjPlacement, SculptRenderOptions, TexturePlacement},
+    typography::{FontPool, FontRecord, LayoutValidation, MAX_LAYOUT_WORK},
 };
 
 /// Maximum input or persisted project size, including undo and redo history.
@@ -421,6 +422,8 @@ struct StoredProjectData {
     audio_assets: Vec<WaveRecord>,
     #[serde(default)]
     mesh_assets: Vec<MeshRecord>,
+    #[serde(default)]
+    font_assets: Vec<FontRecord>,
 }
 
 #[derive(Serialize)]
@@ -436,6 +439,8 @@ struct StoredProjectView<'a> {
     audio_assets: &'a WavePool,
     #[serde(skip_serializing_if = "MeshPool::is_empty")]
     mesh_assets: &'a MeshPool,
+    #[serde(skip_serializing_if = "FontPool::is_empty")]
+    font_assets: &'a FontPool,
 }
 
 impl StoredProjectData {
@@ -448,9 +453,18 @@ impl StoredProjectData {
             WavePool::from_records(self.audio_assets).map_err(ProjectError::InvalidDocument)?;
         let mesh_assets =
             MeshPool::from_records(self.mesh_assets).map_err(ProjectError::InvalidDocument)?;
-        let load_document = |document: DocumentData| {
+        let font_assets =
+            FontPool::from_records(self.font_assets).map_err(ProjectError::InvalidDocument)?;
+        let mut typography = LayoutValidation::default();
+        let mut load_document = |document: DocumentData| {
             document
-                .with_assets(&assets, &audio_assets, &mesh_assets)
+                .with_assets(
+                    &assets,
+                    &audio_assets,
+                    &mesh_assets,
+                    &font_assets,
+                    &mut typography,
+                )
                 .map_err(ProjectError::InvalidDocument)
         };
         Ok(StoredProject {
@@ -460,7 +474,7 @@ impl StoredProjectData {
             past: self
                 .past
                 .into_iter()
-                .map(load_document)
+                .map(&mut load_document)
                 .collect::<Result<_, _>>()?,
             future: self
                 .future
@@ -690,11 +704,20 @@ impl StoredProject {
         assets
     }
 
+    fn collect_font_assets(&self) -> FontPool {
+        let mut assets = self.document.font_assets.clone();
+        for snapshot in self.past.iter().chain(&self.future) {
+            assets.merge(&snapshot.font_assets);
+        }
+        assets
+    }
+
     fn view<'a>(
         &'a self,
         assets: &'a Assets,
         audio_assets: &'a WavePool,
         mesh_assets: &'a MeshPool,
+        font_assets: &'a FontPool,
     ) -> StoredProjectView<'a> {
         StoredProjectView {
             format: self.format,
@@ -713,6 +736,7 @@ impl StoredProject {
             assets,
             audio_assets,
             mesh_assets,
+            font_assets,
         }
     }
 
@@ -728,6 +752,7 @@ impl StoredProject {
                 &Assets::default(),
                 &WavePool::default(),
                 &MeshPool::default(),
+                &FontPool::default(),
             ),
         )
         .map_err(ProjectError::InvalidProject)?;
@@ -735,15 +760,31 @@ impl StoredProject {
             let assets = self.collect_assets();
             let audio_assets = self.collect_audio_assets();
             let mesh_assets = self.collect_mesh_assets();
+            let font_assets = self.collect_font_assets();
             if assets.within_limits()
+                && font_assets.within_limits()
+                && self.document.typography_work()
+                    + self
+                        .past
+                        .iter()
+                        .chain(&self.future)
+                        .map(Document::typography_work)
+                        .sum::<usize>()
+                    <= MAX_LAYOUT_WORK
                 && size.0
                     + assets.field_bytes()
                     + audio_assets.field_bytes()
                     + mesh_assets.field_bytes()
+                    + font_assets.field_bytes()
                     <= limit
             {
-                return serde_json::to_vec(&self.view(&assets, &audio_assets, &mesh_assets))
-                    .map_err(ProjectError::InvalidProject);
+                return serde_json::to_vec(&self.view(
+                    &assets,
+                    &audio_assets,
+                    &mesh_assets,
+                    &font_assets,
+                ))
+                .map_err(ProjectError::InvalidProject);
             }
 
             // Compact JSON removes the entry and, when another entry remains, a comma.
@@ -767,6 +808,7 @@ impl Serialize for StoredProject {
             &self.collect_assets(),
             &self.collect_audio_assets(),
             &self.collect_mesh_assets(),
+            &self.collect_font_assets(),
         )
         .serialize(serializer)
     }
@@ -1810,6 +1852,7 @@ mod tests {
             &Assets::default(),
             &WavePool::default(),
             &MeshPool::default(),
+            &FontPool::default(),
         ))
         .unwrap();
         assert_eq!(
@@ -1857,6 +1900,7 @@ mod tests {
             &Assets::default(),
             &WavePool::default(),
             &MeshPool::default(),
+            &FontPool::default(),
         ))
         .unwrap();
         assert_eq!(

@@ -172,6 +172,13 @@ pub(super) fn help() -> Value {
             "gradient_fill":crate::gradient_help(),
             "stroke_style":crate::stroke_style_help()
         },
+        "type_edits":{
+            "route":"POST [PROJECT_PREFIX]/apply",
+            "capabilities":crate::typography_cli::capabilities(),
+            "add_example":{"op":"add_text","id":"heading","text":"Tide charts","font":"EXISTING_FONT_ID","x":16,"y":24},
+            "set_example":{"op":"set_text","id":"heading","size":48},
+            "outline_example":{"op":"outline_text","id":"heading"}
+        },
         "arrangement_edits":{
             "route":"POST [PROJECT_PREFIX]/apply",
             "align_example":{"op":"align","ids":["one","two"],"horizontal":"left"},

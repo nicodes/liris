@@ -908,3 +908,25 @@ dialog button{background:#ffffff0d}
 .clone-marker-edge{stroke:#232129;stroke-width:3}
 .clone-marker-line{stroke:#9df3e7;stroke-width:1.5}
 #clone-keyboard-help{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+:is(#type-editor,#type-outline){width:min(408px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:16px 18px}
+#type-form{display:grid;gap:8px}
+#type-form h2,#type-outline h2{font-size:17px}
+.type-label{font-weight:600}
+#type-content{width:100%;min-height:86px;resize:vertical;padding:8px 9px;background:#1a1920;color:#f3edf7;border:1px solid #4a4754;border-radius:6px;
+  font:14px/1.45 Inter,sans-serif}
+.type-fields{display:grid;grid-template-columns:minmax(100px,1fr) minmax(0,1.65fr);gap:6px 9px;align-items:center;font-size:12px}
+.type-fields :is(select,input){width:100%;min-width:0;padding:5px 7px;background:#1a1920;color:#f3edf7;border:1px solid #4a4754;border-radius:5px;
+  font:inherit}
+.type-fields input[type="file"]{font-size:11px}
+.type-fields input[type="file"]::file-selector-button{font:inherit;color:#f3edf7;background:#403852;border:0;border-radius:3px;padding:3px 5px;margin-right:5px}
+:is(#type-editor,#type-outline) .type-actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:4px}
+:is(#type-editor,#type-outline) .cta{background:#8561f5;color:white}
+:is(#type-editor,#type-outline) p{font-size:11px;line-height:1.45;margin:3px 0}
+#type-error,#type-outline-error{color:#ffbfb2}
+.type-inspector{display:grid;gap:7px}
+.type-inspector .type-actions{display:flex;flex-wrap:wrap;gap:5px}
+.type-inspector button{padding:5px 7px;font-size:11px}
+.type-inspector button:not(.cta){background:var(--input)}
+.type-sample{max-height:60px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:6px 7px;background:var(--input);border-radius:4px;line-height:1.35}
+#sheet[data-tool="text"],#sheet[data-tool="text"] [data-layer],#sheet[data-tool="text"] g{cursor:text}
+#type-saved{max-height:76px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:6px 8px;background:#17151c;border-radius:4px}

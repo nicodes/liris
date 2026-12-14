@@ -1,0 +1,610 @@
+use std::{collections::HashMap, fmt::Write};
+
+use harfrust::{Buffer, ShapeOptions, ShaperFont, shape};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use skrifa::{
+    FontRef, GlyphId, MetadataProvider,
+    instance::{LocationRef, Size},
+    outline::{DrawSettings, OutlinePen},
+};
+
+use super::{
+    Blend, Document, FillRule, Layer, PathData, Shape, StrokeStyle, default_stroke,
+    default_stroke_width, present,
+};
+
+mod glyf_limits;
+mod pool;
+pub(crate) use pool::{FontPool, FontRecord};
+
+/// Maximum size of an embedded static TrueType outline font.
+pub const FONT_IMPORT_MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TEXT_SCALARS: usize = 1024;
+const MAX_TEXT_LINES: usize = 64;
+const MAX_GLYPHS: usize = 4096;
+const MAX_SEGMENTS: usize = 32_768;
+const MAX_OUTLINE_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_LAYOUT_WORK: usize = 1_000_000;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Typography {
+    text: String,
+    font: String,
+    family: String,
+    style: String,
+    size: f64,
+    tracking: f64,
+    leading: f64,
+    align: Align,
+    #[serde(skip)]
+    work: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AddText {
+    pub(super) id: String,
+    text: String,
+    #[serde(default, deserialize_with = "present")]
+    font_data: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    font: Option<String>,
+    x: f64,
+    y: f64,
+    #[serde(default = "default_size")]
+    size: f64,
+    #[serde(default)]
+    tracking: f64,
+    #[serde(default = "default_leading")]
+    leading: f64,
+    #[serde(default)]
+    align: Align,
+    #[serde(default = "default_fill")]
+    fill: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SetText {
+    pub(super) id: String,
+    #[serde(default, deserialize_with = "present")]
+    text: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    font_data: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    font: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    size: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    tracking: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    leading: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    align: Option<Align>,
+}
+
+fn default_size() -> f64 {
+    32.0
+}
+
+fn default_leading() -> f64 {
+    1.2
+}
+
+fn default_fill() -> String {
+    "#000000".into()
+}
+
+impl Typography {
+    fn validate(&self) -> Result<(), String> {
+        if !(0.1..=1296.0).contains(&self.size) {
+            return Err("text size must be finite and between 0.1 and 1296 pixels".into());
+        }
+        if !(-500.0..=5000.0).contains(&self.tracking) {
+            return Err("text tracking must be finite and between -500 and 5000".into());
+        }
+        if !(0.5..=10.0).contains(&self.leading) {
+            return Err("text leading must be finite and between 0.5 and 10".into());
+        }
+        if self.text.len() > 4 * MAX_TEXT_SCALARS
+            || self.text.chars().count() > MAX_TEXT_SCALARS
+            || self.text.split('\n').count() > MAX_TEXT_LINES
+            || self.text.chars().any(|ch| ch.is_control() && ch != '\n')
+        {
+            return Err(format!(
+                "text supports at most {MAX_TEXT_SCALARS} Unicode scalars and {MAX_TEXT_LINES} LF-separated lines without control characters"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct LayoutValidation {
+    seen: HashMap<[u8; 32], usize>,
+    work: usize,
+}
+
+impl LayoutValidation {
+    pub(super) fn validate(
+        &mut self,
+        layers: &mut [Layer],
+        fonts: &FontPool,
+    ) -> Result<(), String> {
+        for layer in layers {
+            let Some(text) = &mut layer.typography else {
+                continue;
+            };
+            if !matches!(layer.kind, Shape::Path) {
+                return Err("editable text must use a path layer".into());
+            }
+            let path = layer
+                .d
+                .as_ref()
+                .ok_or("text layer is missing its outlines")?;
+            let width = layer
+                .view_width
+                .ok_or("text layer is missing its logical width")?;
+            let height = layer
+                .view_height
+                .ok_or("text layer is missing its logical height")?;
+            let mut key = Sha256::new();
+            key.update(serde_json::to_vec(text).map_err(|error| error.to_string())?);
+            key.update(width.to_le_bytes());
+            key.update(height.to_le_bytes());
+            key.update(path.as_str());
+            let key = key.finalize().into();
+            if let Some(&work) = self.seen.get(&key) {
+                text.work = work;
+            } else {
+                let before = self.work;
+                let layout = Layout::new(text, fonts, &mut self.work)?;
+                if layout.width != width
+                    || layout.height != height
+                    || layout.path.as_str() != path.as_str()
+                {
+                    return Err(format!(
+                        "text layer {:?} does not match its font outlines",
+                        layer.id
+                    ));
+                }
+                text.work = self.work - before;
+                self.seen.insert(key, text.work);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn pay(work: &mut usize, amount: usize) -> Result<(), String> {
+    *work = work.saturating_add(amount);
+    if *work > MAX_LAYOUT_WORK {
+        return Err("text shaping exceeds the layout work limit".into());
+    }
+    Ok(())
+}
+
+struct Glyph {
+    id: GlyphId,
+    x: f64,
+    y: f64,
+}
+
+struct Line {
+    width: f64,
+    glyphs: Vec<Glyph>,
+}
+
+struct Layout {
+    width: f64,
+    height: f64,
+    path: PathData,
+}
+
+impl Layout {
+    fn new(text: &Typography, fonts: &FontPool, work: &mut usize) -> Result<Self, String> {
+        text.validate()?;
+        pay(work, text.text.len())?;
+        let font = fonts.get(&text.font)?;
+        let face = FontRef::new(&font.bytes).map_err(|_| "cannot parse embedded font")?;
+        let location = LocationRef::default();
+        let metrics = face.metrics(Size::unscaled(), location);
+        let scale = text.size / f64::from(metrics.units_per_em);
+        let baseline = f64::from(metrics.ascent) * scale;
+        let line_height = (f64::from(metrics.ascent) - f64::from(metrics.descent)) * scale;
+        let shaper = ShaperFont::new(&font.shaper);
+        let outlines = face.outline_glyphs();
+        if !scale.is_finite() || scale <= 0.0 || line_height <= 0.0 {
+            return Err("font has invalid text metrics".into());
+        }
+        let tracking = text.tracking * text.size / 1000.0;
+        let mut lines = Vec::new();
+        let mut total = 0;
+        for content in text.text.split('\n') {
+            let mut buffer = Buffer::new();
+            if content.is_empty() {
+                lines.push(Line {
+                    width: 0.0,
+                    glyphs: Vec::new(),
+                });
+                continue;
+            }
+            buffer.push_str(content);
+            buffer.guess_segment_properties();
+            shape(&shaper, &mut buffer, ShapeOptions::new())
+                .map_err(|error| format!("cannot shape embedded font: {error}"))?;
+            total += buffer.len();
+            if total > MAX_GLYPHS {
+                return Err("text exceeds the shaped glyph limit".into());
+            }
+            let mut previous = None;
+            let mut x = 0.0;
+            let mut glyphs = Vec::with_capacity(buffer.len());
+            for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+                if info.glyph_id == 0 {
+                    return Err(format!(
+                        "embedded font is missing a glyph near {content:?} at byte {}",
+                        info.cluster
+                    ));
+                }
+                if previous.is_some_and(|cluster| cluster != info.cluster) {
+                    x += tracking;
+                }
+                glyphs.push(Glyph {
+                    id: GlyphId::new(info.glyph_id),
+                    x: x + f64::from(position.x_offset) * scale,
+                    y: f64::from(position.y_offset) * scale,
+                });
+                x += f64::from(position.x_advance) * scale;
+                previous = Some(info.cluster);
+            }
+            lines.push(Line {
+                width: x.max(0.0),
+                glyphs,
+            });
+        }
+        pay(work, total)?;
+        let width = lines
+            .iter()
+            .map(|line| line.width)
+            .fold(text.size / 1000.0, f64::max);
+        let height = line_height + (lines.len() - 1) as f64 * text.leading * text.size;
+        let mut outline = Outline {
+            scale,
+            ..Outline::default()
+        };
+        for (index, line) in lines.into_iter().enumerate() {
+            let shift = match text.align {
+                Align::Left => 0.0,
+                Align::Center => (width - line.width) * 0.5,
+                Align::Right => width - line.width,
+            };
+            for glyph in line.glyphs {
+                let glyph_work = font
+                    .glyph_work
+                    .get(glyph.id.to_u32() as usize)
+                    .ok_or("shaped glyph is out of bounds for the embedded font")?;
+                pay(work, *glyph_work)?;
+                outline.x = shift + glyph.x;
+                outline.y = baseline + index as f64 * text.leading * text.size - glyph.y;
+                let before = outline.segments;
+                let glyph = outlines
+                    .get(glyph.id)
+                    .ok_or("font glyph has no readable outline")?;
+                glyph
+                    .draw(
+                        DrawSettings::unhinted(Size::unscaled(), location),
+                        &mut outline,
+                    )
+                    .map_err(|error| format!("font contains a malformed glyph outline: {error}"))?;
+                if outline.segments > MAX_SEGMENTS
+                    || outline.path.len() > MAX_OUTLINE_BYTES
+                    || outline.invalid
+                {
+                    return Err("text outline is too complex or outside the numeric range".into());
+                }
+                pay(work, outline.segments - before)?;
+            }
+        }
+        if outline.segments == 0 || !outline.drawable {
+            return Err("text must contain a visible glyph".into());
+        }
+        Ok(Self {
+            width,
+            height,
+            path: PathData::try_from(outline.path)?,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Outline {
+    path: String,
+    segments: usize,
+    scale: f64,
+    x: f64,
+    y: f64,
+    invalid: bool,
+    drawable: bool,
+}
+
+impl Outline {
+    fn command(&mut self, command: char, points: &[(f32, f32)]) {
+        self.segments = self.segments.saturating_add(1);
+        if self.segments > MAX_SEGMENTS || self.path.len() > MAX_OUTLINE_BYTES || self.invalid {
+            return;
+        }
+        self.path.push(command);
+        for &(x, y) in points {
+            if !x.is_finite() || !y.is_finite() || x.abs() > 1e8 || y.abs() > 1e8 {
+                self.invalid = true;
+                return;
+            }
+            let x = f64::from(x).mul_add(self.scale, self.x);
+            let y = f64::from(-y).mul_add(self.scale, self.y);
+            write!(self.path, "{x:.6} {y:.6} ").expect("String write");
+        }
+        self.drawable |= matches!(command, 'L' | 'Q' | 'C');
+    }
+}
+
+impl OutlinePen for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.command('M', &[(x, y)]);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.command('L', &[(x, y)]);
+    }
+    fn quad_to(&mut self, x: f32, y: f32, to_x: f32, to_y: f32) {
+        self.command('Q', &[(x, y), (to_x, to_y)]);
+    }
+    fn curve_to(&mut self, x: f32, y: f32, bx: f32, by: f32, to_x: f32, to_y: f32) {
+        self.command('C', &[(x, y), (bx, by), (to_x, to_y)]);
+    }
+    fn close(&mut self) {
+        self.command('Z', &[]);
+    }
+}
+
+impl Document {
+    pub(super) fn typography_work(&self) -> usize {
+        self.layers
+            .iter()
+            .filter_map(|layer| layer.typography.as_ref())
+            .map(|text| text.work)
+            .sum()
+    }
+
+    pub(super) fn validate_typography_budget(&self) -> Result<(), String> {
+        if self.typography_work() > MAX_LAYOUT_WORK {
+            return Err("document exceeds the text layout work limit".into());
+        }
+        Ok(())
+    }
+
+    fn typography_font(
+        &mut self,
+        data: Option<String>,
+        font: Option<String>,
+    ) -> Result<Option<String>, String> {
+        match (data, font) {
+            (Some(data), None) => self.font_assets.add_base64(&data).map(Some),
+            (None, Some(font)) => {
+                self.font_assets.get(&font)?;
+                Ok(Some(font))
+            }
+            (None, None) => Ok(None),
+            _ => Err("provide font_data or font, exclusively".into()),
+        }
+    }
+
+    pub(super) fn add_text(&mut self, args: AddText, work: &mut usize) -> Result<(), String> {
+        let font = self
+            .typography_font(args.font_data, args.font)?
+            .ok_or("add_text requires font_data or font")?;
+        let embedded = self.font_assets.get(&font)?;
+        let mut typography = Typography {
+            text: args.text,
+            font,
+            family: embedded.family.clone(),
+            style: embedded.style.clone(),
+            size: args.size,
+            tracking: args.tracking,
+            leading: args.leading,
+            align: args.align,
+            work: 0,
+        };
+        let before = *work;
+        let layout = Layout::new(&typography, &self.font_assets, work)?;
+        typography.work = *work - before;
+        let id = args.id;
+        self.append(Layer {
+            kind: Shape::Path,
+            id: id.clone(),
+            name: None,
+            blend: Blend::Normal,
+            x: args.x,
+            y: args.y,
+            width: layout.width,
+            height: layout.height,
+            fill: args.fill,
+            gradient: None,
+            fill_rule: FillRule::Nonzero,
+            stroke: default_stroke(),
+            stroke_width: default_stroke_width(),
+            stroke_style: StrokeStyle::default(),
+            d: Some(layout.path),
+            view_width: Some(layout.width),
+            view_height: Some(layout.height),
+            raster: None,
+            typography: Some(typography),
+            transform: None,
+            opacity: 1.0,
+            visible: true,
+            locked: false,
+            keyframes: Vec::new(),
+        })?;
+        self.selection = Some(id);
+        Ok(())
+    }
+
+    pub(super) fn set_text(&mut self, args: SetText, work: &mut usize) -> Result<(), String> {
+        let index = self.unlocked_index(&args.id)?;
+        let mut text = self.layers[index]
+            .typography
+            .clone()
+            .ok_or_else(|| format!("layer {:?} is not editable text", args.id))?;
+        if args.font.is_none()
+            && args.font_data.is_none()
+            && args.text.is_none()
+            && args.size.is_none()
+            && args.tracking.is_none()
+            && args.leading.is_none()
+            && args.align.is_none()
+        {
+            return Err("set_text requires at least one edited field".into());
+        }
+        if let Some(font) = self.typography_font(args.font_data, args.font)? {
+            let embedded = self.font_assets.get(&font)?;
+            text.font = font;
+            text.family.clone_from(&embedded.family);
+            text.style.clone_from(&embedded.style);
+        }
+        if let Some(value) = args.text {
+            text.text = value;
+        }
+        if let Some(value) = args.size {
+            text.size = value;
+        }
+        if let Some(value) = args.tracking {
+            text.tracking = value;
+        }
+        if let Some(value) = args.leading {
+            text.leading = value;
+        }
+        if let Some(value) = args.align {
+            text.align = value;
+        }
+        let before = *work;
+        let layout = Layout::new(&text, &self.font_assets, work)?;
+        text.work = *work - before;
+        let layer = &mut self.layers[index];
+        layer.width = layout.width * (layer.width / layer.view_width.expect("validated path"));
+        layer.height = layout.height * (layer.height / layer.view_height.expect("validated path"));
+        layer.view_width = Some(layout.width);
+        layer.view_height = Some(layout.height);
+        layer.d = Some(layout.path);
+        layer.typography = Some(text);
+        layer.validate()
+    }
+
+    pub(super) fn outline_text(&mut self, id: &str) -> Result<(), String> {
+        let index = self.unlocked_index(id)?;
+        if self.layers[index].typography.take().is_none() {
+            return Err(format!("layer {id:?} is not editable text"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/synthetic_font.rs"]
+mod font_fixture;
+
+#[cfg(test)]
+mod tests {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde_json::json;
+
+    use super::*;
+
+    fn add(id: &str, text: &str) -> serde_json::Value {
+        json!({
+            "op":"add_text","id":id,"text":text,"x":12,"y":24,"size":40,
+            "font_data":STANDARD.encode(font_fixture::synthetic_ttf())
+        })
+    }
+
+    #[test]
+    fn wraps_explicit_lines_preserves_resize_and_accepts_editable_font_references() {
+        let mut doc = Document::new(150, 150).unwrap();
+        doc.edit(&[add("label", "A\nBA")]).unwrap();
+        let state = doc.inspect();
+        let layer = &state["layers"][0];
+        assert_eq!(layer["view_width"], 52.0);
+        assert_eq!(layer["view_height"], 88.0);
+        assert_eq!(layer["typography"]["family"], "Liris Fixture");
+        assert!(state.get("font_assets").is_none());
+        let digest = layer["typography"]["font"].as_str().unwrap();
+        doc.edit(&[
+            json!({"op":"set","id":"label","width":104,"height":44,"fill":"#ff5500"}),
+            json!({"op":"transform","id":"label","matrix":[1,0,0,1,3,-1]}),
+            json!({"op":"set_text","id":"@selection","text":"B","align":"right","tracking":150}),
+            json!({"op":"add_text","id":"other","text":"AB","x":1,"y":1,"font":digest}),
+        ])
+        .unwrap();
+        let state = doc.inspect();
+        let label = &state["layers"][0];
+        assert_eq!(label["width"], 64.0);
+        assert_eq!(label["height"], 20.0);
+        assert_eq!(label["x"], 12.0);
+        assert_eq!(label["y"], 24.0);
+        assert_eq!(label["fill"], "#ff5500");
+        assert_eq!(label["transform"], json!([1.0, 0.0, 0.0, 1.0, 3.0, -1.0]));
+        let wire = serde_json::to_value(&doc).unwrap();
+        assert_eq!(wire["font_assets"].as_array().unwrap().len(), 1);
+        let reopened: Document = serde_json::from_value(wire).unwrap();
+        assert_eq!(reopened.inspect(), state);
+        assert_eq!(reopened.svg().unwrap(), doc.svg().unwrap());
+    }
+
+    #[test]
+    fn rejects_type_edits_with_invalid_glyphs_and_persisted_outline_mismatches() {
+        let mut doc = Document::new(150, 150).unwrap();
+        doc.edit(&[add("label", "AB")]).unwrap();
+        let state = doc.inspect();
+        for edit in [
+            json!({"op":"set_text","id":"label","text":"A🧭"}),
+            json!({"op":"set_text","id":"label","text":" \n "}),
+            json!({"op":"set_text","id":"label","text":"A\tB"}),
+            json!({"op":"set_text","id":"label","size":0.09}),
+            json!({"op":"set_text","id":"label","leading":null}),
+            json!({"op":"set_text","id":"label","font":"missing"}),
+            json!({"op":"set","id":"label","d":"M0 0 L1 1"}),
+            json!({"op":"move_point","id":"label","segment":0,"point":0,"x":0,"y":0}),
+        ] {
+            assert!(doc.edit(std::slice::from_ref(&edit)).is_err(), "{edit}");
+            assert_eq!(doc.inspect(), state);
+        }
+        let encoded = serde_json::to_value(&doc).unwrap();
+        for (field, bad) in [("d", json!("M0 0 L1 1")), ("view_width", json!(4.0))] {
+            let mut changed = encoded.clone();
+            changed["layers"][0][field] = bad;
+            assert!(serde_json::from_value::<Document>(changed).is_err());
+        }
+        let mut mutated = encoded;
+        mutated["layers"][0]["typography"]["text"] = json!("BAB");
+        assert!(serde_json::from_value::<Document>(mutated).is_err());
+        let svg = doc.svg().unwrap();
+        doc.edit(&[json!({"op":"outline_text","id":"@selection"})])
+            .unwrap();
+        assert_eq!(doc.svg().unwrap(), svg);
+        assert!(
+            serde_json::to_value(&doc)
+                .unwrap()
+                .get("font_assets")
+                .is_none()
+        );
+    }
+}

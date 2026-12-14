@@ -280,3 +280,6 @@ pub fn clone_png_row(colors: &[[u8; 4]]) -> Vec<u8> {
     writer.finish().unwrap();
     bytes
 }
+
+pub mod synthetic_font;
+pub use synthetic_font::synthetic_ttf;
