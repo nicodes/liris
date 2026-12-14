@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d8dc490ed0aa04bc1b6ef0146689626d8b28565f2274568e82f7fdece7f6eac8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7685943f23c51c55ef3c58aee86ae14aacf695fddec72b7540302a37cf4a05ad -->
 
 # Liris
 
@@ -1484,6 +1484,31 @@ liris docs inspect revised.json p-1
 The importer recognizes a `.docx` extension regardless of case. For a stream use `liris docs import revised.json - --format docx` with a fresh destination. Use `--format txt` to select plain text explicitly. Imported paragraphs get new IDs in document order.
 
 Imports accept DOCX packages up to 16 MiB with the main text in `word/document.xml`. The 1 MiB text and paragraph limits still apply. The reader checks expanded size and XML complexity and rejects unsupported content such as tables, pictures, tracked changes, external relationships and unknown paragraph styles. Only open a DOCX here for paragraph editing. Liris omits page layout and can drop unsupported run properties. Unsupported underline styles such as double or dotted are rejected.
+
+### Build and present slides
+
+Choose **Docs → Slides** to add a slide, choose its layout and edit the text. Save each draft before presenting. The preview shows your draft. **Present** uses the saved deck, skips hidden slides and keeps speaker notes off the screen. Use the arrow keys to move, Home and End to jump, and Escape to exit.
+
+```sh
+liris docs new trails.json
+liris docs add-slide trails.json intro --layout title --title 'Island trails' --body 'A walk along the coast'
+liris docs add-slide trails.json kit --layout two-column --title 'Packing list' --body 'Water and sunscreen' --secondary 'Wool socks and tea'
+liris docs set-slide trails.json kit --notes 'Ask about the weather' --if-revision 2
+liris docs duplicate-slide trails.json kit backup
+liris docs set-slide trails.json backup --title 'Extra supplies' --hidden true
+liris docs move-slide trails.json backup 1
+liris docs set-slide-theme trails.json midnight
+liris docs slides trails.json
+liris docs slides trails.json --visible --if-revision 7
+liris docs remove-slide trails.json backup --if-revision 7
+liris docs undo trails.json
+```
+
+A deck can share a project with text and sheets. Stable slide IDs are independent of paragraph and sheet IDs. New slides append unless you specify `--after ID`. Duplicates follow their source. A move uses the zero-based index in the final order.
+
+Choose `title`, `content`, `section`, `two-column`, `title-only` or `blank`. Changing layout keeps the text. The second column only appears in `two-column`. The whole deck uses one theme, either `paper`, `midnight` or `citrus`.
+
+`slides` returns the revision, theme and ordered slides. Use `--visible` to omit hidden slides and speaker notes. The native project and full inspection include both. A deck supports 512 slides and up to 4 MiB of text in total. Each title allows 1 KiB and each body, second column and notes field allows 64 KiB of UTF-8 text.
 
 ## Batch edits
 

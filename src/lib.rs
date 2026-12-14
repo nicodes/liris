@@ -80,7 +80,8 @@ pub use bounds::Bounds;
 pub use docs::{
     DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS, GRID_MAX_COLUMNS,
     GRID_MAX_DECIMALS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_STYLED_CELLS,
-    GRID_MAX_TOTAL_INPUT_BYTES, MergeFormat, TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
+    GRID_MAX_TOTAL_INPUT_BYTES, MAX_DECK_TEXT_BYTES, MAX_SLIDE_FIELD_BYTES, MAX_SLIDE_TITLE_BYTES,
+    MAX_SLIDES, MergeFormat, TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
 };
 use docs::{Docs, GridInput, Marks, ParagraphStyle, Run};
 use groups::{Group, Matrix};
@@ -626,6 +627,32 @@ enum Change {
         id: String,
         index: usize,
     },
+    AddSlide {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        after: Option<String>,
+        #[serde(flatten)]
+        patch: docs::SlidePatch,
+    },
+    SetSlide {
+        id: String,
+        #[serde(flatten)]
+        patch: docs::SlidePatch,
+    },
+    DuplicateSlide {
+        id: String,
+        new_id: String,
+    },
+    MoveSlide {
+        id: String,
+        index: usize,
+    },
+    RemoveSlide {
+        id: String,
+    },
+    SetSlideTheme {
+        theme: docs::SlideTheme,
+    },
     SetMesh(MeshPatch),
     RemoveMesh {},
     CreateTexture(sculpt::texture::CreateTexture),
@@ -978,6 +1005,12 @@ impl Change {
             | Self::FormatText { .. }
             | Self::RemoveParagraph { .. }
             | Self::MoveParagraph { .. }
+            | Self::AddSlide { .. }
+            | Self::SetSlide { .. }
+            | Self::DuplicateSlide { .. }
+            | Self::MoveSlide { .. }
+            | Self::RemoveSlide { .. }
+            | Self::SetSlideTheme { .. }
             | Self::SetMesh(..)
             | Self::RemoveMesh {}
             | Self::CreateTexture(_)
@@ -1642,6 +1675,13 @@ impl Document {
             )?,
             Change::RemoveParagraph { id } => self.remove_paragraph(&id)?,
             Change::MoveParagraph { id, index } => self.move_paragraph(&id, index)?,
+            Change::AddSlide { id, after, patch } => self.add_slide(id, patch, after.as_deref())?,
+            Change::SetSlide { id, patch } => self.set_slide(&id, patch)?,
+            Change::DuplicateSlide { id, new_id } => self.duplicate_slide(&id, new_id)?,
+            Change::MoveSlide { id, index } => self.move_slide(&id, index)?,
+            Change::RemoveSlide { id } => self.remove_slide(&id)?,
+            Change::SetSlideTheme { theme } => self.set_slide_theme(theme),
+
             Change::SetMesh(patch) => self.set_mesh(patch)?,
             Change::RemoveMesh {} => self.remove_mesh()?,
             Change::CreateTexture(args) => self.create_texture(args, processed_pixels)?,

@@ -14,11 +14,14 @@ pub use grid::{
 pub(crate) use grid::{FormatRange, Input as GridInput, SheetImport};
 pub use grid::{MergeFormat, XLSX_IMPORT_MAX_BYTES};
 mod inline;
+mod slides;
 pub use docx::DOCX_IMPORT_MAX_BYTES;
 use inline::{
     MAX_DOCS_RUNS, canonicalize, check_limit, deserialize_runs, format_runs, preserve_runs,
 };
 pub(crate) use inline::{Marks, Run};
+pub use slides::{MAX_DECK_TEXT_BYTES, MAX_SLIDE_FIELD_BYTES, MAX_SLIDE_TITLE_BYTES, MAX_SLIDES};
+pub(crate) use slides::{SlidePatch, SlideTheme};
 
 /// Maximum supported size of a plain text import, in bytes.
 pub const TXT_IMPORT_MAX_BYTES: usize = 1024 * 1024;
@@ -36,6 +39,12 @@ pub(super) struct Docs {
         skip_serializing_if = "Vec::is_empty"
     )]
     sheets: Vec<grid::Sheet>,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    deck: Option<slides::Deck>,
     #[serde(skip)]
     grid_cache: grid::GridCache,
     #[serde(skip)]
@@ -165,6 +174,9 @@ impl Docs {
             if !ids.insert(&paragraph.id) {
                 return Err(format!("duplicate paragraph ID {:?}", paragraph.id));
             }
+        }
+        if let Some(deck) = &self.deck {
+            deck.validate()?;
         }
         Ok(())
     }

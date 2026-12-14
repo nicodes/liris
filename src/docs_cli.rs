@@ -20,6 +20,13 @@ pub(super) const VERBS: &[&str] = &[
     "format-text",
     "move-paragraph",
     "remove-paragraph",
+    "slides",
+    "add-slide",
+    "set-slide",
+    "duplicate-slide",
+    "move-slide",
+    "remove-slide",
+    "set-slide-theme",
     "add-sheet",
     "rename-sheet",
     "remove-sheet",
@@ -544,4 +551,83 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     Ok(Some(
         json!({"revision":snapshot.revision,"output":target,"format":format,"bytes":bytes}),
     ))
+}
+
+pub(super) const SLIDE_LAYOUTS: &[&str] = &[
+    "title",
+    "content",
+    "section",
+    "two-column",
+    "title-only",
+    "blank",
+];
+pub(super) const SLIDE_THEMES: &[&str] = &["paper", "midnight", "citrus"];
+
+pub(super) fn slide_help() -> Value {
+    json!({
+        "state":"docs.deck",
+        "layouts":SLIDE_LAYOUTS, "themes":SLIDE_THEMES,
+        "defaults":{"layout":"content","theme":"paper"},
+        "limits":{"slides":liris::MAX_SLIDES,"title_utf8_bytes":liris::MAX_SLIDE_TITLE_BYTES,"body_utf8_bytes":liris::MAX_SLIDE_FIELD_BYTES,"secondary_utf8_bytes":liris::MAX_SLIDE_FIELD_BYTES,"notes_utf8_bytes":liris::MAX_SLIDE_FIELD_BYTES,"total_text_utf8_bytes":liris::MAX_DECK_TEXT_BYTES},
+        "order":"Add appends unless --after is given. Duplicate inserts after its source. Move takes a zero-based final index.",
+        "visible":"--visible excludes hidden slides and speaker notes.",
+        "example":{"op":"add_slide","id":"opening","layout":"title","title":"Morning light"}
+    })
+}
+
+pub(super) fn slide_change(verb: &str, args: &[String]) -> Result<Value> {
+    match (verb, args) {
+        ("duplicate-slide", [id, new_id]) => Ok(json!({"id":id,"new_id":new_id})),
+        ("move-slide", [id, index]) => Ok(
+            json!({"id":id,"index":decimal_offset(index).ok_or("Expected a zero-based slide index")?}),
+        ),
+        ("remove-slide", [id]) => Ok(json!({"id":id})),
+        ("set-slide-theme", [theme]) if SLIDE_THEMES.contains(&theme.as_str()) => {
+            Ok(json!({"theme":theme}))
+        }
+        ("add-slide" | "set-slide", [id, flags @ ..]) => {
+            if !flags.len().is_multiple_of(2) || (verb == "set-slide" && flags.is_empty()) {
+                return Err("Provide a value for each slide option".into());
+            }
+            let mut change = json!({"id":id});
+            for pair in flags.chunks_exact(2) {
+                let flag = pair[0].as_str();
+                let raw = pair[1].as_str();
+                let value = match flag {
+                    "--layout" if SLIDE_LAYOUTS.contains(&raw) => json!(raw),
+                    "--layout" => {
+                        return Err(format!(
+                            "Slide layout must be one of {}",
+                            SLIDE_LAYOUTS.join(", ")
+                        ));
+                    }
+                    "--title" | "--body" | "--secondary" | "--notes" => json!(raw),
+                    "--after" if verb == "add-slide" => json!(raw),
+                    "--hidden" => json!(
+                        raw.parse::<bool>()
+                            .map_err(|_| "--hidden requires true or false")?
+                    ),
+                    _ => return Err(format!("Unknown slide option {flag}")),
+                };
+                let key = &flag[2..];
+                if change.get(key).is_some() {
+                    return Err(format!("Duplicate slide option {flag}"));
+                }
+                change[key] = value;
+            }
+            Ok(change)
+        }
+        _ => Err(format!("Invalid arguments. Run liris docs {verb} --help")),
+    }
+}
+
+pub(super) fn slides(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let visible = match args {
+        [] => false,
+        [flag] if flag == "--visible" => true,
+        _ => return Err("Expected liris docs slides PROJECT [--visible]".into()),
+    };
+    let mut view = snapshot.document.slides(visible);
+    view["revision"] = json!(snapshot.revision);
+    Ok(view)
 }

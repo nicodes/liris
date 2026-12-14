@@ -14441,3 +14441,94 @@ fn canvas_palette_import_previews_and_updates_bound_colors_from_stdin() {
     canvas(&["undo", PROJECT]);
     assert_eq!(canvas(&["colors", PROJECT])["resolved"], before["resolved"]);
 }
+
+#[test]
+fn docs_slides_preserve_authored_text_and_guarded_history() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    assert_eq!(
+        docs(&["slides", PROJECT, "--if-revision", "0"]),
+        json!({"revision":0,"theme":"paper","slides":[]})
+    );
+    docs(&[
+        "add-slide",
+        PROJECT,
+        "intro",
+        "--layout",
+        "title",
+        "--title",
+        "Morning",
+        "--notes",
+        "--if-revision",
+    ]);
+    docs(&[
+        "add-slide",
+        PROJECT,
+        "appendix",
+        "--hidden",
+        "true",
+        "--body",
+        "Details",
+        "--after",
+        "intro",
+        "--if-revision",
+        "1",
+    ]);
+    docs(&["duplicate-slide", PROJECT, "intro", "copy"]);
+    docs(&["move-slide", PROJECT, "appendix", "0"]);
+    docs(&[
+        "set-slide",
+        PROJECT,
+        "copy",
+        "--layout",
+        "two-column",
+        "--secondary",
+        "More",
+    ]);
+    docs(&["set-slide-theme", PROJECT, "midnight"]);
+    let full = docs(&["slides", PROJECT]);
+    assert_eq!(full["theme"], "midnight");
+    assert_eq!(full["slides"][0]["id"], "appendix");
+    assert_eq!(full["slides"][1]["notes"], "--if-revision");
+    assert_eq!(full["slides"][2]["secondary"], "More");
+    let visible = docs(&["slides", PROJECT, "--visible", "--if-revision", "6"]);
+    assert_eq!(visible["revision"], 6);
+    assert!(
+        docs(&["describe", "slides"])["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option["name"] == "--if-revision")
+    );
+    assert_eq!(visible["slides"].as_array().unwrap().len(), 2);
+    assert!(visible["slides"][0].get("notes").is_none());
+    for args in [
+        vec!["slides", PROJECT, "--visible", "--if-revision", "5"],
+        vec![
+            "set-slide",
+            PROJECT,
+            "copy",
+            "--title",
+            "Stale",
+            "--if-revision",
+            "0",
+        ],
+        vec!["set-slide", PROJECT, "copy", "--after", "appendix"],
+        vec!["move-slide", PROJECT, "copy", "-1"],
+        vec!["set-slide-theme", PROJECT, "invalid"],
+    ] {
+        workspace.workspace_fails("docs", &args);
+    }
+    assert_eq!(docs(&["slides", PROJECT]), full);
+    docs(&["remove-slide", PROJECT, "intro"]);
+    assert_eq!(
+        docs(&["slides", PROJECT])["slides"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    docs(&["undo", PROJECT]);
+    assert_eq!(docs(&["slides", PROJECT])["slides"], full["slides"]);
+}

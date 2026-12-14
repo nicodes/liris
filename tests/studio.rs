@@ -8134,3 +8134,46 @@ fn studio_canvas_palette_import_preview_is_read_only_and_apply_guarded() {
         .assert_status(422);
     assert_eq!(studio.get("/state").json(), after);
 }
+
+#[test]
+fn studio_docs_slides_apply_and_cli_share_deck_state() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"add_slide","id":"intro","layout":"title","title":"Deck","notes":"Only the presenter"},
+        {"op":"set_slide_theme","theme":"citrus"}
+    ]})).assert_status(200);
+    let before = studio.get("/state").json();
+    assert_eq!(before["docs"]["deck"]["theme"], "citrus");
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_slide","id":"intro","hidden":true},
+                {"op":"move_slide","id":"intro","index":3}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), before);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"remove_slide","id":"intro"}]}),
+        )
+        .assert_status(409);
+    let cli = workspace
+        .liris()
+        .args(["docs", "slides", "main.json", "--visible"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let visible: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(visible["theme"], "citrus");
+    assert_eq!(visible["slides"][0]["title"], "Deck");
+    assert!(visible["slides"][0].get("notes").is_none());
+}

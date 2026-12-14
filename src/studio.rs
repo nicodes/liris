@@ -373,6 +373,7 @@ pub(super) fn help() -> Value {
     help["png_export"] = json!(
         "GET [PROJECT_PREFIX]/export.png with optional revision, board, frame, scale and background query options. A supplied revision must match the current project revision."
     );
+    help["slides"] = crate::docs_cli::slide_help();
     help["color_tokens"] = crate::canvas::color_help();
     help["palette_export"] = crate::canvas::palette_help();
     help["palette_import"] = crate::canvas::palette_import_help();

@@ -65,6 +65,10 @@ function boardHash(targetMode = mode, id) {
     if (sheetId) params.set('sheet', sheetId)
     params.set('cell', sheetAddress(sheetActive))
   }
+  if (targetMode==='docs' && docsView==='slides') {
+    params.set('view','slides')
+    if (slideId) params.set('slide',slideId)
+  }
   return '#' + params
 }
 
@@ -627,6 +631,7 @@ function mount() {
   setupNewRaster()
   setupType()
   setupSheets()
+  setupSlides()
   const menu = $('#project-menu')
   menu.addEventListener('beforetoggle', event => {
     if (event.newState === 'open') loadProjects()
@@ -5028,7 +5033,7 @@ function chooseTimelineZip(opener) {
 
 function hasMediaImportDrafts() {
   return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
-    videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts].some(drafts => drafts.size > 0)
+    videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
     || Boolean(adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft)
 }
 
@@ -11388,7 +11393,9 @@ const selectedSheetDraft = () => sheetDrafts.get(sheetDraftKey(sheetId, sheetAdd
 
 function restoreSheetRoute() {
   const params = new URLSearchParams(location.hash.slice(1))
-  docsView = params.get('view') === 'sheets' ? 'sheets' : 'document'
+  const view=params.get('view')
+  docsView = ['sheets','slides'].includes(view) ? view : 'document'
+  if (docsView==='slides') slideId=params.get('slide') || ''
   if (docsView === 'sheets') {
     sheetId = params.get('sheet') || ''
     sheetActive = parseSheetAddress(params.get('cell') || '') ?? [0, 0]
@@ -11969,25 +11976,26 @@ function sheetStage() {
 }
 
 function syncSheetsWorkspace() {
-  const inSheets = mode === 'docs' && docsView === 'sheets'
+  const inSheets = mode === 'docs' && docsView === 'sheets', inSlides=mode==='docs' && docsView==='slides'
   $('#editor').dataset.docsView = docsView
-  $('#document-editor').hidden = inSheets
+  $('#document-editor').hidden = inSheets || inSlides
+  $('#slides-stage').hidden = !inSlides
   $('#sheets-stage').hidden = !inSheets
-  $('#docs-export').hidden = mode !== 'docs' || inSheets
+  $('#docs-export').hidden = mode !== 'docs' || inSheets || inSlides
   $('#sheet-file-tools').hidden = !inSheets || !doc || !currentSheet()
   syncSheetExport()
   syncSheetAttachment()
   syncMerge()
-  $('.bar [data-action=panel]').hidden = inSheets
-  for (const view of ['document', 'sheets']) {
+  $('.bar [data-action=panel]').hidden = inSheets || inSlides
+  for (const view of ['document', 'sheets', 'slides']) {
     $(`[data-action="docs-view:${view}"]`).setAttribute('aria-pressed', String(view === docsView))
   }
 }
 
 function changeDocsView(next, method = 'pushState') {
-  if (mode !== 'docs' || !['document', 'sheets'].includes(next)) return
-  if (next === 'document') closeSheetExport()
-  if (next === 'sheets') {
+  if (mode !== 'docs' || !['document', 'sheets', 'slides'].includes(next)) return
+  if (next !== 'sheets') closeSheetExport()
+  if (next !== 'document') {
     docsDownload?.abort()
     if ($('#docs-export-menu').matches(':popover-open')) $('#docs-export-menu').hidePopover()
   }
@@ -12912,11 +12920,326 @@ function setupDocsMerge() {
   $('#merge-export-form').addEventListener('submit', downloadMerge)
 }
 
+const slideLayouts={title:'Title',content:'Content',section:'Section', 'two-column':'Two columns','title-only':'Title only',blank:'Blank'}
+const slideThemes={paper:'Paper',midnight:'Midnight',citrus:'Citrus'}
+const slideDrafts=new Map()
+const slideTextLimits={title:1024,body:65536,secondary:65536,notes:65536}
+let slideId='', slideBusy=false, slideMessage='', slidePresentation, slideRemoval
+const deckSlides=()=>doc?.docs?.deck?.slides ?? []
+const deckTheme=()=>doc?.docs?.deck?.theme ?? 'paper'
+const savedSlide=()=>deckSlides().find(slide=>slide.id===slideId)
+const slideLabel=(slide,index)=>slide.title.trim().replace(/\s+/g,' ') || 'Slide '+(index+1)
+const slideExcerpt = text=>Array.from(text.slice(0,160)).slice(0,60).join('')
+const draftSlide=slide=>({...slide,...slideDrafts.get(slide.id)?.fields})
+
+window.addEventListener('beforeunload',event=>{
+  if (!slideDrafts.size) return
+  event.preventDefault()
+  event.returnValue=''
+})
+
+function slideArtwork(slide,theme,thumbnail=false) {
+  const {title,body,secondary}=slide
+  const renderText=text=>escape(thumbnail?text.slice(0,160):text)
+  const heading=slide.layout==='blank'?'':`<h2>${renderText(title)}</h2>`
+  const content=['title','content','section','two-column'].includes(slide.layout)?
+    `<div class="slide-art-copy"><p>${renderText(body)}</p>${slide.layout==='two-column'?`<p>${renderText(secondary)}</p>`:''}</div>`:''
+  return `<article class="slide-art" data-theme="${theme}" data-layout="${slide.layout}" ${thumbnail?'aria-hidden="true"':''}>${heading}${content}</article>`
+}
+
+function slidesStage() {
+  return `<div id="slides-stage" hidden>
+    <header class="slides-tools">
+      <button id="slides-new" type="button">${icon('plus')}New slide</button>
+      <label for="slides-theme">Theme</label><select id="slides-theme">${Object.entries(slideThemes).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select>
+      <span class="spacer"></span>
+      <button id="slides-present" type="button" class="cta">${icon('play')}Present</button>
+    </header>
+    <p id="slides-status" role="status" hidden></p>
+    <div class="slides-workspace">
+      <nav id="slides-navigator" aria-label="Slides"></nav>
+      <div id="slides-preview"></div>
+      <div id="slides-inspector"></div>
+    </div>
+  </div>
+  <dialog id="slides-present-dialog" aria-label="Slide presentation">
+    <div id="slides-present-artwork" aria-live="polite"></div>
+    <footer class="slides-present-tools">
+      <button id="slides-present-prev" type="button" aria-label="Previous slide">${icon('chevron-left')}Previous</button>
+      <output id="slides-present-count"></output>
+      <button id="slides-present-next" type="button" aria-label="Next slide">Next${icon('chevron-right')}</button>
+      <button id="slides-present-close" type="button">Exit</button>
+    </footer>
+  </dialog>
+  <dialog id="slide-remove-dialog" aria-labelledby="slide-remove-title">
+    <h2 id="slide-remove-title">Remove slide?</h2>
+    <p id="slide-remove-caption"></p>
+    <div class="slides-actions">
+      <button id="slide-remove-cancel" type="button" autofocus>Cancel</button>
+      <button id="slide-remove-confirm" type="button" class="cta">Remove slide</button>
+    </div>
+  </dialog>`
+}
+
+function nextSlideId() {
+  const ids=new Set([...deckSlides().map(slide=>slide.id),...slideDrafts.keys()])
+  let n=1
+  while(ids.has('slide-'+n)) n++
+  return 'slide-'+n
+}
+
+function updateSlidesPreview() {
+  const saved=savedSlide(), target=$('#slides-preview')
+  if (!saved) {
+    target.innerHTML=deckSlides().length?'':'<div class="slides-empty"><h2>Start your presentation</h2><p>Add a slide, pick a theme and start writing.</p><button type="button" class="cta" id="slides-empty-new">Add first slide</button></div>'
+    return
+  }
+  const slide=draftSlide(saved), draft=slideDrafts.get(saved.id)
+  const hiddenCopy=slide.layout==='blank' && slide.title || ['blank','title-only'].includes(slide.layout) && slide.body || slide.layout!=='two-column' && slide.secondary
+  target.innerHTML=`<div class="slides-preview-frame">${slideArtwork(slide,deckTheme())}</div>
+    <p class="slides-preview-caption">${slide.hidden?'Hidden in presentation':draft?'Unsaved preview':'Slide preview'}${hiddenCopy?' · Some text is hidden by this layout':''}</p>`
+}
+
+function slideEditor(saved,index,total) {
+  const slide=draftSlide(saved), draft=slideDrafts.get(saved.id)
+  const stale=draft && draft.revision!==doc.revision
+  return `<form id="slide-editor">
+    <h3>Slide ${index+1}</h3>
+    <label>Layout<select id="slide-layout" data-slide-field="layout">${Object.entries(slideLayouts).map(([value,label])=>`<option value="${value}" ${slide.layout===value?'selected':''}>${label}</option>`).join('')}</select></label>
+    <label>Title<textarea id="slide-title" data-slide-field="title" rows="1">${'\n'+escape(slide.title)}</textarea></label>
+    <label>Body<textarea id="slide-body" data-slide-field="body" rows="3">${'\n'+escape(slide.body)}</textarea></label>
+    <label ${slide.layout==='two-column'?'':'hidden'}>Right column<textarea id="slide-secondary" data-slide-field="secondary" rows="3">${'\n'+escape(slide.secondary)}</textarea></label>
+    <label>Speaker notes<textarea id="slide-notes" data-slide-field="notes" rows="3">${'\n'+escape(slide.notes)}</textarea></label>
+    <label class="slide-hidden-label"><input type="checkbox" id="slide-hidden" data-slide-field="hidden" ${slide.hidden?'checked':''}> Skip during presentation</label>
+    <div class="slides-actions">
+      <button id="slide-save" type="submit" class="cta" ${!draft||stale||slideBusy?'disabled':''}>Save slide</button>
+      <button id="slide-discard" type="button" ${draft?'':'hidden'}>Discard draft</button>
+    </div>
+    ${stale?`<div class="slide-review"><strong>Project changed since editing</strong>
+      <p>Review the latest saved values. Your draft keeps only the fields you changed.</p>
+      <dl>${Object.keys(draft.fields).map(field=>`<dt>${escape(field==='secondary'?'Right column':field)}</dt><dd>${escape(String(saved[field]))}</dd>`).join('')}</dl>
+      <button type="button" id="slide-review">Keep my draft</button></div>`:''}
+    <div class="slides-actions slides-structure">
+      <button type="button" id="slide-duplicate" ${total>=512||slideBusy?'disabled':''}>Duplicate</button>
+      <button type="button" id="slide-up" aria-label="Move slide earlier" title="Move slide earlier" ${index<=0||slideBusy?'disabled':''}>Earlier</button>
+      <button type="button" id="slide-down" aria-label="Move slide later" title="Move slide later" ${index>=total-1||slideBusy?'disabled':''}>Later</button>
+      <button type="button" id="slide-remove">Remove…</button>
+    </div>
+  </form>`
+}
+
+function renderSlides(left,right) {
+  left.replaceChildren()
+  right.replaceChildren()
+  const slides=deckSlides(), ids=new Set(slides.map(slide=>slide.id))
+  if (!ids.has(slideId) && !slideDrafts.has(slideId)) slideId=slides[0]?.id ?? ''
+  const current=savedSlide(), index=slides.indexOf(current)
+  const active=document.activeElement, focusId=active?.closest('#slides-stage')?active.id:''
+  const selection=focusId && 'selectionStart' in active?[active.selectionStart,active.selectionEnd,active.selectionDirection]:null
+  const nav=$('#slides-navigator'), scroll=[nav.scrollLeft,nav.scrollTop]
+  nav.innerHTML=slides.map((slide,i)=>`<button type="button" class="slide-nav-item" id="slide-nav-${i}" data-slide-id="${escape(slide.id)}" aria-pressed="${slide.id===slideId}">
+    <span class="slide-thumb">${slideArtwork(slide,deckTheme(),true)}</span>
+    <span class="slide-nav-label"><b>${i+1}</b><span>${escape(slideExcerpt(slideLabel(slide,i)))}</span>
+      ${slide.hidden?'<small>Hidden</small>':''}${slideDrafts.has(slide.id)?'<small>Draft</small>':''}</span></button>`).join('')
+  const orphanIds=[...slideDrafts.keys()].filter(id=>!ids.has(id))
+  nav.hidden=!slides.length
+  nav.scrollLeft=scroll[0]
+  nav.scrollTop=scroll[1]
+  $('#slides-inspector').innerHTML=(current?slideEditor(current,index,slides.length):'')+
+    (orphanIds.length?`<section class="slide-review"><strong>Slides removed while editing</strong>
+      ${orphanIds.map(id=>`<details><summary>${escape(id)}</summary><dl>${Object.entries(slideDrafts.get(id).fields).map(([field,value])=>`<dt>${escape(field)}</dt><dd>${escape(String(value))}</dd>`).join('')}</dl>
+        <button type="button" data-slide-drop="${escape(id)}">Discard removed slide draft</button></details>`).join('')}</section>`:'')
+  $('#slides-inspector').hidden=!current&&!orphanIds.length
+  $('#slides-theme').value=deckTheme()
+  $('#slides-theme').disabled=slideBusy || busy
+  $('#slides-new').disabled=slideBusy || busy || slides.length>=512
+  $('#slides-present').disabled=!slides.some(slide=>!slide.hidden)
+  updateSlidesPreview()
+  updateSlidesStatus()
+  const control=active?.dataset.slideId ? [...nav.children].find(item=>item.dataset.slideId===active.dataset.slideId) : focusId&&document.getElementById(focusId)
+  if (control) {
+    control.focus({preventScroll:true})
+    if (selection && selection[0]!==null) control.setSelectionRange(...selection)
+  }
+}
+
+function updateSlidesStatus() {
+  const status=$('#slides-status')
+  status.textContent=slideMessage || (slideDrafts.size?`${slideDrafts.size} unsaved ${slideDrafts.size===1?'draft':'drafts'}. Present uses saved slides.`:'')
+  status.hidden=!status.textContent
+}
+
+async function applySlide(change,revision=doc.revision,onSave) {
+  if (mode!=='docs' || docsView!=='slides' || slideBusy || busy || drag) return
+  slideBusy=true
+  slideMessage='Saving…'
+  $('#slide-editor')?.querySelectorAll('input,textarea,select,button').forEach(control=>{control.disabled=true})
+  $('#slides-theme').disabled=true
+  $('#slides-new').disabled=true
+  updateSlidesStatus()
+  try {
+    let error=''
+    if (await apply([change],revision,message=>{error=message})) {
+      slideMessage=''
+      onSave?.()
+    } else slideMessage=error || 'Could not save the slide.'
+  } finally {
+    slideBusy=false
+    if (mode==='docs' && docsView==='slides') {
+      panels()
+      updateRoute()
+    }
+  }
+}
+
+function recordSlideInput(input) {
+  const field=input.dataset.slideField, saved=savedSlide()
+  if (!field || !saved || slideBusy) return
+  const draft=slideDrafts.get(saved.id) ?? {revision:doc.revision,fields:{}}
+  const value=field==='hidden'?input.checked:input.value
+  if (value===saved[field] && draft.revision===doc.revision) delete draft.fields[field]
+  else draft.fields[field]=value
+  if (Object.keys(draft.fields).length) slideDrafts.set(saved.id,draft)
+  else slideDrafts.delete(saved.id)
+  $('#slide-save').disabled=!slideDrafts.has(saved.id)||draft.revision!==doc.revision
+  $('#slide-discard').hidden=!slideDrafts.has(saved.id)
+  if (field==='layout') $('#slide-secondary').closest('label').hidden=value!=='two-column'
+  slideMessage=''
+  updateSlidesStatus()
+  if (field!=='notes') updateSlidesPreview()
+}
+
+function saveSlideDraft() {
+  const saved=savedSlide(), draft=slideDrafts.get(saved?.id)
+  if (!draft || draft.revision!==doc.revision) return
+  const encoder=new TextEncoder()
+  for (const [field,limit] of Object.entries(slideTextLimits)) {
+    const value=draft.fields[field]
+    if (value!==undefined && encoder.encode(value).length>limit) {
+      slideMessage=`${field==='secondary'?'Right column':field[0].toUpperCase()+field.slice(1)} must be at most ${limit===1024?'1 KiB':'64 KiB'} in UTF-8.`
+      updateSlidesStatus()
+      return
+    }
+  }
+  applySlide({op:'set_slide',id:saved.id,...draft.fields},draft.revision,()=>slideDrafts.delete(saved.id))
+}
+
+function presentSlide(step=0) {
+  const session=slidePresentation
+  if (!session) return
+  session.index=Math.max(0,Math.min(session.slides.length-1,session.index+step))
+  $('#slides-present-artwork').innerHTML=slideArtwork(session.slides[session.index],session.theme)
+  $('#slides-present-count').textContent=`${session.index+1} / ${session.slides.length}`
+  $('#slides-present-prev').disabled=session.index===0
+  $('#slides-present-next').disabled=session.index===session.slides.length-1
+}
+
+function setupSlides() {
+  const stage=$('#slides-stage'), dialog=$('#slides-present-dialog'), remove=$('#slide-remove-dialog')
+  stage.addEventListener('input',event=>recordSlideInput(event.target))
+  stage.addEventListener('submit',event=>{if(event.target.matches('#slide-editor')) {event.preventDefault();saveSlideDraft()}})
+  $('#slides-theme').addEventListener('change',event=>applySlide({op:'set_slide_theme',theme:event.target.value}))
+  stage.addEventListener('keydown',event=>{
+    if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='s') {
+      event.preventDefault()
+      saveSlideDraft()
+    }
+    const item=event.target.closest('.slide-nav-item'), direction={ArrowUp:-1,ArrowLeft:-1,ArrowDown:1,ArrowRight:1}[event.key]
+    if (item && direction) {
+      event.preventDefault()
+      const neighbor=direction<0?item.previousElementSibling:item.nextElementSibling
+      if (neighbor) {
+        neighbor.click()
+        document.getElementById(neighbor.id)?.focus()
+      }
+    }
+  })
+  stage.addEventListener('click',event=>{
+    const button=event.target.closest('button')
+    if (!button || slideBusy) return
+    const saved=savedSlide(), slides=deckSlides(), index=slides.indexOf(saved)
+    if (button.dataset.slideId) {
+      slideId=button.dataset.slideId
+      slideMessage=''
+      panels()
+      updateRoute()
+    } else if (button.dataset.slideDrop) {
+      slideDrafts.delete(button.dataset.slideDrop)
+      panels()
+      updateRoute()
+    } else if (button.id==='slides-new' || button.id==='slides-empty-new') {
+      if (slides.length>=512) return
+      const id=nextSlideId()
+      applySlide({op:'add_slide',id,layout:slides.length?'content':'title'},doc.revision,()=>{slideId=id}).then(()=>$('#slide-title')?.focus())
+    } else if (button.id==='slides-present') {
+      const visible=slides.filter(item=>!item.hidden)
+      if (!visible.length) return
+      const start=visible.findIndex(item=>item.id===slideId)
+      slidePresentation={slides:visible,theme:deckTheme(),index:Math.max(0,start)}
+      presentSlide()
+      dialog.showModal()
+      $('#slides-present-close').focus()
+    } else if (saved && button.id==='slide-discard') {
+      slideDrafts.delete(saved.id)
+      slideMessage=''
+      panels()
+      $('#slide-title')?.focus()
+    } else if (saved && button.id==='slide-review') {
+      const draft=slideDrafts.get(saved.id)
+      if (draft) draft.revision=doc.revision
+      panels()
+      $('#slide-save')?.focus()
+    } else if (saved && button.id==='slide-duplicate') {
+      const newId=nextSlideId()
+      applySlide({op:'duplicate_slide',id:saved.id,new_id:newId},doc.revision,()=>{slideId=newId})
+    } else if (saved && ['slide-up','slide-down'].includes(button.id)) {
+      applySlide({op:'move_slide',id:saved.id,index:index+(button.id==='slide-up'?-1:1)})
+    } else if (saved && button.id==='slide-remove') {
+      slideRemoval={id:saved.id,index,revision:doc.revision}
+      $('#slide-remove-caption').textContent=`Remove “${slideLabel(saved,index)}”?${slideDrafts.has(saved.id)?' Its unsaved draft will also be discarded.':''} Undo restores the saved slide.`
+      remove.showModal()
+    }
+  })
+  $('#slide-remove-cancel').addEventListener('click',()=>remove.close())
+  $('#slide-remove-confirm').addEventListener('click',()=>{
+    const removal=slideRemoval
+    remove.close()
+    if (!removal || removal.revision!==doc.revision) {
+      slideMessage='The project changed. Review the slide before removing it.'
+      updateSlidesStatus()
+      return
+    }
+    applySlide({op:'remove_slide',id:removal.id},removal.revision,()=>{
+      slideDrafts.delete(removal.id)
+      const slides=deckSlides()
+      slideId=slides[Math.min(removal.index,slides.length-1)]?.id ?? ''
+    })
+  })
+  remove.addEventListener('close',()=>{slideRemoval=undefined})
+  $('#slides-present-prev').addEventListener('click',()=>presentSlide(-1))
+  $('#slides-present-next').addEventListener('click',()=>presentSlide(1))
+  $('#slides-present-close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('close',()=>{
+    slidePresentation=undefined
+    $('#slides-present-artwork').replaceChildren()
+    $('#slides-present')?.focus()
+  })
+  dialog.addEventListener('keydown',event=>{
+    if (event.target.tagName==='BUTTON' && event.key===' ') return
+    const step={ArrowRight:1,ArrowDown:1,PageDown:1,' ':1,ArrowLeft:-1,ArrowUp:-1,PageUp:-1,Home:-512,End:512}[event.key]
+    if (step) {
+      event.preventDefault()
+      presentSlide(step)
+    }
+  })
+}
+
 function docsStage() {
   return `<section id="docs-stage" aria-label="Docs workspace" hidden>
     <div id="docs-views" role="group" aria-label="Docs views">
       <button type="button" data-action="docs-view:document" aria-pressed="true">${icon('file-text')}Document</button>
       <button type="button" data-action="docs-view:sheets" aria-pressed="false">${icon('grid-2x2')}Sheets</button>
+      <button type="button" data-action="docs-view:slides" aria-pressed="false">${icon('monitor')}Slides</button>
       <span class="spacer"></span>
       <div id="sheet-file-tools" hidden>
         <button type="button" id="sheet-add-toolbar" data-action="sheet-attach">${icon('plus')}Add from file…</button>
@@ -12952,6 +13275,7 @@ function docsStage() {
     </div>
     </div>
     ${sheetStage()}
+    ${slidesStage()}
     ${sheetAttachmentDialog()}
   </section>`
 }
@@ -14788,6 +15112,7 @@ function panels() {
   } else if (mode === 'docs') {
     syncSheetsWorkspace()
     if (docsView === 'sheets') renderSheets()
+    else if (docsView==='slides') renderSlides(left,right)
     else renderDocs()
   } else if (mode === 'audio') {
     left.innerHTML = audioList()
@@ -14897,8 +15222,8 @@ function panels() {
       || (focused.closest('.layer-controls') ? controls?.querySelector('button:enabled') || controls : null)
     replacement?.focus({preventScroll: true})
   }
-  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? (audioView === 'beats' ? sequenceState().patterns.length : audioClips().length) : mode === 'docs' ? (docsView === 'sheets' ? workbookSheets().length : paragraphs().length) : mode === 'sculpt' ? Number(Boolean(doc.sculpt)) : doc.layers.length
-  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? (audioView === 'beats' ? 'pattern' : 'clip') : mode === 'docs' ? (docsView === 'sheets' ? 'sheet' : 'paragraph') : mode === 'sculpt' ? 'mesh' : 'layer'
+  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? (audioView === 'beats' ? sequenceState().patterns.length : audioClips().length) : mode === 'docs' ? (docsView === 'sheets' ? workbookSheets().length : docsView==='slides' ? deckSlides().length : paragraphs().length) : mode === 'sculpt' ? Number(Boolean(doc.sculpt)) : doc.layers.length
+  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? (audioView === 'beats' ? 'pattern' : 'clip') : mode === 'docs' ? (docsView === 'sheets' ? 'sheet' : docsView==='slides' ? 'slide' : 'paragraph') : mode === 'sculpt' ? 'mesh' : 'layer'
   $('#count').textContent = `${count} ${item}${count === 1 ? '' : item === 'mesh' ? 'es' : 's'}`
   syncBoard()
   $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
@@ -16800,6 +17125,19 @@ function cliCommands(cli, filePath, shell) {
         command('export', 'worksheet.tsv', '--format', 'tsv', '--sheet', sheet.id),
         command('export', 'workbook.xlsx', '--format', 'xlsx'),
       ] : [command('add-sheet', 'sheet-1', '--name', 'Sheet 1', '--if-revision', String(doc.revision))]),
+    ].join('\n')
+  }
+  if (mode==='docs' && docsView==='slides') {
+    const revision=['--if-revision',String(doc.revision)], slide=savedSlide()
+    return [
+      command('slides'),
+      command('slides','--visible'),
+      command('add-slide',nextSlideId(),'--title','A new slide',...revision),
+      ...(slide?[command('set-slide',slide.id,'--notes','Speaker notes',...revision),
+        command('duplicate-slide',slide.id,nextSlideId(),...revision),
+        command('move-slide',slide.id,'0',...revision),
+        command('remove-slide',slide.id,...revision)]:[]),
+      command('set-slide-theme','midnight',...revision),
     ].join('\n')
   }
   if (mode === 'docs') return [

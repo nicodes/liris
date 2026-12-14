@@ -451,6 +451,26 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID --index N",
             "story.json title --index 0".into(),
         ),
+        "slides" => (
+            vec![],vec![json!({"name":"--visible","type":"switch","required":false})],
+            "[--visible]","story.json --visible".into(),
+        ),
+        "add-slide" | "set-slide" => {
+            let mut flags = vec![json!({"name":"--layout","type":"enum","values":docs_cli::SLIDE_LAYOUTS,"required":false})];
+            flags.extend(["title","body","secondary","notes"].into_iter().map(|name| option(name,"string",false)));
+            flags.push(option("hidden","true|false",false));
+            let syntax = if verb == "add-slide" {
+                flags.push(option("after","slide-id",false));
+                "ID [--layout LAYOUT] [--title TEXT] [--body TEXT] [--secondary TEXT] [--notes TEXT] [--hidden BOOL] [--after ID]"
+            } else {
+                "ID [--layout LAYOUT] [--title TEXT] [--body TEXT] [--secondary TEXT] [--notes TEXT] [--hidden BOOL]"
+            };
+            (vec![argument("id","slide-id",true)],flags,syntax,"story.json intro --title 'Morning light'".into())
+        }
+        "duplicate-slide" => (vec![argument("id","slide-id",true),argument("new_id","new-slide-id",true)],vec![],"ID NEW_ID","story.json intro copy".into()),
+        "move-slide" => (vec![argument("id","slide-id",true),argument("index","zero-based-final-index",true)],vec![],"ID INDEX","story.json intro 0".into()),
+        "remove-slide" => (vec![argument("id","slide-id",true)],vec![],"ID","story.json intro".into()),
+        "set-slide-theme" => (vec![json!({"name":"theme","type":"enum","values":docs_cli::SLIDE_THEMES,"required":true})],vec![],"THEME","story.json midnight".into()),
         "remove-paragraph" => (vec![paragraph()], vec![], "ID", "story.json title".into()),
         "export" if workspace == Workspace::Docs => (
             vec![argument("output", "file-or-stdout", true)],
@@ -1365,6 +1385,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "set-color"
             | "set-clip"
             | "set-paragraph"
+            | "set-slide"
             | "set-mesh"
             | "set-tempo"
             | "set-pattern"
@@ -1898,6 +1919,21 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 }
             }
         }
+        "slides" | "add-slide" | "set-slide" | "duplicate-slide" | "move-slide"
+        | "remove-slide" | "set-slide-theme" => {
+            description["slides"] = docs_cli::slide_help();
+            description["behavior"] = json!(match verb {
+                "slides" =>
+                    "Reads all slides and speaker notes by default. Use --visible to exclude hidden slides and omit speaker notes.",
+                "add-slide" => "Appends a new slide or inserts it after the specified slide.",
+                "set-slide" =>
+                    "Updates only the supplied slide fields. Use empty text to clear a text field.",
+                "duplicate-slide" => "Copies a slide under a new ID immediately after the source.",
+                "move-slide" => "Moves a slide to its zero-based final position.",
+                "remove-slide" => "Removes the slide and its speaker notes.",
+                _ => "Changes the theme for the entire deck.",
+            });
+        }
         "format-text" => {
             description["behavior"] = json!(
                 "Changes the specified direct marks in the half-open range. Use --clear true by itself to restore inherited formatting on that range. An edit requires at least one mark or --clear true."
@@ -2400,6 +2436,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "format_text",
                 "move_paragraph",
                 "remove_paragraph",
+                "add_slide",
+                "set_slide",
+                "duplicate_slide",
+                "move_slide",
+                "remove_slide",
+                "set_slide_theme",
                 "add_sheet",
                 "rename_sheet",
                 "remove_sheet",
@@ -2588,6 +2630,7 @@ fn help(workspace: Workspace) -> Value {
         );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Docs {
+        help["slides"] = docs_cli::slide_help();
         help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
         help["inline_formatting"] = docs_cli::inline_format_help();
         help["spreadsheet"] = docs_cli::spreadsheet_help();
@@ -2895,6 +2938,11 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("remove-mesh", []) => json!({}),
         ("remove-texture", flags) => sculpt_cli::remove_texture(flags)?,
         ("create-texture" | "paint-texture", flags) => sculpt_cli::edit_texture(op, flags)?,
+        (
+            "add-slide" | "set-slide" | "duplicate-slide" | "move-slide" | "remove-slide"
+            | "set-slide-theme",
+            _,
+        ) => docs_cli::slide_change(op, a)?,
         ("remove-paragraph", [id]) => json!({"id":id}),
         ("split-clip", [id, new_id, flag, at]) if flag == "--at" => {
             json!({"id":id,"new_id":new_id,"at":audio::sample_frame(at)?})
@@ -3344,6 +3392,8 @@ fn run() -> Result<Option<Value>> {
             | "unbind-color"
             | "add-paragraph"
             | "set-paragraph"
+            | "add-slide"
+            | "set-slide"
             | "merge"
             | "add-sheet"
             | "rename-sheet"
@@ -3408,6 +3458,7 @@ fn run() -> Result<Option<Value>> {
             "export-prototype"
                 | "export-colors"
                 | "preview-colors"
+                | "slides"
                 | "preview"
                 | "preview-edit"
                 | "lanes"
@@ -3495,6 +3546,7 @@ fn run() -> Result<Option<Value>> {
                 "export-prototype" => canvas::export_prototype(&snapshot, args),
                 "export-colors" => canvas::export_colors(&snapshot, args),
                 "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
+                "slides" => docs_cli::slides(&snapshot, args).map(Some),
                 "export-otio" => video::InterchangeFormat::Otio.export(&snapshot, args),
                 "export-fcpxml" => video::InterchangeFormat::Fcpxml.export(&snapshot, args),
                 "export-midi" => BeatExport::Midi.export(&snapshot, args),
