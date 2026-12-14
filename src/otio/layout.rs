@@ -211,39 +211,14 @@ impl<'a> Layout<'a> {
 
 fn independent_ranges(item: &AudioLane<'_>, clock: Clock) -> ((Moment, Moment), Value, Value) {
     let length = item.sample_end - item.sample_start;
-    let frame_range = match (
-        clock.exact_frame(item.sample_start),
-        clock.exact_frame(item.sample_end),
-        clock.exact_frame(item.offset),
-        clock.exact_frame(item.offset + length),
-    ) {
-        (Some(start), Some(end), Some(source), Some(source_end))
-            if end - start == source_end - source =>
-        {
-            Some((start, end, source))
-        }
-        _ => None,
-    };
-    if let Some((start, end, source)) = frame_range {
-        let available = clock.exact_frame(item.source_frames).map_or(
-            clock.range(Moment::Sample(0), Moment::Sample(item.source_frames)),
-            |frames| clock.range(Moment::Frame(0), Moment::Frame(frames)),
-        );
+    (
         (
-            (Moment::Frame(start), Moment::Frame(end)),
-            available,
-            clock.range(Moment::Frame(source), Moment::Frame(end - start)),
-        )
-    } else {
-        (
-            (
-                Moment::Sample(item.sample_start),
-                Moment::Sample(item.sample_end),
-            ),
-            clock.range(Moment::Sample(0), Moment::Sample(item.source_frames)),
-            clock.range(Moment::Sample(item.offset), Moment::Sample(length)),
-        )
-    }
+            Moment::Sample(item.sample_start),
+            Moment::Sample(item.sample_end),
+        ),
+        clock.range(Moment::Sample(0), Moment::Sample(item.source_frames)),
+        clock.range(Moment::Sample(item.offset), Moment::Sample(length)),
+    )
 }
 
 fn viewport(document: &Document) -> Result<(u32, u32), String> {

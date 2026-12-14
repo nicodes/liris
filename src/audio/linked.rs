@@ -505,6 +505,64 @@ fn project_timing(
     })
 }
 
+pub(crate) struct ImportedAudio<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) locked: bool,
+    pub(crate) timing: (u32, u32, u32),
+    pub(crate) picture: Option<usize>,
+}
+
+impl Document {
+    pub(crate) fn append_otio_audio(
+        &mut self,
+        source: &Document,
+        imported: ImportedAudio<'_>,
+    ) -> Result<(u32, u32, u32), String> {
+        let source_audio = source.audio.as_ref().ok_or("missing OTIO WAV source")?;
+        let mut clip = source_audio.clips[0].clone();
+        clip.id = imported.id.into();
+        clip.locked = imported.locked;
+        let (start, offset, length) = imported.timing;
+        let timing = if let Some(index) = imported.picture {
+            let layer = &self.layers[index];
+            let span = layer.span.ok_or("linked OTIO picture lacks a timed span")?;
+            let timing = project(
+                &clip,
+                layer,
+                span,
+                None,
+                self.require_timeline()?.fps,
+                source_audio.sample_rate,
+            )?;
+            clip.linked_layer = Some(layer.id.clone());
+            timing
+        } else {
+            Timing {
+                start,
+                offset,
+                length,
+            }
+        };
+        timing.apply(&mut clip);
+        clip.validate()?;
+        let audio = self.audio.get_or_insert_with(|| Audio {
+            sample_rate: source_audio.sample_rate,
+            clips: Vec::new(),
+        });
+        if audio.sample_rate != source_audio.sample_rate {
+            return Err("OTIO WAV sample rates do not match".into());
+        }
+        if audio.clips.len() >= AUDIO_MAX_CLIPS {
+            return Err(format!(
+                "OTIO exceeds the {AUDIO_MAX_CLIPS} audio clip limit"
+            ));
+        }
+        self.audio_assets.merge(&source.audio_assets);
+        audio.clips.push(clip);
+        Ok((timing.start, timing.offset, timing.length))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};

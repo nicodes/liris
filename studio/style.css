@@ -1270,6 +1270,10 @@ dialog button{background:#ffffff0d}
   border-top:1px solid #494052;background:#212229
 }
 
+#video-open-otio-dialog{width:min(410px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:18px}
+#video-open-otio-dialog button{min-height:44px;padding:9px 14px;white-space:nowrap;font-size:13px}
+#otio-import-choose{background:var(--primary);color:var(--button)}
+#otio-import-choose:hover{filter:brightness(1.1)}
 #video-place-mov-dialog{width:min(410px,calc(100vw - 24px));max-height:calc(100dvh - 28px);overflow:auto;padding:16px}
 #video-place-mov-form{display:grid;gap:7px}
 #video-place-mov-form :is(h2,p){margin:0}

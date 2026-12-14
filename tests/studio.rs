@@ -5756,3 +5756,81 @@ fn disconnecting_otio_download_releases_the_shared_export_slot() {
     wait_for_free();
     studio.get("/export.png").assert_status(200);
 }
+
+#[test]
+fn studio_imports_otio_as_new_project_and_rejects_failed_uploads() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.draw(&["new", "main.json", "--width", "2", "--height", "2"]);
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":12,"frames":8}]}),
+        )
+        .assert_status(200);
+    let frames: Vec<_> = (0..4)
+        .map(|frame| {
+            json!({
+                "name":format!("take{frame}.png"),
+                "png":STANDARD.encode(support::photo_png([frame * 60,20,90,255]))
+            })
+        })
+        .collect();
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":1,"id":"take","start":2,"frames":frames}),
+        )
+        .assert_status(200);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[{"op":"set_span","id":"take","start":3,"end":5}]}),
+        )
+        .assert_status(200);
+    let archive = studio.get("/export.otio.zip?revision=3");
+    archive.assert_status(200);
+    let before = fs::read(&studio.project).unwrap();
+    let upload = |type_, origin, size, bytes: &[u8]| {
+        studio.raw(&format!(
+        "POST /import-otio HTTP/1.1\r\nHost: {}\r\nOrigin: {origin}\r\nContent-Type: {type_}\r\nContent-Length: {size}\r\nX-Liris-Filename: Forest%20Edit.OTIO.ZIP\r\n\r\n",
+        studio.authority,
+    ),bytes)
+    };
+    let origin = format!("http://{}", studio.authority);
+    upload(
+        "application/zip",
+        "http://example.invalid",
+        archive.body.len(),
+        &archive.body,
+    )
+    .assert_status(403);
+    upload("application/octet-stream", &origin, 3, b"bad").assert_status(400);
+    upload("application/zip", &origin, 64 * 1024 * 1024 + 1, b"").assert_status(400);
+    upload("application/zip", &origin, 3, b"bad").assert_status(422);
+    assert_eq!(studio.get("/projects").json().as_array().unwrap().len(), 1);
+
+    let response = upload(
+        "application/zip",
+        &origin,
+        archive.body.len(),
+        &archive.body,
+    );
+    response.assert_status(201);
+    let entry = response.json();
+    assert_eq!(entry["name"], "Forest Edit");
+    let url = entry["url"].as_str().unwrap();
+    let added = studio.get(&format!("{url}state")).json();
+    assert_eq!(added["revision"], 0);
+    assert_eq!(added["timeline"]["frames"], 8);
+    assert_eq!(added["layers"][0]["span"], json!({"start":3,"end":5}));
+    assert_eq!(
+        added["layers"][0]["raster"]["sequence"]["frames"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+}

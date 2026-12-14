@@ -10497,3 +10497,106 @@ fn video_export_otio_packages_full_sources_without_overwriting_or_editing() {
     assert!(!workspace.0.join("unsupported.zip").exists());
     assert_eq!(fs::read(path).unwrap(), unsupported);
 }
+
+#[test]
+fn video_imports_otio_from_zip_file_or_stdin_without_clobber() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "2", "--height", "2"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "8"]);
+    let source = workspace.0.join("frames");
+    fs::create_dir(&source).unwrap();
+    for frame in 0..4 {
+        fs::write(
+            source.join(format!("take{frame}.png")),
+            support::photo_png([frame * 60, 20, 90, 255]),
+        )
+        .unwrap();
+    }
+    video(&["place-sequence", PROJECT, "take", "frames", "--start", "1"]);
+    video(&["set-span", PROJECT, "take", "--start", "2", "--end", "4"]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", PROJECT, "tone", "tone.wav", "--start", "8000"],
+    );
+    video(&["export-otio", PROJECT, "cut.OTIO.ZIP"]);
+    let package = fs::read(workspace.0.join("cut.OTIO.ZIP")).unwrap();
+    let help = video(&["describe", "import"]);
+    assert_eq!(help["otio_import"]["maximum_input_bytes"], 64 * 1024 * 1024);
+    assert_eq!(help["otio_import"]["media_type"], "application/zip");
+
+    assert_eq!(
+        video(&["import", "reopened.json", "cut.OTIO.ZIP"]),
+        json!({"revision":0,"action":"import"})
+    );
+    let file = video(&["inspect", "reopened.json"]);
+    assert_eq!(file["timeline"]["frames"], 8);
+    assert_eq!(file["layers"][0]["span"], json!({"start":2,"end":4}));
+    assert_eq!(
+        file["layers"][0]["raster"]["sequence"]["frames"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(file["audio"]["clips"][0]["start"], 8_000);
+    let mut child = workspace
+        .workspace_command("video", &["import", "piped.json", "-", "--format", "otio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&package).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(video(&["inspect", "piped.json"]), file);
+
+    let path = workspace.0.join("reopened.json");
+    let before = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "video",
+        &[
+            "import",
+            "reopened.json",
+            "cut.OTIO.ZIP",
+            "--format",
+            "otio",
+        ],
+    );
+    workspace.workspace_fails(
+        "video",
+        &["import", "invalid.json", "cut.OTIO.ZIP", "--id", "invalid"],
+    );
+    workspace.workspace_fails(
+        "video",
+        &[
+            "import",
+            "invalid.json",
+            "cut.OTIO.ZIP",
+            "--if-revision",
+            "0",
+        ],
+    );
+    assert_eq!(fs::read(path).unwrap(), before);
+    for bytes in [33 * 1024 * 1024, 64 * 1024 * 1024 + 1] {
+        fs::File::create(workspace.0.join("invalid.zip"))
+            .unwrap()
+            .set_len(bytes)
+            .unwrap();
+        let outcome = workspace
+            .workspace_command("video", &["import", "invalid.json", "invalid.zip"])
+            .output()
+            .unwrap();
+        assert!(!outcome.status.success());
+        let error: Value = serde_json::from_slice(&outcome.stderr).unwrap();
+        let limit_error = error["error"].as_str().unwrap().contains("input exceeds");
+        assert_eq!(limit_error, bytes > 64 * 1024 * 1024, "{error}");
+        assert!(!workspace.0.join("invalid.json").exists());
+    }
+}

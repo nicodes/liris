@@ -131,3 +131,140 @@ fn otio_preflight_rejects_viewport_mismatch_and_alpha_and_honors_cancellation() 
     });
     assert!(result.unwrap_err().contains("cancelled"));
 }
+
+fn rewrite_zip(bytes: Vec<u8>, rewrite: impl FnOnce(&mut Value)) -> Vec<u8> {
+    use std::io::Write;
+    let mut input = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let names = input
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect::<Vec<_>>();
+    let mut timeline: Value = serde_json::from_slice(&entry(&mut input, "timeline.otio")).unwrap();
+    rewrite(&mut timeline);
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for name in names {
+        output
+            .start_file(&name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        if name == "timeline.otio" {
+            serde_json::to_writer(&mut output, &timeline).unwrap();
+        } else {
+            output.write_all(&entry(&mut input, &name)).unwrap();
+        }
+    }
+    output.finish().unwrap().into_inner()
+}
+
+#[test]
+fn reopens_native_otio_with_trim_handles_locks_and_exact_audio() {
+    let (mut doc, frames) = scene(4, 255);
+    add_sequence(&mut doc, &frames, "upper", 4);
+    let wav = sound();
+    for id in ["paired", "cue"] {
+        doc.apply_wav(WavPlacement::new(&wav, id, 0).unwrap())
+            .unwrap();
+    }
+    doc.edit(&[
+        json!({"op":"link","id":"shot","clip":"paired"}),
+        json!({"op":"set_span","id":"shot","start":1,"end":5}),
+        json!({"op":"trim_clip","id":"cue","start":0,"end":1600}),
+        json!({"op":"set","id":"shot","locked":true,"name":"Trimmed review"}),
+        json!({"op":"set_clip","id":"cue","locked":true}),
+    ])
+    .unwrap();
+    let zip = doc.export_otio().unwrap();
+    let mut restored = Document::from_otio(&zip).unwrap();
+    assert_eq!(restored.video_lanes().unwrap(), doc.video_lanes().unwrap());
+    assert_eq!(
+        restored.bounce_wav(None, None).unwrap(),
+        doc.bounce_wav(None, None).unwrap()
+    );
+    assert_eq!(restored.layers[0].name.as_deref(), Some("Trimmed review"));
+    restored
+        .edit(&[
+            json!({"op":"set","id":"shot","locked":false}),
+            json!({"op":"clear_span","id":"shot"}),
+        ])
+        .unwrap();
+    let lanes = restored.video_lanes().unwrap();
+    assert_eq!(lanes["video"][0]["start"], 0);
+    assert_eq!(lanes["video"][0]["end"], 6);
+    assert_eq!(lanes["audio"][1]["linked_layer"], "shot");
+}
+
+#[test]
+fn otio_rejects_conflicting_private_timing_external_paths_and_effects() {
+    let (doc, _) = scene(4, 255);
+    let zip = doc.export_otio().unwrap();
+    for (edit, expected) in [
+        (0, "source_in"),
+        (1, "safe local"),
+        (2, "effects"),
+        (3, "missing or unreferenced"),
+        (4, "unmatched"),
+    ] {
+        let forged = rewrite_zip(zip.clone(), |root| {
+            let clip = &mut root["tracks"]["children"][0]["children"][0];
+            match edit {
+                0 => clip["metadata"]["liris"]["source_in"] = json!(1),
+                1 => {
+                    clip["media_references"]["DEFAULT_MEDIA"]["target_url"] =
+                        json!("media/../clip.mov")
+                }
+                2 => clip["effects"] = json!([{"OTIO_SCHEMA":"LinearTimeWarp.1"}]),
+                3 => {
+                    clip["media_references"]["DEFAULT_MEDIA"]["target_url"] =
+                        json!("media/missing.mov")
+                }
+                4 => clip["metadata"]["filmcraft"]["link"] = json!(8),
+                _ => unreachable!(),
+            }
+        });
+        let error = Document::from_otio(&forged).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn otio_reopens_external_frame_aligned_audio_without_native_metadata() {
+    let (mut doc, _) = scene(4, 255);
+    let wav = sound();
+    doc.apply_wav(WavPlacement::new(&wav, "cue", 0).unwrap())
+        .unwrap();
+    doc.edit(&[
+        json!({"op":"trim_clip","id":"cue","start":0,"end":3203}),
+        json!({"op":"move_clip","id":"cue","start":14414}),
+    ])
+    .unwrap();
+    let zip = rewrite_zip(doc.export_otio().unwrap(), |root| {
+        let audio = root["tracks"]["children"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|track| track["kind"] == "Audio")
+            .unwrap();
+        let items = audio["children"].as_array_mut().unwrap();
+        let ntsc = 30_000.0 / 1001.0;
+        // Old packages expressed this exact sample cue as a frame-clock cut.
+        assert_eq!(seconds(&items[0]), 14_414.0 / 48_000.0);
+        assert_eq!(items[1]["source_range"]["duration"]["value"], 3203);
+        assert_eq!(items[1]["source_range"]["duration"]["rate"], 48_000.0);
+        for (item, float_frames) in items.iter_mut().zip([9, 2, 1]) {
+            item["source_range"]["start_time"]["rate"] = json!(ntsc);
+            item["source_range"]["duration"]["rate"] = json!(ntsc);
+            item["source_range"]["duration"]["value"] = json!(float_frames);
+        }
+        root["metadata"].as_object_mut().unwrap().remove("liris");
+        for track in root["tracks"]["children"].as_array_mut().unwrap() {
+            for clip in track["children"].as_array_mut().unwrap() {
+                clip["metadata"].as_object_mut().unwrap().remove("liris");
+            }
+        }
+    });
+    let imported = Document::from_otio(&zip).unwrap();
+    assert_eq!(doc.video_lanes().unwrap(), imported.video_lanes().unwrap());
+    assert_eq!(
+        doc.bounce_wav(None, None).unwrap(),
+        imported.bounce_wav(None, None).unwrap()
+    );
+}

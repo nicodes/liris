@@ -8,6 +8,7 @@ mod fade;
 mod lanes;
 pub(crate) use lanes::AudioLane;
 mod linked;
+pub(crate) use linked::ImportedAudio;
 pub(crate) use linked::LinkedAudioEdit;
 mod pool;
 mod wav;
@@ -258,6 +259,13 @@ impl Document {
             .0
             .get(asset)
             .map(|wave| wave.bytes.as_slice())
+    }
+
+    pub(crate) fn start_empty_otio_audio(&mut self, sample_rate: u32) {
+        self.audio = Some(Audio {
+            sample_rate,
+            clips: Vec::new(),
+        });
     }
 
     pub(super) fn apply_wav(&mut self, placement: WavPlacement) -> Result<(), String> {

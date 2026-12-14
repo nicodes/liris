@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9fec12d3488e555e575a8de8d878d123937383baf4d42a931774350777a89abd -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c306ec060f0b87c402501fbcce2960c37a95ec3df5d0a52ce0610516cbf3b444 -->
 
 # Liris
 
@@ -683,6 +683,20 @@ liris video export-otio review.json edit.otio.zip --if-revision 10
 **Check the full footage before sharing.** Anyone with the ZIP can see and hear unused frames and samples around your cuts. Each distinct source in the current edit is included once. Picture sources are recompressed as silent Motion JPEG movies. Sound sources are normalized WAV files. Undo history stays out of the package.
 
 Use visible, opaque image sequences that match the project size at the origin. Straight cuts and overlapping tracks are supported. Remove transforms, animation, vector artwork, fades, gain changes and muted clips before exporting. Keep all sound inside the timeline. Across all full sources, stay within 600 picture frames and 240 million pixels. The timeline can have up to 4,096 picture and sound clips combined. Each movie must fit in 32 MiB and the ZIP in 64 MiB. Use `-` as the destination for binary output on standard output.
+
+### Open an OpenTimelineIO package
+
+Choose **Open OTIO** in Video and select a ZIP to start a new project. The project embeds the media, so you can move the ZIP after import. Try trimming or slipping a shot to reveal frames outside the original cut.
+
+```sh
+liris video import reopened-edit.json edit.otio.zip
+liris video lanes reopened-edit.json
+liris video import streamed-edit.json - --format otio < edit.otio.zip
+```
+
+To bring a supported edit back from another editor, put `timeline.otio` and the `media/` folder at the root of the ZIP. Include only referenced media. Use relative paths to silent Motion JPEG movies and separate WAV files. Keep the timeline settings and link metadata written by Liris or FilmCraft. The importer requires frame rate, frame size and sample rate settings. Liris reads a single flat timeline with straight cuts, gaps and linked or independent sound. Picture edits must land on whole frames. Enabled effects, transitions, markers, nested timelines and external files are unsupported.
+
+Liris embeds the full sources and rebuilds lanes from overlaps. Track names and empty tracks are omitted. A ZIP and its expanded contents can each be up to 64 MiB. The decoded media must fit the same limits as ordinary movie and WAV imports, including the 32 MiB saved project limit.
 
 ## Inspect a mesh in Sculpt
 

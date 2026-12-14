@@ -1,9 +1,10 @@
 use std::{
     fs::File,
     io::{self, Read},
+    path::Path,
 };
 
-use liris::{Document, MOV_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile};
+use liris::{Document, MOV_IMPORT_MAX_BYTES, OTIO_MAX_BYTES, ProjectEdit, ProjectFile};
 use serde_json::{Value, json};
 
 use crate::{Result, import_svg};
@@ -12,11 +13,43 @@ pub(crate) const DEFAULT_ID: &str = "video";
 pub(crate) const MEDIA_TYPE: &str = "video/quicktime";
 pub(crate) const PLACE_SYNTAX: &str =
     "ID SOURCE.mov|- [--start FRAME] [--from FRAME] [--to FRAME] [--silent]";
-pub(crate) const SYNTAX: &str = "SOURCE.mov|SOURCE.svg|- [--format mov|svg] [--id ID]";
+pub(crate) const SYNTAX: &str =
+    "SOURCE.mov|SOURCE.otio.zip|SOURCE.svg|- [--format mov|otio|svg] [--id ID]";
+
+enum ImportFormat {
+    Mov,
+    Otio,
+    Svg,
+}
+
+impl ImportFormat {
+    fn infer(source: &str) -> Self {
+        if super::quicktime::has_extension(source) {
+            Self::Mov
+        } else if Path::new(source)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            Self::Otio
+        } else {
+            Self::Svg
+        }
+    }
+}
+
+pub(crate) fn otio_import_help() -> Value {
+    json!({
+        "format":"otio",
+        "maximum_input_bytes":OTIO_MAX_BYTES,
+        "media_type":super::OTIO_MEDIA_TYPE,
+        "behavior":"Open a new project from an OpenTimelineIO ZIP package. A .zip suffix selects OTIO case-insensitively. Use --format otio for stdin. Existing files are protected.",
+        "scope":"Portable straight cuts with timeline.otio at the archive root and relative Motion JPEG and WAV media under media/. Decoded content must fit native project limits."
+    })
+}
 
 pub(crate) fn help() -> Value {
     json!({
-        "behavior":"Open a new project without overwriting an existing file. A .mov suffix selects QuickTime case-insensitively. All other inputs, including stdin, default to editable SVG. Use --format mov to read QuickTime from stdin.",
+        "behavior":"Open a new project without overwriting an existing file. A .mov suffix selects QuickTime case-insensitively. A .zip suffix selects OpenTimelineIO. Other inputs, including stdin, default to editable SVG. Use --format mov to read QuickTime from stdin.",
         "default_mov_layer":DEFAULT_ID,
         "maximum_mov_bytes":MOV_IMPORT_MAX_BYTES,
         "mov_scope":"Imports supported QuickTime Motion JPEG as a timed raster layer of up to 128 embedded frames, with optional stereo PCM16 soundtrack. Matching multi-frame footage and soundtrack are linked."
@@ -37,9 +70,10 @@ pub(crate) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         match pair[0].as_str() {
             "--format" if format.is_none() => {
                 format = Some(match value {
-                    "mov" => true,
-                    "svg" => false,
-                    _ => return Err("Video import format must be mov or svg".into()),
+                    "mov" => ImportFormat::Mov,
+                    "otio" => ImportFormat::Otio,
+                    "svg" => ImportFormat::Svg,
+                    _ => return Err("Video import format must be mov, otio, or svg".into()),
                 });
             }
             "--id" if id.is_none() => id = Some(value),
@@ -50,18 +84,26 @@ pub(crate) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         }
     }
 
-    let mov = format.unwrap_or_else(|| super::quicktime::has_extension(source));
-    if !mov {
-        if id.is_some() {
-            return Err("--id is only available for QuickTime import".into());
-        }
+    let format = format.unwrap_or_else(|| ImportFormat::infer(source));
+    if !matches!(format, ImportFormat::Mov) && id.is_some() {
+        return Err("--id is only available for QuickTime import".into());
+    }
+    if matches!(format, ImportFormat::Svg) {
         return import_svg(project, source);
     }
-
     project
         .check_new_destination()
         .map_err(|error| error.to_string())?;
-    Document::from_mov(&read_source(source)?, id.unwrap_or(DEFAULT_ID))
+    match format {
+        ImportFormat::Mov => Document::from_mov(
+            &read_source(source, MOV_IMPORT_MAX_BYTES, "QuickTime")?,
+            id.unwrap_or(DEFAULT_ID),
+        ),
+        ImportFormat::Otio => {
+            Document::from_otio(&read_source(source, OTIO_MAX_BYTES, "OpenTimelineIO")?)
+        }
+        ImportFormat::Svg => unreachable!(),
+    }
 }
 
 pub(crate) fn placement_help() -> Value {
@@ -109,7 +151,7 @@ pub(crate) fn place(args: &[String]) -> Result<ProjectEdit> {
         *target = Some(super::frame_number(value)?);
     }
     ProjectEdit::place_mov(
-        &read_source(source)?,
+        &read_source(source, MOV_IMPORT_MAX_BYTES, "QuickTime")?,
         id,
         start.unwrap_or(0),
         from.unwrap_or(0),
@@ -119,22 +161,29 @@ pub(crate) fn place(args: &[String]) -> Result<ProjectEdit> {
     .map_err(|error| error.to_string())
 }
 
-fn read_source(source: &str) -> Result<Vec<u8>> {
+fn read_source(source: &str, maximum: usize, format: &str) -> Result<Vec<u8>> {
     if source == "-" {
-        read_mov(io::stdin().lock())
+        read_input(io::stdin().lock(), maximum, format)
     } else {
-        read_mov(File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?)
+        read_input(
+            File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?,
+            maximum,
+            format,
+        )
     }
 }
 
-fn read_mov(reader: impl Read) -> Result<Vec<u8>> {
+fn read_input(reader: impl Read, maximum: usize, format: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader
-        .take(MOV_IMPORT_MAX_BYTES as u64 + 1)
+        .take(maximum as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("Cannot read QuickTime input: {error}"))?;
-    if bytes.len() > MOV_IMPORT_MAX_BYTES {
-        return Err("QuickTime input exceeds 32 MiB".into());
+        .map_err(|error| format!("Cannot read {format} input: {error}"))?;
+    if bytes.len() > maximum {
+        return Err(format!(
+            "{format} input exceeds {} MiB",
+            maximum / (1024 * 1024)
+        ));
     }
     Ok(bytes)
 }

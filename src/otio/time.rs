@@ -21,13 +21,6 @@ impl Clock {
         frame_sample(i64::from(frame), self.samples, self.fps).floor() as u64
     }
 
-    pub(super) fn exact_frame(self, sample: u32) -> Option<u32> {
-        let frame = (f64::from(sample) * self.fps / f64::from(self.samples)).floor() as u32;
-        [frame, frame + 1]
-            .into_iter()
-            .find(|&candidate| self.frame_boundary(candidate) == u64::from(sample))
-    }
-
     pub(super) fn ticks(self, moment: Moment) -> u64 {
         match moment {
             Moment::Frame(frame) => {
@@ -107,8 +100,7 @@ mod tests {
             den: 1001,
             samples: 48_000,
         };
-        assert_eq!(clock.exact_frame(2002), Some(1));
-        assert_eq!(clock.exact_frame(2001), None);
+        assert_eq!(clock.frame_boundary(1), 2002);
         let large = Clock {
             fps: 239_999_759.0 / 999_999.0,
             num: 239_999_759,

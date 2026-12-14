@@ -40,6 +40,15 @@ impl Document {
     }
 
     fn read_mov(bytes: &[u8], id: &str, include_audio: bool) -> Result<Self, String> {
+        Self::read_mov_checked(bytes, id, include_audio, |_, _, _, _, _| Ok(()))
+    }
+
+    pub(crate) fn read_mov_checked(
+        bytes: &[u8],
+        id: &str,
+        include_audio: bool,
+        check: impl FnOnce(u32, u32, u32, f64, bool) -> Result<(), String>,
+    ) -> Result<Self, String> {
         if bytes.len() > MOV_IMPORT_MAX_BYTES {
             return Err("MOV input exceeds 32 MiB".into());
         }
@@ -117,6 +126,7 @@ impl Document {
         };
         let frame_count = video.samples.count;
         let fps = f64::from(video.scale) / f64::from(video.ticks_per_sample);
+        check(width, height, frame_count, fps, audio.is_some())?;
         let mut doc = Self::new(width, height)?;
         doc.set_timeline(Timeline {
             fps,

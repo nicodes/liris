@@ -384,6 +384,11 @@ pub(super) fn help() -> Value {
         "route":"POST [PROJECT_PREFIX]/place-mov?revision=N&id=ID[&start=N][&from=N][&to=N][&silent=true]",
         "options":crate::video::movie_import::placement_help()
     });
+    help["otio_import"] = json!({
+        "route":"POST /import-otio",
+        "filename_header":"X-Liris-Filename",
+        "scope":crate::video::movie_import::otio_import_help()
+    });
     help["quicktime_import"] = json!({
         "route":"POST /import-mov",
         "media_type":crate::video::movie_import::MEDIA_TYPE,
@@ -1182,6 +1187,12 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
+            Post::ImportOtio => {
+                let document = Document::from_otio(&body).map_err(render_error)?;
+                let title = imported_title_with_extensions(filename, &[".otio.zip", ".zip"]);
+                let info = self.library.create(title, document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
             Post::ImportMov => {
                 let document = Document::from_mov(&body, crate::video::movie_import::DEFAULT_ID)
                     .map_err(render_error)?;
@@ -1309,6 +1320,7 @@ enum Post {
     PreviewEdit(Option<String>),
     ImportWav,
     ImportMov,
+    ImportOtio,
     ImportTxt,
     ImportDocx,
     ImportXlsx,
@@ -1355,6 +1367,7 @@ impl Post {
             "/import-obj" => Err(ApiError::invalid("OBJ import does not take query options")),
             "/import-wav" if query.is_none() => Ok(Self::ImportWav),
             "/import-mov" if query.is_none() => Ok(Self::ImportMov),
+            "/import-otio" if query.is_none() => Ok(Self::ImportOtio),
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
@@ -2417,6 +2430,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             PNG,
             PNG_IMPORT_MAX_BYTES,
             "Choose a valid PNG upload within the input byte limit",
+        ),
+        Post::ImportOtio => (
+            crate::video::OTIO_MEDIA_TYPE,
+            liris::OTIO_MAX_BYTES,
+            "Choose an OpenTimelineIO ZIP package of at most 64 MiB",
         ),
         Post::ImportMov | Post::PlaceMov(..) => (
             crate::video::movie_import::MEDIA_TYPE,
