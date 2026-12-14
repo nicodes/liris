@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: afb75d23fc813aca1034f2a7001382a643fa6d680312a86d6f95614f42803a28 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d8329bc2b4529e90df697bae58682d797a90dff27efb10d4d5716f53d3f0e2ec -->
 
 # Liris
 
@@ -1216,7 +1216,7 @@ Use one FCPXML 1.10 sequence starting at zero with straight cuts, gaps and clips
 
 ## Inspect a mesh in Sculpt
 
-In Studio choose **Sculpt**. **Open OBJ** creates a separate project. **Place OBJ** attaches a mesh to the current project. Drag to orbit, scroll or pinch to zoom, and use **Fit mesh** to bring the mesh back into view. Switch between **Shaded**, **Color**, **Wireframe** and **UV**. The geometry panel reports counts, bounds, material names and UV coverage.
+In Studio choose **Sculpt**. **Open mesh** creates a separate project. **Place mesh** attaches a mesh to the current project. Drag to orbit, scroll or pinch to zoom, and use **Fit mesh** to bring the mesh back into view. Switch between **Shaded**, **Color**, **Wireframe** and **UV**. The geometry panel reports counts, bounds, material names and UV coverage.
 
 Try a square panel in an empty directory. The first command creates a plain text Wavefront OBJ. The following commands open it, transform the mesh, inspect its evaluated geometry and export the result.
 
@@ -1309,6 +1309,23 @@ A `.glb` filename selects binary glTF 2.0. Standard output defaults to OBJ. File
 GLB packs the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. Viewers can blend adjacent tile edges during filtering. The output includes base color, positions, normals, triangle indices and texture coordinates. It does not carry project history or editable strokes.
 
 Each atlas is limited to 8,192 pixels per side, with 16,777,216 pixels total across atlases and 32 MiB for the whole GLB. Widely separated UV tiles can exceed these limits. If the coordinates lose precision and a triangle collapses at export, move the model closer to the origin or use OBJ.
+
+### Open a binary glTF model
+
+Choose **Open mesh** for a new project or **Place mesh** to add a model to the current one. A single undo removes the placed mesh and its color textures together.
+
+```sh
+liris sculpt import reopened-model.json painted.glb
+liris sculpt inspect reopened-model.json
+liris sculpt export-texture reopened-model.json imported-color.png --material Default --tile 1001
+liris docs new gallery.json
+liris sculpt place gallery.json streamed.glb --if-revision 0
+liris sculpt undo gallery.json
+```
+
+The CLI recognizes binary glTF from the file header, including on standard input. Use a self-contained GLB 2.0 file up to 32 MiB with one static mesh on a single node. Apply node transforms before export. Use triangle primitives with positions, normals and a first set of texture coordinates.
+
+Embedded base-color PNGs become editable textures on tile 1001, one atlas per material up to 4096 pixels per side. Liris keeps material colors and imports base-color tints. Normal, roughness, metalness, occlusion and emissive maps are omitted. Use opaque materials with textured UVs inside the unit square. External resources, animated meshes and skeletal rigs are unsupported.
 
 ## Write in Docs
 

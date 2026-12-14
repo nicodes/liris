@@ -8566,3 +8566,55 @@ fn studio_sculpt_glb_matches_pinned_cli_binary_export() {
     studio.get("/export.obj?revision=0").assert_status(200);
     assert_eq!(studio.get("/state").json()["revision"], 0);
 }
+
+#[test]
+fn studio_glb_upload_reuses_guarded_mesh_placement() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    fs::write(workspace.0.join("source.obj"), support::TRIANGLE_OBJ).unwrap();
+    let imported = workspace
+        .liris()
+        .args(["sculpt", "import", "source.json", "source.obj"])
+        .output()
+        .unwrap();
+    assert!(imported.status.success());
+    let export = workspace
+        .liris()
+        .args(["sculpt", "export", "source.json", "-", "--format", "glb"])
+        .output()
+        .unwrap();
+    assert!(
+        export.status.success(),
+        "{}",
+        String::from_utf8_lossy(&export.stderr)
+    );
+    let studio = workspace.serve(&["main.json"]);
+    let upload = |path: &str, media: &str, body: &[u8]| {
+        studio.raw(
+        &format!("POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nX-Liris-Filename: Mesh.GLB\r\nContent-Length: {1}\r\n\r\n",studio.authority,body.len()),
+        body
+    )
+    };
+    let media = "model/gltf-binary";
+    upload("/import-glb", media, b"glTFbad").assert_status(422);
+    upload("/import-glb", "text/plain", &export.stdout).assert_status(400);
+    let imported = upload("/import-glb", media, &export.stdout);
+    imported.assert_status(201);
+    let info = imported.json();
+    assert_eq!(info["name"], "Mesh");
+    let source = studio
+        .get(&format!(
+            "{}mesh.json?revision=0",
+            info["url"].as_str().unwrap()
+        ))
+        .json();
+    upload("/place-glb?revision=1", media, &export.stdout).assert_status(409);
+    assert!(studio.get("/state").json().get("sculpt").is_none());
+    upload("/place-glb?revision=0", media, &export.stdout).assert_status(200);
+    assert_eq!(studio.get("/mesh.json?revision=1").json(), source);
+    upload("/place-glb?revision=1", media, &export.stdout).assert_status(422);
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    assert!(studio.get("/state").json().get("sculpt").is_none());
+}

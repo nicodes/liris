@@ -211,7 +211,7 @@ fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle>
         .filter_map(|(&indices, &material)| {
             Triangle::new(
                 indices.map(|index| vertices[index as usize]),
-                COLORS[material as usize % COLORS.len()],
+                mesh.material_srgb(material as usize),
                 material as usize,
             )
         })

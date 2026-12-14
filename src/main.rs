@@ -256,9 +256,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     let path_data = || json!({"name":"--d", "type":"svg-path-data", "required":false, "allowed_for":{"kind":"path"}});
     let (arguments, mut options, syntax, example) = match verb {
         "import" | "place" if workspace == Workspace::Sculpt => (
-            vec![argument("source", "obj-file-or-stdin", true)],
+            vec![argument("source", "obj-glb-file-or-stdin", true)],
             vec![],
-            "SOURCE.obj|-",
+            "SOURCE.obj|SOURCE.glb|-",
             "scene.json fold.obj".into(),
         ),
         "create-texture" | "paint-texture" => {
@@ -1787,13 +1787,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "import" | "place" if workspace == Workspace::Sculpt => {
             description["behavior"] = if verb == "import" {
-                json!("Imports one OBJ mesh as a new project. Use - for stdin.")
+                json!("Imports one OBJ or GLB mesh as a new project. Use - for stdin.")
             } else {
                 json!(
                     "Places one mesh in the existing project as a single edit. Placement requires a project without a mesh. Use - for stdin."
                 )
             };
-            description["limits"] = json!({"maximum_input_bytes": OBJ_IMPORT_MAX_BYTES});
+            description["limits"] = json!({"maximum_input_bytes": OBJ_IMPORT_MAX_BYTES,"maximum_glb_input_bytes":liris::GLB_MAX_BYTES});
+            description["mesh_import"] = sculpt_cli::mesh_import_help();
             description["scope"] = json!(sculpt_cli::SCOPE);
         }
         "create-texture" | "paint-texture" => {
@@ -2659,6 +2660,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Sculpt {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
+        help["mesh_import"] = sculpt_cli::mesh_import_help();
         help["glb"] = sculpt_cli::glb_help();
         help["texture_options"] = json!(
             "Use create-texture and paint-texture for embedded UDIM base colors, or set-texture, remove-texture and export-texture to manage PNGs. Inspect the material names and their eligible UDIM tiles."

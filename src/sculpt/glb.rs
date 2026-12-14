@@ -2,11 +2,15 @@ use std::{collections::HashMap, io::Write};
 
 use serde_json::{Value, json};
 
-use super::{Document, EvaluatedMesh, Point, cross, normalize, render::COLORS, sub};
+use super::{Document, EvaluatedMesh, Point, cross, normalize, sub};
 use crate::bounded_output::LimitedOutput;
 
 mod atlas;
+mod import;
+mod read;
 use atlas::Atlas;
+pub use import::GlbPlacement;
+pub(super) use import::linear_to_srgb;
 
 pub const GLB_MAX_BYTES: usize = 32 * 1024 * 1024;
 
@@ -114,6 +118,7 @@ impl Buffer {
         &mut self,
         name: &str,
         fallback: Point,
+        linear: Option<Point>,
         atlas: Option<&Atlas>,
     ) -> Result<usize, String> {
         let mut pbr = json!({"metallicFactor":0,"roughnessFactor":1});
@@ -127,7 +132,7 @@ impl Buffer {
             self.meta.textures.push(json!({"source":image,"sampler":0}));
             pbr["baseColorTexture"] = json!({"index":texture});
         } else {
-            let [r, g, b] = fallback.map(srgb_to_linear);
+            let [r, g, b] = linear.unwrap_or_else(|| fallback.map(srgb_to_linear));
             pbr["baseColorFactor"] = json!([r, g, b, 1.0]);
         }
         let index = self.meta.materials.len();
@@ -253,7 +258,12 @@ impl Primitive {
         let normal = buffer.floats(&normals, "VEC3", false)?;
         let texcoord = buffer.floats(&uv, "VEC2", false)?;
         let indices = buffer.indices(&self.indices, self.vertices.len())?;
-        let material = buffer.material(name, COLORS[material % COLORS.len()], atlas)?;
+        let material = buffer.material(
+            name,
+            mesh.material_srgb(material),
+            mesh.material_colors.get(material).copied().flatten(),
+            atlas,
+        )?;
         buffer.meta.primitives.push(
             json!({"attributes":{"POSITION":position,"NORMAL":normal,"TEXCOORD_0":texcoord},
             "indices":indices,"material":material,"mode":4}),
@@ -299,7 +309,7 @@ impl Document {
                 self,
                 sculpt,
                 name,
-                COLORS[index % COLORS.len()],
+                mesh.material_srgb(index),
                 primitive.vertices.iter().map(|&i| mesh.uvs[i as usize]),
                 &mut pixels_left,
                 buffer.remaining(),
@@ -315,6 +325,7 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+    use crate::sculpt::render::COLORS;
     use crate::{png_render::encode_png, sculpt::texture::TexturePlacement};
 
     const MESH: &[u8] = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nvt 2 3\nvt 3 3\nvt 2 4\nvt 3 4\nvt 4 3\nvt 4 4\nusemtl Mark\nf 1/1 2/2 3/3\nf 2/2 4/6 3/3\nusemtl Flat\nf 2/2 4/4 3/3\n";

@@ -15120,3 +15120,57 @@ fn sculpt_glb_export_pins_binary_geometry_and_keeps_obj_default() {
         assert!(!workspace.0.join(name).exists());
     }
 }
+
+#[test]
+fn sculpt_glb_import_reopens_mesh_and_places_stdin_atomically() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(workspace.0.join("source.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", "source.json", "source.obj"]);
+    sculpt(&["set-mesh", "source.json", "--x", "3"]);
+    sculpt(&["export", "source.json", "asset.GLB"]);
+    let data = fs::read(workspace.0.join("asset.GLB")).unwrap();
+    assert_eq!(
+        sculpt(&["import", "opened.json", "asset.GLB"])["revision"],
+        0
+    );
+    let mesh = sculpt(&["mesh", "opened.json"]);
+    assert_eq!(mesh["materials"], json!(["Stone"]));
+    assert_eq!(mesh["triangles"].as_array().unwrap().len(), 1);
+    let obj = workspace
+        .workspace_command("sculpt", &["export", "opened.json", "-"])
+        .output()
+        .unwrap();
+    assert!(obj.status.success());
+    assert!(String::from_utf8(obj.stdout).unwrap().contains("v 3 "));
+    workspace.ok(&["new", PROJECT, "--width", "20", "--height", "20"]);
+    fs::write(workspace.0.join("invalid.glb"), b"glTFbad").unwrap();
+    for args in [
+        vec!["place", PROJECT, "asset.GLB", "--if-revision", "1"],
+        vec!["place", PROJECT, "invalid.glb"],
+        vec!["import", "opened.json", "asset.GLB"],
+        vec!["import", "bad.json", "invalid.glb"],
+    ] {
+        workspace.workspace_fails("sculpt", &args);
+    }
+    assert!(!workspace.0.join("bad.json").exists());
+    assert!(workspace.inspect().get("sculpt").is_none());
+    let mut child = workspace
+        .workspace_command("sculpt", &["place", PROJECT, "-", "--if-revision", "0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&data).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(sculpt(&["mesh", PROJECT]), mesh);
+    workspace.workspace_fails("sculpt", &["place", PROJECT, "asset.GLB"]);
+    sculpt(&["undo", PROJECT]);
+    assert!(workspace.inspect().get("sculpt").is_none());
+}

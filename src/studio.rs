@@ -1,5 +1,6 @@
 use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
 use crate::photo::RasterInput;
+use crate::sculpt_cli::MeshInput;
 mod library;
 
 use std::{
@@ -375,6 +376,7 @@ pub(super) fn help() -> Value {
     );
     help["slides"] = crate::docs_cli::slide_help();
     help["glb_export"] = crate::sculpt_cli::glb_help();
+    help["mesh_import"] = crate::sculpt_cli::mesh_import_help();
     help["slide_export"] = crate::docs_cli::slide_export_help();
     help["slide_render"] = crate::docs_cli::slide_render_help();
     help["slide_import"] = crate::docs_cli::slide_import_help();
@@ -1584,16 +1586,16 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"set-texture"}),
                 ))
             }
-            Post::ImportObj => {
-                let document = Document::from_obj(&body).map_err(render_error)?;
+            Post::ImportMesh(format) => {
+                let document = format.open(&body).map_err(render_error)?;
                 let info = self
                     .library
-                    .create(imported_title(filename, ".obj"), document)?;
+                    .create(imported_title(filename, format.extension()), document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
-            Post::PlaceObj(project, revision) => {
+            Post::PlaceMesh(format, project, revision) => {
                 let (_, path) = self.map_project(project.as_deref())?;
-                let edit = ProjectEdit::place_obj(&body).map_err(ApiError::edit)?;
+                let edit = format.place(&body).map_err(ApiError::edit)?;
                 let saved = ProjectFile::new(path)
                     .update(Some(revision), edit)
                     .map_err(ApiError::edit)?;
@@ -1871,8 +1873,8 @@ enum Post {
     ImportXlsx,
     ImportDelimited(Delimiter),
     ImportSheet(Delimiter, Option<String>, SheetImport),
-    ImportObj,
-    PlaceObj(Option<String>, u64),
+    ImportMesh(MeshInput),
+    PlaceMesh(MeshInput, Option<String>, u64),
     SetTexture(Option<String>, TextureUpload),
     PlaceAudio(AudioFormat, Option<String>, WavPlacement),
     Edit(Option<String>, Edit),
@@ -1910,7 +1912,9 @@ impl Post {
             "/import-pptx" => Err(ApiError::invalid("PPTX import does not take query options")),
             "/import-docx" if query.is_none() => Ok(Self::ImportDocx),
             "/import-docx" => Err(ApiError::invalid("DOCX import does not take query options")),
-            "/import-obj" if query.is_none() => Ok(Self::ImportObj),
+            "/import-glb" if query.is_none() => Ok(Self::ImportMesh(MeshInput::Glb)),
+            "/import-glb" => Err(ApiError::invalid("GLB import does not take query options")),
+            "/import-obj" if query.is_none() => Ok(Self::ImportMesh(MeshInput::Obj)),
             "/import-obj" => Err(ApiError::invalid("OBJ import does not take query options")),
             "/import-midi" | "/midi-info" => {
                 let mut fields = midi_query(query)?;
@@ -1940,10 +1944,15 @@ impl Post {
                         parse_texture_query(query)?,
                     ));
                 }
-                if operation == "place-obj" {
-                    return Ok(Self::PlaceObj(
+                if let Some((format, label)) = match operation {
+                    "place-obj" => Some((MeshInput::Obj, "OBJ placement")),
+                    "place-glb" => Some((MeshInput::Glb, "GLB placement")),
+                    _ => None,
+                } {
+                    return Ok(Self::PlaceMesh(
+                        format,
                         id.map(str::to_owned),
-                        required_revision(query, "OBJ placement")?,
+                        required_revision(query, label)?,
                     ));
                 }
                 if let Some(format) = match operation {
@@ -3310,10 +3319,15 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             DELIMITED_IMPORT_MAX_BYTES,
             "Choose a UTF-8 CSV or TSV file of at most 4 MiB",
         ),
-        Post::ImportObj | Post::PlaceObj(..) => (
+        Post::ImportMesh(MeshInput::Obj) | Post::PlaceMesh(MeshInput::Obj, ..) => (
             TXT,
             OBJ_IMPORT_MAX_BYTES,
             "Choose an OBJ file of at most 8 MiB",
+        ),
+        Post::ImportMesh(MeshInput::Glb) | Post::PlaceMesh(MeshInput::Glb, ..) => (
+            crate::sculpt_cli::GLB_MEDIA_TYPE,
+            MeshInput::Glb.maximum(),
+            "Choose a GLB file of at most 32 MiB",
         ),
         Post::ImportPptx => (
             crate::docs_cli::PPTX_MEDIA_TYPE,

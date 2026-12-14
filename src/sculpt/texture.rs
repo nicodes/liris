@@ -45,7 +45,7 @@ impl TexturePlacement {
         Ok(Self::from_image(image, material.to_owned(), tile))
     }
 
-    fn from_image(image: Image, material: String, tile: u32) -> Self {
+    pub(super) fn from_image(image: Image, material: String, tile: u32) -> Self {
         let texture = Texture {
             material,
             tile,
@@ -54,6 +54,9 @@ impl TexturePlacement {
             height: image.height,
         };
         Self { texture, image }
+    }
+    pub(super) fn material(&self) -> &str {
+        &self.texture.material
     }
 }
 

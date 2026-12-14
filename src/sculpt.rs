@@ -10,7 +10,7 @@ use super::{Document, present};
 
 mod glb;
 mod obj;
-pub use glb::GLB_MAX_BYTES;
+pub use glb::{GLB_MAX_BYTES, GlbPlacement};
 mod render;
 pub(crate) mod texture;
 pub use render::{SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, SculptRenderOptions};
@@ -237,6 +237,8 @@ pub(super) struct Sculpt {
     material_tiles: Option<MaterialTiles>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     textures: Vec<Texture>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    material_colors: Vec<Option<Point>>,
 }
 
 fn deserialize_material_tiles<'de, D: serde::Deserializer<'de>>(
@@ -246,6 +248,21 @@ fn deserialize_material_tiles<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Sculpt {
+    fn validate_material_colors(&self) -> Result<(), String> {
+        if !self.material_colors.is_empty()
+            && (self.material_colors.len() != self.summary.materials.len()
+                || self
+                    .material_colors
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .any(|component| !(0.0..=1.0).contains(component)))
+        {
+            return Err("invalid Sculpt material base colors".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn material_tiles(&self) -> Option<&[Vec<u32>]> {
         self.material_tiles.as_deref().map(Vec::as_slice)
     }
@@ -316,8 +333,22 @@ struct EvaluatedMesh<'a> {
     uvs: &'a [Uv],
     triangles: &'a [[u32; 3]],
     material_indices: &'a [u32],
+    #[serde(skip)]
+    material_colors: &'a [Option<Point>],
     materials: &'a [String],
     bounds: Bounds,
+}
+
+impl EvaluatedMesh<'_> {
+    fn material_srgb(&self, index: usize) -> Point {
+        self.material_colors
+            .get(index)
+            .copied()
+            .flatten()
+            .map_or(render::COLORS[index % render::COLORS.len()], |color| {
+                color.map(glb::linear_to_srgb)
+            })
+    }
 }
 
 /// Prepared OBJ placement validated before applying a project revision.
@@ -354,6 +385,7 @@ impl Document {
             summary: (*asset.summary).clone(),
             material_tiles: Some(Arc::clone(&asset.material_tiles)),
             textures: Vec::new(),
+            material_colors: Vec::new(),
         });
         self.mesh_assets.0.insert(digest, asset);
         Ok(())
@@ -393,6 +425,7 @@ impl Document {
             uvs: &mesh.uvs,
             triangles: &mesh.triangles,
             material_indices: &mesh.material_indices,
+            material_colors: &sculpt.material_colors,
             materials: &mesh.materials,
             bounds: sculpt.summary.bounds,
         })

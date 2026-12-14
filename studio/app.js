@@ -347,8 +347,8 @@ function mount() {
         <button type="button" id="project-open-pptx" data-action="slides-open-pptx">${icon('monitor')}Open PowerPoint as project…</button>
         <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV, TSV or XLSX as project…</button>
         <small class="muted docs-file-scope">${docxScope}</small>
-        <button type="button" data-action="sculpt-open">${icon('boxes')}Open OBJ as project…</button>
-        <button type="button" data-action="sculpt-place">${icon('plus')}Place OBJ…</button>
+        <button type="button" data-action="sculpt-open">${icon('boxes')}Open OBJ or GLB as project…</button>
+        <button type="button" data-action="sculpt-place">${icon('plus')}Place OBJ or GLB…</button>
         <a data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
       </div>
     </section>
@@ -359,8 +359,8 @@ function mount() {
     <input id="open-wav-file" type="file" accept=".wav,.aif,.aiff,.aifc,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff" hidden>
     <input id="place-wav-file" type="file" accept=".wav,.aif,.aiff,.aifc,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff" hidden>
     <input id="sculpt-texture-file" type="file" accept=".png,image/png" hidden>
-    <input id="open-obj-file" type="file" accept=".obj,model/obj" hidden>
-    <input id="place-obj-file" type="file" accept=".obj,model/obj" hidden>
+    <input id="open-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
+    <input id="place-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="open-pptx-file" type="file" accept=".pptx,${slidesPptxType}" hidden>
     <input id="open-doc-file" type="file" accept=".txt,.docx,text/plain,${docxMime}" hidden>
     <input id="open-delimited-file" type="file" accept=".csv,.tsv,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
@@ -667,8 +667,8 @@ function mount() {
   setupSheetExport()
   $('#sculpt-texture-file').addEventListener('change', uploadSculptTexture)
   setupSculptTextureEditor()
-  $('#open-obj-file').addEventListener('change', event => importObj(event, false))
-  $('#place-obj-file').addEventListener('change', event => importObj(event, true))
+  $('#open-obj-file').addEventListener('change', event => importSculptMesh(event, false))
+  $('#place-obj-file').addEventListener('change', event => importSculptMesh(event, true))
   setupSculptViewport()
   setupCanvasFrames()
   setupSculptPng()
@@ -14315,6 +14315,12 @@ const meshFields = ['x', 'y', 'z', 'rotate_x', 'rotate_y', 'rotate_z', 'scale']
 const meshLabels = {x: 'Position X', y: 'Position Y', z: 'Position Z', rotate_x: 'Rotation X', rotate_y: 'Rotation Y', rotate_z: 'Rotation Z', scale: 'Uniform scale'}
 const meshMaxBytes = 8 * 1024 * 1024
 const meshColors = [[.58,.77,.86], [.85,.64,.44], [.66,.67,.86], [.44,.78,.71], [.85,.55,.62]]
+function sculptMaterialColor(index) {
+  const color=doc?.sculpt?.material_colors?.[index]
+  if (Array.isArray(color) && color.length===3 && color.every(value=>Number.isFinite(value) && value>=0 && value<=1))
+    return color.map(value=>value<=.0031308 ? 12.92*value : 1.055*value**(1/2.4)-.055)
+  return meshColors[index % meshColors.length]
+}
 const meshNumber = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 5})
 const meshCount = new Intl.NumberFormat()
 const meshPercent = new Intl.NumberFormat(undefined, {style: 'percent', maximumFractionDigits: 2})
@@ -14362,11 +14368,14 @@ function sculptStage() {
       </div>
       <div class="sculpt-empty" id="sculpt-empty" hidden>
         ${icon('boxes')}<h2>No mesh in this project</h2>
-        <p>Open an OBJ as a new project or place one in this project.</p>
+        <p>Open an OBJ or GLB as a new project, or place it in this project.</p>
         <div class="sculpt-empty-actions">
-          <button type="button" data-action="sculpt-open">${icon('folder-open')}Open OBJ…</button>
-          <button type="button" class="cta" data-action="sculpt-place">${icon('plus')}Place OBJ…</button>
+          <button type="button" data-action="sculpt-open">${icon('folder-open')}Open mesh…</button>
+          <button type="button" class="cta" data-action="sculpt-place">${icon('plus')}Place mesh…</button>
         </div>
+        <details class="sculpt-import-scope"><summary>Supported GLB files</summary>
+          <p>Self-contained binary glTF 2.0 with one static triangle mesh and no node transforms or external resources. Embedded base-color PNGs become tile 1001. Other material channels are omitted.</p>
+        </details>
       </div>
       <div class="sculpt-empty" id="sculpt-loading" hidden>
         <p id="sculpt-load-message" role="status">Loading mesh…</p>
@@ -14537,19 +14546,19 @@ async function exportSculptPng(event) {
 
 function sculptSummary() {
   const mesh = doc.sculpt, summary = mesh?.summary
-  if (!summary) return '<div class="block"><p class="muted">Open or place a Wavefront OBJ to inspect its geometry.</p></div>'
+  if (!summary) return '<div class="block"><p class="muted">Open or place an OBJ or GLB to inspect its geometry.</p></div>'
   const {vertices, triangles, materials, bounds, uv_tiles: tiles, overlap_ratio: overlap} = summary
   const dimensions = bounds.max.map((value, index) => meshNumber.format(value - bounds.min[index])).join(' × ')
   return `<div class="sculpt-summary block"><div class="sculpt-mesh-title">${icon('boxes')}<strong>Mesh</strong></div>
     <dl><div><dt>Vertices</dt><dd>${meshCount.format(vertices)}</dd></div><div><dt>Triangles</dt><dd>${meshCount.format(triangles)}</dd></div>
       <div class="sculpt-dimensions"><dt>Bounds</dt><dd>${escape(dimensions)}</dd></div><div><dt>Materials</dt><dd>${meshCount.format(materials.length)}</dd></div></dl>
     ${materials.length ? `<details ${materials.length <= 5 ? 'open' : ''}><summary>Material names</summary><ul>${materials.map((name, index) => {
-      const rgb = meshColors[index % meshColors.length].map(value => Math.round(255 * value)).join(',')
+      const rgb = sculptMaterialColor(index).map(value => Math.round(255 * value)).join(',')
       return `<li><i style="--material:rgb(${rgb})"></i>${escape(name)}</li>`
     }).join('')}</ul></details>` : ''}
   </div>
   <div class="sculpt-summary block"><h3>UV layout</h3>
-    <dl><div><dt>Mapping</dt><dd>${summary.uv_generated ? 'Generated' : 'From OBJ'}</dd></div>
+    <dl><div><dt>Mapping</dt><dd>${summary.uv_generated ? 'Generated' : 'From source'}</dd></div>
       <div><dt>Outside base tile</dt><dd>${meshCount.format(summary.uv_out_of_range)}</dd></div>
       <div><dt>Zero-area triangles</dt><dd>${meshCount.format(summary.zero_area_uv_triangles)}</dd></div>
       <div><dt>Overlap</dt><dd>${overlap == null ? 'Unavailable' : escape(meshPercent.format(overlap))}</dd></div></dl>
@@ -14611,7 +14620,7 @@ function sculptTextureInspector() {
       `<option value="${id}" ${id === tile ? 'selected' : ''}>${id}${sculptTextures().some(t => t.material === materials[sculptMaterial] && t.tile === id) ? ' · PNG' : ''}</option>`).join('') : '<option>No occupied tiles</option>'}</select>
     ${tiles.length ? `<div class="sculpt-texture-preview">
       ${url ? `<img src="${url}" alt="Texture thumbnail for tile ${tile}"><strong>${texture.width} × ${texture.height} px</strong>`
-        : `<span class="sculpt-texture-swatch" style="--slot-color:rgb(${meshColors[sculptMaterial % meshColors.length].map(value => Math.round(value * 255)).join(',')})"></span>
+        : `<span class="sculpt-texture-swatch" style="--slot-color:rgb(${sculptMaterialColor(sculptMaterial).map(value => Math.round(value * 255)).join(',')})"></span>
           <strong>Default material color</strong>`}
     </div>` : '<p class="muted">This material needs UV area in a standard tile to use a PNG.</p>'}
     <div class="sculpt-texture-actions">
@@ -15376,39 +15385,58 @@ function setSculptError(message) {
   }
 }
 
-function chooseObj(action) {
+function chooseSculptMesh(action) {
   if (busy || importing || drag) return
   const place = action === 'sculpt-place'
   if (place && doc.sculpt) return
+  if (!place && hasMediaImportDrafts()) {
+    setSculptError('Save or discard your unsaved drafts before opening a new project.')
+    return
+  }
   if (place) sculptPlace = {revision: doc.revision}
   const menu = $('#project-menu')
   if (menu.matches(':popover-open')) menu.hidePopover()
   $(place ? '#place-obj-file' : '#open-obj-file').click()
 }
 
-async function importObj(event, place) {
+async function importSculptMesh(event, place) {
   const input = event.currentTarget, file = input.files[0], placement = sculptPlace
   input.value = ''
   if (place) sculptPlace = null
   if (!file || importing || busy || place && !placement) return
-  if (!/\.obj$/i.test(file.name) || !file.size || file.size > meshMaxBytes) {
-    setSculptError('Choose a nonempty OBJ file of at most 8 MiB.')
+  if (!place && hasMediaImportDrafts()) {
+    setSculptError('Save or discard your unsaved drafts before opening a new project.')
+    return
+  }
+  if (place && (doc.sculpt || placement.revision!==doc.revision)) {
+    setSculptError('The project changed while choosing the mesh. Review it and choose the file again.')
+    return
+  }
+  const format=file.name.match(/\.(obj|glb)$/i)?.[1].toLowerCase()
+  const binary=format==='glb'
+  if (!format || !file.size || file.size>(binary?32*1024*1024:meshMaxBytes)) {
+    setSculptError(binary?'Choose a nonempty GLB file of at most 32 MiB.':
+      format==='obj'?'Choose a nonempty OBJ file of at most 8 MiB.':'Choose a .obj or .glb mesh file.')
     return
   }
   importing = true
   sculptError = ''
-  const options = {method: 'POST', headers: {'Content-Type': 'text/plain', 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file}
+  const options = {method: 'POST', headers: {'Content-Type': binary?'model/gltf-binary':'text/plain', 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file}
   try {
     if (!place) {
-      const created = await request('/import-obj', options)
+      const created = await request('/import-'+format, options)
       if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
+      if (hasMediaImportDrafts()) {
+        setSculptError('The new mesh is in Projects. Save or discard your drafts before switching.')
+        return
+      }
       location.assign(created.url + boardHash('sculpt'))
     } else {
       busy = true
       connection('Placing mesh…')
       let placed = false
       try {
-        await request(projectPrefix + '/place-obj?' + new URLSearchParams(placement), options)
+        await request(projectPrefix + '/place-'+format+'?' + new URLSearchParams(placement), options)
         placed = true
       } catch (error) {
         setSculptError(error.message)
@@ -15463,7 +15491,7 @@ async function exportSculptModel(format) {
 }
 
 async function sculptAction(action, value) {
-  if (action === 'sculpt-open' || action === 'sculpt-place') { chooseObj(action); return }
+  if (action === 'sculpt-open' || action === 'sculpt-place') { chooseSculptMesh(action); return }
   if (mode !== 'sculpt') return
   if (action === 'sculpt-tab' && ['transform', 'textures', 'geometry'].includes(value)) {
     sculptInspectorTab = value
@@ -15878,13 +15906,15 @@ function sculptPosition(point) {
 function drawSculptGL(gpu, width, height, axes, scale, atlas) {
   const {gl, program, loc} = gpu
   const data = sculptGeometry.data
-  if (gpu.data !== data || gpu.frame !== sculptFrame) {
+  const materialColors=doc.sculpt.material_colors
+  if (gpu.data !== data || gpu.frame !== sculptFrame || gpu.materialColors!==materialColors) {
     const vertices = new Float32Array(data.triangles.length * 36)
     const positions = data.positions.map(sculptPosition)
+    const palette = data.materials.map((_,index)=>sculptMaterialColor(index))
     let offset = 0
     for (let i = 0; i < data.triangles.length; i++) {
       const material = data.material_indices[i] || 0
-      const color = meshColors[material % meshColors.length]
+      const color = palette[material] ?? meshColors[0]
       for (const index of data.triangles[i]) {
         vertices.set(positions[index], offset)
         vertices.set(data.normals[index], offset + 3)
@@ -15901,6 +15931,7 @@ function drawSculptGL(gpu, width, height, axes, scale, atlas) {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(grid), gl.STATIC_DRAW)
     gpu.data = data
     gpu.frame = sculptFrame
+    gpu.materialColors=materialColors
     gpu.gridCount = grid.length / 9
   }
   gl.viewport(0, 0, width, height)
@@ -15949,7 +15980,8 @@ function drawSculptGL(gpu, width, height, axes, scale, atlas) {
 }
 
 function drawSculptCPU(ctx, width, height, axes, scale) {
-  const {triangles, positions, normals, material_indices: materials} = sculptGeometry.data
+  const {triangles, positions, normals, materials: names, material_indices: materials} = sculptGeometry.data
+  const palette = names.map((_,index)=>sculptMaterialColor(index))
   const project = point => {
     const depth = dotMesh(point, axes[2])
     const factor = sculptProjection === 'perspective' ? scale / Math.max(sculptNear, sculptPerspectiveDistance - depth) : scale
@@ -15980,7 +16012,7 @@ function drawSculptCPU(ctx, width, height, axes, scale) {
     const sign = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0 ? -1 : 1
     const n = normal.map(value => value * sign / length)
     const light = sculptView === 'color' ? 1 : .32 + meshLights.reduce((sum, vector, i) => sum + [.54,.19,.17][i] * Math.max(0, dotMesh(n, vector)), 0)
-    const color = meshColors[material % meshColors.length].map(value => Math.round(value * light * 255))
+    const color = (palette[material] ?? meshColors[0]).map(value => Math.round(value * light * 255))
     ctx.fillStyle = 'rgb(' + color.join(',') + ')'
     ctx.strokeStyle = sculptView === 'wire' ? '#9acfe3' : ctx.fillStyle
     ctx.beginPath()
@@ -18141,6 +18173,7 @@ function cliCommands(cli, filePath, shell) {
   ] : []
   if (mode === 'sculpt') return [
     commandFor('sculpt', 'import', 'new-mesh.json', 'source.obj'),
+    commandFor('sculpt', 'import', 'new-model.json', 'source.glb'),
     command('inspect'),
     ...(doc.sculpt ? [
       command('mesh'),
@@ -18161,7 +18194,8 @@ function cliCommands(cli, filePath, shell) {
         ]
       })()),
       command('render', 'mesh.png', ...Object.entries(sculptPngOptions()).flatMap(([key, value]) => ['--' + key, String(value)])),
-    ] : [command('place', 'source.obj', '--if-revision', String(doc.revision))]),
+    ] : [command('place', 'source.obj', '--if-revision', String(doc.revision)),
+      command('place', 'source.glb', '--if-revision', String(doc.revision))]),
   ].join('\n')
   if (mode === 'docs' && docsView === 'sheets') {
     const sheet = currentSheet()

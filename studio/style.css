@@ -2064,3 +2064,7 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   #sculpt-png-settings{border-left:0}
   #sculpt-model-export,#sculpt-png-export{top:80px;max-height:calc(100dvh - 88px)}
 }
+
+.sculpt-import-scope{max-width:330px;margin:10px auto 0;color:var(--muted);font-size:11px;line-height:1.45}
+.sculpt-import-scope summary{cursor:pointer}
+.sculpt-import-scope p{font-size:inherit;margin:5px 0 0}

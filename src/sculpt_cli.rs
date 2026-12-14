@@ -45,36 +45,105 @@ pub(super) const TRANSFORM_OPTIONS: &[(&str, &str)] = &[
     ("rotate-z", "rotate_z"),
 ];
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_mesh","x":3,"scale":2,"rotate_z":90}]"#;
-pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Use embedded PNG textures for base color. GLB export includes evaluated geometry, material groups, and embedded painted color textures.";
+pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Use embedded PNG textures for base color. GLB interchange supports evaluated geometry, material groups, and embedded color textures.";
+
+#[derive(Clone, Copy)]
+pub(crate) enum MeshInput {
+    Obj,
+    Glb,
+}
+
+impl MeshInput {
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            Self::Obj => ".obj",
+            Self::Glb => ".glb",
+        }
+    }
+
+    pub(crate) fn maximum(self) -> usize {
+        match self {
+            Self::Obj => OBJ_IMPORT_MAX_BYTES,
+            Self::Glb => liris::GLB_MAX_BYTES,
+        }
+    }
+
+    pub(crate) fn open(self, bytes: &[u8]) -> Result<Document> {
+        match self {
+            Self::Obj => Document::from_obj(bytes),
+            Self::Glb => Document::from_glb(bytes),
+        }
+    }
+
+    pub(crate) fn place(
+        self,
+        bytes: &[u8],
+    ) -> std::result::Result<ProjectEdit, liris::ProjectError> {
+        match self {
+            Self::Obj => ProjectEdit::place_obj(bytes),
+            Self::Glb => ProjectEdit::place_glb(bytes),
+        }
+    }
+}
+
+pub(super) fn mesh_import_help() -> Value {
+    json!({
+        "formats":["obj","glb"],
+        "detection":"CLI detects binary glTF by its glTF magic bytes. Other input is parsed as OBJ.",
+        "glb_scope":"Static binary glTF 2.0 with one identity mesh node, triangle primitives, and embedded base-color PNG as tile 1001. Normal, roughness, occlusion and emissive maps are omitted. External resources are refused.",
+        "maximum_obj_bytes":OBJ_IMPORT_MAX_BYTES,"maximum_glb_bytes":liris::GLB_MAX_BYTES,
+        "glb_media_type":GLB_MEDIA_TYPE,
+        "glb_import":"POST /import-glb",
+        "glb_place":"POST [PROJECT_PREFIX]/place-glb?revision=N"
+    })
+}
 
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
     let [source] = args else {
-        return Err("Expected liris sculpt import PROJECT SOURCE.obj|-".into());
+        return Err("Expected liris sculpt import PROJECT SOURCE.obj|SOURCE.glb|-".into());
     };
     project
         .check_new_destination()
         .map_err(|error| error.to_string())?;
-    Document::from_obj(&read_obj(source)?)
+    let (format, bytes) = read_mesh(source)?;
+    format.open(&bytes)
 }
 
 pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
     let [source] = args else {
-        return Err("Expected liris sculpt place PROJECT SOURCE.obj|- [--if-revision N]".into());
+        return Err(
+            "Expected liris sculpt place PROJECT SOURCE.obj|SOURCE.glb|- [--if-revision N]".into(),
+        );
     };
-    ProjectEdit::place_obj(&read_obj(source)?).map_err(|error| error.to_string())
+    let (format, bytes) = read_mesh(source)?;
+    format.place(&bytes).map_err(|error| error.to_string())
 }
 
-fn read_obj(source: &str) -> Result<Vec<u8>> {
-    fn read(source: impl Read) -> Result<Vec<u8>> {
+fn read_mesh(source: &str) -> Result<(MeshInput, Vec<u8>)> {
+    fn read(mut source: impl Read) -> Result<(MeshInput, Vec<u8>)> {
         let mut bytes = Vec::new();
         source
-            .take((OBJ_IMPORT_MAX_BYTES + 1) as u64)
+            .by_ref()
+            .take(4)
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
-        if bytes.len() > OBJ_IMPORT_MAX_BYTES {
-            return Err("OBJ input exceeds 8 MiB".into());
+        let format = if bytes.starts_with(b"glTF") {
+            MeshInput::Glb
+        } else {
+            MeshInput::Obj
+        };
+        let maximum = format.maximum();
+        source
+            .take((maximum + 1 - bytes.len()) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() > maximum {
+            return Err(match format {
+                MeshInput::Obj => "OBJ input exceeds 8 MiB".into(),
+                MeshInput::Glb => format!("GLB input exceeds {maximum} bytes"),
+            });
         }
-        Ok(bytes)
+        Ok((format, bytes))
     }
     if source == "-" {
         read(io::stdin().lock())

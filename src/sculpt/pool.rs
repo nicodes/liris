@@ -176,6 +176,7 @@ impl MeshPool {
         }
         sculpt.material_tiles = Some(Arc::clone(&asset.material_tiles));
         sculpt.validate_textures()?;
+        sculpt.validate_material_colors()?;
         sculpt.summary = summary;
         Ok(())
     }

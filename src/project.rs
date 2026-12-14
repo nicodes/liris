@@ -23,7 +23,9 @@ use crate::{
     docs::SheetImport,
     mov_import::MovPlacement,
     raster::{AssetRecord, Assets, Placement, SequencePlacement},
-    sculpt::{MeshPool, MeshRecord, ObjPlacement, SculptRenderOptions, TexturePlacement},
+    sculpt::{
+        GlbPlacement, MeshPool, MeshRecord, ObjPlacement, SculptRenderOptions, TexturePlacement,
+    },
     typography::{FontPool, FontRecord, LayoutValidation, MAX_LAYOUT_WORK},
 };
 
@@ -646,6 +648,7 @@ pub enum ProjectEdit {
     PlaceWav(WavPlacement),
     PlaceMidi(MidiImport, String, u32),
     PlaceObj(ObjPlacement),
+    PlaceGlb(GlbPlacement),
     SetTexture(TexturePlacement),
     ImportSheet(SheetImport),
     Undo,
@@ -670,6 +673,13 @@ impl ProjectEdit {
     pub fn set_texture(bytes: &[u8], material: &str, tile: u32) -> Result<Self, ProjectError> {
         TexturePlacement::new(bytes, material, tile)
             .map(Self::SetTexture)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares one binary glTF for placement without replacing an existing mesh.
+    pub fn place_glb(bytes: &[u8]) -> Result<Self, ProjectError> {
+        GlbPlacement::new(bytes)
+            .map(Self::PlaceGlb)
             .map_err(ProjectError::InvalidEdit)
     }
 
@@ -1040,6 +1050,16 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_obj(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlaceGlb(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_glb(placement)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past
