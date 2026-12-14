@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0f5d2d1b11ffb38ad66407cbe42e10b7a7639a002bfdb46f5a58340d14f3d288 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 058829fbb0c547b1519062f72cd217649211bd9c1a031cb5d2ee8662e4555eba -->
 
 # Liris
 
@@ -110,6 +110,31 @@ Use exactly one of `--translate X,Y`, `--rotate DEGREES`, `--scale X,Y` or `--ma
 Use `liris draw bounds PROJECT ID` to measure a layer, group or `@selection`. The response gives the saved revision and the axis-aligned box in document pixels after all transforms. Measurements include hidden and locked geometry and exclude stroke width. A clipped group returns the bounds of its mask. Query a child directly for its full bounds before clipping.
 
 Clipping uses a shape or path directly inside the group. It clears the mask's fill and stroke and moves it behind the other members. You can set a new fill behind the artwork or stroke in front. Releasing the clip keeps its current paint. Undo the clip to restore the earlier paint and order. Unclip before ungrouping. Ungrouping carries transforms over to the children. Keep the native project to preserve editable groups and masks.
+
+## Align and distribute artwork
+
+In Draw choose **Select multiple** in Layers. In Canvas open **Layers** in the inspector first. Pick layers or groups, then choose **Arrange**. Align edges or centers, distribute them at equal intervals or choose **Equal gaps** to space objects of different widths or heights. Leave one axis at **No change** to keep its current positions.
+
+This example aligns three blocks along the bottom of the main artboard and spaces them across its width. Then it fixes the middle block in place and sets a 12-pixel gap to either side.
+
+```sh
+liris canvas new row.json --width 360 --height 120
+liris draw create row.json rectangle start --x 12 --y 20 --width 40 --height 70 --fill '#286b78'
+liris draw create row.json rectangle middle --x 75 --y 25 --width 80 --height 54 --fill '#fa6c3d'
+liris draw create row.json rectangle end --x 250 --y 45 --width 55 --height 60 --fill '#e2ac52'
+liris canvas align row.json start middle end --vertical bottom --board main
+liris canvas distribute row.json start middle end --horizontal gap --board main
+liris draw distribute row.json start middle end --horizontal gap --key middle --spacing 12
+liris draw bounds row.json start
+```
+
+Use `--horizontal left|center|right`, `--vertical top|center|bottom` or both. For distribution, either axis also accepts `gap`. Targets work as follows.
+
+- With no target, alignment uses the combined bounds of two or more items. Distribution needs three or more items and keeps the outermost positions fixed.
+- With `--board ID`, align one or more items to an artboard or distribute two or more across its full width or height.
+- With `--key ID`, one of the listed items stays fixed. For distribution also set `--spacing` to the distance between corresponding edges or centers, or between adjacent items for `gap`. Negative gaps overlap items.
+
+Arrangement moves items in document coordinates using geometric bounds before animation. Stroke width is excluded. A clipped group uses its mask. Items can belong to different groups. Exclude locked items and avoid picking a group along with any of its descendants. Layer order and the saved selection stay unchanged.
 
 ## Combine two shapes
 

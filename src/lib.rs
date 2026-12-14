@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 mod animation_export;
+mod arrange;
 mod artboards;
 mod audio;
 mod boolean;
@@ -33,6 +34,7 @@ pub use animation_export::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
     GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS,
 };
+use arrange::Arrange;
 pub use artboards::Artboard;
 use artboards::BoardPatch;
 pub use audio::{
@@ -278,6 +280,8 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    Align(Arrange),
+    Distribute(Arrange),
     Create {
         kind: Shape,
         id: String,
@@ -558,7 +562,9 @@ impl Change {
             | Self::Adjust { id, .. }
             | Self::SetKey { id, .. }
             | Self::RemoveKey { id, .. } => Some(id),
-            Self::MoveClip { .. }
+            Self::Align(_)
+            | Self::Distribute(_)
+            | Self::MoveClip { .. }
             | Self::TrimClip { .. }
             | Self::SetClip { .. }
             | Self::FadeClip { .. }
@@ -663,6 +669,9 @@ impl Document {
                     *id = self.resolve_selection(id)?.to_owned();
                 }
                 match &mut change {
+                    Change::Align(options) | Change::Distribute(options) => {
+                        options.resolve_selection(self)?
+                    }
                     Change::Group { members, .. } => self.resolve_member_selections(members)?,
                     Change::Boolean { members, .. } => self.resolve_member_selections(members)?,
                     Change::FitBoard {
@@ -1021,6 +1030,8 @@ impl Document {
             Change::Group { id, members } => self.group(id, members)?,
             Change::Ungroup { id } => self.ungroup(&id)?,
             Change::Transform { id, matrix } => self.transform(&id, matrix)?,
+            Change::Align(options) => self.arrange(options, false)?,
+            Change::Distribute(options) => self.arrange(options, true)?,
             Change::Clip { id, mask } => self.set_clip(&id, Some(mask))?,
             Change::Unclip { id } => self.set_clip(&id, None)?,
             Change::MoveClip { id, start } => self.move_clip(&id, start)?,

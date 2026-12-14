@@ -204,7 +204,7 @@ impl<'a> Hierarchy<'a> {
         Ok(roots)
     }
 
-    fn unlocked(&self, document: &Document, id: &str) -> Result<(), String> {
+    pub(super) fn unlocked(&self, document: &Document, id: &str) -> Result<(), String> {
         match self.nodes.get(id) {
             Some(Node::Layer(index)) => document.layers[*index].require_unlocked(),
             Some(Node::Group(index)) => {
@@ -448,7 +448,7 @@ impl Document {
         self.transform_node(hierarchy.nodes[id], matrix)
     }
 
-    fn transform_node(&mut self, node: Node, matrix: Matrix) -> Result<(), String> {
+    pub(super) fn transform_node(&mut self, node: Node, matrix: Matrix) -> Result<(), String> {
         matrix.validate()?;
         match node {
             Node::Layer(index) => {

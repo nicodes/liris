@@ -15,6 +15,8 @@ pub(super) const VERBS: &[&str] = &[
     "remove-board",
     "reorder-board",
     "fit-board",
+    "align",
+    "distribute",
     "apply",
     "undo",
     "redo",

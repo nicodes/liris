@@ -48,7 +48,7 @@ impl Document {
     }
 }
 
-fn parent_transform(
+pub(super) fn parent_transform(
     document: &Document,
     hierarchy: &Hierarchy<'_>,
     id: &str,
@@ -66,7 +66,7 @@ fn parent_transform(
         .try_fold(Matrix::IDENTITY, Matrix::compose)
 }
 
-fn node_extent(
+pub(super) fn node_extent(
     document: &Document,
     hierarchy: &Hierarchy<'_>,
     node: Node,
@@ -95,9 +95,9 @@ fn node_extent(
 type Point = [f64; 2];
 
 #[derive(Clone, Copy)]
-struct Extent {
-    min: Point,
-    max: Point,
+pub(super) struct Extent {
+    pub(super) min: Point,
+    pub(super) max: Point,
 }
 
 impl Extent {

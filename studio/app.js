@@ -96,6 +96,7 @@ function changeView(nextMode, nextId, method) {
     if (stage.hasPointerCapture(pointer)) stage.releasePointerCapture(pointer)
   }
   if (nextMode !== mode) {
+    if (mode === 'canvas' || nextMode === 'canvas') tab = 'design'
     if (nextMode === 'video') focusedGroup = null
     if (mode === 'draw') drawTool = tool
     mode = nextMode
@@ -414,7 +415,8 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer></section>`
+  </footer>${arrangeDialog()}</section>`
+  setupArrange()
   const menu = $('#project-menu')
   menu.addEventListener('beforetoggle', event => {
     if (event.newState === 'open') loadProjects()
@@ -542,15 +544,174 @@ function booleanTools({members, problem}) {
   </section>`
 }
 
+const supportsArrange = () => mode === 'draw' || mode === 'canvas'
+
 function groupTools() {
   const problem = groupingProblem()
+  const canGroup = mode !== 'canvas'
   const operands = mode === 'draw' && grouping && groupPicks.size === 2 ? booleanOperands() : null
-  const ready = operands?.members ? 'Two shapes selected. Group or combine them.' : 'Ready to group the selected items.'
+  const count = groupPicks.size
+  const hint = !count ? 'Choose layers or groups from the list.'
+    : supportsArrange() ? `${count} picked. Use Arrange to align or distribute.`
+      : problem || 'Ready to group the selected items.'
   return `<div class="group-tools">
-    <button type="button" data-action="group-mode" aria-pressed="${grouping}">${icon('layers-3')}${grouping ? 'Cancel' : 'Select multiple'}</button>
-    ${grouping ? `<button type="button" data-action="group-create" ${problem ? 'disabled' : ''}>Group ${groupPicks.size || ''}</button>
-      <p class="muted" role="status">${problem || ready}</p>` : ''}
+    <button type="button" data-action="group-mode" aria-pressed="${grouping}">${icon('layers-3')}${grouping ? 'Done' : 'Select multiple'}</button>
+    ${grouping ? `${canGroup ? `<button type="button" data-action="group-create" title="${escape(problem || 'Group selected items')}" ${problem ? 'disabled' : ''}>Group</button>` : ''}
+      ${supportsArrange() ? `<button type="button" data-action="arrange-open" aria-haspopup="dialog" ${count ? '' : 'disabled'}>Arrange…</button>` : ''}
+      <p class="muted" role="status">${escape(hint)}</p>` : ''}
   </div>${operands ? booleanTools(operands) : ''}`
+}
+
+const arrangeLines = {
+  horizontal: [['left', 'Left edges'], ['center', 'Horizontal centers'], ['right', 'Right edges']],
+  vertical: [['top', 'Top edges'], ['center', 'Vertical centers'], ['bottom', 'Bottom edges']],
+}
+let arrangeRevision, arrangeWorking = false, arrangePanel
+const arrangeNode = id => layers.get(id) || groups.get(id)
+const arrangeOption = (value, label) => `<option value="${escape(value)}">${escape(label)}</option>`
+
+function arrangeDialog() {
+  return `<dialog id="arrange-dialog" aria-labelledby="arrange-heading">
+    <div class="between"><h2 id="arrange-heading">Arrange artwork</h2>
+      <button type="button" data-action="arrange-close" class="icon" aria-label="Close Arrange">${icon('x')}</button></div>
+    <p id="arrange-count" class="muted"></p>
+    <form id="arrange-form" novalidate>
+      <fieldset>
+        <div class="arrange-row"><label for="arrange-operation">Operation</label>
+          <select id="arrange-operation" name="operation" autofocus><option value="align">Align</option><option value="distribute">Distribute</option></select></div>
+        <div class="arrange-row"><label for="arrange-target">Relative to</label>
+          <select id="arrange-target" name="target"><option value="selection">Selection bounds</option><option value="board">Artboard</option><option value="key">Key item</option></select></div>
+        <div class="arrange-row" id="arrange-board-field" hidden><label for="arrange-board">Artboard</label>
+          <select id="arrange-board" name="board"></select></div>
+        <div class="arrange-row" id="arrange-key-field" hidden><label for="arrange-key">Keep fixed</label>
+          <select id="arrange-key" name="key"></select></div>
+        ${Object.keys(arrangeLines).map(axis => `<div class="arrange-row"><label for="arrange-${axis}">${axis[0].toUpperCase() + axis.slice(1)}</label>
+          <select id="arrange-${axis}" name="${axis}"></select></div>`).join('')}
+        <div class="arrange-row" id="arrange-spacing-field" hidden><label for="arrange-spacing">Spacing (px)</label>
+          <input id="arrange-spacing" name="spacing" type="number" step="any" inputmode="decimal" value="16"></div>
+        <p id="arrange-explain" class="muted"></p>
+        <div class="arrange-actions"><button id="arrange-apply" type="submit" class="cta">Align</button>
+          <button type="button" data-action="arrange-close">Done</button></div>
+      </fieldset>
+      <p id="arrange-problem" class="muted" role="status" hidden></p>
+      <p id="arrange-error" role="alert" hidden></p>
+      <p id="arrange-saved" class="muted" role="status" hidden></p>
+      <button type="button" id="arrange-review" data-action="arrange-review" hidden>Review current selection</button>
+    </form></dialog>`
+}
+
+function arrangeOptions(input, html, fallback = '') {
+  const prior = input.options.length ? input.value : fallback
+  if (input.dataset.options !== html) {
+    input.dataset.options = html
+    input.innerHTML = html
+    input.value = [...input.options].some(option => option.value === prior) ? prior : fallback
+  }
+}
+
+function arrangeProblem(ids, target, distribute, horizontal, vertical, spacing) {
+  const minimum = target === 'board' ? (distribute ? 2 : 1) : distribute && target === 'selection' ? 3 : 2
+  if (ids.length < minimum) return `Pick at least ${minimum} ${minimum === 1 ? 'item' : 'items'} for this operation.`
+  if (ids.some(id => lockedNodes.has(id))) return 'Unlock the picked items and their children first.'
+  const picked = new Set(ids)
+  if (ids.some(id => {
+    for (let parent = parents.get(id); parent; parent = parents.get(parent)) {
+      if (picked.has(parent)) return true
+    }
+    return false
+  })) return 'Pick a group or its contents. A group and its child cannot move independently in the same operation.'
+  if (!horizontal && !vertical) return 'Choose at least one axis.'
+  if (distribute && target === 'key' && !Number.isFinite(spacing)) return 'Enter a finite spacing value.'
+  return ''
+}
+
+function syncArrange() {
+  if (!$('#arrange-dialog').open) return null
+  const form = $('#arrange-form'), fields = form.elements
+  const ids = [...groupPicks]
+  const operation = fields.operation.value, target = fields.target.value
+  const distribute = operation === 'distribute', spaced = target === 'key' && distribute
+  const stale = arrangeRevision !== doc.revision
+  $('#arrange-count').textContent = `${ids.length} picked ${ids.length === 1 ? 'item' : 'items'}`
+  $('#arrange-board-field').hidden = target !== 'board'
+  $('#arrange-key-field').hidden = target !== 'key'
+  $('#arrange-spacing-field').hidden = !spaced
+  arrangeOptions(fields.board, artboards().map(board => arrangeOption(board.id, board.name)).join(''), activeBoard().id)
+  arrangeOptions(fields.key, ids.map(id => {
+    const label = nodeTitle(arrangeNode(id))
+    return arrangeOption(id, label === id ? id : `${label} · ${id}`)
+  }).join(''), ids[0])
+  for (const [axis, entries] of Object.entries(arrangeLines)) {
+    arrangeOptions(fields[axis], arrangeOption('', 'No change') + entries.map(entry => arrangeOption(...entry)).join('')
+      + (distribute ? arrangeOption('gap', 'Equal gaps') : ''), axis === 'horizontal' ? 'center' : '')
+  }
+  const horizontal = fields.horizontal.value, vertical = fields.vertical.value
+  const spacing = fields.spacing.valueAsNumber
+  const problem = stale ? 'The project changed. Review the current selection before applying.'
+    : arrangeProblem(ids, target, distribute, horizontal, vertical, spacing)
+  const hint = target === 'key'
+    ? spaced ? 'The key item stays fixed. Negative spacing can overlap items.' : 'The key item stays fixed.'
+    : distribute
+      ? target === 'board' ? 'The outer items sit at the artboard edges.' : 'The outer items stay in place.'
+      : target === 'board' ? 'Items align to the chosen artboard.' : 'Items align to the bounds of the picked artwork.'
+  $('#arrange-explain').textContent = hint
+  $('#arrange-problem').textContent = problem
+  $('#arrange-problem').hidden = !problem
+  $('#arrange-review').hidden = !stale || arrangeWorking
+  $('#arrange-apply').textContent = distribute ? 'Distribute' : 'Align'
+  $('#arrange-apply').disabled = Boolean(problem) || arrangeWorking
+  form.querySelector('fieldset').disabled = arrangeWorking
+  if (problem) return null
+  return {op: operation, ids, ...(horizontal ? {horizontal} : {}), ...(vertical ? {vertical} : {}),
+    ...(target === 'board' ? {board: fields.board.value} : target === 'key' ? {key: fields.key.value} : {}),
+    ...(spaced ? {spacing} : {})}
+}
+
+function openArrange(control) {
+  if (!supportsArrange() || !grouping || !groupPicks.size || busy || pen || drag) return
+  const dialog = $('#arrange-dialog'), fields = $('#arrange-form').elements
+  arrangePanel = control.closest('aside')
+  arrangeRevision = doc.revision
+  fields.target.value = mode === 'canvas' || groupPicks.size === 1 ? 'board' : 'selection'
+  $('#arrange-error').hidden = $('#arrange-saved').hidden = true
+  dialog.showModal()
+  syncArrange()
+  fields.board.value = activeBoard().id
+}
+
+function setupArrange() {
+  const dialog = $('#arrange-dialog'), form = $('#arrange-form')
+  dialog.addEventListener('cancel', event => { if (arrangeWorking) event.preventDefault() })
+  dialog.addEventListener('close', () => arrangePanel?.querySelector('[data-action="arrange-open"]:enabled')?.focus({preventScroll: true}))
+  for (const event of ['change', 'input']) {
+    form.addEventListener(event, () => {
+      $('#arrange-error').hidden = $('#arrange-saved').hidden = true
+      syncArrange()
+    })
+  }
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    if (arrangeWorking || busy || !grouping || !supportsArrange()) return
+    const op = syncArrange()
+    if (!op) return
+    arrangeWorking = true
+    $('#arrange-error').hidden = $('#arrange-saved').hidden = true
+    syncArrange()
+    const saved = await apply([op], arrangeRevision, message => {
+      const error = $('#arrange-error')
+      error.textContent = message
+      error.hidden = false
+    })
+    arrangeWorking = false
+    if (saved) {
+      arrangeRevision = doc.revision
+      const note = $('#arrange-saved')
+      note.textContent = op.op === 'align' ? 'Aligned.' : 'Distributed.'
+      note.hidden = false
+    }
+    syncArrange()
+    $('#arrange-apply:not(:disabled)')?.focus({preventScroll: true})
+  })
 }
 
 function list() {
@@ -4953,7 +5114,10 @@ function panels() {
   } else if (mode === 'canvas') {
     const board = activeBoard()
     left.innerHTML = boardList(board)
-    right.innerHTML = boardInspector(board)
+    right.innerHTML = `<div class="tabs">
+      <button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Artboard</button>
+      <button data-action="tab:layers" class="${tab === 'layers' ? 'active' : ''}">Layers</button>
+    </div>` + (tab === 'layers' ? groupTools() + list() : boardInspector(board))
   } else if (mode === 'video') {
     left.innerHTML = `<div class="panelhead"><h3>Layers</h3></div>${list()}`
     right.innerHTML = `<div class="tabs">
@@ -5026,6 +5190,7 @@ function panels() {
   $('#count').textContent = `${count} ${item}${count === 1 ? '' : item === 'mesh' ? 'es' : 's'}`
   syncBoard()
   $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
+  syncArrange()
 }
 
 function svgEl(name, attrs) {
@@ -5438,6 +5603,17 @@ function draw() {
   const layer = drag?.creating ? preview : item && {...item, ...preview,
     ...(pointPath ? {d: pathString(pointPath)} : {})}
   const targets = scene(art, layer)
+  if (grouping && supportsArrange()) {
+    const outline = svgEl('g', {'pointer-events': 'none', 'aria-hidden': 'true', 'data-arrange-outlines': ''})
+    for (const id of groupPicks) {
+      const geometry = selectionBounds(id, targets, art)
+      if (!geometry?.every(Number.isFinite)) continue
+      const [x, y, width, height] = geometry
+      outline.append(svgEl('rect', {x, y, width, height, fill: 'none', stroke: '#ab8bff',
+        'stroke-width': 1.5, 'stroke-dasharray': '4 3', 'vector-effect': 'non-scaling-stroke'}))
+    }
+    art.append(outline)
+  }
   videoAnchorPoint = null
   const animationLayer = mode === 'video' && videoLayer()
   if (!playback && animationLayer && targets.has(animationLayer.id)) {
@@ -5460,7 +5636,7 @@ function draw() {
     reveal.append(outline)
     art.append(reveal)
   }
-  box.hidden = mode === 'canvas' || mode === 'video' || !bounds || (!focusedGroup && !layer?.visible && !mask) || tool === 'pen'
+  box.hidden = mode === 'canvas' || mode === 'video' || grouping && supportsArrange() || !bounds || (!focusedGroup && !layer?.visible && !mask) || tool === 'pen'
     || (tool === 'direct' && layer?.kind === 'path') || (!target && !drag?.creating)
   selectionFrame = null
   if (!box.hidden) {
@@ -6591,6 +6767,14 @@ document.addEventListener('click', async event => {
     if (groupPicks.has(value)) groupPicks.delete(value)
     else groupPicks.add(value)
     panels()
+    draw()
+  } else if (action === 'arrange-open') openArrange(control)
+  else if (action === 'arrange-close' && !arrangeWorking) $('#arrange-dialog').close()
+  else if (action === 'arrange-review' && !arrangeWorking) {
+    arrangeRevision = doc.revision
+    $('#arrange-error').hidden = $('#arrange-saved').hidden = true
+    syncArrange()
+    $('#arrange-apply:not(:disabled), #arrange-operation')?.focus({preventScroll: true})
   } else if (action === 'group-create') createGroup()
   else if (action === 'boolean') combineShapes(value, control.closest('aside'))
   else if (action === 'collapse-group') {
@@ -6852,6 +7036,16 @@ document.addEventListener('pointerdown', event => {
   const shape = event.target.closest('[data-layer], [data-mask-stroke]')
   const id = hit ? doc.selection : shape?.dataset.layer || shape?.dataset.maskStroke
   const layer = doc.layers.find(layer => layer.id === id)
+  if (grouping && supportsArrange() && tool === 'select') {
+    if (layer) {
+      if (groupPicks.has(layer.id)) groupPicks.delete(layer.id)
+      else groupPicks.add(layer.id)
+      booleanError = ''
+      panels()
+      draw()
+    }
+    return
+  }
   if (mode === 'video' && tool === 'select') {
     if (layer) { stopVideo(false); focusLeaf(layer.id) }
     return

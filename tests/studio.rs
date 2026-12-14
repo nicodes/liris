@@ -3576,3 +3576,76 @@ fn studio_gif_download_matches_cli_and_rejects_invalid_or_stale_ranges() {
     assert!(frames.iter().all(|frame| frame.delay == 2));
     studio.get("/export.apng?revision=2").assert_status(200);
 }
+
+#[test]
+fn studio_arrangement_batches_share_cli_geometry_and_revision_guards() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({
+        "revision":0,
+        "changes":[
+            {"op":"create","id":"a","kind":"rectangle","x":1,"y":2,"width":4,"height":6},
+            {"op":"create","id":"b","kind":"rectangle","x":16,"y":15,"width":10,"height":10},
+            {"op":"create","id":"c","kind":"rectangle","x":35,"y":30,"width":6,"height":2},
+            {"op":"select","id":"b"}
+        ]
+    })).assert_status(200);
+    studio.post("/apply", json!({
+        "revision":1,
+        "changes":[
+            {"op":"align","ids":["a","@selection","c"],"vertical":"center","key":"@selection"},
+            {"op":"distribute","ids":["c","@selection","a"],"horizontal":"gap","key":"@selection","spacing":-1}
+        ]
+    })).assert_status(200);
+    for (id, expected) in [
+        ("a", [13.0, 17.0]),
+        ("b", [16.0, 15.0]),
+        ("c", [25.0, 19.0]),
+    ] {
+        let output = workspace
+            .liris()
+            .args(["draw", "bounds", "main.json", id])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bounds: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(bounds["revision"], 2);
+        assert_eq!(bounds["x"].as_f64(), Some(expected[0]));
+        assert_eq!(bounds["y"].as_f64(), Some(expected[1]));
+    }
+
+    let persisted = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({
+                "revision":2,
+                "changes":[
+                    {"op":"align","ids":["a"],"horizontal":"left","board":"main"},
+                    {"op":"distribute","ids":["a","b","c"],"horizontal":"center","board":"missing"}
+                ]
+            }),
+        )
+        .assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({
+                "revision":1,"changes":[{"op":"align","ids":["a","b"],"horizontal":"left"}]
+            }),
+        )
+        .assert_status(409);
+    assert_eq!(fs::read(&studio.project).unwrap(), persisted);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["layers"][0]["x"].as_f64(),
+        Some(1.0)
+    );
+}

@@ -1,3 +1,4 @@
+mod arrange_cli;
 mod audio_cli;
 mod canvas;
 mod docs_cli;
@@ -78,6 +79,8 @@ const DRAW_VERBS: &[&str] = &[
     "clip",
     "unclip",
     "combine",
+    "align",
+    "distribute",
     "set-timeline",
     "set-key",
     "remove-key",
@@ -607,6 +610,35 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "RESULT FIRST SECOND --mode union|intersect|exclude|subtract|reverse-subtract",
             "drawing.json badge background foreground --mode subtract".into(),
         ),
+        "align" | "distribute" => {
+            let (horizontal, vertical) = arrange_cli::axis_options(verb == "distribute");
+            let mut options = vec![
+                json!({"name":"--horizontal","type":"enum","required":false,"values":horizontal}),
+                json!({"name":"--vertical","type":"enum","required":false,"values":vertical}),
+                option("board", "artboard-id", false),
+                option("key", "layer-or-group-id", false),
+            ];
+            let (syntax, example) = if verb == "distribute" {
+                options.push(option("spacing", "number", false));
+                (
+                    "ID... [--horizontal left|center|right|gap] [--vertical top|center|bottom|gap] [--board ID | --key ID] [--spacing N]",
+                    "drawing.json one two three --horizontal gap",
+                )
+            } else {
+                (
+                    "ID... [--horizontal left|center|right] [--vertical top|center|bottom] [--board ID | --key ID]",
+                    "drawing.json one two --horizontal left --vertical center",
+                )
+            };
+            (
+                vec![
+                    json!({"name":"ids","type":"layer-or-group-id","required":true,"variadic":true}),
+                ],
+                options,
+                syntax,
+                example.into(),
+            )
+        }
         "boards" => (vec![], vec![], "", "drawing.json".into()),
         "add-board" => (
             vec![argument("id", "new-board-id", true)],
@@ -929,6 +961,27 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["batch_example"] = json!([
                 {"op":"boolean","id":"badge","mode":"subtract","members":["background","foreground"]}
             ]);
+        }
+        "align" | "distribute" => {
+            description["requires_at_least_one_of"] = json!(["--horizontal", "--vertical"]);
+            description["mutually_exclusive"] = json!(["--board", "--key"]);
+            description["geometry"] = json!(
+                "Moves layers or groups using world-space geometric bounds. Use @selection for the active layer ID. The default target is the combined bounds of the specified items. Use --board for an artboard or --key for a stationary item included in the ID list."
+            );
+            if verb == "align" {
+                description["minimum_items"] = json!({"combined":2,"board":1,"key":2});
+                description["batch_example"] = json!([
+                    {"op":"align","ids":["one","two"],"horizontal":"left","vertical":"center"}
+                ]);
+            } else {
+                description["minimum_items"] = json!({"combined":3,"board":2,"key":2});
+                description["behavior"] = json!(
+                    "Distributes reference lines evenly or uses gap for equal edge-to-edge spacing. Without a key, outer lines stay fixed or outer edges move to the board edges. With a key, --spacing is required and specifies a signed line separation or edge-to-edge gap in pixels."
+                );
+                description["batch_example"] = json!([
+                    {"op":"distribute","ids":["one","two","three"],"horizontal":"gap"}
+                ]);
+            }
         }
         "boards" => {
             description["response"] = json!(["revision", "boards"]);
@@ -1332,6 +1385,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_board",
                 "reorder_board",
                 "fit_board",
+                "align",
+                "distribute",
                 "set_timeline",
                 "set_key",
                 "remove_key",
@@ -1723,6 +1778,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             properties["id"] = json!(id);
             properties
         }
+        ("align" | "distribute", _) => arrange_cli::parse(op, a)?,
         ("fit-board", [id]) => json!({"id":id}),
         ("fit-board", [id, flag, target]) if flag == "--target" => json!({"id":id,"target":target}),
         ("fit-board", _) => {
@@ -1977,7 +2033,11 @@ fn run() -> Result<Option<Value>> {
     let op = input.remove(0);
     let project = ProjectFile::new(input.remove(0));
     let mut expected = None;
-    let revision_index = if matches!(
+    let revision_index = if matches!(op.as_str(), "align" | "distribute") {
+        (arrange_cli::option_start(&input)..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else if matches!(
         op.as_str(),
         "set"
             | "add-board"

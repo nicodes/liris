@@ -6755,3 +6755,164 @@ fn gif_cli_exports_one_frame_per_key_with_range_relative_delays_and_loop_counts(
     assert_eq!(frames.len(), 5);
     assert!(frames.iter().all(|frame| frame.delay == 2));
 }
+
+#[test]
+fn canvas_and_draw_arrange_world_bounds_with_history_and_guards() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let original = serde_json::json!([
+        {"op":"create","id":"a","kind":"rectangle","x":0,"y":0,"width":10,"height":10},
+        {"op":"create","id":"b","kind":"rectangle","x":20,"y":10,"width":20,"height":10},
+        {"op":"create","id":"c","kind":"rectangle","x":70,"y":20,"width":10,"height":10},
+        {"op":"create","id":"child","kind":"rectangle","x":5,"y":8,"width":2,"height":3},
+        {"op":"create","id":"sibling","kind":"rectangle","x":10,"y":12,"width":2,"height":3},
+        {"op":"group","id":"parent","members":["child","sibling"]},
+        {"op":"transform","id":"parent","matrix":[0,2,-2,0,50,10]},
+        {"op":"add_board","id":"card","name":"Card","x":4.5,"y":7.25,"width":100,"height":50},
+        {"op":"select","id":"child"}
+    ]);
+    workspace.ok(&["apply", PROJECT, &original.to_string()]);
+    for namespace in ["draw", "canvas", "vector"] {
+        let help = workspace.workspace_ok(namespace, &["help"]);
+        let align = workspace.workspace_ok(namespace, &["align", "--help"]);
+        let distribute = workspace.workspace_ok(namespace, &["describe", "distribute"]);
+        assert_eq!(help["commands"]["align"], align["syntax"]);
+        assert_eq!(help["commands"]["distribute"], distribute["syntax"]);
+        assert_eq!(align["minimum_items"]["board"], 1);
+        assert_eq!(distribute["batch_example"][0]["horizontal"], "gap");
+        assert!(
+            workspace.workspace_ok(namespace, &["describe", "apply"])["operations"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from("align"))
+        );
+    }
+
+    let bounds = |id| workspace.ok(&["bounds", PROJECT, id]);
+    assert_bounds(&bounds("child"), "child", 1, [28.0, 20.0, 6.0, 4.0]);
+    assert_eq!(
+        workspace.workspace_ok(
+            "canvas",
+            &[
+                "align",
+                PROJECT,
+                "@selection",
+                "--horizontal",
+                "left",
+                "--vertical",
+                "bottom",
+                "--board",
+                "card",
+                "--if-revision",
+                "1"
+            ]
+        ),
+        serde_json::json!({"action":"align","revision":2})
+    );
+    assert_bounds(&bounds("child"), "child", 2, [4.5, 53.25, 6.0, 4.0]);
+    assert_bounds(&bounds("sibling"), "sibling", 2, [20.0, 30.0, 6.0, 4.0]);
+
+    workspace.ok(&[
+        "distribute",
+        PROJECT,
+        "c",
+        "b",
+        "a",
+        "--horizontal",
+        "gap",
+        "--if-revision",
+        "2",
+    ]);
+    assert_bounds(&bounds("a"), "a", 3, [0.0, 0.0, 10.0, 10.0]);
+    assert_bounds(&bounds("b"), "b", 3, [30.0, 10.0, 20.0, 10.0]);
+    assert_bounds(&bounds("c"), "c", 3, [70.0, 20.0, 10.0, 10.0]);
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let invalid: &[&[&str]] = &[
+        &["align", PROJECT, "a", "b"],
+        &["align", PROJECT, "a", "b", "--horizontal", "gap"],
+        &[
+            "align",
+            PROJECT,
+            "a",
+            "b",
+            "--horizontal",
+            "left",
+            "--key",
+            "a",
+            "--board",
+            "card",
+        ],
+        &[
+            "align",
+            PROJECT,
+            "a",
+            "b",
+            "--horizontal",
+            "left",
+            "--key",
+            "c",
+        ],
+        &["align", PROJECT, "parent", "child", "--horizontal", "left"],
+        &[
+            "align",
+            PROJECT,
+            "a",
+            "b",
+            "--horizontal",
+            "left",
+            "--if-revision",
+            "2",
+        ],
+        &["distribute", PROJECT, "a", "b", "--horizontal", "center"],
+        &[
+            "distribute",
+            PROJECT,
+            "a",
+            "b",
+            "--horizontal",
+            "center",
+            "--key",
+            "b",
+        ],
+        &[
+            "distribute",
+            PROJECT,
+            "a",
+            "b",
+            "--horizontal",
+            "center",
+            "--key",
+            "b",
+            "--spacing",
+            "NaN",
+        ],
+        &[
+            "distribute",
+            PROJECT,
+            "a",
+            "b",
+            "--horizontal",
+            "center",
+            "--key",
+            "b",
+            "--spacing",
+            "4",
+            "--spacing",
+            "5",
+        ],
+    ];
+    for args in invalid {
+        workspace.fails(args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    workspace.ok(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_bounds(&bounds("b"), "b", 4, [20.0, 10.0, 20.0, 10.0]);
+    workspace.ok(&["redo", PROJECT, "--if-revision", "4"]);
+    assert_bounds(&bounds("b"), "b", 5, [30.0, 10.0, 20.0, 10.0]);
+    workspace.ok(&["set", PROJECT, "b", "--locked", "true"]);
+    let locked = fs::read(&path).unwrap();
+    workspace.fails(&["align", PROJECT, "a", "b", "--horizontal", "right"]);
+    assert_eq!(fs::read(&path).unwrap(), locked);
+}

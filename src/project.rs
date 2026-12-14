@@ -1354,6 +1354,37 @@ mod tests {
     }
 
     #[test]
+    fn arrangement_undo_redo_preserves_selection_and_unrelated_content() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("arranged.json"));
+        let mut doc = Document::new(80, 60).unwrap();
+        doc.edit(&[
+            json!({"op":"create","kind":"rectangle","id":"a","x":5,"y":12,"width":8,"height":9}),
+            json!({"op":"create","kind":"rectangle","id":"b","x":15,"y":20,"width":12,"height":11}),
+            json!({"op":"select","id":"a"}),
+            json!({"op":"add_paragraph","id":"heading","text":"A title","style":"heading-1"}),
+        ])
+        .unwrap();
+        let old = file.create(doc).unwrap().document.inspect();
+        let arranged = file
+            .update(
+                Some(0),
+                batch(vec![
+                    json!({"op":"align","ids":["a","b"],"horizontal":"right","board":"main"}),
+                ]),
+            )
+            .unwrap();
+        let updated = arranged.document.inspect();
+        assert_eq!(arranged.document.bounds("a").unwrap().x, 72.0);
+        assert_eq!(updated["selection"], old["selection"]);
+        assert_eq!(updated["docs"], old["docs"]);
+        let undo = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undo.document.inspect(), old);
+        let redo = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), updated);
+    }
+
+    #[test]
     fn writes_gif_from_snapshot_only_once() {
         let workspace = TestDirectory::new();
         let path = workspace.0.join("animation.gif");

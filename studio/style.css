@@ -847,3 +847,21 @@ dialog button{background:#ffffff0d}
 @media(max-width:350px){#docs-format-hint{display:none}}
 #gif-note,#gif-speed{font-size:11px;line-height:1.4}
 .bar #png-download{font-size:12px;gap:6px}
+#arrange-dialog{width:min(360px,calc(100vw - 28px));max-height:calc(100dvh - 28px);overflow:auto;padding:15px 16px;
+  color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 16px 32px #0008}
+#arrange-dialog::backdrop{background:#17151b61}
+#arrange-heading{font-size:16px}
+#arrange-count{font-size:11px;margin:5px 0 10px}
+#arrange-form fieldset{display:grid;gap:7px;border:0;margin:0;padding:0;min-width:0}
+#arrange-form p{font-size:11px;line-height:1.45;margin:4px 0}
+.arrange-row{display:grid;grid-template-columns:minmax(84px,.8fr) minmax(0,1.6fr);align-items:center;gap:8px;font-size:12px}
+.arrange-row :is(select,input){width:100%;min-width:0;padding:6px 7px;border:1px solid var(--line);border-radius:5px;background:var(--input);color:var(--ink)}
+.arrange-row :is(select,input):focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.arrange-actions{display:flex;gap:6px}
+#arrange-error{color:#ffb7b2}
+#arrange-review{margin-top:4px}
+#arrange-apply{background:var(--primary);color:var(--button);font-weight:650}
+@media(min-width:641px){
+  #arrange-dialog{inset:63px 12px auto auto;margin:0;width:300px;max-height:calc(100dvh - 76px)}
+  #arrange-dialog::backdrop{background:#17151b32}
+}

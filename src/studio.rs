@@ -165,6 +165,12 @@ pub(super) fn help() -> Value {
             "gradient_fill":crate::gradient_help(),
             "stroke_style":crate::stroke_style_help()
         },
+        "arrangement_edits":{
+            "route":"POST [PROJECT_PREFIX]/apply",
+            "align_example":{"op":"align","ids":["one","two"],"horizontal":"left"},
+            "distribute_example":{"op":"distribute","ids":["one","two","three"],"vertical":"gap"},
+            "cli_describe":["liris draw describe align","liris canvas describe distribute"]
+        },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N",
         "timeline_edits":{
             "route":"POST [PROJECT_PREFIX]/apply",
