@@ -265,6 +265,28 @@ impl Document {
     }
 }
 
+impl Texture {
+    pub(in crate::sculpt) fn has_scalar_channels(&self) -> bool {
+        self.layers.iter().flatten().any(|layer| {
+            Channel::ALL
+                .into_iter()
+                .any(|channel| channel.get(layer).is_some())
+        })
+    }
+
+    pub(in crate::sculpt) fn evaluate_scalar_channels(
+        &self,
+        assets: &Assets,
+    ) -> Result<[Vec<u16>; 2], String> {
+        let stack = self.layers.as_deref().unwrap_or_default();
+        let size = (self.width, self.height);
+        Ok([
+            evaluate(assets, size, stack, Channel::Roughness)?,
+            evaluate(assets, size, stack, Channel::Metallic)?,
+        ])
+    }
+}
+
 fn load_plane(assets: &Assets, plane: &Plane, size: (u32, u32)) -> Result<Vec<u8>, String> {
     let image = assets
         .image(&plane.asset)

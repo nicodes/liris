@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6411232d77e5839b584cceff738e80f69e6d70f16c33465cc1693bd17a7344bb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 30c932d40e63c08ad8dc7d672bf48def94f6e6e86ffadd65d259334ddc2032f7 -->
 
 # Liris
 
@@ -1297,7 +1297,7 @@ Each stroke updates one tile. Use `create_texture` and `paint_texture` in an `ap
 
 ### Share a painted model
 
-Choose **Sculpt → Model → Download GLB** to save the transformed mesh and its color textures together. Apply any pending transform edits first. Choose **Download OBJ** for geometry and material names alone.
+Choose **Sculpt → Model → Download GLB** to save the transformed mesh and its material maps together. Apply any pending transform edits first. Choose **Download OBJ** for geometry and material names alone.
 
 ```sh
 liris sculpt export stripe.json painted.glb --if-revision 3
@@ -1306,7 +1306,7 @@ liris sculpt export stripe.json - --format glb > streamed.glb
 
 A `.glb` filename selects binary glTF 2.0. Standard output defaults to OBJ. File export refuses to replace an existing file.
 
-GLB packs the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. Viewers can blend adjacent tile edges during filtering. The output includes base color, positions, normals, triangle indices and texture coordinates. It does not carry project history or editable strokes.
+GLB packs the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. Viewers can blend adjacent tile edges during filtering. The output includes base color, any saved roughness and metallic maps, positions, normals, triangle indices and texture coordinates. It does not carry project history or editable strokes.
 
 Each atlas is limited to 8,192 pixels per side, with 16,777,216 pixels total across atlases and 32 MiB for the whole GLB. Widely separated UV tiles can exceed these limits. If the coordinates lose precision and a triangle collapses at export, move the model closer to the origin or use OBJ.
 
@@ -1325,7 +1325,7 @@ liris sculpt undo gallery.json
 
 The CLI recognizes binary glTF from the file header, including on standard input. Use a self-contained GLB 2.0 file up to 32 MiB with one static mesh on a single node. Apply node transforms before export. Use triangle primitives with positions, normals and a first set of texture coordinates.
 
-Embedded base-color PNGs become editable textures on tile 1001, one atlas per material up to 4096 pixels per side. Liris keeps material colors and imports base-color tints. Normal, roughness, metalness, occlusion and emissive maps are omitted. Use opaque materials with textured UVs inside the unit square. External resources, animated meshes and skeletal rigs are unsupported.
+Embedded base-color PNGs become editable textures on tile 1001, one atlas per material up to 4096 pixels per side. Liris keeps material colors and imports base-color tints. An embedded metallic-roughness PNG restores both scalar channels on the base layer, with material factors applied. Use UV0 and matching dimensions for color and material maps. A material map can also accompany a solid base color. Use 8-bit RGB or RGBA PNGs. A packed material atlas costs four times its pixel count against the project limit on import, including both channels, the color layer and the composite. A single square atlas with these maps fits up to 2048 × 2048. Standalone roughness and metallic factors without a map are omitted. Normal, occlusion and emissive maps are omitted. Use opaque materials with textured UVs inside the unit square. External resources, animated meshes and skeletal rigs are unsupported.
 
 ### Stack color layers on a texture
 
@@ -1388,7 +1388,17 @@ CLI values range from 0 to 1. Studio shows percentages. The defaults are 0.5 for
 
 `export-texture-channel` writes the evaluated channel as a 16-bit grayscale PNG. Use `-` for stdout. Pass `--layer ID` to inspect a single layer over the default value without its mask, opacity or blend settings. Flattening a texture with channel data keeps a single explicit base layer with the baked channels. To replace the texture, remove the channels and flatten again.
 
-Use the separate PNG files for material maps. The 3D lighting preview and GLB export currently use the saved color texture.
+Studio lighting currently uses base color. The texture editor previews each material channel separately.
+
+### Share material maps in GLB
+
+When a material includes a roughness or metallic channel, GLB adds a second PNG atlas. Green stores roughness and blue stores metallic, both in linear 8-bit values. Red is reserved and set to white. This atlas uses the same tile positions as the base color. Unpainted areas use roughness 0.5 and metallic 0. GLB stores the evaluated results. Keep the Liris project to preserve editable layers, masks, tile assignments and 16-bit precision.
+
+```sh
+liris sculpt export reopened-model.json finish.glb
+liris sculpt import finish.json finish.glb
+liris sculpt export-texture-channel finish.json finish-metallic.png --material Default --tile 1001 --channel metallic
+```
 
 ## Write in Docs
 

@@ -381,7 +381,7 @@ function mount() {
         <p class="muted">Exports saved geometry. Apply any transform edits you want to include.</p>
         <div class="sculpt-model-option">
           <button type="button" class="cta" id="sculpt-export-glb" data-action="sculpt-export:glb">${icon('download')}Download GLB</button>
-          <p>Binary glTF with material names and embedded color textures, including painted tiles.</p>
+          <p>Embeds saved color, roughness and metallic maps. Texture layers and masks are composited into the exported maps.</p>
         </div>
         <div class="sculpt-model-option">
           <button type="button" id="sculpt-export" data-action="sculpt-export">${icon('download')}Download OBJ</button>
@@ -14374,7 +14374,8 @@ function sculptStage() {
           <button type="button" class="cta" data-action="sculpt-place">${icon('plus')}Place mesh…</button>
         </div>
         <details class="sculpt-import-scope"><summary>Supported GLB files</summary>
-          <p>Self-contained binary glTF 2.0 with one static triangle mesh and no node transforms or external resources. Embedded base-color PNGs become tile 1001. Other material channels are omitted.</p>
+          <p>Self-contained glTF 2.0 with one static triangle mesh and no node transforms or external resources.</p>
+          <p>Imports color, roughness and metallic into tile 1001. Embedded PNG maps use UV0 and must have matching sizes when both are present. A roughness/metallic map can use a solid base color. Normal, occlusion and emissive maps are omitted.</p>
         </details>
       </div>
       <div class="sculpt-empty" id="sculpt-loading" hidden>
@@ -14544,17 +14545,42 @@ async function exportSculptPng(event) {
   }
 }
 
-function sculptSummary() {
+function sculptSavedChannels(textures) {
+  const present=new Set()
+  for (const texture of textures) {
+    present.add('Color')
+    for (const layer of texture.layers ?? []) {
+      if (layer.roughness) present.add('Roughness')
+      if (layer.metallic) present.add('Metallic')
+    }
+  }
+  return ['Color','Roughness','Metallic'].filter(channel=>present.has(channel))
+}
+
+function sculptChannelBadges(channels,id='') {
+  return channels.length?`<ul ${id?`id="${id}"`:''} class="sculpt-map-badges" aria-label="Saved texture maps">
+    ${channels.map(channel=>`<li data-map="${channel.toLowerCase()}">${channel}</li>`).join('')}
+  </ul>`:''
+}
+
+function sculptSummary(id='sculpt-summary') {
   const mesh = doc.sculpt, summary = mesh?.summary
   if (!summary) return '<div class="block"><p class="muted">Open or place an OBJ or GLB to inspect its geometry.</p></div>'
   const {vertices, triangles, materials, bounds, uv_tiles: tiles, overlap_ratio: overlap} = summary
   const dimensions = bounds.max.map((value, index) => meshNumber.format(value - bounds.min[index])).join(' × ')
-  return `<div class="sculpt-summary block"><div class="sculpt-mesh-title">${icon('boxes')}<strong>Mesh</strong></div>
+  const byMaterial=new Map()
+  for (const texture of sculptTextures()) {
+    const textures=byMaterial.get(texture.material) ?? []
+    textures.push(texture)
+    byMaterial.set(texture.material,textures)
+  }
+  return `<div id="${id}" class="sculpt-summary block"><div class="sculpt-mesh-title">${icon('boxes')}<strong>Mesh</strong></div>
     <dl><div><dt>Vertices</dt><dd>${meshCount.format(vertices)}</dd></div><div><dt>Triangles</dt><dd>${meshCount.format(triangles)}</dd></div>
       <div class="sculpt-dimensions"><dt>Bounds</dt><dd>${escape(dimensions)}</dd></div><div><dt>Materials</dt><dd>${meshCount.format(materials.length)}</dd></div></dl>
-    ${materials.length ? `<details ${materials.length <= 5 ? 'open' : ''}><summary>Material names</summary><ul>${materials.map((name, index) => {
+    ${materials.length ? `<details ${materials.length <= 5 ? 'open' : ''}><summary>Materials and maps</summary><ul class="sculpt-material-list">${materials.map((name, index) => {
       const rgb = sculptMaterialColor(index).map(value => Math.round(255 * value)).join(',')
-      return `<li><i style="--material:rgb(${rgb})"></i>${escape(name)}</li>`
+      const channels=sculptSavedChannels(byMaterial.get(name) ?? [])
+      return `<li><div class="sculpt-material-name"><i style="--material:rgb(${rgb})"></i><span>${escape(name)}</span></div>${sculptChannelBadges(channels)}</li>`
     }).join('')}</ul></details>` : ''}
   </div>
   <div class="sculpt-summary block"><h3>UV layout</h3>
@@ -14568,7 +14594,7 @@ function sculptSummary() {
 
 function sculptInspector() {
   const draft = sculptDraft, mesh = doc.sculpt
-  if (!mesh && !draft) return '<div class="block"><p class="muted">Mesh transforms appear after you add an OBJ.</p></div>'
+  if (!mesh && !draft) return '<div class="block"><p class="muted">Mesh transforms appear after you add an OBJ or GLB.</p></div>'
   const stale = draft && (draft.revision !== doc.revision || draft.asset !== mesh?.asset)
   const differentMesh = draft && draft.asset !== mesh?.asset
   const field = id => `<label for="sculpt-${id}"><span>${id.split('_').at(-1).toUpperCase()}</span>
@@ -14607,9 +14633,10 @@ function sculptTextureSlot() {
 }
 
 function sculptTextureInspector() {
-  if (!doc.sculpt) return '<div class="block"><p class="muted">Open or place an OBJ to add material textures.</p></div>'
+  if (!doc.sculpt) return '<div class="block"><p class="muted">Open or place an OBJ or GLB to add material textures.</p></div>'
   const {materials, tiles, tile, texture} = sculptTextureSlot()
   const url = pngAssetPath(texture?.asset)
+  const channels=sculptSavedChannels(texture?[texture]:[])
   const blocked = busy || sculptTextureBusy
   return `<section class="block sculpt-texture-inspector" aria-label="Material texture">
     <label for="sculpt-texture-material">Material</label>
@@ -14623,6 +14650,7 @@ function sculptTextureInspector() {
         : `<span class="sculpt-texture-swatch" style="--slot-color:rgb(${sculptMaterialColor(sculptMaterial).map(value => Math.round(value * 255)).join(',')})"></span>
           <strong>Default material color</strong>`}
     </div>` : '<p class="muted">This material needs UV area in a standard tile to use a PNG.</p>'}
+    ${sculptChannelBadges(channels,'sculpt-texture-channels')}
     <div class="sculpt-texture-actions">
       ${tile != null ? texture
         ? `<button type="button" class="cta" id="sculpt-texture-paint" data-action="sculpt-texture-paint" ${blocked ? 'disabled' : ''}>${icon('brush')}Paint texture</button>`
@@ -14631,7 +14659,8 @@ function sculptTextureInspector() {
       ${texture ? `<button type="button" class="icon" data-action="sculpt-texture-download" aria-label="Download texture PNG" title="Download texture PNG" ${blocked ? 'disabled' : ''}>${icon('download')}</button>
       <button type="button" class="icon" data-action="sculpt-texture-remove" aria-label="Remove texture" title="Remove texture" ${blocked ? 'disabled' : ''}>${icon('trash-2')}</button>` : ''}
     </div>
-    <p class="muted">${texture?.layers?.length?'Flatten this texture in the editor before replacing its PNG.':'PNG textures appear in Shaded and Color.'}</p>
+    <p class="muted">${channels.length>1?'Remove roughness and metallic maps, then flatten before replacing the color PNG.':
+      texture?.layers?.length?'Flatten this texture before replacing the color PNG.':'Color textures appear in Shaded and Color.'}</p>
     <p id="sculpt-texture-note" role="status" class="muted"${sculptTextureNote ? '' : ' hidden'}>${escape(sculptTextureNote)}</p>
   </section>`
 }
@@ -14768,7 +14797,7 @@ function syncSculptChannels(editor,layer,blocked) {
   $('#sculpt-paint-eraser').disabled ||= scalar && !layer?.[channel]
   const defaultValue=channel==='roughness'?'50%':'0%'
   $('#sculpt-channel-hint').textContent=scalar?
-    `${editor.composite?'Saved composite':'Selected layer over the default '+defaultValue}. Exported channel PNG only. Lighting and GLB are unchanged.`:''
+    `${editor.composite?'Saved composite':'Selected layer over the default '+defaultValue}. Included in GLB and channel PNG exports. Studio lighting previews use color only.`:''
   const status=$('#sculpt-channel-status')
   status.textContent=editor.channelStatus ?? ''
   status.hidden=!status.textContent
@@ -15797,7 +15826,7 @@ function sculptPanels(left, right, focused) {
     ${[['transform', 'Transform'], ['textures', 'Textures'], ['geometry', 'Geometry']].map(([key, label]) =>
       `<button type="button" data-action="sculpt-tab:${key}" class="${key === 'geometry' ? 'mobile ' : ''}${sculptInspectorTab === key ? 'active' : ''}"
         aria-pressed="${sculptInspectorTab === key}">${label}</button>`).join('')}</div>
-    ${sculptInspectorTab === 'textures' ? sculptTextureInspector() : sculptInspectorTab === 'geometry' ? sculptSummary() : sculptInspector()}`
+    ${sculptInspectorTab === 'textures' ? sculptTextureInspector() : sculptInspectorTab === 'geometry' ? sculptSummary('sculpt-summary-mobile') : sculptInspector()}`
   if (input) right.querySelector(`[name="${CSS.escape(input)}"]`)?.focus({preventScroll: true})
   if (selector) right.querySelector(`#${CSS.escape(selector)}`)?.focus({preventScroll: true})
   syncSculptStage()

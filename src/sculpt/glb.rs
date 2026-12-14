@@ -123,14 +123,12 @@ impl Buffer {
     ) -> Result<usize, String> {
         let mut pbr = json!({"metallicFactor":0,"roughnessFactor":1});
         if let Some(atlas) = atlas {
-            let image = self.meta.images.len();
-            let view = self.add_view(None, |out| out.write_all(&atlas.png))?;
-            self.meta
-                .images
-                .push(json!({"name":name,"bufferView":view,"mimeType":"image/png"}));
-            let texture = self.meta.textures.len();
-            self.meta.textures.push(json!({"source":image,"sampler":0}));
-            pbr["baseColorTexture"] = json!({"index":texture});
+            pbr["baseColorTexture"] = json!({"index": self.texture(name, &atlas.png)?});
+            if let Some(packed) = &atlas.packed {
+                let index = self.texture(&format!("{name} metallic roughness"), packed)?;
+                pbr["metallicRoughnessTexture"] = json!({"index": index});
+                pbr["metallicFactor"] = json!(1);
+            }
         } else {
             let [r, g, b] = linear.unwrap_or_else(|| fallback.map(srgb_to_linear));
             pbr["baseColorFactor"] = json!([r, g, b, 1.0]);
@@ -140,6 +138,17 @@ impl Buffer {
             .materials
             .push(json!({"name":name,"doubleSided":true,"pbrMetallicRoughness":pbr}));
         Ok(index)
+    }
+
+    fn texture(&mut self, name: &str, bytes: &[u8]) -> Result<usize, String> {
+        let image = self.meta.images.len();
+        let view = self.add_view(None, |out| out.write_all(bytes))?;
+        self.meta
+            .images
+            .push(json!({"name":name,"bufferView":view,"mimeType":"image/png"}));
+        let texture = self.meta.textures.len();
+        self.meta.textures.push(json!({"source":image,"sampler":0}));
+        Ok(texture)
     }
 
     fn finish(self) -> Result<Vec<u8>, String> {

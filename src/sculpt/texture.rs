@@ -49,6 +49,7 @@ pub(crate) struct Texture {
 pub struct TexturePlacement {
     texture: Texture,
     image: Image,
+    planes: Vec<(String, Image)>,
 }
 
 impl TexturePlacement {
@@ -67,8 +68,24 @@ impl TexturePlacement {
             height: image.height,
             layers: None,
         };
-        Self { texture, image }
+        Self {
+            texture,
+            image,
+            planes: Vec::new(),
+        }
     }
+    pub(super) fn from_pbr(image: Image, planes: [Image; 2], material: String) -> Self {
+        let mut placement = Self::from_image(image, material, 1001);
+        let [roughness, metallic] = planes.map(|image| (digest(&image.png), image));
+        placement.texture.layers = Some(vec![layers::Layer::from_pbr(
+            placement.texture.asset.clone(),
+            roughness.0.clone(),
+            metallic.0.clone(),
+        )]);
+        placement.planes = vec![roughness, metallic];
+        placement
+    }
+
     pub(super) fn material(&self) -> &str {
         &self.texture.material
     }
@@ -197,7 +214,11 @@ impl Document {
 
     pub(crate) fn apply_texture(&mut self, placement: TexturePlacement) -> Result<(), String> {
         let sculpt = self.sculpt.as_mut().ok_or("document has no Sculpt mesh")?;
-        let TexturePlacement { texture, image } = placement;
+        let TexturePlacement {
+            texture,
+            image,
+            planes,
+        } = placement;
         sculpt.require_slot(&texture.material, texture.tile)?;
         let asset = texture.asset.clone();
         if let Some(index) = sculpt.texture_index(&texture.material, texture.tile) {
@@ -213,6 +234,9 @@ impl Document {
         }
         sculpt.validate_textures()?;
         self.assets.insert(asset, image);
+        for (digest, plane) in planes {
+            self.assets.insert(digest, plane);
+        }
         self.refresh_texture_assets()
     }
 

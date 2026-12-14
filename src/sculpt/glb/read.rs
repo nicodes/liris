@@ -70,20 +70,16 @@ pub(super) fn read(bytes: &[u8]) -> Result<(Root, &[u8]), String> {
     }
     for material in &root.materials {
         let pbr = &material.pbr_metallic_roughness;
-        let slots = [
-            &material.normal,
-            &material.occlusion,
-            &material.emissive,
-            &pbr.mr,
-        ];
+        pbr.factors()?;
+        let slots = [&material.normal, &material.occlusion, &material.emissive];
         if slots
             .into_iter()
             .flatten()
             .any(|slot| slot.index >= root.textures.len())
-            || pbr
-                .base_color_texture
-                .as_ref()
-                .is_some_and(|slot| slot.index >= root.textures.len())
+            || [&pbr.base_color_texture, &pbr.metallic_roughness_texture]
+                .into_iter()
+                .flatten()
+                .any(|slot| slot.index >= root.textures.len())
         {
             return Err("invalid GLB material texture reference".into());
         }
@@ -289,12 +285,22 @@ pub(super) struct Material {
 pub(super) struct Pbr {
     pub(super) base_color_factor: Option<[f64; 4]>,
     pub(super) base_color_texture: Option<TextureInfo>,
-    #[serde(rename = "metallicFactor")]
-    _metallic: Option<f64>,
-    #[serde(rename = "roughnessFactor")]
-    _roughness: Option<f64>,
-    #[serde(rename = "metallicRoughnessTexture")]
-    mr: Option<IgnoredTexture>,
+    metallic_factor: Option<f64>,
+    roughness_factor: Option<f64>,
+    pub(super) metallic_roughness_texture: Option<TextureInfo>,
+}
+
+impl Pbr {
+    pub(super) fn factors(&self) -> Result<[f64; 2], String> {
+        let factors = [
+            self.roughness_factor.unwrap_or(1.0),
+            self.metallic_factor.unwrap_or(1.0),
+        ];
+        if !factors.iter().all(|value| (0.0..=1.0).contains(value)) {
+            return Err("GLB metallic and roughness factors must be in 0..=1".into());
+        }
+        Ok(factors)
+    }
 }
 
 #[derive(Deserialize)]

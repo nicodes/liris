@@ -140,6 +140,13 @@ pub(crate) struct DuplicateTextureLayer {
 }
 
 impl Layer {
+    pub(super) fn from_pbr(asset: String, roughness: String, metallic: String) -> Self {
+        let mut layer = Self::new("base".into(), "Base".into(), asset);
+        layer.roughness = Some(Plane { asset: roughness });
+        layer.metallic = Some(Plane { asset: metallic });
+        layer
+    }
+
     fn new(id: String, name: String, asset: String) -> Self {
         Self {
             id,

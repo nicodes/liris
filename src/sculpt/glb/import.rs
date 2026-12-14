@@ -6,11 +6,14 @@ use super::super::{
     is_valid_sculpt_material_name, normalize, pool::MeshAsset, sub, vertex_key,
 };
 use super::srgb_to_linear;
-use crate::raster::{decode_texture_png, encode_image, normalize_texture_png};
+use crate::raster::{
+    Image, decode_linear_texture_png, decode_texture_png, encode_image,
+    normalize_texture_png_checked,
+};
 
-use super::read::{Accessor, Root};
+use super::read::{Accessor, Root, TextureInfo};
 
-/// Fully validated mesh placement with its normalized base-color textures.
+/// Fully validated mesh placement with its normalized color and scalar textures.
 pub struct GlbPlacement {
     mesh: ObjPlacement,
     textures: Vec<TexturePlacement>,
@@ -349,63 +352,137 @@ impl Geometry {
             return Err("GLB baseColorFactor must be in 0..=1".into());
         }
         let factor = [r, g, b];
-        let textured = pbr.base_color_texture.is_some();
-        if let Some(assignment) = &pbr.base_color_texture {
-            if assignment.tex_coord != 0 {
-                return Err("GLB base color texture requires UV0".into());
-            }
-            let texture = root
-                .textures
-                .get(assignment.index)
-                .ok_or("invalid GLB base color texture index")?;
-            let image = &root.images[texture.source];
-            if image.mime_type != "image/png" {
-                return Err("GLB base color texture must be an embedded PNG".into());
-            }
-            if let Some(index) = texture.sampler {
-                let sampler = &root.samplers[index];
-                if [sampler.wrap_s, sampler.wrap_t]
-                    .into_iter()
-                    .flatten()
-                    .any(|wrap| !matches!(wrap, 10497 | 33071))
-                {
-                    return Err("unsupported GLB base color texture wrap mode".into());
-                }
-            }
+        let textured = pbr.base_color_texture.is_some() || pbr.metallic_roughness_texture.is_some();
+        if textured {
             if self.textures.len() == SCULPT_TEXTURE_MAX_COUNT {
                 return Err("GLB exceeds the Sculpt texture count limit".into());
             }
-            let mut image =
-                normalize_texture_png(root.buffer_views[image.buffer_view].range(bin)?)?;
-            self.texture_pixels += u64::from(image.width) * u64::from(image.height);
-            if self.texture_pixels > SCULPT_TEXTURE_MAX_PIXELS {
-                return Err("GLB exceeds the Sculpt texture pixel limit".into());
-            }
-            let mut pixels = decode_texture_png(&image.png)?;
-            let mut changed = false;
-            for pixel in pixels.chunks_exact_mut(4) {
-                for (channel, factor) in pixel[..3].iter_mut().zip(factor) {
-                    if factor != 1.0 {
-                        *channel =
-                            (linear_to_srgb(srgb_to_linear(f64::from(*channel) / 255.0) * factor)
-                                * 255.0)
-                                .round() as u8;
-                        changed = true;
+            let base = pbr
+                .base_color_texture
+                .as_ref()
+                .map(|assignment| texture_png(root, bin, assignment, "base color"))
+                .transpose()?;
+            let packed = pbr
+                .metallic_roughness_texture
+                .as_ref()
+                .map(|assignment| texture_png(root, bin, assignment, "metallic-roughness"))
+                .transpose()?;
+            let base = base
+                .map(|bytes| {
+                    normalize_texture_png_checked(bytes, |w, h| {
+                        self.charge_texture(w, h, if packed.is_some() { 4 } else { 1 })
+                    })
+                })
+                .transpose()?;
+            let placement = if let Some(packed) = packed {
+                let (width, height, pixels) = decode_linear_texture_png(packed, |w, h| {
+                    if base
+                        .as_ref()
+                        .is_some_and(|image| (image.width, image.height) != (w, h))
+                    {
+                        return Err(
+                            "GLB base color and metallic-roughness texture dimensions must match"
+                                .into(),
+                        );
                     }
-                }
-                changed |= pixel[3] != 255;
-                pixel[3] = 255;
-            }
-            if changed {
-                image = encode_image(image.width, image.height, pixels)?;
-            }
-            self.textures
-                .push(TexturePlacement::from_image(image, name.clone(), 1001));
+                    if base.is_none() {
+                        self.charge_texture(w, h, 4)?;
+                    }
+                    Ok(())
+                })?;
+                let factors = pbr.factors()?;
+                let pack = |index: usize| -> Result<Image, String> {
+                    let mut data = Vec::with_capacity(pixels.len());
+                    for pixel in pixels.chunks_exact(4) {
+                        let value =
+                            (f64::from(pixel[index + 1]) * 257.0 * factors[index]).round() as u16;
+                        data.extend_from_slice(&value.to_be_bytes());
+                        data.extend_from_slice(&[255, 255]);
+                    }
+                    encode_image(width, height, data)
+                };
+                let planes = [pack(0)?, pack(1)?];
+                drop(pixels);
+                let color = match base {
+                    Some(image) => apply_base_factor(image, factor)?,
+                    None => {
+                        let [r, g, b] =
+                            factor.map(|value| (linear_to_srgb(value) * 255.0).round() as u8);
+                        encode_image(
+                            width,
+                            height,
+                            [r, g, b, 255].repeat(width as usize * height as usize),
+                        )?
+                    }
+                };
+                TexturePlacement::from_pbr(color, planes, name.clone())
+            } else {
+                let image = base.ok_or("missing GLB base color image")?;
+                TexturePlacement::from_image(apply_base_factor(image, factor)?, name.clone(), 1001)
+            };
+            self.textures.push(placement);
         }
         let index = self.mesh.materials.len() as u32;
         self.mesh.materials.push(name);
         self.colors.push((!textured).then_some(factor));
         Ok((index, textured))
+    }
+
+    fn charge_texture(&mut self, width: u32, height: u32, copies: u64) -> Result<(), String> {
+        self.texture_pixels += u64::from(width) * u64::from(height) * copies;
+        if self.texture_pixels > SCULPT_TEXTURE_MAX_PIXELS {
+            return Err("GLB exceeds the Sculpt texture pixel limit".into());
+        }
+        Ok(())
+    }
+}
+
+fn texture_png<'a>(
+    root: &Root,
+    bin: &'a [u8],
+    assignment: &TextureInfo,
+    kind: &str,
+) -> Result<&'a [u8], String> {
+    if assignment.tex_coord != 0 {
+        return Err(format!("GLB {kind} texture requires UV0"));
+    }
+    let texture = &root.textures[assignment.index];
+    let image = &root.images[texture.source];
+    if image.mime_type != "image/png" {
+        return Err(format!("GLB {kind} texture must be an embedded PNG"));
+    }
+    if let Some(index) = texture.sampler {
+        let sampler = &root.samplers[index];
+        if [sampler.wrap_s, sampler.wrap_t]
+            .into_iter()
+            .flatten()
+            .any(|wrap| !matches!(wrap, 10497 | 33071))
+        {
+            return Err(format!("unsupported GLB {kind} texture wrap mode"));
+        }
+    }
+    root.buffer_views[image.buffer_view].range(bin)
+}
+
+fn apply_base_factor(image: Image, factor: Point) -> Result<Image, String> {
+    let mut pixels = decode_texture_png(&image.png)?;
+    let mut changed = false;
+    for pixel in pixels.chunks_exact_mut(4) {
+        for (channel, factor) in pixel[..3].iter_mut().zip(factor) {
+            if factor != 1.0 {
+                *channel = (linear_to_srgb(srgb_to_linear(f64::from(*channel) / 255.0) * factor)
+                    * 255.0)
+                    .round() as u8;
+                changed = true;
+            }
+        }
+        changed |= pixel[3] != 255;
+        pixel[3] = 255;
+    }
+    if changed {
+        encode_image(image.width, image.height, pixels)
+    } else {
+        Ok(image)
     }
 }
 
@@ -467,7 +544,7 @@ impl GlbPlacement {
 }
 
 impl Document {
-    /// Imports one self-contained binary glTF mesh and its baked base color as a new Sculpt project.
+    /// Imports one self-contained binary glTF mesh and its baked material textures as a new Sculpt project.
     pub fn from_glb(bytes: &[u8]) -> Result<Self, String> {
         let placement = GlbPlacement::new(bytes)?;
         let mut doc = Self::new(1920, 1080)?;
@@ -645,6 +722,157 @@ mod tests {
         assert_eq!(
             imported.mesh_json().unwrap()["uvs"],
             doc.mesh_json().unwrap()["uvs"]
+        );
+    }
+
+    fn material_maps() -> Vec<u8> {
+        let source = std::str::from_utf8(SOURCE)
+            .unwrap()
+            .replace("vt 1 0", "vt 2 0");
+        let mut doc = Document::from_obj(source.as_bytes()).unwrap();
+        doc.edit(&[
+            json!({"op":"create_texture","material":"Shell","tile":1001,"width":2,"height":1,"background":"#804020"}),
+            json!({"op":"create_texture","material":"Shell","tile":1002,"width":1,"height":1,"background":"#204060"}),
+            json!({"op":"fill_texture_channel","material":"Shell","tile":1001,"layer":"base","channel":"roughness","value":0.2}),
+            json!({"op":"fill_texture_channel","material":"Shell","tile":1001,"layer":"base","channel":"metallic","value":0.8}),
+        ]).unwrap();
+        doc.export_glb().unwrap()
+    }
+
+    fn samples(doc: &Document, channel: &str) -> Vec<u16> {
+        let png = doc
+            .texture_channel_png("Shell", 1001, channel, Some("base"))
+            .unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut pixels).unwrap();
+        pixels
+            .chunks_exact(2)
+            .map(|sample| u16::from_be_bytes([sample[0], sample[1]]))
+            .collect()
+    }
+
+    #[test]
+    fn packed_maps_share_atlas_and_apply_factors_before_editable_storage() {
+        let asset = material_maps();
+        let (root, bin) = super::super::read::read(&asset).unwrap();
+        let pbr = &root.materials[0].pbr_metallic_roughness;
+        assert_eq!(pbr.factors().unwrap(), [1.0, 1.0]);
+        let png = texture_png(
+            &root,
+            bin,
+            pbr.metallic_roughness_texture.as_ref().unwrap(),
+            "metallic-roughness",
+        )
+        .unwrap();
+        let reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        assert!(reader.info().srgb.is_none());
+        assert_eq!(reader.info().color_type, png::ColorType::Rgb);
+        let (width, height, rgba) = decode_linear_texture_png(png, |_, _| Ok(())).unwrap();
+        assert_eq!((width, height), (4, 1));
+        assert_eq!(
+            rgba,
+            [255, 51, 204, 255]
+                .repeat(2)
+                .into_iter()
+                .chain([255, 128, 0, 255].repeat(2))
+                .collect::<Vec<_>>()
+        );
+
+        let asset = rewrite(&asset, |root, _| {
+            let pbr = &mut root["materials"][0]["pbrMetallicRoughness"];
+            pbr["roughnessFactor"] = json!(0.5);
+            pbr["metallicFactor"] = json!(0.25);
+        });
+        let doc = Document::from_glb(&asset).unwrap();
+        assert_eq!(samples(&doc, "roughness"), [6554, 6554, 16448, 16448]);
+        assert_eq!(samples(&doc, "metallic"), [13107, 13107, 0, 0]);
+        let path =
+            std::env::temp_dir().join(format!("liris-test-glb-pbr-{}.json", std::process::id()));
+        let file = ProjectFile::new(&path);
+        file.create(Document::new(20, 20).unwrap()).unwrap();
+        let placed = file
+            .update(Some(0), ProjectEdit::place_glb(&asset).unwrap())
+            .unwrap();
+        assert_eq!(
+            samples(&placed.document, "metallic"),
+            samples(&doc, "metallic")
+        );
+        assert!(
+            file.update(Some(1), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .mesh_json()
+                .is_err()
+        );
+        let redone = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(
+            samples(&redone.document, "roughness"),
+            samples(&doc, "roughness")
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn charges_all_reconstructed_layers_before_decode() {
+        let mut geometry = Geometry::new();
+        geometry.charge_texture(2048, 2048, 4).unwrap();
+        assert!(
+            geometry
+                .charge_texture(1, 1, 1)
+                .unwrap_err()
+                .contains("pixel limit")
+        );
+    }
+
+    #[test]
+    fn standalone_map_and_invalid_packed_metadata() {
+        let asset = material_maps();
+        let standalone = rewrite(&asset, |root, _| {
+            let pbr = root["materials"][0]["pbrMetallicRoughness"]
+                .as_object_mut()
+                .unwrap();
+            pbr.remove("baseColorTexture");
+            pbr.insert("baseColorFactor".into(), json!([0.25, 0.0, 1.0, 1.0]));
+        });
+        let doc = Document::from_glb(&standalone).unwrap();
+        assert_eq!(
+            decode_texture_png(doc.texture_png("Shell", 1001).unwrap()).unwrap(),
+            [137, 0, 255, 255].repeat(4)
+        );
+        for (key, value, expected) in [
+            ("roughnessFactor", json!(1.01), "factors"),
+            (
+                "metallicRoughnessTexture",
+                json!({"index":1,"texCoord":1}),
+                "UV0",
+            ),
+            ("metallicRoughnessTexture", json!({"index":2}), "reference"),
+        ] {
+            let bad = rewrite(&asset, |root, _| {
+                root["materials"][0]["pbrMetallicRoughness"][key] = value.clone();
+            });
+            assert!(Document::from_glb(&bad).unwrap_err().contains(expected));
+        }
+
+        let bad = rewrite(&asset, |root, bin| {
+            let png = crate::png_render::encode_png(1, 1, [255, 0, 0, 255].to_vec()).unwrap();
+            let offset = bin.len();
+            bin.extend_from_slice(&png);
+            bin.resize(bin.len().next_multiple_of(4), 0);
+            root["buffers"][0]["byteLength"] = json!(bin.len());
+            let view = root["images"][1]["bufferView"].as_u64().unwrap() as usize;
+            root["bufferViews"][view] =
+                json!({"buffer":0,"byteOffset":offset,"byteLength":png.len()});
+        });
+        assert!(
+            Document::from_glb(&bad)
+                .unwrap_err()
+                .contains("dimensions must match")
         );
     }
 

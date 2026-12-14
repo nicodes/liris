@@ -61,7 +61,7 @@ pub(super) const TRANSFORM_OPTIONS: &[(&str, &str)] = &[
     ("rotate-z", "rotate_z"),
 ];
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_mesh","x":3,"scale":2,"rotate_z":90}]"#;
-pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Use embedded PNG textures for base color. GLB interchange supports evaluated geometry, material groups, and embedded color textures.";
+pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Use embedded PNG textures for base color. GLB interchange supports evaluated geometry, material groups, and embedded base-color, roughness, and metallic textures.";
 
 #[derive(Clone, Copy)]
 pub(crate) enum MeshInput {
@@ -106,8 +106,9 @@ pub(super) fn mesh_import_help() -> Value {
     json!({
         "formats":["obj","glb"],
         "detection":"CLI detects binary glTF by its glTF magic bytes. Other input is parsed as OBJ.",
-        "glb_scope":"Static binary glTF 2.0 with one identity mesh node, triangle primitives, and embedded base-color PNG as tile 1001. Normal, roughness, occlusion and emissive maps are omitted. External resources are refused.",
+        "glb_scope":"Static binary glTF 2.0 with one identity mesh node and triangle primitives. Embedded PNG maps on UV0 import as tile 1001. Base-color and metallic-roughness PNGs must match dimensions when both are present. A standalone metallic-roughness PNG uses the base color factor for a uniform base. Metallic-roughness factors are applied when a map is present. Factors alone do not create editable scalar channels. Its green channel restores editable roughness, blue restores editable metallic. Normal, occlusion and emissive maps are omitted. External resources are refused.",
         "maximum_obj_bytes":OBJ_IMPORT_MAX_BYTES,"maximum_glb_bytes":liris::GLB_MAX_BYTES,
+        "texture_pixel_budget":liris::SCULPT_TEXTURE_MAX_PIXELS,
         "glb_media_type":GLB_MEDIA_TYPE,
         "glb_import":"POST /import-glb",
         "glb_place":"POST [PROJECT_PREFIX]/place-glb?revision=N"
@@ -203,9 +204,9 @@ pub(super) fn glb_help() -> Value {
         "route":"GET [PROJECT_PREFIX]/export.glb?revision=N",
         "media_type":GLB_MEDIA_TYPE,
         "maximum_output_bytes":liris::GLB_MAX_BYTES,
-        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":16_777_216},
+        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":16_777_216,"includes_all_maps":true},
         "file_response":["revision","output","bytes","format"],
-        "scope":"Exports transformed mesh geometry with material groups and embedded PNG atlases, including painted textures. Alpha is baked over the fallback material color for opaque output.",
+        "scope":"Exports transformed mesh geometry with material groups and embedded PNG atlases. Base-color alpha is baked over the fallback material color for opaque output. Roughness and metallic are exported as linear data in the green and blue channels of a packed PNG when a scalar channel is present.",
         "formats":"A .glb filename selects binary glTF. Raw stdout defaults to OBJ. Use --format glb with - for binary glTF on stdout. Existing destinations are protected."
     })
 }
@@ -722,7 +723,7 @@ pub(crate) fn texture_channel(raw: &str) -> Result<&str> {
 pub(super) fn texture_channel_help() -> Value {
     json!({
         "state":"sculpt.textures[].layers[].roughness and metallic",
-        "behavior":"Paint independent linear scalar channels. Roughness defaults to 0.5 and metallic to 0. Fill replaces the channel with a value at full coverage. Erase requires an existing channel. Layers share opacity, blend, visibility, order and masks. Flatten retains scalar composites. This feature affects exported channel PNGs.",
+        "behavior":"Paint independent linear scalar channels. Roughness defaults to 0.5 and metallic to 0. Fill replaces the channel with a value at full coverage. Erase requires an existing channel. Layers share opacity, blend, visibility, order and masks. Flatten retains scalar composites. GLB interchange bakes scalar composites and restores them as editable base-layer channels. These channels do not change Sculpt preview lighting.",
         "route":"GET [PROJECT_PREFIX]/texture-channel.png?material=NAME&tile=UDIM&channel=NAME&revision=N[&layer=ID]",
         "export":"Exports a 16-bit grayscale composite. Specify a layer to export its scalar paint over the default, without layer properties.",
         "fill_texture_channel":{"op":"fill_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"roughness","value":0.3},

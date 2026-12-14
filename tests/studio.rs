@@ -8754,3 +8754,65 @@ fn studio_sculpt_texture_channel_png_shares_cli_and_revision_guards() {
         .assert_status(400);
     assert_eq!(studio.get("/state").json()["revision"], 1);
 }
+
+#[test]
+fn studio_glb_material_channels_restore_through_guarded_placement() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    let run = |args: &[&str]| {
+        let output = workspace.liris().args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    run(&["sculpt", "import", "source.json", "mesh.obj"]);
+    run(&[
+        "sculpt",
+        "apply",
+        "source.json",
+        r#"[
+        {"op":"create_texture","material":"Stone","tile":1001,"width":8,"height":8},
+        {"op":"fill_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"metallic","value":0.75}
+    ]"#,
+    ]);
+    let glb = run(&["sculpt", "export", "source.json", "-", "--format", "glb"]);
+    let studio = workspace.serve(&["main.json"]);
+    let place = |revision| {
+        studio.raw(&format!(
+        "POST /place-glb?revision={revision} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: model/gltf-binary\r\nContent-Length: {1}\r\n\r\n",studio.authority,glb.len()
+    ),&glb)
+    };
+    place(1).assert_status(409);
+    assert!(studio.get("/state").json().get("sculpt").is_none());
+    place(0).assert_status(200);
+    let state = studio.get("/state").json();
+    let base = &state["sculpt"]["textures"][0]["layers"][0];
+    assert!(base["roughness"]["asset"].is_string());
+    assert!(base["metallic"]["asset"].is_string());
+    let map =
+        studio.get("/texture-channel.png?revision=1&material=Stone&tile=1001&channel=metallic");
+    map.assert_status(200);
+    let cli = run(&[
+        "sculpt",
+        "export-texture-channel",
+        "main.json",
+        "-",
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--channel",
+        "metallic",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(map.body, cli);
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    assert!(studio.get("/state").json().get("sculpt").is_none());
+}

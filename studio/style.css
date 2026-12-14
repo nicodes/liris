@@ -2113,3 +2113,10 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #sculpt-paint-load{padding:10px;text-align:center;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
 #sculpt-paint-load p{margin:0 0 7px}
 #sculpt-paint-load-retry{border:1px solid var(--line);background:var(--input)}
+
+.sculpt-texture-inspector .sculpt-map-badges,.sculpt-summary .sculpt-map-badges{display:flex;flex-wrap:wrap;gap:4px;list-style:none;margin:0;padding:0;max-height:none;overflow:visible}
+.sculpt-map-badges li,.sculpt-summary .sculpt-map-badges li{display:block;padding:2px 5px;border:1px solid var(--line);border-radius:4px;color:var(--muted);font-size:10px;line-height:1.3}
+.sculpt-map-badges li[data-map="roughness"],.sculpt-map-badges li[data-map="metallic"]{color:#d7c9fa;background:#312941;border-color:#554467}
+.sculpt-summary .sculpt-material-list>li{display:grid;gap:3px;padding:4px 0;min-width:0}
+.sculpt-material-name{display:flex;align-items:center;gap:6px;min-width:0}
+.sculpt-material-name span{overflow-wrap:anywhere}

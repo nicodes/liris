@@ -15513,3 +15513,115 @@ fn sculpt_texture_channel_cli_preserves_scalar_data_through_flatten() {
     sculpt(&["undo", PROJECT]);
     assert_eq!(render("metallic"), metallic);
 }
+
+#[test]
+fn sculpt_glb_material_channels_round_trip_as_editable_layers() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "mesh.obj"]);
+    sculpt(&[
+        "create-texture",
+        PROJECT,
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--width",
+        "8",
+        "--height",
+        "8",
+        "--background",
+        "#123456",
+    ]);
+    for (channel, value) in [("roughness", "0.3"), ("metallic", "0.75")] {
+        sculpt(&[
+            "fill-texture-channel",
+            PROJECT,
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--layer",
+            "base",
+            "--channel",
+            channel,
+            "--value",
+            value,
+        ]);
+    }
+    let help = sculpt(&["describe", "import"]);
+    assert!(
+        help["mesh_import"]["glb_scope"]
+            .as_str()
+            .unwrap()
+            .contains("editable roughness")
+    );
+    sculpt(&["export", PROJECT, "packed.glb", "--if-revision", "3"]);
+    let bytes = fs::read(workspace.0.join("packed.glb")).unwrap();
+    let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let gltf: Value = serde_json::from_slice(&bytes[20..20 + json_len]).unwrap();
+    let pbr = &gltf["materials"][0]["pbrMetallicRoughness"];
+    assert!(pbr["baseColorTexture"]["index"].is_number());
+    assert!(pbr["metallicRoughnessTexture"]["index"].is_number());
+    assert_eq!(pbr["roughnessFactor"].as_f64(), Some(1.0));
+    sculpt(&["import", "packed.json", "packed.glb"]);
+    let layer =
+        || sculpt(&["inspect", "packed.json"])["sculpt"]["textures"][0]["layers"][0].clone();
+    let restored = layer();
+    assert!(restored["roughness"]["asset"].is_string());
+    assert!(restored["metallic"]["asset"].is_string());
+    let output = workspace
+        .workspace_command(
+            "sculpt",
+            &[
+                "export-texture-channel",
+                "packed.json",
+                "-",
+                "--material",
+                "Stone",
+                "--tile",
+                "1001",
+                "--channel",
+                "metallic",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut reader = png::Decoder::new(std::io::Cursor::new(output.stdout))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(info.bit_depth, png::BitDepth::Sixteen);
+    let offset = (info.width as usize * (info.height as usize / 2) + info.width as usize / 2) * 2;
+    let metallic = f64::from(u16::from_be_bytes(
+        pixels[offset..offset + 2].try_into().unwrap(),
+    )) / 65535.0;
+    assert!((metallic - 0.75).abs() <= 1.0 / 255.0);
+    sculpt(&[
+        "fill-texture-channel",
+        "packed.json",
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--layer",
+        "base",
+        "--channel",
+        "metallic",
+        "--value",
+        "0.2",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(layer()["roughness"], restored["roughness"]);
+    assert_ne!(layer()["metallic"], restored["metallic"]);
+    sculpt(&["undo", "packed.json"]);
+    assert_eq!(layer(), restored);
+}
