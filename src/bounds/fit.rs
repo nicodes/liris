@@ -83,6 +83,7 @@ fn merge(extent: Option<Extent>, next: Extent) -> Result<Extent, String> {
 
 fn is_painted(layer: &Layer) -> bool {
     layer.visible
+        && !layer.empty_path_text()
         && (matches!(layer.kind, Shape::Raster) || layer.fill != "none" || layer.stroke != "none")
 }
 
@@ -110,7 +111,7 @@ fn fit_extent(
     match node {
         Node::Layer(index) => {
             let layer = &document.layers[index];
-            if painted_only && !is_painted(layer) {
+            if layer.empty_path_text() || (painted_only && !is_painted(layer)) {
                 return Ok(None);
             }
             if layer.stroke == "none" {
@@ -139,6 +140,9 @@ fn fit_extent(
                     unreachable!("validated vector mask");
                 };
                 let mask = &document.layers[index];
+                if mask.empty_path_text() {
+                    return Ok(None);
+                }
                 let extent = layer_extent(mask, world)?;
                 if mask.visible
                     && mask.stroke != "none"

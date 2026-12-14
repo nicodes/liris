@@ -4140,3 +4140,98 @@ fn studio_edits_typography_with_embedded_fonts_and_shared_cli_history() {
         updated["typography"]
     );
 }
+
+#[test]
+fn studio_edits_path_text_and_preserves_clipped_input_through_history() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let font = STANDARD.encode(support::synthetic_ttf());
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","kind":"path","id":"curve","x":3,"y":8,"width":50,"height":35,"d":"M0 20 L50 20","stroke":"#112233"}
+    ]})).assert_status(200);
+    let before = studio.get("/state").json();
+    let initial = &before["layers"][0];
+    studio.post("/apply", json!({"revision":1,"changes":[
+        {"op":"text_on_path","id":"curve","text":"ABABAB","font_data":font,"size":20,"end":0.65}
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(state["revision"], 2);
+    let typography = &state["layers"][0]["typography"];
+    assert_eq!(typography["overflow"], true);
+    assert_eq!(typography["text"], "ABABAB");
+    assert_eq!(typography["baseline"]["d"], initial["d"]);
+    assert_eq!(typography["baseline"]["end"], 0.65);
+    let svg = studio.get("/export.svg");
+    svg.assert_status(200);
+    assert!(svg.text().contains("<path"));
+    assert!(!svg.text().contains("<text"));
+
+    let persisted = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"set_text","id":"curve","text":"B"}]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"set_text","id":"curve","text":"B"},
+                {"op":"set_text","id":"curve","baseline":{"d":"M0 0 L0 0"}}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), persisted);
+
+    let cli = workspace
+        .liris()
+        .args([
+            "canvas",
+            "set-text",
+            "main.json",
+            "curve",
+            "--text",
+            "B",
+            "--baseline",
+            r#"{"d":"M0 25 Q25 0 50 25","start":0.1,"end":0.95,"offset":-2}"#,
+            "--if-revision",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let updated = studio.get("/state").json();
+    let typography = &updated["layers"][0]["typography"];
+    assert_eq!(typography["text"], "B");
+    assert_eq!(typography["overflow"], false);
+    assert_eq!(typography["baseline"]["start"], 0.1);
+    assert_eq!(typography["baseline"]["end"], 0.95);
+    assert_eq!(typography["baseline"]["offset"].as_f64(), Some(-2.0));
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["layers"], state["layers"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":4,"changes":[
+                {"op":"set_text","id":"curve","baseline":{"d":"M0 20 L50 20","end":0.01}}
+            ]}),
+        )
+        .assert_status(200);
+    let wholly_clipped = studio.get("/state").json();
+    assert_eq!(wholly_clipped["layers"][0]["typography"]["text"], "ABABAB");
+    assert_eq!(wholly_clipped["layers"][0]["typography"]["overflow"], true);
+    let png = studio.get("/export.png");
+    png.assert_status(200);
+    let image = resvg::tiny_skia::Pixmap::decode_png(&png.body).unwrap();
+    assert!(image.data().iter().all(|channel| *channel == 0));
+}

@@ -67,7 +67,9 @@ pub use sculpt::{
 pub use timeline::VideoAudioRange;
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
 pub use typography::FONT_IMPORT_MAX_BYTES;
-use typography::{AddText, FontPool, FontRecord, LayoutValidation, SetText, Typography};
+use typography::{
+    AddText, FontPool, FontRecord, LayoutValidation, SetText, TextOnPath, Typography,
+};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "DocumentData")]
@@ -314,6 +316,7 @@ enum FillRule {
 enum Change {
     AddText(AddText),
     SetText(SetText),
+    TextOnPath(TextOnPath),
     OutlineText {
         id: String,
     },
@@ -588,6 +591,7 @@ impl Change {
         match self {
             Self::Create { id, .. }
             | Self::SetText(SetText { id, .. })
+            | Self::TextOnPath(TextOnPath { id, .. })
             | Self::OutlineText { id, .. }
             | Self::Move { id, .. }
             | Self::MovePoint { id, .. }
@@ -806,6 +810,11 @@ impl Document {
             state["sculpt"]["material_tiles"] =
                 serde_json::to_value(tiles).expect("Sculpt tiles are JSON serializable");
         }
+        for (index, layer) in self.layers.iter().enumerate() {
+            if layer.empty_path_text() {
+                state["layers"][index]["typography"]["empty"] = Value::Bool(true);
+            }
+        }
         state
     }
 
@@ -869,6 +878,7 @@ impl Document {
         match change {
             Change::AddText(args) => self.add_text(args, text_work)?,
             Change::SetText(args) => self.set_text(args, text_work)?,
+            Change::TextOnPath(args) => self.text_on_path(args, text_work)?,
             Change::OutlineText { id } => self.outline_text(&id)?,
             Change::Create {
                 kind,

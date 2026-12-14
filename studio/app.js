@@ -444,6 +444,7 @@ function mount() {
       <div class="boardlabel"><span>${escape(project.name)}</span><span id="dimensions"></span></div>
       <svg id="art" role="img" aria-label="${escape(project.name)} artboard"></svg>
       <svg id="point-overlay" aria-hidden="true"></svg>
+      <svg id="type-baseline-overlay" aria-hidden="true"></svg>
       <svg id="brush-overlay" aria-hidden="true"></svg>
       <div id="box" hidden>${transformHandles}<small></small></div>
     </div></div><span class="visually-hidden" id="brush-keyboard-help">Move the brush with arrow keys. Shift moves ten pixels. Space applies a dab. Undo reverses the last stroke.</span>
@@ -1625,13 +1626,19 @@ const supportsType = () => mode === 'draw' || mode === 'canvas'
 const typeLimits = {size: [.1, 1296], tracking: [-500, 5000], leading: [.5, 10]}
 const typeDefaults = {text: '', size: 32, align: 'left', tracking: 0, leading: 1.2, font: ''}
 const typeMaxFontBytes = 4 * 1024 * 1024
-let typeDraft, typeOutlineTarget, typeWorking = false, typeOpener
+const ordinaryTypePath = layer => layer?.kind === 'path' && !layer.typography
+const typePanelLayer = layer => layer?.typography || ordinaryTypePath(layer)
+const defaultTypeBaseline = {start: 0, end: 1, offset: 0}
+const typePathFields = ['start', 'end', 'offset']
+const baselineFieldValue = (baseline, key) => key === 'offset' ? baseline.offset : Number((baseline[key] * 100).toPrecision(15))
+let typeDraft, typeOutlineTarget, typeWorking = false, typeOpener, typeGuideCache
 
 function typeDialogs() {
   return `<dialog id="type-editor" aria-labelledby="type-heading">
     <form id="type-form" novalidate>
       <div class="between"><h2 id="type-heading">Add text</h2><button type="button" class="icon" data-action="type-cancel"
         aria-label="Close text editor">${icon('x')}</button></div>
+      <p id="type-path-notice" class="muted" hidden></p>
       <label class="type-label" for="type-content">Text</label>
       <textarea id="type-content" name="text" rows="4" autofocus placeholder="Type your text"></textarea>
       <div class="type-fields">
@@ -1644,9 +1651,25 @@ function typeDialogs() {
         <select id="type-align" name="align"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select>
         <label for="type-tracking">Tracking (1/1000 em)</label>
         <input id="type-tracking" type="number" name="tracking" min="-500" max="5000" step="any" value="0">
-        <label for="type-leading">Line height (× size)</label>
+        <label id="type-leading-label" for="type-leading">Line height (× size)</label>
         <input id="type-leading" type="number" name="leading" min=".5" max="10" step="any" value="1.2">
       </div>
+      <fieldset id="type-path-fields" class="type-fields" hidden disabled>
+        <legend>Baseline</legend>
+        <label for="type-start">Start (%)</label>
+        <input id="type-start" type="number" name="start" min="0" max="100" step="any" value="0">
+        <label for="type-end">End (%)</label>
+        <input id="type-end" type="number" name="end" min="0" max="100" step="any" value="100">
+        <label for="type-offset">Offset (px)</label>
+        <input id="type-offset" type="number" name="offset" step="any" value="0" aria-describedby="type-path-offset-note">
+        <p id="type-path-offset-note" class="muted">Percentages follow the path direction. Positive offset moves text down on a left-to-right horizontal path.</p>
+      </fieldset>
+      <details id="type-baseline-details" hidden>
+        <summary>Advanced baseline</summary>
+        <label for="type-baseline">SVG path data</label>
+        <textarea id="type-baseline" name="baseline" rows="3" spellcheck="false" autocapitalize="off" aria-describedby="type-baseline-help"></textarea>
+        <p id="type-baseline-help" class="muted">Use one open or closed contour.</p>
+      </details>
       <p id="type-font-help" class="muted">Use static TrueType outlines (.ttf or .otf), up to 4 MiB. CFF outlines and variable fonts are unsupported. Choose a font you have permission to embed.</p>
       <p id="type-conflict" class="muted" role="status" hidden></p>
       <p id="type-saved" hidden></p>
@@ -1669,15 +1692,27 @@ function typeDialogs() {
   </dialog>`
 }
 
+function ordinaryPathTypeInspector(layer) {
+  return `<section class="block type-inspector" aria-label="Type on path">
+    <h3>Type on path</h3>
+    <button type="button" class="cta" data-action="type-on-path" ${lockedNodes.has(layer.id) ? 'disabled' : ''}>Type on path…</button>
+    <p class="muted">${lockedNodes.has(layer.id) ? 'Unlock this path to add text.' : 'Replace this path with editable text that follows its shape. Undo restores the path.'}</p>
+  </section>`
+}
+
 function typeInspector(layer) {
   const type = layer.typography
   const locked = lockedNodes.has(layer.id)
   const family = [type.family, type.style].filter(Boolean).join(' · ')
   const snippet = Array.from(type.text).slice(0, 180).join('')
+  const path = type.baseline
   return `<section class="block type-inspector" aria-label="Editable text">
-    <h3>Text</h3>
+    <h3>${path ? 'Text on path' : 'Text'}</h3>
     <p class="type-sample">${escape(snippet)}${snippet.length < type.text.length ? '…' : ''}</p>
     <p class="muted" title="${escape(family)}">${escape(family)} · ${type.size} px</p>
+    ${path ? `<p class="muted">${baselineFieldValue(path, 'start')}%–${baselineFieldValue(path, 'end')}% of baseline</p>` : ''}
+    ${path && type.overflow ? `<p class="type-overflow" role="status">${type.empty ? 'No glyphs fit on the available path.'
+      : 'Text extends beyond the available path.'} The complete text is saved.</p>` : ''}
     <div class="type-actions">
       <button type="button" class="cta" data-action="type-edit" ${locked ? 'disabled' : ''}>Edit text…</button>
       <button type="button" data-action="type-outline" ${locked ? 'disabled' : ''}>Outline…</button>
@@ -1711,12 +1746,13 @@ function syncTypeDialog() {
   $('#type-file-label').hidden = fields.font_file.hidden = !local
   $('#type-font-help').hidden = !local
   const latest = draft.id && layers.get(draft.id)
-  const missing = draft.id && !latest?.typography
+  const missing = draft.id && (draft.converting ? !ordinaryTypePath(latest) : !latest?.typography)
   const locked = draft.id && lockedNodes.has(draft.id)
   const stale = draft.revision !== doc.revision
-  const message = missing ? 'This layer was removed or outlined. Cancel to return to the artwork.'
+  const message = missing ? 'This layer changed or was removed. Cancel to return to the artwork.'
     : locked ? 'This layer is locked. Unlock it before saving.'
-      : stale ? 'The project changed. Review the current text before saving your changes.' : ''
+      : stale ? (draft.converting ? 'The project changed. Review to use the path’s current shape.'
+        : 'The project changed. Review the current text before saving your changes.') : ''
   $('#type-conflict').textContent = message
   $('#type-conflict').hidden = !message
   const saved = $('#type-saved')
@@ -1727,20 +1763,40 @@ function syncTypeDialog() {
   for (const input of fields) if (input.matches('input, textarea, select')) input.disabled = typeWorking
 }
 
-function openTypeEditor(point, layer, opener = document.activeElement) {
+function openTypeEditor(point, layer, opener = document.activeElement, converting = false) {
   if (!supportsType() || busy || drag || typeWorking || layer && lockedNodes.has(layer.id)) return
   const dialog = $('#type-editor'), form = $('#type-form')
   if (dialog.open) return
-  const base = layer ? {...layer.typography} : {...typeDefaults}
-  typeDraft = {base, revision: doc.revision, id: layer?.id, point}
+  if (converting && !ordinaryTypePath(layer)) return
+  const base = layer?.typography ? {...layer.typography} : {...typeDefaults}
+  if (converting) base.baseline = {...defaultTypeBaseline, d: layer.d}
+  const path = Boolean(base.baseline)
+  typeDraft = {base, revision: doc.revision, id: layer?.id, point, converting}
   typeOpener = opener
   form.reset()
   for (const key of Object.keys(typeDefaults)) {
     if (key !== 'font') form.elements[key].value = base[key]
   }
   form.elements.font.replaceChildren()
-  $('#type-heading').textContent = layer ? 'Edit text' : 'Add text'
-  $('#type-save').textContent = layer ? 'Save text' : 'Add text'
+  form.elements.text.rows = path ? 2 : 4
+  dialog.dataset.placement = path ? 'path' : 'point'
+  form.elements.align.options[0].text = path ? 'Start of interval' : 'Left'
+  form.elements.align.options[2].text = path ? 'End of interval' : 'Right'
+  $('#type-leading-label').hidden = form.elements.leading.hidden = path
+  $('#type-path-fields').hidden = $('#type-path-fields').disabled = !path
+  const details = $('#type-baseline-details')
+  details.hidden = !path || converting
+  details.open = false
+  if (path) {
+    for (const key of typePathFields) form.elements[key].value = baselineFieldValue(base.baseline, key)
+    form.elements.baseline.value = base.baseline.d
+  }
+  const notice = $('#type-path-notice')
+  notice.hidden = !path
+  notice.textContent = converting ? 'This replaces the original path with editable text. Undo restores the path. Enter one line of text.'
+    : 'Enter one line of text. Set where it falls along the baseline.'
+  $('#type-heading').textContent = converting ? 'Type on path' : layer ? (path ? 'Edit text on path' : 'Edit text') : 'Add text'
+  $('#type-save').textContent = converting ? 'Replace path' : layer ? 'Save text' : 'Add text'
   $('#type-error').hidden = true
   dialog.showModal()
   syncTypeDialog()
@@ -1755,9 +1811,10 @@ function showTypeError(message) {
 function reviewTypeDraft() {
   if (!typeDraft || !$('#type-editor').open || typeWorking) return
   const form = $('#type-form'), fields = form.elements
-  const {id, base} = typeDraft
-  const latest = id && layers.get(id)?.typography
-  if (id && (!latest || lockedNodes.has(id))) return
+  const {id, base, converting} = typeDraft
+  const layer = id && layers.get(id), latest = layer?.typography
+  if (id && (lockedNodes.has(id) || (converting ? !ordinaryTypePath(layer) : !latest))) return
+  if (converting) base.baseline.d = layer.d
   if (latest) {
     for (const key of Object.keys(typeDefaults)) {
       if (fields[key].value === String(base[key]) && (key !== 'font' || !fields.font_file.files.length)) {
@@ -1766,6 +1823,14 @@ function reviewTypeDraft() {
         }
         fields[key].value = latest[key]
       }
+    }
+    if (base.baseline && latest.baseline) {
+      for (const key of typePathFields) {
+        if (fields[key].valueAsNumber === baselineFieldValue(base.baseline, key)) {
+          fields[key].value = baselineFieldValue(latest.baseline, key)
+        }
+      }
+      if (fields.baseline.value === base.baseline.d) fields.baseline.value = latest.baseline.d
     }
     typeDraft.base = {...latest}
   }
@@ -1788,7 +1853,8 @@ async function saveTypography(event) {
   syncTypeDialog()
   if ($('#type-save').disabled) return
   const form = event.currentTarget, fields = form.elements, draft = typeDraft
-  const text = fields.text.value
+  const text = fields.text.value, path = Boolean(draft.base.baseline)
+  if (path && text.includes('\n')) { showTypeError('Text on a path supports one line. Remove line breaks.'); fields.text.focus(); return }
   if (!text.trim()) { showTypeError('Enter text that contains a visible character.'); fields.text.focus(); return }
   if ([...text].length > 1024 || text.split('\n').length > 64) {
     showTypeError('Text can contain up to 1,024 characters across 64 lines.')
@@ -1797,6 +1863,7 @@ async function saveTypography(event) {
   }
   const values = {text, align: fields.align.value}
   for (const [key, [min, max]] of Object.entries(typeLimits)) {
+    if (path && key === 'leading') continue
     const value = fields[key].valueAsNumber
     if (!Number.isFinite(value) || value < min || value > max) {
       showTypeError(`Enter a ${key} from ${min} to ${max}.`)
@@ -1804,6 +1871,35 @@ async function saveTypography(event) {
       return
     }
     values[key] = value
+  }
+  if (path) {
+    const initial = draft.base.baseline
+    const start = fields.start.valueAsNumber, end = fields.end.valueAsNumber, offset = fields.offset.valueAsNumber
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > 100 || start >= end) {
+      showTypeError('Choose start and end percentages from 0 to 100, with start before end.')
+      fields.start.focus()
+      return
+    }
+    if (!Number.isFinite(offset)) { showTypeError('Enter a finite baseline offset.'); fields.offset.focus(); return }
+    if (draft.converting) Object.assign(values, {start: start / 100, end: end / 100, offset})
+    else {
+      const d = fields.baseline.value.trim()
+      if (!d) {
+        showTypeError('Enter SVG path data for the baseline.')
+        $('#type-baseline-details').open = true
+        fields.baseline.focus()
+        return
+      }
+      if (d !== initial.d || start !== baselineFieldValue(initial, 'start') ||
+          end !== baselineFieldValue(initial, 'end') || offset !== initial.offset) {
+        values.baseline = {
+          d,
+          start: start === baselineFieldValue(initial, 'start') ? initial.start : start / 100,
+          end: end === baselineFieldValue(initial, 'end') ? initial.end : end / 100,
+          offset,
+        }
+      }
+    }
   }
   const font = fields.font.value, file = fields.font_file.files[0]
   if (font ? !typeAvailableFonts().some(([id]) => id === font)
@@ -1822,12 +1918,12 @@ async function saveTypography(event) {
     if (draft.revision !== doc.revision) return
     const id = draft.id ?? uniqueLayerId('text')
     const fields = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== draft.base[key]))
-    if (draft.id && !Object.keys(fields).length) {
+    if (draft.id && !draft.converting && !Object.keys(fields).length) {
       $('#type-editor').close()
       return
     }
-    const change = draft.id ? {op: 'set_text', id, ...fields}
-      : {op: 'add_text', id, ...draft.point, ...values}
+    const change = draft.converting ? {op: 'text_on_path', id, ...values}
+      : draft.id ? {op: 'set_text', id, ...fields} : {op: 'add_text', id, ...draft.point, ...values}
     const changes = draft.id ? [change] : [change, {op: 'select', id}]
     if (await apply(changes, draft.revision, showTypeError)) {
       $('#type-editor').close()
@@ -1896,7 +1992,7 @@ function properties(layer) {
   const raster = layer.kind === 'raster'
   return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? 'Image · ' + layer.raster.width + ' × ' + layer.raster.height : layer.typography ? 'Editable text' : layer.kind}</small></div><span class="spacer"></span>
     ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
-    ${mode === 'draw' && layer.typography ? typeInspector(layer) : ''}
+    ${mode === 'draw' && typePanelLayer(layer) ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : ''}
     ${nodeAppearance(layer)}
     ${mode === 'photo' && raster ? rasterAdjustments(layer) : ''}
     ${parents.has(layer.id) ? `<div class="block relationship"><button type="button" data-action="focus-group:${parents.get(layer.id)}">Open parent group</button>
@@ -6112,14 +6208,14 @@ function panels() {
     if (waveformFocus) $('#audio-lanes').querySelector(`[data-action="${CSS.escape(waveformFocus)}"]`)?.focus({preventScroll: true})
   } else if (mode === 'canvas') {
     const board = activeBoard(), layer = displayedLayer()
-    const editable = Boolean(layer?.typography)
+    const editable = Boolean(typePanelLayer(layer))
     if (tab === 'type' && !editable) tab = 'design'
     left.innerHTML = boardList(board)
     right.innerHTML = `<div class="tabs">
       <button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Artboard</button>
       <button data-action="tab:layers" class="${tab === 'layers' ? 'active' : ''}">Layers</button>
       ${editable ? `<button data-action="tab:type" class="${tab === 'type' ? 'active' : ''}">Text</button>` : ''}
-    </div>` + (tab === 'layers' ? groupTools() + list() : tab === 'type' ? typeInspector(layer) : boardInspector(board))
+    </div>` + (tab === 'layers' ? groupTools() + list() : tab === 'type' ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : boardInspector(board))
   } else if (mode === 'video') {
     left.innerHTML = `<div class="panelhead"><h3>Layers</h3></div>${list()}`
     right.innerHTML = `<div class="tabs">
@@ -6307,13 +6403,13 @@ function scene(art, draft) {
     const group = groups.get(id)
     if (!group) {
       const layer = layerAtFrame(id)
-      if (!layer.visible) return null
+      if (!layer.visible || layer.typography?.empty) return null
       const shape = filled(layer)
       targets.set(id, shape)
       return composite(place(shape, transformFor(layer)), layer)
     }
     const mask = group.clip && layerAtFrame(group.clip)
-    if (mask?.videoCollapsed) return null
+    if (mask?.videoCollapsed || mask?.typography?.empty) return null
     const groupTransform = transformFor(group)
     const container = svgEl('g', groupTransform ? {transform: svgMatrix(groupTransform)} : {})
     container.dataset.group = id
@@ -6496,7 +6592,44 @@ function pathNodes(segments, map, unit, active, editable) {
   return [...lines, ...controls, ...anchors]
 }
 
+function drawTypeBaselineGuide() {
+  const overlay = $('#type-baseline-overlay')
+  overlay.replaceChildren()
+  const layer = supportsType() && !grouping && bounds && displayedLayer()
+  if (!layer?.visible || !layer.typography?.baseline?.d || tool === 'pen') return
+  for (let id = parents.get(layer.id); id; id = parents.get(id)) {
+    if (groups.get(id)?.visible === false) return
+  }
+  const {d, start, end} = layer.typography.baseline
+  const x = drag?.id === layer.id ? preview?.x ?? layer.x : layer.x
+  const y = drag?.id === layer.id ? preview?.y ?? layer.y : layer.y
+  const matrix = activeWorldMatrix(layer.id).translate(x, y).scale(...pathScale(layer))
+  const board = activeBoard()
+  overlay.setAttribute('viewBox', `${board.x} ${board.y} ${board.width} ${board.height}`)
+  const group = svgEl('g', {transform: svgMatrix(matrixValues(matrix)), 'data-type-baseline-guide': ''})
+  if (typeGuideCache?.d !== d) {
+    typeGuideCache = {d, path: svgEl('path', {d, fill: 'none', 'vector-effect': 'non-scaling-stroke', class: 'type-guide-line'})}
+  }
+  const {path} = typeGuideCache
+  group.append(path)
+  overlay.append(group)
+  if (typeGuideCache.start !== start || typeGuideCache.end !== end) {
+    const length = path.getTotalLength()
+    if (!Number.isFinite(length) || length <= 0) return
+    Object.assign(typeGuideCache, {start, end, points: [path.getPointAtLength(start * length), path.getPointAtLength(end * length)]})
+  }
+  const radius = 3.5 * board.width / $('#sheet').getBoundingClientRect().width
+  for (const [index, point] of typeGuideCache.points.entries()) {
+    const world = matrix.transformPoint(point)
+    const name = index ? 'end' : 'start'
+    if (![world.x, world.y, radius].every(Number.isFinite)) continue
+    overlay.append(svgEl('circle', {cx: world.x, cy: world.y, r: radius, class: 'type-guide-' + name,
+      'vector-effect': 'non-scaling-stroke'}))
+  }
+}
+
 function drawPathOverlay() {
+  drawTypeBaselineGuide()
   const overlay = $('#point-overlay'), hints = $('#tool-hint')
   if (mode === 'video' && videoAnchorPoint) {
     const board = activeBoard()
@@ -7452,10 +7585,8 @@ function layerChange(action) {
 function focusLeaf(id) {
   if (busy || drag || pen) return
   focusedGroup = null
-  if (layers.get(id)?.typography) {
-    if (mode === 'canvas') tab = 'type'
-    else if (mode === 'draw') tab = 'design'
-  }
+  if (mode === 'canvas' && typePanelLayer(layers.get(id))) tab = 'type'
+  else if (mode === 'draw' && layers.get(id)?.typography) tab = 'design'
   if (id !== doc.selection) apply([{op: 'select', id}])
   else { panels(); draw() }
 }
@@ -7872,6 +8003,7 @@ document.addEventListener('click', async event => {
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
+  else if (action === 'type-on-path') openTypeEditor(null, displayedLayer(), control, true)
   else if (action === 'type-edit') {
     const layer = displayedLayer()
     if (layer?.typography) openTypeEditor(null, layer, control)

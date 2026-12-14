@@ -930,3 +930,17 @@ dialog button{background:#ffffff0d}
 .type-sample{max-height:60px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:6px 7px;background:var(--input);border-radius:4px;line-height:1.35}
 #sheet[data-tool="text"],#sheet[data-tool="text"] [data-layer],#sheet[data-tool="text"] g{cursor:text}
 #type-saved{max-height:76px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:6px 8px;background:#17151c;border-radius:4px}
+#type-path-fields{margin:0;padding:9px 0 0;border:0;border-top:1px solid var(--line);min-width:0}
+#type-path-fields legend{padding:0 6px 0 0;font-size:11px;color:#ded4ec;font-weight:600}
+#type-path-offset-note{grid-column:1/-1}
+#type-baseline-details{padding:6px 0;border-top:1px solid var(--line)}
+#type-baseline-details summary{cursor:pointer;color:#c9b6e5}
+#type-baseline-details label{display:block;font-size:11px;margin:7px 0 4px}
+#type-baseline{width:100%;padding:7px;background:#1a1920;color:#f3edf7;border:1px solid #4a4754;border-radius:5px;font:11px/1.45 var(--mono);resize:vertical}
+.type-overflow{line-height:1.45;color:#ffc4a8}
+.type-inspector>[data-action="type-on-path"]{justify-self:start}
+#sheet>#type-baseline-overlay{position:absolute;inset:0;pointer-events:none}
+.type-guide-line{stroke:#9c78ea;stroke-dasharray:4 3;stroke-width:1.25}
+.type-guide-start{fill:#9c78ea;stroke:white;stroke-width:1}
+.type-guide-end{fill:white;stroke:#7e59ce;stroke-width:1.5}
+#type-editor[data-placement="path"] #type-content{min-height:54px}

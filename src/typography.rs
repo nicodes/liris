@@ -14,6 +14,8 @@ use super::{
     default_stroke_width, present,
 };
 
+mod baseline;
+use baseline::{Baseline, BaselinePatch, BaselinePlan};
 mod glyf_limits;
 mod pool;
 pub(crate) use pool::{FontPool, FontRecord};
@@ -25,6 +27,7 @@ const MAX_TEXT_LINES: usize = 64;
 const MAX_GLYPHS: usize = 4096;
 const MAX_SEGMENTS: usize = 32_768;
 const MAX_OUTLINE_BYTES: usize = 1024 * 1024;
+const EMPTY_TEXT_PATH: &str = "M0 0 L0 0";
 pub(super) const MAX_LAYOUT_WORK: usize = 1_000_000;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -47,6 +50,18 @@ pub(super) struct Typography {
     tracking: f64,
     leading: f64,
     align: Align,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    baseline: Option<Baseline>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    overflow: Option<bool>,
     #[serde(skip)]
     work: usize,
 }
@@ -76,6 +91,31 @@ pub(super) struct AddText {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct TextOnPath {
+    pub(super) id: String,
+    text: String,
+    #[serde(default, deserialize_with = "present")]
+    font_data: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    font: Option<String>,
+    #[serde(default = "default_size")]
+    size: f64,
+    #[serde(default)]
+    tracking: f64,
+    #[serde(default)]
+    align: Align,
+    #[serde(default = "default_fill")]
+    fill: String,
+    #[serde(default)]
+    start: f64,
+    #[serde(default = "default_end")]
+    end: f64,
+    #[serde(default)]
+    offset: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct SetText {
     pub(super) id: String,
     #[serde(default, deserialize_with = "present")]
@@ -92,6 +132,8 @@ pub(super) struct SetText {
     leading: Option<f64>,
     #[serde(default, deserialize_with = "present")]
     align: Option<Align>,
+    #[serde(default, deserialize_with = "present")]
+    baseline: Option<BaselinePatch>,
 }
 
 fn default_size() -> f64 {
@@ -100,6 +142,10 @@ fn default_size() -> f64 {
 
 fn default_leading() -> f64 {
     1.2
+}
+
+fn default_end() -> f64 {
+    1.0
 }
 
 fn default_fill() -> String {
@@ -116,6 +162,9 @@ impl Typography {
         }
         if !(0.5..=10.0).contains(&self.leading) {
             return Err("text leading must be finite and between 0.5 and 10".into());
+        }
+        if self.baseline.is_some() && self.text.contains('\n') {
+            return Err("text on a path supports a single line".into());
         }
         if self.text.len() > 4 * MAX_TEXT_SCALARS
             || self.text.chars().count() > MAX_TEXT_SCALARS
@@ -170,8 +219,10 @@ impl LayoutValidation {
             } else {
                 let before = self.work;
                 let layout = Layout::new(text, fonts, &mut self.work)?;
-                if layout.width != width
-                    || layout.height != height
+                let point_bounds_mismatch =
+                    text.baseline.is_none() && (layout.width != width || layout.height != height);
+                if point_bounds_mismatch
+                    || layout.overflow != text.overflow
                     || layout.path.as_str() != path.as_str()
                 {
                     return Err(format!(
@@ -197,7 +248,9 @@ fn pay(work: &mut usize, amount: usize) -> Result<(), String> {
 
 struct Glyph {
     id: GlyphId,
-    x: f64,
+    position: f64,
+    x_offset: f64,
+    advance: f64,
     y: f64,
 }
 
@@ -210,6 +263,7 @@ struct Layout {
     width: f64,
     height: f64,
     path: PathData,
+    overflow: Option<bool>,
 }
 
 impl Layout {
@@ -263,7 +317,9 @@ impl Layout {
                 }
                 glyphs.push(Glyph {
                     id: GlyphId::new(info.glyph_id),
-                    x: x + f64::from(position.x_offset) * scale,
+                    position: x,
+                    x_offset: f64::from(position.x_offset) * scale,
+                    advance: f64::from(position.x_advance) * scale,
                     y: f64::from(position.y_offset) * scale,
                 });
                 x += f64::from(position.x_advance) * scale;
@@ -280,24 +336,62 @@ impl Layout {
             .map(|line| line.width)
             .fold(text.size / 1000.0, f64::max);
         let height = line_height + (lines.len() - 1) as f64 * text.leading * text.size;
+        let path = text
+            .baseline
+            .as_ref()
+            .map(|baseline| BaselinePlan::new(baseline, work))
+            .transpose()?;
+        let mut overflow = path.as_ref().map(|_| false);
         let mut outline = Outline {
             scale,
             ..Outline::default()
         };
         for (index, line) in lines.into_iter().enumerate() {
+            let available = path.as_ref().map_or(width, |path| path.end - path.start);
+            let slack = available - line.width;
+            let alignment_space = slack.max(0.0);
             let shift = match text.align {
                 Align::Left => 0.0,
-                Align::Center => (width - line.width) * 0.5,
-                Align::Right => width - line.width,
+                Align::Center => alignment_space * 0.5,
+                Align::Right => alignment_space,
             };
+            if let Some(overflow) = &mut overflow {
+                *overflow |= slack < -1e-9;
+            }
+            let mut end_reached = false;
             for glyph in line.glyphs {
                 let glyph_work = font
                     .glyph_work
                     .get(glyph.id.to_u32() as usize)
                     .ok_or("shaped glyph is out of bounds for the embedded font")?;
                 pay(work, *glyph_work)?;
-                outline.x = shift + glyph.x;
-                outline.y = baseline + index as f64 * text.leading * text.size - glyph.y;
+                outline.paint = true;
+                if let Some(path) = &path {
+                    let center_shift = glyph.advance * 0.5;
+                    let center = path.start + shift + glyph.position + center_shift;
+                    let last = path.start + shift + glyph.position + glyph.advance;
+                    let tolerance = 1e-9;
+                    if end_reached
+                        || last > path.end + tolerance
+                        || center < path.start - tolerance
+                        || center > path.end + tolerance
+                    {
+                        *overflow.as_mut().expect("baseline overflow") = true;
+                        end_reached = true;
+                        outline.paint = false;
+                    } else {
+                        let (point, tangent) =
+                            path.sample(center.clamp(path.start, path.end), work)?;
+                        let x = glyph.x_offset - center_shift;
+                        let y = path.offset - glyph.y;
+                        outline.x = point.x + tangent.x * x - tangent.y * y;
+                        outline.y = point.y + tangent.y * x + tangent.x * y;
+                        outline.tangent = Some([tangent.x, tangent.y]);
+                    }
+                } else {
+                    outline.x = shift + (glyph.position + glyph.x_offset);
+                    outline.y = baseline + index as f64 * text.leading * text.size - glyph.y;
+                }
                 let before = outline.segments;
                 let glyph = outlines
                     .get(glyph.id)
@@ -323,7 +417,12 @@ impl Layout {
         Ok(Self {
             width,
             height,
-            path: PathData::try_from(outline.path)?,
+            path: PathData::try_from(if outline.path.is_empty() {
+                EMPTY_TEXT_PATH.into()
+            } else {
+                outline.path
+            })?,
+            overflow,
         })
     }
 }
@@ -337,6 +436,8 @@ struct Outline {
     y: f64,
     invalid: bool,
     drawable: bool,
+    paint: bool,
+    tangent: Option<[f64; 2]>,
 }
 
 impl Outline {
@@ -345,15 +446,30 @@ impl Outline {
         if self.segments > MAX_SEGMENTS || self.path.len() > MAX_OUTLINE_BYTES || self.invalid {
             return;
         }
-        self.path.push(command);
+        if self.paint {
+            self.path.push(command);
+        }
         for &(x, y) in points {
             if !x.is_finite() || !y.is_finite() || x.abs() > 1e8 || y.abs() > 1e8 {
                 self.invalid = true;
                 return;
             }
-            let x = f64::from(x).mul_add(self.scale, self.x);
-            let y = f64::from(-y).mul_add(self.scale, self.y);
-            write!(self.path, "{x:.6} {y:.6} ").expect("String write");
+            if self.paint {
+                let (x, y) = if let Some([tx, ty]) = self.tangent {
+                    let x = f64::from(x) * self.scale;
+                    let y = f64::from(-y) * self.scale;
+                    (
+                        x.mul_add(tx, y.mul_add(-ty, self.x)),
+                        x.mul_add(ty, y.mul_add(tx, self.y)),
+                    )
+                } else {
+                    (
+                        f64::from(x).mul_add(self.scale, self.x),
+                        f64::from(-y).mul_add(self.scale, self.y),
+                    )
+                };
+                write!(self.path, "{x:.6} {y:.6} ").expect("String write");
+            }
         }
         self.drawable |= matches!(command, 'L' | 'Q' | 'C');
     }
@@ -374,6 +490,18 @@ impl OutlinePen for Outline {
     }
     fn close(&mut self) {
         self.command('Z', &[]);
+    }
+}
+
+impl Layer {
+    pub(super) fn empty_path_text(&self) -> bool {
+        self.typography
+            .as_ref()
+            .is_some_and(|text| text.baseline.is_some())
+            && self
+                .d
+                .as_ref()
+                .is_some_and(|path| path.as_str() == EMPTY_TEXT_PATH)
     }
 }
 
@@ -423,6 +551,8 @@ impl Document {
             tracking: args.tracking,
             leading: args.leading,
             align: args.align,
+            baseline: None,
+            overflow: None,
             work: 0,
         };
         let before = *work;
@@ -459,6 +589,57 @@ impl Document {
         Ok(())
     }
 
+    pub(super) fn text_on_path(
+        &mut self,
+        args: TextOnPath,
+        work: &mut usize,
+    ) -> Result<(), String> {
+        let index = self.unlocked_index(&args.id)?;
+        let layer = &self.layers[index];
+        if !matches!(layer.kind, Shape::Path) || layer.typography.is_some() {
+            return Err("text_on_path requires an ordinary path layer".into());
+        }
+        let baseline = Baseline {
+            d: layer.d.clone().expect("validated path"),
+            start: args.start,
+            end: args.end,
+            offset: args.offset,
+        };
+        let font = self
+            .typography_font(args.font_data, args.font)?
+            .ok_or("text_on_path requires font_data or font")?;
+        let embedded = self.font_assets.get(&font)?;
+        let mut text = Typography {
+            text: args.text,
+            font,
+            family: embedded.family.clone(),
+            style: embedded.style.clone(),
+            size: args.size,
+            tracking: args.tracking,
+            leading: default_leading(),
+            align: args.align,
+            baseline: Some(baseline),
+            overflow: None,
+            work: 0,
+        };
+        let before = *work;
+        let layout = Layout::new(&text, &self.font_assets, work)?;
+        text.work = *work - before;
+        text.overflow = layout.overflow;
+        let layer = &mut self.layers[index];
+        layer.d = Some(layout.path);
+        layer.typography = Some(text);
+        layer.fill = args.fill;
+        layer.gradient = None;
+        layer.stroke = default_stroke();
+        layer.stroke_width = default_stroke_width();
+        layer.stroke_style = StrokeStyle::default();
+        layer.fill_rule = FillRule::Nonzero;
+        layer.validate()?;
+        self.selection = Some(args.id);
+        Ok(())
+    }
+
     pub(super) fn set_text(&mut self, args: SetText, work: &mut usize) -> Result<(), String> {
         let index = self.unlocked_index(&args.id)?;
         let mut text = self.layers[index]
@@ -472,6 +653,7 @@ impl Document {
             && args.tracking.is_none()
             && args.leading.is_none()
             && args.align.is_none()
+            && args.baseline.is_none()
         {
             return Err("set_text requires at least one edited field".into());
         }
@@ -496,14 +678,34 @@ impl Document {
         if let Some(value) = args.align {
             text.align = value;
         }
+        if let Some(patch) = args.baseline {
+            let baseline = text
+                .baseline
+                .as_mut()
+                .ok_or("cannot replace the baseline of point text")?;
+            baseline.d = patch.d;
+            if let Some(start) = patch.start {
+                baseline.start = start;
+            }
+            if let Some(end) = patch.end {
+                baseline.end = end;
+            }
+            if let Some(offset) = patch.offset {
+                baseline.offset = offset;
+            }
+        }
         let before = *work;
         let layout = Layout::new(&text, &self.font_assets, work)?;
         text.work = *work - before;
         let layer = &mut self.layers[index];
-        layer.width = layout.width * (layer.width / layer.view_width.expect("validated path"));
-        layer.height = layout.height * (layer.height / layer.view_height.expect("validated path"));
-        layer.view_width = Some(layout.width);
-        layer.view_height = Some(layout.height);
+        if text.baseline.is_none() {
+            layer.width = layout.width * (layer.width / layer.view_width.expect("validated path"));
+            layer.height =
+                layout.height * (layer.height / layer.view_height.expect("validated path"));
+            layer.view_width = Some(layout.width);
+            layer.view_height = Some(layout.height);
+        }
+        text.overflow = layout.overflow;
         layer.d = Some(layout.path);
         layer.typography = Some(text);
         layer.validate()
@@ -511,8 +713,13 @@ impl Document {
 
     pub(super) fn outline_text(&mut self, id: &str) -> Result<(), String> {
         let index = self.unlocked_index(id)?;
-        if self.layers[index].typography.take().is_none() {
+        let layer = &mut self.layers[index];
+        let empty = layer.empty_path_text();
+        if layer.typography.take().is_none() {
             return Err(format!("layer {id:?} is not editable text"));
+        }
+        if empty {
+            layer.stroke = default_stroke();
         }
         Ok(())
     }

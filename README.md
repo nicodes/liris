@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 860818e36cd23bd8a93662d3459d5684925b618cc7c59e983722bc87d80eff6a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5e81feaae9ff21cd0cf6925d5eb1c8ce004537d02a25351c62bd2feb28da1578 -->
 
 # Liris
 
@@ -77,6 +77,23 @@ The position is the top-left of the logical text box. Size is in pixels (0.1 to 
 Keep the Liris project for editable text. The layer uses vector outlines in `d` and stores the text and settings in `typography`. Use `set-text` to revise the lettering and `set` to change its fill, stroke or dimensions. **Outline text** converts it to an ordinary path for node editing. Undo restores the text layer. SVG exports the shapes of the letters. Opening the exported SVG gives you paths.
 
 Text can contain up to 1,024 Unicode characters and 64 lines with at least one visible glyph. Each font file may use up to 4 MiB. Up to 32 fonts can use a combined 16 MiB including history, subject to the project size limit. Complex outlines may reach the layout limit sooner. Variable fonts, font collections and CFF outlines are unsupported.
+
+### Put text on a path
+
+Select an unlocked path in Draw or Canvas and choose **Type on path**. This turns the path into a text layer, replacing its fill and stroke with the lettering. Duplicate the path first if you want to keep the original shape. The dashed line and endpoint markers are editing guides. Use **Edit text** to change the interval or the curve. Undo the conversion to get the original path back.
+
+```sh
+liris draw new ferry.json --width 540 --height 210
+liris draw create ferry.json path arch --x 0 --y 0 --width 540 --height 210 --d 'M40 130 C160 10 290 20 490 110' --fill none --stroke '#245585' --stroke-width 2
+liris draw text-on-path ferry.json arch --text 'Late ferry' --font-file lettering.ttf --size 32 --align center --start 0.1 --end 0.9 --offset -4
+liris canvas set-text ferry.json arch --text 'Morning ferry' --baseline '{"d":"M40 110 C150 190 300 155 480 56","end":0.95}'
+liris draw inspect ferry.json arch
+liris canvas render ferry.json ferry.png
+```
+
+Use one open or closed contour and one line of text. The path keeps its layer ID, location, coordinate system and transforms. The CLI takes fractions of path length from 0 to 1 for `--start` and `--end`. Studio shows percentages. Positive `--offset` moves the letters down on a horizontal path running from left to right. The offset uses the path's local pixels.
+
+Inspect `typography.baseline` for the guide and `typography.overflow` for letters that did not fit. Liris keeps the complete text so you can widen the interval or reduce the size. In `set-text`, leave out `--baseline` to keep the guide. When updating the baseline, supply its path data in `d`. Omitted start, end and offset values stay unchanged. Use `text_on_path` and `set_text` in a batch. Outlining converts only the visible letters to a path.
 
 ## Style a stroke
 

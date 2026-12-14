@@ -560,7 +560,7 @@ impl Document {
             return Ok(self
                 .layers
                 .iter()
-                .filter(|layer| layer.visible)
+                .filter(|layer| layer.visible && !layer.empty_path_text())
                 .map(|layer| layer.id.as_str())
                 .collect());
         }
@@ -579,10 +579,14 @@ impl Document {
         visible: &mut HashSet<&'a str>,
     ) -> bool {
         let exports = match hierarchy.nodes[id] {
-            Node::Layer(index) => self.layers[index].visible,
+            Node::Layer(index) => {
+                self.layers[index].visible && !self.layers[index].empty_path_text()
+            }
             Node::Group(index) => {
                 let group = &self.groups[index];
-                if !group.visible {
+                if !group.visible || group.clip.as_deref().is_some_and(|id| {
+                    matches!(hierarchy.nodes[id], Node::Layer(index) if self.layers[index].empty_path_text())
+                }) {
                     return false;
                 }
                 let mut exports = self.painted_svg_mask(hierarchy, group).is_some();
@@ -624,7 +628,11 @@ impl Document {
         visible: &HashSet<&str>,
     ) -> Result<(), String> {
         if self.groups.is_empty() {
-            for layer in self.layers.iter().filter(|layer| layer.visible) {
+            for layer in self
+                .layers
+                .iter()
+                .filter(|layer| layer.visible && !layer.empty_path_text())
+            {
                 layer.write_svg(output, false, paints);
             }
             return Ok(());

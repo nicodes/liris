@@ -82,6 +82,7 @@ const DRAW_VERBS: &[&str] = &[
     "unclip",
     "combine",
     "add-text",
+    "text-on-path",
     "set-text",
     "outline-text",
     "align",
@@ -498,14 +499,20 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "add-text" => (
             vec![argument("id", "new-layer-id", true)],
-            typography_cli::options(true),
+            typography_cli::options(verb),
             "ID --text TEXT (--font-file FONT_FILE|- | --font ID) --x N --y N [--size N] [--tracking N] [--leading N] [--align left|center|right] [--fill COLOR]",
             "drawing.json heading --text 'Tide charts' --font-file captions.ttf --x 16 --y 24".into(),
         ),
+        "text-on-path" => (
+            vec![argument("id", "existing-path-layer-id", true)],
+            typography_cli::options(verb),
+            "ID --text TEXT (--font-file FONT_FILE|- | --font ID) [--size PX] [--tracking N] [--align left|center|right] [--fill COLOR] [--start FRACTION] [--end FRACTION] [--offset PX]",
+            "drawing.json arc --text 'Tide charts' --font-file captions.ttf --align center --start 0.1 --end 0.9".into(),
+        ),
         "set-text" => (
             vec![argument("id", "text-layer-id", true)],
-            typography_cli::options(false),
-            "ID [--text TEXT] [--font-file FONT_FILE|- | --font ID] [--size N] [--tracking N] [--leading N] [--align left|center|right]",
+            typography_cli::options(verb),
+            "ID [--text TEXT] [--font-file FONT_FILE|- | --font ID] [--size N] [--tracking N] [--leading N] [--align left|center|right] [--baseline JSON]",
             "drawing.json heading --text 'Evening tide' --tracking 40".into(),
         ),
         "outline-text" => (
@@ -1103,7 +1110,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "Use --background transparent or #RRGGBB to create a selected raster layer ready for painting. Without --background the artboard starts empty. The destination must be new."
             );
         }
-        "add-text" | "set-text" | "outline-text" => {
+        "add-text" | "text-on-path" | "set-text" | "outline-text" => {
             description["typography"] = typography_cli::capabilities();
             if verb != "add-text" {
                 description["selection_alias"] = json!("@selection");
@@ -1115,14 +1122,35 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                         {"op":"add_text","id":"heading","text":"Tide charts","font":"EXISTING_FONT_ID","x":16,"y":24,"size":32}
                     ]);
                 }
+                "text-on-path" => {
+                    description["exactly_one_of"] = json!(["--font-file", "--font"]);
+                    description["baseline"] = typography_cli::baseline_capabilities();
+                    description["behavior"] = json!(
+                        "Fits one line of editable text to an unlocked ordinary path with one open or closed contour. Conversion preserves layer position, view dimensions and transforms, and replaces the existing paint with a solid fill. Alignment follows the available baseline range."
+                    );
+                    description["batch_example"] = json!([
+                        {"op":"text_on_path","id":"arc","text":"Tide charts","font":"EXISTING_FONT_ID","align":"center","start":0.1,"end":0.9}
+                    ]);
+                }
                 "set-text" => {
                     description["mutually_exclusive"] = json!(["--font-file", "--font"]);
                     description["minimum_edit_options"] = json!(1);
+                    description["baseline"] = typography_cli::baseline_capabilities();
                     description["batch_example"] = json!([
                         {"op":"set_text","id":"heading","text":"Evening tide","tracking":40}
                     ]);
+                    description["baseline_batch_example"] = json!([
+                        {"op":"set_text","id":"arc","baseline":{"d":"M0 40 Q50 0 100 40","start":0,"end":1,"offset":0}}
+                    ]);
+                    let baseline = r#"{"d":"M0 40 Q50 0 100 40","start":0,"end":1,"offset":0}"#;
+                    description["examples"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!(format!(
+                            "liris {namespace} set-text drawing.json arc --baseline '{baseline}'"
+                        )));
                     description["behavior"] = json!(
-                        "Rebuilds the text outlines and updates supplied text properties. Keeps the layer's origin, transforms, and styling."
+                        "Rebuilds the text outlines and updates supplied text properties. Keeps the layer's origin, transforms, and styling. Use --baseline to replace the baseline on a text-on-path layer. Omitted start, end and offset keep their previous values."
                     );
                 }
                 _ => {
@@ -1529,6 +1557,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "add_raster",
                 "boolean",
                 "add_text",
+                "text_on_path",
                 "set_text",
                 "outline_text",
                 "add_board",
@@ -1607,7 +1636,7 @@ fn help(workspace: Workspace) -> Value {
     });
     if workspace.verbs().contains(&"add-text") {
         help["type_options"] = json!(
-            "Use add-text with an embedded static font with TrueType outlines (.ttf or .otf). Use set-text to revise content and layout, or outline-text to edit the resulting path. See describe add-text for the embedding requirements."
+            "Use add-text with an embedded static font with TrueType outlines (.ttf or .otf). Use text-on-path to shape one line along an existing path. Use set-text to revise content and layout, or outline-text to edit the resulting path. See describe add-text for the embedding requirements."
         );
     }
     if workspace.verbs().contains(&"set") {
@@ -1875,7 +1904,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("group", _) => return Err("Expected a group ID and at least two members".into()),
         ("transform", [id, flags @ ..]) => json!({"id":id,"matrix":transform_matrix(flags)?}),
         ("clip", [id, mask]) => json!({"id":id,"mask":mask}),
-        ("add-text" | "set-text", [id, flags @ ..]) => typography_cli::edit(op, id, flags)?,
+        ("add-text" | "text-on-path" | "set-text", [id, flags @ ..]) => {
+            typography_cli::edit(op, id, flags)?
+        }
         ("outline-text", [id]) => json!({"id":id}),
         ("add-layer", [id, flags @ ..]) => return Ok(vec![photo::add_layer(id, flags)?]),
         ("paint" | "clone", [id, flags @ ..]) => photo::stamp(op, id, flags)?,
@@ -2239,6 +2270,7 @@ fn run() -> Result<Option<Value>> {
             | "clone"
             | "add-layer"
             | "add-text"
+            | "text-on-path"
             | "set-text"
             | "set-texture"
             | "export-texture"

@@ -177,6 +177,9 @@ pub(super) fn help() -> Value {
             "capabilities":crate::typography_cli::capabilities(),
             "add_example":{"op":"add_text","id":"heading","text":"Tide charts","font":"EXISTING_FONT_ID","x":16,"y":24},
             "set_example":{"op":"set_text","id":"heading","size":48},
+            "path_example":{"op":"text_on_path","id":"arc","text":"Tide charts","font":"EXISTING_FONT_ID","align":"center"},
+            "baseline":crate::typography_cli::baseline_capabilities(),
+            "baseline_example":{"op":"set_text","id":"arc","baseline":{"d":"M0 40 Q50 0 100 40","start":0,"end":1,"offset":0}},
             "outline_example":{"op":"outline_text","id":"heading"}
         },
         "arrangement_edits":{

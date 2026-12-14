@@ -18,6 +18,7 @@ pub(super) const VERBS: &[&str] = &[
     "align",
     "distribute",
     "add-text",
+    "text-on-path",
     "set-text",
     "outline-text",
     "apply",

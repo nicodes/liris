@@ -7796,6 +7796,13 @@ fn editable_typography_embeds_reuses_and_outlines_an_original_font() {
     large.set_len((4 * 1024 * 1024) + 1).unwrap();
     let invalid: &[&[&str]] = &[
         &["set-text", PROJECT, "title"],
+        &[
+            "set-text",
+            PROJECT,
+            "title",
+            "--baseline",
+            r#"{"d":"M0 0 L25 0"}"#,
+        ],
         &["set-text", PROJECT, "title", "--size", "NaN"],
         &["set-text", PROJECT, "title", "--leading", "0.1"],
         &["set-text", PROJECT, "title", "--text", " \n "],
@@ -7891,5 +7898,162 @@ fn editable_type_respects_true_type_embedding_permissions() {
     assert_eq!(
         workspace.ok(&["inspect", PROJECT, "caption"])["typography"]["family"],
         "Liris Fixture"
+    );
+}
+
+#[test]
+fn text_on_path_preserves_geometry_and_redraws_edited_baselines() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    fs::write(workspace.0.join("fixture.ttf"), support::synthetic_ttf()).unwrap();
+    draw(&["new", PROJECT, "--width", "160", "--height", "110"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+            {"op":"create","kind":"path","id":"arc","x":5,"y":6,"width":100,"height":60,"d":"M0 30 L100 30","stroke":"#446688","stroke_width":3,"fill":"none"},
+            {"op":"transform","id":"arc","matrix":[1,0,0,1,3,4]},
+            {"op":"select","id":"arc"}
+        ]"##,
+    ]);
+    let original = draw(&["inspect", PROJECT, "arc"]);
+    for namespace in ["draw", "canvas"] {
+        let command = |args: &[&str]| workspace.workspace_ok(namespace, args);
+        let text_help = command(&["describe", "text-on-path"]);
+        assert_eq!(
+            command(&["help"])["commands"]["text-on-path"],
+            text_help["syntax"]
+        );
+        assert_eq!(text_help["batch_example"][0]["op"], "text_on_path");
+        assert_eq!(text_help["baseline"]["d"]["contours"], 1);
+        assert!(
+            command(&["describe", "apply"])["operations"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("text_on_path"))
+        );
+    }
+
+    let path = workspace.0.join(PROJECT);
+    let untyped = fs::read(&path).unwrap();
+    for flags in [
+        &["--text", "A\nB"][..],
+        &["--text", "A", "--leading", "1.2"][..],
+        &["--text", "A", "--start", "0.8", "--end", "0.2"][..],
+        &["--text", "A", "--baseline", r#"{"d":"M0 0 L10 0"}"#][..],
+    ] {
+        let mut args = vec!["text-on-path", PROJECT, "arc", "--font-file", "fixture.ttf"];
+        args.extend_from_slice(flags);
+        workspace.workspace_fails("canvas", &args);
+        assert_eq!(fs::read(&path).unwrap(), untyped);
+    }
+
+    assert_eq!(
+        canvas(&[
+            "text-on-path",
+            PROJECT,
+            "@selection",
+            "--text",
+            "AB",
+            "--font-file",
+            "fixture.ttf",
+            "--size",
+            "20",
+            "--start",
+            "0.1",
+            "--end",
+            "0.9",
+            "--offset",
+            "2",
+            "--align",
+            "left",
+            "--fill",
+            "#224466",
+            "--if-revision",
+            "1",
+        ]),
+        json!({"revision":2,"action":"text-on-path"})
+    );
+    let text = draw(&["inspect", PROJECT, "arc"]);
+    assert_eq!(text["kind"], "path");
+    for field in [
+        "x",
+        "y",
+        "width",
+        "height",
+        "view_width",
+        "view_height",
+        "transform",
+    ] {
+        assert_eq!(text[field], original[field], "{field}");
+    }
+    assert_eq!(text["stroke"], "none");
+    assert_eq!(text["fill"], "#224466");
+    assert_eq!(text["typography"]["text"], "AB");
+    let baseline = text["typography"]["baseline"].clone();
+    assert_eq!(baseline["d"], original["d"]);
+    assert_eq!(baseline["start"], 0.1);
+    assert_eq!(baseline["end"], 0.9);
+    assert_eq!(baseline["offset"].as_f64(), Some(2.0));
+    assert_eq!(text["typography"]["overflow"], false);
+    assert_ne!(text["d"], original["d"]);
+
+    let render = || {
+        let output = workspace.run(&["render", PROJECT, "-"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let (width, _, rgba) = decode_rgba_png(&render());
+    // A sits 10 px along the path plus the layer's x offset. Its baseline
+    // is two pixels down from the original path before layer translation.
+    let alpha = |x, y| rgba[((y * width + x) * 4 + 3) as usize];
+    assert_eq!(alpha(20, 29), 255);
+    assert_eq!(alpha(20, 27), 0);
+    assert_eq!(alpha(20, 43), 0);
+
+    draw(&[
+        "set-text",
+        PROJECT,
+        "arc",
+        "--baseline",
+        r#"{"d":"M0 40 Q50 0 100 40"}"#,
+        "--if-revision",
+        "2",
+    ]);
+    let curve = draw(&["inspect", PROJECT, "arc"]);
+    assert_ne!(curve["d"], text["d"]);
+    for key in ["start", "end", "offset"] {
+        assert_eq!(curve["typography"]["baseline"][key], baseline[key]);
+    }
+    assert_ne!(curve["typography"]["baseline"]["d"], baseline["d"]);
+    let curved_pixels = render();
+    let before = fs::read(&path).unwrap();
+    for flags in [
+        &["--baseline", "null"][..],
+        &["--baseline", r#"{"start":0.2}"#][..],
+        &["--baseline", r#"{"d":"M0 0 L10 0 M0 1 L10 1"}"#][..],
+        &["--baseline", r#"{"d":"M0 0 L100 0","start":0.9,"end":0.1}"#][..],
+        &["--text", "A\nB"][..],
+        &["--text", "B", "--if-revision", "2"][..],
+    ] {
+        let mut args = vec!["set-text", PROJECT, "arc"];
+        args.extend_from_slice(flags);
+        workspace.workspace_fails("canvas", &args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    canvas(&["outline-text", PROJECT, "arc", "--if-revision", "3"]);
+    let outlined = draw(&["inspect", PROJECT, "arc"]);
+    assert!(outlined.get("typography").is_none());
+    assert_eq!(outlined["d"], curve["d"]);
+    assert_eq!(render(), curved_pixels);
+    draw(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(
+        draw(&["inspect", PROJECT, "arc"])["typography"],
+        curve["typography"]
     );
 }
