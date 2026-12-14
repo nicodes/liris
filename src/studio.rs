@@ -32,6 +32,7 @@ use liris::{
     Document, EditBatch, JPEG_IMPORT_MAX_BYTES, MAX_FILE_BYTES, OBJ_IMPORT_MAX_BYTES,
     ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile,
     SculptRenderOptions, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES, WavDepth,
+    XLSX_IMPORT_MAX_BYTES,
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -62,6 +63,7 @@ const CSV_UTF8: &str = "text/csv; charset=utf-8";
 const TSV_UTF8: &str = "text/tab-separated-values; charset=utf-8";
 const TXT_UTF8: &str = "text/plain; charset=utf-8";
 const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const MARKDOWN: &str = "text/markdown; charset=utf-8";
 const ORA: &str = "image/openraster";
 const OBJ: &str = "model/obj";
@@ -180,6 +182,11 @@ fn docs_routes_help() -> Value {
         "docx_media_type":DOCX,
         "maximum_docx_upload_bytes":DOCX_IMPORT_MAX_BYTES,
         "docx_scope":crate::docs_cli::DOCX_SCOPE,
+        "import_xlsx":"POST /import-xlsx",
+        "export_xlsx":"GET [PROJECT_PREFIX]/export.xlsx?revision=N",
+        "xlsx_media_type":XLSX,
+        "maximum_xlsx_upload_bytes":XLSX_IMPORT_MAX_BYTES,
+        "xlsx_scope":crate::docs_cli::XLSX_SCOPE,
         "inline_formatting":crate::docs_cli::inline_format_help(),
         "format_text":{"op":"format_text","id":"title","start":0,"end":5,"bold":true}
     })
@@ -446,7 +453,13 @@ impl Studio {
         let (id, endpoint) = project_route(path);
         if !matches!(
             endpoint,
-            "" | "state" | "setup" | "export.svg" | "export.txt" | "export.md" | "export.docx"
+            "" | "state"
+                | "setup"
+                | "export.svg"
+                | "export.txt"
+                | "export.md"
+                | "export.docx"
+                | "export.xlsx"
         ) {
             return Err(ApiError::not_found("Unknown route"));
         }
@@ -466,7 +479,7 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, out))
             }
             "state" => self.state(&path, if_none_match),
-            "export.txt" | "export.md" | "export.docx" => {
+            "export.txt" | "export.md" | "export.docx" | "export.xlsx" => {
                 let revision = required_revision(query, "Docs export")?;
                 let snapshot = ProjectFile::new(path)
                     .read()
@@ -478,14 +491,19 @@ impl Studio {
                 }
                 let document = &snapshot.document;
                 let (body, media, extension) = match endpoint {
-                    "export.docx" => {
-                        let slot = docx_slot
-                            .ok_or_else(|| ApiError::unavailable("DOCX export slot unavailable"))?;
-                        let bytes = document.export_docx().map_err(render_error)?;
+                    "export.docx" | "export.xlsx" => {
+                        let slot = docx_slot.ok_or_else(|| {
+                            ApiError::unavailable("Document export slot unavailable")
+                        })?;
+                        let (bytes, media, extension) = if endpoint == "export.xlsx" {
+                            (document.export_xlsx().map_err(render_error)?, XLSX, ".xlsx")
+                        } else {
+                            (document.export_docx().map_err(render_error)?, DOCX, ".docx")
+                        };
                         (
                             Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
-                            DOCX,
-                            ".docx",
+                            media,
+                            extension,
                         )
                     }
                     "export.md" => (
@@ -902,9 +920,10 @@ impl Studio {
                     .create(imported_title(filename, suffix), document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
-            Post::ImportTxt | Post::ImportDocx => {
+            Post::ImportTxt | Post::ImportDocx | Post::ImportXlsx => {
                 let (document, suffix) = match action {
                     Post::ImportDocx => (Document::from_docx(&body), ".docx"),
+                    Post::ImportXlsx => (Document::from_xlsx(&body), ".xlsx"),
                     _ => (Document::from_txt(&body), ".txt"),
                 };
                 let info = self.library.create(
@@ -1035,6 +1054,7 @@ enum Post {
     ImportWav,
     ImportTxt,
     ImportDocx,
+    ImportXlsx,
     ImportDelimited(Delimiter),
     ImportObj,
     PlaceObj(Option<String>, u64),
@@ -1069,6 +1089,8 @@ impl Post {
             "/import-csv" | "/import-tsv" => Err(ApiError::invalid(
                 "Delimited import does not take query options",
             )),
+            "/import-xlsx" if query.is_none() => Ok(Self::ImportXlsx),
+            "/import-xlsx" => Err(ApiError::invalid("XLSX import does not take query options")),
             "/import-docx" if query.is_none() => Ok(Self::ImportDocx),
             "/import-docx" => Err(ApiError::invalid("DOCX import does not take query options")),
             "/import-obj" if query.is_none() => Ok(Self::ImportObj),
@@ -1880,6 +1902,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             DOCX_IMPORT_MAX_BYTES,
             "Choose a DOCX file of at most 16 MiB",
         ),
+        Post::ImportXlsx => (
+            XLSX,
+            XLSX_IMPORT_MAX_BYTES,
+            "Choose an XLSX file of at most 16 MiB",
+        ),
         Post::ImportOra => (
             ORA,
             ORA_MAX_BYTES,
@@ -2091,12 +2118,14 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 })
                 .await;
             }
-            let docx_slot = if endpoint == "export.docx" {
+            let docx_slot = if matches!(endpoint, "export.docx" | "export.xlsx") {
                 Some(
                     Arc::clone(&studio.docs_exports)
                         .try_acquire_owned()
                         .map_err(|_| {
-                            ApiError::unavailable("Studio is exporting another DOCX. Try again.")
+                            ApiError::unavailable(
+                                "Studio is exporting another document. Try again.",
+                            )
                         })?,
                 )
             } else {

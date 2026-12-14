@@ -305,9 +305,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "new" if workspace == Workspace::Docs => (vec![], vec![], "", "story.json".into()),
         "import" if workspace == Workspace::Docs => (
-            vec![argument("source", "txt-docx-csv-tsv-file-or-stdin", true)],
+            vec![argument("source", "txt-docx-csv-tsv-xlsx-file-or-stdin", true)],
             vec![json!({"name":"--format","type":"enum","values":docs_cli::IMPORT_FORMATS,"required":false})],
-            "SOURCE|- [--format txt|docx|csv|tsv]",
+            "SOURCE|- [--format txt|docx|csv|tsv|xlsx]",
             "story.json draft.txt".into(),
         ),
         "inspect" if workspace == Workspace::Docs => (
@@ -391,10 +391,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "export" if workspace == Workspace::Docs => (
             vec![argument("output", "file-or-stdout", true)],
             vec![
-                json!({"name":"--format","type":"enum","values":docs_cli::EXPORT_FORMATS,"required":false,"required_unless":"output filename ends in .csv or .tsv"}),
+                json!({"name":"--format","type":"enum","values":docs_cli::EXPORT_FORMATS,"required":false,"required_unless":"output filename ends in .csv, .tsv, or .xlsx"}),
                 option("sheet", "sheet-id", false),
             ],
-            "OUTPUT|- [--format txt|md|docx|csv|tsv] [--sheet ID]",
+            "OUTPUT|- [--format txt|md|docx|csv|tsv|xlsx] [--sheet ID]",
             "story.json story.md --format md".into(),
         ),
         "new" if workspace == Workspace::Photo => (
@@ -1289,17 +1289,19 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "import" if workspace == Workspace::Docs => {
             description["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
+            description["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
             description["behavior"] = json!(
-                "Creates a new project. The .docx, .csv and .tsv extensions select their formats case-insensitively. Other names and stdin default to TXT. Use --format csv or tsv for delimited stdin. TXT uses one paragraph per line and preserves empty and trailing lines."
+                "Creates a new project. The .docx, .csv, .tsv and .xlsx extensions select their formats case-insensitively. Other names and stdin default to TXT. Use an explicit --format for CSV, TSV or XLSX stdin. TXT uses one paragraph per line and preserves empty and trailing lines."
             );
-            description["limits"] = json!({"maximum_input_bytes": TXT_IMPORT_MAX_BYTES, "maximum_docx_input_bytes": DOCX_IMPORT_MAX_BYTES,"maximum_delimited_input_bytes":liris::DELIMITED_IMPORT_MAX_BYTES});
+            description["limits"] = json!({"maximum_input_bytes": TXT_IMPORT_MAX_BYTES, "maximum_docx_input_bytes": DOCX_IMPORT_MAX_BYTES,"maximum_delimited_input_bytes":liris::DELIMITED_IMPORT_MAX_BYTES,"maximum_xlsx_input_bytes":liris::XLSX_IMPORT_MAX_BYTES});
             description["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
             description["examples"] = json!([
                 example.trim_end(),
                 "liris docs import story.json draft.docx",
                 "liris docs import story.json - --format docx",
                 "liris docs import budget.json report.csv",
-                "liris docs import budget.json - --format tsv"
+                "liris docs import budget.json - --format tsv",
+                "liris docs import budget.json budget.xlsx"
             ]);
         }
         "add-paragraph" => {
@@ -1370,17 +1372,19 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "export" if workspace == Workspace::Docs => {
             description["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
+            description["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
             description["delimited_limits"] =
                 json!({"maximum_cells":liris::GRID_MAX_CELLS,"maximum_bytes":MAX_FILE_BYTES});
             description["behavior"] = json!(
-                "Writes UTF-8 text with CRLF line endings, paragraph-style Markdown with LF line endings, or a DOCX package with supported inline formatting. TXT and Markdown omit direct inline marks. Use CSV or TSV for sheet values and select the sheet with --sheet. A .csv or .tsv suffix selects that format. Use - and an explicit --format for stdout. File output refuses existing destinations."
+                "Writes UTF-8 text with CRLF line endings, paragraph-style Markdown with LF line endings, or a DOCX package with supported inline formatting. TXT and Markdown omit direct inline marks. Use CSV or TSV for sheet values and select the sheet with --sheet. A .csv, .tsv or .xlsx suffix selects that format. XLSX exports the entire workbook. Use - and an explicit --format for stdout. File output refuses existing destinations."
             );
             description["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
             description["examples"] = json!([
                 example.trim_end(),
                 "liris docs export story.json story.docx --format docx",
                 "liris docs export budget.json report.csv --sheet sheet-1",
-                "liris docs export budget.json - --format tsv"
+                "liris docs export budget.json - --format tsv",
+                "liris docs export budget.json budget.xlsx"
             ]);
             description["file_response"] = json!(["revision", "output", "format", "bytes"]);
         }
@@ -1783,6 +1787,7 @@ fn help(workspace: Workspace) -> Value {
         help["inline_formatting"] = docs_cli::inline_format_help();
         help["spreadsheet"] = docs_cli::spreadsheet_help();
         help["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
+        help["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
         help["paragraph_options"] = json!(
             "Use paragraph IDs to inspect, insert, edit, move, or remove text. Use format-text to edit direct marks in a character range. Export to TXT, Markdown, or DOCX."
         );

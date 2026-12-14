@@ -312,7 +312,7 @@ function mount() {
         <button type="button" data-action="audio-open">${icon('waves')}Open WAV as project…</button>
         <button type="button" data-action="audio-place">${icon('plus')}Place WAV…</button>
         <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX as project…</button>
-        <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV or TSV as project…</button>
+        <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV, TSV or XLSX as project…</button>
         <small class="muted docs-file-scope">${docxScope}</small>
         <button type="button" data-action="sculpt-open">${icon('boxes')}Open OBJ as project…</button>
         <button type="button" data-action="sculpt-place">${icon('plus')}Place OBJ…</button>
@@ -328,7 +328,7 @@ function mount() {
     <input id="open-obj-file" type="file" accept=".obj,model/obj" hidden>
     <input id="place-obj-file" type="file" accept=".obj,model/obj" hidden>
     <input id="open-doc-file" type="file" accept=".txt,.docx,text/plain,${docxMime}" hidden>
-    <input id="open-delimited-file" type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" hidden>
+    <input id="open-delimited-file" type="file" accept=".csv,.tsv,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <div class="spacer"></div>
     <div class="chip"><i></i><span id="connection">Saved locally</span></div>${separator}
     <div class="ctrl">${button('undo', 'undo-2', 'Undo (Ctrl Z)')}${button('redo', 'redo-2', 'Redo (Ctrl Shift Z)')}</div>
@@ -350,14 +350,16 @@ function mount() {
         <p class="muted docs-file-scope">DOCX keeps inline formatting. TXT and Markdown export the text without inline marks.</p>
         <p class="muted" id="docs-export-note">Downloads the saved revision.</p>
       </section>
-      <button type="button" class="cta" id="sheet-export" popovertarget="sheet-export-menu" aria-label="Export sheet"
-        aria-haspopup="dialog" hidden>${icon('download')}Export sheet</button>
+      <button type="button" class="cta" id="sheet-export" popovertarget="sheet-export-menu" aria-label="Export spreadsheet"
+        aria-haspopup="dialog" hidden>${icon('download')}Export</button>
       <section id="sheet-export-menu" popover role="dialog" aria-labelledby="sheet-export-heading">
-        <h2 id="sheet-export-heading">Export sheet</h2>
+        <h2 id="sheet-export-heading">Export spreadsheet</h2>
         <p id="sheet-export-name" class="muted"></p>
         <button type="button" data-action="sheet-export:csv">${icon('download')}Download CSV</button>
         <button type="button" data-action="sheet-export:tsv">${icon('download')}Download TSV</button>
-        <p id="sheet-export-note" class="muted">Exports calculated values from the saved sheet.</p>
+        <button type="button" data-action="sheet-export:xlsx">${icon('download')}Download XLSX workbook</button>
+        <p class="muted">XLSX preserves all sheets and formulas. Formatting, charts and macros are omitted.</p>
+        <p id="sheet-export-note" class="muted">CSV and TSV export calculated values from the saved sheet.</p>
         <p id="sheet-export-status" role="status" hidden></p>
         <p id="sheet-export-error" role="alert" hidden></p>
       </section>
@@ -4919,7 +4921,8 @@ async function downloadDocs(format) {
 
 const sheetColumns = 256, sheetRows = 65_536
 const sheetCellWidth = 118, sheetCellHeight = 28, sheetRowHead = 47
-const delimitedTypes = {csv: 'text/csv', tsv: 'text/tab-separated-values'}
+const delimitedTypes = {csv: 'text/csv', tsv: 'text/tab-separated-values',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
 const delimitedMaxBytes = 4 * 1024 * 1024
 let sheetDownload
 const sheetRangeLimit = 16_384, sheetInputLimit = 4096
@@ -4980,16 +4983,17 @@ async function importDelimited(event) {
   const input = event.currentTarget, file = input.files[0]
   input.value = ''
   if (!file || busy || importing) return
-  const extension = file.name.match(/\.(csv|tsv)$/i)?.[1].toLowerCase()
+  const extension = file.name.match(/\.(csv|tsv|xlsx)$/i)?.[1].toLowerCase()
   const format = extension || Object.keys(delimitedTypes).find(key => file.type === delimitedTypes[key])
-  if (!format) { say('Choose a CSV or TSV file.'); return }
-  if (file.size > delimitedMaxBytes) { say('Choose a CSV or TSV file of at most 4 MiB.'); return }
+  if (!format) { say('Choose a CSV, TSV or XLSX file.'); return }
+  const maxBytes = format === 'xlsx' ? 16 * 1024 * 1024 : delimitedMaxBytes
+  if (file.size > maxBytes) { say(`Choose a ${format.toUpperCase()} file of at most ${maxBytes / (1024 * 1024)} MiB.`); return }
   importing = true
   try {
     const created = await request('/import-' + format, {method: 'POST',
       headers: {'Content-Type': delimitedTypes[format], 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file})
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
-    location.assign(created.url + '#workspace=docs&view=sheets&sheet=sheet-1')
+    location.assign(created.url + '#workspace=docs&view=sheets' + (format === 'xlsx' ? '' : '&sheet=sheet-1'))
   } catch (error) {
     say(error.message || 'Could not open the file.')
   } finally {
@@ -5010,10 +5014,10 @@ function syncSheetExport() {
   if (sheetDownload && sheetDownload.id !== sheet.id) closeSheetExport()
   if (menu.matches(':popover-open')) {
     $('#sheet-export-name').textContent = sheet.name
-    const draft = [...sheetDrafts.values()].some(item => item.sheet === sheet.id)
+    const draft = sheetDrafts.size > 0
     $('#sheet-export-note').textContent = draft
-      ? 'Exports calculated values. Unsaved edits are excluded.'
-      : 'Exports calculated values from the saved sheet.'
+      ? 'CSV and TSV export calculated values. Downloads exclude unsaved edits.'
+      : 'CSV and TSV export calculated values from the saved sheet.'
     for (const option of menu.querySelectorAll('button')) option.disabled = Boolean(sheetDownload)
   }
 }
@@ -5048,17 +5052,24 @@ async function exportSheet(format) {
   status.hidden = false
   syncSheetExport()
   try {
-    const query = new URLSearchParams({revision, sheet: id})
+    const query = new URLSearchParams({revision})
+    if (format !== 'xlsx') query.set('sheet', id)
     const response = await fetch(`${projectPrefix}/export.${format}?${query}`, {signal: controller.signal})
     if (!response.ok) await jsonReply(response)
     if (response.headers.get('Content-Type')?.split(';')[0] !== delimitedTypes[format]) {
       throw new Error('Studio did not return a valid ' + format.toUpperCase() + ' download.')
     }
     const blob = await response.blob()
+    if (format === 'xlsx') {
+      const [p, k, third, fourth] = new Uint8Array(await blob.slice(0, 4).arrayBuffer())
+      if (p !== 0x50 || k !== 0x4b || third !== 3 || fourth !== 4) {
+        throw new Error('Studio did not return a valid XLSX workbook.')
+      }
+    }
     if (controller.signal.aborted || mode !== 'docs' || docsView !== 'sheets' || currentSheet()?.id !== id) return
     const attachment = response.headers.get('Content-Disposition')?.match(/^attachment; filename="([a-z0-9._-]+)"$/i)?.[1]
     const filename = attachment?.endsWith('.' + format) ? attachment
-      : project.filename.replace(/\.[^.]+$/, '').slice(0, 96) + '-' + id.slice(0, 96) + '.' + format
+      : project.filename.replace(/\.[^.]+$/, '').slice(0, 96) + (format === 'xlsx' ? '' : '-' + id.slice(0, 96)) + '.' + format
     saveDownload(blob, filename)
     sheetDownload = null
     if (menu.matches(':popover-open')) menu.hidePopover()
@@ -5085,7 +5096,8 @@ function sheetStage() {
       <label for="sheet-address" class="sheet-sr">Cell or range address</label>
       <input id="sheet-address" value="A1" type="text" title="Enter a cell or range address" spellcheck="false" autocapitalize="characters">
       <label for="sheet-formula" class="sheet-fx" title="Cell input">ƒx<span class="sheet-sr">Cell input</span></label>
-      <textarea id="sheet-formula" rows="1" placeholder="Enter a value or formula" title="Enter commits · Alt+Enter inserts a line break" spellcheck="false" autocomplete="off"></textarea>
+      <textarea id="sheet-formula" rows="1" placeholder="Enter a value or formula" title="Enter saves · For other sheets use =Source!A1 or ='Sales-2026'!A1" aria-describedby="sheet-formula-help" spellcheck="false" autocomplete="off"></textarea>
+      <span id="sheet-formula-help" class="sheet-sr">Enter saves. Alt+Enter inserts a line break. Reference another sheet with =Source!A1. Underscores can be used directly. Put names with spaces or dashes in single quotes, as in ='Sales-2026'!A1.</span>
       <button type="button" id="sheet-commit" data-action="sheet-commit" title="Save cell (Enter)" aria-label="Save cell">${icon('check')}<span>Apply</span></button>
       <button type="button" id="sheet-open-paste" data-action="sheet-paste" title="Paste cells" aria-label="Paste cells">${icon('clipboard')}</button>
     </div>
@@ -5105,7 +5117,7 @@ function sheetStage() {
       <p>Enter values, formulas, or paste a range from another sheet.</p>
       <div class="sheet-empty-actions">
         <button type="button" class="cta" data-action="sheet-add">${icon('plus')}New sheet</button>
-        <button type="button" data-action="sheet-open-delimited">${icon('folder-open')}Open CSV or TSV…</button>
+        <button type="button" data-action="sheet-open-delimited">${icon('folder-open')}Open CSV, TSV or XLSX…</button>
       </div></div>
     </div>
     <div id="sheet-grid" role="grid" aria-label="Worksheet cells" aria-rowcount="${sheetRows + 1}" aria-colcount="${sheetColumns + 1}"
@@ -5749,7 +5761,7 @@ function docsStage() {
       <button type="button" data-action="docs-view:document" aria-pressed="true">${icon('file-text')}Document</button>
       <button type="button" data-action="docs-view:sheets" aria-pressed="false">${icon('grid-2x2')}Sheets</button>
       <span class="spacer"></span>
-      <button type="button" id="sheet-open-toolbar" data-action="sheet-open-delimited" hidden>${icon('folder-open')}Open CSV or TSV…</button>
+      <button type="button" id="sheet-open-toolbar" data-action="sheet-open-delimited" hidden>${icon('folder-open')}Open CSV, TSV or XLSX…</button>
     </div>
     <div id="document-editor">
     <div class="docs-toolbar"><div class="docs-status">
@@ -8713,11 +8725,13 @@ function cliCommands(cli, filePath, shell) {
     const sheet = currentSheet()
     return [
       commandFor('docs', 'import', 'imported-sheet.json', 'source.csv'),
+      commandFor('docs', 'import', 'imported-workbook.json', 'source.xlsx'),
       ...(sheet ? [
         command('read-range', sheet.id, selectedSheetRange()),
         command('set-cell', sheet.id, sheetAddress(sheetActive), '--input', '=SUM(B1:B3)', '--if-revision', String(doc.revision)),
         command('export', 'worksheet.csv', '--format', 'csv', '--sheet', sheet.id),
         command('export', 'worksheet.tsv', '--format', 'tsv', '--sheet', sheet.id),
+        command('export', 'workbook.xlsx', '--format', 'xlsx'),
       ] : [command('add-sheet', 'sheet-1', '--name', 'Sheet 1', '--if-revision', String(doc.revision))]),
     ].join('\n')
   }

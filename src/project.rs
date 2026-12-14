@@ -132,6 +132,19 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes an editable workbook without replacing an existing file.
+    pub fn write_xlsx(&self, path: &Path) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_xlsx()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a Markdown export without replacing an existing file.
     pub fn write_md(&self, path: &Path) -> Result<usize, ProjectError> {
         let text = self

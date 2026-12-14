@@ -15,6 +15,8 @@ use delimited::CsvSeparator;
 pub use delimited::{DELIMITED_IMPORT_MAX_BYTES, Delimiter};
 mod evaluate;
 mod formula;
+mod xlsx;
+pub use xlsx::XLSX_IMPORT_MAX_BYTES;
 
 pub const GRID_MAX_COLUMNS: u32 = 256;
 pub const GRID_MAX_ROWS: u32 = 65_536;
@@ -263,6 +265,23 @@ fn validate_input(input: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn rewrite_sheet_references(
+    sheets: &mut [Sheet],
+    old: &str,
+    new: Option<&str>,
+) -> Result<(), String> {
+    let old = old.trim().to_lowercase();
+    for sheet in sheets {
+        for input in sheet.cells.values_mut() {
+            if let Some(rewritten) = formula::rewrite_sheet(input, &old, new)? {
+                validate_input(&rewritten)?;
+                *input = rewritten;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
     if sheets.len() > GRID_MAX_SHEETS {
         return Err(format!(
@@ -309,28 +328,17 @@ pub(super) struct GridCache(Arc<std::sync::OnceLock<Result<Vec<CalculatedCells>,
 
 fn calculate(sheets: &[Sheet]) -> Result<Vec<CalculatedCells>, String> {
     validate_sheets(sheets)?;
-    let mut work = evaluate::Work::default();
-    let mut count = 0;
-    let mut text_bytes = 0;
-    let mut result = Vec::with_capacity(sheets.len());
-    for sheet in sheets {
-        let calculated = evaluate::calculate(&sheet.cells, &mut work)
-            .map_err(|error| format!("sheet {:?}: {error}", sheet.id))?;
-        count += calculated.len();
-        if count > GRID_MAX_CELLS {
-            return Err(format!(
-                "document exceeds the {GRID_MAX_CELLS} populated and spilled cell limit"
-            ));
-        }
-        for cell in calculated.values() {
-            if let Scalar::Text(text) = &cell.value {
-                text_bytes += text.len();
-            }
-        }
-        if text_bytes > MAX_CALCULATED_TEXT_BYTES {
-            return Err("document exceeds the 1 MiB calculated grid text limit".into());
-        }
-        result.push(calculated);
+    let result = evaluate::calculate(sheets)?;
+    let text_bytes: usize = result
+        .iter()
+        .flat_map(|cells| cells.values())
+        .map(|cell| match &cell.value {
+            Scalar::Text(text) => text.len(),
+            _ => 0,
+        })
+        .sum();
+    if text_bytes > MAX_CALCULATED_TEXT_BYTES {
+        return Err("document exceeds the 1 MiB calculated grid text limit".into());
     }
     Ok(result)
 }
@@ -459,14 +467,23 @@ impl Document {
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(id)?;
         docs.check_name_available(&name, id)?;
-        docs.sheets[index].name = name;
+        let mut sheets = docs.sheets.clone();
+        rewrite_sheet_references(&mut sheets, &docs.sheets[index].name, Some(&name))?;
+        sheets[index].name = name;
+        validate_sheets(&sheets)?;
+        docs.sheets = sheets;
+        docs.grid_dirty = true;
         Ok(())
     }
 
     pub(crate) fn remove_sheet(&mut self, id: &str) -> Result<(), String> {
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(id)?;
-        docs.sheets.remove(index);
+        let mut sheets = docs.sheets.clone();
+        let removed = sheets.remove(index);
+        rewrite_sheet_references(&mut sheets, &removed.name, None)?;
+        validate_sheets(&sheets)?;
+        docs.sheets = sheets;
         docs.grid_dirty = true;
         Ok(())
     }
@@ -573,6 +590,56 @@ mod tests {
             Some(value),
             "{address}"
         );
+    }
+
+    #[test]
+    fn cross_sheet_ranges_spills_and_cycles_recalculate_together() {
+        let mut doc = grid();
+        doc.edit(&[
+            json!({"op":"add_sheet","id":"source","name":"Mira's Café"}),
+            json!({"op":"set_range","sheet":"budget","start":"A1","values":[[
+                "=SUM('mira''s café'!$A$1:$A$2)",
+                "=SUM('Mira''s Café'!F1#)",
+                "='Mira''s Café'!G2",
+                "=COUNT('Mira''s Café'!F1#)",
+                "='Mira''s Café'!C1",
+                "=Unknown!A1",
+                r#"="Mira's Café!A1""#
+            ]]}),
+            json!({"op":"set_range","sheet":"source","start":"A1","values":[
+                [2,null,"=Budget!E1",null,null,"=SEQUENCE(Budget!A1,2)"],
+                [1,null,null,null,null,null]
+            ]}),
+        ])
+        .unwrap();
+        let state = doc.inspect();
+        number(&state, "A1", 3.0);
+        number(&state, "B1", 21.0);
+        number(&state, "C1", 4.0);
+        number(&state, "D1", 6.0);
+        assert_eq!(cell(&state, "E1")["error"], "#CIRC!");
+        assert_eq!(cell(&state, "F1")["error"], "#REF!");
+        assert_eq!(cell(&state, "G1")["value"], "Mira's Café!A1");
+
+        doc.edit(&[json!({"op":"rename_sheet","id":"source","name":"Costs"})])
+            .unwrap();
+        let state = doc.inspect();
+        assert_eq!(cell(&state, "A1")["input"], "=SUM(Costs!$A$1:$A$2)");
+        assert_eq!(cell(&state, "B1")["input"], "=SUM(Costs!F1#)");
+        number(&state, "C1", 4.0);
+        doc.edit(&[
+            json!({"op":"remove_sheet","id":"source"}),
+            json!({"op":"add_sheet","id":"other","name":"Costs"}),
+            json!({"op":"set_cell","sheet":"other","cell":"A1","input":"9"}),
+        ])
+        .unwrap();
+        let state = doc.inspect();
+        assert_eq!(cell(&state, "A1")["input"], "=SUM(#REF!)");
+        assert_eq!(cell(&state, "A1")["error"], "#REF!");
+        assert_eq!(cell(&state, "C1")["input"], "=#REF!");
+        assert_eq!(cell(&state, "C1")["error"], "#REF!");
+        number(&state, "D1", 0.0);
+        assert_eq!(cell(&state, "G1")["input"], r#"="Mira's Café!A1""#);
     }
 
     #[test]

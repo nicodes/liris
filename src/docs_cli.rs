@@ -7,7 +7,7 @@ use std::{
 use liris::{
     DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, Document, GRID_MAX_CELLS,
     GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS,
-    GRID_MAX_TOTAL_INPUT_BYTES, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES,
+    GRID_MAX_TOTAL_INPUT_BYTES, ProjectFile, Snapshot, TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
 };
 use serde_json::{Value, json};
 
@@ -67,7 +67,7 @@ pub(super) fn spreadsheet_help() -> Value {
         "maximum_total_input_utf8_bytes":GRID_MAX_TOTAL_INPUT_BYTES,
         "input":"Use strings for text, numbers, booleans or formulas beginning with =. Prefix an apostrophe to force literal text, including a leading = or another apostrophe. An empty string clears a cell. Accepted range values are strings, numbers, booleans and null.",
         "functions":["SUM","AVERAGE","MIN","MAX","COUNT","IF","IFERROR","SEQUENCE"],
-        "references":"Use A1 references within the current sheet. Formulas also accept absolute $ references. Use A1# to refer to a spill range.",
+        "references":"Use A1 or absolute $ references on the current sheet. Refer to another sheet by its name, for example Source!A1 or 'Mira''s Café'!$B$2. Quote names with spaces or dashes and double apostrophes within quoted names. Plain names with underscores can remain unquoted. Sheet qualification also works for ranges and A1# spill references.",
         "computed_values":"Inspect docs.sheets to find sheets and their sparse cell maps. Use read-range for rectangular rows with null for blank cells. The range limit counts every cell in the rectangle, including blanks. Computed errors have null value and an error code. Spill children have spill_from and omit input."
     })
 }
@@ -117,8 +117,9 @@ pub(super) fn new(args: &[String]) -> Result<Document> {
     Document::new_docs()
 }
 
-pub(super) const IMPORT_FORMATS: &[&str] = &["txt", "docx", "csv", "tsv"];
-pub(super) const EXPORT_FORMATS: &[&str] = &["txt", "md", "docx", "csv", "tsv"];
+pub(super) const IMPORT_FORMATS: &[&str] = &["txt", "docx", "csv", "tsv", "xlsx"];
+pub(super) const EXPORT_FORMATS: &[&str] = &["txt", "md", "docx", "csv", "tsv", "xlsx"];
+pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Styling, macros and external workbook resources are outside XLSX interchange.";
 pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
 pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";
 
@@ -138,10 +139,10 @@ fn extension(path: &str) -> Option<&'static str> {
         .find(|format| ext.eq_ignore_ascii_case(format))
 }
 
-fn check_delimited_extension(path: &str, format: &str) -> Result<()> {
+fn check_structured_extension(path: &str, format: &str) -> Result<()> {
     if let Some(extension) = extension(path)
         && extension != format
-        && (delimiter(extension).is_some() || delimiter(format).is_some())
+        && (matches!(extension, "csv" | "tsv" | "xlsx") || matches!(format, "csv" | "tsv" | "xlsx"))
     {
         return Err(format!(
             "--format {format} conflicts with the .{extension} extension"
@@ -165,16 +166,18 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         }
         _ => {
             return Err(
-                "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|csv|tsv]".into(),
+                "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|csv|tsv|xlsx]"
+                    .into(),
             );
         }
     };
-    check_delimited_extension(source, format)?;
+    check_structured_extension(source, format)?;
     project
         .check_new_destination()
         .map_err(|error| error.to_string())?;
     let limit = match format {
         "docx" => DOCX_IMPORT_MAX_BYTES,
+        "xlsx" => XLSX_IMPORT_MAX_BYTES,
         "txt" => TXT_IMPORT_MAX_BYTES,
         _ => DELIMITED_IMPORT_MAX_BYTES,
     };
@@ -201,10 +204,12 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
     };
     if let Some(delimiter) = delimiter(format) {
         Document::from_delimited(&bytes, delimiter, FIRST_SHEET_NAME)
-    } else if format == "docx" {
-        Document::from_docx(&bytes)
     } else {
-        Document::from_txt(&bytes)
+        match format {
+            "docx" => Document::from_docx(&bytes),
+            "xlsx" => Document::from_xlsx(&bytes),
+            _ => Document::from_txt(&bytes),
+        }
     }
 }
 
@@ -297,8 +302,7 @@ pub(super) fn paragraph_index(value: &str) -> Result<u32> {
 }
 
 pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
-    let syntax =
-        "Expected liris docs export PROJECT OUTPUT|- [--format txt|md|docx|csv|tsv] [--sheet ID]";
+    let syntax = "Expected liris docs export PROJECT OUTPUT|- [--format txt|md|docx|csv|tsv|xlsx] [--sheet ID]";
     let [target, flags @ ..] = args else {
         return Err(syntax.into());
     };
@@ -317,9 +321,9 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         }
     }
     let format = format
-        .or_else(|| extension(target).filter(|name| delimiter(name).is_some()))
+        .or_else(|| extension(target).filter(|name| matches!(*name, "csv" | "tsv" | "xlsx")))
         .ok_or(syntax)?;
-    check_delimited_extension(target, format)?;
+    check_structured_extension(target, format)?;
     let delimited = delimiter(format);
     if sheet.is_some() && delimited.is_none() {
         return Err("--sheet applies only to CSV and TSV output".into());
@@ -331,6 +335,7 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         } else {
             match format {
                 "docx" => snapshot.document.export_docx()?,
+                "xlsx" => snapshot.document.export_xlsx()?,
                 "md" => snapshot.document.export_md()?.into_bytes(),
                 _ => snapshot.document.export_txt()?.into_bytes(),
             }
@@ -344,6 +349,7 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     } else {
         match format {
             "docx" => snapshot.write_docx(path),
+            "xlsx" => snapshot.write_xlsx(path),
             "md" => snapshot.write_md(path),
             _ => snapshot.write_txt(path),
         }

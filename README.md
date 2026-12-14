@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e0c50fcd7abc6bd3c3097876146e6fb07901997f7df43d9e9877824f69ec61e1 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bd008a86f7e866d26ff5abe5034d7071e41c0a7ddf1c9c18523d1b5e691fb6ac -->
 
 # Liris
 
@@ -623,11 +623,11 @@ The initial total in D4 is 15.75. The formula in F2 fills three rows and two col
 
 Use stable sheet IDs in commands. `read-range` returns a revision and rectangular rows with `null` for empty cells. `docs inspect` lists populated cells by address in `docs.sheets`. Each saved input has a calculated `value` or an `error`. An array's first cell reports `spill_range`, and the other cells have `spill_from` instead of an input. For batch writes, pass a rectangular JSON array to `--values` or read it from stdin with `--values -`. An empty string or JSON null clears a cell. Prefix text with an apostrophe to keep a literal such as `001` or `=A1`.
 
-Formulas support same-sheet A1 references, ranges, arithmetic, comparisons, concatenation with `&`, `SUM`, `MIN`, `MAX`, `COUNT`, `AVERAGE`, `IF`, `IFERROR` and `SEQUENCE`. The document can hold 16 sheets with addresses from A1 through IV65536. Each read or edit spans up to 16,384 cells. All sheets together can hold 16,384 populated cells including array outputs, with 4,096 UTF-8 bytes per input and 1 MiB each for total input and calculated text. Calculation depth and work are bounded. Sheets share project history with paragraphs and artwork. TXT, Markdown and DOCX exports contain only the paragraphs.
+Formulas support same-sheet and cross-sheet A1 references, ranges, arithmetic, comparisons, concatenation with `&`, `SUM`, `MIN`, `MAX`, `COUNT`, `AVERAGE`, `IF`, `IFERROR` and `SEQUENCE`. The document can hold 16 sheets with addresses from A1 through IV65536. Each read or edit spans up to 16,384 cells. All sheets together can hold 16,384 populated cells including array outputs, with 4,096 UTF-8 bytes per input and 1 MiB each for total input and calculated text. Calculation depth and work are bounded. Sheets share project history with paragraphs and artwork. TXT, Markdown and DOCX exports contain only the paragraphs.
 
 ### Open CSV or TSV and export a sheet
 
-Choose **Open CSV or TSV** from the project menu or **Docs → Sheets**. Each file opens as a new project with one sheet, `sheet-1`. **Export sheet** downloads the active sheet's saved values. The CLI uses the first sheet unless you pass `--sheet ID`.
+Choose a CSV or TSV file from the project menu or **Docs → Sheets**. Each file opens as a new project with one sheet, `sheet-1`. **Export sheet** downloads the active sheet's saved values. The CLI uses the first sheet unless you pass `--sheet ID`.
 
 ```sh
 printf 'Item,Units,Price,Total\r\n"Tea, iced",4,2.25,=B2*C2\r\n' > drinks.csv
@@ -642,6 +642,28 @@ printf 'Name\tCount\nCup\t4\n' | liris docs import cups.json - --format tsv
 D2 imports as literal text. Setting its input to the same expression in Liris makes it a formula, so the export contains 9. Delimited files store values and error codes. Keep the project to retain formulas and other sheets. Leading equals signs in imported text stay literal in Liris, but other spreadsheet apps may interpret them as formulas when opening an export. Plain numbers and booleans are recognized on import, so a field such as `001` becomes 1.
 
 Use UTF-8 files of up to 4 MiB. CSV detects commas, semicolons and tabs outside quoted fields and remembers the separator for CSV export. Check `csv_separator` in `docs inspect` to see which one was chosen. An initial separator directive such as `sep=;` overrides detection. TSV uses tabs. Enclose fields containing a separator or a line break in double quotes and double any quotation marks inside. Exports use CRLF line endings and include the rectangle from A1 through the last used row and column, up to 16,384 positions including blanks. File extensions select CSV or TSV. For a pipe, specify `--format csv` or `--format tsv`.
+
+### Link sheets and exchange XLSX workbooks
+
+This example continues with `supplies.json`. Commands select sheets by ID, while formulas refer to their names. Use single quotes around names containing spaces or punctuation and double any apostrophe inside the name, as in `='Mira''s Café'!B2`.
+
+```sh
+liris docs add-sheet supplies.json totals --name 'Report'
+liris docs set-cell supplies.json totals A1 --input "=SUM('Café orders'!D2:D3)"
+liris docs rename-sheet supplies.json orders --name Costs
+liris docs read-range supplies.json totals A1
+liris docs export supplies.json orders.xlsx
+liris docs import reopened-orders.json orders.xlsx
+liris docs inspect reopened-orders.json
+liris docs set-cell reopened-orders.json sheet-1 B2 --input 2
+liris docs read-range reopened-orders.json sheet-2 A1
+```
+
+A1 totals 18 before export. Renaming the source sheet updates the formula. Editing B2 in the reopened workbook changes the total to 13.5. Deleting a referenced sheet leaves `#REF!` in affected formulas. Undo restores the sheet and its references. You can also use a range such as `Costs!B2:B3` or a spill reference such as `Costs!F2#`.
+
+Open an XLSX file in Studio from the project menu or **Docs → Sheets**. The workbook opens as a new project with sheet IDs `sheet-1`, `sheet-2` and so on in workbook order. Choose **Export sheet → Download XLSX workbook** to write all saved sheets. On the CLI, use a file ending in `.xlsx` or pass `--format xlsx` when reading or writing a pipe. The `--sheet` option applies to CSV and TSV only.
+
+XLSX exchange covers sheet names, cell values and supported formulas. Liris expands ordinary shared formulas and recalculates from their inputs when opening a workbook. Number and date formats, styling, charts and layout are omitted. Dates stored as numbers remain serial numbers. Workbooks with macros, external workbook links or unsupported formulas cannot be opened. Input is limited to 16 MiB compressed, 32 MiB expanded and the native grid limits. Export requires Excel-compatible sheet names of up to 31 UTF-16 units. Keep the original file when it contains features outside this scope.
 
 ### Format part of a paragraph
 

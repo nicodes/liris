@@ -4321,12 +4321,12 @@ fn docs_docx_interchange_supports_files_pipes_and_format_override() {
     let info = docs(&["describe", "import"]);
     assert_eq!(
         info["options"][0]["values"],
-        json!(["txt", "docx", "csv", "tsv"])
+        json!(["txt", "docx", "csv", "tsv", "xlsx"])
     );
     assert!(info["docx_scope"].as_str().unwrap().contains("direct bold"));
     assert_eq!(
         docs(&["describe", "export"])["options"][0]["values"],
-        json!(["txt", "md", "docx", "csv", "tsv"])
+        json!(["txt", "md", "docx", "csv", "tsv", "xlsx"])
     );
 
     docs(&["new", PROJECT]);
@@ -8433,4 +8433,209 @@ fn docs_delimited_import_export_preserves_literals_and_calculates_exports() {
         &["export", PROJECT, "dense.csv", "--sheet", "other"],
     );
     assert!(!workspace.0.join("dense.csv").exists());
+}
+
+#[test]
+fn docs_xlsx_interchange_keeps_named_sheets_cached_values_and_live_formulas() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r##"[
+            {"op":"add_paragraph","id":"note","text":"Not a worksheet"},
+            {"op":"add_sheet","id":"sales","name":"Mira's Café"},
+            {"op":"add_sheet","id":"totals","name":"Totals & Notes"},
+            {"op":"add_sheet","id":"markers","name":"_x0020_"},
+            {"op":"set_range","sheet":"markers","start":"A1","values":[["=\"_x0041_\"","=#div/0!"]]},
+            {"op":"set_range","sheet":"sales","start":"A1","values":[[3,2.25,"=A1*B1","'=literal",true],[" a<&\r\nb  ",false,"_x0041_",null,null]]},
+            {"op":"set_cell","sheet":"sales","cell":"F1","input":"=sequence(2,2,10,2)"},
+            {"op":"set_cell","sheet":"sales","cell":"I1","input":"=F1#"},
+            {"op":"set_cell","sheet":"sales","cell":"I4","input":"=SUM(SEQUENCE(2,2,10,2))"},
+            {"op":"set_cell","sheet":"sales","cell":"Q1","input":"=SEQUENCE(2,2)"},
+            {"op":"set_cell","sheet":"sales","cell":"R1","input":"blocked"},
+            {"op":"set_range","sheet":"totals","start":"A1","values":[["=SUM('Mira''s Café'!F1#)","=IF(TRUE,\"SEQUENCE(A1#)\",\"unused\")","=1/0","=COUNT(#REF!)","='Mira''s Café'!Q1"]]}
+        ]"##,
+    ]);
+    let help = docs(&["describe", "import"]);
+    assert_eq!(help["limits"]["maximum_xlsx_input_bytes"], 16 * 1024 * 1024);
+    assert_eq!(
+        docs(&["export", PROJECT, "workbook.XLSX"])["format"],
+        "xlsx"
+    );
+    let file = fs::read(workspace.0.join("workbook.XLSX")).unwrap();
+    let stdout = workspace
+        .workspace_command("docs", &["export", PROJECT, "-", "--format", "xlsx"])
+        .output()
+        .unwrap();
+    assert!(
+        stdout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout.stderr)
+    );
+    assert_eq!(stdout.stdout, file);
+    let mut package = zip::ZipArchive::new(std::io::Cursor::new(&file)).unwrap();
+    let mut xml = |name: &str| {
+        use std::io::Read as _;
+        let mut result = String::new();
+        package
+            .by_name(name)
+            .unwrap()
+            .read_to_string(&mut result)
+            .unwrap();
+        result
+    };
+    let workbook = xml("xl/workbook.xml");
+    let workbook = roxmltree::Document::parse(&workbook).unwrap();
+    let names: Vec<_> = workbook
+        .descendants()
+        .filter(|node| node.has_tag_name("sheet"))
+        .map(|node| node.attribute("name").unwrap())
+        .collect();
+    assert_eq!(names, ["Mira's Café", "Totals & Notes", "_x0020_"]);
+    let first = xml("xl/worksheets/sheet1.xml");
+    let first = roxmltree::Document::parse(&first).unwrap();
+    let find = |address| {
+        first
+            .descendants()
+            .find(|node| node.has_tag_name("c") && node.attribute("r") == Some(address))
+            .unwrap()
+    };
+    assert_eq!(find("D1").attribute("t"), Some("inlineStr"));
+    assert!(find("D1").children().all(|node| !node.has_tag_name("f")));
+    assert_eq!(find("E1").attribute("t"), Some("b"));
+    for (anchor, range) in [("F1", "F1:G2"), ("I1", "I1:J2")] {
+        let cell = find(anchor);
+        assert_eq!(cell.attribute("cm"), Some("1"));
+        let formula = cell.children().find(|node| node.has_tag_name("f")).unwrap();
+        assert_eq!(formula.attribute("t"), Some("array"));
+        assert_eq!(formula.attribute("ref"), Some(range));
+    }
+    let scalar = find("I4")
+        .children()
+        .find(|node| node.has_tag_name("f"))
+        .unwrap();
+    assert_eq!(scalar.text(), Some("SUM(_xlfn.SEQUENCE(2,2,10,2))"));
+    assert!(scalar.attribute("t").is_none());
+    let blocked = find("Q1");
+    assert_eq!(blocked.attribute("cm"), Some("1"));
+    let blocked_formula = blocked
+        .children()
+        .find(|node| node.has_tag_name("f"))
+        .unwrap();
+    assert_eq!(blocked_formula.attribute("t"), Some("array"));
+    assert_eq!(blocked_formula.attribute("ref"), Some("Q1"));
+    assert!(xml("xl/metadata.xml").contains("dynamicArrayProperties"));
+    let second = xml("xl/worksheets/sheet2.xml");
+    let second = roxmltree::Document::parse(&second).unwrap();
+    let propagated = second
+        .descendants()
+        .find(|node| node.has_tag_name("c") && node.attribute("r") == Some("E1"))
+        .unwrap();
+    assert!(propagated.attribute("cm").is_none());
+    let propagated_formula = propagated
+        .children()
+        .find(|node| node.has_tag_name("f"))
+        .unwrap();
+    assert!(propagated_formula.attribute("t").is_none());
+    let formulas: Vec<_> = second
+        .descendants()
+        .filter(|node| node.has_tag_name("f"))
+        .filter_map(|node| node.text())
+        .collect();
+    assert_eq!(
+        formulas,
+        [
+            "SUM(_xlfn.ANCHORARRAY('Mira''s Café'!F1))",
+            r#"IF(TRUE,"SEQUENCE(A1#)","unused")"#,
+            "1/0",
+            "COUNT(#REF!)",
+            "'Mira''s Café'!Q1"
+        ]
+    );
+
+    assert_eq!(
+        docs(&["import", "reopened.json", "workbook.XLSX"])["revision"],
+        0
+    );
+    let state = docs(&["inspect", "reopened.json"]);
+    let sales = &state["docs"]["sheets"][0];
+    let totals = &state["docs"]["sheets"][1];
+    assert_eq!(sales["name"], "Mira's Café");
+    assert_eq!(totals["name"], "Totals & Notes");
+    assert_eq!(sales["cells"]["D1"]["value"], "=literal");
+    assert_eq!(sales["cells"]["A2"]["value"], " a<&\r\nb  ");
+    assert_eq!(sales["cells"]["C2"]["value"], "_x0041_");
+    assert_eq!(sales["cells"]["J2"]["value"].as_f64(), Some(16.0));
+    assert_eq!(totals["cells"]["A1"]["value"].as_f64(), Some(52.0));
+    assert_eq!(totals["cells"]["B1"]["value"], "SEQUENCE(A1#)");
+    assert_eq!(totals["cells"]["C1"]["error"], "#DIV/0!");
+    assert_eq!(sales["cells"]["Q1"]["error"], "#SPILL!");
+    assert_eq!(totals["cells"]["E1"]["error"], "#SPILL!");
+    let markers = &state["docs"]["sheets"][2];
+    assert_eq!(markers["name"], "_x0020_");
+    assert_eq!(markers["cells"]["A1"]["value"], "_x0041_");
+    assert_eq!(markers["cells"]["B1"]["error"], "#DIV/0!");
+    assert_eq!(state["docs"]["paragraphs"], json!([]));
+
+    let sheet = sales["id"].as_str().unwrap();
+    docs(&[
+        "set-cell",
+        "reopened.json",
+        sheet,
+        "F1",
+        "--input",
+        "=SEQUENCE(2,2,1,1)",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(
+        docs(&["inspect", "reopened.json"])["docs"]["sheets"][1]["cells"]["A1"]["value"].as_f64(),
+        Some(10.0)
+    );
+    assert_eq!(
+        docs(&["inspect", "reopened.json"])["docs"]["sheets"][0]["cells"]["J2"]["value"].as_f64(),
+        Some(4.0)
+    );
+
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    for args in [
+        &["import", PROJECT, "workbook.XLSX"][..],
+        &["import", "no.json", "workbook.XLSX", "--format", "csv"][..],
+        &["export", PROJECT, "workbook.XLSX"][..],
+        &["export", PROJECT, "no.xlsx", "--sheet", "sales"][..],
+        &["export", PROJECT, "no.csv", "--format", "xlsx"][..],
+    ] {
+        workspace.workspace_fails("docs", args);
+        assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    }
+    assert_eq!(fs::read(workspace.0.join("workbook.XLSX")).unwrap(), file);
+    docs(&[
+        "set-cell",
+        PROJECT,
+        "sales",
+        "A4",
+        "--input",
+        r#"=IF(FALSE,WEBSERVICE("unused"),1)"#,
+    ]);
+    let failure = workspace
+        .workspace_command("docs", &["export", PROJECT, "no.xlsx"])
+        .output()
+        .unwrap();
+    assert!(!failure.status.success());
+    let error = String::from_utf8_lossy(&failure.stderr);
+    assert!(
+        error.contains("Mira's Café") && error.contains("A4"),
+        "{error}"
+    );
+    assert!(!workspace.0.join("no.xlsx").exists());
+    docs(&["rename-sheet", PROJECT, "sales", "--name", "Invalid/Sheet"]);
+    let invalid = workspace
+        .workspace_command("docs", &["export", PROJECT, "no.xlsx"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("sheet name"));
+    assert!(!workspace.0.join("no.xlsx").exists());
 }

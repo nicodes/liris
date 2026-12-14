@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::{
-    Address, Cell, Error, GRID_MAX_CELLS, GRID_MAX_INPUT_BYTES, Range, Scalar,
+    Address, Cell, Error, GRID_MAX_CELLS, GRID_MAX_INPUT_BYTES, Range, Scalar, Sheet,
     formula::{self, Expr, Operator},
 };
 
@@ -55,16 +55,18 @@ impl Sequence {
 #[derive(Clone)]
 enum Operand {
     Scalar(Scalar),
-    Range(Range),
+    Range(usize, Range),
     Sequence(Sequence),
 }
+
+type Site = (usize, Address);
 
 type Outcome = Result<Operand, Error>;
 
 #[derive(Default, PartialEq, Eq)]
 struct Spills {
-    children: BTreeMap<Address, Address>,
-    blocked: BTreeSet<Address>,
+    children: BTreeMap<Site, Site>,
+    blocked: BTreeSet<Site>,
 }
 
 #[derive(Clone)]
@@ -74,18 +76,19 @@ enum Cached {
 }
 
 struct Evaluation<'a> {
-    entries: &'a BTreeMap<Address, Entry>,
+    entries: &'a BTreeMap<Site, Entry>,
     spills: &'a Spills,
-    frozen_cycles: &'a mut HashSet<Address>,
-    memo: HashMap<Address, Cached>,
-    footprints: HashMap<Address, Result<Range, Error>>,
-    stack: Vec<Address>,
+    names: &'a HashMap<String, usize>,
+    frozen_cycles: &'a mut HashSet<Site>,
+    memo: HashMap<Site, Cached>,
+    footprints: HashMap<Site, Result<Range, Error>>,
+    stack: Vec<Site>,
     via_spill: usize,
     work: &'a mut Work,
 }
 
 impl Evaluation<'_> {
-    fn raw(&mut self, addr: Address, depth: usize) -> Outcome {
+    fn raw(&mut self, addr: Site, depth: usize) -> Outcome {
         self.work.pay(1)?;
         if self.frozen_cycles.contains(&addr) {
             return Err(Error::Circular);
@@ -114,26 +117,29 @@ impl Evaluation<'_> {
         self.stack.push(addr);
         let value = match entry {
             Entry::Literal(value) => Ok(Operand::Scalar(value.clone())),
-            Entry::Formula(expr) => self.expr(expr, depth + 1).and_then(|value| match value {
-                Operand::Scalar(Scalar::Empty) => Ok(Operand::Scalar(Scalar::Number(0.0))),
-                Operand::Range(_) => Err(Error::Value),
-                _ => Ok(value),
-            }),
+            Entry::Formula(expr) => {
+                self.expr(expr, addr.0, depth + 1)
+                    .and_then(|value| match value {
+                        Operand::Scalar(Scalar::Empty) => Ok(Operand::Scalar(Scalar::Number(0.0))),
+                        Operand::Range(..) => Err(Error::Value),
+                        _ => Ok(value),
+                    })
+            }
         };
         self.stack.pop();
         self.memo.insert(addr, Cached::Ready(value.clone()));
         value
     }
 
-    fn potential_range(&mut self, addr: Address, sequence: &Sequence) -> Result<Range, Error> {
+    fn potential_range(&mut self, addr: Site, sequence: &Sequence) -> Result<Range, Error> {
         if let Some(result) = self.footprints.get(&addr) {
             return *result;
         }
-        let range = sequence.range(addr)?;
+        let range = sequence.range(addr.1)?;
         self.work.pay(range.area())?;
         let result = if range
             .cells()
-            .any(|cell| cell != addr && self.entries.contains_key(&cell))
+            .any(|cell| cell != addr.1 && self.entries.contains_key(&(addr.0, cell)))
         {
             Err(Error::Spill)
         } else {
@@ -143,14 +149,14 @@ impl Evaluation<'_> {
         result
     }
 
-    fn spill_allowed(&mut self, addr: Address, sequence: &Sequence) -> Result<Range, Error> {
+    fn spill_allowed(&mut self, addr: Site, sequence: &Sequence) -> Result<Range, Error> {
         if self.spills.blocked.contains(&addr) {
             return Err(Error::Spill);
         }
         self.potential_range(addr, sequence)
     }
 
-    fn read_cell(&mut self, addr: Address, depth: usize) -> Result<Scalar, Error> {
+    fn read_cell(&mut self, addr: Site, depth: usize) -> Result<Scalar, Error> {
         if self.entries.contains_key(&addr) {
             return match self.raw(addr, depth + 1)? {
                 Operand::Scalar(scalar) => Ok(scalar),
@@ -158,7 +164,7 @@ impl Evaluation<'_> {
                     self.spill_allowed(addr, &sequence)?;
                     Ok(sequence.value(0))
                 }
-                Operand::Range(_) => Err(Error::Value),
+                Operand::Range(..) => Err(Error::Value),
             };
         }
         let Some(&anchor) = self.spills.children.get(&addr) else {
@@ -170,9 +176,9 @@ impl Evaluation<'_> {
         match outcome? {
             Operand::Sequence(sequence) => {
                 let range = self.spill_allowed(anchor, &sequence)?;
-                if range.contains(addr) {
-                    let index = (addr.row() - anchor.row()) as usize * sequence.cols as usize
-                        + (addr.col() - anchor.col()) as usize;
+                if range.contains(addr.1) {
+                    let index = (addr.1.row() - anchor.1.row()) as usize * sequence.cols as usize
+                        + (addr.1.col() - anchor.1.col()) as usize;
                     Ok(sequence.value(index))
                 } else {
                     Ok(Scalar::Empty)
@@ -182,7 +188,7 @@ impl Evaluation<'_> {
         }
     }
 
-    fn expr(&mut self, expr: &Expr, depth: usize) -> Outcome {
+    fn expr(&mut self, expr: &Expr, sheet: usize, depth: usize) -> Outcome {
         self.work.pay(1)?;
         if depth >= MAX_DEPTH {
             return Err(Error::Calc);
@@ -190,19 +196,24 @@ impl Evaluation<'_> {
         Ok(match expr {
             Expr::Scalar(scalar) => Operand::Scalar(scalar.clone()),
             Expr::Error(error) => return Err(*error),
-            Expr::Cell(addr) => Operand::Scalar(self.read_cell(*addr, depth + 1)?),
-            Expr::Range(range) => Operand::Range(*range),
+            Expr::Cell(addr) => Operand::Scalar(self.read_cell((sheet, *addr), depth + 1)?),
+            Expr::Range(range) => Operand::Range(sheet, *range),
+            Expr::Qualified(name, reference) => {
+                let sheet = *self.names.get(name).ok_or(Error::Reference)?;
+                return self.expr(reference, sheet, depth + 1);
+            }
             Expr::Spill(addr) => {
-                let Ok(Operand::Sequence(seq)) = self.raw(*addr, depth + 1) else {
+                let addr = (sheet, *addr);
+                let Ok(Operand::Sequence(seq)) = self.raw(addr, depth + 1) else {
                     return Err(Error::Reference);
                 };
-                if self.spill_allowed(*addr, &seq).is_err() {
+                if self.spill_allowed(addr, &seq).is_err() {
                     return Err(Error::Reference);
                 }
                 Operand::Sequence(seq)
             }
             Expr::Unary(op, expr) => {
-                let scalar = self.expr(expr, depth + 1)?.into_scalar()?;
+                let scalar = self.expr(expr, sheet, depth + 1)?.into_scalar()?;
                 self.work.pay(scalar.conversion_cost())?;
                 let value = scalar.number()?;
                 Operand::Scalar(match op {
@@ -213,33 +224,33 @@ impl Evaluation<'_> {
                 })
             }
             Expr::Binary(op, left, right) => {
-                let left = self.expr(left, depth + 1)?.into_scalar()?;
-                let right = self.expr(right, depth + 1)?.into_scalar()?;
+                let left = self.expr(left, sheet, depth + 1)?.into_scalar()?;
+                let right = self.expr(right, sheet, depth + 1)?.into_scalar()?;
                 Operand::Scalar(binary(*op, left, right, self.work)?)
             }
-            Expr::Call(name, args) => return self.call(name, args, depth + 1),
+            Expr::Call(name, args) => return self.call(name, args, sheet, depth + 1),
         })
     }
 
-    fn call(&mut self, name: &str, args: &[Expr], depth: usize) -> Outcome {
+    fn call(&mut self, name: &str, args: &[Expr], sheet: usize, depth: usize) -> Outcome {
         match name {
             "IF" if (2..=3).contains(&args.len()) => {
-                let condition = self.expr(&args[0], depth)?.into_scalar()?;
+                let condition = self.expr(&args[0], sheet, depth)?.into_scalar()?;
                 self.work.pay(condition.conversion_cost())?;
                 let condition = condition.boolean()?;
                 if let Some(choice) = args.get(if condition { 1 } else { 2 }) {
-                    self.expr(choice, depth)
+                    self.expr(choice, sheet, depth)
                 } else {
                     Ok(Operand::Scalar(Scalar::Bool(false)))
                 }
             }
             "IFERROR" if args.len() == 2 => self
-                .expr(&args[0], depth)
-                .or_else(|_| self.expr(&args[1], depth)),
+                .expr(&args[0], sheet, depth)
+                .or_else(|_| self.expr(&args[1], sheet, depth)),
             "SEQUENCE" if (1..=4).contains(&args.len()) => {
                 let mut params = [1.0; 4];
                 for (param, expr) in params.iter_mut().zip(args) {
-                    let scalar = self.expr(expr, depth)?.into_scalar()?;
+                    let scalar = self.expr(expr, sheet, depth)?.into_scalar()?;
                     self.work.pay(scalar.conversion_cost())?;
                     *param = scalar.number()?;
                 }
@@ -264,26 +275,32 @@ impl Evaluation<'_> {
                     step,
                 }))
             }
-            "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" => {
-                self.aggregate(name, args, depth).map(Operand::Scalar)
-            }
+            "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" => self
+                .aggregate(name, args, sheet, depth)
+                .map(Operand::Scalar),
             "IF" | "IFERROR" | "SEQUENCE" => Err(Error::Value),
             _ => Err(Error::Name),
         }
     }
 
-    fn aggregate(&mut self, name: &str, args: &[Expr], depth: usize) -> Result<Scalar, Error> {
+    fn aggregate(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        sheet: usize,
+        depth: usize,
+    ) -> Result<Scalar, Error> {
         let mut accumulator = Aggregate::new(name);
         for arg in args {
-            let value = self.expr(arg, depth);
+            let value = self.expr(arg, sheet, depth);
             match value {
-                Ok(Operand::Range(range)) => {
+                Ok(Operand::Range(sheet, range)) => {
                     if range.area() > GRID_MAX_CELLS {
                         return Err(Error::Calc);
                     }
                     self.work.pay(range.area())?;
                     for addr in range.cells() {
-                        accumulator.record(self.read_cell(addr, depth + 1), false)?;
+                        accumulator.record(self.read_cell((sheet, addr), depth + 1), false)?;
                     }
                 }
                 Ok(Operand::Sequence(sequence)) => {
@@ -294,7 +311,7 @@ impl Evaluation<'_> {
                     }
                 }
                 Ok(Operand::Scalar(value)) => {
-                    let coerce = !matches!(arg, Expr::Cell(_));
+                    let coerce = !is_cell_reference(arg);
                     if coerce {
                         self.work.pay(value.conversion_cost())?;
                     }
@@ -307,12 +324,20 @@ impl Evaluation<'_> {
     }
 }
 
+fn is_cell_reference(expr: &Expr) -> bool {
+    match expr {
+        Expr::Cell(_) => true,
+        Expr::Qualified(_, reference) => matches!(**reference, Expr::Cell(_)),
+        _ => false,
+    }
+}
+
 impl Operand {
     fn into_scalar(self) -> Result<Scalar, Error> {
         match self {
             Self::Scalar(scalar) => Ok(scalar),
             Self::Sequence(sequence) => Ok(sequence.value(0)),
-            Self::Range(_) => Err(Error::Value),
+            Self::Range(..) => Err(Error::Value),
         }
     }
 }
@@ -506,35 +531,41 @@ fn collect_spills(evaluation: &mut Evaluation<'_>) -> Result<Spills, String> {
             next.blocked.insert(addr);
             continue;
         };
-        if range.cells().any(|cell| next.children.contains_key(&cell)) {
+        if range
+            .cells()
+            .any(|cell| next.children.contains_key(&(addr.0, cell)))
+        {
             next.blocked.insert(addr);
             continue;
         }
         if evaluation.entries.len() + next.children.len() + range.area() - 1 > GRID_MAX_CELLS {
             return Err(format!(
-                "sheet exceeds the {GRID_MAX_CELLS} populated and spilled cell limit"
+                "document exceeds the {GRID_MAX_CELLS} populated and spilled cell limit"
             ));
         }
-        for cell in range.cells().filter(|&cell| cell != addr) {
-            next.children.insert(cell, addr);
+        for cell in range.cells().filter(|&cell| cell != addr.1) {
+            next.children.insert((addr.0, cell), addr);
         }
     }
     Ok(next)
 }
 
-pub(super) fn calculate(
-    inputs: &BTreeMap<Address, String>,
-    work: &mut Work,
-) -> Result<BTreeMap<Address, Cell>, String> {
+pub(super) fn calculate(sheets: &[Sheet]) -> Result<Vec<BTreeMap<Address, Cell>>, String> {
+    let mut work = Work::default();
     let mut entries = BTreeMap::new();
-    for (&addr, input) in inputs {
-        let entry = match input.strip_prefix('=') {
-            Some(source) => {
-                Entry::Formula(formula::parse(source).map_err(|error| format!("{addr}: {error}"))?)
-            }
-            None => Entry::Literal(literal(input)),
-        };
-        entries.insert(addr, entry);
+    let mut names = HashMap::new();
+    for (index, sheet) in sheets.iter().enumerate() {
+        names.insert(sheet.name.trim().to_lowercase(), index);
+        for (&addr, input) in &sheet.cells {
+            let entry = match input.strip_prefix('=') {
+                Some(source) => Entry::Formula(
+                    formula::parse(source)
+                        .map_err(|error| format!("sheet {:?}, {addr}: {error}", sheet.id))?,
+                ),
+                None => Entry::Literal(literal(input)),
+            };
+            entries.insert((index, addr), entry);
+        }
     }
     let mut spills = Spills::default();
     let mut frozen_cycles = HashSet::new();
@@ -542,20 +573,22 @@ pub(super) fn calculate(
         let mut evaluation = Evaluation {
             entries: &entries,
             spills: &spills,
+            names: &names,
             frozen_cycles: &mut frozen_cycles,
             memo: HashMap::new(),
             footprints: HashMap::new(),
             stack: Vec::new(),
             via_spill: 0,
-            work,
+            work: &mut work,
         };
         let next = collect_spills(&mut evaluation)?;
         if evaluation.work.exhausted {
             return Err("spreadsheet recalculation exceeds the work limit".into());
         }
         if next == spills {
-            let mut cells = BTreeMap::new();
-            for (&addr, input) in inputs {
+            let mut cells = vec![BTreeMap::new(); sheets.len()];
+            for &addr in entries.keys() {
+                let input = &sheets[addr.0].cells[&addr.1];
                 let mut cell = Cell {
                     input: Some(input.clone()),
                     value: Scalar::Empty,
@@ -568,13 +601,13 @@ pub(super) fn calculate(
                     Ok(Operand::Sequence(sequence)) if !spills.blocked.contains(&addr) => {
                         cell.value = sequence.value(0);
                         cell.spill_range =
-                            Some(sequence.range(addr).expect("validated spill").canonical());
+                            Some(sequence.range(addr.1).expect("validated spill").canonical());
                     }
                     Ok(Operand::Sequence(_)) => cell.error = Some(Error::Spill),
-                    Ok(Operand::Range(_)) => cell.error = Some(Error::Value),
+                    Ok(Operand::Range(..)) => cell.error = Some(Error::Value),
                     Err(error) => cell.error = Some(error),
                 }
-                cells.insert(addr, cell);
+                cells[addr.0].insert(addr.1, cell);
             }
             for (&addr, &anchor) in &spills.children {
                 let value = evaluation.read_cell(addr, 0);
@@ -582,13 +615,13 @@ pub(super) fn calculate(
                     Ok(value) => (value, None),
                     Err(error) => (Scalar::Empty, Some(error)),
                 };
-                cells.insert(
-                    addr,
+                cells[addr.0].insert(
+                    addr.1,
                     Cell {
                         input: None,
                         value,
                         error,
-                        spill_from: Some(anchor),
+                        spill_from: Some(anchor.1),
                         spill_range: None,
                     },
                 );
