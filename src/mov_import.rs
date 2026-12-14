@@ -132,6 +132,10 @@ impl Document {
                 audio.samples.count,
                 audio.samples.chunks.into_iter().map(|range| &bytes[range]),
             )?;
+            if frame_count > 1 {
+                // Imports keep independent sound when it does not align with the whole picture.
+                doc.link_mov_soundtrack_if_aligned(id, frame_count)?;
+            }
         }
         let metadata = serde_json::to_vec(&doc.view(false)).map_err(|error| error.to_string())?;
         if metadata.len() + doc.assets.field_bytes() + doc.audio_assets.field_bytes() + 256
@@ -411,6 +415,7 @@ mod tests {
             3
         );
         assert_eq!(state["audio"]["clips"][0]["id"], "soundtrack");
+        assert_eq!(state["audio"]["clips"][0]["linked_layer"], "footage");
         assert_eq!(state["audio"]["clips"][0]["start"], 0);
         let range = doc.video_audio_range(None, None).unwrap();
         assert_eq!(

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 77947893a9d4900392bdd84aeb3c0fd3631f7d471b7e2fd2416ab1dc40861427 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 193aa2bfd16da54776930003cb3cbfd170fe8da4be9fe66b74c4a0f2b98a54bd -->
 
 # Liris
 
@@ -581,7 +581,7 @@ MOV stores each frame as a JPEG. Quality ranges from 1 to 100 and defaults to 90
 
 ### Open a short QuickTime movie
 
-In Video choose **Open MOV**. Liris creates a new local project and embeds the decoded frames and sound. The original movie can then be moved. Multi-frame footage becomes one timed image sequence. A one-frame movie opens as a timed still. If present, the sound opens as a separate clip named `soundtrack` in Audio. Trimming the picture leaves the sound alone.
+In Video choose **Open MOV**. Liris creates a new local project and embeds the decoded frames and sound. The original movie can then be moved. Multi-frame footage becomes one timed image sequence. A one-frame movie opens as a timed still. If present, the sound opens as a clip named `soundtrack` in Audio. Liris links that clip to multi-frame footage when their full source durations match within one sample frame. Other soundtracks remain independent.
 
 ```sh
 liris video import review.json cut.mov --id take
@@ -594,6 +594,25 @@ liris video import picture.json - --format mov < silent.mov
 The image layer defaults to `video`. For a movie on standard input, specify `--format mov`. Standard input otherwise expects SVG.
 
 Use a self-contained, fixed-rate QuickTime file with one Motion JPEG video track and optional stereo 16-bit little-endian PCM at 44.1 or 48 kHz. H.264, AAC, edit lists, rotated footage and external media references are unsupported. Import accepts 1 to 128 frames, 72 million decoded pixels in total and files up to 32 MiB. Unique normalized images and the WAV asset each have a 16 MiB limit. The saved project must also fit in 32 MiB. For larger projects, export a shorter range or use a smaller artboard.
+
+### Keep sound with the picture
+
+Select an image sequence in Video and look under **Layer timing** for **Linked audio**. Trimming, moving, slipping, rolling or sliding the picture also changes its linked sound. A split creates a second linked pair. The new audio clip takes the new layer ID. The outside fades stay at the two ends. Undo restores both picture and sound together.
+
+Try this on the three-frame movie above. Unlinking keeps both clips in place. Linking checks the existing positions and the full source durations.
+
+```sh
+liris video unlink review.json take
+liris video link review.json take soundtrack
+liris video split-layer review.json take ending --frame 1
+liris video preview-edit review.json '{"op":"roll","left":"take","right":"ending","frames":1}'
+liris video roll review.json take ending --frames 1 --if-revision 3
+liris video inspect review.json
+```
+
+In the preview, `layers` uses video frames and `audio` gives each affected clip’s timeline start, source offset and length in sample frames. Inspect `audio.clips[].linked_layer` to find the current pairs. Use the preview revision when saving an edit.
+
+Choose **Unlink** before changing the frame rate, editing sound timing separately or deleting either member. Gain, mute and fades still work in Audio. A lock on either member protects timing for both. To link again, align the start, source offset and length to the picture and select the clip in **Linked audio**. A sequence accepts one matching clip. Linking never moves audio to fit.
 
 ## Inspect a mesh in Sculpt
 

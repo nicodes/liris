@@ -186,7 +186,8 @@ fn cut_preview_help() -> Value {
         "route":"POST [PROJECT_PREFIX]/preview-edit",
         "maximum_json_bytes":EDIT_LIMIT,
         "request":{"revision":"integer","change":{"op":"slip","id":"layer","frames":2}},
-        "scope":crate::video::cut_help()
+        "scope":crate::video::cut_help(),
+        "linked_clips":crate::video::link_help()
     })
 }
 
@@ -362,6 +363,11 @@ pub(super) fn help() -> Value {
             "maximum_upload_bytes":PNG_IMPORT_MAX_BYTES
         },
         "examples":["liris studio drawing.json", "liris studio drawing.json --port 4391 --title Drawing"]
+    });
+    help["linked_clips"] = json!({
+        "route":"POST [PROJECT_PREFIX]/apply",
+        "inspection":"GET [PROJECT_PREFIX]/state",
+        "scope":crate::video::link_help()
     });
     help["quicktime_export"] = quicktime_help();
     help["quicktime_import"] = json!({

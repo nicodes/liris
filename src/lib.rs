@@ -595,6 +595,13 @@ enum Change {
         new_id: String,
         frame: u32,
     },
+    Link {
+        id: String,
+        clip: String,
+    },
+    Unlink {
+        id: String,
+    },
     Slip {
         id: String,
         frames: i32,
@@ -687,6 +694,8 @@ impl Change {
             | Self::ClearSpan { id }
             | Self::MoveSpan { id, .. }
             | Self::SplitLayer { id, .. }
+            | Self::Link { id, .. }
+            | Self::Unlink { id }
             | Self::Slip { id, .. }
             | Self::Slide { id, .. } => Some(id),
             Self::AddText(_)
@@ -1188,6 +1197,9 @@ impl Document {
             }
             Change::Delete { id } => {
                 self.require_root_layer(&id, "delete")?;
+                if self.has_linked_audio(&id) {
+                    return Err(format!("layer {id:?} has linked audio; unlink it first"));
+                }
                 let index = self.unlocked_index(&id)?;
                 self.layers.remove(index);
                 if self.selection.as_deref() == Some(&id) {
@@ -1337,6 +1349,8 @@ impl Document {
             Change::ClearSpan { id } => self.clear_span(&id)?,
             Change::MoveSpan { id, start } => self.move_span(&id, start)?,
             Change::SplitLayer { id, new_id, frame } => self.split_layer(&id, new_id, frame)?,
+            Change::Link { id, clip } => self.link_audio(&id, &clip)?,
+            Change::Unlink { id } => self.unlink_audio(&id)?,
             Change::Slip { .. } | Change::Roll { .. } | Change::Slide { .. } => {
                 self.apply_cut(&change)?
             }

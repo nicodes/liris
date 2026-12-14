@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{LayerSpan, Timeline, layer_sequence};
-use crate::{Change, Document, groups::Hierarchy};
+use crate::{Change, Document, audio::LinkedAudioEdit, groups::Hierarchy};
 
 #[derive(Clone, Copy, Serialize)]
 struct CutPosition {
@@ -14,7 +14,6 @@ struct CutPosition {
 
 #[derive(Serialize)]
 struct LayerCut {
-    id: String,
     before: CutPosition,
     after: CutPosition,
     #[serde(skip)]
@@ -32,6 +31,8 @@ struct CutPlan {
     min_frames: i32,
     max_frames: i32,
     layers: Vec<LayerCut>,
+    #[serde(skip)]
+    audio: Vec<LinkedAudioEdit>,
 }
 
 struct Track<'a> {
@@ -55,7 +56,6 @@ impl Track<'_> {
 
     fn edit(&self, start: i64, end: i64, origin: i64, shift_keys: bool) -> LayerCut {
         LayerCut {
-            id: self.id.to_owned(),
             before: Self::position(self.start, self.end, self.origin),
             after: Self::position(start, end, origin),
             index: self.index,
@@ -96,6 +96,7 @@ impl Delta {
             min_frames: self.min,
             max_frames: self.max,
             layers,
+            audio: Vec::new(),
         }
     }
 
@@ -109,7 +110,19 @@ impl Document {
     pub fn preview_edit(&self, change: Value) -> Result<Value, String> {
         let change = Change::deserialize(change).map_err(|error| error.to_string())?;
         let plan = self.plan_cut(&change)?;
-        serde_json::to_value(plan).map_err(|error| error.to_string())
+        let mut preview = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
+        for (index, edit) in plan.layers.iter().enumerate() {
+            preview["layers"][index]["id"] = Value::String(self.layers[edit.index].id.clone());
+        }
+        if !plan.audio.is_empty() {
+            preview["audio"] = Value::Array(
+                plan.audio
+                    .iter()
+                    .map(|edit| self.linked_audio_preview(edit))
+                    .collect(),
+            );
+        }
+        Ok(preview)
     }
 
     pub(crate) fn apply_cut(&mut self, change: &Change) -> Result<(), String> {
@@ -132,6 +145,9 @@ impl Document {
                     key.frame = (i64::from(key.frame) + i64::from(plan.applied_frames)) as u32;
                 }
             }
+        }
+        for audio in plan.audio {
+            self.apply_linked_audio(Some(audio));
         }
         Ok(())
     }
@@ -181,31 +197,24 @@ impl Document {
             .collect::<Result<Vec<_>, _>>()?;
         self.check_cut_tracks(&tracks)?;
         match tracks.as_slice() {
-            [track] => {
-                let delta = Delta::new(
-                    requested,
-                    track.origin - track.start,
-                    track.source_end - track.end,
-                )?;
-                Ok(delta.plan(vec![track.edit(
-                    track.start,
-                    track.end,
-                    track.origin - delta.frames(),
-                    false,
-                )]))
-            }
-            [left, right] => {
-                let delta = Delta::new(
-                    requested,
-                    (left.start + 1 - left.end).max(right.origin - right.start),
-                    (left.source_end - left.end).min(right.end - 1 - right.start),
-                )?;
-                let cut = left.end + delta.frames();
-                Ok(delta.plan(vec![
-                    left.edit(left.start, cut, left.origin, false),
-                    right.edit(cut, right.end, right.origin, false),
-                ]))
-            }
+            [track] => self.plan_paired_cut(
+                requested,
+                track.origin - track.start,
+                track.source_end - track.end,
+                |delta| vec![track.edit(track.start, track.end, track.origin - delta, false)],
+            ),
+            [left, right] => self.plan_paired_cut(
+                requested,
+                (left.start + 1 - left.end).max(right.origin - right.start),
+                (left.source_end - left.end).min(right.end - 1 - right.start),
+                |delta| {
+                    let cut = left.end + delta;
+                    vec![
+                        left.edit(left.start, cut, left.origin, false),
+                        right.edit(cut, right.end, right.origin, false),
+                    ]
+                },
+            ),
             [left, middle, right] => {
                 let mut min = (left.start + 1 - middle.start).max(right.origin - middle.end);
                 let mut max = (left.source_end - middle.start).min(right.end - 1 - middle.end);
@@ -215,17 +224,63 @@ impl Document {
                     max = max.min(i64::from(timeline.frames) - 1 - i64::from(last.frame));
                 }
                 // The unchanged outer neighbors bound the middle to the timeline.
-                let delta = Delta::new(requested, min, max)?;
-                let start = middle.start + delta.frames();
-                let end = middle.end + delta.frames();
-                Ok(delta.plan(vec![
-                    left.edit(left.start, start, left.origin, false),
-                    middle.edit(start, end, middle.origin + delta.frames(), true),
-                    right.edit(end, right.end, right.origin, false),
-                ]))
+                self.plan_paired_cut(requested, min, max, |delta| {
+                    let start = middle.start + delta;
+                    let end = middle.end + delta;
+                    vec![
+                        left.edit(left.start, start, left.origin, false),
+                        middle.edit(start, end, middle.origin + delta, true),
+                        right.edit(end, right.end, right.origin, false),
+                    ]
+                })
             }
             _ => unreachable!("only the three supported edit shapes produce tracks"),
         }
+    }
+
+    fn plan_paired_cut(
+        &self,
+        requested: i32,
+        min: i64,
+        max: i64,
+        layers_at: impl Fn(i64) -> Vec<LayerCut>,
+    ) -> Result<CutPlan, String> {
+        let limits = Delta::new(requested, min, max)?;
+        let initial = layers_at(0);
+        let current_audio = self.plan_cut_audio(&initial)?;
+        if current_audio.is_empty() {
+            return Ok(limits.plan(layers_at(limits.frames())));
+        }
+        // Each cut is already bounded by the source sequence length. Preserve
+        // the contiguous run of legal paired positions around the current cut.
+        let mut paired_min = 0;
+        while paired_min > min && self.plan_cut_audio(&layers_at(paired_min - 1)).is_ok() {
+            paired_min -= 1;
+        }
+        let mut paired_max = 0;
+        while paired_max < max && self.plan_cut_audio(&layers_at(paired_max + 1)).is_ok() {
+            paired_max += 1;
+        }
+        let delta = Delta::new(requested, paired_min, paired_max)?;
+        let mut plan = delta.plan(layers_at(delta.frames()));
+        plan.audio = self.plan_cut_audio(&plan.layers)?;
+        Ok(plan)
+    }
+
+    fn plan_cut_audio(&self, layers: &[LayerCut]) -> Result<Vec<LinkedAudioEdit>, String> {
+        let mut result = Vec::new();
+        for edit in layers {
+            let span = LayerSpan {
+                start: edit.after.start,
+                end: edit.after.end,
+            };
+            if let Some(audio) =
+                self.plan_linked_audio(edit.index, Some(span), Some(edit.origin))?
+            {
+                result.push(audio);
+            }
+        }
+        Ok(result)
     }
 
     fn check_cut_tracks(&self, tracks: &[Track<'_>]) -> Result<(), String> {

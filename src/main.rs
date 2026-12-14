@@ -827,6 +827,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID DIRECTORY [--start N] [--x X] [--y Y]",
             "scene.json walk walk-frames --start 12 --x 16 --y 24".into(),
         ),
+        "link" => (
+            vec![argument("layer", "layer-id", true), argument("clip", "clip-id", true)],
+            vec![],
+            "LAYER CLIP",
+            "scene.json video soundtrack".into(),
+        ),
+        "unlink" => (
+            vec![argument("layer", "layer-id", true)],
+            vec![],
+            "LAYER",
+            "scene.json video".into(),
+        ),
         "slip" => (
             vec![layer()],
             vec![option("frames","signed-frame-delta",true)],
@@ -1650,6 +1662,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["revision_behavior"] =
                 json!("Places and selects one layer in one undoable edit.");
         }
+        "link" | "unlink" => {
+            let link = video::link_help();
+            description["batch_example"] = json!([link[verb]]);
+            description["selection_alias"] = json!("@selection");
+        }
         "slip" | "roll" | "slide" | "preview-edit" => {
             let cut = video::cut_help();
             if verb == "preview-edit" {
@@ -1854,6 +1871,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "clear_span",
                 "move_span",
                 "split_layer",
+                "link",
+                "unlink",
                 "slip",
                 "roll",
                 "slide",
@@ -1883,6 +1902,31 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 serde_json::from_str::<Value>(batch_example(workspace)).unwrap();
         }
         _ => {}
+    }
+    if (workspace == Workspace::Video && verb == "import")
+        || matches!(
+            verb,
+            "link"
+                | "unlink"
+                | "set-timeline"
+                | "set-span"
+                | "clear-span"
+                | "move-span"
+                | "split-layer"
+                | "slip"
+                | "roll"
+                | "slide"
+                | "preview-edit"
+                | "delete"
+                | "move-clip"
+                | "trim-clip"
+                | "split-clip"
+                | "remove-clip"
+        )
+        || (matches!(workspace, Workspace::Video | Workspace::Audio)
+            && matches!(verb, "inspect" | "apply"))
+    {
+        description["linked_clips"] = video::link_help();
     }
     Ok(description)
 }
@@ -1953,6 +1997,7 @@ fn help(workspace: Workspace) -> Value {
     if workspace == Workspace::Video {
         help["image_sequence"] = video::sequence::help();
         help["cut_edit"] = video::cut_help();
+        help["linked_clips"] = video::link_help();
         help["quicktime"] = video::quicktime::help();
         help["quicktime_import"] = video::movie_import::help();
         help["sound_options"] = json!(
@@ -2281,6 +2326,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("set-timeline", flags) => props(flags)?,
         ("set-span" | "clear-span" | "move-span" | "split-layer", _) => video::span_edit(op, a)?,
         ("slip" | "roll" | "slide", _) => video::cut_edit(op, a)?,
+        ("link" | "unlink", _) => video::link_edit(op, a)?,
         ("set-key" | "remove-key", [id, flags @ ..]) => {
             let mut properties = props(flags)?;
             if op == "set-key" {

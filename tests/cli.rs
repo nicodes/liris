@@ -9757,3 +9757,115 @@ fn video_imports_quicktime_from_file_and_stream_and_preserves_svg() {
         "mark"
     );
 }
+
+#[test]
+fn video_linked_clips_follow_edits_and_reject_independent_changes() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "24", "--height", "16"]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[{"op":"create","id":"badge","kind":"rectangle","x":1,"y":1,"width":8,"height":6,"fill":"#4499bb"},
+        {"op":"set_timeline","fps":12,"frames":3}]"##,
+    ]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", PROJECT, "tone", "tone.wav", "--start", "0"],
+    );
+    video(&["render", PROJECT, "source.mov"]);
+    let linked = "linked.json";
+    video(&["import", linked, "source.mov"]);
+    let describe = video(&["describe", "link"]);
+    assert_eq!(
+        describe["batch_example"][0],
+        json!({"op":"link","id":"video","clip":"soundtrack"})
+    );
+    assert_eq!(describe["options"][0]["name"], "--if-revision");
+    let initial = video(&["inspect", linked]);
+    assert_eq!(initial["audio"]["clips"][0]["linked_layer"], "video");
+
+    let path = workspace.0.join(linked);
+    let initial_bytes = fs::read(&path).unwrap();
+    workspace.workspace_fails("video", &["unlink", linked, "video", "--if-revision", "1"]);
+    workspace.workspace_fails("video", &["delete", linked, "video"]);
+    workspace.workspace_fails(
+        "audio",
+        &["move-clip", linked, "soundtrack", "--start", "1"],
+    );
+    workspace.workspace_fails(
+        "video",
+        &["set-timeline", linked, "--fps", "24", "--frames", "3"],
+    );
+    workspace.workspace_fails(
+        "video",
+        &[
+            "apply",
+            linked,
+            r#"[{"op":"unlink","id":"video"},{"op":"link","id":"video","clip":"missing"}]"#,
+        ],
+    );
+    assert_eq!(fs::read(&path).unwrap(), initial_bytes);
+
+    video(&["select", linked, "video"]);
+    video(&["unlink", linked, "@selection", "--if-revision", "1"]);
+    assert!(
+        video(&["inspect", linked])["audio"]["clips"][0]
+            .get("linked_layer")
+            .is_none()
+    );
+    video(&[
+        "link",
+        linked,
+        "@selection",
+        "soundtrack",
+        "--if-revision",
+        "2",
+    ]);
+    video(&[
+        "split-layer",
+        linked,
+        "video",
+        "tail",
+        "--frame",
+        "1",
+        "--if-revision",
+        "3",
+    ]);
+    let split = video(&["inspect", linked]);
+    assert_eq!(split["revision"], 4);
+    assert_eq!(split["layers"][1]["id"], "tail");
+    let clips = split["audio"]["clips"].as_array().unwrap();
+    assert_eq!(clips[0]["linked_layer"], "video");
+    let tail = clips.iter().find(|clip| clip["id"] == "tail").unwrap();
+    assert_eq!(tail["linked_layer"], "tail");
+    assert_eq!(tail["start"], 4_000);
+    assert_eq!(tail["offset"], 4_000);
+    video(&["undo", linked]);
+    assert_eq!(
+        video(&["inspect", linked])["audio"]["clips"],
+        initial["audio"]["clips"]
+    );
+    workspace.workspace_ok(
+        "audio",
+        &[
+            "set-clip",
+            linked,
+            "soundtrack",
+            "--gain-db",
+            "-6",
+            "--locked",
+            "true",
+        ],
+    );
+    let locked_bytes = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "video",
+        &["set-span", linked, "video", "--start", "1", "--end", "3"],
+    );
+    assert_eq!(fs::read(&path).unwrap(), locked_bytes);
+    let mixed = video(&["inspect", linked]);
+    assert_eq!(mixed["audio"]["clips"][0]["gain_db"], -6.0);
+    assert_eq!(mixed["audio"]["clips"][0]["linked_layer"], "video");
+}

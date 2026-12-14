@@ -483,7 +483,7 @@ impl Document {
         if from > to {
             return Err("video audio range must start at or before its last frame".into());
         }
-        let boundary = |frame| (f64::from(frame) * f64::from(sample_rate) / timeline.fps).floor();
+        let boundary = |frame| frame_sample(i64::from(frame), sample_rate, timeline.fps).floor();
         let end = boundary(to + 1);
         if end > f64::from(AUDIO_MAX_END) {
             return Err(format!(
@@ -506,6 +506,15 @@ impl Document {
 
     pub(super) fn set_timeline(&mut self, timeline: Timeline) -> Result<(), String> {
         timeline.validate()?;
+        if self
+            .timeline
+            .is_some_and(|previous| previous.fps != timeline.fps)
+            && self.has_audio_links()
+        {
+            return Err(
+                "cannot change timeline frame rate while audio is linked to picture".into(),
+            );
+        }
         for layer in &self.layers {
             if let Some(span) = layer.span {
                 span.validate(timeline).map_err(|error| {
@@ -534,7 +543,9 @@ impl Document {
         if let Some(sequence) = layer_sequence(&self.layers[index]) {
             sequence.contains(span)?;
         }
+        let edit = self.plan_linked_audio(index, Some(span), None)?;
         self.layers[index].span = Some(span);
+        self.apply_linked_audio(edit);
         Ok(())
     }
 
@@ -553,14 +564,16 @@ impl Document {
         } else {
             None
         };
+        let edit = self.plan_linked_audio(index, span, None)?;
         self.layers[index].span = span;
+        self.apply_linked_audio(edit);
         Ok(())
     }
 
     pub(super) fn move_span(&mut self, id: &str, start: u32) -> Result<(), String> {
         let index = self.unlocked_index(id)?;
         let timeline = self.require_timeline()?;
-        let layer = &mut self.layers[index];
+        let layer = &self.layers[index];
         let span = effective_span(layer, timeline);
         let duration = span.end - span.start;
         let end = start
@@ -578,22 +591,32 @@ impl Document {
                 ));
             }
         }
-        if delta != 0 {
-            if let Some(sequence) = layer
-                .raster
-                .as_mut()
-                .and_then(|raster| raster.sequence.as_mut())
-            {
-                sequence.start = sequence
+        let origin = layer_sequence(layer)
+            .map(|sequence| {
+                sequence
                     .start
                     .checked_add(delta)
-                    .ok_or("sequence source start overflows")?;
+                    .ok_or("sequence source start overflows")
+            })
+            .transpose()?;
+        let edit = self.plan_linked_audio(index, Some(moved), origin)?;
+        if delta != 0 {
+            let layer = &mut self.layers[index];
+            if let (Some(origin), Some(sequence)) = (
+                origin,
+                layer
+                    .raster
+                    .as_mut()
+                    .and_then(|raster| raster.sequence.as_mut()),
+            ) {
+                sequence.start = origin;
             }
             for key in &mut layer.keyframes {
                 key.frame = (i64::from(key.frame) + delta) as u32;
             }
             layer.span = Some(moved);
         }
+        self.apply_linked_audio(edit);
         Ok(())
     }
 
@@ -620,6 +643,7 @@ impl Document {
         });
         right.id = new_id.clone();
         self.append(right)?;
+        self.split_linked_audio(index, frame, &new_id)?;
         self.layers[index].span = Some(LayerSpan {
             start: span.start,
             end: frame,
@@ -723,7 +747,7 @@ impl Document {
                 previous = Some(key.frame);
             }
         }
-        Ok(())
+        self.validate_audio_links()
     }
 
     /// Evaluates the zero-based frame of an explicit timeline.
@@ -812,6 +836,10 @@ impl Document {
         evaluated.validate()?;
         Ok((evaluated, motions))
     }
+}
+
+pub(crate) fn frame_sample(frame: i64, sample_rate: u32, fps: f64) -> f64 {
+    (frame as f64) * f64::from(sample_rate) / fps
 }
 
 fn layer_sequence(layer: &Layer) -> Option<&crate::raster::Sequence> {

@@ -24,6 +24,8 @@ pub(super) const VERBS: &[&str] = &[
     "set-timeline",
     "set-key",
     "place-sequence",
+    "link",
+    "unlink",
     "slip",
     "roll",
     "slide",
@@ -115,6 +117,31 @@ pub(super) fn apply_ease_shorthand(properties: &mut Value) -> Result<()> {
         .collect();
     fields.insert("easing".into(), Value::Object(per_channel));
     Ok(())
+}
+
+pub(super) fn link_help() -> Value {
+    json!({
+        "pair":"Link one timed raster sequence to one audio clip. Full source duration must match within one audio sample frame, and the clip start, offset and length must align with the active picture span. Matching multi-frame MOV footage and PCM soundtracks link on import.",
+        "state":"Inspect audio.clips[].linked_layer for the sequence layer ID.",
+        "timing":"Layer span and cut edits update paired audio together. Splitting creates a linked clip named after the new layer.",
+        "guard":"Unlink before changing the project's frame rate, moving, trimming or splitting the audio clip on its own, or deleting either member. Mixing controls and locking remain available.",
+        "link":{"op":"link","id":"video","clip":"soundtrack"},
+        "unlink":{"op":"unlink","id":"video"},
+        "selection_alias":"@selection",
+        "preview_audio":{
+            "behavior":"Cut previews include audio ranges when a paired clip is affected. All numeric range fields are sample frames.",
+            "example":{"audio":[{"id":"soundtrack","linked_layer":"video","before":{"start":4000,"offset":4000,"length":8000},"after":{"start":4000,"offset":0,"length":8000}}]}
+        }
+    })
+}
+
+pub(super) fn link_edit(verb: &str, args: &[String]) -> Result<Value> {
+    match (verb, args) {
+        ("link", [id, clip]) => Ok(json!({"id":id,"clip":clip})),
+        ("unlink", [id]) => Ok(json!({"id":id})),
+        ("link", _) => Err("Expected liris video link PROJECT LAYER CLIP".into()),
+        _ => Err("Expected liris video unlink PROJECT LAYER".into()),
+    }
 }
 
 pub(super) fn span_help() -> Value {

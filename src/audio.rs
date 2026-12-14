@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use super::{Document, valid_layer_id};
 
 mod fade;
+mod linked;
+pub(crate) use linked::LinkedAudioEdit;
 mod pool;
 mod wav;
 
@@ -48,6 +50,12 @@ struct Clip {
     gain_db: f64,
     muted: bool,
     locked: bool,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    linked_layer: Option<String>,
     #[serde(
         default,
         deserialize_with = "super::present",
@@ -112,6 +120,16 @@ impl Clip {
 
     fn end(&self) -> u32 {
         self.start + self.length
+    }
+
+    fn require_unlinked(&self) -> Result<(), String> {
+        if let Some(layer) = &self.linked_layer {
+            return Err(format!(
+                "audio clip {:?} is linked to layer {layer:?}; unlink it first",
+                self.id
+            ));
+        }
+        Ok(())
     }
 
     fn require_unlocked(&self) -> Result<(), String> {
@@ -183,6 +201,7 @@ impl WavPlacement {
             gain_db: 0.0,
             muted: false,
             locked: false,
+            linked_layer: None,
             fade_in: None,
             fade_out: None,
         };
@@ -280,6 +299,7 @@ impl Document {
     pub(super) fn move_clip(&mut self, id: &str, start: u32) -> Result<(), String> {
         let clip = self.clip_mut(id)?;
         clip.require_unlocked()?;
+        clip.require_unlinked()?;
         clip.start = start;
         clip.validate()
     }
@@ -287,6 +307,7 @@ impl Document {
     pub(super) fn trim_clip(&mut self, id: &str, start: u32, end: u32) -> Result<(), String> {
         let clip = self.clip_mut(id)?;
         clip.require_unlocked()?;
+        clip.require_unlinked()?;
         let length = end
             .checked_sub(start)
             .filter(|length| *length != 0)
@@ -326,6 +347,7 @@ impl Document {
         let index = audio.clip_index(id)?;
         let left = &audio.clips[index];
         left.require_unlocked()?;
+        left.require_unlinked()?;
         validate_id(&new_id)?;
         if audio.clips.iter().any(|clip| clip.id == new_id) {
             return Err(format!("duplicate audio clip ID {new_id:?}"));
@@ -382,6 +404,7 @@ impl Document {
         let audio = self.audio_mut()?;
         let index = audio.clip_index(id)?;
         audio.clips[index].require_unlocked()?;
+        audio.clips[index].require_unlinked()?;
         audio.clips.remove(index);
         Ok(())
     }

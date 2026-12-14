@@ -1232,3 +1232,18 @@ dialog button{background:#ffffff0d}
 .video-media-actions button{white-space:nowrap}
 #video-import-status{font-size:11px;line-height:1.45;overflow-wrap:anywhere;padding:5px 0}
 #video-import-status.error{color:#ffd0d7}
+
+.video-link-panel{display:grid;gap:4px;background:#2c2537;border:1px solid #514460;border-radius:6px;padding:7px;margin:7px 0 10px}
+.video-link-heading,.video-link-row{display:flex;align-items:center;justify-content:space-between;gap:5px;min-width:0}
+.video-link-panel p{margin:0;overflow-wrap:anywhere}
+.video-link-panel button,.audio-linked-status button{background:#3f3450;color:#f4e8fd;border-radius:4px;padding:4px 6px;font-size:11px}
+.video-link-panel button:disabled{opacity:.48}
+.video-link-row select{width:100%;min-width:0;padding:4px;background:#1b1821;color:var(--ink);
+  border:1px solid #51465c;border-radius:4px;font:11px system-ui,sans-serif}
+#video-link-error{color:#ffd0d7}
+.audio-linked-status{border-left:2px solid #9e83bf;padding:5px 7px;margin-top:9px;overflow-wrap:anywhere}
+.audio-linked-status strong{font-size:11px}
+.audio-linked-status p{margin:3px 0 6px;font-size:11px;line-height:1.4}
+.video-cut-audio{margin-top:6px;font-size:11px;color:#ded0ec}
+.video-cut-audio summary{padding:4px 0;cursor:pointer}
+.video-cut-audio .video-cut-ranges{margin-top:3px}

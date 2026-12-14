@@ -5205,3 +5205,75 @@ fn studio_imports_quicktime_as_a_new_project_and_rejects_bad_uploads() {
         .assert_status(200);
     assert_eq!(fs::read(&studio.project).unwrap(), persisted);
 }
+
+#[test]
+fn studio_linked_clips_follow_span_edits_and_revision_guards() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","kind":"rectangle","id":"badge","x":1,"y":2,"width":8,"height":6,"fill":"#2244aa"},
+        {"op":"set_timeline","fps":12,"frames":3}
+    ]})).assert_status(200);
+    studio
+        .post_wav(
+            "/place-wav?id=tone&revision=1&start=0",
+            "tone.wav",
+            &support::pulse_wav(2, 48_000),
+        )
+        .assert_status(200);
+    let movie = studio.get("/export.mov?revision=2");
+    movie.assert_status(200);
+    let imported = studio.raw(&format!(
+        "POST /import-mov HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: video/quicktime\r\nContent-Length: {1}\r\nX-Liris-Filename: Linked.mov\r\n\r\n",
+        studio.authority, movie.body.len()),
+        &movie.body);
+    imported.assert_status(201);
+    let info = imported.json();
+    let url = info["url"].as_str().unwrap();
+    let read = || studio.get(&format!("{url}state")).json();
+    let initial = read();
+    assert_eq!(initial["audio"]["clips"][0]["linked_layer"], "video");
+    assert_eq!(initial["audio"]["clips"][0]["length"], 12_000);
+    let apply = |revision: u32, changes: Value| {
+        studio.post(
+            &format!("{url}apply"),
+            json!({"revision":revision,"changes":changes}),
+        )
+    };
+    apply(0, json!([{"op":"set_span","id":"video","start":1,"end":3}])).assert_status(200);
+    let trimmed = read();
+    assert_eq!(trimmed["audio"]["clips"][0]["start"], 4_000);
+    assert_eq!(trimmed["audio"]["clips"][0]["offset"], 4_000);
+    let preview = studio.post(
+        &format!("{url}preview-edit"),
+        json!({"revision":1,"change":{"op":"slip","id":"video","frames":-1}}),
+    );
+    preview.assert_status(200);
+    let delta = preview.json();
+    assert_eq!(delta["applied_frames"], -1);
+    assert_eq!(
+        delta["audio"][0],
+        json!({
+            "id":"soundtrack",
+            "linked_layer":"video",
+            "before":{"start":4000,"offset":4000,"length":8000},
+            "after":{"start":4000,"offset":0,"length":8000}
+        })
+    );
+    assert_eq!(read(), trimmed);
+    apply(0, json!([{"op":"unlink","id":"video"}])).assert_status(409);
+    apply(
+        1,
+        json!([{"op":"unlink","id":"video"},{"op":"link","id":"video","clip":"missing"}]),
+    )
+    .assert_status(422);
+    assert_eq!(read(), trimmed);
+    apply(
+        1,
+        json!([{"op":"unlink","id":"video"},{"op":"link","id":"video","clip":"soundtrack"}]),
+    )
+    .assert_status(200);
+    apply(2, json!([{"op":"clear_span","id":"video"}])).assert_status(200);
+    assert_eq!(read()["audio"]["clips"], initial["audio"]["clips"]);
+}
