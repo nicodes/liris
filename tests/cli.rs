@@ -12652,3 +12652,130 @@ fn photo_mask_feather_cli_reads_preserved_assets_and_bakes_current_edge() {
     assert_eq!(mask(), painted);
     assert_eq!(render(), edited);
 }
+
+#[test]
+fn audio_aiff_bounce_and_input_autodetection_roundtrip_pcm_and_float() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let wav = support::pulse_wav(2, 48_000);
+    fs::write(workspace.0.join("tone.wav"), &wav).unwrap();
+    audio(&["import", PROJECT, "tone.wav"]);
+    let describe = audio(&["describe", "bounce"]);
+    assert_eq!(describe["aiff"]["maximum_output_bytes"], 32 * 1024 * 1024);
+    assert_eq!(
+        describe["aiff"]["maximum_output_sample_frames_by_bit_depth"]["16"],
+        (32 * 1024 * 1024 - 54) / 4
+    );
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let emit = |format, depth| {
+        let output = workspace
+            .workspace_command(
+                "audio",
+                &[
+                    "bounce",
+                    PROJECT,
+                    "-",
+                    "--format",
+                    format,
+                    "--bit-depth",
+                    depth,
+                    "--start",
+                    "0",
+                    "--end",
+                    "3",
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let report = audio(&["bounce", PROJECT, "Mix.AIF", "--end", "3"]);
+    assert_eq!(report["format"], "aiff");
+    let classic = fs::read(workspace.0.join("Mix.AIF")).unwrap();
+    assert_eq!(classic, emit("aiff", "16"));
+    assert_eq!(&classic[..4], b"FORM");
+    assert_eq!(&classic[8..12], b"AIFF");
+    assert_eq!(classic.len(), 54 + 3 * 4);
+    assert_eq!(&classic[54..58], &[0x20, 0x00, 0xf0, 0x00]);
+    let pcm24 = emit("aiff", "24");
+    assert_eq!(&pcm24[8..12], b"AIFF");
+    assert_eq!(pcm24.len(), 54 + 3 * 6);
+    assert_eq!(&pcm24[54..60], &[0x20, 0, 0, 0xf0, 0, 0]);
+    let float = emit("aiff", "32f");
+    assert_eq!(&float[8..12], b"AIFC");
+    assert_eq!(float.len(), 84 + 3 * 8);
+    assert!(float[..84].windows(4).any(|tag| tag == b"fl32"));
+    assert_eq!(&float[84..88], &0.25_f32.to_be_bytes());
+
+    let default = workspace
+        .workspace_command("audio", &["bounce", PROJECT, "-", "--end", "3"])
+        .output()
+        .unwrap();
+    assert_eq!(default.stdout, emit("wav", "16"));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    for args in [
+        &["bounce", PROJECT, "Mix.AIF", "--end", "3"][..],
+        &["bounce", PROJECT, "invalid.aiff", "--format", "flac"],
+        &[
+            "bounce",
+            PROJECT,
+            "invalid.aiff",
+            "--format",
+            "aiff",
+            "--format",
+            "wav",
+        ],
+        &["bounce", PROJECT, "invalid.aiff", "--end", "8388597"],
+    ] {
+        workspace.workspace_fails("audio", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    assert!(!workspace.0.join("invalid.aiff").exists());
+    assert_eq!(fs::read(workspace.0.join("Mix.AIF")).unwrap(), classic);
+
+    fs::write(workspace.0.join("misnamed.wav"), &classic).unwrap();
+    audio(&["import", "new.json", "misnamed.wav", "--id", "piano"]);
+    let clip = audio(&["inspect", "new.json", "piano"]);
+    assert_eq!(clip["length"], 3);
+    let bounced = workspace
+        .workspace_command("audio", &["bounce", "new.json", "-"])
+        .output()
+        .unwrap();
+    assert!(bounced.status.success());
+    assert_eq!(bounced.stdout, default.stdout);
+    let mut input = workspace
+        .workspace_command(
+            "audio",
+            &[
+                "place",
+                "new.json",
+                "tail",
+                "-",
+                "--start",
+                "3",
+                "--if-revision",
+                "0",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    input.stdin.take().unwrap().write_all(&float).unwrap();
+    let saved = input.wait_with_output().unwrap();
+    assert!(
+        saved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    let tail = audio(&["inspect", "new.json", "tail"]);
+    assert_eq!(tail["start"], 3);
+    assert_eq!(tail["bit_depth"], "32f");
+}

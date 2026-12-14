@@ -453,20 +453,20 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "drawing.json --width 192.5 --height 96.25".into(),
         ),
         "import" if workspace == Workspace::Audio => (
-            vec![argument("source", "wav-file-or-stdin", true)],
+            vec![argument("source", "wav-aiff-file-or-stdin", true)],
             vec![
                 json!({"name":"--id","type":"new-clip-id","required":false,"default":audio::DEFAULT_ID}),
             ],
-            "SOURCE.wav|- [--id ID]",
+            "SOURCE.wav|SOURCE.aiff|- [--id ID]",
             "sound.json voice.wav --id voice".into(),
         ),
         "place" if workspace == Workspace::Audio => (
             vec![
                 argument("id", "new-clip-id", true),
-                argument("source", "wav-file-or-stdin", true),
+                argument("source", "wav-aiff-file-or-stdin", true),
             ],
             vec![sample("start", true)],
-            "ID SOURCE.wav|- --start N",
+            "ID SOURCE.wav|SOURCE.aiff|- --start N",
             "sound.json voice voice.wav --start 4800".into(),
         ),
         "move-clip" => (
@@ -519,13 +519,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "scene.json sound.wav --from 6 --to 9".into(),
         ),
         "bounce" => (
-            vec![argument("output", "wav-file-or-stdout", true)],
+            vec![argument("output", "wav-aiff-file-or-stdout", true)],
             vec![
                 sample("start", false),
                 sample("end", false),
                 audio::depth_option(),
+                json!({"name":"--format","type":"enum","values":["wav","aiff"],"required":false}),
             ],
-            "OUTPUT.wav|- [--start N] [--end N] [--bit-depth 16|24|32f]",
+            "OUTPUT.wav|OUTPUT.aiff|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff]",
             "sound.json mix.wav --start 3600 --end 12000".into(),
         ),
         "import" if workspace == Workspace::Photo => (
@@ -1704,8 +1705,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "import" | "place" if workspace == Workspace::Audio => {
             description["format"] = json!(
-                "Mono or stereo signed PCM16, signed PCM24, or IEEE float32 WAV at 44.1 or 48 kHz"
+                "Mono or stereo signed PCM16, signed PCM24, or IEEE float32 WAV or AIFF/AIFF-C at 44.1 or 48 kHz"
             );
+            description["aiff"] = audio::aiff_help();
             description["limits"] = json!({
                 "maximum_input_bytes": WAV_IMPORT_MAX_BYTES,
                 "maximum_endpoint": AUDIO_MAX_END,
@@ -1775,8 +1777,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["limits"] = json!({"maximum_sample_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES, "maximum_output_sample_frames_by_bit_depth":audio::depth_frame_limits()});
         }
         "bounce" => {
+            description["aiff"] = audio::aiff_help();
             description["behavior"] = json!(
-                "Mixes clips into stereo WAV. Range boundaries are integer sample frames with an inclusive start and exclusive end. Defaults are zero and the last clip end. Explicit ranges may include tail silence. Use - for WAV bytes on stdout."
+                "Mixes clips into stereo WAV or AIFF. Range boundaries are integer sample frames with an inclusive start and exclusive end. Defaults are zero and the last clip end. Explicit ranges may include tail silence. Use - for raw bytes on stdout."
             );
             description["limits"] = json!({"maximum_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES, "maximum_output_sample_frames_by_bit_depth":audio::depth_frame_limits()});
         }
@@ -2311,7 +2314,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Audio {
         help["audio_options"] = json!(
-            "Use integer sample frames, with inclusive start and exclusive end. Imported WAV assets stay embedded. Use split-clip and fade-clip for clip boundaries and fades. Bounce mixes to stereo WAV with --bit-depth 16, 24 or 32f."
+            "Use integer sample frames, with inclusive start and exclusive end. Imported audio stays embedded as WAV. Use split-clip and fade-clip for clip boundaries and fades. Bounce mixes to stereo WAV or AIFF with --bit-depth 16, 24 or 32f."
         );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else {

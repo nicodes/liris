@@ -1557,3 +1557,7 @@ dialog button{background:#ffffff0d}
 #photo-mask-feather-slider{width:100%;min-width:0;margin:0;accent-color:var(--primary);height:24px}
 #photo-mask-feather{width:59px;background:var(--input);color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:4px 5px;font:inherit}
 #photo-mask-feather::-webkit-inner-spin-button{appearance:none}
+
+.audio-file-formats{font-size:10px;line-height:1.3}
+#audio-bounce-format-note{margin:0;font-size:11px}
+#audio-bounce-download{font-size:11px;gap:5px}

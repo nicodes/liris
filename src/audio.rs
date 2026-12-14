@@ -1,3 +1,5 @@
+mod aiff;
+pub use aiff::AIFF_IMPORT_MAX_BYTES;
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
@@ -179,7 +181,23 @@ impl Audio {
     }
 }
 
-/// Prepared WAV clip placement. Created by `ProjectEdit::place_wav`.
+#[derive(Clone, Copy)]
+enum AudioContainer {
+    Wav,
+    Aiff,
+}
+
+impl AudioContainer {
+    fn detect(bytes: &[u8]) -> Result<Self, String> {
+        match (bytes.get(..4), bytes.get(8..12)) {
+            (Some(b"RIFF"), Some(b"WAVE")) => Ok(Self::Wav),
+            (Some(b"FORM"), Some(b"AIFF" | b"AIFC")) => Ok(Self::Aiff),
+            _ => Err("expected a WAV, AIFF or AIFC file".into()),
+        }
+    }
+}
+
+/// Prepared audio placement normalized to a WAV clip.
 pub struct WavPlacement {
     clip: Clip,
     wave: Wave,
@@ -187,11 +205,31 @@ pub struct WavPlacement {
 
 impl WavPlacement {
     pub(super) fn new(bytes: &[u8], id: &str, start: u32) -> Result<Self, String> {
+        Self::prepare(bytes, id, start, AudioContainer::Wav)
+    }
+
+    pub(super) fn aiff(bytes: &[u8], id: &str, start: u32) -> Result<Self, String> {
+        Self::prepare(bytes, id, start, AudioContainer::Aiff)
+    }
+
+    pub(super) fn detect(bytes: &[u8], id: &str, start: u32) -> Result<Self, String> {
+        Self::prepare(bytes, id, start, AudioContainer::detect(bytes)?)
+    }
+
+    fn prepare(
+        bytes: &[u8],
+        id: &str,
+        start: u32,
+        container: AudioContainer,
+    ) -> Result<Self, String> {
         validate_id(id)?;
         if start >= AUDIO_MAX_END {
             return Err(format!("clip start must be below {AUDIO_MAX_END}"));
         }
-        let wave = Wave::normalize(bytes)?;
+        let wave = match container {
+            AudioContainer::Wav => Wave::normalize(bytes)?,
+            AudioContainer::Aiff => aiff::normalize(bytes)?,
+        };
         let clip = Clip {
             id: id.into(),
             asset: digest(&wave.bytes),
@@ -216,7 +254,20 @@ impl WavPlacement {
 impl Document {
     /// Creates an audio-only project with one clip at sample zero.
     pub fn from_wav(bytes: &[u8], id: &str) -> Result<Self, String> {
-        let placement = WavPlacement::new(bytes, id, 0)?;
+        Self::from_audio_placement(WavPlacement::new(bytes, id, 0)?)
+    }
+
+    /// Creates an audio project from a detected WAV, AIFF or AIFC source.
+    pub fn from_audio(bytes: &[u8], id: &str) -> Result<Self, String> {
+        Self::from_audio_placement(WavPlacement::detect(bytes, id, 0)?)
+    }
+
+    /// Creates an audio project from an AIFF or AIFC source.
+    pub fn from_aiff(bytes: &[u8], id: &str) -> Result<Self, String> {
+        Self::from_audio_placement(WavPlacement::aiff(bytes, id, 0)?)
+    }
+
+    fn from_audio_placement(placement: WavPlacement) -> Result<Self, String> {
         let mut document = Self::new(1920, 1080)?;
         document.apply_wav(placement)?;
         Ok(document)
@@ -469,11 +520,32 @@ impl Document {
         self.bounce_wav_checked(start, end, depth, || Ok(()))
     }
 
+    /// Mixes a half-open range into stereo PCM AIFF or 32-bit float AIFC.
+    pub fn bounce_aiff_with_depth(
+        &self,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+    ) -> Result<Vec<u8>, String> {
+        self.bounce_audio_checked(start, end, depth, AudioContainer::Aiff, || Ok(()))
+    }
+
     pub(super) fn bounce_wav_checked(
         &self,
         start: Option<u32>,
         end: Option<u32>,
         depth: WavDepth,
+        check_cancelled: impl FnMut() -> Result<(), String>,
+    ) -> Result<Vec<u8>, String> {
+        self.bounce_audio_checked(start, end, depth, AudioContainer::Wav, check_cancelled)
+    }
+
+    fn bounce_audio_checked(
+        &self,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+        container: AudioContainer,
         mut check_cancelled: impl FnMut() -> Result<(), String>,
     ) -> Result<Vec<u8>, String> {
         let audio = self.audio.as_ref().ok_or("document has no audio session")?;
@@ -486,10 +558,13 @@ impl Document {
         }
 
         let frames = end - start;
-        let max_frames = depth.max_frames();
+        let (max_frames, label) = match container {
+            AudioContainer::Wav => (depth.max_frames(), "WAV"),
+            AudioContainer::Aiff => (depth.max_aiff_frames(), "AIFF"),
+        };
         if frames > max_frames {
             return Err(format!(
-                "{}-bit WAV bounce exceeds the {max_frames} frame output limit",
+                "{}-bit {label} bounce exceeds the {max_frames} frame output limit",
                 depth.as_str()
             ));
         }
@@ -512,15 +587,19 @@ impl Document {
             clips.push((clip, wave, 10_f64.powf(db / 20.0)));
         }
 
-        let mut output = header(Format {
+        let format = Format {
             sample_rate: audio.sample_rate,
             channels: 2,
             frames,
             depth,
-        });
+        };
+        let mut output = match container {
+            AudioContainer::Wav => header(format),
+            AudioContainer::Aiff => aiff::header(format),
+        };
         output
             .try_reserve_exact(frames as usize * 2 * depth.sample_bytes())
-            .map_err(|error| format!("cannot allocate WAV bounce: {error}"))?;
+            .map_err(|error| format!("cannot allocate {label} bounce: {error}"))?;
         const BLOCK: u32 = 4096;
         let mut mix = vec![[0.0_f64; 2]; BLOCK as usize];
         for block in (start..end).step_by(BLOCK as usize) {
@@ -541,8 +620,14 @@ impl Document {
                     }
                 }
             }
+            let start = output.len();
             for sample in mix.iter().flatten() {
-                depth.encode(*sample, &mut output)?;
+                depth.encode(*sample, &mut output, label)?;
+            }
+            if matches!(container, AudioContainer::Aiff) {
+                for bytes in output[start..].chunks_exact_mut(depth.sample_bytes()) {
+                    bytes.reverse();
+                }
             }
         }
         Ok(output)
@@ -1106,7 +1191,7 @@ mod fade_tests {
                 depth,
             });
             for sample in samples {
-                depth.encode(*sample, &mut wave).unwrap();
+                depth.encode(*sample, &mut wave, "WAV").unwrap();
             }
             wave
         }

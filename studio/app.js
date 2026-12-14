@@ -321,8 +321,8 @@ function mount() {
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
         <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV as project…</button>
         <button type="button" id="project-open-timeline" data-action="video-open-timeline">${icon('folder-open')}Open timeline ZIP as project…</button>
-        <button type="button" data-action="audio-open">${icon('waves')}Open WAV as project…</button>
-        <button type="button" data-action="audio-place">${icon('plus')}Place WAV…</button>
+        <button type="button" data-action="audio-open">${icon('waves')}Open WAV or AIFF as project…</button>
+        <button type="button" data-action="audio-place">${icon('plus')}Place WAV or AIFF…</button>
         <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX as project…</button>
         <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV, TSV or XLSX as project…</button>
         <small class="muted docs-file-scope">${docxScope}</small>
@@ -335,8 +335,8 @@ function mount() {
     <input id="open-png-file" type="file" accept=".jpg,.jpeg,.png,.ora,image/jpeg,image/png,${ORA_MEDIA}" hidden>
     <input id="place-png-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
     <input id="open-mov-file" type="file" accept=".mov,video/quicktime" hidden>
-    <input id="open-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
-    <input id="place-wav-file" type="file" accept=".wav,audio/wav,audio/x-wav" hidden>
+    <input id="open-wav-file" type="file" accept=".wav,.aif,.aiff,.aifc,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff" hidden>
+    <input id="place-wav-file" type="file" accept=".wav,.aif,.aiff,.aifc,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff" hidden>
     <input id="sculpt-texture-file" type="file" accept=".png,image/png" hidden>
     <input id="open-obj-file" type="file" accept=".obj,model/obj" hidden>
     <input id="place-obj-file" type="file" accept=".obj,model/obj" hidden>
@@ -376,16 +376,20 @@ function mount() {
         <p id="sheet-export-status" role="status" hidden></p>
         <p id="sheet-export-error" role="alert" hidden></p>
       </section>
-      <button type="button" class="cta" id="audio-bounce" popovertarget="audio-bounce-export" aria-haspopup="dialog" aria-label="Bounce WAV mix" hidden>${icon('download')}Bounce WAV</button>
+      <button type="button" class="cta" id="audio-bounce" popovertarget="audio-bounce-export" aria-haspopup="dialog" aria-label="Bounce audio mix" hidden>${icon('download')}Bounce mix</button>
       <section id="audio-bounce-export" class="video-wav" popover role="dialog" aria-labelledby="audio-bounce-title">
-        <h2 id="audio-bounce-title">Bounce WAV mix</h2>
+        <h2 id="audio-bounce-title">Bounce mix</h2>
         <form id="audio-bounce-form">
+          <label class="wav-depth" for="audio-bounce-format">Format<select id="audio-bounce-format">
+            <option value="wav">WAV</option><option value="aiff">AIFF</option>
+          </select></label>
           ${wavDepthField('audio-bounce-depth')}
           <output id="audio-bounce-info"></output>
+          <p id="audio-bounce-format-note" class="muted" hidden></p>
           <p id="audio-bounce-limit" class="png-warning" role="status" hidden></p>
           <p id="audio-bounce-error" class="png-warning" role="alert" hidden></p>
           <div class="png-actions">
-            <button type="submit" class="cta">${icon('download')}Download WAV</button>
+            <button type="submit" id="audio-bounce-download" class="cta">${icon('download')}Download WAV</button>
             <button type="button" id="audio-bounce-cancel" hidden>Cancel export</button>
           </div>
         </form>
@@ -596,8 +600,8 @@ function mount() {
   $('#place-png-file').addEventListener('change', placePhoto)
   $('#open-mov-file').addEventListener('change', importMov)
   setupTimelineImport()
-  $('#open-wav-file').addEventListener('change', event => loadWav(event, false))
-  $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
+  $('#open-wav-file').addEventListener('change', event => loadAudioFile(event, false))
+  $('#place-wav-file').addEventListener('change', event => loadAudioFile(event, true))
   $('#open-doc-file').addEventListener('change', importDocs)
   $('#open-delimited-file').addEventListener('change', importDelimited)
   setupDocsMerge()
@@ -4593,7 +4597,7 @@ async function downloadVideoWav(event) {
   const cancel = $('#video-wav-cancel'), control = $('#video-wav-download')
   status.hidden = error.hidden = true
   form.setAttribute('aria-busy', 'true')
-  control.textContent = 'Rendering WAV…'
+  control.textContent = `Rendering ${label}…`
   cancel.hidden = false
   updateVideoWav()
   cancel.focus()
@@ -6555,10 +6559,12 @@ async function removeVideoKey() {
 }
 
 const AUDIO_MAX_FRAME = 8_388_597
-const WAV_MAX_BYTES = 16 * 1024 * 1024
+const AUDIO_FILE_MAX_BYTES = 16 * 1024 * 1024
 const wavDepthLabels = {'16': '16-bit PCM', '24': '24-bit PCM', '32f': '32-bit float'}
 const wavSampleBytes = {'16': 2, '24': 3, '32f': 4}
 const wavMaxFrames = depth => Math.floor((32 * 1024 * 1024 - (depth === '32f' ? 56 : 44)) / (2 * wavSampleBytes[depth]))
+const audioBounceMaxFrames = (format, depth) => format === 'wav' ? wavMaxFrames(depth)
+  : Math.floor((32 * 1024 * 1024 - (depth === '32f' ? 84 : 54)) / (2 * wavSampleBytes[depth]))
 function wavDepthField(id) {
   return `<label class="wav-depth" for="${id}">Bit depth<select id="${id}">${Object.entries(wavDepthLabels)
     .map(([depth, label]) => `<option value="${depth}">${label}</option>`).join('')}</select></label>`
@@ -6578,9 +6584,10 @@ const audioTime = frame => {
 }
 
 function audioFiles() {
-  return `<div class="audio-files" role="group" aria-label="WAV files">
-    <button type="button" data-action="audio-open">${icon('folder-open')}Open WAV…</button>
-    <button type="button" class="cta" data-action="audio-place">${icon('plus')}Place WAV…</button>
+  return `<div class="audio-files" role="group" aria-label="WAV and AIFF files">
+    <button type="button" data-action="audio-open">${icon('folder-open')}Open audio…</button>
+    <button type="button" class="cta" data-action="audio-place">${icon('plus')}Place audio…</button>
+    <span class="muted audio-file-formats">WAV · AIFF · AIFF-C</span>
   </div>`
 }
 
@@ -6600,7 +6607,7 @@ function audioStage() {
     </div>
     <div id="audio-empty" class="audio-empty" hidden>
       ${icon('waves')}<h2>No audio clips</h2>
-      <p class="muted">Open a WAV as its own project or place it at the playhead. Supports 16-bit, 24-bit and 32-bit float.</p>
+      <p class="muted">Open audio as its own project or place it at the playhead.</p>
       ${audioFiles()}
     </div>
     <div id="audio-arrangement" class="audio-scroll" hidden>
@@ -6682,7 +6689,7 @@ function fadeControls(clip) {
 
 function audioInspector() {
   const clip = currentAudioClip()
-  if (!clip) return '<div class="block muted">Open or place a WAV to edit its clip.</div>'
+  if (!clip) return '<div class="block muted">Open or place audio to edit its clip.</div>'
   const id = escape(clip.id)
   const section = (action, title, fields) => {
     const draft = audioDrafts.get(clip.id + ':' + action)
@@ -6942,20 +6949,33 @@ function seekAudio(position) {
   syncAudioTransport()
 }
 
-async function readWav(path, signal) {
+async function audioSignature(file) {
+  const header = new DataView(await file.slice(0, 12).arrayBuffer())
+  if (header.byteLength < 12) return ''
+  const container = header.getUint32(0), type = header.getUint32(8)
+  if (container === 0x52494646 && type === 0x57415645) return 'wav'
+  if (container === 0x464f524d && type === 0x41494646) return 'aiff'
+  if (container === 0x464f524d && type === 0x41494643) return 'aifc'
+  return ''
+}
+
+async function readAudioMix(path, signal, format, bitDepth) {
+  const label = format === 'aiff' ? 'AIFF' : 'WAV'
   const response = await fetch(projectPrefix + path, {signal})
   if (!response.ok) {
     const error = await response.json().catch(() => null)
-    throw Object.assign(new Error(error?.error || `WAV bounce failed (HTTP ${response.status})`), {status: response.status})
+    throw Object.assign(new Error(error?.error || `${label} bounce failed (HTTP ${response.status})`), {status: response.status})
   }
   const blob = await response.blob()
-  const signature = new DataView(await blob.slice(0, 12).arrayBuffer())
-  if (blob.type.split(';')[0] !== 'audio/wav' || signature.byteLength < 12 ||
-      signature.getUint32(0) !== 0x52494646 || signature.getUint32(8) !== 0x57415645) {
-    throw new Error('Studio did not receive a valid WAV mix')
+  const signature = await audioSignature(blob)
+  const expected = format === 'aiff' && bitDepth === '32f' ? 'aifc' : format
+  if (blob.type.split(';')[0] !== 'audio/' + format || signature !== expected) {
+    throw new Error(`Studio did not receive a valid ${label} mix`)
   }
   return blob
 }
+
+const readWav = (path, signal) => readAudioMix(path, signal, 'wav')
 
 function readBounce(revision, signal, bitDepth = audioLength() <= wavMaxFrames('32f') ? '32f' : '16') {
   const query = new URLSearchParams({revision, bit_depth: bitDepth})
@@ -7011,18 +7031,24 @@ async function toggleAudio() {
     }
     player.request = requestAnimationFrame(tick)
   } catch (error) {
-    if (!controller.signal.aborted) say(error.message || 'The WAV mix could not be played')
+    if (!controller.signal.aborted) say(error.message || 'The saved mix could not be played')
   } finally {
     if (audioStarting === controller) audioStarting = null
     if (mode === 'audio') syncAudioTransport()
   }
 }
 
+const audioBounceLabel = (format, depth) => format === 'wav' ? 'WAV' : depth === '32f' ? 'AIFF-C' : 'AIFF'
+
 function updateAudioBounce() {
   const end = audioLength(), depth = $('#audio-bounce-depth')
-  const limit = $('#audio-bounce-limit')
-  const exceeds = end > wavMaxFrames(depth.value)
-  depth.disabled = Boolean(audioDownload)
+  const format = $('#audio-bounce-format'), note = $('#audio-bounce-format-note'), limit = $('#audio-bounce-limit')
+  const label = audioBounceLabel(format.value, depth.value)
+  const exceeds = end > audioBounceMaxFrames(format.value, depth.value)
+  depth.disabled = format.disabled = Boolean(audioDownload)
+  note.hidden = label !== 'AIFF-C'
+  note.textContent = note.hidden ? '' : '32-bit float uses the AIFF-C container.'
+  if (!audioDownload) $('#audio-bounce-download').innerHTML = icon('download') + 'Download ' + label
   limit.hidden = !exceeds
   limit.textContent = exceeds ? 'This mix exceeds 32 MiB at this depth. Choose a lower depth.' : ''
   $('#audio-bounce-info').textContent = end ? `${end.toLocaleString()} sample frames · ${audioRate().toLocaleString()} Hz stereo` : ''
@@ -7035,7 +7061,7 @@ function setupAudioBounce() {
     if (event.newState === 'open') updateAudioBounce()
     else audioDownload?.abort()
   })
-  $('#audio-bounce-depth').addEventListener('change', () => {
+  $('#audio-bounce-form').addEventListener('change', () => {
     $('#audio-bounce-error').hidden = true
     updateAudioBounce()
   })
@@ -7045,35 +7071,37 @@ function setupAudioBounce() {
 
 async function downloadBounce(event) {
   event.preventDefault()
-  const depth = $('#audio-bounce-depth').value
-  if (!audioLength() || audioLength() > wavMaxFrames(depth) || audioDownload || mode !== 'audio') return
+  const depth = $('#audio-bounce-depth').value, format = $('#audio-bounce-format').value
+  const label = audioBounceLabel(format, depth)
+  if (!audioLength() || audioLength() > audioBounceMaxFrames(format, depth) || audioDownload || mode !== 'audio') return
   const controller = new AbortController()
   const popover = $('#audio-bounce-export'), form = event.currentTarget
   const error = $('#audio-bounce-error'), cancel = $('#audio-bounce-cancel'), control = form.querySelector('[type=submit]')
-  const label = control.innerHTML
+  const previousLabel = control.innerHTML
   audioDownload = controller
   error.hidden = true
   cancel.hidden = false
   form.setAttribute('aria-busy', 'true')
-  control.textContent = 'Rendering WAV…'
+  control.textContent = `Rendering ${label}…`
   updateAudioBounce()
   cancel.focus()
   try {
-    const blob = await readBounce(doc.revision, controller.signal, depth)
+    const query = new URLSearchParams({revision: doc.revision, bit_depth: depth})
+    const blob = await readAudioMix(`/bounce.${format}?` + query, controller.signal, format, depth)
     if (controller.signal.aborted || mode !== 'audio') return
-    saveDownload(blob, project.filename.replace(/\.(svg|wav)$/i, '') + '.wav')
+    saveDownload(blob, project.filename.replace(/\.(svg|wav|aiff?|aifc)$/i, '') + '.' + format)
     popover.hidePopover()
     $('#audio-bounce').focus()
   } catch (failure) {
     if (!controller.signal.aborted) {
-      error.textContent = failure.message || 'WAV bounce failed'
+      error.textContent = failure.message || `${label} bounce failed`
       error.hidden = false
     }
   } finally {
     audioDownload = null
     form.removeAttribute('aria-busy')
     cancel.hidden = true
-    control.innerHTML = label
+    control.innerHTML = previousLabel
     if (mode === 'audio') {
       syncAudioTransport()
       if (popover.matches(':popover-open')) control.focus()
@@ -7087,7 +7115,7 @@ function nextAudioId() {
   return 'clip-' + suffix
 }
 
-function chooseWav(action) {
+function chooseAudioFile(action) {
   if (busy || importing || drag) return
   const menu = $('#project-menu')
   if (menu.matches(':popover-open')) menu.hidePopover()
@@ -7098,28 +7126,33 @@ function chooseWav(action) {
   }
 }
 
-async function loadWav(event, place) {
+async function loadAudioFile(event, place) {
   const input = event.currentTarget
   const file = input.files[0]
   input.value = ''
   const placement = audioPlacement
   if (place) audioPlacement = null
   if (!file || importing || busy || place && !placement) return
-  if (!file.size || file.size > WAV_MAX_BYTES) { say('Choose a nonempty WAV file of at most 16 MiB'); return }
+  if (!file.size || file.size > AUDIO_FILE_MAX_BYTES) { say('Choose a WAV or AIFF file of at most 16 MiB.'); return }
   importing = true
-  const options = {method: 'POST', headers: {'Content-Type': 'audio/wav'}, body: file}
-  if (!place) options.headers['X-Liris-Filename'] = encodeURIComponent(file.name)
+  let placing = false
   try {
+    const signature = await audioSignature(file)
+    if (!signature) { say('Could not read the audio header. Choose a WAV, AIFF or AIFF-C file.'); return }
+    if (busy || drag) return
+    const format = signature === 'wav' ? 'wav' : 'aiff'
+    const options = {method: 'POST', headers: {'Content-Type': 'audio/' + format}, body: file}
     if (!place) {
-      const created = await request('/import-wav', options)
+      options.headers['X-Liris-Filename'] = encodeURIComponent(file.name)
+      const created = await request('/import-' + format, options)
       if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
       location.assign(created.url + boardHash('audio'))
     } else {
-      busy = true
+      busy = placing = true
       connection('Placing audio…')
       let placed = false
       try {
-        await request(projectPrefix + '/place-wav?' + new URLSearchParams(placement), options)
+        await request(projectPrefix + '/place-' + format + '?' + new URLSearchParams(placement), options)
         audioClipId = placement.id
         placed = true
       } catch (error) {
@@ -7136,7 +7169,7 @@ async function loadWav(event, place) {
     if (place) connection('Disconnected', true)
   } finally {
     importing = false
-    if (place) busy = false
+    if (placing) busy = false
   }
 }
 
@@ -7162,7 +7195,7 @@ function clearAudioFade(side, clip) {
 }
 
 async function audioAction(action, value) {
-  if (action === 'audio-open' || action === 'audio-place') { chooseWav(action); return }
+  if (action === 'audio-open' || action === 'audio-place') { chooseAudioFile(action); return }
   if (mode !== 'audio') return
   const clip = currentAudioClip()
   if (action === 'audio-start') seekAudio(0)
@@ -13455,6 +13488,7 @@ function cliCommands(cli, filePath, shell) {
     const midpoint = clip && clip.start + Math.floor(clip.length / 2)
     return [
       commandFor('audio', 'import', 'new-audio.json', 'source.wav'),
+      commandFor('audio', 'import', 'new-aiff.json', 'source.aiff'),
       command('place', nextAudioId(), 'source.wav', '--start', String(audioHead), '--if-revision', revision),
       ...(clip && !clip.locked ? [
         ...(clip.linked_layer ? [commandFor('video', 'unlink', filePath, clip.linked_layer, '--if-revision', revision)]
@@ -13465,7 +13499,7 @@ function cliCommands(cli, filePath, shell) {
         ...(clip.length > 1 && !clip.linked_layer ? [command('split-clip', clip.id, nextAudioId(), '--at', String(midpoint),
           '--if-revision', revision)] : []),
       ] : []),
-      command('bounce', 'mix.wav', '--bit-depth', $('#audio-bounce-depth').value),
+      command('bounce', 'mix.' + $('#audio-bounce-format').value, '--bit-depth', $('#audio-bounce-depth').value),
     ].join('\n')
   }
   if (mode === 'video') {
@@ -13604,7 +13638,7 @@ async function setup() {
     guide.innerHTML = `<div class="between"><h2 id="guide-heading">CLI setup</h2>${button('close', 'x', 'Close')}</div>
       ${mode === 'video' && doc.timeline ? '<p>Animation and numbered sequence examples use an inclusive zero-based range. The sequence writes to a new directory.</p>' : ''}
       ${supportsType() ? '<p>Replace <code>your-font.ttf</code> with a static TrueType font you have permission to embed.</p>' : ''}
-      ${mode === 'audio' ? '<p>Use a 16-bit, 24-bit or 32-bit float WAV as <code>source.wav</code>. Positions use zero-based sample frames. Bounce writes the stereo mix to a new WAV.</p>' : ''}
+      ${mode === 'audio' ? '<p>Use a WAV, AIFF or AIFF-C source. Positions use zero-based sample frames. Bounce writes the stereo mix to a new WAV or AIFF file.</p>' : ''}
       ${mode === 'photo' ? '<p>Use your JPEG or PNG filename in place of <code>source.jpg</code>. Import creates a project. Place adds a raster layer at the active artboard origin. JPEG orientation is applied and metadata is omitted. CMYK, YCCK and embedded color profiles are unsupported. Export PNG, JPEG or layered ORA.</p>' : ''}
       ${mode === 'sculpt' ? '<p>Import opens an OBJ in a new project. Place adds one mesh to this project. Export writes a triangulated OBJ to a new file.</p>' : ''}
       <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown.${['canvas', 'draw', 'photo', 'video'].includes(mode) ? ' Render saves a PNG to a new file.' : ''}</p>

@@ -7105,3 +7105,108 @@ fn studio_mask_feather_asset_and_render_match_guarded_cli_edits() {
     apply(6, json!([{"op":"set_mask","id":"edge","feather":0}])).assert_status(422);
     assert_eq!(fs::read(&studio.project).unwrap(), locked);
 }
+
+#[test]
+fn studio_aiff_routes_validate_magic_and_match_cli_bounce() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "Room tone"]);
+    let wave = support::pulse_wav(2, 48_000);
+    studio
+        .post_wav("/place-wav?id=source&revision=0&start=0", "tone.wav", &wave)
+        .assert_status(200);
+    let root = fs::read(&studio.project).unwrap();
+    let probe = |depth| {
+        studio.get(&format!(
+            "/bounce.aiff?revision=1&start=0&end=3&bit_depth={depth}"
+        ))
+    };
+    let classic = probe("16");
+    classic.assert_status(200);
+    assert!(classic.headers.contains("content-type: audio/aiff"));
+    assert!(classic.headers.contains("room-tone.aiff"));
+    assert_eq!(&classic.body[8..12], b"AIFF");
+    let float = probe("32f");
+    float.assert_status(200);
+    assert_eq!(&float.body[8..12], b"AIFC");
+    for (depth, reply) in [("16", &classic), ("24", &probe("24")), ("32f", &float)] {
+        reply.assert_status(200);
+        let cli = workspace
+            .liris()
+            .args([
+                "audio",
+                "bounce",
+                "main.json",
+                "-",
+                "--format",
+                "aiff",
+                "--bit-depth",
+                depth,
+                "--start",
+                "0",
+                "--end",
+                "3",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(cli.stdout, reply.body);
+    }
+    studio.get("/bounce.aiff?revision=0").assert_status(409);
+    studio.get("/bounce.aiff").assert_status(400);
+    studio
+        .get("/bounce.aiff?revision=1&bit_depth=20")
+        .assert_status(400);
+    studio
+        .get("/bounce.aiff?revision=1&format=wav")
+        .assert_status(400);
+    let upload = |path: &str, media: &str, body: &[u8]| {
+        studio.raw(&format!(
+        "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nX-Liris-Filename: Studio%20mix.AIFC\r\nContent-Length: {1}\r\n\r\n",
+        studio.authority,body.len(),
+    ),body)
+    };
+    upload("/import-aiff", "audio/wav", &wave).assert_status(400);
+    upload("/import-aiff", "audio/aiff", &wave).assert_status(422);
+    upload("/import-wav", "audio/wav", &classic.body).assert_status(422);
+    upload("/place-aiff?id=bad&revision=1&start=3", "audio/aiff", &wave).assert_status(422);
+    assert_eq!(studio.get("/projects").json().as_array().unwrap().len(), 1);
+    assert_eq!(fs::read(&studio.project).unwrap(), root);
+
+    let imported = upload("/import-aiff", "audio/aiff", &float.body);
+    imported.assert_status(201);
+    let info = imported.json();
+    assert_eq!(info["name"], "Studio mix");
+    let url = info["url"].as_str().unwrap();
+    let state = studio.get(&format!("{url}state")).json();
+    let clip = &state["audio"]["clips"][0];
+    assert_eq!(clip["length"], 3);
+    assert_eq!(clip["bit_depth"], "32f");
+    let asset = clip["asset"].as_str().unwrap();
+    let waveform = studio.get(&format!("{url}assets/{asset}.wav"));
+    waveform.assert_status(200);
+    assert_eq!(&waveform.body[..4], b"RIFF");
+    assert!(waveform.headers.contains("content-type: audio/wav"));
+    upload(
+        &format!("{url}place-aiff?id=tail&revision=1&start=3"),
+        "audio/aiff",
+        &classic.body,
+    )
+    .assert_status(409);
+    let added = upload(
+        &format!("{url}place-aiff?id=tail&revision=0&start=3"),
+        "audio/aiff",
+        &classic.body,
+    );
+    added.assert_status(200);
+    assert_eq!(added.json(), json!({"revision":1,"action":"place"}));
+    assert_eq!(
+        studio.get(&format!("{url}state")).json()["audio"]["clips"][1]["start"],
+        3
+    );
+    assert_eq!(fs::read(&studio.project).unwrap(), root);
+}

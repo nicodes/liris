@@ -454,6 +454,21 @@ impl Snapshot {
         store(path, &wav, false)?;
         Ok(wav.len())
     }
+    /// Writes stereo PCM AIFF or float AIFC without replacing an existing file.
+    pub fn write_aiff_bounce_with_depth(
+        &self,
+        path: &Path,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+    ) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .bounce_aiff_with_depth(start, end, depth)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
 }
 
 /// A validated sequence of edit commands. Targets are resolved against the
@@ -564,9 +579,23 @@ impl ProjectEdit {
             .map_err(ProjectError::InvalidEdit)
     }
 
-    /// Prepares a PCM16 clip placement at a zero-based sample frame.
+    /// Prepares a WAV clip placement at a zero-based sample frame.
     pub fn place_wav(bytes: &[u8], id: &str, start: u32) -> Result<Self, ProjectError> {
         WavPlacement::new(bytes, id, start)
+            .map(Self::PlaceWav)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares a WAV, AIFF or AIFC source detected from its container.
+    pub fn place_audio(bytes: &[u8], id: &str, start: u32) -> Result<Self, ProjectError> {
+        WavPlacement::detect(bytes, id, start)
+            .map(Self::PlaceWav)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares an AIFF or AIFC source at a zero-based sample frame.
+    pub fn place_aiff(bytes: &[u8], id: &str, start: u32) -> Result<Self, ProjectError> {
+        WavPlacement::aiff(bytes, id, start)
             .map(Self::PlaceWav)
             .map_err(ProjectError::InvalidEdit)
     }
@@ -2853,6 +2882,52 @@ mod tests {
         file.update(Some(2), ProjectEdit::Undo).unwrap();
         let restored = file.update(Some(3), ProjectEdit::Redo).unwrap();
         assert_eq!(restored.document.inspect(), state);
+    }
+
+    #[test]
+    fn aiff_placement_reuses_wav_assets_and_bounce_is_no_clobber() {
+        let workspace = TestDirectory::new();
+        let project_path = workspace.0.join("audio.json");
+        let file = ProjectFile::new(&project_path);
+        let wav = crate::audio::tests::tone(2, 48_000, 96);
+        let initial = file
+            .create(Document::from_wav(&wav, "original").unwrap())
+            .unwrap();
+        let aiff = initial
+            .document
+            .bounce_aiff_with_depth(None, None, WavDepth::Pcm16)
+            .unwrap();
+        file.update(
+            Some(0),
+            ProjectEdit::place_audio(&aiff, "imported", 96).unwrap(),
+        )
+        .unwrap();
+        assert!(ProjectEdit::place_aiff(&wav, "wrong", 0).is_err());
+        assert!(ProjectEdit::place_wav(&aiff, "wrong", 0).is_err());
+        let saved: Value = serde_json::from_slice(&fs::read(&project_path).unwrap()).unwrap();
+        assert_eq!(saved["audio_assets"].as_array().unwrap().len(), 1);
+        let snapshot = file.read().unwrap();
+        let expected = snapshot
+            .document
+            .bounce_aiff_with_depth(Some(96), None, WavDepth::Pcm16)
+            .unwrap();
+        assert_eq!(expected, aiff);
+        let output = workspace.0.join("bounce.aiff");
+        assert_eq!(
+            snapshot
+                .write_aiff_bounce_with_depth(&output, Some(96), None, WavDepth::Pcm16)
+                .unwrap(),
+            aiff.len()
+        );
+        assert!(
+            snapshot
+                .write_aiff_bounce_with_depth(&output, None, None, WavDepth::Float32)
+                .is_err()
+        );
+        assert_eq!(fs::read(output).unwrap(), aiff);
+        file.update(Some(1), ProjectEdit::Undo).unwrap();
+        let restored = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(restored.document.inspect(), snapshot.document.inspect());
     }
 
     #[test]

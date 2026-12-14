@@ -79,7 +79,12 @@ impl WavDepth {
         }
     }
 
-    pub(super) fn encode(self, sample: f64, output: &mut Vec<u8>) -> Result<(), String> {
+    pub(super) fn encode(
+        self,
+        sample: f64,
+        output: &mut Vec<u8>,
+        container: &str,
+    ) -> Result<(), String> {
         debug_assert!(sample.is_finite());
         match self {
             Self::Pcm16 => {
@@ -93,7 +98,9 @@ impl WavDepth {
             Self::Float32 => {
                 let value = sample as f32;
                 if !value.is_finite() {
-                    return Err("WAV float bounce exceeded the finite 32-bit sample range".into());
+                    return Err(format!(
+                        "{container} float bounce exceeded the finite 32-bit sample range"
+                    ));
                 }
                 output.extend_from_slice(&value.to_le_bytes());
             }
@@ -125,12 +132,29 @@ pub(super) struct Wave {
 impl Wave {
     pub(super) fn normalize(bytes: &[u8]) -> Result<Self, String> {
         let (format, samples) = parse(bytes)?;
+        Self::from_samples(format, samples, true)
+    }
+
+    pub(super) fn from_samples(
+        format: Format,
+        samples: &[u8],
+        little_endian: bool,
+    ) -> Result<Self, String> {
         let mut normalized = header(format);
         let pad = samples.len() % 2;
         if normalized.len() + samples.len() + pad > WAV_IMPORT_MAX_BYTES {
             return Err("normalized WAV exceeds the 16 MiB limit".into());
         }
-        normalized.extend_from_slice(samples);
+        normalized
+            .try_reserve_exact(samples.len() + pad)
+            .map_err(|error| format!("cannot allocate normalized WAV: {error}"))?;
+        if little_endian {
+            normalized.extend_from_slice(samples);
+        } else {
+            for bytes in samples.chunks_exact(format.depth.sample_bytes()) {
+                normalized.extend(bytes.iter().rev());
+            }
+        }
         if pad != 0 {
             normalized.push(0);
         }
@@ -340,7 +364,7 @@ mod tests {
                 depth,
             };
             let mut classic = header(format);
-            depth.encode(0.125, &mut classic).unwrap();
+            depth.encode(0.125, &mut classic, "WAV").unwrap();
             if depth == WavDepth::Pcm24 {
                 classic.push(0);
             }
