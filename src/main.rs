@@ -542,9 +542,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "drawing.json decal decal.png --x 12 --y 6".into(),
         ),
         "import" if workspace == Workspace::Video => (
-            vec![argument("source", "mov-otio-zip-or-svg-file-or-stdin", true)],
+            vec![argument("source", "mov-timeline-zip-or-svg-file-or-stdin", true)],
             vec![
-                json!({"name":"--format","type":"enum","values":["mov","otio","svg"],"required":false}),
+                json!({"name":"--format","type":"enum","values":["mov","otio","fcpxml","svg"],"required":false}),
                 json!({"name":"--id","type":"new-layer-id","required":false,"default":video::movie_import::DEFAULT_ID,"formats":["mov"]}),
             ],
             video::movie_import::SYNTAX,
@@ -1653,9 +1653,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "import" if workspace == Workspace::Video => {
             description["quicktime_import"] = video::movie_import::help();
             description["otio_import"] = video::movie_import::otio_import_help();
+            description["timeline_import"] = video::movie_import::timeline_import_help();
             description["examples"].as_array_mut().unwrap().extend([
                 json!("liris video import scene.json footage.otio.zip"),
                 json!("liris video import scene.json - --format otio"),
+                json!("liris video import scene.json - --format fcpxml"),
             ]);
         }
         "import" | "place" if workspace == Workspace::Photo => {
@@ -2064,6 +2066,7 @@ fn help(workspace: Workspace) -> Value {
         help["quicktime"] = video::quicktime::help();
         help["quicktime_import"] = video::movie_import::help();
         help["otio_import"] = video::movie_import::otio_import_help();
+        help["timeline_import"] = video::movie_import::timeline_import_help();
         help["quicktime_placement"] = video::movie_import::placement_help();
         help["sound_options"] = json!(
             "Use bounce to export the project's audio mix for an inclusive video frame range. Choose 16-bit PCM, 24-bit PCM, or 32-bit float with --bit-depth."

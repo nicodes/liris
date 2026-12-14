@@ -1,3 +1,6 @@
+pub(crate) mod decode;
+pub(crate) mod package;
+
 use std::{collections::HashSet, io::Write};
 
 use zip::{
@@ -251,4 +254,15 @@ fn check_layer(layer: &Layer, viewport: (u32, u32), format: &str) -> Result<(), 
         ));
     }
     Ok(())
+}
+
+impl Document {
+    /// Opens a portable timeline ZIP based on its single root timeline file.
+    pub fn from_timeline_zip(bytes: &[u8]) -> Result<Self, String> {
+        let package = package::Package::open(bytes)?;
+        match package.format {
+            package::Format::Otio => Self::otio_zip(package),
+            package::Format::Fcpxml => Self::fcpxml_zip(package),
+        }
+    }
 }

@@ -3,19 +3,16 @@ mod filmcraft;
 use std::collections::BTreeMap;
 
 use super::super::MAX_OTIO_CLIPS;
-use super::package::media_path;
+use crate::interchange::{
+    decode::{Edit, Item, Kind, SourceRange, Streams, matching_fps, near, whole},
+    package::media_path,
+};
 use crate::{
     animation_export::frame_rate,
     timeline::{MAX_TIMELINE_FRAMES, Timeline},
 };
 use serde::Deserialize;
 use serde_json::Value;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
-    Video,
-    Audio,
-}
 
 #[derive(Deserialize)]
 struct Time {
@@ -47,35 +44,6 @@ struct Range {
     schema: String,
     start_time: Time,
     duration: Time,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct SourceRange {
-    pub(super) start: f64,
-    pub(super) length: f64,
-    pub(super) frame_clock: bool,
-}
-
-pub(super) struct Item {
-    pub(super) kind: Kind,
-    pub(super) at: f64,
-    pub(super) path: String,
-    pub(super) range: SourceRange,
-    pub(super) available: SourceRange,
-    pub(super) name: String,
-    pub(super) private: Value,
-    pub(super) link: Option<u32>,
-    pub(super) track_locked: bool,
-    pub(super) frame_start: bool,
-}
-
-pub(super) struct Edit {
-    pub(super) dimensions: (u32, u32),
-    pub(super) timeline: Timeline,
-    pub(super) media_fps: f64,
-    pub(super) rate: u32,
-    pub(super) keep_audio_session: bool,
-    pub(super) clips: Vec<Item>,
 }
 
 fn schema(node: &Value, expected: &str) -> Result<(), String> {
@@ -115,16 +83,6 @@ fn integer(value: &Value, field: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("invalid or missing OTIO {field}"))
 }
 
-pub(super) fn near(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-8_f64.max(16.0 * f64::EPSILON * a.abs().max(b.abs()))
-}
-
-pub(super) fn whole(value: f64) -> Option<u32> {
-    let rounded = value.round();
-    (value >= 0.0 && rounded <= f64::from(u32::MAX) && near(rounded, value))
-        .then_some(rounded as u32)
-}
-
 fn read_range(node: &Value, fps: f64) -> Result<SourceRange, String> {
     let range =
         Range::deserialize(node).map_err(|error| format!("invalid OTIO time range: {error}"))?;
@@ -162,12 +120,6 @@ fn check_vendor_mix(meta: &Value, scope: &str) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-#[derive(Default)]
-pub(super) struct Streams {
-    pub(super) picture: bool,
-    pub(super) audio: bool,
 }
 
 pub(super) fn media_references(root: &Value) -> Result<BTreeMap<&str, Streams>, String> {
@@ -249,12 +201,8 @@ fn children(track: &Value) -> Result<&[Value], String> {
         .ok_or("OTIO track children must be an array".into())
 }
 
-pub(super) fn matching_fps(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 16.0 * f64::EPSILON * a.abs().max(b.abs())
-}
-
 impl Edit {
-    pub(super) fn read(
+    pub(super) fn read_otio(
         root: &Value,
         dimensions: (u32, u32),
         media_fps: f64,

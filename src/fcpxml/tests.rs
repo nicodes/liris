@@ -151,3 +151,134 @@ fn fcpxml_converts_full_mono_float_soundtrack_with_the_shared_pcm_mixer() {
         doc.bounce_wav(None, None).unwrap()
     );
 }
+
+#[test]
+fn fcpxml_imports_our_package_as_editable_media_with_exact_audio() {
+    let source = scene();
+    let archive = source.export_fcpxml().unwrap();
+    let mut imported = Document::from_timeline_zip(&archive).unwrap();
+    let lanes = imported.video_lanes().unwrap();
+    assert_eq!(lanes["frames"], 12);
+    assert_eq!(imported.require_timeline().unwrap().fps, 30_000.0 / 1001.0);
+    assert_eq!(lanes["video"][0]["start"], 2);
+    assert_eq!(lanes["video"][0]["source_in"], 2);
+    assert_eq!(lanes["video"][1]["start"], 3);
+    assert_eq!(lanes["video"][1]["source_in"], 0);
+    assert_equals_audio_base(&source, &imported);
+    let shot = lanes["video"][0]["id"].as_str().unwrap();
+    imported
+        .edit(&[json!({"op":"clear_span","id":shot})])
+        .unwrap();
+    let lanes = imported.video_lanes().unwrap();
+    assert_eq!(lanes["video"][0]["end"], 6);
+    assert!(
+        lanes["audio"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|clip| clip["linked_layer"] == shot && clip["sample_end"] == 9610)
+    );
+    assert!(
+        Document::from_otio(&archive)
+            .unwrap_err()
+            .contains("timeline.otio")
+    );
+    assert!(
+        Document::from_fcpxml(&source.export_otio().unwrap())
+            .unwrap_err()
+            .contains("timeline.fcpxml")
+    );
+    assert!(Document::from_timeline_zip(&source.export_otio().unwrap()).is_ok());
+}
+
+fn assert_equals_audio_base(source: &Document, imported: &Document) {
+    let source_lanes = source.video_lanes().unwrap();
+    let restored_lanes = imported.video_lanes().unwrap();
+    let old = source_lanes["audio"].as_array().unwrap();
+    let new = restored_lanes["audio"].as_array().unwrap();
+    assert_eq!(old.len(), new.len());
+    for (a, b) in old.iter().zip(new) {
+        for field in ["sample_start", "sample_end", "offset"] {
+            assert_eq!(a[field], b[field]);
+        }
+    }
+    assert_eq!(
+        source.bounce_wav(None, None).unwrap(),
+        imported.bounce_wav(None, None).unwrap()
+    );
+}
+
+fn rewrite(
+    bytes: Vec<u8>,
+    rewrite: impl FnOnce(String) -> String,
+    extra_timeline: bool,
+) -> Vec<u8> {
+    use std::io::Write;
+    let mut input = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let xml = String::from_utf8(entry(&mut input, "timeline.fcpxml")).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    output.start_file("timeline.fcpxml", options).unwrap();
+    output.write_all(rewrite(xml).as_bytes()).unwrap();
+    for path in ["media/clip-1.mov", "media/audio-1.wav"] {
+        output.start_file(path, options).unwrap();
+        output.write_all(&entry(&mut input, path)).unwrap();
+    }
+    if extra_timeline {
+        output.start_file("timeline.otio", options).unwrap();
+        output.write_all(b"{}").unwrap();
+    }
+    output.finish().unwrap().into_inner()
+}
+
+#[test]
+fn fcpxml_supports_nonzero_gap_origin_and_refuses_external_and_ambiguous_data() {
+    let project = scene();
+    let archive = project.export_fcpxml().unwrap();
+    let shifted = rewrite(
+        archive.clone(),
+        |xml| {
+            xml.replace(
+                "<gap name=\"Gap\" offset=\"0s\" start=\"0s\"",
+                "<gap name=\"Gap\" offset=\"0s\" start=\"1001/30000s\"",
+            )
+            .replace("offset=\"1601/48000s\"", "offset=\"16013/240000s\"")
+        },
+        false,
+    );
+    assert_equals_audio_base(&project, &Document::from_fcpxml(&shifted).unwrap());
+    for (from, to, expected) in [
+        (
+            "media/clip-1.mov",
+            "file:///tmp/clip-1.mov",
+            "safe relative",
+        ),
+        ("media/clip-1.mov", "media/../clip-1.mov", "safe relative"),
+        (
+            "<!DOCTYPE fcpxml>",
+            "<!DOCTYPE fcpxml SYSTEM \"file:///invalid\">",
+            "DTD",
+        ),
+        (
+            "<adjust-conform type=\"none\"/>",
+            "<adjust-transform position=\"1 0\"/>",
+            "transform",
+        ),
+        ("lane=\"1\"", "lane=\"-1\"", "lane"),
+        (
+            "duration=\"1001/2500s\"",
+            "duration=\"1/10000s\"",
+            "duration",
+        ),
+    ] {
+        let malformed = rewrite(archive.clone(), |xml| xml.replace(from, to), false);
+        let error = Document::from_fcpxml(&malformed).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    let double = rewrite(archive, |xml| xml, true);
+    assert!(
+        Document::from_timeline_zip(&double)
+            .unwrap_err()
+            .contains("exactly one")
+    );
+}

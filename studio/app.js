@@ -312,7 +312,7 @@ function mount() {
         <button type="button" data-action="open-png" title="JPEG, PNG or OpenRaster">${icon('image')}Open image as project…</button>
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
         <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV as project…</button>
-        <button type="button" id="project-open-otio" data-action="video-open-otio">${icon('folder-open')}Open OTIO as project…</button>
+        <button type="button" id="project-open-timeline" data-action="video-open-timeline">${icon('folder-open')}Open timeline ZIP as project…</button>
         <button type="button" data-action="audio-open">${icon('waves')}Open WAV as project…</button>
         <button type="button" data-action="audio-place">${icon('plus')}Place WAV…</button>
         <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX as project…</button>
@@ -530,20 +530,22 @@ function mount() {
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
   </footer>${arrangeDialog()}${photoBrushSettings()}${newRasterDialog()}${typeDialogs()}
-  <dialog id="video-open-otio-dialog" aria-labelledby="video-open-otio-title">
-    <h2 id="video-open-otio-title">Import an OpenTimelineIO package</h2>
-    <p id="otio-import-status" role="status" hidden></p>
-    <p>Open straight cuts as a new project. The ZIP must contain <code>timeline.otio</code> and a <code>media/</code> folder.</p>
-    <ul class="otio-import-sources">
-      <li><strong>Picture</strong> Motion JPEG MOV files.</li>
-      <li><strong>Sound</strong> WAV files or the stereo PCM16 soundtrack from a MOV referenced on an audio track.</li>
-    </ul>
-    <p>Up to 64 MiB per ZIP. Decoded media must fit Liris project limits.</p>
-    <div class="line between otio-import-actions">
-      <button type="button" id="otio-import-cancel">Cancel</button>
-      <button class="cta" type="button" id="otio-import-choose" autofocus>Choose ZIP…</button>
+  <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
+    <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
+    <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
+      <p id="timeline-import-status" role="status" hidden></p>
+      <p>Open straight cuts as a new project. Include <code>timeline.fcpxml</code> (Final Cut Pro XML 1.10) or <code>timeline.otio</code> (OpenTimelineIO) at the ZIP root, with sources in <code>media/</code>.</p>
+      <ul class="timeline-import-sources">
+        <li><strong>Picture</strong> Motion JPEG MOV. Final Cut Pro XML supports gaps and connected clips.</li>
+        <li><strong>Sound</strong> Separate WAVs or stereo PCM16 from a MOV. Final Cut Pro XML includes the movie’s sound unless the clip is video-only. OpenTimelineIO preserves explicit picture–sound links.</li>
+      </ul>
+      <p>Up to 64 MiB. Decoded media must fit Liris project limits.</p>
     </div>
-    <input id="open-otio-file" type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden>
+    <div class="line between timeline-import-actions">
+      <button type="button" id="timeline-import-cancel">Cancel</button>
+      <button class="cta" type="button" id="timeline-import-choose" autofocus>Choose ZIP…</button>
+    </div>
+    <input id="open-timeline-file" type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden>
   </dialog></section>`
   setupArrange()
   setupPhotoBrush()
@@ -560,7 +562,7 @@ function mount() {
   $('#open-png-file').addEventListener('change', importPhoto)
   $('#place-png-file').addEventListener('change', placePhoto)
   $('#open-mov-file').addEventListener('change', importMov)
-  setupOtioImport()
+  setupTimelineImport()
   $('#open-wav-file').addEventListener('change', event => loadWav(event, false))
   $('#place-wav-file').addEventListener('change', event => loadWav(event, true))
   $('#open-doc-file').addEventListener('change', importDocs)
@@ -2258,7 +2260,7 @@ function videoTransport() {
       </div>
       <div class="video-empty-actions">
         <button type="button" class="cta" id="video-empty-open-mov" data-action="video-open-mov">${icon('folder-open')}Open MOV…</button>
-        <button type="button" id="video-empty-open-otio" data-action="video-open-otio">Open OTIO…</button>
+        <button type="button" id="video-empty-open-timeline" data-action="video-open-timeline">Open timeline ZIP…</button>
         <button type="button" data-action="video-settings">Create timeline…</button>
       </div>
     </div>
@@ -2285,7 +2287,7 @@ function videoTransport() {
       </div>
       <div class="video-media-actions">
         <button type="button" id="video-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV…</button>
-        <button type="button" id="video-open-otio" data-action="video-open-otio">Open OTIO…</button>
+        <button type="button" id="video-open-timeline" data-action="video-open-timeline">Open timeline ZIP…</button>
         <button type="button" id="video-place-mov" data-action="video-place-mov-open" title="Place a MOV on the current timeline">${icon('plus')}Place MOV…</button>
         <button type="button" data-action="video-sequence-open" aria-label="Place PNG sequence">${icon('file-image')}Place PNGs</button>
       </div>
@@ -2911,25 +2913,25 @@ async function importMov(event) {
   }
 }
 
-let otioOpener, otioUploading = false
+let timelineImportOpener, timelineImportUploading = false
 
-function setupOtioImport() {
-  const dialog = $('#video-open-otio-dialog')
-  $('#open-otio-file').addEventListener('change', importOtio)
-  $('#otio-import-cancel').addEventListener('click', () => dialog.close())
-  $('#otio-import-choose').addEventListener('click', () => {
-    if (busy || importing || drag || warnOtioDrafts()) return
-    otioImportStatus('')
-    $('#open-otio-file').click()
+function setupTimelineImport() {
+  const dialog = $('#video-open-timeline-dialog')
+  $('#open-timeline-file').addEventListener('change', importTimelineZip)
+  $('#timeline-import-cancel').addEventListener('click', () => dialog.close())
+  $('#timeline-import-choose').addEventListener('click', () => {
+    if (busy || importing || drag || warnTimelineImportDrafts()) return
+    timelineImportStatus('')
+    $('#open-timeline-file').click()
   })
   dialog.addEventListener('cancel', event => {
-    if (otioUploading) event.preventDefault()
+    if (timelineImportUploading) event.preventDefault()
   })
   dialog.addEventListener('close', () => {
-    const opener = otioOpener
-    otioOpener = null
+    const opener = timelineImportOpener
+    timelineImportOpener = null
     if (!opener?.isConnected) return
-    if (opener.id === 'project-open-otio') {
+    if (opener.id === 'project-open-timeline') {
       const menu = $('#project-menu')
       if (!menu.matches(':popover-open')) menu.showPopover()
     }
@@ -2937,27 +2939,28 @@ function setupOtioImport() {
   })
 }
 
-function otioImportStatus(message, error = false) {
-  if (!$('#video-open-otio-dialog').open) {
+function timelineImportStatus(message, error = false) {
+  if (!$('#video-open-timeline-dialog').open) {
     movImportStatus(message, error)
     return
   }
-  const status = $('#otio-import-status')
+  const status = $('#timeline-import-status')
   status.hidden = !message
   status.textContent = message
   status.classList.toggle('error', error)
-  if (message) status.scrollIntoView({block: 'nearest'})
+  if (message) status.parentElement.scrollTop = 0
 }
 
-function chooseOtio(opener) {
-  if (busy || importing || drag || warnOtioDrafts()) return
+function chooseTimelineZip(opener) {
+  if (busy || importing || drag || warnTimelineImportDrafts()) return
   const menu = $('#project-menu')
   if (menu.matches(':popover-open')) menu.hidePopover()
-  otioOpener = opener
+  timelineImportOpener = opener
   movImportStatus('')
-  const dialog = $('#video-open-otio-dialog')
+  const dialog = $('#video-open-timeline-dialog')
   dialog.showModal()
-  otioImportStatus('')
+  $('.timeline-import-body').scrollTop = 0
+  timelineImportStatus('')
 }
 
 function hasMediaImportDrafts() {
@@ -2966,36 +2969,49 @@ function hasMediaImportDrafts() {
     || Boolean(adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft)
 }
 
-function warnOtioDrafts() {
+function warnTimelineImportDrafts() {
   if (!hasMediaImportDrafts()) return false
-  otioImportStatus('Save or discard your active draft before opening an OTIO package.', true)
+  timelineImportStatus('Save or discard your active draft before opening a timeline ZIP.', true)
   return true
 }
 
-async function importOtio(event) {
+function timelineImportError(problem) {
+  if (/^invalid (?:interchange|OTIO) ZIP package:/i.test(problem)) {
+    return 'Could not read this ZIP. Choose a complete Final Cut Pro XML or OpenTimelineIO package.'
+  }
+  if (/no root timeline|exactly one root timeline/i.test(problem)) {
+    return 'Put exactly one timeline.fcpxml or timeline.otio file at the ZIP root, then choose the ZIP again.'
+  }
+  if (/^invalid (?:OTIO JSON|FCPXML(?: XML)?):/i.test(problem)) {
+    return `${problem} Export the timeline again, then choose the new ZIP.`
+  }
+  return problem || 'Could not open this timeline ZIP.'
+}
+
+async function importTimelineZip(event) {
   const input = event.currentTarget, file = input.files[0]
   input.value = ''
-  if (!file || importing || busy || drag || warnOtioDrafts()) return
+  if (!file || importing || busy || drag || warnTimelineImportDrafts()) return
   if (!/\.zip$/i.test(file.name)) {
-    otioImportStatus('Choose an OpenTimelineIO ZIP file.', true)
+    timelineImportStatus('Choose a Final Cut Pro XML or OpenTimelineIO ZIP.', true)
     return
   }
   if (!file.size || file.size > OTIO_MAX_BYTES) {
-    otioImportStatus('Choose a nonempty ZIP file of at most 64 MiB.', true)
+    timelineImportStatus('Choose a nonempty ZIP file of at most 64 MiB.', true)
     return
   }
-  importing = otioUploading = true
-  const dialog = $('#video-open-otio-dialog')
-  const controls = document.querySelectorAll('[data-action="video-open-otio"], #otio-import-choose, #otio-import-cancel')
+  importing = timelineImportUploading = true
+  const dialog = $('#video-open-timeline-dialog')
+  const controls = document.querySelectorAll('[data-action="video-open-timeline"], #timeline-import-choose, #timeline-import-cancel')
   dialog.setAttribute('aria-busy', 'true')
   for (const control of controls) control.disabled = true
-  otioImportStatus('Opening OTIO…')
+  timelineImportStatus('Opening timeline…')
   try {
-    const created = await request('/import-otio', {method: 'POST', headers: {
+    const created = await request('/import-timeline', {method: 'POST', headers: {
       'Content-Type': 'application/zip', 'X-Liris-Filename': encodeURIComponent(file.name),
     }, body: file})
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
-    otioImportStatus('')
+    timelineImportStatus('')
     if (hasMediaImportDrafts()) {
       window.addEventListener('beforeunload', event => {
         event.preventDefault()
@@ -3004,14 +3020,12 @@ async function importOtio(event) {
     }
     location.assign(created.url + boardHash('video'))
   } catch (error) {
-    const problem = error.message || 'Could not open this OpenTimelineIO package.'
-    otioImportStatus(/^invalid OTIO ZIP package:/i.test(problem)
-      ? 'Could not read this ZIP. Choose a complete OpenTimelineIO package.' : problem, true)
+    timelineImportStatus(timelineImportError(error.message), true)
   } finally {
-    importing = otioUploading = false
+    importing = timelineImportUploading = false
     dialog.removeAttribute('aria-busy')
     for (const control of controls) control.disabled = false
-    if (dialog.open) $('#otio-import-choose').focus({preventScroll: true})
+    if (dialog.open) $('#timeline-import-choose').focus({preventScroll: true})
   }
 }
 
@@ -11419,7 +11433,8 @@ function cliCommands(cli, filePath, shell) {
       commandFor('video', 'import', 'imported-video.json', 'source.mov'),
       commandFor('video', 'import', 'imported-stream.json', '-', '--format', 'mov'),
       commandFor('video', 'import', 'imported-timeline.json', 'timeline.otio.zip'),
-      commandFor('video', 'import', 'imported-timeline-stream.json', '-', '--format', 'otio'),
+      commandFor('video', 'import', 'imported-fcpxml.json', 'timeline.fcpxml.zip'),
+      commandFor('video', 'import', 'imported-timeline-stream.json', '-', '--format', 'fcpxml'),
     ]
     if (!doc.timeline) return [
       ...importVideo,
@@ -11588,7 +11603,7 @@ document.addEventListener('click', async event => {
     $('.bar .brand').focus()
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'video-open-mov') chooseMov()
-  else if (action === 'video-open-otio') chooseOtio(control)
+  else if (action === 'video-open-timeline') chooseTimelineZip(control)
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
   else if (action === 'type-on-path') openTypeEditor(null, displayedLayer(), control, true)
   else if (action === 'type-edit') {

@@ -388,6 +388,11 @@ pub(super) fn help() -> Value {
         "route":"POST [PROJECT_PREFIX]/place-mov?revision=N&id=ID[&start=N][&from=N][&to=N][&silent=true]",
         "options":crate::video::movie_import::placement_help()
     });
+    help["timeline_import"] = json!({
+        "route":"POST /import-timeline",
+        "filename_header":"X-Liris-Filename",
+        "scope":crate::video::movie_import::timeline_import_help()
+    });
     help["otio_import"] = json!({
         "route":"POST /import-otio",
         "filename_header":"X-Liris-Filename",
@@ -1191,6 +1196,13 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
+            Post::ImportTimeline => {
+                let document = Document::from_timeline_zip(&body).map_err(render_error)?;
+                let title =
+                    imported_title_with_extensions(filename, &[".fcpxml.zip", ".otio.zip", ".zip"]);
+                let info = self.library.create(title, document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
             Post::ImportOtio => {
                 let document = Document::from_otio(&body).map_err(render_error)?;
                 let title = imported_title_with_extensions(filename, &[".otio.zip", ".zip"]);
@@ -1325,6 +1337,7 @@ enum Post {
     ImportWav,
     ImportMov,
     ImportOtio,
+    ImportTimeline,
     ImportTxt,
     ImportDocx,
     ImportXlsx,
@@ -1372,6 +1385,7 @@ impl Post {
             "/import-wav" if query.is_none() => Ok(Self::ImportWav),
             "/import-mov" if query.is_none() => Ok(Self::ImportMov),
             "/import-otio" if query.is_none() => Ok(Self::ImportOtio),
+            "/import-timeline" if query.is_none() => Ok(Self::ImportTimeline),
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
@@ -2434,6 +2448,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             PNG,
             PNG_IMPORT_MAX_BYTES,
             "Choose a valid PNG upload within the input byte limit",
+        ),
+        Post::ImportTimeline => (
+            crate::video::INTERCHANGE_MEDIA_TYPE,
+            liris::INTERCHANGE_MAX_BYTES,
+            "Choose a timeline ZIP package of at most 64 MiB",
         ),
         Post::ImportOtio => (
             crate::video::INTERCHANGE_MEDIA_TYPE,

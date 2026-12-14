@@ -5631,6 +5631,40 @@ fn studio_otio_and_fcpxml_download_match_guarded_cli_and_reject_invalid_requests
         )
         .assert_status(200);
     let before = fs::read(&studio.project).unwrap();
+    let upload = |endpoint: &str, media: &str, size: usize, input: &[u8], filename: &str| {
+        studio.raw(
+            &format!(
+                "POST {endpoint} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nContent-Length: {size}\r\nX-Liris-Filename: {filename}\r\n\r\n",
+                studio.authority,
+            ),
+            input,
+        )
+    };
+    upload(
+        "/import-timeline",
+        "application/zip",
+        3,
+        b"bad",
+        "Broken.zip",
+    )
+    .assert_status(422);
+    upload(
+        "/import-timeline",
+        "application/zip",
+        64 * 1024 * 1024 + 1,
+        b"",
+        "Large.zip",
+    )
+    .assert_status(400);
+    upload(
+        "/import-timeline",
+        "application/octet-stream",
+        3,
+        b"bad",
+        "Wrong.zip",
+    )
+    .assert_status(400);
+    assert_eq!(studio.get("/projects").json().as_array().unwrap().len(), 1);
     for format in ["otio", "fcpxml"] {
         let route = format!("/export.{format}.zip");
         let export = studio.get(&format!("{route}?revision=3"));
@@ -5659,6 +5693,32 @@ fn studio_otio_and_fcpxml_download_match_guarded_cli_and_reject_invalid_requests
             String::from_utf8_lossy(&cli.stderr)
         );
         assert_eq!(export.body, cli.stdout);
+        let filename = format!("Fresh%20Cut.{format}.ZIP");
+        if format == "fcpxml" {
+            upload(
+                "/import-otio",
+                "application/zip",
+                export.body.len(),
+                &export.body,
+                &filename,
+            )
+            .assert_status(422);
+        }
+        let imported = upload(
+            "/import-timeline",
+            "application/zip",
+            export.body.len(),
+            &export.body,
+            &filename,
+        );
+        imported.assert_status(201);
+        let info = imported.json();
+        assert_eq!(info["name"], "Fresh Cut");
+        let url = info["url"].as_str().unwrap();
+        let state = studio.get(&format!("{url}state")).json();
+        assert_eq!(state["revision"], 0);
+        assert_eq!(state["timeline"]["frames"], 8);
+        assert_eq!(state["layers"][0]["span"], json!({"start":3,"end":5}));
         for query in [
             "",
             "?width=2",

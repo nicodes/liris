@@ -1,5 +1,6 @@
 //! Portable FCPXML straight cuts and source media.
 
+mod import;
 mod layout;
 
 use crate::{

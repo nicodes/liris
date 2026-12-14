@@ -10809,6 +10809,87 @@ fn video_export_fcpxml_packages_linked_sources_and_preserves_existing_outputs() 
     assert!(!workspace.0.join("wrong.fcpxml").exists());
     assert!(!workspace.0.join("unknown.zip").exists());
 
+    let help = video(&["describe", "import"]);
+    assert_eq!(
+        help["timeline_import"]["formats"],
+        json!(["otio", "fcpxml"])
+    );
+    assert_eq!(
+        help["timeline_import"]["maximum_input_bytes"],
+        64 * 1024 * 1024
+    );
+    fs::write(workspace.0.join("generic.zip"), &bytes).unwrap();
+    assert_eq!(
+        video(&["import", "reopened.json", "generic.zip"]),
+        json!({"revision":0,"action":"import"})
+    );
+    let reopened = video(&["inspect", "reopened.json"]);
+    assert_eq!(reopened["timeline"]["frames"], 4);
+    assert_eq!(reopened["layers"][0]["span"], json!({"start":1,"end":3}));
+    assert_eq!(
+        reopened["layers"][0]["raster"]["sequence"]["frames"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let audio = reopened["audio"]["clips"].as_array().unwrap();
+    assert_eq!(audio.len(), 2);
+    assert!(
+        audio
+            .iter()
+            .any(|clip| clip["linked_layer"] == reopened["layers"][0]["id"])
+    );
+    assert!(audio.iter().any(|clip| clip.get("linked_layer").is_none()));
+    let mut child = workspace
+        .workspace_command(
+            "video",
+            &["import", "piped.json", "-", "--format", "fcpxml"],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&bytes).unwrap();
+    let imported = child.wait_with_output().unwrap();
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert_eq!(video(&["inspect", "piped.json"]), reopened);
+    workspace.workspace_fails("video", &["import", "reopened.json", "generic.zip"]);
+    assert_eq!(video(&["inspect", "reopened.json"]), reopened);
+    workspace.workspace_fails(
+        "video",
+        &["import", "wrong.json", "generic.zip", "--format", "otio"],
+    );
+    assert!(!workspace.0.join("wrong.json").exists());
+
+    let mut zip = zip::ZipWriter::new(fs::File::create(workspace.0.join("ambiguous.zip")).unwrap());
+    for (name, contents) in [("timeline.otio", "{}"), ("timeline.fcpxml", "<fcpxml/>")] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(contents.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let ambiguous = workspace
+        .workspace_command("video", &["import", "retry.json", "ambiguous.zip"])
+        .output()
+        .unwrap();
+    assert!(!ambiguous.status.success());
+    let error: Value = serde_json::from_slice(&ambiguous.stderr).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("exactly one root timeline")
+    );
+    assert!(!workspace.0.join("retry.json").exists());
+    video(&["import", "retry.json", "generic.zip"]);
+    assert_eq!(video(&["inspect", "retry.json"]), reopened);
+
     video(&["set-key", PROJECT, "video", "--frame", "1", "--x", "1"]);
     workspace.workspace_fails("video", &["export-fcpxml", PROJECT, "unsupported.zip"]);
     assert!(!workspace.0.join("unsupported.zip").exists());

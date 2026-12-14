@@ -4,7 +4,9 @@ use std::{
     path::Path,
 };
 
-use liris::{Document, MOV_IMPORT_MAX_BYTES, OTIO_MAX_BYTES, ProjectEdit, ProjectFile};
+use liris::{
+    Document, INTERCHANGE_MAX_BYTES, MOV_IMPORT_MAX_BYTES, OTIO_MAX_BYTES, ProjectEdit, ProjectFile,
+};
 use serde_json::{Value, json};
 
 use crate::{Result, import_svg};
@@ -14,11 +16,13 @@ pub(crate) const MEDIA_TYPE: &str = "video/quicktime";
 pub(crate) const PLACE_SYNTAX: &str =
     "ID SOURCE.mov|- [--start FRAME] [--from FRAME] [--to FRAME] [--silent]";
 pub(crate) const SYNTAX: &str =
-    "SOURCE.mov|SOURCE.otio.zip|SOURCE.svg|- [--format mov|otio|svg] [--id ID]";
+    "SOURCE.mov|SOURCE.zip|SOURCE.svg|- [--format mov|otio|fcpxml|svg] [--id ID]";
 
 enum ImportFormat {
     Mov,
     Otio,
+    Fcpxml,
+    TimelineZip,
     Svg,
 }
 
@@ -30,7 +34,7 @@ impl ImportFormat {
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
         {
-            Self::Otio
+            Self::TimelineZip
         } else {
             Self::Svg
         }
@@ -42,14 +46,24 @@ pub(crate) fn otio_import_help() -> Value {
         "format":"otio",
         "maximum_input_bytes":OTIO_MAX_BYTES,
         "media_type":super::INTERCHANGE_MEDIA_TYPE,
-        "behavior":"Open a new project from an OpenTimelineIO ZIP package. A .zip suffix selects OTIO case-insensitively. Use --format otio for stdin. Existing files are protected.",
+        "behavior":"Open a new project from an OpenTimelineIO ZIP package. A .zip suffix selects a timeline package by its contents. Use --format otio for stdin. Existing files are protected.",
         "scope":"Flat OpenTimelineIO straight cuts, with or without application metadata. Put timeline.otio at the archive root and relative Motion JPEG and WAV media under media/. To import stereo PCM16 from a movie, reference that MOV explicitly in an audio track. Picture and sound are linked only when declared. Decoded content must fit native project limits."
+    })
+}
+
+pub(crate) fn timeline_import_help() -> Value {
+    json!({
+        "formats":["otio","fcpxml"],
+        "maximum_input_bytes":INTERCHANGE_MAX_BYTES,
+        "media_type":super::INTERCHANGE_MEDIA_TYPE,
+        "behavior":"Open a new project without overwriting existing files. A .zip filename selects the format from exactly one root timeline.otio or timeline.fcpxml. Use --format otio or --format fcpxml for ZIP bytes from stdin.",
+        "fcpxml_scope":"FCPXML 1.10 with a library, event, project and zero-timecode sequence. Supports gaps, primary and connected asset clips, paired movie sound and independent WAV. Uses relative media/ references and matching native picture dimensions and timing. Effects and transforms are unsupported."
     })
 }
 
 pub(crate) fn help() -> Value {
     json!({
-        "behavior":"Open a new project without overwriting an existing file. A .mov suffix selects QuickTime case-insensitively. A .zip suffix selects OpenTimelineIO. Other inputs, including stdin, default to editable SVG. Use --format mov to read QuickTime from stdin.",
+        "behavior":"Open a new project without overwriting an existing file. A .mov suffix selects QuickTime case-insensitively. A .zip suffix selects a timeline package by its contents. Other inputs, including stdin, default to editable SVG. Use --format mov to read QuickTime from stdin.",
         "default_mov_layer":DEFAULT_ID,
         "maximum_mov_bytes":MOV_IMPORT_MAX_BYTES,
         "mov_scope":"Imports supported QuickTime Motion JPEG as a timed raster layer of up to 128 embedded frames, with optional stereo PCM16 soundtrack. Matching multi-frame footage and soundtrack are linked."
@@ -72,8 +86,9 @@ pub(crate) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
                 format = Some(match value {
                     "mov" => ImportFormat::Mov,
                     "otio" => ImportFormat::Otio,
+                    "fcpxml" => ImportFormat::Fcpxml,
                     "svg" => ImportFormat::Svg,
-                    _ => return Err("Video import format must be mov, otio, or svg".into()),
+                    _ => return Err("Video import format must be mov, otio, fcpxml, or svg".into()),
                 });
             }
             "--id" if id.is_none() => id = Some(value),
@@ -102,6 +117,14 @@ pub(crate) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         ImportFormat::Otio => {
             Document::from_otio(&read_source(source, OTIO_MAX_BYTES, "OpenTimelineIO")?)
         }
+        ImportFormat::Fcpxml => {
+            Document::from_fcpxml(&read_source(source, INTERCHANGE_MAX_BYTES, "FCPXML")?)
+        }
+        ImportFormat::TimelineZip => Document::from_timeline_zip(&read_source(
+            source,
+            INTERCHANGE_MAX_BYTES,
+            "Timeline ZIP",
+        )?),
         ImportFormat::Svg => unreachable!(),
     }
 }

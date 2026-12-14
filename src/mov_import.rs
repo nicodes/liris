@@ -47,7 +47,7 @@ impl Document {
         bytes: &[u8],
         picture: bool,
         audio: bool,
-        check: impl FnOnce(u32, u32, u32, f64, bool) -> Result<(), String>,
+        check: impl FnOnce(u32, u32, u32, f64, Option<u32>) -> Result<(), String>,
     ) -> Result<Self, String> {
         Self::decode_mov(bytes, "source", picture, audio, false, check)
     }
@@ -58,7 +58,7 @@ impl Document {
         include_picture: bool,
         include_audio: bool,
         auto_link: bool,
-        check: impl FnOnce(u32, u32, u32, f64, bool) -> Result<(), String>,
+        check: impl FnOnce(u32, u32, u32, f64, Option<u32>) -> Result<(), String>,
     ) -> Result<Self, String> {
         if bytes.len() > MOV_IMPORT_MAX_BYTES {
             return Err("MOV input exceeds 32 MiB".into());
@@ -137,7 +137,11 @@ impl Document {
         };
         let frame_count = video.samples.count;
         let fps = f64::from(video.scale) / f64::from(video.ticks_per_sample);
-        check(width, height, frame_count, fps, audio.is_some())?;
+        let sample_rate = audio.as_ref().and_then(|track| match track.codec {
+            Codec::Pcm16(rate) => Some(rate),
+            Codec::Jpeg(..) => None,
+        });
+        check(width, height, frame_count, fps, sample_rate)?;
         let mut doc = Self::new(width, height)?;
         doc.set_timeline(Timeline {
             fps,

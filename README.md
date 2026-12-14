@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ef1db21f834d1922c5fb443627e8e147b2989d10afa55129c246cb0eaef76fd9 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 73e486403e16d5a3318b9449981d149b24b539af102f5f3beb51b10ecf29e076 -->
 
 # Liris
 
@@ -686,7 +686,7 @@ Use visible, opaque image sequences that match the project size at the origin. S
 
 ### Open an OpenTimelineIO package
 
-Choose **Open OTIO** in Video and select a ZIP to start a new project. The project embeds the media, so you can move the ZIP after import. Try trimming or slipping a shot to reveal frames outside the original cut.
+Choose **Open timeline ZIP** in Video and select a ZIP to start a new project. The project embeds the media, so you can move the ZIP after import. Try trimming or slipping a shot to reveal frames outside the original cut.
 
 ```sh
 liris video import reopened-edit.json edit.otio.zip
@@ -713,6 +713,20 @@ liris video export-fcpxml review.json edit.fcpxml.zip --if-revision 10
 **The ZIP includes full untrimmed media.** Check the unused footage and sound before sharing. Liris recompresses picture sources as Motion JPEG movies and includes linked sound in those movies as 16-bit stereo PCM. Independent sound stays in normalized WAV files. If the same pictures have different linked soundtracks, the package can contain more than one movie.
 
 The first video lane forms the primary storyline. Overlays and independent sound attach to it at their timeline positions. The XML includes gaps to the end of the saved timeline. Some editors shorten the timeline to the last piece of media. The same straight-cut restrictions and size limits apply as for OpenTimelineIO.
+
+### Open a Final Cut Pro XML package
+
+Choose **Open timeline ZIP** in Video to create a project from the archive. You can trim, move and split the imported shots. The full sources travel with the project.
+
+```sh
+liris video import reopened-story.json edit.fcpxml.zip
+liris video lanes reopened-story.json
+liris video import streamed-story.json - --format fcpxml < edit.fcpxml.zip
+```
+
+Use a ZIP with one `timeline.fcpxml` at the root and only the referenced MOV and WAV files in `media/`. Liris identifies the format of a ZIP file by the timeline inside. To bring an edit from another editor, change any absolute media references to relative paths such as `media/take.mov` before packing. Liris never opens files outside the ZIP to locate media.
+
+Use one FCPXML 1.10 sequence starting at zero with straight cuts, gaps and clips connected to the primary storyline. A movie with sound imports as a linked pair by default. Video-only cuts stay silent. Separate WAV clips keep their own timing. Picture must match the sequence dimensions and rate. The same media and size limits apply as for OpenTimelineIO. Nested edits, transitions, nontrivial transforms and effects are unsupported.
 
 ## Inspect a mesh in Sculpt
 
