@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::WAV_IMPORT_MAX_BYTES;
+use super::{WAV_IMPORT_MAX_BYTES, bwf::Bwf};
 
 const PCM_HEADER_BYTES: usize = 44;
 const FLOAT_HEADER_BYTES: usize = PCM_HEADER_BYTES + 12;
@@ -135,9 +135,14 @@ pub(super) struct Wave {
 }
 
 impl Wave {
+    #[cfg(test)]
     pub(super) fn normalize(bytes: &[u8]) -> Result<Self, String> {
-        let (format, samples) = parse(bytes)?;
-        Self::from_samples(format, samples, true)
+        Self::normalize_with_bwf(bytes).map(|(wave, _)| wave)
+    }
+
+    pub(super) fn normalize_with_bwf(bytes: &[u8]) -> Result<(Self, Option<Bwf>), String> {
+        let (format, samples, metadata) = parse(bytes)?;
+        Ok((Self::from_samples(format, samples, true)?, metadata))
     }
 
     pub(super) fn from_samples(
@@ -170,10 +175,11 @@ impl Wave {
     }
 
     pub(super) fn from_normalized(bytes: Vec<u8>) -> Result<Self, String> {
-        let (format, samples) = parse(&bytes)?;
+        let (format, samples, metadata) = parse(&bytes)?;
         let header = header(format);
         let pad = samples.len() % 2;
-        if header.len() + samples.len() + pad != bytes.len()
+        if metadata.is_some()
+            || header.len() + samples.len() + pad != bytes.len()
             || !bytes.starts_with(&header)
             || (pad != 0 && bytes.last() != Some(&0))
         {
@@ -249,7 +255,7 @@ fn parse_format(chunk: &[u8]) -> Result<Format, String> {
     Ok(format)
 }
 
-fn parse(bytes: &[u8]) -> Result<(Format, &[u8]), String> {
+fn parse(bytes: &[u8]) -> Result<(Format, &[u8], Option<Bwf>), String> {
     if bytes.len() > WAV_IMPORT_MAX_BYTES {
         return Err("WAV input exceeds the 16 MiB limit".into());
     }
@@ -262,6 +268,7 @@ fn parse(bytes: &[u8]) -> Result<(Format, &[u8]), String> {
     let mut format = None;
     let mut samples = None;
     let mut fact = None;
+    let mut metadata = None;
     let mut duplicate_fact = false;
     let mut rest = &bytes[12..];
     while !rest.is_empty() {
@@ -296,6 +303,13 @@ fn parse(bytes: &[u8]) -> Result<(Format, &[u8]), String> {
                 }
             }
             b"fact" => duplicate_fact |= fact.replace(chunk).is_some(),
+            b"bext" => {
+                if metadata.is_some() {
+                    return Err("WAV contains more than one bext chunk".into());
+                }
+                metadata = Some(Bwf::parse(chunk)?);
+            }
+
             _ => {}
         }
         rest = &rest[8 + length + padding..];
@@ -322,7 +336,7 @@ fn parse(bytes: &[u8]) -> Result<(Format, &[u8]), String> {
             return Err("WAV float samples must be finite".into());
         }
     }
-    Ok((format, samples))
+    Ok((format, samples, metadata))
 }
 
 pub(super) fn header(format: Format) -> Vec<u8> {

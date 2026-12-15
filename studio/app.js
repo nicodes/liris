@@ -342,8 +342,8 @@ function mount() {
         <button type="button" id="project-open-timeline" data-action="video-open-timeline">${icon('folder-open')}Open timeline ZIP as project…</button>
         <button type="button" data-action="audio-open-midi">${icon('folder-open')}Open MIDI as project…</button>
         <button type="button" data-action="audio-add-midi">${icon('plus')}Add MIDI to Beats…</button>
-        <button type="button" data-action="audio-open" title="WAV, AIFF, AIFF-C or FLAC">${icon('waves')}Open audio as project…</button>
-        <button type="button" data-action="audio-place" title="WAV, AIFF, AIFF-C or FLAC">${icon('plus')}Place audio…</button>
+        <button type="button" data-action="audio-open" title="WAV, Broadcast Wave, AIFF, AIFF-C or FLAC">${icon('waves')}Open audio as project…</button>
+        <button type="button" data-action="audio-place" title="WAV, Broadcast Wave, AIFF, AIFF-C or FLAC">${icon('plus')}Place audio…</button>
         <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX as project…</button>
         <button type="button" id="project-open-pptx" data-action="slides-open-pptx">${icon('monitor')}Open PowerPoint as project…</button>
         <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV, TSV or XLSX as project…</button>
@@ -357,8 +357,8 @@ function mount() {
     <input id="open-png-file" type="file" accept=".jpg,.jpeg,.png,.ora,image/jpeg,image/png,${ORA_MEDIA}" hidden>
     <input id="place-png-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
     <input id="open-mov-file" type="file" accept=".mov,video/quicktime" hidden>
-    <input id="open-wav-file" type="file" accept=".wav,.aif,.aiff,.aifc,.flac,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac" hidden>
-    <input id="place-wav-file" type="file" accept=".wav,.aif,.aiff,.aifc,.flac,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac" hidden>
+    <input id="open-wav-file" type="file" accept=".wav,.bwf,.aif,.aiff,.aifc,.flac,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac" hidden>
+    <input id="place-wav-file" type="file" accept=".wav,.bwf,.aif,.aiff,.aifc,.flac,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac" hidden>
     <input id="sculpt-texture-file" type="file" accept=".png,image/png" hidden>
     <input id="sculpt-mesh-map-file" type="file" accept=".png,image/png" hidden>
     <input id="open-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
@@ -418,10 +418,16 @@ function mount() {
         <h2 id="audio-bounce-title">Export audio</h2>
         <form id="audio-bounce-form">
           <label class="wav-depth" for="audio-bounce-format">Format<select id="audio-bounce-format">
-            <option value="wav">WAV mix</option><option value="aiff">AIFF mix</option><option value="flac">FLAC mix</option>
+            <option value="wav">WAV mix</option><option value="bwf">Broadcast Wave</option><option value="aiff">AIFF mix</option><option value="flac">FLAC mix</option>
             <option value="midi">MIDI</option><option value="stems">Stems (ZIP)</option>
           </select></label>
           ${wavDepthField('audio-bounce-depth')}
+          <fieldset id="audio-bwf-fields" hidden disabled>
+            <label class="wav-depth">Copy source metadata<select id="audio-bwf-from" aria-describedby="audio-bwf-export-help">
+              <option value="">None</option>
+            </select></label>
+            <p id="audio-bwf-export-help" class="muted">Choosing a clip copies its source fields and rebases the time reference to the start of the mix.</p>
+          </fieldset>
           <fieldset id="audio-midi-fields" hidden>
             <label class="wav-depth">Source<select id="audio-midi-pattern"></select></label>
             <label class="wav-depth">Timing<select id="audio-midi-timing"><option value="played">Played (with swing)</option>
@@ -8484,7 +8490,8 @@ const AUDIO_FILE_MAX_BYTES = 16 * 1024 * 1024
 const wavDepthLabels = {'16': '16-bit PCM', '24': '24-bit PCM', '32f': '32-bit float'}
 const wavSampleBytes = {'16': 2, '24': 3, '32f': 4}
 const wavMaxFrames = depth => Math.floor((32 * 1024 * 1024 - (depth === '32f' ? 56 : 44)) / (2 * wavSampleBytes[depth]))
-const audioBounceMaxFrames = (format, depth) => format !== 'aiff' ? wavMaxFrames(depth)
+const audioBounceMaxFrames = (format, depth) => format==='bwf' ? Math.floor((32*1024*1024-(depth==='32f'?56:44)-610)/(2*wavSampleBytes[depth]))
+  : format !== 'aiff' ? wavMaxFrames(depth)
   : Math.floor((32 * 1024 * 1024 - (depth === '32f' ? 84 : 54)) / (2 * wavSampleBytes[depth]))
 function wavDepthField(id, selected = '16') {
   return `<label class="wav-depth" for="${id}">Bit depth<select id="${id}">${Object.entries(wavDepthLabels)
@@ -9189,7 +9196,7 @@ function audioFiles() {
     <button type="button" class="cta" data-action="audio-place">${icon('plus')}Place audio…</button>
     <button type="button" data-action="audio-open-midi">Open MIDI…</button>
     <button type="button" data-action="audio-add-midi">Add MIDI to Beats…</button>
-    <span class="muted audio-file-formats">WAV · AIFF · FLAC</span>
+    <span class="muted audio-file-formats">WAV/BWF · AIFF · FLAC</span>
   </div>`
 }
 
@@ -9294,6 +9301,19 @@ function fadeControls(clip) {
   </section>`
 }
 
+const audioBwfFields={
+  description:'Description',originator:'Originator',originator_reference:'Originator reference',
+  origination_date:'Origination date',origination_time:'Origination time',time_reference:'Time reference (source samples)',
+}
+
+function audioBwfDetails(clip) {
+  if (!clip.bwf) return ''
+  return `<details class="block audio-bwf-details" id="audio-bwf-source-details" data-clip="${escape(clip.id)}">
+    <summary>Broadcast Wave source</summary>
+    <dl>${Object.entries(audioBwfFields).map(([field,label])=>`<div><dt>${label}</dt><dd ${field==='time_reference'?'id="audio-bwf-time-reference"':''}>${escape(clip.bwf[field] || '—')}</dd></div>`).join('')}</dl>
+  </details>`
+}
+
 function audioInspector() {
   const clip = currentAudioClip()
   if (!clip) return '<div class="block muted">Open or place audio to edit its clip.</div>'
@@ -9333,6 +9353,7 @@ function audioInspector() {
       <button type="button" data-action="audio-linked-video">Edit timing in Video</button>
     </aside>` : ''}
   </section>
+  ${audioBwfDetails(clip)}
   ${section('gain', 'Gain', [['gain_db', 'Gain (dB)', clip.gain_db]])}
   ${fadeControls(clip)}
   <details class="audio-precision"><summary>Position and trim</summary>
@@ -9583,8 +9604,9 @@ async function readAudioMix(path, signal, format, bitDepth) {
   }
   const blob = await response.blob()
   const signature = await audioSignature(blob)
-  const expected = format === 'aiff' && bitDepth === '32f' ? 'aifc' : format
-  if (blob.type.split(';')[0] !== 'audio/' + format || signature !== expected) {
+  const container=format==='bwf'?'wav':format
+  const expected = format === 'aiff' && bitDepth === '32f' ? 'aifc' : container
+  if (blob.type.split(';')[0] !== 'audio/' + container || signature !== expected) {
     throw new Error(`Studio did not receive a valid ${label} mix`)
   }
   return blob
@@ -9653,9 +9675,10 @@ async function toggleAudio() {
   }
 }
 
-const audioBounceLabel = (format, depth) => format==='aiff' && depth==='32f' ? 'AIFF-C' : format.toUpperCase()
+const audioBounceLabel = (format, depth) => format==='bwf'?'BWF':format==='aiff' && depth==='32f' ? 'AIFF-C' : format.toUpperCase()
 let audioFlacDepth='16', audioPcmDepth='16', audioFlacSelected=false
 let audioExportRevision, audioExportStateRevision, audioMidiPattern = ''
+let audioBwfRevision, audioBwfOptionsKey
 
 function syncMidiPatternOptions() {
   const select = $('#audio-midi-pattern'), sequence = sequenceState()
@@ -9718,10 +9741,35 @@ function audioExportOptions() {
   const selectedDepth=$('#audio-bounce-depth').value
   const depth=format==='flac' && selectedDepth==='32f' ? audioFlacDepth : selectedDepth
   const label = audioBounceLabel(format, depth)
-  return {format, label, depth, options:{bit_depth:depth}, frames:mixEnd,
+  const selectedSource=$('#audio-bwf-from').value
+  const source=format==='bwf' && audioBwfRevision===doc.revision &&
+    audioClips().some(clip=>clip.id===selectedSource && clip.bwf)?selectedSource:''
+  return {format, label, depth, options:{bit_depth:depth,...(source?{bwf_from:source}:{})}, frames:mixEnd,
     warning: !mixEnd ? 'Add a pattern or clip to export a mix.' :
       mixEnd > audioBounceMaxFrames(format, depth) ? 'This mix exceeds 32 MiB at this depth. Choose a lower depth.' : '',
     note: format==='flac' ? 'Lossless stereo FLAC supports 16- and 24-bit PCM.' : label==='AIFF-C' ? '32-bit float uses the AIFF-C container.' : ''}
+}
+
+function syncAudioBwfSource(reset=false) {
+  const source=$('#audio-bwf-from'), active=$('#audio-bounce-format').value==='bwf'
+  if (reset || !active || audioBwfRevision!==doc.revision) source.value=''
+  audioBwfRevision=doc.revision
+  const fields=$('#audio-bwf-fields')
+  fields.hidden=!active
+  fields.disabled=!active || Boolean(audioDownload)
+  if (!active) return
+  const clips=audioClips().filter(clip=>clip.bwf)
+  const key=JSON.stringify(clips.map(clip=>[clip.id,audioName(clip)]))
+  if (audioBwfOptionsKey!==key) {
+    const selected=source.value
+    source.replaceChildren(new Option('None',''),...clips.map(clip=>new Option(audioName(clip),clip.id)))
+    source.value=clips.some(clip=>clip.id===selected)?selected:''
+    audioBwfOptionsKey=key
+  }
+  source.disabled=!clips.length
+  $('#audio-bwf-export-help').textContent=clips.length?
+    'Choosing a clip copies its source fields and rebases the time reference to the start of the mix.':
+    'No clips carry Broadcast Wave metadata. The time reference uses the mix start.'
 }
 
 function syncAudioBounceDepth() {
@@ -9737,9 +9785,10 @@ function syncAudioBounceDepth() {
 
 function updateAudioBounce() {
   syncAudioBounceDepth()
+  syncAudioBwfSource()
   const {format, label, warning, frames, note, stemCount} = audioExportOptions()
   audioExportStateRevision = doc.revision
-  const stale = ['midi','stems','flac'].includes(format) && audioExportRevision !== doc.revision
+  const stale = ['midi','stems','flac','bwf'].includes(format) && audioExportRevision !== doc.revision
   const downloading = Boolean(audioDownload)
   const info = $('#audio-bounce-info'), help = $('#audio-bounce-format-note'), limit = $('#audio-bounce-limit')
   const depth = $('#audio-bounce-depth')
@@ -9776,6 +9825,7 @@ function setupAudioBounce() {
   popover.addEventListener('beforetoggle', event => {
     if (event.newState === 'open') {
       audioExportRevision = doc.revision
+      syncAudioBwfSource(true)
       syncMidiPatternOptions()
       $('#audio-bounce-error').hidden = true
       updateAudioBounce()
@@ -9824,7 +9874,7 @@ async function downloadBounce(event) {
   event.preventDefault()
   const {format, label, depth, options, warning} = audioExportOptions()
   const packageExport = format === 'midi' || format === 'stems'
-  const revision=doc.revision, guarded=packageExport || format==='flac'
+  const revision=doc.revision, guarded=packageExport || format==='flac' || format==='bwf'
   if (warning || audioDownload || mode !== 'audio' || guarded && audioExportRevision !== revision) return
   const controller = new AbortController()
   const popover = $('#audio-bounce-export'), form = event.currentTarget
@@ -9842,14 +9892,14 @@ async function downloadBounce(event) {
     const file = packageExport ? await readAudioPackage(format, query, controller.signal)
       : {blob:await readAudioMix(`/bounce.${format}?` + query, controller.signal, format, depth)}
     if (controller.signal.aborted || mode !== 'audio') return
-    if (format==='flac') {
+    if (format==='flac' || format==='bwf') {
       const latest=await readState(stateTag)
       if (controller.signal.aborted || audioDownload!==controller || mode!=='audio') return
       if (latest && latest.next.revision>doc.revision) acceptState(latest)
       if (doc.revision!==revision || latest && latest.next.revision!==revision)
         throw Object.assign(new Error('The project changed. Review the saved revision before exporting.'),{status:409})
     }
-    const name = project.filename.replace(/\.(svg|wav|aiff?|aifc|flac)$/i, '')
+    const name = project.filename.replace(/\.(svg|wav|bwf|aiff?|aifc|flac)$/i, '')
     const suffix = format === 'midi' ? '.mid' : format === 'stems' ? '-stems.zip' : '.' + format
     saveDownload(file.blob, file.filename || name + suffix)
     popover.hidePopover()
@@ -9902,12 +9952,12 @@ async function loadAudioFile(event, place) {
   const placement = audioPlacement
   if (place) audioPlacement = null
   if (!file || importing || busy || place && !placement) return
-  if (!file.size || file.size > AUDIO_FILE_MAX_BYTES) { say('Choose a WAV, AIFF or FLAC file of at most 16 MiB.'); return }
+  if (!file.size || file.size > AUDIO_FILE_MAX_BYTES) { say('Choose a WAV, BWF, AIFF or FLAC file of at most 16 MiB.'); return }
   importing = true
   let placing = false
   try {
     const signature = await audioSignature(file)
-    if (!signature) { say('Could not read the audio header. Choose a WAV, AIFF or FLAC file.'); return }
+    if (!signature) { say('Could not read the audio header. Choose a WAV, BWF, AIFF or FLAC file.'); return }
     if (busy || drag) return
     const format = signature==='aifc'?'aiff':signature
     const options = {method: 'POST', headers: {'Content-Type': 'audio/' + format}, body: file}
@@ -17482,6 +17532,7 @@ function panels() {
   const audioField = audioForm && (focused.name || (focused.type === 'submit' ? 'submit' : null))
   const waveformFocus = focused?.closest('#audio-lanes') && focused.dataset.action
   const precisionOpen = right.querySelector('.audio-precision')?.open
+  const openBwf=right.querySelector('#audio-bwf-source-details[open]')?.dataset.clip
   const layerAction = focused?.dataset.action
   const clipFocus = focused?.dataset.clip
   const layerPanel = layerAction ? focused.closest('aside') : null
@@ -17526,6 +17577,8 @@ function panels() {
       <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Clips</button></div>
       ${tab === 'layers' ? audioList() : audioInspector()}`
     renderAudioLanes()
+    const bwf=right.querySelector('#audio-bwf-source-details')
+    if (bwf && bwf.dataset.clip===openBwf) bwf.open=true
     const precision = right.querySelector('.audio-precision')
     if (precision && precisionOpen) precision.open = true
     if (audioField) {
@@ -19644,6 +19697,7 @@ function cliCommands(cli, filePath, shell) {
       commandFor('audio', 'import', 'new-audio.json', 'source.wav'),
       commandFor('audio', 'import', 'new-aiff.json', 'source.aiff'),
       commandFor('audio', 'import', 'new-flac.json', 'source.flac'),
+      commandFor('audio', 'import', 'new-bwf.json', 'source.bwf'),
       commandFor('audio', 'midi-info', 'source.mid', '--split', 'track'),
       commandFor('audio', 'import', 'new-midi.json', 'source.mid', '--split', 'track'),
       command('place-midi', midiPrefixDefault(), 'source.mid', '--start', String(Math.round(beatTicks(audioHead))),
@@ -19668,7 +19722,8 @@ function cliCommands(cli, filePath, shell) {
         ...(clip.length > 1 && !clip.linked_layer ? [command('split-clip', clip.id, nextAudioId(), '--at', String(midpoint),
           '--if-revision', revision)] : []),
       ] : []),
-      command('bounce', 'mix.'+(['wav','aiff','flac'].includes($('#audio-bounce-format').value)?$('#audio-bounce-format').value:'wav'), '--bit-depth', $('#audio-bounce-depth').value),
+      command('bounce', 'mix.'+(['wav','bwf','aiff','flac'].includes($('#audio-bounce-format').value)?$('#audio-bounce-format').value:'wav'), '--bit-depth', $('#audio-bounce-depth').value),
+      ...(clip?.bwf ? [command('bounce','mix.bwf','--bwf-from',clip.id,'--if-revision',revision)] : []),
       ...(sequenceState().patterns.length ? [
         command('export-midi', 'notes.mid', '--timing', 'written', '--if-revision', revision),
       ] : []),
@@ -19820,7 +19875,7 @@ async function setup() {
     guide.innerHTML = `<div class="between"><h2 id="guide-heading">CLI setup</h2>${button('close', 'x', 'Close')}</div>
       ${mode === 'video' && doc.timeline ? '<p>Animation and numbered sequence examples use an inclusive zero-based range. The sequence writes to a new directory.</p>' : ''}
       ${supportsType() ? '<p>Replace <code>your-font.ttf</code> with a static TrueType font you have permission to embed.</p>' : ''}
-      ${mode === 'audio' ? '<p>Use a WAV, AIFF, AIFF-C or FLAC source. FLAC supports mono or stereo PCM16/24 at 44.1 or 48 kHz. Positions use zero-based sample frames. Bounce writes a stereo mix as WAV, AIFF or FLAC.</p>' : ''}
+      ${mode === 'audio' ? '<p>Use a WAV, Broadcast Wave, AIFF, AIFF-C or FLAC source. FLAC supports mono or stereo PCM16/24 at 44.1 or 48 kHz. Positions use zero-based sample frames. Bounce writes a stereo mix as WAV, AIFF or FLAC.</p>' : ''}
       ${mode === 'photo' ? '<p>Use your JPEG or PNG filename in place of <code>source.jpg</code>. Import creates a project. Place adds a raster layer at the active artboard origin. JPEG orientation is applied and metadata is omitted. CMYK, YCCK and embedded color profiles are unsupported. Export PNG, JPEG or layered ORA.</p>' : ''}
       ${mode === 'sculpt' ? '<p>Import opens an OBJ in a new project. Place adds one mesh to this project. Export writes a triangulated OBJ to a new file.</p>' : ''}
       <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown.${['canvas', 'draw', 'photo', 'video'].includes(mode) ? ' Render saves a PNG to a new file.' : ''}</p>

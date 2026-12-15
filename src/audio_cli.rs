@@ -61,7 +61,7 @@ pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"move_clip","id":"clip-1","star
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
     let [source, flags @ ..] = args else {
         return Err(
-            "Expected liris audio import PROJECT SOURCE.wav|SOURCE.aiff|SOURCE.flac|SOURCE.mid|-"
+            "Expected liris audio import PROJECT SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|SOURCE.mid|-"
                 .into(),
         );
     };
@@ -100,7 +100,7 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
 pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
     let [id, source, flag, start] = args else {
         return Err(
-            "Expected liris audio place PROJECT ID SOURCE.wav|SOURCE.aiff|SOURCE.flac|- --start N"
+            "Expected liris audio place PROJECT ID SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|- --start N"
                 .into(),
         );
     };
@@ -170,11 +170,17 @@ pub(crate) enum AudioFormat {
     Wav,
     Aiff,
     Flac,
+    Bwf,
 }
 
 impl AudioFormat {
     fn infer(target: &str) -> Self {
         if Path::new(target)
+            .extension()
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case("bwf"))
+        {
+            Self::Bwf
+        } else if Path::new(target)
             .extension()
             .is_some_and(|suffix| suffix.eq_ignore_ascii_case("flac"))
         {
@@ -192,7 +198,7 @@ impl AudioFormat {
 
     pub(crate) fn media_type(self) -> &'static str {
         match self {
-            Self::Wav => "audio/wav",
+            Self::Wav | Self::Bwf => "audio/wav",
             Self::Aiff => "audio/aiff",
             Self::Flac => "audio/flac",
         }
@@ -203,6 +209,7 @@ impl AudioFormat {
             Self::Wav => ".wav",
             Self::Aiff => ".aiff",
             Self::Flac => ".flac",
+            Self::Bwf => ".bwf",
         }
     }
 
@@ -219,11 +226,13 @@ impl AudioFormat {
         start: Option<u32>,
         end: Option<u32>,
         depth: WavDepth,
+        bwf_from: Option<&str>,
     ) -> Result<Vec<u8>> {
         match self {
             Self::Wav => document.bounce_wav_with_depth(start, end, depth),
             Self::Aiff => document.bounce_aiff_with_depth(start, end, depth),
             Self::Flac => document.bounce_flac_with_depth(start, end, depth),
+            Self::Bwf => document.bounce_bwf_with_depth(start, end, depth, bwf_from),
         }
     }
 }
@@ -261,11 +270,27 @@ pub(crate) fn flac_help() -> Value {
     })
 }
 
+pub(crate) fn bwf_help() -> Value {
+    let frame_limits: serde_json::Map<String, Value> = WAV_DEPTHS
+        .into_iter()
+        .map(|depth| (depth.as_str().to_owned(), json!(depth.max_bwf_frames())))
+        .collect();
+    json!({
+        "input":"WAV import and place preserve the six common Broadcast Wave fields as clip.bwf. Time reference is an exact decimal string measured in source samples. Metadata does not change clip placement.",
+        "output":"Use a .bwf filename or --format bwf for stereo Broadcast Wave. WAV exports omit Broadcast Wave metadata.",
+        "metadata":"By default the fields are blank and time reference is the bounce start. Opt in with --bwf-from ID to copy metadata and rebase its sample clock to the bounce start.",
+        "maximum_input_bytes":WAV_IMPORT_MAX_BYTES,
+        "maximum_output_bytes":liris::MAX_FILE_BYTES,
+        "maximum_output_sample_frames_by_bit_depth":frame_limits
+    })
+}
+
 pub(super) struct BounceOptions {
     pub start: Option<u32>,
     pub end: Option<u32>,
     pub depth: Option<WavDepth>,
     format: Option<AudioFormat>,
+    bwf_from: Option<String>,
 }
 
 pub(super) fn bounce_options(
@@ -292,6 +317,7 @@ fn parse_bounce(
         end: None,
         depth: None,
         format: None,
+        bwf_from: None,
     };
     for pair in flags.chunks_exact(2) {
         let flag = pair[0].as_str();
@@ -302,6 +328,13 @@ fn parse_bounce(
             options.depth = Some(WavDepth::parse(&pair[1])?);
             continue;
         }
+        if allow_format && flag == "--bwf-from" {
+            if options.bwf_from.is_some() || pair[1].is_empty() {
+                return Err("Specify one nonempty clip ID with --bwf-from".into());
+            }
+            options.bwf_from = Some(pair[1].clone());
+            continue;
+        }
         if allow_format && flag == "--format" {
             if options.format.is_some() {
                 return Err("Repeated bounce option --format".into());
@@ -310,7 +343,8 @@ fn parse_bounce(
                 "wav" => AudioFormat::Wav,
                 "aiff" => AudioFormat::Aiff,
                 "flac" => AudioFormat::Flac,
-                _ => return Err("Bounce format must be wav, aiff or flac".into()),
+                "bwf" => AudioFormat::Bwf,
+                _ => return Err("Bounce format must be wav, aiff, flac or bwf".into()),
             });
             continue;
         }
@@ -330,7 +364,7 @@ fn parse_bounce(
 pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     let [target, flags @ ..] = args else {
         return Err(
-            "Expected liris audio bounce PROJECT OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac]".into(),
+            "Expected liris audio bounce PROJECT OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf] [--bwf-from ID]".into(),
         );
     };
     let options = parse_bounce(flags, "--start", "--end", sample_frame, true)?;
@@ -342,6 +376,7 @@ pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         options.end,
         options.depth,
         format,
+        options.bwf_from.as_deref(),
     )
 }
 
@@ -352,7 +387,7 @@ pub(super) fn bounce_output(
     end: Option<u32>,
     depth: Option<WavDepth>,
 ) -> Result<Option<Value>> {
-    bounce_output_as(snapshot, target, start, end, depth, AudioFormat::Wav)
+    bounce_output_as(snapshot, target, start, end, depth, AudioFormat::Wav, None)
 }
 
 fn bounce_output_as(
@@ -362,11 +397,15 @@ fn bounce_output_as(
     end: Option<u32>,
     depth: Option<WavDepth>,
     format: AudioFormat,
+    bwf_from: Option<&str>,
 ) -> Result<Option<Value>> {
     let output_depth = depth.unwrap_or(WavDepth::Pcm16);
     format.validate_depth(output_depth)?;
+    if bwf_from.is_some() && !matches!(format, AudioFormat::Bwf) {
+        return Err("--bwf-from requires Broadcast Wave output".into());
+    }
     if target == "-" {
-        let data = format.render(&snapshot.document, start, end, output_depth)?;
+        let data = format.render(&snapshot.document, start, end, output_depth, bwf_from)?;
         return crate::write_binary_stdout(&data);
     }
 
@@ -375,6 +414,9 @@ fn bounce_output_as(
         AudioFormat::Wav => snapshot.write_wav_bounce_with_depth(path, start, end, output_depth),
         AudioFormat::Aiff => snapshot.write_aiff_bounce_with_depth(path, start, end, output_depth),
         AudioFormat::Flac => snapshot.write_flac_bounce_with_depth(path, start, end, output_depth),
+        AudioFormat::Bwf => {
+            snapshot.write_bwf_bounce_with_depth(path, start, end, output_depth, bwf_from)
+        }
     }
     .map_err(|error| error.to_string())?;
     let mut output = json!({"revision":snapshot.revision,"output":target,"bytes":bytes});
@@ -382,6 +424,10 @@ fn bounce_output_as(
         AudioFormat::Wav => {}
         AudioFormat::Aiff => output["format"] = json!("aiff"),
         AudioFormat::Flac => output["format"] = json!("flac"),
+        AudioFormat::Bwf => output["format"] = json!("bwf"),
+    }
+    if let Some(id) = bwf_from {
+        output["bwf_from"] = json!(id);
     }
     if let Some(start) = start {
         output["start"] = json!(start);

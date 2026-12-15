@@ -9250,3 +9250,93 @@ fn studio_flac_roundtrips_guarded_bounces_and_uploads() {
     assert_eq!(placed["audio"]["clips"][1]["start"], 3);
     assert_eq!(studio.get("/state").json()["revision"], 1);
 }
+
+#[test]
+fn studio_bwf_uses_wav_upload_and_requires_explicit_metadata_source() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "Room"]);
+    studio
+        .post_wav(
+            "/place-wav?id=plain&revision=0&start=0",
+            "source.wav",
+            &support::pulse_wav(2, 48_000),
+        )
+        .assert_status(200);
+    let blank = studio.get("/bounce.bwf?revision=1&start=2&end=6");
+    blank.assert_status(200);
+    assert!(blank.headers.contains("content-type: audio/wav"));
+    assert!(blank.headers.contains("room.bwf"));
+    assert!(blank.body.windows(4).any(|bytes| bytes == b"bext"));
+    studio
+        .get("/bounce.bwf?revision=0&start=2&end=6")
+        .assert_status(409);
+    studio
+        .get("/bounce.bwf?revision=1&bwf_from=plain")
+        .assert_status(422);
+    studio
+        .get("/bounce.bwf?revision=1&bwf_from=")
+        .assert_status(400);
+    studio
+        .get("/bounce.bwf?revision=1&bwf_from=plain&bwf_from=plain")
+        .assert_status(400);
+    studio
+        .get("/bounce.wav?revision=1&bwf_from=plain")
+        .assert_status(400);
+
+    let imported = studio.post_wav("/import-wav", "Archive%20take.BWF", &blank.body);
+    imported.assert_status(201);
+    let info = imported.json();
+    assert_eq!(info["name"], "Archive take");
+    let url = info["url"].as_str().unwrap();
+    let state = studio.get(&format!("{url}state")).json();
+    let clip = &state["audio"]["clips"][0];
+    assert_eq!(clip["start"], 0);
+    assert_eq!(clip["bwf"]["time_reference"], "2");
+    let id = clip["id"].as_str().unwrap();
+    let asset = clip["asset"].as_str().unwrap();
+    let wav = studio.get(&format!("{url}assets/{asset}.wav"));
+    wav.assert_status(200);
+    assert!(!wav.body.windows(4).any(|bytes| bytes == b"bext"));
+
+    let query = format!("{url}bounce.bwf?revision=0&bwf_from={id}&bit_depth=32f&start=1&end=4");
+    let rendered = studio.get(&query);
+    rendered.assert_status(200);
+    let hook = rendered
+        .body
+        .windows(4)
+        .position(|bytes| bytes == b"bext")
+        .unwrap()
+        + 8
+        + 338;
+    assert_eq!(&rendered.body[hook..hook + 8], &3u64.to_le_bytes());
+    let project = studio
+        .library
+        .join(info["id"].as_str().unwrap())
+        .join("project.json");
+    let cli = workspace
+        .liris()
+        .args(["audio", "bounce"])
+        .arg(project)
+        .args([
+            "-",
+            "--format",
+            "bwf",
+            "--bwf-from",
+            id,
+            "--bit-depth",
+            "32f",
+            "--start",
+            "1",
+            "--end",
+            "4",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, rendered.body);
+}

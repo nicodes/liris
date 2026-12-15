@@ -688,6 +688,26 @@ impl Snapshot {
         store(path, &bytes, false)?;
         Ok(bytes.len())
     }
+    /// Writes Broadcast Wave without replacing an existing file.
+    pub fn write_bwf_bounce_with_depth(
+        &self,
+        path: &Path,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+        bwf_from: Option<&str>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .bounce_bwf_with_depth(start, end, depth, bwf_from)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes stereo PCM16 or PCM24 FLAC without replacing an existing file.
     pub fn write_flac_bounce_with_depth(
         &self,

@@ -1,4 +1,5 @@
 mod aiff;
+mod bwf;
 pub use aiff::AIFF_IMPORT_MAX_BYTES;
 use std::collections::HashSet;
 
@@ -6,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Document, valid_layer_id};
 
+use bwf::Bwf;
 mod fade;
 mod flac;
 pub use flac::FLAC_IMPORT_MAX_BYTES;
@@ -83,6 +85,12 @@ struct Clip {
         deserialize_with = "super::present",
         skip_serializing_if = "Option::is_none"
     )]
+    bwf: Option<Bwf>,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     linked_layer: Option<String>,
     #[serde(
         default,
@@ -120,6 +128,11 @@ impl Clip {
             return Err(format!(
                 "clip gain must be finite and between {AUDIO_MIN_GAIN_DB} and {AUDIO_MAX_GAIN_DB} dB"
             ));
+        }
+        if let Some(metadata) = &self.bwf {
+            metadata
+                .validate()
+                .map_err(|error| format!("clip {:?}: {error}", self.id))?;
         }
         for fade in [self.fade_in, self.fade_out].into_iter().flatten() {
             if fade.length == 0 || fade.length > self.length {
@@ -259,6 +272,13 @@ impl AudioContainer {
     }
 }
 
+enum BounceContainer<'a> {
+    Wav,
+    Aiff,
+    Flac,
+    Bwf(Option<&'a str>),
+}
+
 /// Prepared audio placement normalized to a WAV clip.
 pub struct WavPlacement {
     clip: Clip,
@@ -292,10 +312,10 @@ impl WavPlacement {
         if start >= AUDIO_MAX_END {
             return Err(format!("clip start must be below {AUDIO_MAX_END}"));
         }
-        let wave = match container {
-            AudioContainer::Wav => Wave::normalize(bytes)?,
-            AudioContainer::Aiff => aiff::normalize(bytes)?,
-            AudioContainer::Flac => flac::normalize(bytes)?,
+        let (wave, bwf) = match container {
+            AudioContainer::Wav => Wave::normalize_with_bwf(bytes)?,
+            AudioContainer::Aiff => (aiff::normalize(bytes)?, None),
+            AudioContainer::Flac => (flac::normalize(bytes)?, None),
         };
         let clip = Clip {
             id: id.into(),
@@ -310,6 +330,7 @@ impl WavPlacement {
             muted: false,
             locked: false,
             linked_layer: None,
+            bwf,
             fade_in: None,
             fade_out: None,
         };
@@ -564,6 +585,7 @@ impl Document {
                 muted: false,
                 locked: false,
                 linked_layer: None,
+                bwf: None,
                 fade_in: None,
                 fade_out: None,
             },
@@ -595,7 +617,7 @@ impl Document {
         end: Option<u32>,
         depth: WavDepth,
     ) -> Result<Vec<u8>, String> {
-        self.bounce_audio_checked(start, end, depth, AudioContainer::Aiff, None, || Ok(()))
+        self.bounce_audio_checked(start, end, depth, BounceContainer::Aiff, None, || Ok(()))
     }
 
     /// Mixes a half-open range into stereo PCM16 or PCM24 FLAC.
@@ -608,7 +630,25 @@ impl Document {
         if depth == WavDepth::Float32 {
             return Err("FLAC output accepts only PCM16 or PCM24".into());
         }
-        self.bounce_audio_checked(start, end, depth, AudioContainer::Flac, None, || Ok(()))
+        self.bounce_audio_checked(start, end, depth, BounceContainer::Flac, None, || Ok(()))
+    }
+
+    /// Mixes a half-open range into Broadcast Wave with opt-in clip metadata.
+    pub fn bounce_bwf_with_depth(
+        &self,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+        bwf_from: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        self.bounce_audio_checked(
+            start,
+            end,
+            depth,
+            BounceContainer::Bwf(bwf_from),
+            None,
+            || Ok(()),
+        )
     }
 
     pub(super) fn bounce_wav_checked(
@@ -622,7 +662,7 @@ impl Document {
             start,
             end,
             depth,
-            AudioContainer::Wav,
+            BounceContainer::Wav,
             None,
             check_cancelled,
         )
@@ -633,7 +673,7 @@ impl Document {
         start: Option<u32>,
         end: Option<u32>,
         depth: WavDepth,
-        container: AudioContainer,
+        container: BounceContainer<'_>,
         source: Option<StemSource<'_>>,
         mut check_cancelled: impl FnMut() -> Result<(), String>,
     ) -> Result<Vec<u8>, String> {
@@ -642,9 +682,10 @@ impl Document {
 
         let frames = end - start;
         let (max_frames, label) = match container {
-            AudioContainer::Wav => (depth.max_frames(), "WAV"),
-            AudioContainer::Aiff => (depth.max_aiff_frames(), "AIFF"),
-            AudioContainer::Flac => (depth.max_flac_frames(), "FLAC"),
+            BounceContainer::Wav => (depth.max_frames(), "WAV"),
+            BounceContainer::Aiff => (depth.max_aiff_frames(), "AIFF"),
+            BounceContainer::Flac => (depth.max_flac_frames(), "FLAC"),
+            BounceContainer::Bwf(_) => (depth.max_bwf_frames(), "BWF"),
         };
         if frames > max_frames {
             return Err(format!(
@@ -652,6 +693,11 @@ impl Document {
                 depth.as_str()
             ));
         }
+        let metadata = if let BounceContainer::Bwf(source) = container {
+            Some(Bwf::from_audio(audio, start, source)?)
+        } else {
+            None
+        };
         let mut patterns = if matches!(source, Some(StemSource::Clip(_))) {
             None
         } else {
@@ -699,9 +745,12 @@ impl Document {
         };
         let mut flac = None;
         let mut output = match container {
-            AudioContainer::Wav => header(format),
-            AudioContainer::Aiff => aiff::header(format),
-            AudioContainer::Flac => {
+            BounceContainer::Wav => header(format),
+            BounceContainer::Aiff => aiff::header(format),
+            BounceContainer::Bwf(_) => {
+                bwf::header(format, metadata.as_ref().expect("resolved BWF metadata"))
+            }
+            BounceContainer::Flac => {
                 flac = Some(flac::Bounce::new(format)?);
                 Vec::new()
             }
@@ -742,7 +791,7 @@ impl Document {
             for sample in mix.iter().flatten() {
                 depth.encode(*sample, &mut output, label)?;
             }
-            if matches!(container, AudioContainer::Aiff) {
+            if matches!(container, BounceContainer::Aiff) {
                 for bytes in output[start..].chunks_exact_mut(depth.sample_bytes()) {
                     bytes.reverse();
                 }

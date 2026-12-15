@@ -5,7 +5,7 @@ use std::io::Write;
 use serde::Serialize;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use super::{AudioContainer, Document, WavDepth, sequence::Voice};
+use super::{BounceContainer, Document, WavDepth, sequence::Voice};
 use crate::bounded_output::LimitedOutput;
 
 /// Maximum encoded size of a stems ZIP.
@@ -160,7 +160,7 @@ impl Document {
                 Some(start),
                 Some(end),
                 options.depth,
-                AudioContainer::Wav,
+                BounceContainer::Wav,
                 Some(stem.kind.source()),
                 || check(&mut is_cancelled),
             )?;

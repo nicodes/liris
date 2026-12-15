@@ -414,6 +414,13 @@ pub(super) fn help() -> Value {
         "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N",
         "scope":crate::audio::sequence_help()
     });
+    help["bwf_routes"] = json!({
+        "import":"POST /import-wav",
+        "place":"POST [PROJECT_PREFIX]/place-wav?id=ID&start=N&revision=N",
+        "bounce":"GET [PROJECT_PREFIX]/bounce.bwf?revision=N[&start=N][&end=N][&bit_depth=16|24|32f][&bwf_from=ID]",
+        "media_type":AudioFormat::Bwf.media_type(),
+        "scope":crate::audio::bwf_help()
+    });
     help["flac_routes"] = json!({
         "import":"POST /import-flac",
         "place":"POST [PROJECT_PREFIX]/place-flac?id=ID&start=N&revision=N",
@@ -651,7 +658,8 @@ impl Studio {
                     "id":info.id,"name":info.name,"filename":info.filename,"url":info.url,
                     "demo":is_demo, "wav_bounce":wav_bounce_capabilities(),
                     "aiff_bounce":crate::audio::aiff_help(),
-                    "flac_bounce":crate::audio::flac_help()
+                    "flac_bounce":crate::audio::flac_help(),
+                    "bwf_bounce":crate::audio::bwf_help()
                 });
                 if let Some(port) = self.progress_port {
                     out["progress_url"] = json!(format!("http://localhost:{port}/"));
@@ -1522,7 +1530,13 @@ impl Studio {
         };
         let bytes = options
             .format
-            .render(&snapshot.document, start, end, options.depth)
+            .render(
+                &snapshot.document,
+                start,
+                end,
+                options.depth,
+                options.bwf_from.as_deref(),
+            )
             .map_err(render_error)?;
         let filename = export_filename(&info.filename, None, suffix);
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
@@ -1765,13 +1779,17 @@ impl Studio {
             }
             Post::ImportAudio(format) => {
                 let document = match format {
-                    AudioFormat::Wav => Document::from_wav(&body, crate::audio::DEFAULT_ID),
+                    AudioFormat::Wav | AudioFormat::Bwf => {
+                        Document::from_wav(&body, crate::audio::DEFAULT_ID)
+                    }
                     AudioFormat::Aiff => Document::from_aiff(&body, crate::audio::DEFAULT_ID),
                     AudioFormat::Flac => Document::from_flac(&body, crate::audio::DEFAULT_ID),
                 }
                 .map_err(render_error)?;
                 let title = match format {
-                    AudioFormat::Wav => imported_title(filename, ".wav"),
+                    AudioFormat::Wav | AudioFormat::Bwf => {
+                        imported_title_with_extensions(filename, &[".wav", ".bwf"])
+                    }
                     AudioFormat::Flac => imported_title(filename, ".flac"),
                     AudioFormat::Aiff => {
                         imported_title_with_extensions(filename, &[".aiff", ".aif", ".aifc"])
@@ -1783,7 +1801,9 @@ impl Studio {
             Post::PlaceAudio(format, project, options) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let edit = match format {
-                    AudioFormat::Wav => ProjectEdit::place_wav(&body, &options.id, options.start),
+                    AudioFormat::Wav | AudioFormat::Bwf => {
+                        ProjectEdit::place_wav(&body, &options.id, options.start)
+                    }
                     AudioFormat::Aiff => ProjectEdit::place_aiff(&body, &options.id, options.start),
                     AudioFormat::Flac => ProjectEdit::place_flac(&body, &options.id, options.start),
                 }
@@ -2495,6 +2515,7 @@ fn parse_beat_query(query: Option<&str>) -> ApiResult<BeatQuery> {
 }
 
 struct AudioBounce {
+    bwf_from: Option<String>,
     format: AudioFormat,
     range: BounceRange,
     revision: u64,
@@ -2520,6 +2541,7 @@ enum WavOperation {
 }
 
 struct WavQuery {
+    bwf_from: Option<String>,
     id: Option<String>,
     start: Option<u32>,
     end: Option<u32>,
@@ -2536,6 +2558,7 @@ fn parse_audio_query(
         AudioFormat::Wav => "WAV",
         AudioFormat::Aiff => "AIFF",
         AudioFormat::Flac => "FLAC",
+        AudioFormat::Bwf => "BWF",
     };
     let placing = operation == WavOperation::Place;
     let (first, last) = match operation {
@@ -2548,6 +2571,7 @@ fn parse_audio_query(
     let mut end = None;
     let mut revision = None;
     let mut depth = None;
+    let mut bwf_from = None;
     for pair in query.into_iter().flat_map(|query| query.split('&')) {
         let (key, value) = pair
             .split_once('=')
@@ -2570,6 +2594,16 @@ fn parse_audio_query(
             }
             key if Some(key) == last && end.is_none() => {
                 end = Some(wav_boundary(&value, operation)?);
+            }
+            "bwf_from"
+                if operation == WavOperation::Bounce && matches!(format, AudioFormat::Bwf) =>
+            {
+                if value.is_empty() || bwf_from.is_some() {
+                    return Err(ApiError::invalid(
+                        "Specify one nonempty clip ID with bwf_from",
+                    ));
+                }
+                bwf_from = Some(value.into_owned());
             }
             "bit_depth" if !placing && depth.is_none() => {
                 depth = Some(WavDepth::parse(&value).map_err(ApiError::invalid)?);
@@ -2605,6 +2639,7 @@ fn parse_audio_query(
     let depth = depth.unwrap_or(WavDepth::Pcm16);
     format.validate_depth(depth).map_err(ApiError::invalid)?;
     Ok(WavQuery {
+        bwf_from,
         id,
         start,
         end,
@@ -3577,12 +3612,14 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
         Post::ImportAudio(format) | Post::PlaceAudio(format, ..) => (
             format.media_type(),
             match format {
-                AudioFormat::Wav => WAV_IMPORT_MAX_BYTES,
+                AudioFormat::Wav | AudioFormat::Bwf => WAV_IMPORT_MAX_BYTES,
                 AudioFormat::Aiff => liris::AIFF_IMPORT_MAX_BYTES,
                 AudioFormat::Flac => liris::FLAC_IMPORT_MAX_BYTES,
             },
             match format {
-                AudioFormat::Wav => "Choose a valid WAV upload within the input byte limit",
+                AudioFormat::Wav | AudioFormat::Bwf => {
+                    "Choose a valid WAV upload within the input byte limit"
+                }
                 AudioFormat::Aiff => "Choose a valid AIFF upload within the input byte limit",
                 AudioFormat::Flac => "Choose a valid FLAC upload within the input byte limit",
             },
@@ -3964,7 +4001,7 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
             }
             if matches!(
                 endpoint,
-                "bounce.wav" | "bounce.aiff" | "bounce.flac" | "video.wav"
+                "bounce.wav" | "bounce.aiff" | "bounce.flac" | "bounce.bwf" | "video.wav"
             ) {
                 let operation = if endpoint == "video.wav" {
                     WavOperation::Video
@@ -3973,6 +4010,7 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 };
                 let format = match endpoint {
                     "bounce.flac" => AudioFormat::Flac,
+                    "bounce.bwf" => AudioFormat::Bwf,
                     "bounce.aiff" => AudioFormat::Aiff,
                     _ => AudioFormat::Wav,
                 };
@@ -3984,6 +4022,7 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                         ApiError::unavailable("Studio is bouncing another mix. Try again.")
                     })?;
                 let bounce = AudioBounce {
+                    bwf_from: options.bwf_from,
                     format,
                     range: if operation == WavOperation::Video {
                         BounceRange::Frames {

@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9340d4cbaf9ac5e36d8f3f0b3ad414c00a54f72182f7d62febc5fd81ddfd0381 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3f50c39334983a42cd5006b8a20db848268ed98c5bb5da26d1bcc6eb021570fc -->
 
 # Liris
 
 Edit artwork, animate layers, mix audio, inspect 3D geometry and write documents in a local project from the shell or Studio.
 
-Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for music patterns and WAV, AIFF and FLAC clips, `liris sculpt` for meshes and `liris docs` for text, spreadsheets and slides. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for music patterns and WAV, BWF, AIFF and FLAC clips, `liris sculpt` for meshes and `liris docs` for text, spreadsheets and slides. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
 
 ## Getting started
 
@@ -38,7 +38,7 @@ Open the workspace menu in the top left and choose **Canvas** to add or reframe 
 
 Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.
 
-The project menu can create drawings, import SVG, JPEG, PNG, ORA, WAV, AIFF, FLAC or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
+The project menu can create drawings, import SVG, JPEG, PNG, ORA, WAV, BWF, AIFF, FLAC or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
 
 ## Import an SVG
 
@@ -929,7 +929,7 @@ liris video roll cuts.json first middle --frames 1
 
 The preview reports the requested and applied offsets, allowed limits, and each affected shot’s old and new ranges. A positive slip selects later source frames. A positive roll or slide moves the cut or shot later. The edit stops at the available footage, the timeline edge or a keyframe limit and keeps at least one frame per shot. Pass the preview revision to the edit to guard against another writer changing the project.
 
-## Edit and mix WAV, AIFF and FLAC clips
+## Edit and mix WAV, BWF, AIFF and FLAC clips
 
 Choose **Audio** in Studio. **Open audio** starts a new project. **Place audio** adds a clip at the playhead in the current project. Select a waveform, adjust its gain or open **Position and trim** to edit its timing. Play the mix, then choose **Export audio** to download it.
 
@@ -945,19 +945,34 @@ liris audio bounce sound.json mix.wav --start 3600 --end 12000
 liris audio place scene.json voice source.wav --start 0
 ```
 
-Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the end of the longest clip or pattern arrangement, including silence. Use `-` for WAV or AIFF input on standard input or bounce output on standard output. GIFs and animated PNGs are silent.
+Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the end of the longest clip or pattern arrangement, including silence. Use `-` for WAV, BWF, AIFF or FLAC input on standard input or bounce output on standard output. GIFs and animated PNGs are silent.
 
-Use mono or stereo WAV, AIFF or FLAC files up to 16 MiB, all at the same rate of 44.1 or 48 kHz. You can mix signed 16-bit PCM, signed 24-bit PCM and 32-bit IEEE float clips. Float samples must be finite. Extensible WAV input requires matching valid and container bit counts and a standard mono or stereo channel mask or an unspecified mask.
+Use mono or stereo WAV, BWF, AIFF or FLAC files up to 16 MiB, all at the same rate of 44.1 or 48 kHz. You can mix signed 16-bit PCM, signed 24-bit PCM and 32-bit IEEE float clips. Float samples must be finite. Extensible WAV input requires matching valid and container bit counts and a standard mono or stereo channel mask or an unspecified mask.
 
 Projects embed audio and accept up to 128 clips within the 32 MiB project limit. The last clip or bounce must end by sample frame 8,388,597.
 
-Liris detects the file format from its contents. It reads PCM from AIFF and accepts AIFF-C with a version chunk and these encodings. Use `NONE` for big-endian PCM, `sowt` for little-endian PCM, or `fl32` and `FL32` for float. Liris embeds the original sample values as WAV and omits container metadata.
+Liris detects the file format from its contents. It reads PCM from AIFF and accepts AIFF-C with a version chunk and these encodings. Use `NONE` for big-endian PCM, `sowt` for little-endian PCM, or `fl32` and `FL32` for float. Liris embeds the original sample values as WAV. Broadcast Wave metadata stays on the clip.
 
 Use native FLAC for lossless 16-bit or 24-bit integer audio. Liris checks frame integrity and the audio checksum when present. The decoded WAV asset must fit within 16 MiB. Ogg FLAC, cover art and tags are outside this import workflow. A mono 24-bit WAV may omit the final padding byte if its declared size and all samples are intact.
 
+### Work with Broadcast Wave recordings
+
+Open or place a WAV or BWF file with one Broadcast Wave extension (`bext`, version 0, 1 or 2). Choose the clip to see its source metadata. A new recording opens at sample zero. Placing it uses the requested timeline position. Trimming, moving and splitting keep the original metadata.
+
+`liris audio inspect` returns a `bwf` object on each clip that has this metadata. It holds `description`, `originator`, `originator_reference`, `origination_date`, `origination_time` and `time_reference`. The last field is a decimal string giving the original sample clock. Parse it as an unsigned 64-bit integer for calculations. Text must be printable UTF-8. Liris skips UMID, loudness and coding history fields.
+
+Choose **Broadcast Wave** in **Export audio** for a stereo version 0 file. By default the text fields are blank and the sample clock is the mix start. Use **Copy source metadata** or `--bwf-from` with a clip ID to include that recording’s details. The exported clock equals the source clock plus the clip’s source offset plus the mix start minus the clip’s timeline start. If that value falls outside the unsigned 64-bit range, choose another source or omit it. Ordinary WAV mixes and stems omit these fields.
+
+```sh
+liris audio bounce sound.json take.bwf --start 3600 --end 12000
+liris audio import recording.json take.bwf --id take
+liris audio inspect recording.json take
+liris audio bounce recording.json cue.bwf --bwf-from take --start 120 --bit-depth 24
+```
+
 ### Choose the output format and bit depth
 
-In Audio, **Export audio** offers WAV, AIFF and FLAC mixes, MIDI and WAV stems. For the CLI, use an `.aif`, `.aiff` or `.aifc` extension for AIFF or `.flac` for FLAC. Other filenames and standard output default to WAV. Pass `--format wav`, `--format aiff` or `--format flac` to override this choice. AIFF exports use AIFF-C for float and standard AIFF for integer samples. Video audio export uses WAV.
+In Audio, **Export audio** offers WAV, BWF, AIFF and FLAC mixes, MIDI and WAV stems. For the CLI, use `.bwf` for Broadcast Wave, an `.aif`, `.aiff` or `.aifc` extension for AIFF or `.flac` for FLAC. Other filenames and standard output default to WAV. Pass `--format wav`, `--format bwf`, `--format aiff` or `--format flac` to override this choice. AIFF exports use AIFF-C for float and standard AIFF for integer samples. Video audio export uses WAV.
 
 Choose **Bit depth** in **Export audio** in Audio or **Export WAV** in Video. The CLI accepts the same choices with `--bit-depth`. The default is 16-bit PCM. The mixer keeps the source precision until export. Integer formats round and clip peaks at full scale without dithering. Choose float to preserve peaks above full scale for further editing.
 

@@ -2188,3 +2188,11 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #onion-relative-fields[hidden],#onion-fixed-fields[hidden],#onion-marker-track[hidden]{display:none}
 
 #stroke-scaling-help{display:block;font-size:11px;line-height:1.35}
+
+.audio-bwf-details summary{cursor:pointer;font-size:12px;font-weight:650}
+.audio-bwf-details dl{display:grid;gap:6px;margin:8px 0 0}
+.audio-bwf-details dt{font-size:10px;color:var(--muted)}
+.audio-bwf-details dd{margin:2px 0 0;font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}
+#audio-bwf-fields{border:0;margin:0;padding:0;min-width:0}
+#audio-bwf-fields .wav-depth{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr)}
+#audio-bwf-export-help{font-size:11px;line-height:1.4;margin:5px 0 0}

@@ -16397,3 +16397,92 @@ fn audio_flac_cli_roundtrips_samples_and_guards_placement() {
     workspace.workspace_fails("audio", &["import", "bad.json", "bad.flac"]);
     assert!(!workspace.0.join("bad.json").exists());
 }
+
+#[test]
+fn audio_bwf_cli_preserves_exact_source_clock_and_opts_in_to_export() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let reference = 9_007_199_254_740_995_u64;
+    let mut wave = support::pulse_wav(2, 48_000);
+    let mut bext = [0_u8; 602];
+    bext[..9].copy_from_slice(b"  Take 1 ");
+    bext[256..262].copy_from_slice(b"Unit A");
+    bext[338..346].copy_from_slice(&reference.to_le_bytes());
+    bext[346] = 2;
+    wave.extend_from_slice(b"bext");
+    wave.extend_from_slice(&602u32.to_le_bytes());
+    wave.extend_from_slice(&bext);
+    let riff_size = wave.len() as u32 - 8;
+    wave[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    fs::write(workspace.0.join("take.BWF"), &wave).unwrap();
+    audio(&["import", PROJECT, "take.BWF", "--id", "take"]);
+    let original = audio(&["inspect", PROJECT, "take"]);
+    assert_eq!(original["start"], 0);
+    assert_eq!(original["bwf"]["time_reference"], reference.to_string());
+    assert_eq!(original["bwf"]["description"], "  Take 1");
+    audio(&["move-clip", PROJECT, "take", "--start", "4"]);
+    audio(&["trim-clip", PROJECT, "take", "--start", "6", "--end", "10"]);
+    let trimmed = audio(&["inspect", PROJECT, "take"]);
+    assert_eq!(trimmed["bwf"], original["bwf"]);
+    let rebased =
+        reference + trimmed["offset"].as_u64().unwrap() + 7 - trimmed["start"].as_u64().unwrap();
+    let emit = |format, metadata_source| {
+        let mut args = vec![
+            "bounce", PROJECT, "-", "--format", format, "--start", "7", "--end", "10",
+        ];
+        if let Some(id) = metadata_source {
+            args.extend(["--bwf-from", id]);
+        }
+        let output = workspace
+            .workspace_command("audio", &args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let chunk = |bytes: &[u8], id: &[u8; 4]| {
+        let mut i = 12;
+        while i + 8 <= bytes.len() {
+            let count = u32::from_le_bytes(bytes[i + 4..i + 8].try_into().unwrap()) as usize;
+            if &bytes[i..i + 4] == id {
+                return Some(bytes[i + 8..i + 8 + count].to_vec());
+            }
+            i += 8 + count + (count & 1);
+        }
+        None
+    };
+    let ordinary = emit("wav", None);
+    let blank = chunk(&emit("bwf", None), b"bext").unwrap();
+    let copied = emit("bwf", Some("take"));
+    let copied_metadata = chunk(&copied, b"bext").unwrap();
+    assert!(blank[..338].iter().all(|&byte| byte == 0));
+    assert_eq!(&blank[338..346], &7u64.to_le_bytes());
+    assert_eq!(&copied_metadata[..8], b"  Take 1");
+    assert_eq!(&copied_metadata[338..346], &rebased.to_le_bytes());
+    assert!(chunk(&ordinary, b"bext").is_none());
+    assert_eq!(chunk(&ordinary, b"data"), chunk(&copied, b"data"));
+
+    let options = ["--start", "7", "--end", "10", "--bwf-from", "take"];
+    let mut args = vec!["bounce", PROJECT, "output.BWF"];
+    args.extend(options);
+    let report = audio(&args);
+    assert_eq!(report["format"], "bwf");
+    assert_eq!(report["bwf_from"], "take");
+    assert_eq!(fs::read(workspace.0.join("output.BWF")).unwrap(), copied);
+    workspace.workspace_fails("audio", &args);
+    for invalid in [
+        ["output.wav", "take"],
+        ["missing.bwf", "no-such-clip"],
+        ["empty.bwf", ""],
+    ] {
+        workspace.workspace_fails(
+            "audio",
+            &["bounce", PROJECT, invalid[0], "--bwf-from", invalid[1]],
+        );
+        assert!(!workspace.0.join(invalid[0]).exists());
+    }
+}
