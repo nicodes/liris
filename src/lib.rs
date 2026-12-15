@@ -44,6 +44,9 @@ mod path;
 mod png_render;
 mod presentation;
 mod project;
+mod publication;
+use publication::{Publication, PublicationEdit, StoryEdit};
+pub use publication::{PublicationProof, PublicationProofOptions};
 mod prototype;
 use prototype::Interaction;
 pub use prototype::{
@@ -55,8 +58,11 @@ pub use raster::{MASK_FEATHER_MAX, PHOTO_REPAIR_METHODS};
 pub use raster::{PreparedSmart, SMART_SOURCE_MAX_BYTES};
 mod sculpt;
 mod sketch;
-pub use sketch::SketchUnit;
 use sketch::{Sketch, SketchEdit};
+pub use sketch::{
+    SketchUnit,
+    dxf::{MAX_DXF_BYTES, SketchDxfImport},
+};
 mod stroke_style;
 mod svg_import;
 pub use stroke_style::MAX_STROKE_DASHES;
@@ -133,6 +139,10 @@ pub use sculpt::{
     TexturePlacement, USDZ_MAX_BYTES, is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
+use timeline::captions::CaptionTracks;
+pub use timeline::captions::{
+    CaptionFormat, MAX_CAPTION_BYTES, MAX_CAPTION_CUES, MAX_CAPTION_TEXT, MAX_CAPTION_TRACKS,
+};
 use timeline::saved_tracks::{AddTrack, SavedTracks, SetTrack};
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
 pub use timeline::{VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS, VideoAudioRange};
@@ -162,6 +172,7 @@ pub struct Document {
     openraster: Option<OpenRasterInfo>,
     timeline: Option<Timeline>,
     tracks: Option<Arc<SavedTracks>>,
+    captions: Option<Arc<CaptionTracks>>,
     selection: Option<String>,
     assets: Assets,
     audio: Option<Audio>,
@@ -169,6 +180,7 @@ pub struct Document {
     docs: Option<Docs>,
     sculpt: Option<Sculpt>,
     sketch: Option<Arc<Sketch>>,
+    publication: Option<Publication>,
     mesh_assets: MeshPool,
     font_assets: FontPool,
     raw_assets: raster::RawPool,
@@ -201,6 +213,8 @@ struct DocumentData {
     timeline: Option<Timeline>,
     #[serde(default, deserialize_with = "present")]
     tracks: Option<SavedTracks>,
+    #[serde(default, deserialize_with = "present")]
+    captions: Option<CaptionTracks>,
     selection: Option<String>,
     #[serde(default)]
     assets: Vec<AssetRecord>,
@@ -214,6 +228,8 @@ struct DocumentData {
     sculpt: Option<Sculpt>,
     #[serde(default, deserialize_with = "present")]
     sketch: Option<Sketch>,
+    #[serde(default, deserialize_with = "present")]
+    publication: Option<Publication>,
     #[serde(default)]
     mesh_assets: Vec<MeshRecord>,
     #[serde(default)]
@@ -292,9 +308,14 @@ impl DocumentData {
         let mesh_assets = stores.mesh_assets.referenced_by(data.sculpt.as_ref())?;
         mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
         sculpt::texture::validate_composites(data.sculpt.as_ref(), &assets)?;
-        let font_assets = stores
-            .font_assets
-            .referenced_by(&data.layers, &data.font_collections)?;
+        let mut font_assets = stores.font_assets.referenced_by(
+            &data.layers,
+            &data.font_collections,
+            data.captions.as_ref(),
+        )?;
+        if let Some(layout) = &data.publication {
+            font_assets.retain_required(stores.font_assets, layout.story_fonts())?;
+        }
         typography.validate(&mut data.layers, &font_assets)?;
         let raw_assets = stores.raw_assets.referenced_by(&data.photo_library)?;
         let smart_assets = stores.smart_assets.referenced_by(&data.layers)?;
@@ -311,6 +332,7 @@ impl DocumentData {
             openraster: data.openraster,
             timeline: data.timeline,
             tracks: data.tracks.map(Arc::new),
+            captions: data.captions.map(Arc::new),
             selection: data.selection,
             assets,
             audio: data.audio,
@@ -318,6 +340,7 @@ impl DocumentData {
             docs: data.docs,
             sculpt: data.sculpt,
             sketch: data.sketch.map(Arc::new),
+            publication: data.publication,
             mesh_assets,
             font_assets,
             raw_assets,
@@ -358,6 +381,8 @@ struct DocumentView<'a> {
     timeline: Option<Timeline>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tracks: Option<&'a SavedTracks>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    captions: Option<&'a CaptionTracks>,
     selection: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<&'a Assets>,
@@ -371,6 +396,8 @@ struct DocumentView<'a> {
     sculpt: Option<&'a Sculpt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sketch: Option<&'a Sketch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publication: Option<&'a Publication>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mesh_assets: Option<&'a MeshPool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -508,6 +535,12 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    Publication {
+        edit: PublicationEdit,
+    },
+    Story {
+        edit: StoryEdit,
+    },
     EditSketch {
         edit: SketchEdit,
     },
@@ -522,6 +555,25 @@ enum Change {
         font: String,
     },
     AddText(AddText),
+    AddTitle(typography::AddTitle),
+    AddCaptionTrack(timeline::captions::AddCaptionTrack),
+    SetCaptionTrack(timeline::captions::SetCaptionTrack),
+    RemoveCaptionTrack {
+        id: String,
+    },
+    AddCaption(timeline::captions::AddCaption),
+    SetCaption(timeline::captions::SetCaption),
+    SplitCaption {
+        track: String,
+        id: String,
+        frame: u32,
+        new_id: String,
+    },
+    RemoveCaption {
+        track: String,
+        id: String,
+    },
+    ImportCaptions(timeline::captions::ImportCaptions),
     SetText(SetText),
     TextOnPath(TextOnPath),
     OutlineText {
@@ -1229,6 +1281,15 @@ impl Change {
             | Self::AddFont(_)
             | Self::RemoveFont { .. }
             | Self::AddText(_)
+            | Self::AddTitle(_)
+            | Self::AddCaptionTrack(_)
+            | Self::SetCaptionTrack(_)
+            | Self::RemoveCaptionTrack { .. }
+            | Self::AddCaption(_)
+            | Self::SetCaption(_)
+            | Self::SplitCaption { .. }
+            | Self::RemoveCaption { .. }
+            | Self::ImportCaptions(_)
             | Self::AddPhoto(_)
             | Self::SetPhoto(_)
             | Self::DevelopPhoto(_)
@@ -1331,6 +1392,8 @@ impl Change {
             | Self::RemoveColorMode { .. }
             | Self::ImportColors { .. }
             | Self::UseColorMode { .. }
+            | Self::Publication { .. }
+            | Self::Story { .. }
             | Self::EditSketch { .. } => None,
         }
     }
@@ -1386,6 +1449,7 @@ impl Document {
             openraster: None,
             timeline: None,
             tracks: None,
+            captions: None,
             selection: None,
             assets: Vec::new(),
             audio: None,
@@ -1393,6 +1457,7 @@ impl Document {
             docs: None,
             sculpt: None,
             sketch: None,
+            publication: None,
             mesh_assets: Vec::new(),
             font_assets: Vec::new(),
             raw_assets: Vec::new(),
@@ -1496,6 +1561,7 @@ impl Document {
                         | Change::SplitClip { .. }
                         | Change::RemoveClip { .. }
                         | Change::SetTimeline { .. }
+                        | Change::AddTitle(_)
                         | Change::MoveToTrack { .. }
                         | Change::Slip { .. }
                         | Change::Roll { .. }
@@ -1532,7 +1598,11 @@ impl Document {
             });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
+        if let Some(layout) = &candidate.publication {
+            layout.validate(&candidate)?;
+        }
         candidate.validate_timeline()?;
+        candidate.validate_captions()?;
         self.validate_sketch_edit(&candidate)?;
         candidate.validate_saved_tracks()?;
         candidate.validate_dash_work()?;
@@ -1556,9 +1626,15 @@ impl Document {
             .mesh_assets
             .referenced_by(candidate.sculpt.as_ref())?;
         candidate.validate_typography_budget()?;
-        candidate.font_assets = candidate
-            .font_assets
-            .referenced_by(&candidate.layers, &candidate.font_collections)?;
+        let mut font_assets = candidate.font_assets.referenced_by(
+            &candidate.layers,
+            &candidate.font_collections,
+            candidate.captions.as_deref(),
+        )?;
+        if let Some(layout) = &candidate.publication {
+            font_assets.retain_required(&candidate.font_assets, layout.story_fonts())?;
+        }
+        candidate.font_assets = font_assets;
         if !candidate.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }
@@ -1589,6 +1665,7 @@ impl Document {
             openraster: self.openraster.as_ref(),
             timeline: self.timeline,
             tracks: self.tracks.as_deref(),
+            captions: self.captions.as_deref(),
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
             audio: self.audio.as_ref(),
@@ -1597,6 +1674,7 @@ impl Document {
             docs: self.docs.as_ref(),
             sculpt: self.sculpt.as_ref(),
             sketch: self.sketch.as_deref(),
+            publication: self.publication.as_ref(),
             mesh_assets: (include_assets && !self.mesh_assets.is_empty())
                 .then_some(&self.mesh_assets),
             font_assets: (include_assets && !self.font_assets.is_empty())
@@ -1614,6 +1692,9 @@ impl Document {
             serde_json::to_value(self.view(false)).expect("valid documents are JSON serializable");
         if self.sketch.is_some() {
             state["sketch"] = self.sketch_state().expect("sketch geometry is validated");
+        }
+        if let Ok(layout) = self.publication_info() {
+            state["publication"] = layout;
         }
         if !self.font_collections.is_empty() {
             state["font_collections"] = self.font_collections();
@@ -1694,6 +1775,9 @@ impl Document {
     /// Exports the viewport with the supplied artboard ID.
     pub fn svg_for_board(&self, id: &str) -> Result<String, String> {
         self.require_flattenable_export()?;
+        if let Some(document) = self.publication_projection(Some(id))? {
+            return document.svg_viewport(Some(id), None);
+        }
         self.svg_viewport(Some(id), None)
     }
 
@@ -1754,6 +1838,8 @@ impl Document {
         grid_recalculations: &mut usize,
     ) -> Result<(), String> {
         match change {
+            Change::Publication { edit } => self.edit_publication(edit)?,
+            Change::Story { edit } => self.edit_publication_story(edit)?,
             Change::EditSketch { edit } => self.edit_sketch(edit)?,
             Change::AddFontCollection(args) => self.add_font_collection(args)?,
             Change::SetFontCollection(args) => self.set_font_collection(args)?,
@@ -1763,6 +1849,20 @@ impl Document {
                 self.remove_collection_font(&collection, &font)?
             }
             Change::AddText(args) => self.add_text(args, text_work)?,
+            Change::AddTitle(args) => self.add_title(args, text_work)?,
+            Change::AddCaptionTrack(input) => self.add_caption_track(input)?,
+            Change::SetCaptionTrack(input) => self.set_caption_track(input)?,
+            Change::RemoveCaptionTrack { id } => self.remove_caption_track(&id)?,
+            Change::AddCaption(input) => self.add_caption(input)?,
+            Change::SetCaption(input) => self.set_caption(input)?,
+            Change::SplitCaption {
+                track,
+                id,
+                frame,
+                new_id,
+            } => self.split_caption(&track, &id, frame, new_id)?,
+            Change::RemoveCaption { track, id } => self.remove_caption(&track, &id)?,
+            Change::ImportCaptions(input) => self.import_captions(input)?,
             Change::SetText(args) => self.set_text(args, text_work)?,
             Change::TextOnPath(args) => self.text_on_path(args, text_work)?,
             Change::OutlineText { id } => self.outline_text(&id)?,
@@ -2436,6 +2536,9 @@ impl Document {
         }
         self.validate_dash_work()?;
         self.validate_artboards()?;
+        if let Some(layout) = &self.publication {
+            layout.validate(self)?;
+        }
         self.validate_interactions(&ids)?;
         self.validate_color_tokens()?;
         if let Some(info) = &self.openraster {
@@ -2448,6 +2551,7 @@ impl Document {
         if check_tracks {
             self.validate_saved_tracks()?;
             self.validate_mix_membership()?;
+            self.validate_captions()?;
         }
         if let Some(docs) = &self.docs {
             docs.validate()?;
@@ -2458,8 +2562,11 @@ impl Document {
         self.audio_assets.referenced_by(self.audio.as_ref())?;
         self.mesh_assets.referenced_by(self.sculpt.as_ref())?;
         self.validate_typography_budget()?;
-        self.font_assets
-            .referenced_by(&self.layers, &self.font_collections)?;
+        self.font_assets.referenced_by(
+            &self.layers,
+            &self.font_collections,
+            self.captions.as_deref(),
+        )?;
         self.assets
             .referenced_by(&self.layers, self.sculpt.as_ref(), &self.photo_library)?;
         self.raw_assets.referenced_by(&self.photo_library)?;

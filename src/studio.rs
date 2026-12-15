@@ -317,7 +317,8 @@ pub(super) fn help() -> Value {
             "distribute_example":{"op":"distribute","ids":["one","two","three"],"vertical":"gap"},
             "cli_describe":["liris draw describe align","liris canvas describe distribute"]
         },
-        "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N]",
+        "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N][&burn_captions=TRACK]",
+        "captions":{"read":"GET [PROJECT_PREFIX]/captions?revision=N","preview":"GET [PROJECT_PREFIX]/caption-overlay?revision=N&track=ID&frame=N[&board=ID]","export":"GET [PROJECT_PREFIX]/export.srt or /export.vtt?revision=N&track=ID","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::captions::help()},
         "jpeg_export":{
             "route":"GET [PROJECT_PREFIX]/export.jpg?revision=N[&quality=N&board=ID&scale=N&background=%23RRGGBB&frame=N]",
             "media_type":JPEG,
@@ -414,6 +415,14 @@ pub(super) fn help() -> Value {
         "edit":"POST [PROJECT_PREFIX]/apply",
         "inspection":"GET [PROJECT_PREFIX]/state",
         "svg":"GET [PROJECT_PREFIX]/sketch.svg?revision=N",
+        "dxf":{
+            "media_type":"application/dxf",
+            "preview":"POST [PROJECT_PREFIX]/preview-sketch.dxf?revision=N",
+            "import":"POST [PROJECT_PREFIX]/import-sketch.dxf?revision=N[&allow_loss=true]",
+            "export_preflight":"GET [PROJECT_PREFIX]/sketch-dxf.json?revision=N",
+            "export":"GET [PROJECT_PREFIX]/sketch.dxf?revision=N[&allow_loss=true]",
+            "scope":"Editable text DXF model space. Import attaches one sketch to a project without a sketch and is undoable. Preview returns loss diagnostics without edits. Run liris sculpt describe import-dxf for supported entities."
+        },
         "plot_info":"GET [PROJECT_PREFIX]/sketch-plot.json?revision=N",
         "plot_svg":"GET [PROJECT_PREFIX]/sketch-plot.svg?revision=N",
         "plot_pdf":"GET [PROJECT_PREFIX]/sketch-plot.pdf?revision=N",
@@ -604,6 +613,16 @@ pub(super) fn help() -> Value {
         "edit":"POST [PROJECT_PREFIX]/apply",
         "upload_media":SMART_UPLOAD
     });
+    help["publication"] = crate::canvas::publication::help();
+    help["publication_stories"] = crate::canvas::stories::help();
+    help["publication_routes"] = json!({
+        "overlay":"GET [PROJECT_PREFIX]/publication-overlay.svg?revision=N&board=ID",
+        "proof":"GET [PROJECT_PREFIX]/publication-proof.pdf?revision=N[&layout=pages|spreads&scale=1|2|3&allow_overset=true]",
+        "story":"GET [PROJECT_PREFIX]/publication-story.svg?revision=N&board=ID",
+        "preview":"GET [PROJECT_PREFIX]/publication-page.png?revision=N&board=ID",
+        "edits":"POST [PROJECT_PREFIX]/apply",
+        "state":"GET [PROJECT_PREFIX]/state"
+    });
     help["heal_edits"] = json!({
         "route":"POST [PROJECT_PREFIX]/apply",
         "behavior":crate::photo::HEAL_BEHAVIOR,
@@ -764,8 +783,14 @@ impl Studio {
                 | "setup"
                 | "mixer"
                 | "video-lanes"
+                | "captions"
+                | "caption-overlay"
+                | "export.srt"
+                | "export.vtt"
                 | "export.svg"
                 | "sketch.svg"
+                | "sketch.dxf"
+                | "sketch-dxf.json"
                 | "sketch-plot.json"
                 | "sketch-plot.svg"
                 | "sketch-plot.pdf"
@@ -808,6 +833,69 @@ impl Studio {
                 let mut mixer = snapshot.document.read_mixer().map_err(render_error)?;
                 mixer["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, mixer))
+            }
+            "captions" | "caption-overlay" | "export.srt" | "export.vtt" => {
+                let (revision, mut fields) = revision_query_fields(query, "Caption request")?;
+                let track = fields.remove("track");
+                let board = fields.remove("board");
+                let frame = fields.remove("frame");
+                if !fields.is_empty()
+                    || (endpoint == "captions" && track.is_some())
+                    || (endpoint != "caption-overlay" && (board.is_some() || frame.is_some()))
+                {
+                    return Err(ApiError::invalid("Unexpected caption query options"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if endpoint == "captions" {
+                    let mut captions = snapshot.document.read_captions().map_err(render_error)?;
+                    captions["revision"] = json!(revision);
+                    return Ok(json_reply(StatusCode::OK, captions));
+                }
+                let track = track
+                    .as_deref()
+                    .filter(|id| Artboard::is_valid_id(id))
+                    .ok_or_else(|| ApiError::invalid("Provide a caption track ID"))?;
+                if endpoint == "caption-overlay" {
+                    if let Some(board) = board.as_deref() {
+                        require_export_board(&snapshot.document, board)?;
+                    }
+                    let frame =
+                        frame.ok_or_else(|| ApiError::invalid("Provide a caption frame"))?;
+                    let frame = crate::video::frame_number(&frame).map_err(ApiError::invalid)?;
+                    let layers = snapshot
+                        .document
+                        .caption_overlay(frame, board.as_deref(), track)
+                        .map_err(render_error)?;
+                    return Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":revision,"layers":layers}),
+                    ));
+                }
+                let (format, media, extension) = if endpoint == "export.vtt" {
+                    (liris::CaptionFormat::Vtt, "text/vtt; charset=utf-8", ".vtt")
+                } else {
+                    (
+                        liris::CaptionFormat::Srt,
+                        "application/x-subrip; charset=utf-8",
+                        ".srt",
+                    )
+                };
+                let text = snapshot
+                    .document
+                    .export_captions(track, format)
+                    .map_err(render_error)?;
+                attachment(
+                    media,
+                    text,
+                    &export_filename(&info.filename, Some(track), extension),
+                )
             }
             "video-lanes" => {
                 let revision = query
@@ -900,6 +988,34 @@ impl Studio {
                         &export_filename(&info.filename, None, "-plot.svg"),
                     )
                 }
+            }
+            "sketch.dxf" | "sketch-dxf.json" => {
+                let (revision, allow_loss) = dxf_query(query, endpoint == "sketch.dxf")?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if endpoint == "sketch-dxf.json" {
+                    let mut report = snapshot
+                        .document
+                        .sketch_dxf_report()
+                        .map_err(render_error)?;
+                    report["revision"] = json!(snapshot.revision);
+                    return Ok(json_reply(StatusCode::OK, report));
+                }
+                let bytes = snapshot
+                    .document
+                    .export_sketch_dxf(allow_loss)
+                    .map_err(render_error)?;
+                attachment(
+                    "application/dxf",
+                    bytes,
+                    &export_filename(&info.filename, None, "-sketch.dxf"),
+                )
             }
             "sketch.svg" => {
                 let revision = required_revision(query, "Sketch SVG export")?;
@@ -1032,15 +1148,22 @@ impl Studio {
             require_export_board(&snapshot.document, board)?;
         }
         let background = options.background.as_deref();
+        let burn_captions = options.burn_captions.as_deref();
         let (media, extension, bytes) = match options.source {
             ImageSource::Frame {
                 frame,
                 jpeg_quality,
                 ..
             } => {
-                let document = match frame {
-                    Some(frame) => snapshot.document.at_frame(frame).map_err(render_error)?,
-                    None => snapshot.document,
+                let document = match (frame, burn_captions) {
+                    (Some(frame), Some(track)) => snapshot
+                        .document
+                        .at_frame_with_captions(frame, board, track)
+                        .map_err(render_error)?,
+                    (Some(frame), None) => {
+                        snapshot.document.at_frame(frame).map_err(render_error)?
+                    }
+                    (None, _) => snapshot.document,
                 };
                 if let Some(quality) = jpeg_quality {
                     (
@@ -1114,9 +1237,22 @@ impl Studio {
                     } => (
                         MOV,
                         ".mov",
-                        document
-                            .render_mov_cancellable(animation, quality, include_audio, cancelled)
-                            .map_err(render_error)?,
+                        match burn_captions {
+                            Some(track) => document.render_mov_with_captions_cancellable(
+                                animation,
+                                quality,
+                                include_audio,
+                                track,
+                                cancelled,
+                            ),
+                            None => document.render_mov_cancellable(
+                                animation,
+                                quality,
+                                include_audio,
+                                cancelled,
+                            ),
+                        }
+                        .map_err(render_error)?,
                     ),
                 }
             }
@@ -1256,6 +1392,53 @@ impl Studio {
             .map_err(render_error)?;
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(media, body, &export_filename(&info.filename, None, suffix))
+    }
+
+    fn publication_export(
+        &self,
+        project: Option<&str>,
+        request: PublicationRequest,
+        slot: OwnedSemaphorePermit,
+        cancelled: &AtomicBool,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != request.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        match request.output {
+            PublicationOutput::Svg { board, scope } => {
+                let svg = match scope {
+                    PublicationSvg::Parent => snapshot.document.publication_overlay_svg(&board),
+                    PublicationSvg::Story => snapshot.document.publication_story_svg(&board),
+                }
+                .map_err(render_error)?;
+                publication_preview_reply(&snapshot.document, &board, SVG, svg.into_bytes(), slot)
+            }
+            PublicationOutput::Page(board) => {
+                let png = snapshot
+                    .document
+                    .publication_page_preview_png(&board)
+                    .map_err(render_error)?;
+                publication_preview_reply(&snapshot.document, &board, PNG, png, slot)
+            }
+            PublicationOutput::Proof(options) => {
+                let (bytes, _) = snapshot
+                    .document
+                    .publication_proof(options, || cancelled.load(Ordering::Relaxed))
+                    .map_err(render_error)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                attachment(
+                    "application/pdf",
+                    body,
+                    &export_filename(&info.filename, None, "-proof.pdf"),
+                )
+            }
+        }
     }
 
     fn export_slides_pdf(
@@ -2047,6 +2230,41 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"set-texture"}),
                 ))
             }
+            Post::SketchDxf {
+                project,
+                revision,
+                preview,
+                allow_loss,
+            } => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let current = file.read().map_err(ApiError::unavailable)?;
+                if current.revision != revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: current.revision,
+                    }));
+                }
+                if current.document.has_sketch() {
+                    return Err(ApiError::invalid(
+                        "Import DXF into a project without a Sculpt sketch.",
+                    ));
+                }
+                let imported = liris::SketchDxfImport::read(&body).map_err(render_error)?;
+                let mut report = imported.report();
+                if preview {
+                    report["revision"] = json!(revision);
+                } else {
+                    let snapshot = file
+                        .update(
+                            Some(revision),
+                            ProjectEdit::ImportSketchDxf(imported, allow_loss),
+                        )
+                        .map_err(ApiError::edit)?;
+                    report["revision"] = json!(snapshot.revision);
+                    report["action"] = json!("import-dxf");
+                }
+                Ok(json_reply(StatusCode::OK, report))
+            }
             Post::ImportMesh(format) => {
                 let document = format.open(&body).map_err(render_error)?;
                 let info = self
@@ -2716,6 +2934,12 @@ enum Post {
     ImportDelimited(Delimiter),
     ImportSheet(Delimiter, Option<String>, SheetImport),
     ImportMesh(MeshInput),
+    SketchDxf {
+        project: Option<String>,
+        revision: u64,
+        preview: bool,
+        allow_loss: bool,
+    },
     PlaceMesh(MeshInput, Option<String>, u64),
     SetTexture(Option<String>, TextureUpload),
     SetMeshMap(Option<String>, MeshMapRequest),
@@ -2824,6 +3048,16 @@ impl Post {
                         id.map(str::to_owned),
                         audio_recording::RecordingRequest::parse(operation, query)?,
                     ));
+                }
+                if matches!(operation, "preview-sketch.dxf" | "import-sketch.dxf") {
+                    let preview = operation == "preview-sketch.dxf";
+                    let (revision, allow_loss) = dxf_query(query, !preview)?;
+                    return Ok(Self::SketchDxf {
+                        project: id.map(str::to_owned),
+                        revision,
+                        preview,
+                        allow_loss,
+                    });
                 }
                 if operation == "set-mesh-map" {
                     return Ok(Self::SetMeshMap(
@@ -3233,6 +3467,73 @@ struct SlidePdfRequest {
     slides: Option<String>,
 }
 
+enum PublicationSvg {
+    Parent,
+    Story,
+}
+
+enum PublicationOutput {
+    Svg {
+        board: String,
+        scope: PublicationSvg,
+    },
+    Page(String),
+    Proof(liris::PublicationProofOptions),
+}
+
+struct PublicationRequest {
+    revision: u64,
+    output: PublicationOutput,
+}
+
+fn publication_query(query: Option<&str>, endpoint: &str) -> ApiResult<PublicationRequest> {
+    let (revision, mut fields) = revision_query_fields(query, "Publication export")?;
+    let invalid = || ApiError::invalid("invalid publication export options");
+    let output = if endpoint != "publication-proof.pdf" {
+        let board = fields
+            .remove("board")
+            .filter(|value| Artboard::is_valid_id(value))
+            .ok_or_else(invalid)?;
+        match endpoint {
+            "publication-page.png" => PublicationOutput::Page(board),
+            _ => PublicationOutput::Svg {
+                board,
+                scope: if endpoint == "publication-story.svg" {
+                    PublicationSvg::Story
+                } else {
+                    PublicationSvg::Parent
+                },
+            },
+        }
+    } else {
+        let spreads = match fields.remove("layout").as_deref() {
+            None | Some("pages") => false,
+            Some("spreads") => true,
+            _ => return Err(invalid()),
+        };
+        let scale = match fields.remove("scale").as_deref() {
+            Some("1") => 1,
+            None | Some("2") => 2,
+            Some("3") => 3,
+            _ => return Err(invalid()),
+        };
+        let allow_overset = match fields.remove("allow_overset").as_deref() {
+            Some("true") => true,
+            None | Some("false") => false,
+            _ => return Err(invalid()),
+        };
+        PublicationOutput::Proof(liris::PublicationProofOptions {
+            spreads,
+            scale,
+            allow_overset,
+        })
+    };
+    if !fields.is_empty() {
+        return Err(invalid());
+    }
+    Ok(PublicationRequest { revision, output })
+}
+
 fn parse_slide_pdf(query: Option<&str>) -> ApiResult<SlidePdfRequest> {
     let (revision, mut fields) = revision_query_fields(query, "Slide PDF")?;
     let slides = fields.remove("slides");
@@ -3595,6 +3896,31 @@ fn asset_request(name: &str) -> ApiResult<(&str, &'static str)> {
         .ok_or_else(|| ApiError::not_found("Project asset not found"))
 }
 
+fn dxf_query(query: Option<&str>, accepts_loss: bool) -> ApiResult<(u64, bool)> {
+    if !accepts_loss {
+        return required_revision(query, "DXF exchange").map(|revision| (revision, false));
+    }
+    let invalid =
+        || ApiError::invalid("DXF exchange requires revision=N and accepts allow_loss=true|false");
+    let mut revision = None;
+    let mut allow_loss = None;
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = decode_form_query_field(key, "DXF exchange")?;
+        let value = decode_form_query_field(value, "DXF exchange")?;
+        match key.as_str() {
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(value.parse::<u64>().map_err(|_| invalid())?);
+            }
+            "allow_loss" if allow_loss.is_none() => {
+                allow_loss = Some(value.parse::<bool>().map_err(|_| invalid())?)
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok((revision.ok_or_else(invalid)?, allow_loss.unwrap_or(false)))
+}
+
 fn required_revision(query: Option<&str>, operation: &str) -> ApiResult<u64> {
     let invalid = || {
         ApiError::invalid(format!(
@@ -3810,6 +4136,7 @@ enum ImageSource {
 struct ImageOptions {
     board: Option<String>,
     source: ImageSource,
+    burn_captions: Option<String>,
     scale: u32,
     background: Option<String>,
 }
@@ -4050,6 +4377,7 @@ fn parse_image_query(
         animation.map_or("PNG", AnimatedImage::name)
     };
     let mut board = None;
+    let mut burn_captions = None;
     let mut frame = None;
     let mut scale = None;
     let mut background = None;
@@ -4079,6 +4407,12 @@ fn parse_image_query(
                         return Err(ApiError::invalid("Invalid artboard ID"));
                     }
                     board = Some(value.into_owned());
+                }
+                "burn_captions" if burn_captions.is_none() && (!animated || mov) => {
+                    if !Artboard::is_valid_id(&value) {
+                        return Err(ApiError::invalid("Invalid caption track ID"));
+                    }
+                    burn_captions = Some(value.into_owned());
                 }
                 "scale" if scale.is_none() => {
                     scale = value.parse::<u32>().ok().filter(|parsed| {
@@ -4191,6 +4525,11 @@ fn parse_image_query(
     }
     let require_revision =
         || revision.ok_or_else(|| ApiError::invalid(format!("{media} export requires revision")));
+    if burn_captions.is_some() && (revision.is_none() || !mov && frame.is_none()) {
+        return Err(ApiError::invalid(
+            "Caption burn-in requires revision and a still frame or MOV export",
+        ));
+    }
     let source = if let Some(format) = animation {
         let render = match format {
             AnimatedImage::Apng => AnimationRender::Apng(loops.unwrap_or(0)),
@@ -4227,9 +4566,34 @@ fn parse_image_query(
     Ok(ImageOptions {
         board,
         source,
+        burn_captions,
         scale: scale.unwrap_or(1),
         background,
     })
+}
+
+fn publication_preview_reply(
+    document: &Document,
+    board: &str,
+    media: &'static str,
+    bytes: Vec<u8>,
+    slot: OwnedSemaphorePermit,
+) -> ApiResult<Reply> {
+    let mut reply = response(
+        StatusCode::OK,
+        media,
+        Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
+    );
+    if let Some((_, characters)) = document
+        .publication_page_overset(board)
+        .map_err(render_error)?
+    {
+        reply.headers_mut().insert(
+            HeaderName::from_static("x-liris-overset-characters"),
+            HeaderValue::from_str(&characters.to_string()).expect("decimal character count"),
+        );
+    }
+    Ok(reply)
 }
 
 fn render_error(error: String) -> ApiError {
@@ -4297,8 +4661,16 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/audio-capture-worklet.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/video-captions.js" => (
+            include_bytes!("../studio/video-captions.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/cad.js" => (
             include_bytes!("../studio/cad.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/cad_dxf.js" => (
+            include_bytes!("../studio/cad_dxf.js"),
             "text/javascript; charset=utf-8",
         ),
         "/cad_details.js" => (
@@ -4442,6 +4814,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             if *format == Delimiter::Csv { CSV } else { TSV },
             DELIMITED_IMPORT_MAX_BYTES,
             "Choose a UTF-8 CSV or TSV file of at most 4 MiB",
+        ),
+        Post::SketchDxf { .. } => (
+            "application/dxf",
+            liris::MAX_DXF_BYTES,
+            "Choose a text DXF file of at most 8 MiB",
         ),
         Post::ImportMesh(MeshInput::Obj) | Post::PlaceMesh(MeshInput::Obj, ..) => (
             TXT,
@@ -4716,6 +5093,31 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 let project = project.map(str::to_owned);
                 return blocking(move || {
                     studio.render_slide(project.as_deref(), options, format, slot)
+                })
+                .await;
+            }
+            if matches!(
+                endpoint,
+                "publication-overlay.svg"
+                    | "publication-story.svg"
+                    | "publication-page.png"
+                    | "publication-proof.pdf"
+            ) {
+                let overlay = endpoint != "publication-proof.pdf";
+                let request = publication_query(parts.uri.query(), endpoint)?;
+                let semaphore = if overlay {
+                    &studio.asset_reads
+                } else {
+                    &studio.png_exports
+                };
+                let slot = Arc::clone(semaphore).try_acquire_owned().map_err(|_| {
+                    ApiError::unavailable("Studio is preparing other artwork. Try again.")
+                })?;
+                let project = project.map(str::to_owned);
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    studio.publication_export(project.as_deref(), request, slot, &cancelled)
                 })
                 .await;
             }

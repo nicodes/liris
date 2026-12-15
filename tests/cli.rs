@@ -19686,3 +19686,805 @@ fn audio_mixer_cli_reads_guards_and_moves_saved_tracks_without_losing_automation
     assert!(samples.chunks_exact(2).all(|frame| frame[1] == 0));
     assert!(samples.chunks_exact(2).skip(20).all(|frame| frame[0] > 0));
 }
+
+#[test]
+fn closed_output_pipes_report_structured_errors_for_json_and_svg() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    for args in [&["describe", "export"][..], &["export", PROJECT, "-"]] {
+        let (read, write) = std::io::pipe().unwrap();
+        drop(read);
+        let output = workspace
+            .workspace_command("canvas", args)
+            .stdout(write)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let report: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            report["error"]
+                .as_str()
+                .unwrap()
+                .contains("could not write stdout")
+        );
+    }
+}
+
+#[test]
+fn canvas_publication_overrides_inherit_siblings_and_proofs_use_physical_page_sizes() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.create_project();
+    workspace.create_dot();
+    let original = workspace.ok(&["inspect", PROJECT])["layers"][0].clone();
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "100",
+        "--height-mm",
+        "120",
+        "--start-number",
+        "10",
+        "--if-revision",
+        "1",
+    ]);
+    for (id, name) in [("page-2", "Verso"), ("page-3", "Recto")] {
+        canvas(&[
+            "add-page", PROJECT, id, "--name", name, "--parent", "parent-a",
+        ]);
+    }
+    let publication = || canvas(&["read-publication", PROJECT]);
+    let initial = publication();
+    assert_eq!(
+        initial["spreads"],
+        json!([["page-1"], ["page-2", "page-3"]])
+    );
+    assert_eq!(initial["pages"][0]["number"], 10);
+    assert_eq!(initial["pages"][1]["number"], 11);
+    assert_eq!(initial["pages"][0]["resolved_margins"]["left"], 18.0);
+    assert_eq!(initial["pages"][1]["resolved_margins"]["left"], 12.0);
+    let board = &initial["parents"][0]["board"];
+    let x = board["x"].as_f64().unwrap();
+    let y = board["y"].as_f64().unwrap();
+    let create = |id: &str, x: f64, y: f64, color: &str| {
+        workspace.ok(&[
+            "create",
+            PROJECT,
+            "rectangle",
+            id,
+            "--x",
+            &x.to_string(),
+            "--y",
+            &y.to_string(),
+            "--width",
+            "14",
+            "--height",
+            "12",
+            "--fill",
+            color,
+        ])
+    };
+    create("mark", x + 12.0, y + 10.0, "#aa3333");
+    create("sibling", x + 57.0, y + 10.0, "#284f56");
+    let svg = |board: &str| {
+        let output = workspace
+            .workspace_command("canvas", &["export", PROJECT, "-", "--board", board])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(svg("page-1").contains("#aa3333"));
+    assert!(svg("page-1").contains("publication-folio-0"));
+    assert!(!svg("page-1").contains("id=\"dot\""));
+
+    canvas(&[
+        "override-item",
+        PROJECT,
+        "page-1",
+        "mark",
+        "--if-revision",
+        "6",
+    ]);
+    let local = publication()["pages"][0]["overrides"][0]["copy"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    workspace.ok(&["set", PROJECT, &local, "--fill", "#22cc33"]);
+    workspace.ok(&["set", PROJECT, "mark", "--fill", "#ccaa33"]);
+    workspace.ok(&["set", PROJECT, "sibling", "--fill", "#116688"]);
+    let one = svg("page-1");
+    assert!(one.contains("#22cc33") && one.contains("#116688"));
+    assert!(!one.contains("#ccaa33"));
+    let two = svg("page-2");
+    assert!(two.contains("#ccaa33") && two.contains("#116688"));
+
+    canvas(&["revert-item", PROJECT, "page-1", "mark"]);
+    assert!(svg("page-1").contains("#ccaa33"));
+    canvas(&["undo", PROJECT]);
+    assert!(svg("page-1").contains("#22cc33"));
+    canvas(&["redo", PROJECT]);
+    assert!(svg("page-1").contains("#ccaa33"));
+    canvas(&["detach-page", PROJECT, "page-2"]);
+    workspace.ok(&["set", PROJECT, "sibling", "--fill", "#6633aa"]);
+    assert!(svg("page-2").contains("#116688"));
+    canvas(&["revert-page", PROJECT, "page-2"]);
+    assert!(svg("page-2").contains("#6633aa"));
+
+    let page_one_board = publication()["pages"][0]["board"].clone();
+    canvas(&["move-page", PROJECT, "page-1", "2"]);
+    let moved = publication();
+    assert_eq!(moved["spreads"], json!([["page-2"], ["page-1", "page-3"]]));
+    assert_eq!(moved["pages"][1]["board"], page_one_board);
+    assert_eq!(moved["pages"][1]["number"], 11);
+    assert_eq!(moved["pages"][1]["resolved_margins"]["right"], 18.0);
+    canvas(&["set-page", PROJECT, "page-1", "--folio", "42"]);
+    assert_eq!(publication()["pages"][1]["number"], 42);
+    assert_eq!(workspace.ok(&["inspect", PROJECT])["layers"][0], original);
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "canvas",
+        &["move-page", PROJECT, "page-1", "1", "--if-revision", "1"],
+    );
+    workspace.workspace_fails("canvas", &["set-board", PROJECT, "page-1", "--width", "10"]);
+    workspace.workspace_fails(
+        "canvas",
+        &["export-proof", PROJECT, "bad.pdf", "--scale", "4"],
+    );
+    let proof = canvas(&[
+        "export-proof",
+        PROJECT,
+        "proof.pdf",
+        "--layout",
+        "spreads",
+        "--scale",
+        "1",
+    ]);
+    assert_eq!(proof["proof"]["sheets"], 2);
+    assert_eq!(proof["proof"]["pages"], 3);
+    let bytes = fs::read(workspace.0.join("proof.pdf")).unwrap();
+    assert!(bytes.starts_with(b"%PDF-1.7"));
+    let proof_text = String::from_utf8_lossy(&bytes);
+    assert!(proof_text.contains("/MediaBox [0 0 283.46456693 340.15748031]"));
+    assert!(proof_text.contains("/MediaBox [0 0 566.92913386 340.15748031]"));
+    let stdout = workspace
+        .workspace_command(
+            "canvas",
+            &[
+                "export-proof",
+                PROJECT,
+                "-",
+                "--layout",
+                "spreads",
+                "--scale",
+                "1",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert_eq!(stdout.stdout, bytes);
+    workspace.workspace_fails("canvas", &["export-proof", PROJECT, "proof.pdf"]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    canvas(&["set-publication-layout", PROJECT, "--layout", "single"]);
+    let single = publication();
+    assert_eq!(single["spreads"].as_array().unwrap().len(), 3);
+    for page in single["pages"].as_array().unwrap() {
+        assert_eq!(page["side"], "single");
+        assert_eq!(page["resolved_margins"]["left"], 18.0);
+    }
+    canvas(&["set-publication-layout", PROJECT, "--layout", "facing"]);
+    assert_eq!(publication()["pages"][1]["side"], "left");
+}
+
+#[test]
+fn canvas_publication_commands_are_verb_first_and_discoverable() {
+    let workspace = Workspace::new();
+    let help = workspace.workspace_ok("canvas", &["help"]);
+    let verbs = [
+        "start-publication",
+        "read-publication",
+        "set-publication-layout",
+        "add-parent",
+        "set-parent",
+        "add-page",
+        "set-page",
+        "move-page",
+        "remove-page",
+        "override-item",
+        "revert-item",
+        "detach-page",
+        "revert-page",
+        "export-proof",
+    ];
+    for verb in verbs {
+        let description = workspace.workspace_ok("canvas", &["describe", verb]);
+        assert_eq!(description["verb"], verb);
+        assert_eq!(help["commands"][verb], description["syntax"]);
+        assert_eq!(description["arguments"][0]["name"], "file");
+        assert!(
+            description["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field["name"] == "--if-revision")
+        );
+        assert!(
+            description["examples"][0]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("liris canvas {verb} document.json"))
+        );
+        assert_eq!(
+            description,
+            workspace.workspace_ok("canvas", &[verb, "--help"])
+        );
+    }
+    assert!(help["commands"].get("publication").is_none());
+    workspace.workspace_fails("canvas", &["describe", "publication"]);
+}
+
+#[test]
+fn video_captions_cli_import_export_title_discovery_and_guards() {
+    let ws = Workspace::new();
+    let run = |args: &[&str]| ws.workspace_ok("video", args);
+    run(&["new", PROJECT, "--width", "320", "--height", "180"]);
+    run(&[
+        "set-timeline",
+        PROJECT,
+        "--fps",
+        "24",
+        "--frames",
+        "80",
+        "--if-revision",
+        "0",
+    ]);
+    let desc = run(&["describe", "import-captions"]);
+    assert_eq!(desc["arguments"][1]["name"], "track");
+    assert!(
+        desc["captions"]["timing"]
+            .as_str()
+            .unwrap()
+            .contains("end-exclusive")
+    );
+    let desc = run(&["describe", "render"]);
+    assert!(
+        desc["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option["name"] == "--burn-captions")
+    );
+    fs::write(ws.0.join("captions.vtt"), "WEBVTT\n\nNOTE original field cue\n\naltitude\n00:00.125 --> 00:00.500\nCrête &amp; neige\nSecond line\n").unwrap();
+    let args = [
+        "import-captions",
+        PROJECT,
+        "fr",
+        "captions.vtt",
+        "--name",
+        "Français",
+        "--language",
+        "fr",
+        "--if-revision",
+        "1",
+    ];
+    assert_eq!(run(&args)["revision"], 2);
+    ws.workspace_fails("video", &args);
+    ws.workspace_fails("video", &["read-captions", PROJECT, "--if-revision", "1"]);
+    let state = run(&["read-captions", PROJECT, "--if-revision", "2"]);
+    assert_eq!(state["tracks"][0]["cues"][0]["start"], 3);
+    assert_eq!(state["tracks"][0]["cues"][0]["end"], 12);
+    run(&[
+        "export-captions",
+        PROJECT,
+        "fr",
+        "translated.srt",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(
+        fs::read_to_string(ws.0.join("translated.srt")).unwrap(),
+        "1\n00:00:00,125 --> 00:00:00,500\nCrête &amp; neige\nSecond line\n\n"
+    );
+    ws.workspace_fails(
+        "video",
+        &[
+            "export-captions",
+            PROJECT,
+            "fr",
+            "translated.srt",
+            "--if-revision",
+            "2",
+        ],
+    );
+    run(&[
+        "add-title",
+        PROJECT,
+        "intro",
+        "The ridgeline",
+        "--start",
+        "0",
+        "--end",
+        "3",
+        "--x",
+        "22",
+        "--y",
+        "16",
+        "--size",
+        "24",
+        "--if-revision",
+        "2",
+    ]);
+    run(&[
+        "set-text",
+        PROJECT,
+        "intro",
+        "--text",
+        "Above the ridgeline",
+        "--if-revision",
+        "3",
+    ]);
+    run(&[
+        "render",
+        PROJECT,
+        "quiet.png",
+        "--frame",
+        "4",
+        "--if-revision",
+        "4",
+    ]);
+    run(&[
+        "render",
+        PROJECT,
+        "burned.png",
+        "--frame",
+        "4",
+        "--burn-captions",
+        "fr",
+        "--if-revision",
+        "4",
+    ]);
+    assert_ne!(
+        fs::read(ws.0.join("quiet.png")).unwrap(),
+        fs::read(ws.0.join("burned.png")).unwrap()
+    );
+    run(&[
+        "render",
+        PROJECT,
+        "burned.mov",
+        "--from",
+        "2",
+        "--to",
+        "4",
+        "--burn-captions",
+        "fr",
+        "--if-revision",
+        "4",
+    ]);
+    run(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(
+        run(&["inspect", PROJECT])["layers"][0]["typography"]["text"],
+        "The ridgeline"
+    );
+}
+
+#[test]
+fn sculpt_dxf_preflights_attaches_and_undoes_inch_model_geometry() {
+    let workspace = Workspace::new();
+    let cad = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let fixture = [
+        "0",
+        "SECTION",
+        "2",
+        "HEADER",
+        "9",
+        "$ACADVER",
+        "1",
+        "AC1021",
+        "9",
+        "$INSUNITS",
+        "70",
+        "1",
+        "0",
+        "ENDSEC",
+        "0",
+        "SECTION",
+        "2",
+        "ENTITIES",
+        "0",
+        "LINE",
+        "5",
+        "A0",
+        "8",
+        "Plate",
+        "10",
+        "0",
+        "20",
+        "0",
+        "11",
+        "4",
+        "21",
+        "0",
+        "0",
+        "CIRCLE",
+        "5",
+        "A1",
+        "8",
+        "Plate",
+        "10",
+        "3.25",
+        "20",
+        "1",
+        "40",
+        "0.125",
+        "0",
+        "ENDSEC",
+        "0",
+        "EOF",
+        "",
+    ]
+    .join("\n");
+    fs::write(workspace.0.join("drawing.dxf"), fixture).unwrap();
+    let info = cad(&["read-dxf", "drawing.dxf"]);
+    assert_eq!(info["unit"], "in");
+    assert_eq!(info["entities"], 2);
+    assert!(!workspace.0.join(PROJECT).exists());
+    workspace.create_project();
+    workspace.workspace_fails("sculpt", &["import-dxf", PROJECT, "drawing.dxf"]);
+    workspace.workspace_fails(
+        "sculpt",
+        &["import-dxf", PROJECT, "drawing.dxf", "--if-revision", "1"],
+    );
+    assert_eq!(
+        cad(&["import-dxf", PROJECT, "drawing.dxf", "--if-revision", "0"])["revision"],
+        1
+    );
+    let sketch = cad(&["read-sketch", PROJECT, "--if-revision", "1"]);
+    assert_eq!(sketch["resolved"][0]["geometry"]["to"], json!([101.6, 0.0]));
+    assert_eq!(sketch["resolved"][1]["geometry"]["radius"], 3.175);
+    let output = cad(&["export-dxf", PROJECT, "export.dxf", "--if-revision", "1"]);
+    assert_eq!(output["revision"], 1);
+    workspace.workspace_fails("sculpt", &["export-dxf", PROJECT, "export.dxf"]);
+    assert_eq!(cad(&["read-dxf", "export.dxf"])["entities"], 2);
+    workspace.workspace_fails(
+        "sculpt",
+        &["import-dxf", PROJECT, "drawing.dxf", "--if-revision", "1"],
+    );
+    cad(&["undo", PROJECT, "--if-revision", "1"]);
+    assert!(cad(&["inspect", PROJECT]).get("sketch").is_none());
+    cad(&["redo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(
+        cad(&["read-sketch", PROJECT])["resolved"],
+        sketch["resolved"]
+    );
+}
+
+#[test]
+fn canvas_story_threads_reflow_and_preserve_exact_overset_manuscripts() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.create_project();
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "100",
+        "--height-mm",
+        "120",
+    ]);
+    canvas(&[
+        "add-page",
+        PROJECT,
+        "page-2",
+        "--name",
+        "Continuation",
+        "--parent",
+        "parent-a",
+    ]);
+    let words = "One bright morning a sailor followed a river between fields.         Café readers found a quiet bench. Ελληνικά γράμματα εδώ.         This final line arrives at the second page. ";
+    let manuscript = format!("{words}\n\n{}", " ".repeat(15));
+    fs::write(workspace.0.join("manuscript.txt"), &manuscript).unwrap();
+    canvas(&[
+        "add-story-style",
+        PROJECT,
+        "feature",
+        "--name",
+        "Feature",
+        "--font",
+        "bundled",
+        "--size",
+        "14",
+        "--leading",
+        "1.4",
+        "--fill",
+        "#a04036",
+    ]);
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "article",
+        "--name",
+        "Article",
+        "--style",
+        "feature",
+        "--text-file",
+        "manuscript.txt",
+    ]);
+    let read = || canvas(&["read-stories", PROJECT]);
+    assert_eq!(read()["stories"][0]["overset"]["text"], manuscript);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "opening",
+        "--name",
+        "Opening",
+        "--page",
+        "page-1",
+        "--rect-mm",
+        "12,15,36,13,1",
+        "--story",
+        "article",
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "continuation",
+        "--name",
+        "Continuation",
+        "--page",
+        "page-2",
+        "--rect-mm",
+        "10,12,85,95,2",
+    ]);
+    let before = read();
+    assert_eq!(before["stories"][0]["frames"], json!(["opening"]));
+    let start = before["stories"][0]["overset"]["start"].as_u64().unwrap() as usize;
+    let tail: String = manuscript.chars().skip(start).collect();
+    assert_eq!(before["stories"][0]["overset"]["text"], tail);
+    assert!(start > 0 && !tail.is_empty());
+    workspace.workspace_fails(
+        "canvas",
+        &["export-proof", PROJECT, "blocked.pdf", "--scale", "1"],
+    );
+    assert!(!workspace.0.join("blocked.pdf").exists());
+    let acknowledged = canvas(&[
+        "export-proof",
+        PROJECT,
+        "allowed.pdf",
+        "--scale",
+        "1",
+        "--allow-overset",
+        "true",
+    ]);
+    assert_eq!(
+        acknowledged["proof"]["overset_characters"],
+        tail.chars().count()
+    );
+    canvas(&[
+        "link-story-frame",
+        PROJECT,
+        "opening",
+        "continuation",
+        "--if-revision",
+        "6",
+    ]);
+    let composed = read();
+    assert_eq!(composed["stories"][0]["text"], manuscript);
+    assert_eq!(composed["stories"][0]["overset"]["characters"], 0);
+    assert_eq!(
+        composed["frames"][0]["range"]["end"],
+        composed["frames"][1]["range"]["start"]
+    );
+    let reassembled = format!(
+        "{}{}",
+        composed["frames"][0]["visible_text"].as_str().unwrap(),
+        composed["frames"][1]["visible_text"].as_str().unwrap()
+    );
+    assert_eq!(reassembled, manuscript);
+    let svg = || {
+        let output = workspace
+            .workspace_command("canvas", &["export", PROJECT, "-", "--board", "page-2"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(svg().contains("publication-story-line-"));
+    assert!(svg().contains("#a04036"));
+    canvas(&[
+        "set-story-style",
+        PROJECT,
+        "feature",
+        "--fill",
+        "#16754b",
+        "--align",
+        "center",
+    ]);
+    assert!(svg().contains("#16754b"));
+    canvas(&["export-proof", PROJECT, "complete.pdf", "--scale", "1"]);
+    assert!(
+        fs::read(workspace.0.join("complete.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF-")
+    );
+    workspace.workspace_fails("canvas", &["remove-page", PROJECT, "page-2"]);
+    canvas(&["move-story-frame", PROJECT, "continuation", "1"]);
+    assert_eq!(read()["frames"][1]["range"]["start"], 0);
+    canvas(&["unlink-story-frame", PROJECT, "continuation"]);
+    let unlinked = read();
+    assert_eq!(unlinked["stories"][0]["text"], manuscript);
+    assert_eq!(unlinked["stories"][0]["overset"]["text"], tail);
+    assert!(unlinked["frames"][1].get("story").is_none());
+    canvas(&["undo", PROJECT]);
+    assert_eq!(read()["stories"][0]["overset"]["characters"], 0);
+    canvas(&["redo", PROJECT]);
+    assert_eq!(read()["stories"][0]["overset"]["text"], tail);
+    canvas(&["remove-story-frame", PROJECT, "continuation"]);
+    canvas(&["remove-page", PROJECT, "page-2"]);
+    assert_eq!(read()["stories"][0]["text"], manuscript);
+}
+
+#[test]
+fn canvas_story_reports_whitespace_overset_and_oversized_words_without_truncation() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.create_project();
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "100",
+        "--height-mm",
+        "120",
+    ]);
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "story",
+        "--name",
+        "Story",
+        "--text",
+        "\n\t   \n",
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "tiny",
+        "--name",
+        "Tiny",
+        "--page",
+        "page-1",
+        "--rect-mm",
+        "2,2,15,1",
+        "--story",
+        "story",
+    ]);
+    let state = canvas(&["read-stories", PROJECT]);
+    assert_eq!(state["stories"][0]["overset"]["text"], "\n\t   \n");
+    assert_eq!(state["stories"][0]["overset"]["characters"], 6);
+    canvas(&["set-story-frame", PROJECT, "tiny", "--rect-mm", "2,2,5,12"]);
+    let word = "EnormousUnbrokenWordé";
+    canvas(&["set-story", PROJECT, "story", "--text", word]);
+    let state = canvas(&["read-stories", PROJECT]);
+    assert_eq!(state["stories"][0]["overset"]["reason"], "word_too_wide");
+    assert_eq!(state["stories"][0]["overset"]["text"], word);
+    canvas(&["set-story-frame", PROJECT, "tiny", "--rect-mm", "2,2,90,30"]);
+    assert_eq!(
+        canvas(&["read-stories", PROJECT])["stories"][0]["overset"]["characters"],
+        0
+    );
+
+    let commands = canvas(&["help"]);
+    for verb in [
+        "add-story",
+        "read-stories",
+        "add-story-style",
+        "set-story-style",
+        "add-story-frame",
+        "link-story-frame",
+        "unlink-story-frame",
+        "move-story-frame",
+    ] {
+        let spec = canvas(&["describe", verb]);
+        assert_eq!(spec["verb"], verb);
+        assert_eq!(commands["commands"][verb], spec["syntax"]);
+        assert!(
+            spec["examples"][0]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("liris canvas {verb} "))
+        );
+    }
+}
+
+#[test]
+fn canvas_story_style_retains_an_embedded_face_and_preserves_missing_glyph_text() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.create_project();
+    fs::write(workspace.0.join("face.ttf"), support::synthetic_ttf()).unwrap();
+    let font = canvas(&["inspect-font", "face.ttf"]);
+    let face = font["id"].as_str().unwrap();
+    canvas(&[
+        "add-font-collection",
+        PROJECT,
+        "fixture",
+        "--name",
+        "Fixture",
+    ]);
+    canvas(&["add-font", PROJECT, "fixture", "--font-file", "face.ttf"]);
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "100",
+        "--height-mm",
+        "120",
+    ]);
+    canvas(&[
+        "add-story-style",
+        PROJECT,
+        "title",
+        "--name",
+        "Title",
+        "--font",
+        face,
+    ]);
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "sequence",
+        "--name",
+        "Sequence",
+        "--style",
+        "title",
+        "--text",
+        "AΩ",
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "frame",
+        "--name",
+        "Frame",
+        "--page",
+        "page-1",
+        "--rect-mm",
+        "10,10,40,20",
+        "--story",
+        "sequence",
+    ]);
+    canvas(&["remove-font", PROJECT, "fixture", face]);
+    let state = canvas(&["read-stories", PROJECT]);
+    assert_eq!(state["styles"][1]["font"], face);
+    assert_eq!(state["stories"][0]["overset"]["reason"], "missing_glyph");
+    assert_eq!(state["stories"][0]["overset"]["text"], "AΩ");
+    let result = workspace
+        .workspace_command("canvas", &["render", PROJECT, "-", "--board", "page-1"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert_eq!(&result.stdout[..8], b"\x89PNG\r\n\x1a\n");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("overset_characters"));
+    canvas(&["set-story", PROJECT, "sequence", "--text", "AB"]);
+    assert_eq!(
+        canvas(&["read-stories", PROJECT])["overset"]["characters"],
+        0
+    );
+    let output = workspace
+        .workspace_command("canvas", &["export", PROJECT, "-", "--board", "page-1"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("publication-story-line"));
+}

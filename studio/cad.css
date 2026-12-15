@@ -174,3 +174,10 @@
 @container (max-width: 640px) {
   #inspector:has(.cad-inspector) { width: min(300px, calc(100% - 20px)); }
 }
+#cad-dxf-dialog { max-height: calc(100dvh - 24px); overflow: auto; }
+#cad-dxf-dialog [hidden] { display: none; }
+#cad-dxf-dialog :is(p, li) { overflow-wrap: anywhere; }
+#cad-dxf-dialog h3 { font-size: 12px; }
+#cad-dxf-dialog ul { padding-inline-start: 22px; }
+#cad-dxf-dialog .cad-form-actions { margin-top: 12px; }
+#cad-dxf-dialog :is(button, input):focus-visible { outline: 2px solid #bfadff; outline-offset: 2px; }

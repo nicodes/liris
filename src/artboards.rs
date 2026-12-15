@@ -171,12 +171,22 @@ impl Document {
     }
 
     pub(super) fn set_board(&mut self, id: &str, fields: BoardPatch) -> Result<(), String> {
+        if self.managed_publication_board(id) {
+            return Err(
+                "manage publication boards through the publication page and parent controls".into(),
+            );
+        }
         let boards = self.explicit_artboards();
         let index = board_index(boards, id)?;
         boards[index].patch(fields)
     }
 
     pub(super) fn fit_board(&mut self, id: &str, target: Option<&str>) -> Result<(), String> {
+        if self.managed_publication_board(id) {
+            return Err(
+                "manage publication boards through the publication page and parent controls".into(),
+            );
+        }
         let boards = self.artboards();
         let board = &boards[board_index(&boards, id)?];
         board.require_unlocked()?;
@@ -195,6 +205,11 @@ impl Document {
     }
 
     pub(super) fn remove_board(&mut self, id: &str) -> Result<(), String> {
+        if self.managed_publication_board(id) {
+            return Err(
+                "manage publication boards through the publication page and parent controls".into(),
+            );
+        }
         let boards = self.explicit_artboards();
         let index = board_index(boards, id)?;
         boards[index].require_unlocked()?;
@@ -207,6 +222,11 @@ impl Document {
     }
 
     pub(super) fn reorder_board(&mut self, id: &str, index: usize) -> Result<(), String> {
+        if self.managed_publication_board(id) {
+            return Err(
+                "manage publication boards through the publication page and parent controls".into(),
+            );
+        }
         let boards = self.explicit_artboards();
         let current = board_index(boards, id)?;
         boards[current].require_unlocked()?;

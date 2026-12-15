@@ -32,8 +32,10 @@ pub use browser::{
 };
 pub use variations::{FONT_MAX_VARIATION_AXES, FontAxes};
 mod pool;
+mod story;
 pub use pool::{FONT_MAX_PROJECT_BYTES, FONT_MAX_PROJECT_FACES};
 pub(crate) use pool::{FontPool, FontRecord};
+pub(crate) use story::{StoryAlign, StoryFont};
 
 /// Maximum size of an embedded TrueType outline font.
 pub const FONT_IMPORT_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -106,6 +108,45 @@ pub(super) struct AddText {
     align: Align,
     #[serde(default = "default_fill")]
     fill: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AddTitle {
+    id: String,
+    text: String,
+    start: u32,
+    end: u32,
+    x: f64,
+    y: f64,
+    #[serde(default = "default_size")]
+    size: f64,
+    #[serde(default)]
+    align: Align,
+    #[serde(default = "title_fill")]
+    fill: String,
+    #[serde(default, deserialize_with = "present")]
+    font: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    font_data: Option<String>,
+}
+
+fn title_fill() -> String {
+    "#ffffff".into()
+}
+
+fn local_video_font() -> Result<&'static (FontPool, String), String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::sync::LazyLock;
+
+    static FACE: LazyLock<Result<(FontPool, String), String>> = LazyLock::new(|| {
+        // This is the existing licensed Slides font, shared without copying the asset.
+        let bytes = include_bytes!("docs/slides/fonts/DejaVuSans.ttf");
+        let mut pool = FontPool::default();
+        let id = pool.add_base64(&STANDARD.encode(bytes))?;
+        Ok((pool, id))
+    });
+    FACE.as_ref().map_err(Clone::clone)
 }
 
 #[derive(Deserialize)]
@@ -282,6 +323,55 @@ struct Line {
     glyphs: Vec<Glyph>,
 }
 
+fn shape_line(
+    shaper: &ShaperFont<'_, '_>,
+    content: &str,
+    scale: f64,
+    tracking: f64,
+) -> Result<Line, String> {
+    let mut buffer = Buffer::new();
+    if content.is_empty() {
+        return Ok(Line {
+            width: 0.0,
+            glyphs: Vec::new(),
+        });
+    }
+    buffer.push_str(content);
+    buffer.guess_segment_properties();
+    shape(shaper, &mut buffer, ShapeOptions::new())
+        .map_err(|error| format!("cannot shape embedded font: {error}"))?;
+    if buffer.len() > MAX_GLYPHS {
+        return Err("text exceeds the shaped glyph limit".into());
+    }
+    let mut previous = None;
+    let mut x = 0.0;
+    let mut glyphs = Vec::with_capacity(buffer.len());
+    for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+        if info.glyph_id == 0 {
+            return Err(format!(
+                "embedded font is missing a glyph near {content:?} at byte {}",
+                info.cluster
+            ));
+        }
+        if previous.is_some_and(|cluster| cluster != info.cluster) {
+            x += tracking;
+        }
+        glyphs.push(Glyph {
+            id: GlyphId::new(info.glyph_id),
+            position: x,
+            x_offset: f64::from(position.x_offset) * scale,
+            advance: f64::from(position.x_advance) * scale,
+            y: f64::from(position.y_offset) * scale,
+        });
+        x += f64::from(position.x_advance) * scale;
+        previous = Some(info.cluster);
+    }
+    Ok(Line {
+        width: x.max(0.0),
+        glyphs,
+    })
+}
+
 struct Layout {
     width: f64,
     height: f64,
@@ -323,49 +413,12 @@ impl Layout {
         let mut lines = Vec::new();
         let mut total = 0;
         for content in text.text.split('\n') {
-            let mut buffer = Buffer::new();
-            if content.is_empty() {
-                lines.push(Line {
-                    width: 0.0,
-                    glyphs: Vec::new(),
-                });
-                continue;
-            }
-            buffer.push_str(content);
-            buffer.guess_segment_properties();
-            shape(&shaper, &mut buffer, ShapeOptions::new())
-                .map_err(|error| format!("cannot shape embedded font: {error}"))?;
-            total += buffer.len();
+            let line = shape_line(&shaper, content, scale, tracking)?;
+            total += line.glyphs.len();
             if total > MAX_GLYPHS {
                 return Err("text exceeds the shaped glyph limit".into());
             }
-            let mut previous = None;
-            let mut x = 0.0;
-            let mut glyphs = Vec::with_capacity(buffer.len());
-            for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
-                if info.glyph_id == 0 {
-                    return Err(format!(
-                        "embedded font is missing a glyph near {content:?} at byte {}",
-                        info.cluster
-                    ));
-                }
-                if previous.is_some_and(|cluster| cluster != info.cluster) {
-                    x += tracking;
-                }
-                glyphs.push(Glyph {
-                    id: GlyphId::new(info.glyph_id),
-                    position: x,
-                    x_offset: f64::from(position.x_offset) * scale,
-                    advance: f64::from(position.x_advance) * scale,
-                    y: f64::from(position.y_offset) * scale,
-                });
-                x += f64::from(position.x_advance) * scale;
-                previous = Some(info.cluster);
-            }
-            lines.push(Line {
-                width: x.max(0.0),
-                glyphs,
-            });
+            lines.push(line);
         }
         pay(work, total)?;
         let width = lines
@@ -577,6 +630,89 @@ impl Document {
             (None, None) => Ok(None),
             _ => Err("provide font_data or font, exclusively".into()),
         }
+    }
+
+    pub(super) fn add_title(&mut self, args: AddTitle, work: &mut usize) -> Result<(), String> {
+        let span = super::timeline::LayerSpan {
+            start: args.start,
+            end: args.end,
+        };
+        span.validate(self.require_timeline()?)?;
+        let font = match (args.font, &args.font_data) {
+            (None, None) => {
+                let (pool, id) = local_video_font()?;
+                self.font_assets.merge(pool);
+                Some(id.clone())
+            }
+            (font, _) => font,
+        };
+        self.add_text(
+            AddText {
+                id: args.id,
+                text: args.text,
+                font_data: args.font_data,
+                font,
+                axes: FontAxes::default(),
+                x: args.x,
+                y: args.y,
+                size: args.size,
+                tracking: 0.0,
+                leading: 1.2,
+                align: args.align,
+                fill: args.fill,
+            },
+            work,
+        )?;
+        self.layers
+            .last_mut()
+            .expect("title layer was appended")
+            .span = Some(span);
+        Ok(())
+    }
+
+    pub(crate) fn caption_outline(
+        &self,
+        text: &str,
+        size: f64,
+        align: &str,
+        fill: &str,
+        id: String,
+        font: Option<&str>,
+    ) -> Result<Layer, String> {
+        let (pool, font) = match font {
+            Some(font) => (&self.font_assets, font),
+            None => {
+                let (pool, font) = local_video_font()?;
+                (pool, font.as_str())
+            }
+        };
+        let mut source = Document::new(1, 1)?;
+        source.font_assets.merge(pool);
+        let align = match align {
+            "left" => Align::Left,
+            "right" => Align::Right,
+            _ => Align::Center,
+        };
+        source.add_text(
+            AddText {
+                id,
+                text: text.into(),
+                font_data: None,
+                font: Some(font.to_owned()),
+                axes: FontAxes::default(),
+                x: 0.0,
+                y: 0.0,
+                size,
+                tracking: 0.0,
+                leading: 1.2,
+                align,
+                fill: fill.into(),
+            },
+            &mut 0,
+        )?;
+        let mut layer = source.layers.pop().expect("caption outline was appended");
+        layer.typography = None;
+        Ok(layer)
     }
 
     pub(super) fn add_text(&mut self, args: AddText, work: &mut usize) -> Result<(), String> {

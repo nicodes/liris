@@ -214,6 +214,26 @@ impl FontPool {
         Ok(asset)
     }
 
+    pub(crate) fn require_font(&self, id: &str) -> Result<(), String> {
+        self.get(id).map(|_| ())
+    }
+
+    pub(crate) fn retain_required<'a>(
+        &mut self,
+        source: &Self,
+        ids: impl Iterator<Item = &'a str>,
+    ) -> Result<(), String> {
+        for id in ids {
+            if !self.0.contains_key(id) {
+                self.0.insert(id.to_owned(), source.get(id)?.clone());
+            }
+        }
+        if !self.within_limits() {
+            return Err("embedded story fonts exceed the project limit".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn from_records(records: Vec<FontRecord>) -> Result<Self, String> {
         if records.len() > FONT_MAX_PROJECT_FACES {
             return Err("embedded font count exceeds the project limit".into());
@@ -244,6 +264,7 @@ impl FontPool {
         &self,
         layers: &[Layer],
         collections: &[super::FontCollection],
+        captions: Option<&crate::timeline::captions::CaptionTracks>,
     ) -> Result<Self, String> {
         super::collections::validate(collections)?;
         let mut pool = Self::default();
@@ -259,6 +280,11 @@ impl FontPool {
         for asset in collections.iter().flat_map(|collection| &collection.fonts) {
             if !pool.0.contains_key(asset) {
                 pool.0.insert(asset.clone(), self.get(asset)?.clone());
+            }
+        }
+        for asset in captions.into_iter().flat_map(|tracks| tracks.font_ids()) {
+            if !pool.0.contains_key(asset) {
+                pool.0.insert(asset.to_owned(), self.get(asset)?.clone());
             }
         }
         if !pool.within_limits() {

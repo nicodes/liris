@@ -44,7 +44,7 @@ impl Document {
         include_audio: bool,
         is_cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<u8>, String> {
-        self.encode_mov(options, quality, include_audio, None, is_cancelled)
+        self.encode_mov(options, quality, include_audio, None, None, is_cancelled)
             .map(|(bytes, _)| bytes)
     }
 
@@ -54,7 +54,37 @@ impl Document {
         quality: u8,
         include_audio: bool,
     ) -> Result<(Vec<u8>, AnimationExport), String> {
-        self.encode_mov(options, quality, include_audio, None, || false)
+        self.mov_export_with_captions(options, quality, include_audio, None)
+    }
+
+    /// Exports Motion JPEG from the selected caption track and the saved frame content.
+    pub fn render_mov_with_captions_cancellable(
+        &self,
+        options: AnimationOptions<'_>,
+        quality: u8,
+        include_audio: bool,
+        track: &str,
+        is_cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<u8>, String> {
+        self.encode_mov(
+            options,
+            quality,
+            include_audio,
+            None,
+            Some(track),
+            is_cancelled,
+        )
+        .map(|(bytes, _)| bytes)
+    }
+
+    pub(crate) fn mov_export_with_captions(
+        &self,
+        options: AnimationOptions<'_>,
+        quality: u8,
+        include_audio: bool,
+        track: Option<&str>,
+    ) -> Result<(Vec<u8>, AnimationExport), String> {
+        self.encode_mov(options, quality, include_audio, None, track, || false)
     }
 
     /// Reports the PCM16 track selected for an inclusive MOV frame range.
@@ -106,6 +136,7 @@ impl Document {
             quality,
             false,
             Some((rate, pcm)),
+            None,
             is_cancelled,
         )
         .map(|(bytes, _)| bytes)
@@ -117,6 +148,7 @@ impl Document {
         quality: u8,
         include_audio: bool,
         full_audio: Option<(u32, &[u8])>,
+        caption_track: Option<&str>,
         mut is_cancelled: impl FnMut() -> bool,
     ) -> Result<(Vec<u8>, AnimationExport), String> {
         if !(1..=100).contains(&quality) {
@@ -128,6 +160,9 @@ impl Document {
             ..options
         };
         let mut plan = AnimationPlan::new(self, options)?;
+        let mut captions = caption_track
+            .map(|track| crate::timeline::captions::CaptionOverlay::new(self, options.board, track))
+            .transpose()?;
         let mut summary = plan.summary;
         let rate = frame_rate(summary.fps);
         summary.fps = f64::from(rate.0) / f64::from(rate.1);
@@ -167,7 +202,7 @@ impl Document {
             .ok_or("encoded MOV exceeds 32 MiB")?;
         for (sample, frame) in video.samples.iter_mut().zip(summary.from..=summary.to) {
             cancelled(&mut is_cancelled)?;
-            let pixels = plan.frame_pixels(self, frame)?;
+            let pixels = plan.frame_pixels_with_captions(self, frame, captions.as_mut())?;
             cancelled(&mut is_cancelled)?;
             let offset = output.bytes.len() as u64;
             let jpeg = encode_jpeg(

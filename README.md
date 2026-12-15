@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9ad407eaff26b035b73ee05c25fac9523fc2219026bbbb65cc657791f798cb1c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c83c644a4501af9dab7951d8984a4adbc28ab65b57be26e6cb5f09b4b30f8f02 -->
 
 # Liris
 
@@ -395,6 +395,31 @@ liris canvas undo lake.json
 ```
 
 Omit `--target` for overlapping artwork. Give a layer ID, group ID or `@selection` to fit a specific object. The fit includes strokes and transforms and uses the mask bounds for clipped groups. Images include transparent margins. The fit preserves fractional origins and dimensions. Each fitted dimension is at least one pixel. Fitting changes the frame and leaves layer coordinates untouched.
+
+## Flow text through facing pages
+
+In Canvas, choose **New publication**. Set the trim size in millimetres and choose which side the first page starts on. **Add page** creates another artboard. Use **Parents** to put recurring artwork on several pages. Override an inherited item to change it on one page, or restore it to follow the parent again.
+
+Choose **Manuscripts** and enter the text once. Choose **Add text frame** on a page and select the manuscript. To continue the text on another page, add an unlinked frame there and choose **Link after frame**. Unlinking a frame keeps all the manuscript text.
+
+```sh
+liris canvas new harbour-book.json --width 400 --height 600
+liris canvas start-publication harbour-book.json --width-mm 100 --height-mm 150 --start-side left --start-number 8 --margins 12,14,17,10
+liris canvas add-page harbour-book.json east --name 'East quay' --parent parent-a
+liris canvas add-story-style harbour-book.json body-blue --name 'Blue ink' --size 16 --leading 1.4 --fill '#264968'
+liris canvas add-story harbour-book.json dawn --name 'A walk at dawn' --style body-blue --text 'The tide has fallen. A blue boat rocks beside the old lighthouse. From the east quay, the long breakwater looks like a pencil line on the sea.'
+liris canvas add-story-frame harbour-book.json start --name 'Opening' --page page-1 --rect-mm 12,18,46,16,1 --story dawn
+liris canvas read-stories harbour-book.json
+liris canvas add-story-frame harbour-book.json ending --name 'Continuation' --page east --rect-mm 17,18,70,90,1
+liris canvas link-story-frame harbour-book.json start ending --if-revision 6
+liris canvas read-stories harbour-book.json
+liris canvas render harbour-book.json east.png --board east
+liris canvas export-proof harbour-book.json harbour-spread.pdf --layout spreads --scale 2
+```
+
+The first report shows exactly which text has yet to fit. The second shows the visible range in each frame, counted in Unicode characters. Frame rectangles use x, y, width, height and optional inset in millimetres. Text size is in CSS pixels. The story uses a single style and wraps at whitespace or explicit line breaks.
+
+Choose **Proof** to preview spreads. PDF output uses lossless RGB page images with the physical dimensions of the page or spread. Use `--scale 1`, `2` or `3` for 96, 192 or 288 pixels per inch. Proofs stop if text is overset. Increase the frame size, link another frame or explicitly pass `--allow-overset true` to print the visible portion. The proof is a raster preview and does not contain selectable text or press color separations.
 
 ## Link artboards and preview a prototype
 
@@ -1034,6 +1059,26 @@ For a fixed range, supply both `--from` and `--to` as zero-based, inclusive fram
 
 Omit `--enabled` to toggle a layer or use `--solo` to isolate or restore. In an edit batch use `{"op":"set_onion","id":"badge","enabled":false}` or `{"op":"set_onion","id":"badge","solo":true}`.
 
+### Add a timed title and captions
+
+In Video, choose **Add title** for a text layer that appears during part of a shot. Use **Captions** to create a track, import SRT or WebVTT, split a cue or save a subtitle file. Choose **Preview captions** to see a track on the stage.
+
+```sh
+liris video new pier.json --width 480 --height 270
+liris video set-timeline pier.json --fps 24 --frames 48
+liris draw create pier.json rectangle sea --x 0 --y 0 --width 480 --height 270 --fill '#17394f'
+liris video add-title pier.json opening 'North pier' --start 0 --end 24 --x 24 --y 55 --size 34 --fill '#fbdb89'
+liris video add-caption-track pier.json english --name English --language en
+liris video add-caption pier.json english first --start 6 --end 36 --text 'A boat approaches.'
+liris video read-captions pier.json
+liris video export-captions pier.json english pier.vtt --format vtt
+liris video export-captions pier.json english pier.srt --format srt
+liris video render pier.json preview-pier.png --frame 12 --burn-captions english
+liris video render pier.json pier.mov --format mov --audio none --burn-captions english
+```
+
+The frame at 12 contains both lines. The title disappears at frame 24 and the cue disappears at frame 36. Caption ranges include the start frame and exclude the end frame. Tracks store Unicode text and language. Keep the sidecar file to let viewers turn captions off, or pass `--burn-captions` to include a specific enabled track in the pixels. A timed title is part of the picture either way.
+
 ### Export an animation
 
 Choose **Export video** in Video or the arrow beside **Export SVG** in Draw to download a still PNG or JPEG, animated PNG (APNG) or animated GIF. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
@@ -1571,6 +1616,26 @@ liris sculpt plot-sketch mount.json mount.svg --if-revision 11
 ```
 
 **Plot sheet** saves paper size, orientation, margin in millimetres, scale and title. A scale of 2 draws 100 mm at 50 mm on paper. Print at actual size. Each plot uses one sheet of A4, A3 or US Letter. If the drawing does not fit, choose a larger sheet or increase the scale denominator. Hatch boundaries are rectangles or circles with optional circular cutouts.
+
+### Exchange a DXF drawing
+
+In Sculpt, choose **Drafting** and use **Import DXF** in a project with no sketch, or **Export DXF** in a project with a sketch. Both show the unit, geometry counts and any changes needed to exchange the drawing.
+
+```sh
+liris sculpt new-sketch flange.json --unit mm
+liris sculpt add-dimension flange.json span --value 100
+liris sculpt add-sketch-entity flange.json plate --layer drawing --geometry '{"kind":"rectangle","origin":[0,0],"width":{"dimension":"span"},"height":50}'
+liris sculpt add-sketch-entity flange.json hole --layer drawing --geometry '{"kind":"circle","center":[12,12],"radius":3}'
+liris sculpt read-sketch-dxf flange.json
+liris sculpt export-dxf flange.json flange.dxf --if-revision 3 --allow-loss true
+liris sculpt read-dxf flange.dxf
+liris sculpt import-dxf copy-flange.json flange.dxf
+liris sculpt read-sketch copy-flange.json
+```
+
+Here the width becomes a fixed 100 mm in DXF. Use `--allow-loss true` only after reviewing the conversion report. The native project keeps the dimension editable. To import into an existing project with no sketch, pass its current revision with `--if-revision`.
+
+The reader accepts a subset of planar ASCII DXF, including line segments, circles, rectangles, compatible block inserts, measurements and hatches. Unsupported drawings, DWG and binary DXF are rejected. Use a plotted SVG or PDF for sheet layout.
 
 ## Inspect a mesh in Sculpt
 

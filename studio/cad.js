@@ -52,6 +52,8 @@ const Drafting = (() => {
           <label>Units <select name="unit">${unitOptions('mm')}</select></label>
           <button type="submit" id="cad-create" class="cta">Create sketch</button>
         </form>
+        <button type="button" id="cad-dxf-import">Import DXF</button>
+        <input type="file" id="cad-dxf-input" accept=".dxf,application/dxf" hidden>
       </div>
       <div id="cad-sheet" class="cad-sheet" hidden>
         <svg id="cad-board" tabindex="0" role="img" aria-label="Drafting board" aria-describedby="cad-instruction" viewBox="-10 -65 100 75">
@@ -65,6 +67,7 @@ const Drafting = (() => {
       <footer class="cad-status" id="cad-status" hidden>
         <span id="cad-instruction"></span><output id="cad-coordinates"></output>
       </footer>
+      ${DraftDxf.markup()}
     </section>`
   }
 
@@ -74,6 +77,7 @@ const Drafting = (() => {
     formsLeft = $('#layers')
     formsRight = $('#inspector')
     DraftDetails.mount({...app, commit, panels:refreshPanels})
+    DraftDxf.mount(app)
     for (const target of [stage, formsLeft, formsRight]) {
       target.addEventListener('click', click)
       target.addEventListener('submit', submit)
@@ -254,7 +258,8 @@ const Drafting = (() => {
     left.innerHTML = layerList()
     right.innerHTML = `<div class="cad-inspector">${pendingMarkup()}
       <div class="cad-project-bar"><label>Units<select data-cad-select="unit">${unitOptions(unit())}</select></label>
-        <button type="button" id="cad-download" data-cad-action="export" ${exportWorking ? 'disabled' : ''}>Export SVG</button></div>
+        <button type="button" id="cad-download" data-cad-action="export" ${exportWorking ? 'disabled' : ''}>Export SVG</button>
+        <button type="button" id="cad-dxf-export">Export DXF</button></div>
       <details class="cad-mobile-layers"><summary>Sketch layers</summary>${layerList()}</details>
       ${dimensions()}${entities()}${DraftDetails.panel(layerId)}</div>`
     if (field && formKey) {

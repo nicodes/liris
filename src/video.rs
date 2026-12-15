@@ -1,3 +1,4 @@
+pub(crate) mod captions;
 pub(crate) mod lottie;
 pub(crate) mod movie_import;
 pub(crate) mod onion;
@@ -40,6 +41,18 @@ pub(super) const VERBS: &[&str] = &[
     "slide",
     "preview-edit",
     "lanes",
+    "read-captions",
+    "add-caption-track",
+    "set-caption-track",
+    "remove-caption-track",
+    "add-caption",
+    "set-caption",
+    "split-caption",
+    "remove-caption",
+    "import-captions",
+    "export-captions",
+    "add-title",
+    "set-text",
     "save-tracks",
     "add-track",
     "set-track",

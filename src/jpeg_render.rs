@@ -22,6 +22,9 @@ impl Document {
         if !(1..=100).contains(&quality) {
             return Err("JPEG quality must be an integer from 1 to 100".into());
         }
+        if let Some(document) = self.publication_projection(board)? {
+            return document.render_jpeg(board, scale, background, quality);
+        }
         let plan = PngPlan::new(self, board, scale, Some(background.unwrap_or("#ffffff")))?;
         let rgba = plan.render_pixels(self, None)?;
         encode_jpeg(plan.width, plan.height, rgba, quality, JPEG_MAX_BYTES)

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::{Document, present, presentation::validate_name, valid_layer_id};
 
 mod detail;
+pub(crate) mod dxf;
 mod edit;
 mod solve;
 mod svg;
@@ -339,6 +340,11 @@ impl Document {
         self.sketch
             .as_deref()
             .ok_or_else(|| "this project has no Sculpt sketch".into())
+    }
+
+    /// Returns whether this document contains editable Sculpt drafting geometry.
+    pub fn has_sketch(&self) -> bool {
+        self.sketch.is_some()
     }
 
     /// Returns the editable sketch and its solved geometry in millimetres.

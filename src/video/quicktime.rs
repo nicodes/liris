@@ -45,6 +45,7 @@ pub(crate) fn render(
     options: AnimationOptions<'_>,
     quality: Option<u8>,
     include_audio: Option<bool>,
+    burn_captions: Option<&str>,
 ) -> Result<Option<Value>> {
     if target != "-" && !has_extension(target) {
         return Err("QuickTime output requires a .mov filename or -".into());
@@ -52,16 +53,31 @@ pub(crate) fn render(
     let quality = quality.unwrap_or(JPEG_DEFAULT_QUALITY);
     let include_audio = include_audio.unwrap_or(true);
     if target == "-" {
-        let bytes = snapshot
-            .document
-            .render_mov(options, quality, include_audio)?;
+        let bytes = match burn_captions {
+            Some(track) => snapshot.document.render_mov_with_captions_cancellable(
+                options,
+                quality,
+                include_audio,
+                track,
+                || false,
+            )?,
+            None => snapshot
+                .document
+                .render_mov(options, quality, include_audio)?,
+        };
         return write_binary_stdout(&bytes);
     }
     let audio_track = snapshot
         .document
         .mov_audio_track(options.from, options.to, include_audio)?;
     let report = snapshot
-        .write_mov(Path::new(target), options, quality, include_audio)
+        .write_mov_with_captions(
+            Path::new(target),
+            options,
+            quality,
+            include_audio,
+            burn_captions,
+        )
         .map_err(|error| error.to_string())?;
     let mut result = json!(report);
     result["revision"] = json!(snapshot.revision);
@@ -71,6 +87,9 @@ pub(crate) fn render(
     result["quality"] = json!(quality);
     result["audio"] = json!(if include_audio { "auto" } else { "none" });
     result["audio_track"] = json!(audio_track);
+    if let Some(track) = burn_captions {
+        result["burn_captions"] = json!(track);
+    }
     if let Some(board) = options.board {
         result["board"] = json!(board);
     }

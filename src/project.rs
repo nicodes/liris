@@ -77,6 +77,16 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes an editable Sketch DXF without replacing an existing file.
+    pub fn write_sketch_dxf(&self, path: &Path, allow_loss: bool) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_sketch_dxf(allow_loss)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes one saved Sketch plot without replacing an existing file.
     pub fn write_sketch_plot(&self, path: &Path, pdf: bool) -> Result<usize, ProjectError> {
         let bytes = if pdf {
@@ -255,6 +265,23 @@ impl Snapshot {
             .map_err(ProjectError::InvalidDocument)?;
         store(path, obj.as_bytes(), false)?;
         Ok(obj.len())
+    }
+
+    /// Writes a size-accurate PDF proof without replacing an existing file.
+    pub fn write_publication_proof(
+        &self,
+        path: &Path,
+        options: crate::PublicationProofOptions,
+    ) -> Result<(usize, crate::PublicationProof), ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, proof) = self
+            .document
+            .publication_proof(options, || false)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok((bytes.len(), proof))
     }
 
     /// Writes a vector PDF of the selected slides without replacing an existing file.
@@ -562,6 +589,24 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes an SRT or WebVTT sidecar without replacing an existing file.
+    pub fn write_captions(
+        &self,
+        path: &Path,
+        track: &str,
+        format: crate::CaptionFormat,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let text = self
+            .document
+            .export_captions(track, format)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, text.as_bytes(), false)?;
+        Ok(text.len())
+    }
+
     /// Writes a photo XMP sidecar without replacing an existing file.
     pub fn write_xmp(&self, path: &Path, id: &str) -> Result<usize, ProjectError> {
         if optional_metadata(path)?.is_some() {
@@ -636,12 +681,24 @@ impl Snapshot {
         quality: u8,
         include_audio: bool,
     ) -> Result<AnimationExport, ProjectError> {
+        self.write_mov_with_captions(path, options, quality, include_audio, None)
+    }
+
+    /// Writes a QuickTime MOV with an optional caption track, without replacing a file.
+    pub fn write_mov_with_captions(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+        quality: u8,
+        include_audio: bool,
+        track: Option<&str>,
+    ) -> Result<AnimationExport, ProjectError> {
         if optional_metadata(path)?.is_some() {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, summary) = self
             .document
-            .mov_export(options, quality, include_audio)
+            .mov_export_with_captions(options, quality, include_audio, track)
             .map_err(ProjectError::InvalidDocument)?;
         store(path, &bytes, false)?;
         Ok(summary)
@@ -936,6 +993,7 @@ pub enum ProjectEdit {
     SetTexture(TexturePlacement),
     SetMeshMap(crate::MeshMapPlacement),
     ImportSheet(SheetImport),
+    ImportSketchDxf(crate::SketchDxfImport, bool),
     Undo,
     Redo,
 }
@@ -1555,6 +1613,16 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_mesh_map(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::ImportSketchDxf(imported, allow_loss) => {
+                let mut edited = project.document.clone();
+                imported
+                    .attach(&mut edited, allow_loss)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past

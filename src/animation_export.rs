@@ -111,9 +111,21 @@ impl<'a> AnimationPlan<'a> {
     }
 
     fn frame_pixels(&mut self, document: &Document, frame: u32) -> Result<Vec<u8>, String> {
+        self.frame_pixels_with_captions(document, frame, None)
+    }
+
+    fn frame_pixels_with_captions(
+        &mut self,
+        document: &Document,
+        frame: u32,
+        captions: Option<&mut crate::timeline::captions::CaptionOverlay<'_>>,
+    ) -> Result<Vec<u8>, String> {
         document
             .at_frame(frame)
-            .and_then(|evaluated| {
+            .and_then(|mut evaluated| {
+                if let Some(captions) = captions {
+                    captions.apply(&mut evaluated, frame)?;
+                }
                 self.png
                     .render_pixels(&evaluated, Some(&mut self.svg_budget))
             })

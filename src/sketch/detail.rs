@@ -6,7 +6,7 @@ mod hatch;
 pub(super) mod plot;
 mod scene;
 
-pub(super) use scene::{Graphic, Mark, MarkKind, Scene};
+pub(super) use scene::{Context, Graphic, Mark, MarkKind, Scene};
 
 const MAX_MEASUREMENTS: usize = 128;
 const MAX_BLOCKS: usize = 64;
@@ -23,19 +23,19 @@ type Point = [f64; 2];
 #[serde(deny_unknown_fields)]
 pub(super) struct Details {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    measurements: Vec<Record<Measurement>>,
+    pub(in crate::sketch) measurements: Vec<Record<Measurement>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    blocks: Vec<Record<Block>>,
+    pub(in crate::sketch) blocks: Vec<Record<Block>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    instances: Vec<Record<Instance>>,
+    pub(in crate::sketch) instances: Vec<Record<Instance>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    hatches: Vec<Record<Hatch>>,
+    pub(in crate::sketch) hatches: Vec<Record<Hatch>>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    sheet: Option<Sheet>,
+    pub(in crate::sketch) sheet: Option<Sheet>,
 }
 
 impl Details {
@@ -50,21 +50,21 @@ impl Details {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Record<T> {
-    id: String,
-    spec: T,
+pub(in crate::sketch) struct Record<T> {
+    pub(in crate::sketch) id: String,
+    pub(in crate::sketch) spec: T,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Measurement {
-    layer: String,
-    kind: MeasurementKind,
-    from: Position,
-    to: Position,
-    offset: f64,
+    pub(in crate::sketch) layer: String,
+    pub(in crate::sketch) kind: MeasurementKind,
+    pub(in crate::sketch) from: Position,
+    pub(in crate::sketch) to: Position,
+    pub(in crate::sketch) offset: f64,
     #[serde(default = "two")]
-    precision: u8,
+    pub(in crate::sketch) precision: u8,
 }
 
 fn two() -> u8 {
@@ -73,7 +73,7 @@ fn two() -> u8 {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum MeasurementKind {
+pub(in crate::sketch) enum MeasurementKind {
     Horizontal,
     Vertical,
     Aligned,
@@ -82,33 +82,33 @@ enum MeasurementKind {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Block {
-    name: String,
-    base: Position,
-    members: Vec<String>,
+    pub(in crate::sketch) name: String,
+    pub(in crate::sketch) base: Position,
+    pub(in crate::sketch) members: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Instance {
-    block: String,
-    layer: String,
-    at: Position,
+    pub(in crate::sketch) block: String,
+    pub(in crate::sketch) layer: String,
+    pub(in crate::sketch) at: Position,
     #[serde(default)]
-    rotation: f64,
+    pub(in crate::sketch) rotation: f64,
     #[serde(default = "one")]
-    scale: f64,
+    pub(in crate::sketch) scale: f64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Hatch {
-    layer: String,
-    boundary: OutlineRef,
+    pub(in crate::sketch) layer: String,
+    pub(in crate::sketch) boundary: OutlineRef,
     #[serde(default)]
-    cutouts: Vec<OutlineRef>,
-    spacing: f64,
+    pub(in crate::sketch) cutouts: Vec<OutlineRef>,
+    pub(in crate::sketch) spacing: f64,
     #[serde(default = "forty_five")]
-    angle: f64,
+    pub(in crate::sketch) angle: f64,
 }
 
 fn forty_five() -> f64 {
@@ -117,16 +117,16 @@ fn forty_five() -> f64 {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
-enum OutlineRef {
+pub(in crate::sketch) enum OutlineRef {
     Entity(String),
     Member(BlockMember),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct BlockMember {
-    instance: String,
-    member: String,
+pub(in crate::sketch) struct BlockMember {
+    pub(in crate::sketch) instance: String,
+    pub(in crate::sketch) member: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

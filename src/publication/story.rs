@@ -1,0 +1,595 @@
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{Document, FontPool, typography::StoryAlign};
+
+use super::{Publication, label};
+
+mod flow;
+use flow::{Flow, FlowCache};
+
+const MAX_STORIES: usize = 32;
+const MAX_FRAMES: usize = 96;
+const MAX_STYLES: usize = 32;
+const MAX_STORY_CHARS: usize = 8192;
+const MAX_BOOK_BYTES: usize = 96 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoryStyle {
+    id: String,
+    name: String,
+    font: Option<String>,
+    size: f64,
+    leading: f64,
+    align: StoryAlign,
+    fill: String,
+}
+
+impl StoryStyle {
+    fn body() -> Self {
+        Self {
+            id: "body".into(),
+            name: "Body".into(),
+            font: None,
+            size: 14.0,
+            leading: 1.3,
+            align: StoryAlign::Left,
+            fill: "#24292e".into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StoryRect {
+    pub(super) x_mm: f64,
+    pub(super) y_mm: f64,
+    pub(super) width_mm: f64,
+    pub(super) height_mm: f64,
+    #[serde(default)]
+    pub(super) padding_mm: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Frame {
+    id: String,
+    name: String,
+    page: String,
+    rect: StoryRect,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Story {
+    id: String,
+    name: String,
+    text: String,
+    style: String,
+    frames: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoryBook {
+    styles: Vec<StoryStyle>,
+    stories: Vec<Story>,
+    frames: Vec<Frame>,
+    #[serde(skip)]
+    flow: FlowCache,
+}
+
+impl Default for StoryBook {
+    fn default() -> Self {
+        Self {
+            styles: vec![StoryStyle::body()],
+            stories: Vec::new(),
+            frames: Vec::new(),
+            flow: FlowCache::default(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum StoryEdit {
+    AddStyle {
+        id: String,
+        name: String,
+        #[serde(default, deserialize_with = "crate::present")]
+        font: Option<String>,
+        #[serde(default, deserialize_with = "crate::present")]
+        size: Option<f64>,
+        #[serde(default, deserialize_with = "crate::present")]
+        leading: Option<f64>,
+        #[serde(default, deserialize_with = "crate::present")]
+        align: Option<StoryAlign>,
+        #[serde(default, deserialize_with = "crate::present")]
+        fill: Option<String>,
+    },
+    SetStyle {
+        id: String,
+        #[serde(default, deserialize_with = "crate::present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "crate::present")]
+        font: Option<String>,
+        #[serde(default)]
+        use_bundled_font: bool,
+        #[serde(default, deserialize_with = "crate::present")]
+        size: Option<f64>,
+        #[serde(default, deserialize_with = "crate::present")]
+        leading: Option<f64>,
+        #[serde(default, deserialize_with = "crate::present")]
+        align: Option<StoryAlign>,
+        #[serde(default, deserialize_with = "crate::present")]
+        fill: Option<String>,
+    },
+    RemoveStyle {
+        id: String,
+    },
+    AddStory {
+        id: String,
+        name: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default = "default_style")]
+        style: String,
+    },
+    SetStory {
+        id: String,
+        #[serde(default, deserialize_with = "crate::present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "crate::present")]
+        text: Option<String>,
+        #[serde(default, deserialize_with = "crate::present")]
+        style: Option<String>,
+    },
+    RemoveStory {
+        id: String,
+    },
+    AddFrame {
+        id: String,
+        name: String,
+        page: String,
+        rect: StoryRect,
+        #[serde(default, deserialize_with = "crate::present")]
+        story: Option<String>,
+    },
+    SetFrame {
+        id: String,
+        #[serde(default, deserialize_with = "crate::present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "crate::present")]
+        page: Option<String>,
+        #[serde(default, deserialize_with = "crate::present")]
+        rect: Option<StoryRect>,
+    },
+    RemoveFrame {
+        id: String,
+    },
+    AttachFrame {
+        story: String,
+        id: String,
+    },
+    LinkFrame {
+        from: String,
+        to: String,
+    },
+    UnlinkFrame {
+        id: String,
+    },
+    MoveFrame {
+        id: String,
+        at: usize,
+    },
+}
+
+fn default_style() -> String {
+    "body".into()
+}
+
+fn key(id: &str) -> Result<(), String> {
+    if id.len() > 96 || !crate::valid_layer_id(id) {
+        return Err(format!("invalid story identifier {id:?}"));
+    }
+    Ok(())
+}
+
+fn find_index<T>(
+    items: &[T],
+    id: &str,
+    kind: &str,
+    key: impl Fn(&T) -> &str,
+) -> Result<usize, String> {
+    items
+        .iter()
+        .position(|item| key(item) == id)
+        .ok_or_else(|| format!("unknown {kind} {id:?}"))
+}
+
+impl StoryBook {
+    pub(super) fn is_empty(&self) -> bool {
+        self.stories.is_empty()
+            && self.frames.is_empty()
+            && self.styles.as_slice() == [StoryStyle::body()]
+    }
+
+    pub(super) fn fonts(&self) -> impl Iterator<Item = &str> {
+        self.styles.iter().filter_map(|style| style.font.as_deref())
+    }
+
+    pub(super) fn has_page_frames(&self, page: &str) -> bool {
+        self.frames.iter().any(|frame| frame.page == page)
+    }
+
+    fn style(&self, id: &str) -> Result<&StoryStyle, String> {
+        find_index(&self.styles, id, "story style", |item| &item.id)
+            .map(|index| &self.styles[index])
+    }
+
+    fn frame(&self, id: &str) -> Result<&Frame, String> {
+        self.frame_index(id).map(|index| &self.frames[index])
+    }
+
+    fn frame_index(&self, id: &str) -> Result<usize, String> {
+        find_index(&self.frames, id, "story frame", |item| &item.id)
+    }
+
+    fn story_index(&self, id: &str) -> Result<usize, String> {
+        find_index(&self.stories, id, "story", |item| &item.id)
+    }
+
+    fn owner(&self, frame: &str) -> Option<usize> {
+        self.stories
+            .iter()
+            .position(|story| story.frames.iter().any(|id| id == frame))
+    }
+
+    pub(super) fn validate(&self, layout: &Publication, fonts: &FontPool) -> Result<(), String> {
+        if self.styles.len() > MAX_STYLES
+            || self.stories.len() > MAX_STORIES
+            || self.frames.len() > MAX_FRAMES
+        {
+            return Err(format!(
+                "publication supports up to {MAX_STYLES} text styles, {MAX_STORIES} stories and {MAX_FRAMES} frames"
+            ));
+        }
+        self.style("body")?;
+        let mut ids = BTreeSet::new();
+        for style in &self.styles {
+            key(&style.id)?;
+            label(&style.name)?;
+            if !ids.insert(style.id.as_str())
+                || !(6.0..=144.0).contains(&style.size)
+                || !(0.8..=3.0).contains(&style.leading)
+                || !crate::valid_hex_paint(&style.fill)
+            {
+                return Err("invalid or duplicate story style; use 6–144 px size, 0.8–3.0 leading and a hex fill".into());
+            }
+            if let Some(font) = &style.font {
+                fonts.require_font(font)?;
+            }
+        }
+        let mut ids = BTreeSet::new();
+        for frame in &self.frames {
+            key(&frame.id)?;
+            label(&frame.name)?;
+            layout.page_index(&frame.page)?;
+            let r = frame.rect;
+            if !ids.insert(frame.id.as_str())
+                || ![r.x_mm, r.y_mm, r.width_mm, r.height_mm, r.padding_mm]
+                    .iter()
+                    .all(|value| value.is_finite())
+                || r.x_mm < 0.0
+                || r.y_mm < 0.0
+                || r.width_mm < 1.0
+                || r.height_mm < 1.0
+                || r.x_mm + r.width_mm > layout.width_mm + 1e-7
+                || r.y_mm + r.height_mm > layout.height_mm + 1e-7
+                || r.padding_mm < 0.0
+                || r.padding_mm * 2.0 >= r.width_mm.min(r.height_mm)
+            {
+                return Err(
+                    "story frame rectangles and padding must fit inside their publication page"
+                        .into(),
+                );
+            }
+        }
+        let mut ids = BTreeSet::new();
+        let mut assigned = BTreeSet::new();
+        let mut text_bytes = 0;
+        for story in &self.stories {
+            key(&story.id)?;
+            label(&story.name)?;
+            self.style(&story.style)?;
+            text_bytes += story.text.len();
+            if !ids.insert(story.id.as_str())
+                || story.text.chars().count() > MAX_STORY_CHARS
+                || text_bytes > MAX_BOOK_BYTES
+                || story
+                    .text
+                    .chars()
+                    .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+                || story.frames.len() > MAX_FRAMES
+            {
+                return Err(format!(
+                    "invalid or oversized story; maximum is {MAX_STORY_CHARS} characters, using LF line breaks"
+                ));
+            }
+            for frame in &story.frames {
+                self.frame(frame)?;
+                if !assigned.insert(frame) {
+                    return Err(
+                        "a story frame cannot belong to more than one thread or occur twice".into(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, edit: StoryEdit) -> Result<(), String> {
+        match edit {
+            StoryEdit::AddStyle {
+                id,
+                name,
+                font,
+                size,
+                leading,
+                align,
+                fill,
+            } => {
+                let base = StoryStyle::body();
+                self.styles.push(StoryStyle {
+                    id,
+                    name,
+                    font,
+                    size: size.unwrap_or(base.size),
+                    leading: leading.unwrap_or(base.leading),
+                    align: align.unwrap_or(base.align),
+                    fill: fill.unwrap_or(base.fill),
+                });
+            }
+            StoryEdit::SetStyle {
+                id,
+                name,
+                font,
+                use_bundled_font,
+                size,
+                leading,
+                align,
+                fill,
+            } => {
+                let pos = find_index(&self.styles, &id, "story style", |item| &item.id)?;
+                let style = &mut self.styles[pos];
+                if font.is_some() && use_bundled_font {
+                    return Err("choose one story font".into());
+                }
+                if let Some(name) = name {
+                    style.name = name;
+                }
+                if font.is_some() || use_bundled_font {
+                    style.font = font;
+                }
+                if let Some(size) = size {
+                    style.size = size;
+                }
+                if let Some(leading) = leading {
+                    style.leading = leading;
+                }
+                if let Some(align) = align {
+                    style.align = align;
+                }
+                if let Some(fill) = fill {
+                    style.fill = fill;
+                }
+            }
+            StoryEdit::RemoveStyle { id } => {
+                if id == "body" || self.stories.iter().any(|story| story.style == id) {
+                    return Err(
+                        "reassign stories before removing their style; Body is required".into(),
+                    );
+                }
+                let pos = find_index(&self.styles, &id, "story style", |item| &item.id)?;
+                self.styles.remove(pos);
+            }
+            StoryEdit::AddStory {
+                id,
+                name,
+                text,
+                style,
+            } => self.stories.push(Story {
+                id,
+                name,
+                text,
+                style,
+                frames: Vec::new(),
+            }),
+            StoryEdit::SetStory {
+                id,
+                name,
+                text,
+                style,
+            } => {
+                let pos = self.story_index(&id)?;
+                let story = &mut self.stories[pos];
+                if let Some(name) = name {
+                    story.name = name;
+                }
+                if let Some(text) = text {
+                    story.text = text;
+                }
+                if let Some(style) = style {
+                    story.style = style;
+                }
+            }
+            StoryEdit::RemoveStory { id } => {
+                let pos = self.story_index(&id)?;
+                self.stories.remove(pos);
+            }
+            StoryEdit::AddFrame {
+                id,
+                name,
+                page,
+                rect,
+                story,
+            } => {
+                if let Some(story) = story {
+                    let pos = self.story_index(&story)?;
+                    self.stories[pos].frames.push(id.clone());
+                }
+                self.frames.push(Frame {
+                    id,
+                    name,
+                    page,
+                    rect,
+                });
+            }
+            StoryEdit::SetFrame {
+                id,
+                name,
+                page,
+                rect,
+            } => {
+                let pos = self.frame_index(&id)?;
+                let frame = &mut self.frames[pos];
+                if let Some(name) = name {
+                    frame.name = name;
+                }
+                if let Some(page) = page {
+                    frame.page = page;
+                }
+                if let Some(rect) = rect {
+                    frame.rect = rect;
+                }
+            }
+            StoryEdit::RemoveFrame { id } => {
+                let pos = self.frame_index(&id)?;
+                self.frames.remove(pos);
+                if let Some(owner) = self.owner(&id) {
+                    self.stories[owner].frames.retain(|frame| frame != &id);
+                }
+            }
+            StoryEdit::AttachFrame { story, id } => {
+                self.frame(&id)?;
+                if self.owner(&id).is_some() {
+                    return Err("unlink the frame before assigning it to a story".into());
+                }
+                let story = self.story_index(&story)?;
+                self.stories[story].frames.push(id);
+            }
+            StoryEdit::LinkFrame { from, to } => {
+                self.frame(&from)?;
+                self.frame(&to)?;
+                if self.owner(&to).is_some() {
+                    return Err(
+                        "unlink the destination frame before adding it to this thread".into(),
+                    );
+                }
+                let owner = self
+                    .owner(&from)
+                    .ok_or("link from a frame that already belongs to a story")?;
+                let frames = &mut self.stories[owner].frames;
+                let from = find_index(frames, &from, "thread frame", String::as_str)?;
+                frames.insert(from + 1, to);
+            }
+            StoryEdit::UnlinkFrame { id } => {
+                let owner = self.owner(&id).ok_or("frame is not linked to a story")?;
+                self.stories[owner].frames.retain(|frame| frame != &id);
+            }
+            StoryEdit::MoveFrame { id, at } => {
+                let owner = self.owner(&id).ok_or("frame is not linked to a story")?;
+                let frames = &mut self.stories[owner].frames;
+                if !(1..=frames.len()).contains(&at) {
+                    return Err("story frame position is out of range".into());
+                }
+                let previous = find_index(frames, &id, "thread frame", String::as_str)?;
+                let frame = frames.remove(previous);
+                frames.insert(at - 1, frame);
+            }
+        }
+        self.flow = FlowCache::default();
+        Ok(())
+    }
+
+    pub(super) fn layout(&self, fonts: &FontPool) -> Result<&Flow, String> {
+        self.flow
+            .get_or_init(|| flow::compose(self, fonts))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    pub(super) fn inspect(&self, fonts: &FontPool) -> Result<Value, String> {
+        let flow = self.layout(fonts)?;
+        let mut stories = Vec::new();
+        for story in &self.stories {
+            let report = &flow.stories[&story.id];
+            let start = report.consumed;
+            let mut view = serde_json::to_value(story).expect("story is serializable");
+            view["overset"] = json!({
+                "characters":story.text[start..].chars().count(),
+                "start":story.text[..start].chars().count(),
+                "text":&story.text[start..],
+                "reason":report.reason,
+            });
+            stories.push(view);
+        }
+        let frames = self
+            .frames
+            .iter()
+            .map(|frame| {
+                let mut view = serde_json::to_value(frame).expect("story frame is serializable");
+                if let Some(owner) = self.owner(&frame.id) {
+                    let story = &self.stories[owner];
+                    let composed = &flow.frames[&frame.id];
+                    view["story"] = json!(story.id);
+                    view["range"] = json!({
+                        "start":story.text[..composed.start].chars().count(),
+                        "end":story.text[..composed.end].chars().count(),
+                    });
+                    view["visible_text"] = json!(&story.text[composed.start..composed.end]);
+                    view["lines"] = json!(composed.lines);
+                }
+                view
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({"styles":self.styles,"stories":stories,"frames":frames,"overset":flow.overset()}))
+    }
+}
+
+impl Document {
+    pub(crate) fn edit_publication_story(&mut self, edit: StoryEdit) -> Result<(), String> {
+        let layout = self
+            .publication
+            .as_mut()
+            .ok_or("start a publication before adding stories")?;
+        layout.stories.apply(edit)?;
+        layout.stories.validate(layout, &self.font_assets)?;
+        layout.stories.layout(&self.font_assets)?;
+        Ok(())
+    }
+
+    /// Returns the count of overset manuscripts and characters for a publication page.
+    pub fn publication_page_overset(&self, page: &str) -> Result<Option<(usize, usize)>, String> {
+        let Some(layout) = &self.publication else {
+            return Ok(None);
+        };
+        if layout.page_index(page).is_err() {
+            return Ok(None);
+        }
+        let stat = layout.stories.layout(&self.font_assets)?.overset();
+        Ok((stat.characters > 0).then_some((stat.stories, stat.characters)))
+    }
+
+    /// Returns saved manuscripts, styles, frame order, and exact overset text.
+    pub fn publication_stories(&self) -> Result<Value, String> {
+        let layout = self
+            .publication
+            .as_ref()
+            .ok_or("project has no publication")?;
+        layout.stories.inspect(&self.font_assets)
+    }
+}

@@ -7,6 +7,7 @@ mod jpeg_cli;
 mod photo;
 mod sculpt_cli;
 mod sketch_cli;
+mod sketch_dxf_cli;
 mod studio;
 mod typography_cli;
 mod video;
@@ -218,11 +219,17 @@ fn stroke_style_help() -> Value {
 }
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if workspace == Workspace::Canvas
+        && let Some(description) = canvas::publication::describe(verb)
+    {
+        return Ok(description);
+    }
     if !workspace.verbs().contains(&verb) {
         return Err(workspace.unknown_verb(verb));
     }
     if workspace == Workspace::Sculpt
-        && let Some(description) = sketch_cli::describe(verb)
+        && let Some(description) =
+            sketch_cli::describe(verb).or_else(|| sketch_dxf_cli::describe(verb))
     {
         return Ok(description);
     }
@@ -263,6 +270,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     };
     let path_data = || json!({"name":"--d", "type":"svg-path-data", "required":false, "allowed_for":{"kind":"path"}});
     let (arguments, mut options, syntax, example) = match verb {
+        verb if workspace == Workspace::Video && video::captions::positions(verb).is_some() => video::captions::describe(verb),
         "import" | "place" if workspace == Workspace::Sculpt => (
             vec![argument("source", "obj-glb-file-or-stdin", true)],
             vec![],
@@ -1744,7 +1752,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ]);
                 if workspace == Workspace::Video {
                     options.push(json!({"name":"--audio","type":"enum","values":video::quicktime::AUDIO_MODES,"required":false,"default":"auto","requires_format":"mov"}));
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie|mov] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--audio auto|none]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie|mov] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--audio auto|none] [--burn-captions TRACK]"
                 } else {
                     "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N]"
                 }
@@ -1762,6 +1770,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     json!({"name":"--padding","type":"integer","minimum":0,"maximum":liris::SPRITE_SHEET_MAX_PADDING,"default":0,"requires_format":"sprite-sheet","required":false}),
                     json!({"name":"--lottie-mode","type":"enum","values":video::lottie::MODES,"default":"vector","requires_format":"lottie","required":false}),
                 ]);
+            }
+            if workspace == Workspace::Video {
+                options.push(option("burn-captions", "enabled-caption-track-id", false));
             }
             (
                 vec![argument(
@@ -3222,6 +3233,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Audio && matches!(verb, "import" | "place-midi" | "midi-info") {
         description["midi_import"] = audio::midi_import::help();
     }
+    if workspace == Workspace::Video
+        && (video::captions::positions(verb).is_some() || matches!(verb, "render" | "apply"))
+    {
+        description["captions"] = video::captions::help();
+    }
     if workspace == Workspace::Audio && matches!(verb, "record-pcm" | "record-midi") {
         description["recording"] = audio::recording::help();
     }
@@ -3252,9 +3268,11 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
     workspace
         .verbs()
         .iter()
+        .copied()
+        .chain(canvas::publication::verbs().filter(|_| workspace == Workspace::Canvas))
         .map(|verb| {
             (
-                (*verb).into(),
+                verb.into(),
                 describe(workspace, verb).unwrap()["syntax"].clone(),
             )
         })
@@ -3314,6 +3332,7 @@ fn help(workspace: Workspace) -> Value {
         help["tracks"] = video::tracks::help();
         help["linked_clips"] = video::link_help();
         help["quicktime"] = video::quicktime::help();
+        help["captions"] = video::captions::help();
         help["quicktime_import"] = video::movie_import::help();
         help["otio_import"] = video::movie_import::otio_import_help();
         help["timeline_import"] = video::movie_import::timeline_import_help();
@@ -3360,6 +3379,7 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Sculpt {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
         help["sketch"] = sketch_cli::help();
+        help["dxf"] = sketch_dxf_cli::help();
         help["bake"] = sculpt_cli::bake_help();
         help["mesh_maps"] = sculpt_cli::mesh_map_help();
         help["mesh_import"] = sculpt_cli::mesh_import_help();
@@ -3771,6 +3791,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("fade-clip", [id, flags @ ..]) => audio::fade(id, flags)?,
         ("remove-clip", [id]) => json!({"id":id}),
+        (op, flags) if workspace == Workspace::Video && video::captions::is_edit(op) => {
+            video::captions::edit(op, flags)?
+        }
         ("set-timeline", flags) => props(flags)?,
         ("set-onion", [id, flags @ ..]) => video::onion::edit(id, flags)?,
         ("set-keep-area", [id, flags @ ..]) => video::keep_area(id, flags)?,
@@ -3841,6 +3864,17 @@ enum AnimationFormat {
     Sequence,
 }
 
+fn write_stdout_line(value: impl std::fmt::Display) -> Result<()> {
+    let mut stream = io::stdout().lock();
+    writeln!(stream, "{value}")
+        .and_then(|()| stream.flush())
+        .map_err(|error| format!("could not write stdout: {error}"))
+}
+
+fn diagnostic(message: Value) {
+    let _ = writeln!(io::stderr().lock(), "{message}");
+}
+
 fn write_binary_stdout(data: &[u8]) -> Result<Option<Value>> {
     let mut stdout = io::stdout().lock();
     stdout
@@ -3872,6 +3906,7 @@ fn render_image(
     let mov_extension = video::quicktime::has_extension(target);
     let mut mov = mov_extension;
     let mut include_audio = None;
+    let mut burn_captions = None;
     let mut quality = None;
     let mut loops = None;
     let mut sheet_columns = None;
@@ -3935,6 +3970,9 @@ fn render_image(
                 }
             }
             "--quality" if quality.is_none() => quality = Some(jpeg_cli::quality(value)?),
+            "--burn-captions" if workspace == Workspace::Video && burn_captions.is_none() => {
+                burn_captions = Some(value)
+            }
             "--audio" if workspace == Workspace::Video && include_audio.is_none() => {
                 include_audio = Some(video::quicktime::audio(value)?);
             }
@@ -3954,6 +3992,12 @@ fn render_image(
         }
     }
     options.scale = scale.unwrap_or(1);
+    if burn_captions.is_some()
+        && !mov
+        && (frame.is_none() || animation.is_some() || lottie || sprite_sheet)
+    {
+        return Err("--burn-captions requires a still --frame or QuickTime MOV output".into());
+    }
     if lottie {
         if frame.is_some()
             || loops.is_some()
@@ -3996,7 +4040,14 @@ fn render_image(
         if frame.is_some() || loops.is_some() {
             return Err("--frame and --loop are unavailable for QuickTime rendering".into());
         }
-        return video::quicktime::render(&snapshot, target, options, quality, include_audio);
+        return video::quicktime::render(
+            &snapshot,
+            target,
+            options,
+            quality,
+            include_audio,
+            burn_captions,
+        );
     }
     if mov_extension {
         return Err("The .mov extension requires QuickTime rendering".into());
@@ -4018,10 +4069,18 @@ fn render_image(
         return Err("--from, --to, and --loop require an animated render format".into());
     }
     if let Some(frame) = frame {
-        snapshot.document = snapshot.document.at_frame(frame)?;
+        snapshot.document = match burn_captions {
+            Some(track) => snapshot
+                .document
+                .at_frame_with_captions(frame, options.board, track)?,
+            None => snapshot.document.at_frame(frame)?,
+        };
     }
     let quality = quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY);
     let (board, scale, background) = (options.board, options.scale, options.background);
+    if let Some(board) = board {
+        canvas::stories::warn_overset(&snapshot.document, board)?;
+    }
     if target == "-" {
         let data = if jpeg {
             snapshot
@@ -4272,10 +4331,10 @@ fn run() -> Result<Option<Value>> {
         return Ok(Some(help(workspace)));
     }
     if input == ["--version"] {
-        println!(
+        write_stdout_line(format_args!(
             "liris {}",
             option_env!("VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
-        );
+        ))?;
         return Ok(None);
     }
     match input.as_slice() {
@@ -4286,7 +4345,11 @@ fn run() -> Result<Option<Value>> {
         [command, ..] if command == "describe" => {
             return Err(format!("Expected liris {} describe VERB", workspace.name()));
         }
-        [verb, ..] if !workspace.verbs().contains(&verb.as_str()) => {
+        [verb, ..]
+            if !(workspace.verbs().contains(&verb.as_str())
+                || workspace == Workspace::Canvas
+                    && canvas::publication::verbs().any(|value| value == verb)) =>
+        {
             return Err(workspace.unknown_verb(verb));
         }
         _ => {}
@@ -4297,6 +4360,9 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Audio && input[0] == "midi-info" {
         return audio::midi_import::info(&input[1..]).map(Some);
     }
+    if workspace == Workspace::Sculpt && sketch_dxf_cli::VERBS.contains(&input[0].as_str()) {
+        return sketch_dxf_cli::run(&input[0], &input[1..]);
+    }
     if input.len() < 2 {
         return Err("Expected a project file. Run liris help".into());
     }
@@ -4305,11 +4371,20 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Sculpt && sketch_cli::handles(&op) {
         return sketch_cli::run(&op, &project, &input);
     }
+    if workspace == Workspace::Canvas && canvas::publication::verbs().any(|verb| verb == op) {
+        return canvas::publication::run(&project, &op, &input);
+    }
     if op == "import-sheet" {
         return docs_cli::import_sheet(&project, &input).map(Some);
     }
     let mut expected = None;
-    let revision_index = if let Some(command) = audio::sequence_command(&op) {
+    let revision_index = if let Some(start) =
+        video::captions::positions(&op).filter(|_| workspace == Workspace::Video)
+    {
+        (start..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else if let Some(command) = audio::sequence_command(&op) {
         (command.position_count()..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
@@ -4535,6 +4610,8 @@ fn run() -> Result<Option<Value>> {
             | "read-table"
             | "read-review"
             | "read-mixer"
+            | "read-captions"
+            | "export-captions"
             | "read-pivot"
             | "font-collections"
             | "photos"
@@ -4665,6 +4742,8 @@ fn run() -> Result<Option<Value>> {
             "read-review" => {
                 Err("Expected liris docs read-review PROJECT [--if-revision N]".into())
             }
+            "read-captions" => video::captions::read(&snapshot, args),
+            "export-captions" => video::captions::export(&snapshot, args),
             "read-chart" => docs_cli::chart::read(&snapshot, args).map(Some),
             "export-chart" => docs_cli::chart::export(&snapshot, args),
             "export-slides" => docs_cli::export_slides(&snapshot, args),
@@ -4729,16 +4808,42 @@ fn run() -> Result<Option<Value>> {
     Ok(Some(json!({"revision":saved.revision,"action":op})))
 }
 fn main() -> ExitCode {
-    match run() {
-        Ok(value) => {
-            if let Some(out) = value {
-                println!("{out}")
-            }
-            ExitCode::SUCCESS
-        }
+    match run().and_then(|value| value.map_or(Ok(()), write_stdout_line)) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{}", json!({"error":error}));
+            diagnostic(json!({"error":error}));
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[test]
+fn each_advertised_command_has_examples_and_distinct_options() {
+    for workspace in [
+        Workspace::Canvas,
+        Workspace::Draw,
+        Workspace::Photo,
+        Workspace::Video,
+        Workspace::Audio,
+        Workspace::Sculpt,
+        Workspace::Docs,
+    ] {
+        for (verb, syntax) in command_help(workspace) {
+            let description = describe(workspace, &verb).unwrap();
+            let name = workspace.name();
+            assert_eq!(description["verb"], verb, "{name} {verb}");
+            assert!(syntax.is_string(), "{name} {verb} has no syntax");
+            assert!(
+                description["examples"]
+                    .as_array()
+                    .is_some_and(|list| !list.is_empty()),
+                "{name} {verb} has no example"
+            );
+            let mut options = std::collections::HashSet::new();
+            for option in description["options"].as_array().into_iter().flatten() {
+                let flag = option["name"].as_str().unwrap();
+                assert!(options.insert(flag), "{name} {verb} repeats {flag}");
+            }
         }
     }
 }

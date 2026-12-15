@@ -41,7 +41,7 @@ const artboards = () => doc.artboards || [{
 const activeBoard = () => artboards().find(board => board.id === boardId) || artboards()[0]
 const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo', video: 'Video', audio: 'Audio', docs: 'Docs', sculpt: 'Sculpt'}
 const workspaceTitle = () => workspaceNames[mode]
-let videoFrame = 0, playback = null, videoSettingsDraft = null, videoAnchorPoint
+let videoFrame = 0, playback = null, videoSettingsDraft = null, videoAnchorPoint, videoCaptions
 let videoMuted = false, videoSoundStatus = '', videoWavDownload = null
 const videoWavTouched = {from: false, to: false}
 let videoChannels = new Map(), videoShapeSegments = new Map()
@@ -108,6 +108,7 @@ function changeView(nextMode, nextId, method) {
   if (mode === 'video') {
     endVideoSpanGesture()
     stopVideoLanesRead()
+    if (nextMode !== 'video') videoCaptions?.reset()
     videoWavDownload?.abort()
     const exportDialog = $('#video-wav-export')
     if (exportDialog.matches(':popover-open')) exportDialog.hidePopover()
@@ -607,6 +608,10 @@ function mount() {
           </div>
           <p class="muted" id="mov-note"></p>
         </fieldset>
+        <div class="png-field" id="video-caption-burn-field" hidden>
+          <label for="video-caption-burn">Burn in captions</label>
+          <select id="video-caption-burn"><option value="">Off</option></select>
+        </div>
         <div id="otio-scope" hidden>
           <p><strong>Whole saved timeline</strong> with editable cuts, gaps and audio placement. The ZIP contains <code id="timeline-package-manifest"></code> and a <code>media/</code> folder.</p>
           <p>Includes full untrimmed sources, including unused frames and samples around cuts. Picture is recompressed as Motion JPEG.</p>
@@ -657,7 +662,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -693,6 +698,8 @@ function mount() {
     }
   })
   setupArrange()
+  setupPublication()
+  setupStoryEditor()
   setupPrototypePreview()
   setupPaletteImport()
   setupPhotoBrush()
@@ -768,6 +775,7 @@ function mount() {
   setupVideoCut()
   setupMoviePlacement()
   setupVideoLanes()
+  setupVideoCaptions()
   setupOnionPreview()
   setupVideoSequence()
   setupVideoWav()
@@ -1034,7 +1042,8 @@ function setupArrange() {
 }
 
 function list() {
-  if (!doc.layers.length) return '<p class="empty-layers">No layers yet. Draw a shape or a path to get started.</p>'
+  const layerRoots = mode === 'canvas' && (publicationPage()?.artwork ?? publicationParent()?.artwork) || roots
+  if (!layerRoots.length) return '<p class="empty-layers">No layers yet. Draw a shape or a path to get started.</p>'
   function row(id, depth = 0) {
     const group = groups.get(id), node = group || layers.get(id)
     const label = escape(nodeTitle(node)), tooltip = `${label} · ID ${escape(id)}`
@@ -1055,7 +1064,7 @@ function list() {
       ${layer && mode === 'video' && doc.timeline && onionEnabled ? onionLayerButton(layer) : ''}
     </div>${expanded ? group.members.slice().reverse().map(child => row(child, depth + 1)).join('') : ''}`
   }
-  return `<div class="layerlist">${roots.slice().reverse().map(id => row(id)).join('')}</div>`
+  return `<div class="layerlist">${layerRoots.slice().reverse().map(id => row(id)).join('')}</div>`
 }
 
 function affineEditor(node, open = false) {
@@ -4008,9 +4017,915 @@ function syncWorkspace() {
   updatePhotoBrushUI()
 }
 
+let storySession, storyOverlay
+
+const publicationText = () => doc.publication?.story
+const storyById = id => publicationText()?.stories?.find(story => story.id === id)
+const frameById = id => publicationText()?.frames?.find(frame => frame.id === id)
+const storyStyle = id => publicationText()?.styles?.find(style => style.id === id)
+const storySections = {stories:'Manuscripts',frames:'Text frames',styles:'Styles'}
+const storySingular = {stories:'manuscript',frames:'text frame',styles:'style'}
+const storyReasons = {
+  no_frames:'No text frames are assigned.',
+  capacity:'The thread has no room for the remaining text.',
+  word_too_wide:'The next word is wider than the available frame.',
+  missing_glyph:'The selected font cannot draw a character in the remaining text.',
+}
+
+function storyPagePanel(page) {
+  const model = publicationText()
+  if (!model) return ''
+  const frames = model.frames?.filter(frame => frame.page === page.id) ?? []
+  return `<section class="publication-text-panel" aria-label="Text frames on this page">
+    <h4>Threaded text</h4>
+    ${frames.map(frame => `<button type="button" data-action="publication-story-frame:${escape(frame.id)}" aria-haspopup="dialog">
+      <span>${escape(frame.name)}</span><small>${frame.story ? `${frame.lines} ${frame.lines===1?'line':'lines'}` : 'Unlinked'}</small></button>`).join('')}
+    <div class="publication-actions">
+      <button type="button" data-action="publication-story-new-frame" aria-haspopup="dialog">${icon('plus')}Add text frame</button>
+      <button type="button" data-action="publication-story-edit" aria-haspopup="dialog">Manuscripts…</button>
+    </div>
+    ${model.overset?.stories ? `<p class="story-warning">${model.overset.characters} overset characters in ${model.overset.stories} ${model.overset.stories===1?'manuscript':'manuscripts'}.</p>` : ''}
+  </section>`
+}
+
+function storyDialog() {
+  return `<dialog id="story-dialog" aria-labelledby="story-dialog-title">
+    <header class="line between"><h2 id="story-dialog-title" tabindex="-1">Publication text</h2><button id="story-close" type="button">Close</button></header>
+    <div class="story-tabs" role="group" aria-label="Publication text tools">
+      ${Object.entries(storySections).map(([section,label])=>`<button type="button" data-story-section="${section}" aria-pressed="false">${label}</button>`).join('')}
+    </div>
+    <div id="story-content"></div>
+    <p id="story-message" role="status" hidden></p><p id="story-error" role="alert" hidden></p>
+    <section id="story-review-box" hidden aria-labelledby="story-review-title">
+      <h3 id="story-review-title">Review concurrent changes</h3>
+      <p id="story-latest-summary"></p>
+      <pre id="story-latest-text" tabindex="0" hidden></pre>
+      <button id="story-review" type="button">Review latest revision</button>
+    </section>
+  </dialog>`
+}
+
+function storyInput(name,label,value,options='') {
+  return publicationInput(name,label,value,options)
+}
+
+function storySelect(name,label,value,choices) {
+  return publicationSelect(name,label,value,choices)
+}
+
+function storyRecord(section,id) {
+  return (section==='stories' ? storyById : section==='frames' ? frameById : storyStyle)(id)
+}
+
+function storyPickList(section, active) {
+  const model=publicationText()
+  const records=model?.[section] ?? []
+  const options=records.map(record=>{
+    const page=section==='frames' && publicationPage(record.page)
+    return [record.id,page ? `${page.name} · ${record.name}` : record.name]
+  })
+  return storySelect('selected',storySections[section],active,[['',`New ${storySingular[section]}`],...options])
+}
+
+function storyManuscriptFields(story) {
+  const model=publicationText()
+  const styles=model.styles.map(style=>[style.id,style.name])
+  const report=story?.overset
+  const overset=report?.characters ? `<div class="story-overset">
+    <p class="story-warning">${report.characters} unplaced ${report.characters===1?'character':'characters'}. ${storyReasons[report.reason] ?? ''}</p>
+    <details><summary>Read unplaced text</summary><pre tabindex="0" aria-label="Overset text">${escape(report.text)}</pre></details>
+  </div>` : '<p class="muted">All saved text fits in its frames.</p>'
+  const names=story?.frames.map(id=>frameById(id)?.name ?? id).join(' → ')
+  return `<div class="story-field-grid">
+      ${storyInput('label','Manuscript name',story?.name ?? 'Manuscript','maxlength="150" required')}
+      ${storySelect('style','Text style',story?.style ?? 'body',styles)}
+    </div>
+    <label>Manuscript text <textarea name="manuscript" id="story-manuscript" rows="8" maxlength="16384"></textarea></label>
+    ${story ? `<p class="muted">${names ? `Frame order · ${escape(names)}` : 'No frames assigned.'}</p>${overset}` : '<p class="muted">Create a text frame to place this manuscript on a page.</p>'}`
+}
+
+function storyFrameFields(frame) {
+  const model=publicationText()
+  const session=storySession
+  const current=publicationPage(frame?.page ?? session.page) ?? doc.publication.pages[0]
+  const page=frame?.page ?? current.id
+  const margin=current.resolved_margins
+  const rect=frame?.rect ?? {
+    x_mm:margin.left,y_mm:margin.top,width_mm:doc.publication.width_mm-margin.left-margin.right,
+    height_mm:Math.min(45,doc.publication.height_mm-margin.top-margin.bottom),padding_mm:1,
+  }
+  const stories=model.stories.map(story=>[story.id,story.name])
+  const frameField=(key,title,min=0)=>storyInput(key,title,rect[key],`type="number" step="any" min="${min}" max="420" required`)
+  const story=storyById(frame?.story)
+  return `<div class="story-field-grid">
+    ${storyInput('label','Frame name',frame?.name ?? 'Text frame','maxlength="150" required')}
+    ${storySelect('page','Publication page',page,doc.publication.pages.map(page=>[page.id,page.name]))}
+    ${frameField('x_mm','X from trim (mm)')}${frameField('y_mm','Y from trim (mm)')}
+    ${frameField('width_mm','Width (mm)',1)}${frameField('height_mm','Height (mm)',1)}
+    ${frameField('padding_mm','Inset (mm)')}
+    ${frame ? '' : storySelect('story','Manuscript','',[['','Unlinked'],...stories])}
+  </div>
+  ${story ? `<p class="muted">${escape(story.name)} · frame ${story.frames.indexOf(frame.id)+1} of ${story.frames.length} · ${frame.lines} lines</p>
+      <details><summary>Read text in this frame</summary><pre tabindex="0">${escape(frame.visible_text ?? '')}</pre></details>
+      <div class="publication-actions">
+        <button type="button" data-story-command="earlier" ${story.frames[0]===frame.id?'disabled':''}>Earlier in thread</button>
+        <button type="button" data-story-command="later" ${story.frames.at(-1)===frame.id?'disabled':''}>Later in thread</button>
+        <button type="button" data-story-command="unlink">Unlink frame</button>
+      </div>` : frame && stories.length ? `<div class="story-link">
+        ${storySelect('destination','Append to manuscript','',[['','Choose manuscript'],...stories])}
+        <button type="button" data-story-command="attach">Attach frame</button>
+        ${model.frames.some(item=>item.story) ? storySelect('after','Insert after frame','',[['','Choose linked frame'],...model.frames.filter(item=>item.story).map(item=>[item.id,`${storyById(item.story)?.name ?? ''} · ${item.name}`])])
+        + '<button type="button" data-story-command="link">Link after frame</button>' : ''}
+      </div>` : ''}
+  ${frame ? '<button type="button" data-story-command="open-page">Open frame page</button>' : ''}`
+}
+
+function storyStyleFields(style) {
+  const unique=new Map((doc.font_collections ?? []).flatMap(collection=>collection.fonts.map(face=>[face.font,`${face.family} · ${face.style}`])))
+  if (style?.font && !unique.has(style.font)) unique.set(style.font,'Current embedded face')
+  let fill=style?.fill ?? '#24292e'
+  if (/^#[0-9a-f]{3}$/i.test(fill)) fill='#'+[...fill.slice(1)].map(char=>char+char).join('')
+  return `<div class="story-field-grid">
+    ${storyInput('label','Style name',style?.name ?? 'New style','maxlength="150" required')}
+    ${storySelect('font','Typeface',style?.font ?? '',[['','Bundled DejaVu Sans'],...unique])}
+    ${storyInput('size','Type size (px)',style?.size ?? 14,'type="number" step="any" min="6" max="144" required')}
+    ${storyInput('leading','Line height multiplier',style?.leading ?? 1.3,'type="number" step="any" min="0.8" max="3" required')}
+    ${storySelect('align','Alignment',style?.align ?? 'left',[['left','Left'],['center','Center'],['right','Right']])}
+    ${storyInput('fill','Text color',fill,'type="color"')}
+    </div>`
+}
+
+function storyMessage(message='',error='') {
+  for (const [field,value] of [['message',message],['error',error]]) {
+    const node=$('#story-'+field)
+    node.hidden=!value
+    announce(node.id,value)
+  }
+}
+
+function renderStoryEditor() {
+  const session=storySession
+  if(!session) return
+  const {section,id}=session
+  for (const button of $('#story-dialog').querySelectorAll('[data-story-section]'))
+    button.setAttribute('aria-pressed',String(button.dataset.storySection===section))
+  const content=storyEditorContent(section,id)
+  $('#story-content').replaceChildren(...content.childNodes)
+  session.original=publicationValues($('#story-form'))
+  syncStoryEditor()
+}
+
+function storyEditorContent(section,id) {
+  const content=document.createElement('div')
+  const entry=storyRecord(section,id)
+  const fields=section==='stories' ? storyManuscriptFields(entry) : section==='frames' ? storyFrameFields(entry) : storyStyleFields(entry)
+  content.innerHTML=`<div class="story-select-entry">${storyPickList(section,id)}</div>
+    <form id="story-form">${fields}
+    <div class="story-form-actions">${id && !(section==='styles' && id==='body') ? `<button type="button" data-story-command="remove">Remove ${storySingular[section]}…</button>` : ''}
+      <button type="submit" class="cta" id="story-apply">${id ? 'Save' : 'Create'} ${storySingular[section]}</button>
+    </div></form>`
+  if(section==='stories') content.querySelector('textarea').value=entry?.text ?? ''
+  return content
+}
+
+function reviewStoryEditor() {
+  const session=storySession
+  if(!session||session.working||busy) return
+  const {section,id,original}=session
+  if(session.project!==projectPrefix||!publicationText()||(id&&!storyRecord(section,id))) {
+    return storyMessage('','This item is no longer available. Copy your draft before closing the editor.')
+  }
+  const content=storyEditorContent(section,id)
+  const merged=mergePublicationFields($('#story-form'),content.querySelector('form'),original)
+  if(!merged) return storyMessage('','A selected item was removed. Change the selection or copy your draft before closing.')
+  $('#story-content').replaceChildren(...content.childNodes)
+  session.original=merged.latest
+  session.revision=doc.revision
+  syncStoryEditor()
+  storyMessage('Latest revision reviewed. Save to apply these values.',merged.conflicts.join(' '))
+  focusControl(merged.conflicts.length ? $('#story-dialog-title') : $('#story-apply'))
+}
+
+function openStoryEditor(section,id,opener) {
+  if(mode!=='canvas'||busy||drag||!publicationText()?.styles) return
+  const saved = id === undefined ? publicationText()[section]?.[0]?.id ?? '' : id
+  storySession={section,id:saved,opener,project:projectPrefix,page:activeBoard().id,revision:doc.revision,dirty:false,working:false}
+  $('#story-dialog').showModal()
+  renderStoryEditor()
+  storyMessage()
+  focusControl($('#story-content [name=selected]'))
+}
+
+function syncStoryEditor() {
+  const session=storySession
+  if(!session) return
+  const unavailable=session.project!==projectPrefix||!publicationText()
+  const stale=unavailable||session.revision!==doc.revision
+  const form=$('#story-form')
+  $('#story-review-box').hidden=!stale
+  $('#story-close').disabled=session.working
+  $('#story-apply').disabled=stale||session.working
+  $('#story-review').disabled=unavailable || session.working || Boolean(session.id && !storyRecord(session.section,session.id))
+  if(form) {
+    for(const button of form.querySelectorAll('[data-story-command]'))
+      button.setAttribute('aria-disabled',String(stale||session.working||button.disabled))
+  }
+  if(stale) {
+    const latest=unavailable ? undefined : storyRecord(session.section,session.id)
+    $('#story-latest-summary').textContent=latest
+      ? `Saved ${storySingular[session.section]} at revision ${doc.revision}: ${latest.name}.`
+      : session.id ? 'This item was removed. Copy any unsaved text before closing this editor.' : `Publication changed to revision ${doc.revision}.`
+    $('#story-latest-text').hidden=!latest || session.section!=='stories'
+    $('#story-latest-text').textContent=latest?.text ?? ''
+  }
+}
+
+function storyUniqueId(section) {
+  const prefix={stories:'story-',frames:'text-frame-',styles:'story-style-'}[section]
+  const ids=new Set(publicationText()[section].map(item=>item.id))
+  let n=1
+  while(ids.has(prefix+n)) n++
+  return prefix+n
+}
+
+function storyFormEdit(session, form) {
+  const values=new FormData(form)
+  const {section,id}=session
+  const verb=id?'set':'add'
+  const common={id:id||storyUniqueId(section),name:values.get('label')}
+  if(section==='stories') return {action:verb+'_story',...common,style:values.get('style'),text:values.get('manuscript')}
+  if(section==='styles') {
+    const font=values.get('font')
+    return {action:verb+'_style',...common, ...(font ? {font} : id ? {use_bundled_font:true} : {}),
+      size:Number(values.get('size')),leading:Number(values.get('leading')),align:values.get('align'),fill:values.get('fill')}
+  }
+  const story=values.get('story')
+  const rect=Object.fromEntries(['x_mm','y_mm','width_mm','height_mm','padding_mm'].map(key=>[key,Number(values.get(key))]))
+  return {action:verb+'_frame',...common,page:values.get('page'),rect,...(story ? {story} : {})}
+}
+
+async function commitStoryEditor(edit,notice) {
+  const session=storySession
+  if(!session||busy||session.working||session.project!==projectPrefix||!publicationText()||session.revision!==doc.revision) return
+  session.working=true
+  syncStoryEditor()
+  let failure=''
+  const saved=await apply([{op:'story',edit}],session.revision,error=>{failure=error})
+  session.working=false
+  if(!saved) {
+    syncStoryEditor()
+    storyMessage('',failure||'Changes could not be saved.')
+    focusControl($('#story-dialog-title'))
+    return
+  }
+  session.revision=doc.revision
+  session.dirty=false
+  if(edit.action.startsWith('add_')) session.id=edit.id
+  if(edit.action.startsWith('remove_')) session.id=''
+  renderStoryEditor()
+  storyMessage(notice)
+  focusControl($('#story-apply'))
+}
+
+async function storyTool(command) {
+  const session=storySession
+  if(!session||busy||session.working||session.project!==projectPrefix||!publicationText()||session.revision!==doc.revision) return
+  const {section,id}=session
+  if(command==='open-page') {
+    const frame=frameById(id)
+    if(!frame || session.dirty && !window.confirm('Discard unapplied text frame changes?')) return
+    $('#story-dialog').close()
+    changeView('canvas',frame.page,'pushState')
+    return
+  }
+  if(session.dirty) return storyMessage('','Save or discard form changes before adjusting the thread.')
+  const frame=frameById(id), owner=storyById(frame?.story)
+  if(command==='remove') {
+    if(!window.confirm(section==='stories' ? 'Remove this saved manuscript and unlink its frames?' : `Remove this saved ${storySingular[section]}?`)) return
+    return commitStoryEditor({action:{stories:'remove_story',frames:'remove_frame',styles:'remove_style'}[section],id},'Removed.')
+  }
+  if(command==='unlink') return commitStoryEditor({action:'unlink_frame',id},'Frame unlinked. The manuscript text remains saved.')
+  if(command==='attach'||command==='link') {
+    const target=$('#story-form').elements[command==='attach'?'destination':'after'].value
+    if(!target) return storyMessage('','Choose a manuscript or linked frame first.')
+    return commitStoryEditor(command==='attach' ? {action:'attach_frame',story:target,id} : {action:'link_frame',from:target,to:id},'Frame linked.')
+  }
+  if(owner && ['earlier','later'].includes(command)) {
+    const at=owner.frames.indexOf(id)+1+(command==='earlier'?-1:1)
+    return commitStoryEditor({action:'move_frame',id,at},'Thread order updated.')
+  }
+}
+
+function setupStoryEditor() {
+  const dialog=$('#story-dialog')
+  const canDiscard=()=>!storySession?.working && (!storySession?.dirty || window.confirm('Discard unapplied publication text changes?'))
+  $('#story-close').addEventListener('click',()=>{if(canDiscard()) dialog.close()})
+  dialog.addEventListener('cancel',event=>{if(!canDiscard())event.preventDefault()})
+  dialog.addEventListener('close',()=>{
+    const opener=storySession?.opener
+    storySession=undefined
+    focusControl(opener)||focusControl(opener?.dataset.action ? $(attributeSelector('data-action',opener.dataset.action)) : null)||focusControl($('#stage'))
+  })
+  dialog.addEventListener('input',event=>{
+    if(event.target.closest('#story-form') && !['destination','after'].includes(event.target.name)) storySession.dirty=true
+  })
+  dialog.addEventListener('change',event=>{
+    if(event.target.name!=='selected')return
+    if(!publicationText()||!canDiscard()){event.target.value=storySession.id;return}
+    storySession.id=event.target.value
+    storySession.revision=doc.revision
+    storySession.dirty=false
+    renderStoryEditor()
+    storyMessage()
+    focusControl($('#story-content [name=selected]'))
+  })
+  dialog.addEventListener('submit',event=>{
+    event.preventDefault()
+    if(!storySession||event.target.id!=='story-form') return
+    commitStoryEditor(storyFormEdit(storySession,event.target),'Publication text saved.')
+  })
+  dialog.addEventListener('click',event=>{
+    const section=event.target.closest('[data-story-section]')?.dataset.storySection
+    const command=event.target.closest('[data-story-command]')?.dataset.storyCommand
+    if(command) return storyTool(command)
+    if(!section || !publicationText() || section===storySession?.section || !canDiscard())return
+    storySession.section=section
+    storySession.id=section==='frames' ?
+      publicationText().frames.find(frame=>frame.page===storySession.page)?.id ?? '' :
+      publicationText()[section][0]?.id ?? ''
+    storySession.revision=doc.revision
+    storySession.dirty=false
+    renderStoryEditor()
+    storyMessage()
+    focusControl($('#story-content [name=selected]'))
+  })
+  $('#story-review').addEventListener('click',reviewStoryEditor)
+}
+
+function drawPublicationStory(art,page,board) {
+  const frames=publicationText()?.frames?.filter(frame=>frame.page===page.id) ?? []
+  if(frames.some(frame=>frame.lines>0)) {
+    const key=JSON.stringify([projectPrefix,doc.revision,page.id])
+    if(storyOverlay?.key!==key) {
+      const href=`${projectPrefix}/publication-story.svg?${new URLSearchParams({revision:doc.revision,board:page.id})}`
+      storyOverlay={key,image:svgEl('image',{href,x:board.x,y:board.y,width:board.width,height:board.height,
+        'aria-hidden':'true','pointer-events':'none','data-story-overlay':''})}
+    }
+    art.append(storyOverlay.image)
+  }
+  if(publicationGuides) for(const frame of frames) {
+    const rect=frame.rect
+    art.append(svgEl('rect',{
+      x:board.x+rect.x_mm*publicationPxPerMm,y:board.y+rect.y_mm*publicationPxPerMm,
+      width:rect.width_mm*publicationPxPerMm,height:rect.height_mm*publicationPxPerMm,
+      fill:'none',stroke:frame.story?'#4f90d7':'#8a8790','stroke-dasharray':'3 3','vector-effect':'non-scaling-stroke',
+      'aria-hidden':'true','pointer-events':'none','data-story-frame':frame.id,
+    }))
+  }
+}
+
+function syncStoryProof(reset=false) {
+  const overset=publicationText()?.overset
+  const problem=publicationText()?.error
+  const warn=$('#story-proof-warning'), check=$('#story-proof-allow')
+  check.closest('label').hidden=!overset?.characters
+  if(reset||!overset?.characters) check.checked=false
+  warn.hidden=!overset?.characters&&!problem
+  warn.textContent=problem || (overset?.characters
+    ? `${overset.characters} characters in ${overset.stories} ${overset.stories===1?'manuscript':'manuscripts'} will be omitted from the proof.` : '')
+  $('#publication-proof-download').disabled=Boolean(problem||publicationProofSession?.controller||overset?.characters&&!check.checked)
+}
+
+const publicationPxPerMm = 96 / 25.4
+let publicationFormSession, publicationProofSession, publicationParentImage
+let publicationGuides = true
+
+const publicationPage = (id = activeBoard().id) => doc.publication?.pages.find(page => page.id === id)
+const publicationParent = (id = activeBoard().id) => doc.publication?.parents.find(parent => parent.id === id)
+
+function publicationNavigator(board) {
+  const publication = doc.publication
+  if (!publication) return `<div class="publication-start"><button type="button" data-action="publication-start" aria-haspopup="dialog">${icon('book-open')}New publication…</button></div>`
+  const pageById = new Map(publication.pages.map(page => [page.id, page]))
+  const pageItem = page => `<button type="button" class="publication-page-link" data-action="select-board:${escape(page.id)}" ${board.id === page.id ? 'aria-current="true"' : ''}>
+    <strong>${page.index}</strong><span>${escape(page.name)}</span></button>`
+  const spreads = publication.spreads.map(ids => {
+    const pages = ids.map(id => pageById.get(id))
+    const placeholder = '<span class="publication-empty-side" aria-hidden="true"></span>'
+    return `<div class="publication-spread-row">${publication.facing && pages.length === 1 && pages[0].side === 'right' ? placeholder : ''}
+      ${pages.map(pageItem).join('')}${publication.facing && pages.length === 1 && pages[0].side === 'left' ? placeholder : ''}</div>`
+  }).join('')
+  return `<section class="publication-nav" aria-label="Publication navigation">
+    <div class="panelhead"><h3>Pages</h3>${button('publication-settings', 'settings-2', 'Publication settings')}</div>
+    <div class="publication-spreads" role="group" aria-label="Publication pages">${spreads}</div>
+    <div class="publication-nav-actions">
+      <button type="button" data-action="publication-add-page" aria-haspopup="dialog">${icon('plus')}Add page</button>
+      <button type="button" data-action="publication-preview" aria-haspopup="dialog">${icon('monitor')}Proof…</button>
+      <button type="button" data-action="publication-story-edit" aria-haspopup="dialog">Manuscripts…</button>
+    </div>
+    <div class="panelhead"><h3>Parents</h3>${button('publication-add-parent', 'plus', 'Add parent')}</div>
+    <div class="publication-parents" role="group" aria-label="Publication parents">
+      ${publication.parents.map(parent => `<button type="button" data-action="select-board:${escape(parent.id)}" ${board.id === parent.id ? 'aria-current="true"' : ''}>
+        ${icon('frame')}<span>${escape(parent.name)}</span></button>`).join('')}
+    </div>
+  </section>`
+}
+
+function publicationInspector(board) {
+  const page = publicationPage(board.id), parent = publicationParent(board.id)
+  if (!page && !parent) return boardInspector(board)
+  const publication = doc.publication
+  const size = `${publication.width_mm} × ${publication.height_mm} mm`
+  if (parent) return `<section class="block publication-inspector" aria-label="Parent artwork">
+    <h3>${escape(parent.name)}</h3><p class="muted">Parent artwork · ${size}</p>
+    <p>${parent.folios ? 'Automatic folios' : 'Folios hidden'} · Used by ${publication.pages.filter(page => page.parent === parent.id).length} pages</p>
+    <button type="button" data-action="publication-edit-parent" aria-haspopup="dialog">Parent settings…</button>
+    <p class="muted">Place shapes or text on this board to update the pages that use it.</p>
+  </section>`
+  const parentName = publicationParent(page.parent)?.name ?? 'No parent'
+  const margin = page.resolved_margins
+  return `<section class="block publication-inspector" aria-label="Publication page properties">
+    <h3>${escape(page.name)}</h3>
+    <p class="muted">Page ${page.index}${publication.facing ? ' · ' + (page.side === 'left' ? 'Left' : 'Right') : ''} · ${size}</p>
+    <dl class="publication-facts"><div><dt>Parent</dt><dd>${escape(parentName)}${page.detached ? ' · Detached' : ''}</dd></div>
+      <div><dt>Folio</dt><dd>${page.number ?? 'Hidden'}</dd></div>
+      <div><dt>Margins</dt><dd>${margin.top} top · ${margin.bottom} bottom<br>${margin.left} left · ${margin.right} right mm</dd></div>
+    </dl>
+    <div class="publication-actions">
+      <button type="button" data-action="publication-edit-page" aria-haspopup="dialog">Page settings…</button>
+      <button type="button" data-action="publication-guides" aria-pressed="${publicationGuides}">Margin guides</button>
+      ${button('publication-earlier','chevron-up','Move page earlier').replace('<button ',`<button ${page.index === 1 ? 'disabled' : ''} `)}
+      ${button('publication-later','chevron-down','Move page later').replace('<button ',`<button ${page.index === publication.pages.length ? 'disabled' : ''} `)}
+    </div>
+    ${page.parent ? `<div class="publication-inherited"><h4>Inherited artwork</h4>
+      ${page.detached ? '<p class="muted">All copied items are now editable on this page.</p>' : page.inherited.length ? page.inherited.map(item =>
+        `<div class="publication-inherited-row"><span>${escape(item.name)}</span>
+          <button type="button" data-action="publication-${item.overridden ? 'revert-item' : 'override-item'}:${escape(item.id)}"
+            aria-label="${item.overridden ? 'Revert' : 'Override'} ${escape(item.name)}">${item.overridden ? 'Revert' : 'Override'}</button></div>`
+      ).join('') : '<p class="muted">Add artwork on the parent board.</p>'}
+      <div class="publication-actions">
+        ${!page.detached ? '<button type="button" data-action="publication-detach" aria-haspopup="dialog">Detach artwork…</button>' : ''}
+        ${page.detached || page.overrides?.length ? '<button type="button" data-action="publication-revert" aria-haspopup="dialog">Revert artwork…</button>' : ''}
+        <button type="button" data-action="select-board:${escape(page.parent)}">Open parent</button>
+      </div>
+    </div>` : ''}
+    ${storyPagePanel(page)}
+    <button type="button" data-action="publication-remove-page" aria-haspopup="dialog" ${publication.pages.length < 2 || (publicationText()?.frames?.some(frame=>frame.page===page.id)) ? 'disabled' : ''}>Remove page…</button>
+  </section>`
+}
+
+function publicationDialogs() {
+  return `<dialog id="publication-dialog" aria-labelledby="publication-title">
+    <h2 id="publication-title" tabindex="-1"></h2>
+    <form id="publication-form">
+      <fieldset id="publication-fields"></fieldset>
+      <p id="publication-form-error" role="alert" hidden></p>
+      <button id="publication-review" type="button" hidden>Review latest revision</button>
+      <div class="line between publication-dialog-actions"><button type="button" id="publication-cancel">Cancel</button>
+        <button class="cta" id="publication-apply" type="submit">Apply</button></div>
+    </form>
+  </dialog>
+  <dialog id="publication-proof-dialog" aria-labelledby="publication-proof-title">
+    <header class="line between"><h2 id="publication-proof-title" tabindex="-1">Publication proof</h2>
+      <button id="publication-proof-close" type="button">Close</button></header>
+    <div class="publication-proof-toolbar">
+      <button type="button" id="publication-prev-spread">${icon('chevron-left')}Previous</button>
+      <output id="publication-proof-count" aria-live="polite"></output>
+      <button type="button" id="publication-next-spread">Next${icon('chevron-right')}</button>
+    </div>
+    <div id="publication-proof-spread" role="group" aria-label="Facing preview"></div>
+    <form id="publication-proof-form">
+      <label>PDF layout <select name="layout"><option value="pages">Pages</option><option value="spreads">Facing spreads</option></select></label>
+      <label>Resolution <select name="scale"><option value="1">96 ppi</option><option value="2" selected>192 ppi</option><option value="3">288 ppi</option></select></label>
+      <label class="story-proof-check" hidden><input id="story-proof-allow" name="allow_overset" aria-describedby="story-proof-warning" type="checkbox"> Export visible text even if the manuscript is overset</label>
+      <p id="story-proof-warning" class="story-warning" role="status" hidden></p>
+      <button type="submit" class="cta" id="publication-proof-download">${icon('download')}Download PDF</button>
+    </form>
+    <p id="publication-proof-status" role="status" hidden></p>
+    <p id="publication-proof-error" role="alert" hidden></p>
+  </dialog>`
+}
+
+function publicationInput(name, label, value, options = '') {
+  return `<label>${label}<input name="${name}" value="${escape(value)}" ${options}></label>`
+}
+
+function publicationSelect(name, label, value, choices) {
+  return `<label>${label}<select name="${name}">${choices.map(([key,text]) =>
+    `<option value="${escape(key)}" ${key === value ? 'selected' : ''}>${escape(text)}</option>`).join('')}</select></label>`
+}
+
+function publicationMargins(margin) {
+  return Object.entries({top:'Top',bottom:'Bottom',inside:'Inside',outside:'Outside'}).map(([key,label]) =>
+    publicationInput(key, label + ' (mm)', margin[key], 'type="number" min="0" max="419" step="any" required')).join('')
+}
+
+function publicationNewId(prefix) {
+  const ids = new Set(artboards().map(board => board.id))
+  let number = 1
+  while (ids.has(prefix + number)) number++
+  return prefix + number
+}
+
+function publicationFormFields(action) {
+  const current = doc.publication
+  const page = publicationPage(), parent = publicationParent()
+  const name = (label,value) => publicationInput('label', label, value, 'maxlength="512" required')
+  const margins = current?.margins ?? {top:12,bottom:15,inside:18,outside:12}
+  if (action === 'start' || action === 'settings') {
+    const dimensions = action === 'start'
+      ? publicationInput('width', 'Width (mm)', 210, 'type="number" min="25" max="420" step="any" required')
+        + publicationInput('height', 'Height (mm)', 297, 'type="number" min="25" max="420" step="any" required')
+      : `<p class="muted publication-full">${current.width_mm} × ${current.height_mm} mm trim</p>`
+    return dimensions
+      + publicationSelect('layout','Page layout',current?.facing === false ? 'single' : 'facing',[['facing','Facing pages'],['single','Single pages']])
+      + publicationSelect('side','Opening side',current?.start_side ?? 'right',[['left','Left page'],['right','Right page']])
+      + publicationInput('number','First folio',current?.start_number ?? 1,'type="number" min="1" max="9999" required')
+      + publicationMargins(margins)
+  }
+  if (action === 'add-parent' || action === 'edit-parent') {
+    return name('Parent name',parent?.name && action === 'edit-parent' ? parent.name : `Parent ${current.parents.length + 1}`)
+      + publicationSelect('folios','Automatic folios',action === 'edit-parent' && !parent.folios ? 'false' : 'true',[['true','Show'],['false','Hide']])
+  }
+  if (action === 'add-page' || action === 'edit-page') {
+    const creating = action === 'add-page'
+    const ordinal = page ? page.index + 1 : current.pages.length + 1
+    const chosen = !creating ? page.parent ?? '' : page?.parent ?? current.parents[0]?.id ?? ''
+    let fields = name('Page name',creating ? `Page ${ordinal}` : page.name)
+    if (!creating && (page.detached || page.overrides?.length)) {
+      fields += '<p class="muted publication-full">Revert inherited artwork to change the page parent.</p>'
+    } else {
+      fields += publicationSelect('parent','Parent',chosen,[['','No parent'],...current.parents.map(parent => [parent.id,parent.name])])
+    }
+    if (creating) {
+      return fields + publicationInput('position','Insert at position',ordinal,`type="number" min="1" max="${current.pages.length+1}" required`)
+    }
+    const folio = typeof page.folio === 'object' ? page.folio.number : ''
+    return fields + publicationSelect('folioMode','Folio',folio !== '' ? 'number' : page.folio,
+        [['inherit','Follow parent'],['hidden','Hide'],['number','Set number']])
+      + publicationInput('folio','Folio number',folio,'type="number" min="1" max="9999"')
+      + publicationSelect('marginMode','Margins',page.margins ? 'override' : 'inherit',[['inherit','Use publication margins'],['override','Custom margins']])
+      + publicationMargins(page.margins ?? margins)
+  }
+  const message = {
+    detach:'Make editable copies of all inherited artwork. Changes to its parent will stop updating the artwork on this page.',
+    revert:'Remove the editable copies made from the parent. Artwork added directly to the page will stay.',
+    'revert-item':'Remove this editable copy and show the current parent item again.',
+    'remove-page':'Remove this blank page from the publication. Later folios and spreads will update.',
+  }[action]
+  return `<p class="publication-full">${message}</p>`
+}
+
+const publicationFormTitles = {
+  start:'New publication',settings:'Publication settings','add-parent':'Add parent','edit-parent':'Parent settings',
+  'add-page':'Add page','edit-page':'Page settings',detach:'Detach inherited artwork',revert:'Restore parent artwork',
+  'revert-item':'Restore inherited item','remove-page':'Remove page',
+}
+
+function openPublicationForm(action, opener, source) {
+  if (mode !== 'canvas' || busy || drag) return
+  const dialog = $('#publication-dialog')
+  publicationFormSession = {action, opener, source, board:activeBoard().id, revision:doc.revision}
+  $('#publication-title').textContent = publicationFormTitles[action]
+  $('#publication-fields').innerHTML = publicationFormFields(action)
+  publicationFormSession.original = publicationValues($('#publication-fields'))
+  publicationFormSession.project = projectPrefix
+  $('#publication-form-error').hidden = true
+  $('#publication-review').hidden = true
+  $('#publication-apply').textContent = ({
+    start:'Create publication','add-parent':'Add parent','add-page':'Add page',detach:'Detach artwork',
+    revert:'Revert artwork','revert-item':'Revert item','remove-page':'Remove page',
+  })[action] ?? 'Apply'
+  dialog.showModal()
+  syncPublicationForm()
+  focusControl($('#publication-fields input')) || focusControl($('#publication-cancel'))
+}
+
+function publicationValues(fields) {
+  return Object.fromEntries(Array.from(fields.querySelectorAll('[name]'), control => [control.name,control.value]))
+}
+
+function mergePublicationFields(fields, fresh, original) {
+  const draft = publicationValues(fields)
+  const latest = publicationValues(fresh)
+  const conflicts = []
+  for (const [key,value] of Object.entries(draft)) {
+    if (value === original[key]) continue
+    const input = fresh.elements.namedItem(key)
+    if (!input || (input.tagName === 'SELECT' && !Array.from(input.options).some(option => option.value === value))) {
+      return null
+    }
+    if (latest[key] !== original[key] && latest[key] !== value) {
+      const name = input.closest('label').firstChild.textContent
+      const saved = input.selectedOptions?.[0]?.textContent ?? latest[key]
+      const pending = fields.elements.namedItem(key)
+      const entered = pending.selectedOptions?.[0]?.textContent ?? value
+      conflicts.push(key === 'manuscript'
+        ? 'The saved manuscript changed too. Saving will replace it with your draft.'
+        : name + ' was saved as “' + saved + '”. Your draft is “' + entered + '”.')
+    }
+    input.value = value
+  }
+  return {latest,conflicts}
+}
+
+function reviewPublicationForm() {
+  const session = publicationFormSession
+  if (!session || session.working || busy) return
+  const {action,board,original} = session
+  if (session.project !== projectPrefix || board !== activeBoard().id ||
+      (action === 'start' ? Boolean(doc.publication) : !doc.publication) ||
+      (action === 'edit-page' && !publicationPage(board)) ||
+      (action === 'edit-parent' && !publicationParent(board))) {
+    publicationFormMessage('The target changed. Close this form and reopen it on the intended board.')
+    return
+  }
+  const fields = $('#publication-fields')
+  const fresh = document.createElement('fieldset')
+  fresh.innerHTML = publicationFormFields(action)
+  const merged = mergePublicationFields(fields, fresh, original)
+  if (!merged) {
+    publicationFormMessage('The selected parent is no longer available. Close the form and review the page.')
+    return
+  }
+  const {latest,conflicts} = merged
+  fields.replaceChildren(...fresh.childNodes)
+  session.revision = doc.revision
+  session.original = latest
+  syncPublicationForm()
+  publicationFormMessage(conflicts.join(' '))
+  if (conflicts.length) focusControl($('#publication-title'))
+  else focusControl($('#publication-apply'))
+}
+
+function syncPublicationForm() {
+  const session = publicationFormSession
+  if (!session) return
+  const fields = $('#publication-fields'), controls = $('#publication-form').elements
+  const stale = session.revision !== doc.revision
+  fields.disabled = Boolean(session.working)
+  $('#publication-apply').disabled = Boolean(session.working || stale)
+  $('#publication-cancel').disabled = Boolean(session.working)
+  $('#publication-review').hidden = !stale
+  $('#publication-review').disabled = Boolean(session.working)
+  if (controls.folio) {
+    controls.folio.disabled = controls.folioMode.value !== 'number'
+    controls.folio.required = !controls.folio.disabled
+    controls.folio.closest('label').hidden = controls.folio.disabled
+  }
+  if (controls.marginMode) {
+    for (const part of ['top','bottom','inside','outside']) {
+      controls[part].disabled = controls.marginMode.value !== 'override'
+      controls[part].closest('label').hidden = controls[part].disabled
+    }
+  }
+  if (stale) publicationFormMessage('The project changed. Review the latest revision before applying your settings.')
+}
+
+function publicationFormMessage(message) {
+  const status = $('#publication-form-error')
+  status.hidden = !message
+  announce(status.id,message)
+}
+
+function publicationEditFromForm(session, values) {
+  const {action, board, source} = session
+  const field = key => values.get(key)
+  const decimal = key => Number(field(key))
+  const margins = () => Object.fromEntries(['top','bottom','inside','outside'].map(key => [key,decimal(key)]))
+  switch (action) {
+    case 'start':
+    case 'settings': return {
+      action:action === 'start' ? 'start' : 'set_layout',
+      ...(action === 'start' ? {width_mm:decimal('width'),height_mm:decimal('height')} : {}),
+      facing:field('layout') === 'facing',start_side:field('side'),start_number:decimal('number'),margins:margins(),
+    }
+    case 'add-parent':
+    case 'edit-parent': return {
+      action:action === 'add-parent' ? 'add_parent' : 'set_parent',
+      id:action === 'add-parent' ? publicationNewId('parent-') : board,
+      name:field('label'),folios:field('folios') === 'true',
+    }
+    case 'add-page': return {action:'add_page',id:publicationNewId('page-'),name:field('label'),parent:field('parent') || null,at:decimal('position')}
+    case 'edit-page': return {
+      action:'set_page',id:board,name:field('label'),
+      ...(values.has('parent') && field('parent') !== publicationPage(board)?.parent
+        ? field('parent') ? {parent:field('parent')} : {clear_parent:true} : {}),
+      folio:field('folioMode') === 'number' ? {number:decimal('folio')} : field('folioMode'),
+      ...(field('marginMode') === 'override' ? {margins:margins()} : {inherit_margins:true}),
+    }
+    case 'detach': return {action:'detach_page',id:board}
+    case 'revert': return {action:'revert_page',id:board}
+    case 'revert-item': return {action:'revert_item',page:board,source}
+    case 'remove-page': return {action:'remove_page',id:board}
+  }
+}
+
+async function submitPublicationForm(event) {
+  event.preventDefault()
+  const session = publicationFormSession
+  if (!session || busy || session.working || session.revision !== doc.revision) return
+  const change = publicationEditFromForm(session,new FormData(event.currentTarget))
+  if (!change) return
+  session.working = true
+  syncPublicationForm()
+  publicationFormMessage('')
+  let error = ''
+  const saved = await apply([{op:'publication',edit:change}],session.revision,reason => { error = reason })
+  session.working = false
+  if (!saved) {
+    syncPublicationForm()
+    publicationFormMessage(error || 'Publication change could not be saved.')
+    focusControl($('#publication-title'))
+    return
+  }
+  $('#publication-dialog').close()
+  const to = change.action === 'start' ? doc.publication.pages[0].id
+    : ['add_page','add_parent'].includes(change.action) ? change.id : null
+  if (to) {
+    tab = 'design'
+    changeView('canvas',to,'pushState')
+    focusControl($('#inspector .publication-inspector button')) || focusControl($('#stage'))
+  }
+  say('Publication updated.')
+}
+
+function drawPublication(art, board) {
+  const page = publicationPage(board.id)
+  if (!page || mode !== 'canvas') return
+  const key = JSON.stringify([projectPrefix,doc.revision,page.id])
+  if (page.parent || page.number !== null) {
+    if (publicationParentImage?.key !== key) {
+      const href = `${projectPrefix}/publication-overlay.svg?${new URLSearchParams({revision:doc.revision,board:page.id})}`
+      const image = svgEl('image',{href,x:board.x,y:board.y,width:board.width,height:board.height,
+        'pointer-events':'none','aria-hidden':'true','data-publication-overlay':''})
+      publicationParentImage = {key,image}
+    }
+    art.prepend(publicationParentImage.image)
+  }
+  drawPublicationStory(art,page,board)
+  if (publicationGuides) {
+    const {top,bottom,left,right} = page.resolved_margins
+    const x = board.x + left * publicationPxPerMm, y = board.y + top * publicationPxPerMm
+    const width = board.width - (left + right) * publicationPxPerMm
+    const height = board.height - (top + bottom) * publicationPxPerMm
+    art.append(svgEl('rect',{x,y,width,height,fill:'none',stroke:'#a878e2','stroke-dasharray':'5 4',
+      'vector-effect':'non-scaling-stroke','pointer-events':'none','aria-hidden':'true','data-publication-guides':''}))
+  }
+}
+
+function openPublicationProof(control) {
+  if (!doc.publication || busy || drag) return
+  const current = doc.publication.spreads.findIndex(items => items.includes(activeBoard().id))
+  publicationProofSession = {opener:control, index:Math.max(0,current)}
+  $('#publication-proof-dialog').showModal()
+  refreshPublicationProof()
+  focusControl($('#publication-proof-title'))
+}
+
+function refreshPublicationProof() {
+  const session = publicationProofSession, layout = doc.publication
+  if (!session || !layout) return
+  session.index = Math.min(session.index,layout.spreads.length-1)
+  const key = `${doc.revision}-${session.index}`
+  if (session.key === key) return
+  session.key = key
+  syncStoryProof(session.reviewedRevision!==doc.revision)
+  session.reviewedRevision=doc.revision
+  $('#publication-prev-spread').disabled = session.index === 0
+  $('#publication-next-spread').disabled = session.index + 1 === layout.spreads.length
+  announce('publication-proof-count',`Spread ${session.index+1} of ${layout.spreads.length}`)
+  const pages = layout.spreads[session.index].map(id => publicationPage(id))
+  const preview = $('#publication-proof-spread')
+  preview.classList.toggle('publication-facing',layout.facing)
+  preview.replaceChildren(...pages.map(page => {
+    const figure = document.createElement('figure')
+    if (layout.facing) figure.dataset.side = page.side
+    const image = document.createElement('img')
+    image.alt = page.name
+    image.dataset.source = `${projectPrefix}/publication-page.png?${new URLSearchParams({revision:doc.revision,board:page.id})}`
+    image.addEventListener('error',() => { if (image.isConnected) publicationProofStatus('',`Could not render ${page.name}.`) })
+    const caption = document.createElement('figcaption')
+    caption.textContent = page.name + (page.number === null ? '' : ` · ${page.number}`)
+    figure.append(image,caption)
+    return figure
+  }))
+  const images = [...preview.querySelectorAll('img')]
+  const load = index => {
+    const image = images[index]
+    if (!image?.isConnected) return
+    for (const event of ['load','error']) image.addEventListener(event,() => load(index + 1),{once:true})
+    image.src = image.dataset.source
+  }
+  load(0)
+  publicationProofStatus()
+}
+
+function publicationProofStatus(status='',error='') {
+  for (const [kind,message] of [['status',status],['error',error]]) {
+    const node = $('#publication-proof-' + kind)
+    node.hidden = !message
+    announce(node.id,message)
+  }
+}
+
+async function downloadPublicationProof(event) {
+  event.preventDefault()
+  const session = publicationProofSession
+  if (!session || session.controller || busy || $('#publication-proof-download').disabled) return
+  const controller = new AbortController(), revision = doc.revision
+  session.controller = controller
+  const submit = $('#publication-proof-download')
+  submit.disabled = true
+  publicationProofStatus('Preparing PDF proof…')
+  try {
+    const values = new FormData(event.currentTarget)
+    const query = new URLSearchParams({revision,layout:values.get('layout'),scale:values.get('scale')})
+    if(values.has('allow_overset')) query.set('allow_overset','true')
+    const response = await fetch(`${projectPrefix}/publication-proof.pdf?${query}`,{signal:controller.signal})
+    if (!response.ok) await jsonReply(response)
+    if (response.headers.get('Content-Type')?.split(';')[0] !== 'application/pdf') throw Error('Studio did not return a PDF proof.')
+    const blob = await response.blob()
+    if (await blob.slice(0,5).text() !== '%PDF-') throw Error('The PDF proof was incomplete.')
+    if (!await downloadIsCurrent(revision,() => !controller.signal.aborted && publicationProofSession === session && mode === 'canvas')) return
+    saveDownload(blob,project.filename.replace(/\.[^.]+$/,'') + '-proof.pdf')
+    publicationProofStatus('PDF proof downloaded.')
+  } catch(error) {
+    if (!controller.signal.aborted) publicationProofStatus('',error.message)
+  } finally {
+    if (publicationProofSession === session) {
+      session.controller = null
+      syncStoryProof()
+      focusControl(submit)
+    }
+  }
+}
+
+async function publicationAction(action,value,control) {
+  const verb = action.slice('publication-'.length)
+  if(verb==='story-edit') return openStoryEditor('stories',undefined,control)
+  if(verb==='story-new-frame') return openStoryEditor('frames','',control)
+  if(verb==='story-frame') return openStoryEditor('frames',value,control)
+  if (Object.hasOwn(publicationFormTitles,verb)) return openPublicationForm(verb,control,value)
+  if (verb === 'preview') return openPublicationProof(control)
+  if (verb === 'guides') {
+    publicationGuides = !publicationGuides
+    control.setAttribute('aria-pressed',String(publicationGuides))
+    draw()
+    return
+  }
+  const page = publicationPage()
+  if (!page || busy || drag) return
+  const edit = verb === 'override-item' ? {action:'override_item',page:page.id,source:value}
+    : ['earlier','later'].includes(verb) ? {action:'move_page',id:page.id,at:page.index+(verb==='earlier'?-1:1)}
+    : null
+  if (edit && await apply([{op:'publication',edit}],doc.revision)) {
+    const successor = verb === 'override-item'
+      ? $('#inspector ' + attributeSelector('data-action','publication-revert-item:' + value))
+      : $('#inspector ' + attributeSelector('data-action',action))
+    focusControl(successor) || focusControl($('#inspector [data-action=publication-edit-page]'))
+    say(verb === 'override-item' ? 'Inherited item copied. Edit it on this page.' : 'Page moved.')
+  }
+}
+
+function setupPublication() {
+  const dialog = $('#publication-dialog'), proof = $('#publication-proof-dialog')
+  $('#publication-form').addEventListener('submit',submitPublicationForm)
+  $('#publication-form').addEventListener('change',syncPublicationForm)
+  $('#publication-cancel').addEventListener('click',() => dialog.close())
+  $('#publication-review').addEventListener('click',reviewPublicationForm)
+  dialog.addEventListener('cancel',event => {if (publicationFormSession?.working) event.preventDefault()})
+  dialog.addEventListener('close',() => {
+    const opener = publicationFormSession?.opener
+    publicationFormSession = undefined
+    if (mode === 'canvas' && document.activeElement === document.body) {
+      focusControl(opener) || focusControl(opener?.dataset.action ? $(attributeSelector('data-action',opener.dataset.action)) : null)
+        || focusControl($('#stage'))
+    }
+  })
+  $('#publication-proof-form').addEventListener('submit',downloadPublicationProof)
+  $('#story-proof-allow').addEventListener('change',()=>syncStoryProof())
+  $('#publication-proof-close').addEventListener('click',() => proof.close())
+  for (const [id,change] of [['publication-prev-spread',-1],['publication-next-spread',1]]) {
+    $('#' + id).addEventListener('click',() => {
+      publicationProofSession.index += change
+      refreshPublicationProof()
+      focusControl($('#' + id)) || focusControl($('#publication-proof-count')) || focusControl($('#publication-proof-title'))
+    })
+  }
+  proof.addEventListener('close',() => {
+    const opener = publicationProofSession?.opener
+    publicationProofSession?.controller?.abort()
+    publicationProofSession = undefined
+    $('#publication-proof-spread').replaceChildren()
+    $('#publication-proof-download').disabled = false
+    focusControl(opener) || focusControl($('[data-action=publication-preview]')) || focusControl($('#stage'))
+  })
+}
+
 function boardList(board) {
-  return `<div class="panelhead"><h3>Artboards</h3>${button('add-board', 'plus', 'Add artboard')}</div>
-    <div class="board-list">${artboards().map(item => `<button type="button" data-action="select-board:${item.id}"
+  return `${publicationNavigator(board)}<div class="panelhead"><h3>Artboards</h3>${button('add-board', 'plus', 'Add artboard')}</div>
+    <div class="board-list">${artboards().filter(item => !publicationPage(item.id) && !publicationParent(item.id)).map(item => `<button type="button" data-action="select-board:${item.id}"
       class="board-row" ${item.id === board.id ? 'aria-current="true"' : ''}>
       ${icon('frame')}<span class="board-row-info"><strong>${escape(item.name)}</strong>
       <small title="${item.width} × ${item.height}">${artboardSizeText(item.width, item.height)}</small></span>${item.locked ? icon('lock') : ''}</button>`).join('')}</div>`
@@ -5623,6 +6538,7 @@ function videoTransport() {
       <div id="video-span-track" role="img"><span></span></div>
     </div>
     ${videoLanesPanel()}
+    ${videoCaptionControls()}
     <div class="video-rail">
       ${onionMarkerTrack()}
       <input id="video-scrub" aria-label="Scrub timeline" type="range" min="0" max="0" step="1" value="0">
@@ -7671,6 +8587,42 @@ function adjacentVideoKeys(keys = selectedVideoKeys()) {
   return [keys[low - 1]?.frame, keys[keys[low]?.frame === videoFrame ? low + 1 : low]?.frame]
 }
 
+function setupVideoCaptions() {
+  videoCaptions = createVideoCaptions({
+    state: () => doc,
+    active: () => mode === 'video',
+    selected: videoLayer,
+    frame: () => videoFrame,
+    board: activeBoard,
+    seek: seekVideo,
+    redraw: draw,
+    apply,
+    overlay: (fields,board,signal) => request(projectPrefix+'/caption-overlay?'+new URLSearchParams({
+      ...fields, ...(doc.artboards ? {board:board.id} : {})
+    }),{signal}),
+    paint: (art,layers) => {
+      const group = svgEl('g',{'data-caption-overlay':'','aria-hidden':'true','pointer-events':'none'})
+      for (const layer of layers) {
+        const shape=artwork(layer)
+        shape.removeAttribute('data-layer')
+        group.append(shape)
+      }
+      art.append(group)
+    },
+    download: async (format,track,revision,signal,active) => {
+      const prefix = projectPrefix
+      const query = new URLSearchParams({track,revision})
+      const response = await fetch(prefix+'/export.'+format+'?'+query,{signal})
+      if (!response.ok) throw new Error((await response.json()).error || 'Caption export failed.')
+      const blob = await response.blob()
+      const current = () => !signal.aborted && active() && mode === 'video' && prefix === projectPrefix
+      if (!await downloadIsCurrent(revision,current)) return false
+      saveDownload(blob,imageFilename(track+'.'+format))
+      return true
+    },
+  })
+}
+
 function updateVideoTransport() {
   const timeline = doc.timeline
   const end = (timeline?.frames || 1) - 1
@@ -7725,6 +8677,7 @@ function updateVideoTransport() {
   syncMoviePlacement()
   syncVideoCut()
   syncVideoLanes()
+  videoCaptions?.sync()
 }
 
 const hasVideoAudio = () => Boolean(doc.timeline && doc.audio)
@@ -22514,11 +23467,13 @@ function panels() {
     if (tab === 'type' && !editable || tab === 'frame' && !group) tab = 'design'
     left.innerHTML = boardList(board)
     right.innerHTML = `<div class="tabs">
-      <button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Artboard</button>
+      <button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">${publicationPage(board.id) ? 'Page' : publicationParent(board.id) ? 'Parent' : 'Artboard'}</button>
       <button data-action="tab:layers" class="${tab === 'layers' ? 'active' : ''}">Layers</button>
+      <button data-action="tab:pages" class="mobile ${tab === 'pages' ? 'active' : ''}">Pages</button>
       ${group ? `<button data-action="tab:frame" class="${tab === 'frame' ? 'active' : ''}">Frame</button>` : ''}
       ${editable ? `<button data-action="tab:type" class="${tab === 'type' ? 'active' : ''}">Text</button>` : ''}
-    </div>` + (tab === 'layers' ? groupTools() + list() : tab === 'frame' ? canvasFrameInspector(group) : tab === 'type' ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : boardInspector(board)) + recoverCanvasFrameDrafts()
+    </div>` + (tab === 'layers' ? layerControls() + groupTools() + list() : tab === 'pages' ? boardList(board)
+      : tab === 'frame' ? canvasFrameInspector(group) : tab === 'type' ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : publicationInspector(board)) + recoverCanvasFrameDrafts()
   } else if (mode === 'video') {
     left.innerHTML = `<div class="panelhead"><h3>Layers</h3></div>${list()}`
     right.innerHTML = `<div class="tabs">
@@ -22873,7 +23828,8 @@ function scene(art, draft) {
     } else container.append(body)
     return container
   }
-  const nodes = roots.map(render).filter(Boolean)
+  const boardArtwork = mode === 'canvas' && (publicationPage()?.artwork ?? publicationParent()?.artwork)
+  const nodes = (boardArtwork || roots).map(render).filter(Boolean)
   if (defs.childElementCount) nodes.unshift(defs)
   if (drag?.creating && draft) nodes.push(artwork(draft))
   art.replaceChildren(...nodes)
@@ -23198,6 +24154,8 @@ function draw() {
   const layer = drag?.creating ? preview : item && {...item, ...preview,
     ...(pointPath ? {d: pathString(pointPath)} : {})}
   const targets = scene(art, layer)
+  drawPublication(art, board)
+  if (mode === 'video') videoCaptions?.draw(art,board)
   if (mode === 'canvas') canvasFrameTargets = {revision:doc.revision,nodes:targets}
   drawCanvasFrame(art)
   if (grouping && supportsArrange()) {
@@ -23404,6 +24362,18 @@ function updatePngSize() {
   syncImageEncodingControls(output, busy)
   const packageFormat = timelinePackageFormats[output]
   const interchange = Boolean(packageFormat)
+  const burn = $('#video-caption-burn')
+  const captionTracks = video && (movie || output === 'still' || jpeg)
+    ? (doc.captions?.tracks || []).filter(track=>track.enabled) : []
+  const captionKey = JSON.stringify(captionTracks.map(track=>[track.id,track.name]))
+  if (burn.dataset.options !== captionKey) {
+    const selected = burn.value
+    burn.replaceChildren(new Option('Off',''),...captionTracks.map(track=>new Option(track.name,track.id)))
+    if (captionTracks.some(track=>track.id===selected)) burn.value = selected
+    burn.dataset.options = captionKey
+  }
+  $('#video-caption-burn-field').hidden = !captionTracks.length
+  burn.disabled = busy || !captionTracks.length
   for (const id of ['png-artboard', 'png-scale-field', 'png-size']) $('#' + id).hidden = interchange
   $('#otio-scope').hidden = !interchange
   $('#sprite-options').hidden = !sprite
@@ -23628,7 +24598,8 @@ async function downloadPng(event) {
   if (!settings) return
   const {output, label, timed, options, encoding, board, interchange, sheet, lottieMode} = settings
   const movie = output === 'mov'
-  const controller = timed || encoding || interchange ? new AbortController() : null
+  const burnCaptions = $('#video-caption-burn').value
+  const controller = timed || encoding || interchange || burnCaptions ? new AbortController() : null
   const cancel = $('#apng-cancel'), status = $('#png-status')
   const error = $('#png-error'), control = $('#png-download')
   const extension = sheet ? 'sprite-sheet.zip' : lottieMode ? 'lottie.json' : movie ? 'mov' : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
@@ -23656,6 +24627,7 @@ async function downloadPng(event) {
       else params.set('loop', String(options.loop))
     } else if (mode === 'video' && doc.timeline) params.set('frame', String(videoFrame))
     if (solid) params.set('background', hex)
+    if (burnCaptions) params.set('burn_captions',burnCaptions)
   }
   const disabled = new Map()
   error.hidden = status.hidden = true
@@ -24119,6 +25091,9 @@ function update(next) {
   if (prior && prior !== boardId) { zoom = 1; pan = [0, 0]; pen = null }
   updateRoute()
   indexScene()
+  syncPublicationForm()
+  syncStoryEditor()
+  refreshPublicationProof()
   if (photoMaskTarget && !layers.get(photoMaskTarget)?.raster?.mask) photoMaskTarget = null
   syncPhotoStrokeReview()
   smartFormState()
@@ -24848,6 +25823,10 @@ function cliCommands(cli, filePath, shell) {
     const id = activeBoard().id
     return [
       command('boards'),
+      ...(doc.publication ? [
+        command('read-publication','--if-revision',String(doc.revision)),
+        command('export-proof','proof.pdf','--layout','spreads','--if-revision',String(doc.revision)),
+      ] : [command('start-publication','--width-mm','210','--height-mm','297','--if-revision',String(doc.revision))]),
       ...typeExamples,
       command('fit-board', id, ...(savedFitSelection() ? ['--target', '@selection'] : []), '--if-revision', String(doc.revision)),
       command('preview-colors', 'palette.json', '--if-revision', String(doc.revision)),
@@ -24989,7 +25968,11 @@ document.addEventListener('click', async event => {
     $('#workspaces').hidePopover()
     if (value !== mode) changeView(value, activeBoard().id, 'pushState')
     focusControl($('.bar .brand'))
-  } else if (action === 'select-board') changeView(mode, value, 'pushState')
+  } else if (action === 'select-board') {
+    if (mode === 'canvas' && tab === 'pages') tab = 'design'
+    changeView(mode, value, 'pushState')
+  }
+  else if (action.startsWith('publication-')) publicationAction(action,value,control)
   else if (action === 'open-shape-hints' && mode === 'draw' && !busy && !drag && videoHintSpan(displayedLayer())) {
     videoHintsOpen = true
     tab = 'design'

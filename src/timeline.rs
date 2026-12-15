@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
 
+pub(crate) mod captions;
 mod cuts;
 mod keep_area;
 mod lanes;

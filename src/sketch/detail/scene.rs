@@ -73,17 +73,7 @@ impl Scene {
         if let Some(sheet) = &details.sheet {
             sheet.validate()?;
         }
-        let ctx = Context {
-            entities: geometry
-                .iter()
-                .map(|entity| (entity.id.as_str(), entity.geometry))
-                .collect(),
-            dimensions: sketch
-                .dimensions
-                .iter()
-                .map(|dimension| (dimension.id.as_str(), dimension.value_mm))
-                .collect(),
-        };
+        let ctx = Context::new(sketch, geometry);
         let mut blocks = HashMap::new();
         for block in &details.blocks {
             checked_name(&block.spec.name)?;
@@ -218,13 +208,27 @@ impl Scene {
     }
 }
 
-struct Context<'a> {
+pub(in crate::sketch) struct Context<'a> {
     entities: HashMap<&'a str, ResolvedGeometry>,
     dimensions: HashMap<&'a str, f64>,
 }
 
-impl Context<'_> {
-    fn entity(&self, id: &str) -> Result<ResolvedGeometry, String> {
+impl<'a> Context<'a> {
+    pub(in crate::sketch) fn new(sketch: &'a Sketch, geometry: &'a [ResolvedEntity]) -> Self {
+        Self {
+            entities: geometry
+                .iter()
+                .map(|entity| (entity.id.as_str(), entity.geometry))
+                .collect(),
+            dimensions: sketch
+                .dimensions
+                .iter()
+                .map(|dimension| (dimension.id.as_str(), dimension.value_mm))
+                .collect(),
+        }
+    }
+
+    pub(in crate::sketch) fn entity(&self, id: &str) -> Result<ResolvedGeometry, String> {
         self.entities
             .get(id)
             .copied()
@@ -243,7 +247,7 @@ impl Context<'_> {
         })
     }
 
-    fn position(&self, value: &Position) -> Result<Point, String> {
+    pub(in crate::sketch) fn position(&self, value: &Position) -> Result<Point, String> {
         match value {
             Position::XY([x, y]) => Ok([self.measure(x)?, self.measure(y)?]),
             Position::Snap(reference) => {

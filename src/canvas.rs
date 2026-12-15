@@ -1,3 +1,6 @@
+pub(crate) mod publication;
+pub(crate) mod stories;
+
 use std::{fs, path::Path};
 
 use liris::{Artboard, Snapshot};
@@ -80,12 +83,15 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
             );
         }
     };
+    if let Some(board) = board {
+        stories::warn_overset(&snapshot.document, board)?;
+    }
     if target == "-" {
         let svg = match board {
             Some(id) => snapshot.document.svg_for_board(id)?,
             None => snapshot.document.svg()?,
         };
-        println!("{svg}");
+        crate::write_stdout_line(svg)?;
         return Ok(None);
     }
     let path = Path::new(target);
@@ -104,6 +110,16 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
 fn export_range(snapshot: &Snapshot, target: &str, range: &str) -> Result<Value> {
     let boards = snapshot.document.artboards();
     let ordinals = board_ordinals(range, boards.len())?;
+    for ordinal in &ordinals {
+        if snapshot
+            .document
+            .publication_page_overset(&boards[*ordinal - 1].id)?
+            .is_some()
+        {
+            stories::warn_overset(&snapshot.document, &boards[*ordinal - 1].id)?;
+            break;
+        }
+    }
     let directory = Path::new(target);
     fs::create_dir(directory)
         .map_err(|error| format!("Cannot create {}: {error}", directory.display()))?;

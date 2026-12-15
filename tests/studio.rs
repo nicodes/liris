@@ -11149,3 +11149,333 @@ fn studio_mixer_revision_and_audio_download_match_cli_replay() {
         base["tracks"]
     );
 }
+
+#[test]
+fn studio_canvas_publication_preview_and_proof_share_guarded_edits() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let edit = |revision, edit: Value| {
+        studio.post(
+            "/apply",
+            json!({"revision":revision,"changes":[{"op":"publication","edit":edit}]}),
+        )
+    };
+    edit(0, json!({"action":"start","width_mm":100,"height_mm":120})).assert_status(200);
+    let state = studio.get("/state").json();
+    let parent = &state["publication"]["parents"][0]["board"];
+    let x = parent["x"].as_f64().unwrap() + 10.0;
+    let y = parent["y"].as_f64().unwrap() + 10.0;
+    studio.post("/apply",json!({"revision":1,"changes":[{"op":"create","kind":"rectangle","id":"mark","x":x,"y":y,"width":18,"height":14,"fill":"#225た"}]}))
+        .assert_status(422);
+    studio.post("/apply",json!({"revision":1,"changes":[{"op":"create","kind":"rectangle","id":"mark","x":x,"y":y,"width":18,"height":14,"fill":"#225587"}]}))
+        .assert_status(200);
+    studio
+        .get("/publication-overlay.svg?board=page-1")
+        .assert_status(400);
+    studio
+        .get("/publication-overlay.svg?revision=1&board=page-1")
+        .assert_status(409);
+    studio
+        .get("/publication-overlay.svg?revision=2&board=page-1&board=parent-a")
+        .assert_status(400);
+    let overlay = studio.get("/publication-overlay.svg?revision=2&board=page-1");
+    overlay.assert_status(200);
+    assert!(String::from_utf8(overlay.body).unwrap().contains("#225587"));
+    studio
+        .get("/export.png?revision=2&board=page-1")
+        .assert_status(200);
+    edit(
+        2,
+        json!({"action":"override_item","page":"page-1","source":"mark"}),
+    )
+    .assert_status(200);
+    let overlay = studio.get("/publication-overlay.svg?revision=3&board=page-1");
+    assert!(!String::from_utf8(overlay.body).unwrap().contains("#225587"));
+    studio
+        .get("/publication-proof.pdf?revision=2")
+        .assert_status(409);
+    studio
+        .get("/publication-proof.pdf?revision=3&scale=4")
+        .assert_status(400);
+    studio
+        .get("/publication-proof.pdf?revision=3&path=elsewhere")
+        .assert_status(400);
+    let proof = studio.get("/publication-proof.pdf?revision=3&layout=spreads&scale=1");
+    proof.assert_status(200);
+    assert!(proof.headers.contains("content-type: application/pdf"));
+    assert!(proof.headers.contains("content-disposition: attachment;"));
+    assert!(proof.body.starts_with(b"%PDF-1.7"));
+    assert_eq!(studio.get("/state").json()["revision"], 3);
+
+    let pixels = support::clone_png_row(&[[19, 80, 103, 255]; 3]);
+    studio.raw(
+        &format!(
+            "POST /place-smart?revision=3&id=badge&x={x}&y={y} HTTP/1.1\r\nHost: {}\r\nOrigin: http://{}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+            studio.authority, studio.authority, pixels.len(),
+        ),
+        &pixels,
+    ).assert_status(200);
+    let overlay = studio.get("/publication-overlay.svg?revision=4&board=page-1");
+    overlay.assert_status(200);
+    assert!(
+        String::from_utf8(overlay.body)
+            .unwrap()
+            .contains("data:image/png")
+    );
+    studio
+        .get("/publication-proof.pdf?revision=4")
+        .assert_status(200);
+    studio
+        .get("/smart-project.json?revision=4&id=badge")
+        .assert_status(200);
+}
+
+#[test]
+fn studio_video_captions_guard_sidecar_overlay_and_burned_exports() {
+    let ws = Workspace::new();
+    ws.new_project("main.json");
+    let studio = ws.serve(&["main.json"]);
+    studio.get("/video-captions.js").assert_status(200);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"set_timeline","fps":24,"frames":12},
+        {"op":"add_board","id":"crop","name":"Crop","x":8,"y":4,"width":40,"height":24},
+        {"op":"import_captions","track":"en","name":"English","format":"srt","source":"1\n00:00:00,042 --> 00:00:00,125\nCrête\n"}
+    ]})).assert_status(200);
+    studio.get("/captions").assert_status(400);
+    studio.get("/captions?revision=0").assert_status(409);
+    let snapshot = studio.get("/captions?revision=1").json();
+    assert_eq!(snapshot["tracks"][0]["cues"][0]["start"], 1);
+    assert_eq!(snapshot["tracks"][0]["cues"][0]["end"], 3);
+    studio
+        .get("/caption-overlay?track=en&revision=0&frame=1")
+        .assert_status(409);
+    let overlay = studio
+        .get("/caption-overlay?track=en&revision=1&frame=1&board=crop")
+        .json();
+    assert_eq!(overlay["layers"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        studio
+            .get("/caption-overlay?track=en&revision=1&frame=3")
+            .json()["layers"],
+        json!([])
+    );
+    assert!(
+        String::from_utf8(studio.get("/export.vtt?track=en&revision=1").body)
+            .unwrap()
+            .contains("00:00:00.042 --> 00:00:00.125\nCrête")
+    );
+    studio
+        .get("/export.png?frame=1&burn_captions=en")
+        .assert_status(400);
+    studio
+        .get("/export.png?frame=1&revision=0&burn_captions=en")
+        .assert_status(409);
+    let burned = studio.get("/export.png?frame=1&revision=1&board=crop&burn_captions=en");
+    burned.assert_status(200);
+    assert_ne!(
+        burned.body,
+        studio.get("/export.png?frame=1&revision=1&board=crop").body
+    );
+    let cli = ws
+        .liris()
+        .args([
+            "video",
+            "render",
+            "main.json",
+            "-",
+            "--frame",
+            "1",
+            "--board",
+            "crop",
+            "--burn-captions",
+            "en",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(burned.body, cli.stdout);
+    studio
+        .get("/export.mov?revision=1&from=0&to=3&burn_captions=en")
+        .assert_status(200);
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    studio.get("/captions?revision=2").assert_status(422);
+    studio
+        .post("/redo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/captions?revision=3").json()["tracks"],
+        snapshot["tracks"]
+    );
+}
+
+#[test]
+fn sketch_dxf_upload_and_export_require_current_revisions_and_explicit_losses() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--port", "0"]);
+    let drawing = b"0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n10\n3\n20\n5\n40\n1\n0\nENDSEC\n0\nEOF\n";
+    let upload = |path: &str| {
+        studio.raw(
+        &format!("POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/dxf\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority,drawing.len()),
+        drawing,
+    )
+    };
+    upload("/preview-sketch.dxf").assert_status(400);
+    upload("/preview-sketch.dxf?revision=1").assert_status(409);
+    let preview = upload("/preview-sketch.dxf?revision=0");
+    preview.assert_status(200);
+    assert_eq!(preview.json()["requires_allow_loss"], true);
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+    assert!(studio.get("/state").json().get("sketch").is_none());
+    upload("/import-sketch.dxf?revision=0").assert_status(422);
+    upload("/import-sketch.dxf?revision=0&allow_loss=true").assert_status(200);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+    studio.get("/sketch.dxf").assert_status(400);
+    studio.get("/sketch.dxf?revision=0").assert_status(409);
+    studio.get("/sketch-dxf.json?revision=1").assert_status(200);
+    let exported = studio.get("/sketch.dxf?revision=1");
+    exported.assert_status(200);
+    assert!(
+        exported
+            .headers
+            .to_ascii_lowercase()
+            .contains("content-type: application/dxf")
+    );
+    assert_eq!(
+        liris::SketchDxfImport::read(&exported.body)
+            .unwrap()
+            .report()["entities"],
+        1
+    );
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    assert!(studio.get("/state").json().get("sketch").is_none());
+}
+
+#[test]
+fn studio_canvas_story_overlay_and_overset_proof_are_revision_guarded() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let edit = |revision, changes: Vec<Value>| {
+        studio.post("/apply", json!({"revision":revision,"changes":changes}))
+    };
+    edit(
+        0,
+        vec![json!({"op":"publication","edit":{"action":"start","width_mm":100,"height_mm":120}})],
+    )
+    .assert_status(200);
+    edit(1,vec![
+        json!({"op":"story","edit":{"action":"add_story","id":"essay","name":"Essay","text":"Morning light; evening skies."}}),
+        json!({"op":"story","edit":{"action":"add_frame","id":"small","name":"First","page":"page-1","story":"essay","rect":{"x_mm":10,"y_mm":10,"width_mm":40,"height_mm":6}}}),
+    ]).assert_status(200);
+    let state = studio.get("/state").json();
+    assert!(
+        state["publication"]["story"]["overset"]["characters"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    studio
+        .get("/publication-story.svg?board=page-1")
+        .assert_status(400);
+    studio
+        .get("/publication-story.svg?revision=1&board=page-1")
+        .assert_status(409);
+    studio
+        .get("/publication-story.svg?revision=2&board=parent-a")
+        .assert_status(422);
+    let text = studio.get("/publication-story.svg?revision=2&board=page-1");
+    text.assert_status(200);
+    assert!(text.headers.contains("x-liris-overset-characters:"));
+    let page = studio.get("/publication-page.png?revision=2&board=page-1");
+    page.assert_status(200);
+    assert!(page.headers.contains("content-type: image/png"));
+    assert!(page.headers.contains("x-liris-overset-characters:"));
+    assert!(
+        String::from_utf8(text.body)
+            .unwrap()
+            .contains("publication-story-line-")
+    );
+    studio
+        .get("/publication-proof.pdf?revision=2&scale=1")
+        .assert_status(422);
+    studio
+        .get("/publication-proof.pdf?revision=2&scale=1&allow_overset=true")
+        .assert_status(200);
+    studio
+        .get("/publication-overlay.svg?revision=2&board=page-1&allow_overset=true")
+        .assert_status(400);
+    edit(
+        1,
+        vec![json!({"op":"story","edit":{"action":"set_story","id":"essay","text":"Stale"}})],
+    )
+    .assert_status(409);
+    assert_eq!(
+        studio.get("/state").json()["publication"]["story"]["stories"][0]["text"],
+        "Morning light; evening skies."
+    );
+}
+
+#[test]
+fn studio_canvas_story_publication_preview_renders_smart_objects_without_unblocking_svg() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"publication","edit":{
+                "action":"start","width_mm":100,"height_mm":120
+            }}]}),
+        )
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    let board = &state["publication"]["pages"][0]["board"];
+    let x = board["x"].as_f64().unwrap() + 20.0;
+    let y = board["y"].as_f64().unwrap() + 12.0;
+    let png = support::clone_png_row(&[[27, 169, 79, 255]; 10]);
+    studio.raw(&format!(
+        "POST /place-smart?id=art&revision=1&x={x}&y={y} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/octet-stream\r\nContent-Length: {1}\r\n\r\n",
+        studio.authority,png.len(),
+    ),&png).assert_status(200);
+    studio
+        .get("/publication-page.png?revision=2&board=main")
+        .assert_status(422);
+    studio
+        .get("/publication-page.png?revision=2&board=parent-a")
+        .assert_status(422);
+    studio
+        .get("/publication-page.png?revision=2&board=page-1&scale=8")
+        .assert_status(400);
+    let preview = studio.get("/publication-page.png?revision=2&board=page-1");
+    preview.assert_status(200);
+    let image = resvg::tiny_skia::Pixmap::decode_png(&preview.body).unwrap();
+    let inside = image.pixel(22, 12).unwrap();
+    assert!(inside.green() > 120 && inside.red() < 65);
+    let white = image.pixel(0, 0).unwrap();
+    assert_eq!(
+        [white.red(), white.green(), white.blue(), white.alpha()],
+        [255, 255, 255, 255]
+    );
+
+    let svg = studio.get("/export.svg?board=page-1");
+    assert_ne!(svg.status, 200);
+    assert!(
+        svg.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("Smart Objects")
+    );
+}

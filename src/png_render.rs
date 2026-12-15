@@ -192,6 +192,9 @@ impl Document {
         scale: u32,
         background: Option<&str>,
     ) -> Result<Vec<u8>, String> {
+        if let Some(document) = self.publication_projection(board)? {
+            return document.render_png(board, scale, background);
+        }
         let plan = PngPlan::new(self, board, scale, background)?;
         encode_png(plan.width, plan.height, plan.render_pixels(self, None)?)
     }

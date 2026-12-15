@@ -120,6 +120,8 @@ fn validate_source(document: &Document) -> Result<(), String> {
         || document.docs.is_some()
         || document.sculpt.is_some()
         || document.sketch.is_some()
+        || document.publication.is_some()
+        || document.captions.is_some()
     {
         return Err(
             "Smart Object contents must be a still image or layered artwork project".into(),
