@@ -10,7 +10,7 @@ use super::{
     valid_layer_id,
 };
 
-mod parser;
+pub(super) mod parser;
 
 /// Maximum accepted Standard MIDI input size.
 pub const MIDI_IMPORT_MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -274,6 +274,7 @@ impl Document {
                 name: pattern.name,
                 bars: pattern.bars,
                 notes: pattern.notes,
+                take_ticks: None,
             });
             sequence.placements.push(Placement {
                 id: id.clone(),

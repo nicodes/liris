@@ -64,6 +64,16 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a physical-size Sketch SVG without replacing an existing file.
+    pub fn write_sketch_svg(&self, path: &Path) -> Result<usize, ProjectError> {
+        let svg = self
+            .document
+            .export_sketch_svg()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, svg.as_bytes(), false)?;
+        Ok(svg.len())
+    }
+
     /// Writes an OpenRaster export without replacing an existing file.
     pub fn write_ora(&self, path: &Path) -> Result<usize, ProjectError> {
         if optional_metadata(path)?.is_some() {
@@ -891,6 +901,7 @@ pub enum ProjectEdit {
     PlaceMov(Box<MovPlacement>),
     PlaceWav(WavPlacement),
     PlaceMidi(MidiImport, String, u32),
+    RecordMidi(crate::MidiRecording),
     PlaceObj(ObjPlacement),
     PlaceGlb(GlbPlacement),
     SetTexture(TexturePlacement),
@@ -901,6 +912,34 @@ pub enum ProjectEdit {
 }
 
 impl ProjectEdit {
+    /// Normalizes raw PCM into a clip using the project clock captured before recording.
+    pub fn record_pcm(
+        document: &Document,
+        input: crate::PcmCapture,
+        bytes: &[u8],
+        id: &str,
+        start: u32,
+    ) -> Result<Self, ProjectError> {
+        input
+            .placement(document, bytes, id, start)
+            .map(Self::PlaceWav)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares editable notes from a stopped MIDI take at an absolute sample frame.
+    pub fn record_midi(
+        document: &Document,
+        capture: crate::MidiCapture,
+        id: &str,
+        start: u32,
+        track: u32,
+    ) -> Result<Self, ProjectError> {
+        document
+            .prepare_midi_take(id, capture, start, track)
+            .map(Self::RecordMidi)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
     /// Parses a CSV or TSV sheet to append in one project revision.
     pub fn import_sheet(
         bytes: &[u8],
@@ -1190,6 +1229,46 @@ impl StoredProjectData {
 }
 
 impl ProjectFile {
+    /// The project path used by this handle.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Keeps a completed stdin take after a stale revision in a new private
+    /// directory beside the project, without touching the project file.
+    pub fn preserve_recording(
+        &self,
+        name: &str,
+        samples: &[u8],
+        metadata: &[u8],
+    ) -> Result<PathBuf, ProjectError> {
+        if !matches!(name, "take.pcm" | "take.ndjson") {
+            return Err(ProjectError::InvalidPath(
+                "Unknown recording recovery filename",
+            ));
+        }
+        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
+        for index in 1..=128 {
+            let path = parent.join(format!(
+                ".liris-recording-recovery-{}-{index}",
+                std::process::id()
+            ));
+            match SequenceDirectory::create(&path) {
+                Ok(mut directory) => {
+                    directory.write_output(name, samples)?;
+                    directory.write_output("capture.json", metadata)?;
+                    directory.completed = true;
+                }
+                Err(ProjectError::AlreadyExists(_)) => continue,
+                Err(error) => return Err(error),
+            }
+            return Ok(path);
+        }
+        Err(ProjectError::InvalidPath(
+            "Cannot reserve a recording recovery directory",
+        ))
+    }
+
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
     }
@@ -1312,6 +1391,16 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_midi(import, &id, start)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::RecordMidi(take) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_midi_take(take)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past
@@ -1830,12 +1919,16 @@ impl<'a> SequenceDirectory<'a> {
     }
 
     fn write_frame(&mut self, frame: u32, bytes: &[u8]) -> Result<(), ProjectError> {
+        self.write_output(&format!("frame_{:05}.png", frame + 1), bytes)
+    }
+
+    fn write_output(&mut self, name: &str, bytes: &[u8]) -> Result<(), ProjectError> {
         if !self.is_current() {
             return Err(ProjectError::InvalidPath(
                 "Sequence directory changed during export",
             ));
         }
-        let path = self.path.join(format!("frame_{:05}.png", frame + 1));
+        let path = self.path.join(name);
         let identity = store_tracked(&path, bytes, false)?;
         self.files.push((path, identity));
         Ok(())

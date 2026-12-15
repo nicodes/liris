@@ -9,10 +9,12 @@ use crate::{present, valid_layer_id};
 
 mod midi;
 mod midi_import;
+mod recording;
 pub use midi::{MIDI_MAX_BYTES, MidiDrums, MidiOptions, MidiSplit, MidiTiming};
 pub use midi_import::{
     MIDI_IMPORT_MAX_BYTES, MidiImport, MidiImportGroup, MidiImportSummary, MidiSplitMode,
 };
+pub use recording::{MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MidiCapture, MidiRecording};
 mod synth;
 use synth::Event;
 pub(super) use synth::PatternMixer;
@@ -74,11 +76,14 @@ struct Pattern {
     name: String,
     bars: u32,
     notes: Vec<Note>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    take_ticks: Option<u32>,
 }
 
 impl Pattern {
     fn ticks(&self) -> u32 {
-        self.bars * SEQUENCE_TICKS_PER_BAR
+        self.take_ticks
+            .unwrap_or(self.bars * SEQUENCE_TICKS_PER_BAR)
     }
 }
 
@@ -198,6 +203,11 @@ pub(crate) enum SequenceEdit {
     RemovePlacement {
         id: String,
     },
+    SplitPlacement {
+        id: String,
+        new_id: String,
+        at: u32,
+    },
 }
 
 struct ScheduledNote<'a> {
@@ -263,6 +273,7 @@ impl Sequence {
                     id,
                     bars: bars.unwrap_or(1),
                     notes: Vec::new(),
+                    take_ticks: None,
                 });
             }
             SequenceEdit::SetPattern { id, name, bars } => {
@@ -275,6 +286,9 @@ impl Sequence {
                     pattern.name = name;
                 }
                 if let Some(bars) = bars {
+                    if pattern.take_ticks.is_some() && bars != pattern.bars {
+                        pattern.take_ticks = bars.checked_mul(SEQUENCE_TICKS_PER_BAR);
+                    }
                     pattern.bars = bars;
                 }
             }
@@ -407,6 +421,9 @@ impl Sequence {
                 let index = self.placement_index(&id)?;
                 self.placements.remove(index);
             }
+            SequenceEdit::SplitPlacement { id, new_id, at } => {
+                self.split_take(&id, new_id, at)?;
+            }
         }
         Ok(())
     }
@@ -448,7 +465,7 @@ impl Sequence {
         visit: &mut impl FnMut(ScheduledNote<'_>) -> Result<(), String>,
     ) -> Result<(), String> {
         for note in pattern.notes.iter().filter(|note| note.velocity > 0.0) {
-            let delay = if swung && note.start % 48 == 24 {
+            let delay = if swung && pattern.take_ticks.is_none() && note.start % 48 == 24 {
                 (self.swing * 8.0).round() as u32
             } else {
                 0
@@ -533,6 +550,11 @@ impl Sequence {
             }
             if !(1..=SEQUENCE_MAX_BARS).contains(&pattern.bars) {
                 return Err(format!("pattern bars must be 1 to {SEQUENCE_MAX_BARS}"));
+            }
+            if pattern.take_ticks.is_some_and(|ticks| {
+                ticks == 0 || ticks.div_ceil(SEQUENCE_TICKS_PER_BAR) != pattern.bars
+            }) {
+                return Err("MIDI take duration must fit its displayed bars".into());
             }
             note_count += pattern.notes.len();
             if note_count > SEQUENCE_MAX_NOTES {
@@ -837,6 +859,7 @@ mod tests {
             name: "Song".into(),
             bars: 1,
             notes,
+            take_ticks: None,
         });
         assert!(
             sequence

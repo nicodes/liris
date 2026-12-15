@@ -20,6 +20,8 @@ pub use grid::{
     GRID_MAX_TABLE_HEADER_BYTES, GRID_MAX_TABLE_NAME_BYTES, GRID_MAX_TABLES, GRID_TABLE_STYLES,
 };
 mod inline;
+mod review;
+pub(crate) use review::{AddComment, DecideReview, ProposeParagraph, ReplyComment};
 mod slides;
 pub use docx::DOCX_IMPORT_MAX_BYTES;
 use inline::{
@@ -46,6 +48,8 @@ const MAX_PARAGRAPH_BYTES: usize = 64 * 1024;
 #[serde(deny_unknown_fields)]
 pub(super) struct Docs {
     paragraphs: Vec<Paragraph>,
+    #[serde(default, skip_serializing_if = "review::Review::is_empty")]
+    review: review::Review,
     #[serde(
         default,
         deserialize_with = "grid::deserialize_sheets",
@@ -81,7 +85,7 @@ struct Paragraph {
     page_break_after: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum ParagraphStyle {
     #[default]
@@ -134,6 +138,32 @@ fn runs_limit() -> String {
 }
 
 impl Paragraph {
+    fn apply_patch(
+        &mut self,
+        text: Option<String>,
+        style: Option<ParagraphStyle>,
+        runs: Option<Vec<Run>>,
+    ) -> Result<(), String> {
+        if text.is_none() && style.is_none() && runs.is_none() {
+            return Err("paragraph edit requires text, style or runs".into());
+        }
+        if let Some(text) = text {
+            validate_text(&text)?;
+            if runs.is_none() {
+                self.runs = preserve_runs(&self.text, &text, &self.runs);
+            }
+            self.text = text;
+        }
+        if let Some(runs) = runs {
+            self.runs = canonicalize(runs)?;
+        }
+        self.validate_runs()?;
+        if let Some(style) = style {
+            self.style = style;
+        }
+        Ok(())
+    }
+
     fn validate_runs(&self) -> Result<(), String> {
         check_limit(&self.runs)?;
         if self
@@ -188,6 +218,7 @@ impl Docs {
                 return Err(format!("duplicate paragraph ID {:?}", paragraph.id));
             }
         }
+        self.review.validate(&self.paragraphs)?;
         if let Some(deck) = &self.deck {
             deck.validate()?;
         }
@@ -341,24 +372,12 @@ impl Document {
     ) -> Result<(), String> {
         let docs = self.docs_mut()?;
         let index = docs.index(id)?;
-        if text.is_none() && style.is_none() && runs.is_none() {
-            return Err("set_paragraph requires text, style or runs".into());
-        }
-        let paragraph = &mut docs.paragraphs[index];
-        if let Some(text) = text {
-            validate_text(&text)?;
-            if runs.is_none() {
-                paragraph.runs = preserve_runs(&paragraph.text, &text, &paragraph.runs);
-            }
-            paragraph.text = text;
-        }
-        if let Some(runs) = runs {
-            paragraph.runs = canonicalize(runs)?;
-        }
-        paragraph.validate_runs()?;
-        if let Some(style) = style {
-            paragraph.style = style;
-        }
+        docs.review.require_editable(id)?;
+        let mut paragraph = docs.paragraphs[index].clone();
+        paragraph.apply_patch(text, style, runs)?;
+        docs.review
+            .rebase_comments(id, &docs.paragraphs[index].text, &paragraph.text);
+        docs.paragraphs[index] = paragraph;
         Ok(())
     }
 
@@ -372,6 +391,7 @@ impl Document {
     ) -> Result<(), String> {
         let docs = self.docs_mut()?;
         let index = docs.index(id)?;
+        docs.review.require_editable(id)?;
         let paragraph = &mut docs.paragraphs[index];
         if start >= end || end > paragraph.text.chars().count() {
             return Err(
@@ -392,6 +412,8 @@ impl Document {
     pub(super) fn remove_paragraph(&mut self, id: &str) -> Result<(), String> {
         let docs = self.docs_mut()?;
         let index = docs.index(id)?;
+        docs.review.require_editable(id)?;
+        docs.review.detach_comments(id);
         docs.paragraphs.remove(index);
         Ok(())
     }

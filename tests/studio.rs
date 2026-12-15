@@ -263,6 +263,71 @@ impl Reply {
 }
 
 #[test]
+fn studio_sculpt_drafting_shares_atomic_constraints_with_the_cli() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    assert!(studio.get("/state").json().get("sketch").is_none());
+    studio.get("/cad.js").assert_status(200);
+    studio.get("/sketch.svg?revision=0").assert_status(422);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"edit_sketch","edit":{"action":"init","unit":"cm"}},
+        {"op":"edit_sketch","edit":{"action":"add_dimension","id":"span","value":8}},
+        {"op":"edit_sketch","edit":{"action":"add_entity","id":"beam","layer":"drawing",
+            "geometry":{"kind":"line","from":[0,0],"to":[{"dimension":"span"},0]}}},
+        {"op":"edit_sketch","edit":{"action":"add_layer","id":"bores","name":"Install & mounts"}},
+        {"op":"edit_sketch","edit":{"action":"add_entity","id":"bore","layer":"bores",
+            "geometry":{"kind":"circle","center":{"entity":"beam","feature":"end","offset":[-0.8,0.8]},"radius":0.3}}}
+    ]})).assert_status(200);
+    let before = studio.get("/state").json();
+    assert_eq!(
+        before["sketch"]["resolved"][1]["geometry"]["center"],
+        json!([72.0, 8.0])
+    );
+    let change =
+        json!({"op":"edit_sketch","edit":{"action":"set_dimension","id":"span","value":9.6}});
+    studio
+        .post("/apply", json!({"revision":0,"changes":[change]}))
+        .assert_status(409);
+    assert_eq!(studio.get("/state").json(), before);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[change]}))
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(
+        state["sketch"]["resolved"][1]["geometry"]["center"],
+        json!([88.0, 8.0])
+    );
+    studio.get("/sketch.svg?revision=1").assert_status(409);
+    studio.get("/sketch.svg").assert_status(400);
+    let output = studio.get("/sketch.svg?revision=2");
+    output.assert_status(200);
+    assert!(output.headers.contains("filename=\"main-sketch.svg\""));
+    let cli = workspace
+        .liris()
+        .args([
+            "sculpt",
+            "export-sketch",
+            "main.json",
+            "-",
+            "--if-revision",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(output.body, cli.stdout);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["sketch"], before["sketch"]);
+}
+
+#[test]
 fn response_reader_requires_complete_http_framing_before_reset() {
     struct Reset;
     impl Read for Reset {
@@ -10829,4 +10894,114 @@ fn studio_slide_images_zip_matches_cli_and_pins_revision() {
     );
     assert_eq!(cli.stdout, response.body);
     assert_eq!(fs::read(&studio.project).unwrap(), saved);
+}
+
+#[test]
+fn studio_docs_review_uses_shared_guarded_revisions_and_undo() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_paragraph","id":"story","text":"A calm pond."},
+        {"op":"add_comment","id":"comment-1","paragraph":"story","author":"Mira","start":7,"end":11,"text":"Retain this wording."}
+    ]})).assert_status(200);
+    studio.post("/apply", json!({"revision":1,"changes":[
+        {"op":"propose_paragraph","id":"proposal-1","paragraph":"story","author":"Mira","text":"The calm pond."}
+    ]})).assert_status(200);
+    let pending = studio.get("/state").json();
+    assert_eq!(pending["docs"]["paragraphs"][0]["text"], "A calm pond.");
+    assert_eq!(pending["docs"]["review"]["changes"][0]["id"], "proposal-1");
+    let decide = |revision| {
+        studio.post(
+            "/apply",
+            json!({"revision":revision,"changes":[
+                {"op":"decide_review","id":"proposal-1","decision":"accept"}
+            ]}),
+        )
+    };
+    decide(1).assert_status(409);
+    assert_eq!(studio.get("/state").json(), pending);
+    decide(2).assert_status(200);
+    let accepted = studio.get("/state").json();
+    assert_eq!(accepted["docs"]["paragraphs"][0]["text"], "The calm pond.");
+    assert_eq!(
+        accepted["docs"]["review"]["comments"][0]["anchor"]["start"],
+        9
+    );
+    assert!(accepted["docs"]["review"]["changes"].is_null());
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    let undo = studio.get("/state").json();
+    assert_eq!(undo["docs"], pending["docs"]);
+}
+
+#[test]
+fn studio_recording_routes_audition_and_commit_simulated_takes_with_revision_guards() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let upload = |path: &str, media: &str, body: &[u8]| {
+        studio.raw(
+            &format!("POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nContent-Length: {1}\r\n\r\n",
+                studio.authority, body.len()), body
+        )
+    };
+    let samples = [0.25_f32, -0.5, 0.125, 0.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let pcm = "/record-pcm?revision=0&id=mic&start=240&sample-rate=48000&channels=1&format=f32le";
+    upload(pcm, "audio/wav", &samples).assert_status(400);
+    upload(pcm, "application/octet-stream", &samples[1..]).assert_status(422);
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+    upload(pcm, "application/octet-stream", &samples).assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(state["audio"]["clips"][0]["start"], 240);
+    assert_eq!(state["audio"]["clips"][0]["length"], 4);
+    assert_eq!(state["audio"]["clips"][0]["bit_depth"], "32f");
+
+    let midi = br#"{"type":"message","frame":0,"data":[144,60,120]}
+{"type":"message","frame":12000,"data":[128,60,0]}
+{"type":"message","frame":12000,"data":[144,64,100]}
+{"type":"stop","frame":24000}
+"#;
+    let preview = upload(
+        "/preview-record-midi?revision=1&id=phrase&start=0",
+        "application/x-ndjson",
+        midi,
+    );
+    preview.assert_status(200);
+    assert_eq!(&preview.body[..4], b"RIFF");
+    assert_eq!(studio.get("/state").json(), state);
+    let path = "/record-midi?revision=1&id=phrase&start=48000&track=4";
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"set_clip","id":"mic","gain_db":-3}]}),
+        )
+        .assert_status(200);
+    upload(path, "application/x-ndjson", midi).assert_status(409);
+    assert!(studio.get("/state").json()["audio"]["sequence"].is_null());
+    upload(
+        &path.replace("revision=1", "revision=2"),
+        "application/x-ndjson",
+        midi,
+    )
+    .assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(state["revision"], 3);
+    assert_eq!(state["audio"]["sequence"]["placements"][0]["start"], 192);
+    assert_eq!(state["audio"]["sequence"]["placements"][0]["track"], 4);
+    assert_eq!(state["audio"]["sequence"]["patterns"][0]["take_ticks"], 96);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert!(studio.get("/state").json()["audio"]["sequence"].is_null());
+    studio
+        .post("/redo", json!({"revision":4}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["audio"], state["audio"]);
+    studio.get("/audio-recording.js").assert_status(200);
+    studio.get("/audio-capture-worklet.js").assert_status(200);
 }

@@ -52,6 +52,9 @@ pub use prototype::{
 mod raster;
 pub use raster::{MASK_FEATHER_MAX, PHOTO_REPAIR_METHODS};
 mod sculpt;
+mod sketch;
+pub use sketch::SketchUnit;
+use sketch::{Sketch, SketchEdit};
 mod stroke_style;
 mod svg_import;
 pub use stroke_style::MAX_STROKE_DASHES;
@@ -69,12 +72,15 @@ pub use artboards::Artboard;
 use artboards::BoardPatch;
 pub use audio::{
     AIFF_IMPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB,
-    FLAC_IMPORT_MAX_BYTES, MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES, MidiDrums, MidiImport,
-    MidiImportGroup, MidiImportSummary, MidiOptions, MidiSplit, MidiSplitMode, MidiTiming,
-    SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS,
-    SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS,
-    SEQUENCE_TICKS_PER_BAR, SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES,
-    StemsGroup, StemsOptions, WAV_IMPORT_MAX_BYTES, WavDepth,
+    FLAC_IMPORT_MAX_BYTES, MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES,
+    MIDI_MAX_BYTES, MidiCapture, MidiDrums, MidiImport, MidiImportGroup, MidiImportSummary,
+    MidiOptions, MidiRecording, MidiSplit, MidiSplitMode, MidiTiming, PCM_CAPTURE_FORMATS,
+    PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE, PCM_CAPTURE_MIN_RATE, PcmCapture,
+    RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES,
+    SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES,
+    SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
+    SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, StemsGroup, StemsOptions,
+    WAV_IMPORT_MAX_BYTES, WavDepth,
 };
 use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
@@ -159,6 +165,7 @@ pub struct Document {
     audio_assets: WavePool,
     docs: Option<Docs>,
     sculpt: Option<Sculpt>,
+    sketch: Option<Arc<Sketch>>,
     mesh_assets: MeshPool,
     font_assets: FontPool,
     raw_assets: raster::RawPool,
@@ -201,6 +208,8 @@ struct DocumentData {
     docs: Option<Docs>,
     #[serde(default, deserialize_with = "present")]
     sculpt: Option<Sculpt>,
+    #[serde(default, deserialize_with = "present")]
+    sketch: Option<Sketch>,
     #[serde(default)]
     mesh_assets: Vec<MeshRecord>,
     #[serde(default)]
@@ -284,6 +293,7 @@ impl DocumentData {
             audio_assets,
             docs: data.docs,
             sculpt: data.sculpt,
+            sketch: data.sketch.map(Arc::new),
             mesh_assets,
             font_assets,
             raw_assets,
@@ -334,6 +344,8 @@ struct DocumentView<'a> {
     docs: Option<&'a Docs>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sculpt: Option<&'a Sculpt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sketch: Option<&'a Sketch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mesh_assets: Option<&'a MeshPool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -469,6 +481,9 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    EditSketch {
+        edit: SketchEdit,
+    },
     AddFontCollection(AddFontCollection),
     SetFontCollection(SetFontCollection),
     RemoveFontCollection {
@@ -715,6 +730,14 @@ enum Change {
         strike: Option<bool>,
         #[serde(default, deserialize_with = "present")]
         clear: Option<bool>,
+    },
+    ProposeParagraph(docs::ProposeParagraph),
+    DecideReview(docs::DecideReview),
+    AddComment(docs::AddComment),
+    ReplyComment(docs::ReplyComment),
+    ResolveComment {
+        id: String,
+        resolved: bool,
     },
     RemoveParagraph {
         id: String,
@@ -1100,6 +1123,7 @@ impl Change {
                     | "remove_note"
                     | "place_pattern"
                     | "set_placement"
+                    | "split_placement"
                     | "remove_placement"
             )
         ) {
@@ -1212,6 +1236,11 @@ impl Change {
             | Self::AddParagraph { .. }
             | Self::SetParagraph { .. }
             | Self::FormatText { .. }
+            | Self::ProposeParagraph(_)
+            | Self::DecideReview(_)
+            | Self::AddComment(_)
+            | Self::ReplyComment(_)
+            | Self::ResolveComment { .. }
             | Self::RemoveParagraph { .. }
             | Self::MoveParagraph { .. }
             | Self::AddSlide { .. }
@@ -1261,7 +1290,8 @@ impl Change {
             | Self::RenameColorMode { .. }
             | Self::RemoveColorMode { .. }
             | Self::ImportColors { .. }
-            | Self::UseColorMode { .. } => None,
+            | Self::UseColorMode { .. }
+            | Self::EditSketch { .. } => None,
         }
     }
 }
@@ -1322,6 +1352,7 @@ impl Document {
             audio_assets: Vec::new(),
             docs: None,
             sculpt: None,
+            sketch: None,
             mesh_assets: Vec::new(),
             font_assets: Vec::new(),
             raw_assets: Vec::new(),
@@ -1452,6 +1483,7 @@ impl Document {
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
         candidate.validate_timeline()?;
+        self.validate_sketch_edit(&candidate)?;
         candidate.validate_saved_tracks()?;
         candidate.validate_dash_work()?;
         if let Some(docs) = &mut candidate.docs {
@@ -1513,6 +1545,7 @@ impl Document {
                 .then_some(&self.audio_assets),
             docs: self.docs.as_ref(),
             sculpt: self.sculpt.as_ref(),
+            sketch: self.sketch.as_deref(),
             mesh_assets: (include_assets && !self.mesh_assets.is_empty())
                 .then_some(&self.mesh_assets),
             font_assets: (include_assets && !self.font_assets.is_empty())
@@ -1526,6 +1559,9 @@ impl Document {
     pub fn inspect(&self) -> Value {
         let mut state =
             serde_json::to_value(self.view(false)).expect("valid documents are JSON serializable");
+        if self.sketch.is_some() {
+            state["sketch"] = self.sketch_state().expect("sketch geometry is validated");
+        }
         if !self.font_collections.is_empty() {
             state["font_collections"] = self.font_collections();
         }
@@ -1663,6 +1699,7 @@ impl Document {
         grid_recalculations: &mut usize,
     ) -> Result<(), String> {
         match change {
+            Change::EditSketch { edit } => self.edit_sketch(edit)?,
             Change::AddFontCollection(args) => self.add_font_collection(args)?,
             Change::SetFontCollection(args) => self.set_font_collection(args)?,
             Change::RemoveFontCollection { id } => self.remove_font_collection(&id)?,
@@ -2003,6 +2040,11 @@ impl Document {
                 },
                 clear,
             )?,
+            Change::ProposeParagraph(edit) => self.propose_paragraph(edit)?,
+            Change::DecideReview(edit) => self.decide_review(edit)?,
+            Change::AddComment(edit) => self.add_comment(edit)?,
+            Change::ReplyComment(edit) => self.reply_comment(edit)?,
+            Change::ResolveComment { id, resolved } => self.resolve_comment(&id, resolved)?,
             Change::RemoveParagraph { id } => self.remove_paragraph(&id)?,
             Change::MoveParagraph { id, index } => self.move_paragraph(&id, index)?,
             Change::AddSlide { id, after, patch } => self.add_slide(id, patch, after.as_deref())?,
@@ -2347,6 +2389,9 @@ impl Document {
         }
         if let Some(docs) = &self.docs {
             docs.validate()?;
+        }
+        if let Some(sketch) = &self.sketch {
+            sketch.validate()?;
         }
         self.audio_assets.referenced_by(self.audio.as_ref())?;
         self.mesh_assets.referenced_by(self.sculpt.as_ref())?;

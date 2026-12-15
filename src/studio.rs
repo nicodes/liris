@@ -1,6 +1,7 @@
 use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
 use crate::photo::{LayeredFormat, PHOTOSHOP_MEDIA, RasterInput};
 use crate::sculpt_cli::MeshInput;
+mod audio_recording;
 mod library;
 
 use std::{
@@ -244,6 +245,7 @@ fn docs_routes_help() -> Value {
         "maximum_xlsx_upload_bytes":XLSX_IMPORT_MAX_BYTES,
         "xlsx_scope":crate::docs_cli::XLSX_SCOPE,
         "inline_formatting":crate::docs_cli::inline_format_help(),
+        "paragraph_review":crate::docs_cli::review_help(),
         "format_text":{"op":"format_text","id":"title","start":0,"end":5,"bold":true}
     })
 }
@@ -407,6 +409,12 @@ pub(super) fn help() -> Value {
     });
     help["timeline_edits"]["shape_key"] = crate::video::shape_key_help();
     help["sculpt_routes"]["mesh_maps"] = crate::sculpt_cli::mesh_map_help();
+    help["sculpt_routes"]["sketch"] = json!({
+        "edit":"POST [PROJECT_PREFIX]/apply",
+        "inspection":"GET [PROJECT_PREFIX]/state",
+        "svg":"GET [PROJECT_PREFIX]/sketch.svg?revision=N",
+        "scope":crate::sketch_cli::help()
+    });
     help["sculpt_routes"]["bake"] = crate::sculpt_cli::bake_help();
     help["sculpt_routes"]["material_preview"] = crate::sculpt_cli::material_preview_help();
     help["sculpt_routes"]["texture_edits"] = json!({
@@ -589,6 +597,7 @@ pub(super) fn help() -> Value {
         "example":crate::photo::sampled_stamp_example("heal"),
         "cli_describe":"liris photo describe heal"
     });
+    help["audio_recording"] = audio_recording::help();
     help["otio_import"] = json!({
         "route":"POST /import-otio",
         "filename_header":"X-Liris-Filename",
@@ -741,6 +750,7 @@ impl Studio {
                 | "setup"
                 | "video-lanes"
                 | "export.svg"
+                | "sketch.svg"
                 | "export.txt"
                 | "export.md"
                 | "export.docx"
@@ -822,6 +832,26 @@ impl Studio {
                 };
                 let filename = export_filename(&info.filename, None, extension);
                 attachment(media, body, &filename)
+            }
+            "sketch.svg" => {
+                let revision = required_revision(query, "Sketch SVG export")?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let svg = snapshot
+                    .document
+                    .export_sketch_svg()
+                    .map_err(render_error)?;
+                attachment(
+                    SVG,
+                    svg,
+                    &export_filename(&info.filename, None, "-sketch.svg"),
+                )
             }
             "export.svg" => {
                 let board = requested_board(query)?;
@@ -1692,6 +1722,10 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         match action {
+            Post::RecordAudio(project, recording) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                recording.finish(ProjectFile::new(path), body, cancelled)
+            }
             Post::Font {
                 preview: false,
                 sample,
@@ -2532,6 +2566,7 @@ enum Post {
     ImportMidi(liris::MidiSplitMode),
     MidiInfo(liris::MidiSplitMode),
     PlaceMidi(Option<String>, MidiPlacement),
+    RecordAudio(Option<String>, audio_recording::RecordingRequest),
     ImportMov,
     ImportOtio,
     ImportTimeline,
@@ -2645,6 +2680,15 @@ impl Post {
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
+                if matches!(
+                    operation,
+                    "record-pcm" | "record-midi" | "preview-record-midi"
+                ) {
+                    return Ok(Self::RecordAudio(
+                        id.map(str::to_owned),
+                        audio_recording::RecordingRequest::parse(operation, query)?,
+                    ));
+                }
                 if operation == "set-mesh-map" {
                     return Ok(Self::SetMeshMap(
                         id.map(str::to_owned),
@@ -4073,6 +4117,19 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/app.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/audio-recording.js" => (
+            include_bytes!("../studio/audio-recording.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/audio-capture-worklet.js" => (
+            include_bytes!("../studio/audio-capture-worklet.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/cad.js" => (
+            include_bytes!("../studio/cad.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/cad.css" => (include_bytes!("../studio/cad.css"), CSS),
         "/style.css" => (include_bytes!("../studio/style.css"), CSS),
         "/icons.svg" => (include_bytes!("../studio/icons.svg"), SVG),
         "/inter.woff2" => (include_bytes!("../studio/inter.woff2"), "font/woff2"),
@@ -4282,6 +4339,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             liris::MIDI_IMPORT_MAX_BYTES,
             "Choose a Standard MIDI file of at most 8 MiB",
         ),
+        Post::RecordAudio(_, recording) => recording.media(),
         Post::ImportAudio(format) | Post::PlaceAudio(format, ..) => (
             format.media_type(),
             match format {

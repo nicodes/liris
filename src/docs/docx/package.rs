@@ -21,6 +21,32 @@ const MAX_EXPANDED_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PACKAGE_XML: usize = 256 * 1024;
 const MAX_PACKAGE_NODES: u32 = 8192;
 
+pub(super) const COMMENTS: &str = "word/comments.xml";
+pub(super) const COMMENTS_EXTENDED: &str = "word/commentsExtended.xml";
+const REVIEW_PARTS: [(&str, &str, &str); 4] = [
+    (
+        COMMENTS,
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments",
+        "comments",
+    ),
+    (
+        COMMENTS_EXTENDED,
+        "http://schemas.microsoft.com/office/2011/relationships/commentsExtended",
+        "commentsExtended",
+    ),
+    (
+        "word/commentsIds.xml",
+        "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds",
+        "commentsIds",
+    ),
+    (
+        "word/commentsExtensible.xml",
+        "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible",
+        "commentsExtensible",
+    ),
+];
+const REVIEW_TYPE_PREFIX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
+
 pub(super) struct Package<'a>(ZipArchive<Cursor<&'a [u8]>>);
 
 impl<'a> Package<'a> {
@@ -35,6 +61,7 @@ impl<'a> Package<'a> {
         archive.validate_header_consistency().map_err(zip_error)?;
         let mut names = HashSet::new();
         let mut relationships = Vec::new();
+        let mut review_parts = HashSet::new();
         let mut expanded = 0_u64;
         for index in 0..archive.len() {
             let part = archive.by_index_raw(index).map_err(zip_error)?;
@@ -55,16 +82,24 @@ impl<'a> Package<'a> {
             ) {
                 return Err("DOCX archive uses an unsupported compression method".into());
             }
+            let review = REVIEW_PARTS.iter().find(|(path, _, _)| *path == name);
+            if let Some((path, _, _)) = review {
+                if part.is_dir() {
+                    return Err("invalid directory in DOCX review parts".into());
+                }
+                review_parts.insert(*path);
+            }
             if lowercase.starts_with("word/media/")
                 || lowercase.starts_with("word/embeddings/")
                 || lowercase.ends_with(".bin")
-                || ["comments", "footnotes", "endnotes", "header", "footer"]
-                    .iter()
-                    .any(|prefix| {
-                        lowercase
-                            .strip_prefix("word/")
-                            .is_some_and(|name| name.starts_with(prefix))
-                    })
+                || (review.is_none()
+                    && ["comments", "footnotes", "endnotes", "header", "footer"]
+                        .iter()
+                        .any(|prefix| {
+                            lowercase
+                                .strip_prefix("word/")
+                                .is_some_and(|name| name.starts_with(prefix))
+                        }))
             {
                 return Err(format!("unsupported DOCX package part {name:?}"));
             }
@@ -81,15 +116,26 @@ impl<'a> Package<'a> {
 
         let mut package = Self(archive);
         let types = package.read(TYPES_PART, MAX_PACKAGE_XML)?;
-        verify_main_content_type(&types)?;
+        let declared_review = verify_main_content_type(&types)?;
         if !relationships.iter().any(|name| name == ROOT_RELS) {
             return Err("DOCX package lacks its root relationships part".into());
         }
+        let mut linked_review = HashSet::new();
         for part in relationships {
             let xml = package.read(&part, MAX_PACKAGE_XML)?;
-            verify_relationships(&part, &xml)?;
+            verify_relationships(&part, &xml, &mut linked_review)?;
+        }
+        if review_parts != declared_review
+            || review_parts != linked_review
+            || !review_parts.is_empty() && !review_parts.contains(COMMENTS)
+        {
+            return Err("DOCX review parts require matching package entries, content types and relationships".into());
         }
         Ok(package)
+    }
+
+    pub(super) fn has_part(&self, name: &str) -> bool {
+        self.0.index_for_name(name).is_some()
     }
 
     pub(super) fn read(&mut self, name: &str, limit: usize) -> Result<String, String> {
@@ -127,7 +173,7 @@ fn valid_path(path: &str) -> bool {
         })
 }
 
-fn verify_main_content_type(text: &str) -> Result<(), String> {
+fn verify_main_content_type(text: &str) -> Result<HashSet<&'static str>, String> {
     let xml = parse_xml(text, MAX_PACKAGE_NODES)?;
     let root = xml.root_element();
     if !root.has_tag_name((TYPES_NS, "Types")) {
@@ -135,6 +181,7 @@ fn verify_main_content_type(text: &str) -> Result<(), String> {
     }
     let mut main = false;
     let mut parts = HashSet::new();
+    let mut review = HashSet::new();
     for item in elements(root) {
         let item = item?;
         let content_type = item
@@ -156,6 +203,15 @@ fn verify_main_content_type(text: &str) -> Result<(), String> {
                 }
                 main = true;
             }
+            if let Some((name, _, kind)) = REVIEW_PARTS
+                .iter()
+                .find(|(name, _, _)| part.strip_prefix('/') == Some(*name))
+            {
+                if content_type != format!("{REVIEW_TYPE_PREFIX}{kind}+xml") {
+                    return Err(format!("unsupported DOCX content type for {part:?}"));
+                }
+                review.insert(*name);
+            }
         } else if !item.has_tag_name((TYPES_NS, "Default")) {
             return Err("unsupported DOCX content type entry".into());
         }
@@ -166,10 +222,14 @@ fn verify_main_content_type(text: &str) -> Result<(), String> {
     if !main {
         return Err("DOCX package lacks a supported main story content type".into());
     }
-    Ok(())
+    Ok(review)
 }
 
-fn verify_relationships(part: &str, text: &str) -> Result<(), String> {
+fn verify_relationships(
+    part: &str,
+    text: &str,
+    linked_review: &mut HashSet<&'static str>,
+) -> Result<(), String> {
     let xml = parse_xml(text, MAX_PACKAGE_NODES)?;
     let root = xml.root_element();
     if !root.has_tag_name((RELS_NS, "Relationships")) {
@@ -200,6 +260,22 @@ fn verify_relationships(part: &str, text: &str) -> Result<(), String> {
         let target = target.strip_prefix('/').unwrap_or(target);
         if !valid_path(target) {
             return Err(format!("unsupported DOCX relationship target {target:?}"));
+        }
+        if let Some((path, _, _)) = REVIEW_PARTS.iter().find(|(_, uri, _)| {
+            item.attribute("Type") == Some(*uri)
+                || item
+                    .attribute("Type")
+                    .and_then(|kind| kind.strip_prefix(STRICT_REL_TYPES))
+                    == Some("comments")
+                    && *uri == REVIEW_PARTS[0].1
+        }) {
+            if part != STORY_RELS
+                || target != *path && Some(target) != path.strip_prefix("word/")
+                || !linked_review.insert(*path)
+            {
+                return Err(format!("invalid DOCX review relationship to {target:?}"));
+            }
+            continue;
         }
         let relation = item
             .attribute("Type")
@@ -241,16 +317,43 @@ fn zip_error(error: zip::result::ZipError) -> String {
     format!("invalid DOCX ZIP package: {error}")
 }
 
-pub(super) fn write_package(document: &str, styles: &str) -> Result<Vec<u8>, String> {
-    let types = format!(
+pub(super) fn write_package(
+    document: &str,
+    styles: &str,
+    comments: Option<(&str, &str)>,
+) -> Result<Vec<u8>, String> {
+    let mut types = format!(
         "{XML_HEADER}<Types xmlns=\"{TYPES_NS}\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/{MAIN_PART}\" ContentType=\"{MAIN_TYPE}\"/><Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/></Types>"
     );
     let root_rels = format!(
         "{XML_HEADER}<Relationships xmlns=\"{RELS_NS}\"><Relationship Id=\"rId1\" Type=\"{REL_TYPES}officeDocument\" Target=\"{MAIN_PART}\"/></Relationships>"
     );
-    let story_rels = format!(
+    let mut story_rels = format!(
         "{XML_HEADER}<Relationships xmlns=\"{RELS_NS}\"><Relationship Id=\"rId1\" Type=\"{REL_TYPES}styles\" Target=\"styles.xml\"/></Relationships>"
     );
+    if comments.is_some() {
+        let ty_end = types.len() - "</Types>".len();
+        let rel_end = story_rels.len() - "</Relationships>".len();
+        types.truncate(ty_end);
+        story_rels.truncate(rel_end);
+        for (index, (path, relation, kind)) in REVIEW_PARTS[..2].iter().enumerate() {
+            use std::fmt::Write as _;
+            let target = path
+                .strip_prefix("word/")
+                .expect("review part in story directory");
+            let _ = write!(
+                types,
+                "<Override PartName=\"/{path}\" ContentType=\"{REVIEW_TYPE_PREFIX}{kind}+xml\"/>"
+            );
+            let _ = write!(
+                story_rels,
+                "<Relationship Id=\"rId{}\" Type=\"{relation}\" Target=\"{target}\"/>",
+                index + 2
+            );
+        }
+        types.push_str("</Types>");
+        story_rels.push_str("</Relationships>");
+    }
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
@@ -261,7 +364,13 @@ pub(super) fn write_package(document: &str, styles: &str) -> Result<Vec<u8>, Str
         (MAIN_PART, document),
         (STORY_RELS, story_rels.as_str()),
         ("word/styles.xml", styles),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        comments
+            .into_iter()
+            .flat_map(|(body, extended)| [(COMMENTS, body), (COMMENTS_EXTENDED, extended)]),
+    ) {
         archive.start_file(name, options).map_err(zip_error)?;
         archive
             .write_all(content.as_bytes())

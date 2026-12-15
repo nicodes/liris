@@ -119,6 +119,113 @@ fn assert_dot(doc: &Value, revision: u64, x: f64, y: f64, fill: &str) {
 }
 
 #[test]
+fn sculpt_sketch_cli_solves_a_bracket_and_keeps_undo_and_exports_revisioned() {
+    let workspace = Workspace::new();
+    let cad = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let help = cad(&["describe", "add-sketch-entity"]);
+    assert!(
+        help["sketch"]["constraints"]
+            .as_str()
+            .unwrap()
+            .contains("explicit dependencies")
+    );
+    cad(&["new-sketch", PROJECT, "--unit", "mm"]);
+    cad(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"edit_sketch","edit":{"action":"add_layer","id":"holes","name":"Mounting holes"}},
+        {"op":"edit_sketch","edit":{"action":"add_dimension","id":"width","value":80}},
+        {"op":"edit_sketch","edit":{"action":"add_entity","id":"plate","layer":"drawing",
+            "geometry":{"kind":"rectangle","origin":[0,0],"width":{"dimension":"width"},"height":45}}},
+        {"op":"edit_sketch","edit":{"action":"add_entity","id":"bore","layer":"holes",
+            "geometry":{"kind":"circle","center":{"entity":"plate","feature":"bottom-right","offset":[-8,8]},"radius":3}}}
+    ]"#,
+        "--if-revision",
+        "0",
+    ]);
+    let before = cad(&["read-sketch", PROJECT, "--if-revision", "1"]);
+    assert_eq!(
+        before["resolved"][1]["geometry"]["center"],
+        json!([72.0, 8.0])
+    );
+    let snap = cad(&[
+        "snap-sketch",
+        PROJECT,
+        "--x",
+        "80.3",
+        "--y",
+        "0",
+        "--tolerance",
+        "1",
+    ]);
+    assert_eq!(snap["snap"]["entity"], "plate");
+    assert_eq!(snap["snap"]["feature"], "bottom-right");
+    cad(&[
+        "set-dimension",
+        PROJECT,
+        "width",
+        "--value",
+        "96",
+        "--if-revision",
+        "1",
+    ]);
+    let after = cad(&["read-sketch", PROJECT]);
+    assert_eq!(
+        after["resolved"][1]["geometry"]["center"],
+        json!([88.0, 8.0])
+    );
+    let stored = fs::read(workspace.0.join(PROJECT)).unwrap();
+    workspace.workspace_fails(
+        "sculpt",
+        &["set-dimension", PROJECT, "width", "--value", "0"],
+    );
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "set-dimension",
+            PROJECT,
+            "width",
+            "--value",
+            "88",
+            "--if-revision",
+            "1",
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), stored);
+    cad(&[
+        "export-sketch",
+        PROJECT,
+        "bracket.svg",
+        "--if-revision",
+        "2",
+    ]);
+    let svg = fs::read(workspace.0.join("bracket.svg")).unwrap();
+    let stdout = workspace
+        .workspace_command("sculpt", &["export-sketch", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(stdout.status.success());
+    assert_eq!(stdout.stdout, svg);
+    assert!(
+        std::str::from_utf8(&svg)
+            .unwrap()
+            .contains("<circle id=\"entity-bore\" cx=\"88\"")
+    );
+    workspace.workspace_fails("sculpt", &["export-sketch", PROJECT, "bracket.svg"]);
+    cad(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(
+        cad(&["read-sketch", PROJECT])["resolved"],
+        before["resolved"]
+    );
+    cad(&["redo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(
+        cad(&["read-sketch", PROJECT])["resolved"],
+        after["resolved"]
+    );
+}
+
+#[test]
 fn persists_edits_selection_and_history_between_invocations() {
     let workspace = Workspace::new();
     assert_eq!(workspace.create_project()["revision"], 0);
@@ -447,6 +554,29 @@ fn accepts_stroke_properties_on_rectangles_and_ellipses() {
         "3",
     ]);
     assert_eq!(workspace.inspect(), prior);
+}
+
+#[test]
+fn workspace_help_advertises_command_syntax_as_strings() {
+    let workspace = Workspace::new();
+    for name in [
+        "canvas", "draw", "photo", "video", "audio", "sculpt", "docs",
+    ] {
+        let help = workspace.workspace_ok(name, &["help"]);
+        let commands = help["commands"].as_object().unwrap();
+        assert!(!commands.is_empty());
+        for (verb, syntax) in commands {
+            assert!(syntax.is_string(), "{name} {verb} has no syntax in help");
+        }
+        if name == "sculpt" {
+            assert_eq!(commands["new-sketch"], "[--unit mm|cm|in]");
+            assert_eq!(
+                commands["add-sketch-entity"],
+                "ID --layer ID --geometry JSON [--if-revision N]"
+            );
+            assert_eq!(commands["read-sketch"], "[--if-revision N]");
+        }
+    }
 }
 
 #[test]
@@ -4405,6 +4535,18 @@ fn docs_docx_interchange_supports_files_pipes_and_format_override() {
         "heading-2",
     ]);
     docs(&["add-paragraph", PROJECT, "blank", "--text", ""]);
+    for (extension, format) in [("TxT", "txt"), ("MD", "md"), ("DOCX", "docx")] {
+        let path = format!("inferred.{extension}");
+        assert_eq!(docs(&["export", PROJECT, &path])["format"], format);
+        let explicit = workspace
+            .workspace_command("docs", &["export", PROJECT, "-", "--format", format])
+            .output()
+            .unwrap();
+        assert!(explicit.status.success());
+        assert_eq!(fs::read(workspace.0.join(path)).unwrap(), explicit.stdout);
+    }
+    fail(&["export", PROJECT, "unknown.bin"]);
+    fail(&["export", PROJECT, "-"]);
     let exported = docs(&["export", PROJECT, "Draft.DoCX", "--format", "docx"]);
     let archive = fs::read(workspace.0.join("Draft.DoCX")).unwrap();
     assert_eq!(
@@ -18822,4 +18964,317 @@ fn sculpt_usdz_export_discovers_format_and_protects_destinations() {
     for name in ["stale.usdz", "conflict.usdz", "conflict.obj"] {
         assert!(!workspace.0.join(name).exists());
     }
+}
+
+#[test]
+fn docs_review_cli_keeps_accepted_mail_merge_text_and_restores_review_with_undo() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    fs::write(workspace.0.join("names.csv"), "Name\nMira\n").unwrap();
+    docs(&["import", PROJECT, "names.csv"]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "greeting",
+        "--text",
+        "Hello {{Name}}",
+    ]);
+    let describe = docs(&["describe", "propose-paragraph"]);
+    assert_eq!(describe["review"]["route"], "POST [PROJECT_PREFIX]/apply");
+    docs(&[
+        "propose-paragraph",
+        PROJECT,
+        "change-1",
+        "greeting",
+        "--author",
+        "Jo",
+        "--text",
+        "Hi {{Name}}",
+        "--if-revision",
+        "1",
+    ]);
+    docs(&[
+        "add-comment",
+        PROJECT,
+        "comment-1",
+        "greeting",
+        "--author",
+        "Mira",
+        "--start",
+        "0",
+        "--end",
+        "5",
+        "--text",
+        "Consider a shorter greeting",
+    ]);
+    docs(&[
+        "reply-comment",
+        PROJECT,
+        "reply-1",
+        "comment-1",
+        "--author",
+        "Jo",
+        "--text",
+        "Proposed",
+    ]);
+    docs(&["resolve-comment", PROJECT, "comment-1"]);
+    let saved = docs(&["read-review", PROJECT, "--if-revision", "5"]);
+    assert_eq!(saved["changes"][0]["text"], "Hi {{Name}}");
+    assert_eq!(saved["comments"][0]["anchor"]["quote"], "Hello");
+    assert_eq!(saved["comments"][0]["replies"][0]["author"], "Jo");
+    assert_eq!(saved["comments"][0]["resolved"], true);
+    let merged = docs(&["preview-merge", PROJECT, "--sheet", "sheet-1"]);
+    assert_eq!(merged["paragraphs"][0]["text"], "Hello Mira");
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    workspace.workspace_fails(
+        "docs",
+        &["accept-change", PROJECT, "change-1", "--if-revision", "4"],
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    docs(&["accept-change", PROJECT, "--all", "--if-revision", "5"]);
+    let merged = docs(&["preview-merge", PROJECT, "--sheet", "sheet-1"]);
+    assert_eq!(merged["paragraphs"][0]["text"], "Hi Mira");
+    let accepted = docs(&["read-review", PROJECT]);
+    assert_eq!(accepted["changes"], json!([]));
+    assert_eq!(accepted["comments"][0]["anchor"]["detached"], true);
+    docs(&["undo", PROJECT, "--if-revision", "6"]);
+    let mut reopened = docs(&["read-review", PROJECT]);
+    reopened["revision"] = json!(5);
+    assert_eq!(reopened, saved);
+    docs(&["redo", PROJECT, "--if-revision", "7"]);
+    let mut reopened = docs(&["read-review", PROJECT]);
+    reopened["revision"] = json!(6);
+    assert_eq!(reopened, accepted);
+}
+
+#[test]
+fn audio_recording_pcm_and_midi_survive_split_move_reopen_and_undo() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    audio(&["new", PROJECT]);
+    let pcm = [100_i16, -100, 650, -650, 212, -212, 9, -9]
+        .into_iter()
+        .flat_map(i16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let pcm_options = [
+        "record-pcm",
+        PROJECT,
+        "cue",
+        "-",
+        "--start",
+        "300",
+        "--sample-rate",
+        "48000",
+        "--channels",
+        "2",
+        "--format",
+        "s16le",
+        "--frames",
+        "4",
+        "--if-revision",
+        "0",
+    ];
+    let p = audio_stdin(&workspace, &pcm_options, &pcm);
+    assert_eq!(p["revision"], 1);
+    assert_eq!(p["input_frames"], 4);
+    let midi = br#"{"type":"message","frame":0,"data":[144,60,100]}
+{"type":"message","frame":12000,"data":[128,60,0]}
+{"type":"message","frame":24000,"data":[144,64,100]}
+{"type":"stop","frame":36000}
+"#;
+    let p = audio_stdin(
+        &workspace,
+        &[
+            "record-midi",
+            PROJECT,
+            "phrase",
+            "-",
+            "--start",
+            "24000",
+            "--track",
+            "2",
+            "--if-revision",
+            "1",
+        ],
+        midi,
+    );
+    assert_eq!(p["revision"], 2);
+    audio(&["split-clip", PROJECT, "cue", "cue-tail", "--at", "302"]);
+    audio(&["move-clip", PROJECT, "cue-tail", "--start", "340"]);
+    audio(&[
+        "split-placement",
+        PROJECT,
+        "phrase",
+        "phrase-tail",
+        "--at",
+        "192",
+    ]);
+    audio(&["set-placement", PROJECT, "phrase-tail", "--start", "480"]);
+    let state = audio(&["inspect", PROJECT]);
+    let clips = state["audio"]["clips"].as_array().unwrap();
+    assert_eq!(clips[0]["start"], 300);
+    assert_eq!(clips[1]["start"], 340);
+    assert_eq!(clips[0]["length"], 2);
+    assert_eq!(clips[1]["offset"], 2);
+    let sequence = &state["audio"]["sequence"];
+    assert_eq!(sequence["placements"][0]["start"], 96);
+    assert_eq!(sequence["placements"][1]["start"], 480);
+    assert_eq!(sequence["placements"][1]["track"], 2);
+    assert_eq!(sequence["patterns"][0]["take_ticks"], 96);
+    assert_eq!(sequence["patterns"][1]["take_ticks"], 48);
+    assert_eq!(sequence["patterns"][1]["notes"][0]["key"], 64);
+    audio(&[
+        "bounce", PROJECT, "cue.wav", "--start", "300", "--end", "342",
+    ]);
+    let rendered = fs::read(workspace.0.join("cue.wav")).unwrap();
+    let (_, _, samples) = support::decode_pcm16(&rendered);
+    assert_eq!(&samples[..4], &[100, -100, 650, -650]);
+    assert!(samples[4..80].iter().all(|&sample| sample == 0));
+    assert_eq!(&samples[80..], &[212, -212, 9, -9]);
+    audio(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(
+        audio(&["inspect", PROJECT])["audio"]["sequence"]["placements"][1]["start"],
+        192
+    );
+    audio(&["redo", PROJECT, "--if-revision", "7"]);
+    assert_eq!(audio(&["inspect", PROJECT])["audio"]["sequence"], *sequence);
+}
+
+#[test]
+fn audio_recording_rejects_timeout_cancel_invalid_streams_and_stale_placements() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    audio(&["new", PROJECT]);
+    let path = workspace.0.join(PROJECT);
+    let saved = fs::read(&path).unwrap();
+    let cancelled = audio_stdin(
+        &workspace,
+        &["record-midi", PROJECT, "take", "-", "--start", "0"],
+        br#"{"type":"cancel"}"#,
+    );
+    assert_eq!(cancelled["cancelled"], true);
+    fs::write(workspace.0.join("short.pcm"), [1]).unwrap();
+    workspace.workspace_fails(
+        "audio",
+        &[
+            "record-pcm",
+            PROJECT,
+            "bad",
+            "short.pcm",
+            "--start",
+            "0",
+            "--sample-rate",
+            "48000",
+            "--channels",
+            "1",
+            "--format",
+            "s16le",
+        ],
+    );
+    let args = [
+        "record-pcm",
+        PROJECT,
+        "cue",
+        "-",
+        "--start",
+        "0",
+        "--sample-rate",
+        "48000",
+        "--channels",
+        "1",
+        "--format",
+        "s16le",
+        "--if-revision",
+        "0",
+    ];
+    let mut timed = workspace
+        .workspace_command("audio", &args)
+        .args(["--timeout", "1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let blocked = timed.stdin.take().unwrap();
+    let timeout = timed.wait_with_output().unwrap();
+    drop(blocked);
+    assert!(!timeout.status.success());
+    assert!(String::from_utf8_lossy(&timeout.stderr).contains("timed out"));
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    let recovery_directories = || {
+        fs::read_dir(&workspace.0)
+            .unwrap()
+            .map(|item| item.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".liris-recording-recovery-")
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(recovery_directories().is_empty());
+
+    let mut child = workspace
+        .workspace_command("audio", &args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    // Fill the input pipe so the recorder must read against revision 0
+    // before the competing edit, then keep the writer open until it commits.
+    let raw = vec![42_u8; 2 * 1024 * 1024];
+    input.write_all(&raw).unwrap();
+    audio(&["set-tempo", PROJECT, "--bpm", "105", "--if-revision", "0"]);
+    let current = fs::read(&path).unwrap();
+    drop(input);
+    let rejected = child.wait_with_output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Revision conflict"));
+    assert_eq!(fs::read(&path).unwrap(), current);
+    let recoveries = recovery_directories();
+    assert_eq!(recoveries.len(), 1, "one stale stdin take was kept");
+    let recovery = &recoveries[0];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(recovery).unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
+    let message: Value = serde_json::from_slice(&rejected.stderr).unwrap();
+    let error = message["error"].as_str().unwrap();
+    assert!(error.contains(recovery.file_name().unwrap().to_str().unwrap()));
+    assert!(error.contains("liris audio record-pcm"));
+    assert!(error.contains("--sample-rate 48000 --channels 1 --format s16le --if-revision 1"));
+    assert!(error.contains("Remove the private recovery directory"));
+    assert_eq!(fs::read(recovery.join("take.pcm")).unwrap(), raw);
+    let info: Value =
+        serde_json::from_slice(&fs::read(recovery.join("capture.json")).unwrap()).unwrap();
+    assert_eq!(info["capture_revision"], 0);
+    assert_eq!(info["current_revision"], 1);
+    assert_eq!(info["input"]["format"], "s16le");
+    let source = recovery.join("take.pcm");
+    assert!(error.contains(source.to_str().unwrap()));
+    audio(&[
+        "record-pcm",
+        PROJECT,
+        "cue",
+        source.to_str().unwrap(),
+        "--start",
+        "0",
+        "--sample-rate",
+        "48000",
+        "--channels",
+        "1",
+        "--format",
+        "s16le",
+        "--if-revision",
+        "1",
+    ]);
+    let saved = audio(&["inspect", PROJECT]);
+    assert_eq!(saved["audio"]["clips"][0]["length"], raw.len() / 2);
 }

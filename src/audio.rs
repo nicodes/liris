@@ -22,8 +22,9 @@ mod stems;
 use sequence::Sequence;
 pub(crate) use sequence::SequenceEdit;
 pub use sequence::{
-    MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES, MidiDrums, MidiImport, MidiImportGroup,
-    MidiImportSummary, MidiOptions, MidiSplit, MidiSplitMode, MidiTiming,
+    MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES,
+    MidiCapture, MidiDrums, MidiImport, MidiImportGroup, MidiImportSummary, MidiOptions,
+    MidiRecording, MidiSplit, MidiSplitMode, MidiTiming,
 };
 pub use sequence::{
     SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS,
@@ -32,7 +33,12 @@ pub use sequence::{
 };
 use stems::StemSource;
 pub use stems::{STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, StemsGroup, StemsOptions};
+mod recording;
 mod wav;
+pub use recording::{
+    PCM_CAPTURE_FORMATS, PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE, PCM_CAPTURE_MIN_RATE,
+    PcmCapture, RECORDING_MAX_SECONDS,
+};
 
 use fade::{Fade, WINDOW_FRAMES};
 pub(crate) use fade::{FadeShape, FadeSide};
@@ -338,6 +344,10 @@ impl WavPlacement {
             AudioContainer::Aiff => (aiff::normalize(bytes)?, None),
             AudioContainer::Flac => (flac::normalize(bytes)?, None),
         };
+        Self::from_wave(wave, bwf, id, start)
+    }
+
+    fn from_wave(wave: Wave, bwf: Option<Bwf>, id: &str, start: u32) -> Result<Self, String> {
         let clip = Clip {
             id: id.into(),
             asset: digest(&wave.bytes),

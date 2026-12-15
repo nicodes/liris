@@ -16,6 +16,19 @@ use serde_json::{Value, json};
 use crate::Result;
 
 pub(super) const VERBS: &[&str] = &[
+    "new-sketch",
+    "init-sketch",
+    "read-sketch",
+    "set-sketch-unit",
+    "add-sketch-layer",
+    "set-sketch-layer",
+    "add-dimension",
+    "set-dimension",
+    "add-sketch-entity",
+    "set-sketch-entity",
+    "remove-sketch-item",
+    "snap-sketch",
+    "export-sketch",
     "import",
     "place",
     "inspect",

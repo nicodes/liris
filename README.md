@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 18a2dcb0997da6fbf8fa7438d05b0a5f70da56174a8ca3ff060ca347182c41ce -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 16efaa9a357c340e9e62c58b6e3b10f74ff22d63e93261f241b96db6cdfb5ac6 -->
 
 # Liris
 
 Edit artwork, animate layers, mix audio, inspect 3D geometry and write documents in a local project from the shell or Studio.
 
-Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for music patterns and WAV, BWF, AIFF and FLAC clips, `liris sculpt` for meshes and `liris docs` for text, spreadsheets and slides. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for recording, music patterns and WAV, BWF, AIFF and FLAC clips, `liris sculpt` for sketches and meshes and `liris docs` for text, spreadsheets and slides. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
 
 ## Getting started
 
@@ -1134,6 +1134,25 @@ Liris detects the file format from its contents. It reads PCM from AIFF and acce
 
 Use native FLAC for lossless 16-bit or 24-bit integer audio. Liris checks frame integrity and the audio checksum when present. The decoded WAV asset must fit within 16 MiB. Ogg FLAC, cover art and tags are outside this import workflow. A mono 24-bit WAV may omit the final padding byte if its declared size and all samples are intact.
 
+### Record a take
+
+In **Audio**, use **Record** to capture a microphone or MIDI input at the playhead. **Start recording** asks for device access. Stop to preview the take, save a separate WAV or MIDI event log, keep it as a single edit or discard it. The first press of **Review latest** after a concurrent save lets you check the new revision. **Keep take** saves to that revision.
+
+The CLI accepts raw little-endian PCM or timestamped MIDI events from a file or standard input. This example adds eight sample frames of stereo PCM followed by two notes. It requires no devices.
+
+```sh
+liris audio new takes.json
+printf '\000\020\000\360\000\040\000\340\000\100\000\300\000\000\000\000\000\360\000\020\000\340\000\040\000\300\000\100\000\000\000\000' | liris audio record-pcm takes.json count - --start 0 --sample-rate 48000 --channels 2 --format s16le --frames 8
+printf '%s\n' '{"type":"message","frame":0,"data":[144,60,100]}' '{"type":"message","frame":12000,"data":[128,60,0]}' '{"type":"message","frame":24000,"data":[144,64,100]}' '{"type":"stop","frame":36000}' | liris audio record-midi takes.json phrase - --start 24000 --track 2 --if-revision 1
+liris audio split-placement takes.json phrase answer --at 192
+liris audio set-placement takes.json answer --start 288
+liris audio bounce takes.json take-mix.wav
+```
+
+Use project sample frames for the take start and relative project sample frames for MIDI timestamps. Each line contains one channel message. A stop record closes held notes, and `{"type":"cancel"}` discards a take. The CLI numbers Beats tracks from 0 through 15 and edits placements in ticks at 96 ticks per quarter note. The example runs at 48 kHz and 120 BPM. It splits the placement at the absolute tick corresponding to one second.
+
+PCM accepts mono or stereo `s16le`, `s24le` or `f32le` samples. Without `--frames` the capture ends at EOF. Use `--timeout` to set a wall-clock limit of 1 to 120 seconds. Each take can contain up to 30 seconds of audio or MIDI, with a further limit of 16 bars for MIDI. If a completed standard input take conflicts with another save, the CLI tries to retain it in a new recovery directory beside the project and prints a replay command. Review the edit before replaying and remove the private files when finished.
+
 ### Work with Broadcast Wave recordings
 
 Open or place a WAV or BWF file with one Broadcast Wave extension (`bext`, version 0, 1 or 2). Choose the clip to see its source metadata. A new recording opens at sample zero. Placing it uses the requested timeline position. Trimming, moving and splitting keep the original metadata.
@@ -1468,6 +1487,24 @@ liris video import streamed-story.json - --format fcpxml < edit.fcpxml.zip
 Use a ZIP with one `timeline.fcpxml` at the root and only the referenced MOV and WAV files in `media/`. Liris identifies the format of a ZIP file by the timeline inside. To bring an edit from another editor, change any absolute media references to relative paths such as `media/take.mov` before packing. Liris never opens files outside the ZIP to locate media.
 
 Use one FCPXML 1.10 sequence starting at zero with straight cuts, gaps and clips connected to the primary storyline. A movie with sound imports as a linked pair by default. Video-only cuts stay silent. Separate WAV clips keep their own timing. Picture must match the sequence dimensions and rate. The same media and size limits apply as for OpenTimelineIO. Nested edits, transitions, nontrivial transforms and effects are unsupported.
+
+## Draft a dimensioned shape in Sculpt
+
+Choose **Sculpt → Drafting** to work in millimetres, centimetres or inches. Draw a rectangle and place a circle by snapping to a corner. Named dimensions can drive lengths and offsets. Use the inspector to set values, inspect a live connection or export an SVG with physical dimensions.
+
+```sh
+liris sculpt new-sketch bracket.json --unit mm
+liris sculpt add-sketch-layer bracket.json holes --name "Mounting holes" --color '#087d78'
+liris sculpt add-dimension bracket.json width --value 80
+liris sculpt add-sketch-entity bracket.json body --layer drawing --geometry '{"kind":"rectangle","origin":[0,0],"width":{"dimension":"width"},"height":45}'
+liris sculpt add-sketch-entity bracket.json hole --layer holes --geometry '{"kind":"circle","center":{"entity":"body","feature":"bottom-right","offset":[-8,8]},"radius":3}'
+liris sculpt snap-sketch bracket.json --x 79.9 --y 0.1 --tolerance 0.5
+liris sculpt set-dimension bracket.json width --value 96 --if-revision 4
+liris sculpt read-sketch bracket.json --if-revision 5
+liris sculpt export-sketch bracket.json bracket.svg --if-revision 5
+```
+
+The hole moves from (72, 8) to (88, 8) when the width changes. Positive Y points up. The input unit controls numeric literals. Solved geometry is in millimetres. The SVG retains hidden layer groups and converts Y for display. Keep the project for editable dimensions and snaps. Use `init-sketch` on an existing project. The sketch solver follows explicit dependencies and rejects cycles. It does not solve arbitrary simultaneous constraints.
 
 ## Inspect a mesh in Sculpt
 
@@ -1970,6 +2007,27 @@ The first nonblank row supplies the field names. Matching ignores capitalization
 The preview includes the record count, source row, available fields, styled paragraphs and revision. To download what you reviewed, use that revision with `--if-revision`. Both commands leave the template and source sheet unchanged. Record numbers start at 1 and both range limits are inclusive. Omit the limits to include everyone.
 
 DOCX preserves the style at the first opening brace and starts each letter on a new page. TXT and Markdown omit inline marks. Downloads require at least one field. The merged document must fit the document limits, including 4,096 paragraphs and 1 MiB of text. Split large lists into smaller ranges.
+
+### Review a draft
+
+In **Docs → Review**, enter a reviewer name after turning on **Track paragraph edits**. Save a proposal and expand the comparison to inspect it before accepting or rejecting. Select text in a saved paragraph to start a comment. The quoted text takes you back to its location.
+
+```sh
+liris docs new notice.json
+liris docs add-paragraph notice.json hours --text 'The doors open Thursday.'
+liris docs add-comment notice.json check hours --author Mira --start 4 --end 9 --text 'Keep the wording.'
+liris docs reply-comment notice.json reply check --author Ana --text 'Agreed.'
+liris docs resolve-comment notice.json check
+liris docs propose-paragraph notice.json date hours --author Ana --text 'The doors open Friday.'
+liris docs read-review notice.json --if-revision 5
+liris docs export notice.json proposed.docx --if-revision 5
+liris docs accept-change notice.json date --if-revision 5
+liris docs export notice.json accepted.txt
+```
+
+A paragraph can have one pending proposal for its text, style or inline formatting. Use `accept-change` or `reject-change` with the proposal ID or `--all`. The accepted text supplies plain text, Markdown and mail merge. DOCX keeps supported changes by one author per paragraph and anchored comments with replies and resolution. Import assigns new IDs. Comment ranges count Unicode scalar values from zero and exclude the end. When an edit overlaps a range, the thread can detach. Detached threads keep their quotes in the local project and are omitted from DOCX.
+
+The export filename selects TXT, Markdown (`.md`), DOCX, CSV, TSV or XLSX. Use `--format` for standard output.
 
 ### Exchange a DOCX file
 

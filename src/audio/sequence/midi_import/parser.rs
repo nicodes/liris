@@ -15,14 +15,14 @@ pub(super) struct Parsed {
     pub(super) warnings: Vec<&'static str>,
 }
 
-pub(super) struct RawNote {
-    pub(super) track: usize,
-    pub(super) channel: u8,
-    pub(super) voice: Voice,
-    pub(super) key: u8,
-    pub(super) velocity: u8,
-    pub(super) start: u32,
-    pub(super) end: u32,
+pub(in crate::audio::sequence) struct RawNote {
+    pub(in crate::audio::sequence) track: usize,
+    pub(in crate::audio::sequence) channel: u8,
+    pub(in crate::audio::sequence) voice: Voice,
+    pub(in crate::audio::sequence) key: u8,
+    pub(in crate::audio::sequence) velocity: u8,
+    pub(in crate::audio::sequence) start: u32,
+    pub(in crate::audio::sequence) end: u32,
     on_order: usize,
 }
 
@@ -108,6 +108,39 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed, String> {
     })
 }
 
+pub(in crate::audio::sequence) fn capture_notes<'a>(
+    messages: impl Iterator<Item = (u32, &'a [u8])>,
+    stop: u32,
+) -> Result<(Vec<RawNote>, Vec<&'static str>), String> {
+    let mut score = Score {
+        names: vec!["MIDI take".into()],
+        end: stop,
+        ..Score::default()
+    };
+    for (tick, data) in messages {
+        match *data {
+            [status @ 0xc0..=0xdf, a @ 0..=127] => score.channel_message(tick, 0, status, a, 0)?,
+            [
+                status @ (0x80..=0xbf | 0xe0..=0xef),
+                a @ 0..=127,
+                b @ 0..=127,
+            ] => {
+                score.channel_message(tick, 0, status, a, b)?;
+            }
+            _ => return Err("MIDI capture requires complete MIDI 1.0 channel messages".into()),
+        }
+    }
+    let mut warnings = Vec::new();
+    if score.ignored_playback {
+        warnings.push("Unsupported channel messages were ignored.");
+    }
+    let notes = score.decode_notes(&mut warnings);
+    if notes.is_empty() {
+        return Err("MIDI take contains no playable notes".into());
+    }
+    Ok((notes, warnings))
+}
+
 impl Score {
     fn track(&mut self, bytes: &[u8], track: usize) -> Result<(), String> {
         let mut cursor = Cursor(bytes);
@@ -138,38 +171,7 @@ impl Score {
                     } else {
                         cursor.data()?
                     };
-                    let message = match command {
-                        0x9 if b > 0 => {
-                            self.note_ons += 1;
-                            if self.note_ons > SEQUENCE_MAX_NOTES {
-                                return Err(format!(
-                                    "MIDI exceeds the {SEQUENCE_MAX_NOTES} note limit"
-                                ));
-                            }
-                            Some(Message::On {
-                                key: a,
-                                velocity: b,
-                            })
-                        }
-                        0x8 | 0x9 => Some(Message::Off { key: a }),
-                        0xc => Some(Message::Program(a)),
-                        0xb if a == 64 => Some(Message::Sustain(b >= 64)),
-                        0xb if matches!(a, 120 | 123) => Some(Message::AllOff {
-                            immediate: a == 120,
-                        }),
-                        _ => {
-                            self.ignored_playback = true;
-                            None
-                        }
-                    };
-                    if let Some(message) = message {
-                        self.messages.push(Event {
-                            tick,
-                            track,
-                            channel: status & 0xf,
-                            message,
-                        });
-                    }
+                    self.channel_message(tick, track, status, a, b)?;
                 }
                 0xff => {
                     running = None;
@@ -216,6 +218,45 @@ impl Score {
                 _ => return Err("unsupported MIDI status byte".into()),
             }
         }
+    }
+
+    fn channel_message(
+        &mut self,
+        tick: u32,
+        track: usize,
+        status: u8,
+        a: u8,
+        b: u8,
+    ) -> Result<(), String> {
+        let message = match status >> 4 {
+            0x9 if b > 0 => {
+                self.note_ons += 1;
+                if self.note_ons > SEQUENCE_MAX_NOTES {
+                    return Err(format!("MIDI exceeds the {SEQUENCE_MAX_NOTES} note limit"));
+                }
+                Message::On {
+                    key: a,
+                    velocity: b,
+                }
+            }
+            0x8 | 0x9 => Message::Off { key: a },
+            0xc => Message::Program(a),
+            0xb if a == 64 => Message::Sustain(b >= 64),
+            0xb if matches!(a, 120 | 123) => Message::AllOff {
+                immediate: a == 120,
+            },
+            _ => {
+                self.ignored_playback = true;
+                return Ok(());
+            }
+        };
+        self.messages.push(Event {
+            tick,
+            track,
+            channel: status & 0xf,
+            message,
+        });
+        Ok(())
     }
 
     fn decode_notes(&mut self, warnings: &mut Vec<&'static str>) -> Vec<RawNote> {

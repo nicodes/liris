@@ -1,5 +1,6 @@
 pub(crate) mod beat_export;
 pub(crate) mod midi_import;
+pub(crate) mod recording;
 
 use std::{
     fs::File,
@@ -19,6 +20,8 @@ pub(super) const VERBS: &[&str] = &[
     "new",
     "import",
     "place-midi",
+    "record-pcm",
+    "record-midi",
     "midi-info",
     "place",
     "inspect",
@@ -37,6 +40,7 @@ pub(super) const VERBS: &[&str] = &[
     "remove-note",
     "place-pattern",
     "set-placement",
+    "split-placement",
     "remove-placement",
     "bounce",
     "export-midi",
@@ -591,6 +595,13 @@ pub(super) fn sequence_command(verb: &str) -> Option<SequenceCommand> {
             true,
         ),
         "remove-placement" => (&["id"], vec![], "ID", "opening", false),
+        "split-placement" => (
+            &["id", "new_id"],
+            vec![("at", "absolute-sequence-tick", true)],
+            "ID NEW_ID --at TICK",
+            "phrase phrase-right --at 120",
+            false,
+        ),
         _ => return None,
     };
     Some(SequenceCommand {
@@ -650,7 +661,7 @@ impl SequenceCommand {
                         .ok_or_else(|| format!("--{flag} requires a finite number"))?;
                     json!(value)
                 }
-                "bars" | "start" | "length" | "key" | "track" => json!(
+                "bars" | "start" | "length" | "key" | "track" | "at" => json!(
                     raw.parse::<u32>()
                         .map_err(|_| format!("--{flag} requires a nonnegative integer"))?
                 ),
@@ -673,7 +684,7 @@ impl SequenceCommand {
 pub(super) fn sequence_help() -> Value {
     json!({
         "state":"audio.sequence",
-        "operations":["set_tempo","add_pattern","set_pattern","remove_pattern","add_note","set_note","remove_note","place_pattern","set_placement","remove_placement"],
+        "operations":["set_tempo","add_pattern","set_pattern","remove_pattern","add_note","set_note","remove_note","place_pattern","set_placement","split_placement","remove_placement"],
         "ticks_per_quarter":liris::SEQUENCE_TICKS_PER_QUARTER,
         "ticks_per_bar":liris::SEQUENCE_TICKS_PER_BAR,
         "defaults":{"sample_rate":48000,"bpm":120,"swing":0,"bars":1,"length":24,"key":60,"velocity":0.78,"pan":0,"track":0,"muted":false},
@@ -692,6 +703,7 @@ pub(super) fn sequence_help() -> Value {
         "voices":["kick","snare","hat","bass","keys"],
         "pitch":"Kick, snare, and hat use fixed drum timbres. Bass and keys use MIDI key to set pitch.",
         "swing":"Pattern-local ticks at 24 modulo 48 delay by round(8 × swing) ticks. Swing can carry the end of a note past a placement boundary, up to the end of the arrangement.",
+        "split_take":"split-placement cuts a recorded phrase at an absolute tick into two editable patterns. A note crossing the split ends on the left and retriggers on the right.",
         "bounce":"Without placements, bounce auditions the first pattern. With placements, bounce mixes all unmuted placements plus sample clips, retaining the duration of muted placements.",
         "batch_example":[
             {"op":"set_tempo","bpm":108,"swing":0.25},

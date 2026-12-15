@@ -1,0 +1,636 @@
+// Sculpt's drafting view uses the native sketch state and shared edit batch.
+const Drafting = (() => {
+  const tools = [['select', 'Select'], ['line', 'Line'], ['rectangle', 'Rectangle'], ['circle', 'Circle']]
+  const unitNames = {mm: 'Millimetres', cm: 'Centimetres', in: 'Inches'}
+  const instructions = {
+    select: 'Select an entity to edit its geometry.',
+    line: 'Choose the start and end. Snapped endpoints stay linked.',
+    rectangle: 'Choose a lower-left anchor, then the upper-right corner.',
+    circle: 'Choose a centre, then set the radius by clicking the rim.',
+  }
+  let host, view, camera, tool = 'select', snapsOn = true
+  let layerId = 'drawing', entityId, selectedLayer
+  let first, cursor, pointerId, panStart, moved, pending, saving = false, exportWorking = false
+  let layerEditor = false, dimensionEditor = false, entityEditor = false, newKind = 'rectangle'
+  let formsLeft, formsRight
+  const $ = selector => document.querySelector(selector)
+  const state = () => host.snapshot()
+  const sketch = () => state()?.sketch
+  const active = doc => view ?? Boolean(doc?.sketch)
+  const html = value => String(value).replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[char])
+  const unit = () => sketch()?.unit || 'mm'
+  const unitScale = () => sketch()?.millimetres_per_unit || 1
+  const displayNumber = value => String(Number(value.toPrecision(12)))
+  const geometryName = kind => tools.find(([id]) => id === kind)?.[1] ?? kind
+
+  const unitOptions = current => Object.entries(unitNames).map(([id, name]) =>
+    `<option value="${id}" ${id === current ? 'selected' : ''}>${name} (${id})</option>`).join('')
+
+  function markup() {
+    return `<section id="cad-stage" aria-label="Sculpt drafting" hidden>
+      <header class="cad-toolbar">
+        <div class="cad-mode">
+          <button type="button" data-action="sculpt-mesh-view">3D model</button>
+          <strong>Drafting</strong>
+        </div>
+        <div id="cad-tools" class="cad-tools" role="group" aria-label="Drafting tools" hidden>
+          ${tools.map(([id, name]) => `<button type="button" data-cad-action="tool" data-tool="${id}" aria-pressed="${id === 'select'}">${name}</button>`).join('')}
+        </div>
+        <div id="cad-controls" class="cad-controls" hidden>
+          <label class="cad-snap-toggle"><input id="cad-object-snaps" type="checkbox" checked>Object snaps</label>
+          <button type="button" data-cad-action="zoom-out" aria-label="Zoom out">−</button>
+          <button type="button" data-cad-action="zoom-in" aria-label="Zoom in">+</button>
+          <button type="button" id="cad-fit" data-cad-action="fit">Fit drawing</button>
+        </div>
+      </header>
+      <div id="cad-empty" class="cad-empty" hidden>
+        <svg aria-hidden="true" viewBox="0 0 88 56" fill="none"><rect x="9" y="10" width="70" height="36" rx="2" stroke="currentColor"/><circle cx="24" cy="28" r="6" stroke="currentColor"/><circle cx="64" cy="28" r="6" stroke="currentColor"/><path d="M44 4V52M2 28H86" stroke="currentColor" stroke-dasharray="3 4" opacity=".5"/></svg>
+        <h2>Create a sketch</h2>
+        <form data-cad-form="init">
+          <label>Units <select name="unit">${unitOptions('mm')}</select></label>
+          <button type="submit" id="cad-create" class="cta">Create sketch</button>
+        </form>
+      </div>
+      <div id="cad-sheet" class="cad-sheet" hidden>
+        <svg id="cad-board" tabindex="0" role="img" aria-label="Drafting board" aria-describedby="cad-instruction" viewBox="-10 -65 100 75">
+          <defs><pattern id="cad-grid" patternUnits="userSpaceOnUse"><path fill="none" stroke="#c7d3dc" vector-effect="non-scaling-stroke"/></pattern></defs>
+          <rect id="cad-grid-fill" fill="url(#cad-grid)"/>
+          <g id="cad-axes" aria-hidden="true"></g>
+          <g id="cad-entities" transform="scale(1 -1)"></g>
+          <g id="cad-preview" transform="scale(1 -1)" aria-hidden="true"></g>
+        </svg>
+      </div>
+      <footer class="cad-status" id="cad-status" hidden>
+        <span id="cad-instruction"></span><output id="cad-coordinates"></output>
+      </footer>
+    </section>`
+  }
+
+  function mount(app) {
+    host = app
+    const stage = $('#cad-stage'), board = $('#cad-board')
+    formsLeft = $('#layers')
+    formsRight = $('#inspector')
+    for (const target of [stage, formsLeft, formsRight]) {
+      target.addEventListener('click', click)
+      target.addEventListener('submit', submit)
+      target.addEventListener('change', change)
+    }
+    board.addEventListener('pointermove', pointerMove)
+    board.addEventListener('pointerleave', () => {
+      if (pointerId === undefined) { cursor = null; paintCursor() }
+    })
+    board.addEventListener('pointerdown', pointerDown)
+    board.addEventListener('pointerup', pointerUp)
+    board.addEventListener('pointercancel', releasePan)
+    board.addEventListener('wheel', wheel, {passive: false})
+    board.addEventListener('contextmenu', event => event.preventDefault())
+    board.addEventListener('keydown', event => {
+      if (event.key === 'Escape') { first = null; chooseTool('select'); event.stopPropagation() }
+      else if (event.key === '0') { fit(); event.preventDefault() }
+    })
+  }
+
+  function selectView(drafting) {
+    view = drafting
+    first = cursor = null
+    releasePan()
+  }
+
+  function panelTitle(title, action, label) {
+    return `<header class="cad-panel-title"><h3>${title}</h3>${action ? `<button type="button" data-cad-action="${action}">${label}</button>` : ''}</header>`
+  }
+
+  function layerList() {
+    const layers = sketch()?.layers ?? []
+    return `<div class="cad-panel">${panelTitle('Layers', 'new-layer', 'Add layer')}
+      <div class="cad-layers">${[...layers].reverse().map(layer => `<div class="cad-layer ${layer.id === layerId ? 'cad-layer-current' : ''}">
+        <button type="button" class="cad-layer-select" data-cad-action="layer" data-id="${layer.id}" aria-pressed="${layer.id === layerId}">
+          <span class="cad-swatch" style="--layer-color:${layer.color}"></span>
+          <span>${html(layer.name)}${layer.locked ? '<small>Locked</small>' : ''}</span>
+        </button>
+        <button type="button" data-cad-action="visibility" data-id="${layer.id}" aria-label="${layer.visible ? 'Hide' : 'Show'} ${html(layer.name)}">${layer.visible ? 'Hide' : 'Show'}</button>
+      </div>`).join('')}</div>
+      ${layerEditor ? `<form class="cad-form" data-cad-form="add-layer" data-revision="${state().revision}">
+        <label>Name<input name="name" required maxlength="128"></label>
+        <label>Color<input name="color" type="color" value="#087d78"></label>
+        <div class="cad-form-actions"><button type="submit">Create layer</button><button type="button" data-cad-action="new-layer">Cancel</button></div>
+      </form>` : ''}
+      <details ${selectedLayer === layerId ? 'open' : ''}><summary>Layer properties</summary>${layerProperties()}</details>
+    </div>`
+  }
+
+  function layerProperties() {
+    const layer = sketch().layers.find(item => item.id === layerId)
+    if (!layer) return ''
+    const count = sketch().entities.filter(item => item.layer === layerId).length
+    return `<form class="cad-form" data-cad-form="set-layer" data-id="${layerId}" data-revision="${state().revision}">
+      <label>Name<input name="name" value="${html(layer.name)}" required maxlength="128"></label>
+      <label>Color<input name="color" type="color" value="${layer.color}"></label>
+      <label>Stack position<input name="index" type="number" min="0" max="${sketch().layers.length-1}" value="${sketch().layers.indexOf(layer)}" required></label>
+      <label class="cad-check"><input name="locked" type="checkbox" ${layer.locked ? 'checked' : ''}>Lock geometry</label>
+      <div class="cad-form-actions"><button type="submit">Save layer</button>
+        <button type="button" data-cad-action="remove" data-kind="layer" data-id="${layerId}" ${count || layer.locked || sketch().layers.length === 1 ? 'disabled' : ''}>Remove empty layer</button></div>
+    </form>`
+  }
+
+  function dimensions() {
+    const dimensions = sketch().dimensions
+    return `<section class="cad-panel">${panelTitle('Driving dimensions', 'new-dimension', 'Add')}
+      ${dimensions.length ? '' : '<p class="muted">Add a length to drive an entity’s size or position.</p>'}
+      <div class="cad-dimensions">${dimensions.map(dimension => `<form class="cad-dimension" data-cad-form="set-dimension" data-id="${dimension.id}" data-revision="${state().revision}">
+        <label>${html(dimension.name)}<span class="cad-id">@${dimension.id}</span>
+          <span class="cad-unit-input"><input name="value" type="number" step="any" required value="${displayNumber(dimension.value_mm / unitScale())}"><span>${unit()}</span></span>
+        </label>
+        <div class="cad-form-actions"><button type="submit">Apply</button>
+          <button type="button" data-cad-action="remove" data-kind="dimension" data-id="${dimension.id}">Remove</button></div>
+      </form>`).join('')}</div>
+      ${dimensionEditor ? `<form class="cad-form" data-cad-form="add-dimension" data-revision="${state().revision}">
+        <label>Name<input name="name" required maxlength="128"></label>
+        <label>Value (${unit()})<input name="value" type="number" step="any" required></label>
+        <div class="cad-form-actions"><button type="submit">Create dimension</button><button type="button" data-cad-action="new-dimension">Cancel</button></div>
+      </form>` : ''}
+    </section>`
+  }
+
+  function writeMeasure(value = 0) {
+    if (typeof value === 'number') return displayNumber(value / unitScale())
+    return '@' + value.dimension + (value.scale === undefined || value.scale === 1 ? '' : '*' + value.scale)
+  }
+
+  function pointFields(key, label, point = [0, 0]) {
+    const target = Array.isArray(point) ? null : point
+    const [x, y] = target?.offset ?? (target ? [0, 0] : point)
+    return `<fieldset class="cad-point-fields"><legend>${label}</legend>
+      <label>Object snap<input name="${key}Snap" value="${target ? target.entity + '.' + target.feature : ''}" placeholder="Optional" list="cad-snap-list" autocomplete="off"></label>
+      <div class="cad-pair"><label>${target ? 'Offset X' : 'X or offset X'}<input name="${key}X" value="${html(writeMeasure(x))}" required></label>
+        <label>${target ? 'Offset Y' : 'Y or offset Y'}<input name="${key}Y" value="${html(writeMeasure(y))}" required></label></div>
+    </fieldset>`
+  }
+
+  function geometryFields(kind, geometry) {
+    const measure = (name, label, value, fallback) =>
+      `<label>${label}<input name="${name}" value="${html(value === undefined ? fallback : writeMeasure(value))}" required></label>`
+    if (kind === 'line') return pointFields('from', 'Start', geometry?.from) + pointFields('to', 'End', geometry?.to ?? [10 * unitScale(), 0])
+    if (kind === 'rectangle') return pointFields('origin', 'Lower-left corner', geometry?.origin) +
+      `<div class="cad-pair">${measure('width', 'Width', geometry?.width, 25)}${measure('height', 'Height', geometry?.height, 15)}</div>`
+    return pointFields('center', 'Centre', geometry?.center) + measure('radius', 'Radius', geometry?.radius, 5)
+  }
+
+  function entities() {
+    const entity = sketch().entities.find(item => item.id === entityId)
+    const resolved = sketch().resolved.find(item => item.id === entityId)
+    const editable = entityEditor || Boolean(entity)
+    const kind = entity?.geometry.kind ?? newKind
+    const locked = sketch().layers.find(item => item.id === entity?.layer)?.locked
+    const snaps = sketch().resolved.flatMap(item => item.snaps.map(snap => `${item.id}.${snap.feature}`))
+    const options = sketch().entities.map(item =>
+      `<option value="${item.id}" ${item.id === entityId ? 'selected' : ''}>${geometryName(item.geometry.kind)} · ${item.id}</option>`).join('')
+    return `<section class="cad-panel">${panelTitle('Geometry', 'new-entity', 'Add')}
+      <label class="cad-field">Entity<select data-cad-select="entity"><option value="">Select entity</option>${options}</select></label>
+      ${resolved ? `<p class="cad-geometry-summary">${summary(resolved.geometry)}</p>` : ''}
+      ${editable ? `<form class="cad-form" data-cad-form="${entity ? 'set-entity' : 'add-entity'}" data-id="${entity?.id ?? ''}" data-revision="${state().revision}">
+        <fieldset ${locked ? 'disabled' : ''}>
+          ${entity ? '' : `<label>Shape<select name="kind" data-cad-select="kind">${tools.slice(1).map(([id, label]) =>
+            `<option value="${id}" ${id === kind ? 'selected' : ''}>${label}</option>`).join('')}</select></label>`}
+          <label>Layer<select name="layer">${sketch().layers.map(layer =>
+            `<option value="${layer.id}" ${layer.id === (entity?.layer ?? layerId) ? 'selected' : ''} ${layer.locked ? 'disabled' : ''}>${html(layer.name)}</option>`).join('')}</select></label>
+          ${geometryFields(kind, entity?.geometry)}
+          <p class="muted">Enter a value in ${unit()}, or use <code>@dimension</code> or <code>@dimension*0.5</code>.</p>
+          <div class="cad-form-actions"><button type="submit">${entity ? 'Save geometry' : 'Create entity'}</button>
+            ${entity ? `<button type="button" data-cad-action="remove" data-kind="entity" data-id="${entity.id}">Remove</button>` : ''}
+          </div>
+        </fieldset>
+      </form><datalist id="cad-snap-list">${snaps.map(snap => `<option value="${snap}"></option>`).join('')}</datalist>` : ''}
+    </section>`
+  }
+
+  function summary(geometry) {
+    const m = value => displayNumber(value / unitScale())
+    const at = point => point.map(m).join(', ')
+    if (geometry.kind === 'circle') return `Centre (${at(geometry.center)}) · radius ${m(geometry.radius)} ${unit()}`
+    if (geometry.kind === 'line') return `(${at(geometry.from)}) → (${at(geometry.to)}) ${unit()}`
+    return `${m(geometry.width)} × ${m(geometry.height)} ${unit()} · origin (${at(geometry.origin)})`
+  }
+
+  function pendingMarkup() {
+    if (!pending) return ''
+    const changes = pending.edit
+    const saved = changes.action === 'set_dimension'
+      ? sketch()?.dimensions.find(item => item.id === changes.id)?.value_mm
+      : null
+    const conflict = pending.revision !== state().revision
+    return `<section class="cad-notice">
+      <p role="alert">${html(pending.error)}</p>
+      ${saved != null ? `<p>Saved value ${displayNumber(saved / unitScale())} ${unit()} · Attempted ${html(changes.value)} ${pending.unit}</p>` : ''}
+      <details><summary>Attempted change at revision ${pending.revision}</summary><pre>${html(JSON.stringify(changes, null, 2))}</pre></details>
+      <div class="cad-form-actions">
+        ${conflict && pending.unit === unit() ? pending.review === state().revision
+          ? '<button type="button" data-cad-action="retry">Apply to reviewed revision</button>'
+          : '<button type="button" data-cad-action="review">Review latest</button>' : ''}
+        <button type="button" data-cad-action="discard">Discard</button>
+      </div>
+    </section>`
+  }
+
+  function panels(left, right) {
+    if (!sketch()) {
+      left.innerHTML = '<div class="cad-panel"><h3>Layers</h3></div>'
+      right.innerHTML = pendingMarkup()
+      return
+    }
+    if (!sketch().layers.some(item => item.id === layerId)) layerId = sketch().layers[0].id
+    if (!sketch().entities.some(item => item.id === entityId)) entityId = null
+    // Restore focused input when a save or a poll replaces the inspector.
+    const current = document.activeElement
+    const formKey = current?.closest('[data-cad-form]')?.dataset
+    const field = current?.name
+    left.innerHTML = layerList()
+    right.innerHTML = `<div class="cad-inspector">${pendingMarkup()}
+      <div class="cad-project-bar"><label>Units<select data-cad-select="unit">${unitOptions(unit())}</select></label>
+        <button type="button" id="cad-download" data-cad-action="export" ${exportWorking ? 'disabled' : ''}>Export SVG</button></div>
+      <details class="cad-mobile-layers"><summary>Sketch layers</summary>${layerList()}</details>
+      ${dimensions()}${entities()}</div>`
+    if (field && formKey) {
+      const selector = `[data-cad-form="${formKey.cadForm}"]${formKey.id ? '[data-id="' + formKey.id + '"]' : ''}`
+      ;(right.querySelector(selector) ?? left.querySelector(selector))?.elements[field]?.focus({preventScroll: true})
+    }
+  }
+
+  function refreshPanels() {
+    if (host.visible()) panels(formsLeft, formsRight)
+  }
+
+  function measure(value) {
+    const input = String(value ?? '').trim()
+    const reference = input.match(/^@([a-z_][a-z0-9_.-]*)(?:\s*\*\s*(\S+))?$/i)
+    if (reference) {
+      const scale = reference[2] === undefined ? 1 : Number(reference[2])
+      if (!Number.isFinite(scale)) throw Error('Enter a finite dimension multiplier.')
+      return {dimension: reference[1], scale}
+    }
+    const literal = Number(input)
+    if (!input || !Number.isFinite(literal)) throw Error('Enter a number or a driving dimension such as @width.')
+    return literal
+  }
+
+  function point(fields, key) {
+    const xy = [measure(fields.get(key + 'X')), measure(fields.get(key + 'Y'))]
+    const target = fields.get(key + 'Snap').trim()
+    if (!target) return xy
+    const split = target.lastIndexOf('.')
+    if (split <= 0 || split === target.length - 1) throw Error('Choose an object snap such as body.top-right.')
+    return {entity: target.slice(0, split), feature: target.slice(split + 1), offset: xy}
+  }
+
+  function idFor(text, existing) {
+    const base = text.normalize('NFKD').toLowerCase().replace(/[^a-z0-9_.-]+/g, '-').replace(/^[^a-z_]+/, '').replace(/-+$/, '').slice(0, 36) || 'item'
+    const taken = new Set(existing.map(item => item.id))
+    let id = base, n = 1
+    while (taken.has(id)) id = base + '-' + ++n
+    return id
+  }
+
+  const operation = (action, fields = {}) => ({action, ...fields})
+
+  async function commit(edit, revision = state().revision) {
+    if (saving) return false
+    saving = true
+    const attemptedUnit = unit()
+    let error = ''
+    const saved = await host.commit(edit, revision, message => { error = message })
+    pending = saved ? null : {edit, revision, unit: attemptedUnit, error: error || 'The edit was not saved.'}
+    saving = false
+    refreshPanels()
+    return saved
+  }
+
+  async function submit(event) {
+    const form = event.target.closest('[data-cad-form]')
+    if (!form || !host.visible()) return
+    event.preventDefault()
+    const action = form.dataset.cadForm, fields = new FormData(form), id = form.dataset.id
+    const revision = Number(form.dataset.revision ?? state().revision)
+    let edit
+    try {
+      if (action === 'init') edit = operation('init', {unit: fields.get('unit')})
+      else if (action === 'add-layer') {
+        const name = fields.get('name').trim()
+        edit = operation('add_layer', {id: idFor(name, sketch().layers), name, color: fields.get('color')})
+      } else if (action === 'set-layer') {
+        edit = operation('set_layer', {id, name: fields.get('name').trim(), color: fields.get('color'),
+          locked: fields.has('locked'), index: Number(fields.get('index'))})
+      } else if (action === 'add-dimension' || action === 'set-dimension') {
+        const value = Number(fields.get('value'))
+        if (!Number.isFinite(value) || value <= 0) throw Error('Enter a positive driving length.')
+        if (action === 'add-dimension') {
+          const name = fields.get('name').trim()
+          edit = operation('add_dimension', {id: idFor(name, sketch().dimensions), name, value})
+        } else edit = operation('set_dimension', {id, value})
+      } else if (action === 'add-entity' || action === 'set-entity') {
+        const kind = action === 'add-entity' ? newKind : sketch().entities.find(item => item.id === id)?.geometry.kind
+        const geometry = readGeometry(kind, fields)
+        edit = operation(action === 'add-entity' ? 'add_entity' : 'set_entity',
+          {id: id || idFor(kind, sketch().entities), layer: fields.get('layer'), geometry})
+      }
+      if (!edit) return
+      if (await commit(edit, revision)) {
+        if (action === 'add-layer') { layerId = edit.id; layerEditor = false }
+        if (action === 'add-dimension') dimensionEditor = false
+        if (action === 'set-layer') selectedLayer = id
+        if (action === 'add-entity') { entityId = edit.id; entityEditor = false }
+        refreshPanels()
+        draw()
+      }
+    } catch (error) { host.notify(error.message) }
+  }
+
+  function readGeometry(kind, fields) {
+    if (kind === 'line') return {kind, from: point(fields, 'from'), to: point(fields, 'to')}
+    if (kind === 'rectangle') return {kind, origin: point(fields, 'origin'), width: measure(fields.get('width')), height: measure(fields.get('height'))}
+    if (kind === 'circle') return {kind, center: point(fields, 'center'), radius: measure(fields.get('radius'))}
+    throw Error('Choose a sketch entity type.')
+  }
+
+  async function click(event) {
+    const control = event.target.closest('[data-cad-action]')
+    if (!control || !host.visible()) return
+    const action = control.dataset.cadAction, id = control.dataset.id
+    if (action === 'tool') return chooseTool(control.dataset.tool)
+    if (action === 'fit') return fit()
+    if (action === 'zoom-in' || action === 'zoom-out') return zoom(action === 'zoom-in' ? 0.8 : 1.25)
+    if (action === 'export') return exportSvg()
+    if (action === 'layer') { layerId = id; selectedLayer = null; first = null }
+    else if (action === 'new-layer') layerEditor = !layerEditor
+    else if (action === 'new-dimension') dimensionEditor = !dimensionEditor
+    else if (action === 'new-entity') { entityId = null; entityEditor = !entityEditor }
+    else if (action === 'visibility') {
+      const layer = sketch().layers.find(item => item.id === id)
+      if (layer) await commit(operation('set_layer', {id, visible: !layer.visible}))
+    } else if (action === 'remove') {
+      await commit(operation('remove', {id, kind: control.dataset.kind}))
+    } else if (action === 'discard') pending = null
+    else if (action === 'review' && pending) {
+      try {
+        await host.reload()
+        pending.review = state().revision
+      } catch (error) { host.notify(error.message) }
+    } else if (action === 'retry' && pending?.review === state().revision) {
+      await commit(pending.edit, pending.review)
+    }
+    refreshPanels()
+    draw()
+  }
+
+  async function change(event) {
+    if (!host.visible()) return
+    const selected = event.target.dataset.cadSelect
+    if (event.target.id === 'cad-object-snaps') {
+      snapsOn = event.target.checked
+      cursor = null
+      return paintCursor()
+    }
+    if (selected === 'entity') { entityId = event.target.value || null; entityEditor = false }
+    else if (selected === 'kind') newKind = event.target.value
+    else if (selected === 'unit') {
+      await commit(operation('set_unit', {unit: event.target.value}))
+      return
+    } else return
+    refreshPanels()
+    draw()
+  }
+
+  function chooseTool(id) {
+    tool = id
+    first = null
+    cursor = null
+    $('#cad-board').dataset.tool = id
+    for (const button of $('#cad-tools').querySelectorAll('button')) button.setAttribute('aria-pressed', String(button.dataset.tool === id))
+    paintCursor()
+  }
+
+  function svgShape(geometry, attrs) {
+    if (geometry.kind === 'line') return `<line ${attrs} x1="${geometry.from[0]}" y1="${geometry.from[1]}" x2="${geometry.to[0]}" y2="${geometry.to[1]}"/>`
+    if (geometry.kind === 'rectangle') return `<rect ${attrs} x="${geometry.origin[0]}" y="${geometry.origin[1]}" width="${geometry.width}" height="${geometry.height}"/>`
+    return `<circle ${attrs} cx="${geometry.center[0]}" cy="${geometry.center[1]}" r="${geometry.radius}"/>`
+  }
+
+  function draw() {
+    const current = sketch()
+    $('#cad-empty').hidden = Boolean(current)
+    for (const id of ['#cad-tools', '#cad-controls', '#cad-sheet', '#cad-status']) $(id).hidden = !current
+    if (!current) {
+      camera = undefined
+      return
+    }
+    if (!camera) camera = [...current.view_box_mm]
+    const layers = new Map(current.layers.map(layer => [layer.id, layer]))
+    const chunks = new Map(current.layers.map(layer => [layer.id, []]))
+    for (const entity of current.resolved) {
+      const layer = layers.get(entity.layer)
+      if (!layer?.visible) continue
+      const attrs = `data-entity="${entity.id}" stroke="${layer.color}" vector-effect="non-scaling-stroke" class="cad-entity ${entity.id === entityId ? 'cad-selected' : ''}"`
+      chunks.get(layer.id).push(svgShape(entity.geometry, attrs))
+    }
+    $('#cad-entities').innerHTML = [...chunks.values()].flat().join('')
+    updateCamera()
+    paintCursor()
+  }
+
+  function fit() {
+    if (!sketch()) return
+    camera = [...sketch().view_box_mm]
+    updateCamera()
+    paintCursor()
+  }
+
+  function zoom(scale, origin) {
+    if (!camera) return
+    const [x, y, w, h] = camera
+    const focus = origin ?? [x + w / 2, y + h / 2]
+    const width = w * scale, height = h * scale
+    if (Math.max(width, height) < 0.00001 || Math.max(width, height) > 1e9) return
+    camera = [focus[0] + (x - focus[0]) * scale, focus[1] + (y - focus[1]) * scale, width, height]
+    updateCamera()
+    paintCursor()
+  }
+
+  function updateCamera() {
+    if (!camera) return
+    const board = $('#cad-board'), [x, y, w, h] = camera
+    board.setAttribute('viewBox', camera.join(' '))
+    const unitMm = unitScale()
+    const reference = Math.max(w, h) / unitMm / 18
+    const power = 10 ** Math.floor(Math.log10(reference))
+    const spacing = [1, 2, 5, 10].find(value => value * power >= reference) * power * unitMm
+    const grid = $('#cad-grid')
+    grid.setAttribute('width', spacing)
+    grid.setAttribute('height', spacing)
+    grid.firstElementChild.setAttribute('d', `M0 ${spacing} V0 H${spacing}`)
+    const fill = $('#cad-grid-fill')
+    // Cover the board, including the letterbox area around a fitted view.
+    for (const [property, value] of Object.entries({x: x-w*3, y: y-h*3, width: w*7, height: h*7})) fill.setAttribute(property, value)
+    $('#cad-axes').innerHTML = `<path d="M${x-w*3} 0 H${x+w*4} M0 ${y-h*3} V${y+h*4}" fill="none" stroke="#94a8ba" vector-effect="non-scaling-stroke"/>`
+  }
+
+  function convert(event) {
+    const board = $('#cad-board')
+    const matrix = board.getScreenCTM()
+    if (!matrix) return null
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
+    const unitMm = unitScale()
+    const places = Math.max(0, Math.min(9, Math.ceil(Math.log10(Math.hypot(matrix.a, matrix.b) * unitMm * 10))))
+    const round = value => Number((value / unitMm).toFixed(places)) * unitMm
+    return {mm: [round(point.x), round(-point.y)], matrix}
+  }
+
+  function snapTo(mm, matrix) {
+    if (!snapsOn) return null
+    const visible = new Set(sketch().layers.filter(layer => layer.visible).map(layer => layer.id))
+    const tolerance = 10 / Math.hypot(matrix.a, matrix.b)
+    let nearest, best = tolerance
+    for (const entity of sketch().resolved) {
+      if (!visible.has(entity.layer)) continue
+      for (const snap of entity.snaps) {
+        const distance = Math.hypot(mm[0] - snap.point[0], mm[1] - snap.point[1])
+        if (distance <= best && (!nearest || distance < best)) {
+          nearest = {mm: snap.point, snap: {entity: entity.id, feature: snap.feature}}
+          best = distance
+        }
+      }
+    }
+    return nearest
+  }
+
+  function pointerDown(event) {
+    if (!host.visible() || !sketch() || event.button !== 1 && event.button !== 2) return
+    const point = convert(event)
+    if (!point) return
+    event.preventDefault()
+    pointerId = event.pointerId
+    moved = false
+    panStart = {camera: [...camera], x: event.clientX, y: event.clientY, scale: Math.hypot(point.matrix.a, point.matrix.b)}
+    event.currentTarget.setPointerCapture(pointerId)
+  }
+
+  function pointerMove(event) {
+    if (!host.visible() || !sketch()) return
+    if (event.pointerId === pointerId) {
+      const [x, y, w, h] = panStart.camera
+      const dx = event.clientX - panStart.x, dy = event.clientY - panStart.y
+      moved ||= Math.hypot(dx, dy) > 2
+      camera = [x - dx / panStart.scale, y - dy / panStart.scale, w, h]
+      return updateCamera()
+    }
+    const point = convert(event)
+    if (!point) return
+    cursor = snapTo(point.mm, point.matrix) ?? point
+    paintCursor()
+  }
+
+  function releasePan() {
+    pointerId = panStart = undefined
+  }
+
+  async function pointerUp(event) {
+    if (event.pointerId === pointerId) {
+      releasePan()
+      if (moved) paintCursor()
+      return
+    }
+    if (event.button !== 0 || !host.visible() || saving || !sketch()) return
+    const point = convert(event)
+    if (!point) return
+    cursor = snapTo(point.mm, point.matrix) ?? point
+    if (tool === 'select') {
+      entityId = event.target.closest('[data-entity]')?.dataset.entity ?? cursor.snap?.entity ?? null
+      if (entityId) layerId = sketch().entities.find(entity => entity.id === entityId)?.layer ?? layerId
+      entityEditor = false
+      refreshPanels()
+      return draw()
+    }
+    const layer = sketch().layers.find(item => item.id === layerId)
+    if (layer?.locked || !layer?.visible) return host.notify('Choose a visible, unlocked sketch layer.')
+    if (!first) {
+      first = {...cursor, revision: state().revision}
+      return paintCursor()
+    }
+    const shape = drawGeometry(first, cursor)
+    if (!shape) return host.notify(tool === 'rectangle' ? 'Choose a point above and to the right of the first corner.' : 'Choose a point farther from the anchor.')
+    const id = idFor(tool, sketch().entities)
+    if (await commit(operation('add_entity', {id, layer: layerId, geometry: shape}), first.revision)) {
+      entityId = id
+      first = null
+      refreshPanels()
+      fit()
+      draw()
+    } else first = null
+  }
+
+  function wheel(event) {
+    if (!host.visible() || !camera || !sketch()) return
+    event.preventDefault()
+    const point = convert(event)
+    if (point) zoom(event.deltaY < 0 ? 0.9 : 1.1, [point.mm[0], -point.mm[1]])
+  }
+
+  function drawGeometry(start, end) {
+    const scale = unitScale()
+    const literal = mm => mm.map(value => value / scale)
+    const a = start.snap || literal(start.mm), b = end.snap || literal(end.mm)
+    const dx = end.mm[0] - start.mm[0], dy = end.mm[1] - start.mm[1]
+    if (tool === 'rectangle' && dx > 0 && dy > 0) return {kind: tool, origin: a, width: dx / scale, height: dy / scale}
+    const radius = Math.hypot(dx, dy)
+    if (radius <= 0) return null
+    if (tool === 'line') return {kind: tool, from: a, to: b}
+    if (tool === 'circle') return {kind: tool, center: a, radius: radius / scale}
+    return null
+  }
+
+  function paintCursor() {
+    if (!sketch()) return
+    const output = $('#cad-coordinates')
+    output.textContent = cursor ? `${cursor.mm.map(n => displayNumber(n / unitScale())).join(', ')} ${unit()}${cursor.snap ? ' · ' + cursor.snap.entity + '.' + cursor.snap.feature : ''}` : unit()
+    $('#cad-instruction').textContent = instructions[tool]
+    const preview = $('#cad-preview')
+    if (!cursor || !camera) { preview.innerHTML = ''; return }
+    const matrix = $('#cad-board').getScreenCTM()
+    const screen = matrix ? Math.hypot(matrix.a, matrix.b) : 1
+    const [x, y] = cursor.mm
+    const mark = cursor.snap ? `<circle cx="${x}" cy="${y}" r="${5 / screen}" class="cad-snap-mark" vector-effect="non-scaling-stroke"/>` : ''
+    const geometry = first && drawGeometry(first, cursor)
+    if (!geometry) {
+      preview.innerHTML = mark
+      return
+    }
+    const mm = value => typeof value === 'number' ? value * unitScale() : value
+    const points = {
+      line: {kind: 'line', from: first.mm, to: cursor.mm},
+      rectangle: {kind: 'rectangle', origin: first.mm, width: mm(geometry.width), height: mm(geometry.height)},
+      circle: {kind: 'circle', center: first.mm, radius: mm(geometry.radius)},
+    }
+    preview.innerHTML = svgShape(points[geometry.kind], 'class="cad-ghost" vector-effect="non-scaling-stroke"') + mark
+  }
+
+  async function exportSvg() {
+    if (exportWorking) return
+    exportWorking = true
+    refreshPanels()
+    try {
+      const revision = state().revision
+      const response = await fetch(host.prefix() + '/sketch.svg?revision=' + revision)
+      if (!response.ok) {
+        const body = await response.json()
+        throw Error(body.error || 'Could not export the sketch.')
+      }
+      const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] ?? 'drawing-sketch.svg'
+      const blob = await response.blob()
+      if (await host.isCurrent(revision)) host.download(blob, filename)
+    } catch (error) { host.notify(error.message) }
+    finally { exportWorking = false; refreshPanels() }
+  }
+
+  return {markup, mount, active, selectView, panels, draw}
+})()

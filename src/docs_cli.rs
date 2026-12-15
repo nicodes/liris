@@ -24,6 +24,14 @@ pub(super) const VERBS: &[&str] = &[
     "format-text",
     "move-paragraph",
     "remove-paragraph",
+    "read-review",
+    "propose-paragraph",
+    "accept-change",
+    "reject-change",
+    "add-comment",
+    "reply-comment",
+    "resolve-comment",
+    "reopen-comment",
     "slides",
     "export-slides",
     "render-slide",
@@ -66,7 +74,7 @@ pub(super) const VERBS: &[&str] = &[
     "describe",
     "help",
 ];
-pub(super) const DOCX_SCOPE: &str = "DOCX interchange preserves paragraph text, supported paragraph styles, and direct bold, italic, single underline, and strikethrough. Page layout is outside its scope. Export creates a fresh DOCX package.";
+pub(super) const DOCX_SCOPE: &str = "DOCX preserves supported paragraph styles and direct bold, italic, single underline and strikethrough. Each paragraph can carry a single author's changes and anchored comments with replies and resolution. Page layout is outside its scope. Detached threads remain in the project. TXT, Markdown and mail merge use accepted text. Export creates a fresh DOCX package.";
 pub(super) const INLINE_MARKS: &[&str] = &["bold", "italic", "underline", "strike"];
 
 pub(super) fn inline_format_help() -> Value {
@@ -563,9 +571,7 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     if extension(target) == Some("pptx") {
         return Err("Use liris docs export-slides for PPTX output".into());
     }
-    let format = format
-        .or_else(|| extension(target).filter(|name| matches!(*name, "csv" | "tsv" | "xlsx")))
-        .ok_or(syntax)?;
+    let format = format.or_else(|| extension(target)).ok_or(syntax)?;
     check_structured_extension(target, format)?;
     let delimited = delimiter(format);
     if sheet.is_some() && delimited.is_none() {
@@ -1195,4 +1201,117 @@ pub(crate) fn range_object_change(
         return Err(format!("{verb} requires {source}"));
     }
     Ok(change)
+}
+
+pub(super) fn review_help() -> Value {
+    json!({
+        "read": "liris docs read-review PROJECT [--if-revision N]",
+        "mutations": ["propose-paragraph","accept-change","reject-change","add-comment","reply-comment","resolve-comment","reopen-comment"],
+        "route": "POST [PROJECT_PREFIX]/apply",
+        "scope": "One pending text, paragraph style or direct formatting proposal per paragraph. Accepted text stays available for reading and mail merge. Resolve a proposal before changing or deleting its paragraph. Undo and redo include all review edits.",
+        "docx": "Supported insertions, deletions and property changes by a single author per paragraph are imported as a single proposal. DOCX preserves anchored plain-text comments, replies and resolution. Detached comments stay in the native project. External proposal and comment IDs are mapped to native IDs.",
+        "anchors": "Start and end are zero-based Unicode scalar offsets into saved text. Equal offsets represent a point. Text edits move untouched anchors or leave overlapping threads detached with their original quote.",
+        "examples": [
+            {"op":"propose_paragraph","id":"revision-1","paragraph":"p-1","author":"Mira","text":"Revised sentence."},
+            {"op":"decide_review","id":"revision-1","decision":"accept"},
+            {"op":"add_comment","id":"comment-1","paragraph":"p-1","author":"Mira","start":0,"end":7,"text":"Check the name."},
+            {"op":"reply_comment","id":"reply-1","comment":"comment-1","author":"Lee","text":"Checked."},
+            {"op":"resolve_comment","id":"comment-1","resolved":true}
+        ]
+    })
+}
+
+pub(super) const REVIEW_EDITS: &[&str] = &[
+    "propose-paragraph",
+    "accept-change",
+    "reject-change",
+    "add-comment",
+    "reply-comment",
+    "resolve-comment",
+    "reopen-comment",
+];
+
+pub(super) fn review_change(verb: &str, args: &[String]) -> Result<Value> {
+    if matches!(verb, "accept-change" | "reject-change") {
+        let [target] = args else {
+            return Err(format!("Expected liris docs {verb} PROJECT ID|--all"));
+        };
+        let decision = if verb == "accept-change" {
+            "accept"
+        } else {
+            "reject"
+        };
+        return Ok(if target == "--all" {
+            json!({"op":"decide_review","decision":decision,"all":true})
+        } else {
+            json!({"op":"decide_review","decision":decision,"id":target})
+        });
+    }
+    if matches!(verb, "resolve-comment" | "reopen-comment") {
+        let [id] = args else {
+            return Err(format!("Expected liris docs {verb} PROJECT COMMENT"));
+        };
+        return Ok(json!({"op":"resolve_comment","id":id,"resolved":verb == "resolve-comment"}));
+    }
+    let [id, target, flags @ ..] = args else {
+        return Err(format!(
+            "Expected liris docs {verb} PROJECT ID TARGET --author NAME"
+        ));
+    };
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each review option".into());
+    }
+    let mut result = json!({"op":verb.replace('-', "_"),"id":id});
+    let target_key = if verb == "reply-comment" {
+        "comment"
+    } else {
+        "paragraph"
+    };
+    result[target_key] = json!(target);
+    for pair in flags.chunks_exact(2) {
+        let key = pair[0].strip_prefix("--").unwrap_or_default();
+        if result.get(key).is_some() {
+            return Err(format!("Repeated review option {}", pair[0]));
+        }
+        result[key] = match key {
+            "author" | "text" => json!(pair[1]),
+            "style" if verb == "propose-paragraph" => json!(pair[1]),
+            "runs" if verb == "propose-paragraph" => {
+                let value: Value =
+                    serde_json::from_str(&pair[1]).map_err(|error| error.to_string())?;
+                if !value.is_array() {
+                    return Err("--runs requires a JSON array".into());
+                }
+                value
+            }
+            "start" | "end" if verb == "add-comment" => {
+                json!(
+                    decimal_offset(&pair[1])
+                        .ok_or("Review offsets must be nonnegative integers")?
+                )
+            }
+            _ => return Err(format!("Unknown review option {}", pair[0])),
+        };
+    }
+    for key in ["author"].into_iter().chain(
+        match verb {
+            "add-comment" => &["start", "end", "text"][..],
+            "reply-comment" => &["text"][..],
+            _ => &[][..],
+        }
+        .iter()
+        .copied(),
+    ) {
+        if result.get(key).is_none() {
+            return Err(format!("Expected --{key}"));
+        }
+    }
+    if verb == "propose-paragraph"
+        && ["text", "style", "runs"]
+            .iter()
+            .all(|key| result.get(*key).is_none())
+    {
+        return Err("Proposing a paragraph requires --text, --style or --runs".into());
+    }
+    Ok(result)
 }

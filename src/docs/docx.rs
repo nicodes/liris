@@ -9,6 +9,7 @@ use super::{
 };
 
 mod package;
+mod review;
 use package::{Package, write_package};
 
 /// Maximum supported DOCX package size, in bytes.
@@ -26,7 +27,9 @@ impl Document {
         let mut package = Package::open(bytes)?;
         let xml = package.read(MAIN_PART, MAX_STORY_XML)?;
         let story = parse_xml(&xml, MAX_STORY_NODES)?;
-        let docs = import_story(&story)?;
+        let (mut docs, anchors) = import_story(&story)?;
+        review::import_comments(&mut package, &mut docs, anchors)?;
+        docs.validate()?;
         let mut document = Self::new_docs()?;
         document.docs = Some(docs);
         Ok(document)
@@ -34,7 +37,24 @@ impl Document {
 
     /// Writes a standalone DOCX package containing text and paragraph styles.
     pub fn export_docx(&self) -> Result<Vec<u8>, String> {
-        write_package(&document_xml(self.docs()?)?, &style_xml())
+        let docs = self.docs()?;
+        if docs.review.changes.is_empty()
+            && docs
+                .review
+                .comments
+                .iter()
+                .all(|thread| thread.anchor.detached)
+        {
+            return write_package(&document_xml(docs)?, &style_xml(), None);
+        }
+        let (xml, comments) = review::export(docs)?;
+        write_package(
+            &xml,
+            &style_xml(),
+            comments
+                .as_ref()
+                .map(|(body, extended)| (body.as_str(), extended.as_str())),
+        )
     }
 }
 
@@ -76,7 +96,7 @@ fn elements<'a, 'input>(
     })
 }
 
-fn import_story(xml: &Xml<'_>) -> Result<Docs, String> {
+fn import_story(xml: &Xml<'_>) -> Result<(Docs, review::Anchors), String> {
     let root = xml.root_element();
     let ns = root
         .tag_name()
@@ -96,6 +116,7 @@ fn import_story(xml: &Xml<'_>) -> Result<Docs, String> {
         return Err("unsupported DOCX content outside the main body".into());
     }
     let mut docs = Docs::default();
+    let mut review = review::StoryReview::default();
     let mut total = 0;
     let mut total_runs = 0;
     let mut section = false;
@@ -132,7 +153,11 @@ fn import_story(xml: &Xml<'_>) -> Result<Docs, String> {
                 return Err(paragraph_limit());
             }
             let id = format!("p-{}", docs.paragraphs.len() + 1);
-            let paragraph = import_paragraph(child, ns, id)?;
+            let paragraph = if review::has_review_markup(child, ns) {
+                review.paragraph(child, ns, id, &mut docs.review)?
+            } else {
+                import_paragraph(child, ns, id)?
+            };
             total += paragraph.text.len();
             total_runs += paragraph.runs.len();
             if total_runs > MAX_DOCS_RUNS {
@@ -148,7 +173,7 @@ fn import_story(xml: &Xml<'_>) -> Result<Docs, String> {
             return Err(unsupported(child));
         }
     }
-    Ok(docs)
+    Ok((docs, review.anchors))
 }
 
 fn import_paragraph(node: Node<'_, '_>, ns: &str, id: String) -> Result<Paragraph, String> {
@@ -186,9 +211,20 @@ fn import_paragraph(node: Node<'_, '_>, ns: &str, id: String) -> Result<Paragrap
 }
 
 fn paragraph_style(node: Node<'_, '_>, ns: &str) -> Result<ParagraphStyle, String> {
+    paragraph_style_filtered(node, ns, None)
+}
+
+fn paragraph_style_filtered<'a>(
+    node: Node<'a, 'a>,
+    ns: &str,
+    ignored: Option<Node<'a, 'a>>,
+) -> Result<ParagraphStyle, String> {
     let mut style = None;
     for child in elements(node) {
         let child = child?;
+        if Some(child) == ignored {
+            continue;
+        }
         if child.has_tag_name((ns, "pStyle")) && style.is_none() {
             require_leaf(child)?;
             let id = child
@@ -280,6 +316,17 @@ fn import_run(
     text: &mut String,
     page_break_after: &mut bool,
 ) -> Result<Marks, String> {
+    import_run_content(node, ns, text, page_break_after, false, None)
+}
+
+fn import_run_content<'a>(
+    node: Node<'a, 'a>,
+    ns: &str,
+    text: &mut String,
+    page_break_after: &mut bool,
+    deleted: bool,
+    ignored: Option<Node<'a, 'a>>,
+) -> Result<Marks, String> {
     let mut marks = Marks::default();
     for (index, child) in elements(node).enumerate() {
         let child = child?;
@@ -287,7 +334,7 @@ fn import_run(
             return Err("unsupported DOCX content after a paragraph page break".into());
         }
         if index == 0 && child.has_tag_name((ns, "rPr")) {
-            marks = run_marks(child, ns)?;
+            marks = run_marks_filtered(child, ns, ignored)?;
         } else if child.has_tag_name((ns, "tab")) {
             require_leaf(child)?;
             append_text(text, "\t")?;
@@ -306,7 +353,7 @@ fn import_run(
                 Some("page") => *page_break_after = true,
                 _ => return Err("unsupported DOCX break type".into()),
             }
-        } else if child.has_tag_name((ns, "t")) {
+        } else if child.has_tag_name((ns, if deleted { "delText" } else { "t" })) {
             for nested in child.children() {
                 if nested.is_element() {
                     return Err(unsupported(nested));
@@ -322,10 +369,17 @@ fn import_run(
     Ok(marks)
 }
 
-fn run_marks(node: Node<'_, '_>, ns: &str) -> Result<Marks, String> {
+fn run_marks_filtered<'a>(
+    node: Node<'a, 'a>,
+    ns: &str,
+    ignored: Option<Node<'a, 'a>>,
+) -> Result<Marks, String> {
     let mut marks = Marks::default();
     for child in elements(node) {
         let child = child?;
+        if Some(child) == ignored {
+            continue;
+        }
         check_property(child, ns, RUN_FORMAT)?;
         let property = child.tag_name().name();
         let target = match property {
@@ -462,6 +516,15 @@ fn document_xml(docs: &Docs) -> Result<String, String> {
 }
 
 fn write_run(xml: &mut String, text: &str, marks: Marks) -> Result<usize, String> {
+    write_run_content(xml, text, marks, false)
+}
+
+fn write_run_content(
+    xml: &mut String,
+    text: &str,
+    marks: Marks,
+    deleted: bool,
+) -> Result<usize, String> {
     if text.is_empty() {
         return Ok(0);
     }
@@ -469,48 +532,59 @@ fn write_run(xml: &mut String, text: &str, marks: Marks) -> Result<usize, String
     xml.push_str("<w:r>");
     if !marks.is_empty() {
         xml.push_str("<w:rPr>");
-        nodes += 1;
-        // Follow WordprocessingML's conventional run property order.
-        for (tag, enabled) in [
-            ("b", marks.bold),
-            ("i", marks.italic),
-            ("strike", marks.strike),
-        ] {
-            if let Some(enabled) = enabled {
-                if enabled {
-                    let _ = write!(xml, "<w:{tag}/>");
-                } else {
-                    let _ = write!(xml, "<w:{tag} w:val=\"0\"/>");
-                }
-                nodes += 1;
-            }
-        }
-        if let Some(underline) = marks.underline {
-            let val = if underline { "single" } else { "none" };
-            let _ = write!(xml, "<w:u w:val=\"{val}\"/>");
-            nodes += 1;
-        }
+        nodes += 1 + write_run_properties(xml, marks);
         xml.push_str("</w:rPr>");
     }
-    let mut start = 0;
-    for (index, ch) in text.match_indices(['\t', SOFT_LINE_BREAK]) {
-        nodes += write_text(xml, &text[start..index])?;
-        xml.push_str(if ch == "\t" { "<w:tab/>" } else { "<w:br/>" });
-        nodes += 1;
-        start = index + ch.len();
-    }
-    nodes += write_text(xml, &text[start..])?;
+    nodes += write_run_text(xml, text, deleted)?;
     xml.push_str("</w:r>");
     Ok(nodes)
 }
 
-fn write_text(xml: &mut String, text: &str) -> Result<usize, String> {
+fn write_run_properties(xml: &mut String, marks: Marks) -> usize {
+    let mut nodes = 0;
+    for (tag, enabled) in [
+        ("b", marks.bold),
+        ("i", marks.italic),
+        ("strike", marks.strike),
+    ] {
+        if let Some(enabled) = enabled {
+            if enabled {
+                let _ = write!(xml, "<w:{tag}/>");
+            } else {
+                let _ = write!(xml, "<w:{tag} w:val=\"0\"/>");
+            }
+            nodes += 1;
+        }
+    }
+    if let Some(underline) = marks.underline {
+        let val = if underline { "single" } else { "none" };
+        let _ = write!(xml, "<w:u w:val=\"{val}\"/>");
+        nodes += 1;
+    }
+    nodes
+}
+
+fn write_run_text(xml: &mut String, text: &str, deleted: bool) -> Result<usize, String> {
+    let mut nodes = 0;
+    let mut start = 0;
+    for (index, ch) in text.match_indices(['\t', SOFT_LINE_BREAK]) {
+        nodes += write_text(xml, &text[start..index], deleted)?;
+        xml.push_str(if ch == "\t" { "<w:tab/>" } else { "<w:br/>" });
+        nodes += 1;
+        start = index + ch.len();
+    }
+    nodes += write_text(xml, &text[start..], deleted)?;
+    Ok(nodes)
+}
+
+fn write_text(xml: &mut String, text: &str, deleted: bool) -> Result<usize, String> {
     if text.is_empty() {
         return Ok(0);
     }
-    xml.push_str("<w:t xml:space=\"preserve\">");
+    let tag = if deleted { "delText" } else { "t" };
+    let _ = write!(xml, "<w:{tag} xml:space=\"preserve\">");
     escape_xml_text(xml, text)?;
-    xml.push_str("</w:t>");
+    let _ = write!(xml, "</w:{tag}>");
     Ok(2)
 }
 
@@ -645,8 +719,6 @@ mod tests {
         for body in [
             "<doc:tbl/>",
             "<doc:p><doc:r><doc:drawing/></doc:r></doc:p>",
-            "<doc:p><doc:ins><doc:r><doc:t>Tracked</doc:t></doc:r></doc:ins></doc:p>",
-            "<doc:p><doc:commentRangeStart/></doc:p>",
             r#"<doc:p><doc:r><doc:br doc:type="column"/></doc:r></doc:p>"#,
             r#"<doc:p><doc:r><doc:t>before</doc:t><doc:br doc:type="page"/><doc:t>after</doc:t></doc:r></doc:p>"#,
             "<doc:p><doc:r><doc:t>before<doc:br/>after</doc:t></doc:r></doc:p>",
@@ -788,6 +860,88 @@ mod tests {
             );
             let archive = original_docx(&story(&body, WORD), None, CompressionMethod::Stored);
             assert!(Document::from_docx(&archive).is_err(), "{mark}");
+        }
+    }
+
+    #[test]
+    fn round_trips_tracked_text_direct_marks_styles_and_resolved_comment_threads() {
+        let mut doc =
+            Document::from_txt("A café 🌿 ridge.\nPond opens.\nHeading".as_bytes()).unwrap();
+        doc.edit(&[
+            json!({"op":"add_comment","id":"thread-1","paragraph":"p-1","start":2,"end":6,"author":"O'Neil & \"Co\"","text":"Label this.\nThen reply."}),
+            json!({"op":"reply_comment","id":"reply-1","comment":"thread-1","author":"Mira","text":"Checked."}),
+            json!({"op":"resolve_comment","id":"thread-1","resolved":true}),
+            json!({"op":"add_comment","id":"thread-2","paragraph":"p-1","start":10,"end":14,"author":"Mira","text":"Within the replacement"}),
+            json!({"op":"propose_paragraph","id":"draft-1","paragraph":"p-1","author":"Mira","text":"A café 🌿 hillside."}),
+            json!({"op":"propose_paragraph","id":"draft-2","paragraph":"p-2","author":"Lee","runs":[{"start":0,"end":4,"bold":true}]}),
+            json!({"op":"propose_paragraph","id":"draft-3","paragraph":"p-3","author":"Lee","style":"heading-1"}),
+        ]).unwrap();
+        let bytes = doc.export_docx().unwrap();
+        assert_eq!(bytes, doc.export_docx().unwrap());
+        let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut xml = String::new();
+        archive
+            .by_name(MAIN_PART)
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        for name in [
+            "w:ins",
+            "w:del",
+            "w:delText",
+            "w:rPrChange",
+            "w:pPrChange",
+            "w:commentRangeStart",
+        ] {
+            assert!(xml.contains(name), "{name}");
+        }
+        let mut imported = Document::from_docx(&bytes).unwrap();
+        assert_eq!(imported.export_txt().unwrap(), doc.export_txt().unwrap());
+        let imported_review = imported.paragraph_review();
+        assert_eq!(imported_review["changes"].as_array().unwrap().len(), 3);
+        assert_eq!(imported_review["comments"][0]["author"], "O'Neil & \"Co\"");
+        assert_eq!(imported_review["comments"][0]["anchor"]["quote"], "café");
+        assert_eq!(imported_review["comments"][0]["resolved"], true);
+        assert_eq!(
+            imported_review["comments"][0]["replies"][0]["text"],
+            "Checked."
+        );
+        assert_eq!(imported_review["comments"][1]["anchor"]["quote"], "idge");
+        imported
+            .edit(&[json!({"op":"decide_review","decision":"accept","all":true})])
+            .unwrap();
+        assert_eq!(
+            imported.export_txt().unwrap(),
+            "A café 🌿 hillside.\r\nPond opens.\r\nHeading"
+        );
+        let state = imported.inspect();
+        assert_eq!(state["docs"]["paragraphs"][1]["runs"][0]["bold"], true);
+        assert_eq!(state["docs"]["paragraphs"][2]["style"], "heading-1");
+        assert_eq!(
+            state["docs"]["review"]["comments"][1]["anchor"]["detached"],
+            true
+        );
+        let exported = Document::from_docx(&imported.export_docx().unwrap()).unwrap();
+        assert_eq!(
+            exported.paragraph_review()["comments"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn rejects_missing_comment_parts_and_multiple_revision_authors_in_one_paragraph() {
+        for body in [
+            "<doc:p><doc:ins><doc:r><doc:t>Tracked</doc:t></doc:r></doc:ins></doc:p>",
+            "<doc:p><doc:commentRangeStart/></doc:p>",
+            r#"<doc:p><doc:commentRangeStart doc:id="0"/><doc:r><doc:t>A</doc:t></doc:r><doc:commentRangeEnd doc:id="0"/><doc:r><doc:commentReference doc:id="0"/></doc:r></doc:p>"#,
+            r#"<doc:p><doc:ins doc:id="1" doc:author="Mira"><doc:r><doc:t>A</doc:t></doc:r></doc:ins><doc:del doc:id="2" doc:author="Lee"><doc:r><doc:delText>B</doc:delText></doc:r></doc:del></doc:p>"#,
+            r#"<doc:p><doc:ins doc:id="1" doc:author="Mira"><doc:hyperlink><doc:r><doc:t>A</doc:t></doc:r></doc:hyperlink></doc:ins></doc:p>"#,
+        ] {
+            let bytes = original_docx(&story(body, WORD), None, CompressionMethod::Stored);
+            assert!(Document::from_docx(&bytes).is_err(), "{body}");
         }
     }
 }

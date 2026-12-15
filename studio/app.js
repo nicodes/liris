@@ -113,6 +113,7 @@ function changeView(nextMode, nextId, method) {
     if (exportDialog.matches(':popover-open')) exportDialog.hidePopover()
   }
   if (mode === 'audio') {
+    if (nextMode !== 'audio') audioRecorder?.leave()
     stopAudio(false)
     audioMix = null
     audioDownload?.abort()
@@ -337,7 +338,7 @@ function mount() {
         <li data-workspace="photo"><button type="button" data-action="workspace:photo"><strong>Photo</strong><span class="workspace-status"></span></button><p>PNG images and layered compositions</p></li>
         <li data-workspace="video"><button type="button" data-action="workspace:video"><strong>Video</strong><span class="workspace-status"></span></button><p>Animate layer position and opacity</p></li>
         <li data-workspace="audio"><button type="button" data-action="workspace:audio"><strong>Audio</strong><span class="workspace-status"></span></button><p>Make beats, arrange audio clips, and mix</p></li>
-        <li data-workspace="sculpt"><button type="button" data-action="workspace:sculpt"><strong>Sculpt</strong><span class="workspace-status"></span></button><p>Inspect, transform and export 3D meshes</p></li>
+        <li data-workspace="sculpt"><button type="button" data-action="workspace:sculpt"><strong>Sculpt</strong><span class="workspace-status"></span></button><p>3D meshes and precision drafting</p></li>
         <li data-workspace="docs"><button type="button" data-action="workspace:docs"><strong>Docs</strong><span class="workspace-status"></span></button><p>Write documents, edit sheets and present slides</p></li>
       </ul>
     </section>
@@ -415,7 +416,7 @@ function mount() {
         <button type="button" data-action="docs-download:txt">Download TXT</button>
         <button type="button" data-action="docs-download:md">Download Markdown</button>
         <button type="button" data-action="docs-download:docx">Download DOCX</button>
-        <p class="muted docs-file-scope">DOCX keeps inline formatting. TXT and Markdown export the text without inline marks.</p>
+        <p class="muted docs-file-scope">DOCX keeps formatting, pending changes and anchored comments. TXT and Markdown use accepted text without inline marks.</p>
         <p class="muted" id="docs-export-note">Downloads the saved revision.</p>
       </section>
       <button type="button" class="cta" id="sheet-export" popovertarget="sheet-export-menu" aria-label="Export spreadsheet"
@@ -640,6 +641,7 @@ function mount() {
     ${audioStage()}
     ${docsStage()}
     ${sculptStage()}
+    ${Drafting.markup()}
     <aside id="inspector" aria-label="Inspector" tabindex="-1"></aside>
   </div>
   ${videoTransport()}
@@ -709,6 +711,7 @@ function mount() {
   $('#open-doc-file').addEventListener('change', importDocs)
   $('#open-delimited-file').addEventListener('change', importDelimited)
   setupDocsMerge()
+  setupDocsReview()
   setupSheetAttachment()
   setupSheetExport()
   $('#sculpt-texture-file').addEventListener('change', uploadSculptTexture)
@@ -716,6 +719,16 @@ function mount() {
   $('#open-obj-file').addEventListener('change', event => importSculptMesh(event, false))
   $('#place-obj-file').addEventListener('change', event => importSculptMesh(event, true))
   setupSculptViewport()
+  Drafting.mount({
+    snapshot: () => doc,
+    visible: () => mode === 'sculpt' && Drafting.active(doc),
+    commit: (edit, revision, report) => apply([{op: 'edit_sketch', edit}], revision, report),
+    reload: reloadState,
+    prefix: () => projectPrefix,
+    download: saveDownload,
+    isCurrent: revision => downloadIsCurrent(revision, () => mode === 'sculpt' && Drafting.active(doc)),
+    notify: say,
+  })
   setupSculptBake()
   setupSculptMeshMaps()
   setupCanvasFrames()
@@ -752,6 +765,7 @@ function mount() {
   setupVideoSequence()
   setupVideoWav()
   setupAudioBounce()
+  setupAudioRecorder()
   setupBeats()
   setupMidiImport()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
@@ -3962,7 +3976,7 @@ function syncWorkspace() {
   $('#audio-bounce').hidden = !audio
   $('#docs-stage').hidden = !docs
   syncSheetsWorkspace()
-  $('#sculpt-stage').hidden = $('#sculpt-exports').hidden = !sculpt
+  syncDraftingDisplay()
   $('#stage').hidden = audio || docs || sculpt
   $('#artwork-zoom').hidden = audio || docs || sculpt
   $('#video-transport').hidden = !video
@@ -9789,6 +9803,7 @@ function wavDepthField(id, selected = '16') {
     .map(([depth, label]) => `<option value="${depth}" ${depth===selected?'selected':''}>${label}</option>`).join('')}</select></label>`
 }
 let audioClipId, audioHead = 0, audioZoom = 1, audioPlacement
+let audioRecorder
 let audioContext, audioPlayer, audioStarting, audioMix, audioDownload
 const audioDrafts = new Map(), waveformCache = new Map()
 let waveformQueue = Promise.resolve()
@@ -9817,16 +9832,60 @@ const sequenceState = () => doc?.audio?.sequence ?? {bpm:120, swing:0, patterns:
 const activeBeatPattern = () => sequenceState().patterns.find(item => item.id === beatPatternId) || sequenceState().patterns[0]
 const beatTicks = frames => frames * sequenceState().bpm * 96 / (audioRate() * 60)
 const beatSamples = ticks => Math.round(ticks * audioRate() * 60 / (sequenceState().bpm * 96))
+const beatPatternTicks = pattern => pattern?.take_ticks ?? (pattern?.bars ?? 0) * BEATS_BAR
 const beatPitch = key => beatPitchNames[key % 12] + (Math.floor(key / 12) - 1)
 const beatPosition = tick => `${Math.floor(tick / BEATS_BAR) + 1}.${Math.floor(tick % BEATS_BAR / 96) + 1}`
 const activeBeatNote = () => activeBeatPattern()?.notes.find(note => note.id === beatNoteId)
 
 function sequenceLength() {
   const {patterns, placements} = sequenceState()
-  if (!placements.length) return beatSamples((patterns[0]?.bars ?? 0) * BEATS_BAR)
-  const bars = new Map(patterns.map(pattern => [pattern.id, pattern.bars]))
+  if (!placements.length) return beatSamples(beatPatternTicks(patterns[0]))
+  const ticks = new Map(patterns.map(pattern => [pattern.id, beatPatternTicks(pattern)]))
   return beatSamples(placements.reduce((end, placement) => Math.max(end,
-    placement.start + (bars.get(placement.pattern) ?? 0) * BEATS_BAR), 0))
+    placement.start + (ticks.get(placement.pattern) ?? 0)), 0))
+}
+
+function setupAudioRecorder() {
+  const occupied = (id, kind) => (kind === 'microphone' ? audioClips() :
+    [...sequenceState().patterns, ...sequenceState().placements]).some(item => item.id === id)
+  audioRecorder = createAudioRecorder({
+    clock() {
+      const start = audioPosition()
+      return {prefix: projectPrefix, revision: doc.revision, rate: audioRate(),
+        bpm: sequenceState().bpm, start, remaining: AUDIO_MAX_FRAME - start}
+    },
+    nextId() {
+      let n = 1
+      while (occupied('take-' + n, 'microphone') || occupied('take-' + n, 'midi')) n++
+      return 'take-' + n
+    },
+    available(id, kind) { return /^[a-z_][a-z0-9_.-]{0,63}$/i.test(id) && !occupied(id, kind) },
+    pause() { stopAudio(false) },
+    refresh: reloadState,
+    async saved(report, kind) {
+      try {
+        await reloadState()
+        if (mode !== 'audio') return
+        if (kind === 'midi') {
+          beatPatternId = beatPlacementId = report.id
+          beatBar = 0
+          beatNoteId = null
+          setAudioView('beats')
+        } else {
+          audioClipId = report.id
+          setAudioView('clips')
+        }
+        seekAudio(report.start)
+        panels()
+        say(report.warnings?.length ? `MIDI take saved. ${report.warnings.join(' ')}` : 'Take saved.')
+      } catch {
+        say('The take was saved. Reload Studio to see it.')
+      }
+    },
+  })
+  $('#audio-recording-dialog').addEventListener('close', () => {
+    if (mode === 'audio') $('[data-action="audio-record"]')?.focus()
+  })
 }
 
 function restoreAudioView() {
@@ -9892,7 +9951,8 @@ function beatGrid(pattern, piano) {
           return `<button type="button" id="${id}" class="beat-cell ${note ? 'has-note' : ''} ${active ? 'selected-note' : ''}"
             data-beats="cell" data-grid="${grid}" data-row="${row}" data-step="${step}" data-voice="${voice}" data-key="${key}"
             data-note="${escape(note?.id ?? '')}" aria-label="${label}, step ${step+1}${note ? ', note' : ', empty'}"
-            aria-pressed="${Boolean(note)}" tabindex="${tab ? 0 : -1}" ${note ? `style="--velocity:${.4 + note.velocity * .6}"` : ''}></button>`
+            aria-pressed="${Boolean(note)}" tabindex="${tab ? 0 : -1}" ${base + step * BEATS_STEP >= beatPatternTicks(pattern) ? 'disabled' : ''}
+            ${note ? `style="--velocity:${.4 + note.velocity * .6}"` : ''}></button>`
         }).join('')}</div>`
     }).join('')}
   </div></div>`
@@ -9910,8 +9970,8 @@ function beatNoteInspector(pattern) {
   const id = beatDraftKey(pattern.id, note.id), values = {...note, velocity:note.velocity * 100, ...beatDraft('note', id)?.values}
   return picker + beatControls('note', id, `${beatVoices[note.voice]} note`,
     `<label>Voice<select name="voice">${Object.entries(beatVoices).map(([key,label])=>`<option value="${key}" ${key===values.voice?'selected':''}>${label}</option>`).join('')}</select></label>` +
-    beatInput('start','Start tick',values.start,0,pattern.bars*BEATS_BAR-1) +
-    beatInput('length','Length (ticks)',values.length,1,pattern.bars*BEATS_BAR) +
+    beatInput('start','Start tick',values.start,0,beatPatternTicks(pattern)-1) +
+    beatInput('length','Length (ticks)',values.length,1,beatPatternTicks(pattern)) +
     beatInput('key','MIDI key',values.key,0,127) +
     beatInput('velocity','Velocity %',values.velocity,0,100,'any') +
     beatInput('pan','Pan',values.pan,-1,1,'any'),
@@ -9924,18 +9984,20 @@ function beatPatternOptions(patterns, selected) {
 
 function beatPlaylist(pattern, sequence) {
   const {patterns, placements} = sequence
+  const byId = new Map(patterns.map(item => [item.id, item]))
   const ordered = [...placements].sort((a,b) => a.track-b.track || a.start-b.start)
-  const duration = Math.max(BEATS_BAR, ...ordered.map(item => item.start + (patterns.find(p => p.id === item.pattern)?.bars ?? 1)*BEATS_BAR))
+  const duration = Math.max(BEATS_BAR, ...ordered.map(item => item.start + beatPatternTicks(byId.get(item.pattern))))
   const placement = ordered.find(item => item.id === beatPlacementId)
+  const canSplit = placement && byId.get(placement.pattern)?.take_ticks
   const draft = beatDraft(placement ? 'placement' : 'place', placement?.id ?? '')
   const values = {...(placement ?? {pattern:pattern.id,start:Math.round(beatTicks(audioPosition())),track:0,muted:false,repeat:1}), track:(placement?.track ?? 0)+1, ...draft?.values}
   return `<section class="beat-card" id="beats-playlist" aria-label="Playlist">
     <div class="beat-section-title"><h3>Playlist</h3><button type="button" id="beats-placement-new" data-beats="placement-new">New placement</button></div>
     ${ordered.length ? `<div class="beat-playlist-items">${ordered.map(item => {
-      const source = patterns.find(p => p.id === item.pattern)
+      const source = byId.get(item.pattern)
       return `<button type="button" data-beats="placement" data-id="${escape(item.id)}" aria-pressed="${placement?.id === item.id}" class="${item.muted ? 'beat-muted' : ''}">
         <span><strong>${escape(source?.name ?? item.pattern)}</strong><small>Track ${item.track + 1} · ${beatPosition(item.start)}${item.muted ? ' · Muted' : ''}</small></span>
-        <i aria-hidden="true"><b style="left:${100*item.start/duration}%;width:${100*(source?.bars ?? 1)*BEATS_BAR/duration}%"></b></i></button>`
+        <i aria-hidden="true"><b style="left:${100*item.start/duration}%;width:${100*beatPatternTicks(source)/duration}%"></b></i></button>`
     }).join('')}</div>` : '<p class="beat-hint">Place a pattern to build the mix. Until then, the first pattern plays on its own.</p>'}
     ${beatControls(placement ? 'placement' : 'place', placement?.id ?? '', placement ? 'Edit placement' : '',
       `<label>Pattern<select name="pattern">${!patterns.some(item=>item.id===values.pattern) ? '<option selected disabled value="">Unavailable pattern</option>' : ''}
@@ -9944,7 +10006,9 @@ function beatPlaylist(pattern, sequence) {
       beatInput('track','Track',values.track,1,16) +
       (placement ? `<label class="beat-mute"><input name="muted" type="checkbox" ${values.muted ? 'checked' : ''}>Mute placement</label>`
         : beatInput('repeat','Repeats',values.repeat,1,32)),
-      (placement ? '<button type="button" data-beats="placement-seek">Seek to start</button><button type="button" data-beats="placement-remove">Remove placement</button>'
+      (placement ? '<button type="button" data-beats="placement-seek">Seek to start</button>' +
+        (canSplit ? '<button type="button" data-beats="placement-split">Split take at playhead</button>' : '') +
+        '<button type="button" data-beats="placement-remove">Remove placement</button>'
         : '<button type="button" data-beats="placement-here">Use playhead</button>'), placement ? 'Apply placement' : 'Place pattern')}
   </section>`
 }
@@ -10013,7 +10077,7 @@ function syncBeatsPlayhead() {
   if (document.activeElement !== scrub || audioPlayer) scrub.value = position
   const {patterns,placements} = sequenceState()
   const placed = placements.find(item => item.pattern === pattern.id && !item.muted &&
-    tick >= item.start && tick < item.start + pattern.bars*BEATS_BAR)
+    tick >= item.start && tick < item.start + beatPatternTicks(pattern))
   const local = placed ? tick - placed.start : !placements.length && patterns[0] === pattern ? tick : -1
   const step = local >= beatBar*BEATS_BAR && local < (beatBar+1)*BEATS_BAR ? Math.floor(local/BEATS_STEP)%16 : -1
   const stage = $('#beats-stage')
@@ -10072,12 +10136,12 @@ function submitBeatForm(event) {
   } else if (kind === 'placement') changes = [{op:'set_placement',id,pattern:fields.pattern.value,start:value('start'),
     track:value('track')-1,muted:fields.muted.checked}]
   else if (kind === 'place') {
-    const ids = [...sequence.placements], bars = sequence.patterns.find(item=>item.id===fields.pattern.value)?.bars
-    if (!bars) return
+    const ids = [...sequence.placements], ticks = beatPatternTicks(sequence.patterns.find(item=>item.id===fields.pattern.value))
+    if (!ticks) return
     changes = Array.from({length:value('repeat')},(_,i)=>{
       const id = beatUniqueId('placement',ids)
       ids.push({id})
-      return {op:'place_pattern',id,pattern:fields.pattern.value,start:value('start')+i*bars*BEATS_BAR,track:value('track')-1}
+      return {op:'place_pattern',id,pattern:fields.pattern.value,start:value('start')+i*ticks,track:value('track')-1}
     })
   }
   if (changes) applyBeats(changes,revision,()=>{
@@ -10109,7 +10173,9 @@ function beatClick(event) {
     beatFocus[button.dataset.grid]=button.id
     if(button.dataset.note) { beatNoteId=button.dataset.note;renderBeats();return }
     const id=beatUniqueId('note',pattern.notes), start=beatBar*BEATS_BAR+Number(button.dataset.step)*BEATS_STEP
-    applyBeats([{op:'add_note',pattern:pattern.id,id,voice:button.dataset.voice,start,length:BEATS_STEP,key:Number(button.dataset.key)}],
+    const length = Math.min(BEATS_STEP, beatPatternTicks(pattern) - start)
+    if (length <= 0) return
+    applyBeats([{op:'add_note',pattern:pattern.id,id,voice:button.dataset.voice,start,length,key:Number(button.dataset.key)}],
       doc.revision,()=>{beatNoteId=id})
   } else if (action === 'placement' || action === 'placement-new') {
     beatPlacementId=action==='placement'?button.dataset.id:null
@@ -10119,6 +10185,25 @@ function beatClick(event) {
     field.value=Math.round(beatTicks(audioPosition()))
     rememberBeatField(field)
   } else if(action==='placement-seek'&&placement) seekAudio(beatSamples(placement.start))
+  else if (action === 'placement-split' && placement) {
+    const source = sequence.patterns.find(item => item.id === placement.pattern)
+    const at = Math.round(beatTicks(audioPosition()))
+    if (beatDraft('placement', placement.id) || beatDraft('pattern', source.id)
+      || source.notes.some(note => beatDraft('note', beatDraftKey(source.id, note.id)))) {
+      beatMessage = 'Apply or discard take edits before splitting.'
+      renderBeats()
+    } else if (at <= placement.start || at >= placement.start + source.take_ticks) {
+      beatMessage = 'Move the playhead inside this take to split it.'
+      renderBeats()
+    } else {
+      const id = beatUniqueId('take-split', [...sequence.patterns, ...sequence.placements])
+      applyBeats([{op:'split_placement', id:placement.id, new_id:id, at}], doc.revision, () => {
+        beatPatternId = beatPlacementId = id
+        beatBar = 0
+        beatNoteId = null
+      })
+    }
+  }
   else if(action==='discard-missing') {
     for(const [key,draft] of beatDrafts) if(beatMissingDraft(draft,sequence)) beatDrafts.delete(key)
     renderBeats()
@@ -10496,6 +10581,7 @@ function audioStage() {
     <div class="audio-transport">
       ${button('audio-start', 'arrow-left', 'Go to start')}
       ${button('audio-play', 'play', 'Play mix')}
+      <button type="button" data-action="audio-record" aria-haspopup="dialog"><span class="audio-record-dot" aria-hidden="true"></span>Record</button>
       <output id="audio-time" aria-label="Playhead time">0:00.000</output>
       <label class="audio-frame-label">Sample <input id="audio-frame" type="number" min="0" max="0" step="1" value="0"></label>
       <button type="button" data-action="audio-split" aria-label="Split clip at playhead" title="Split clip at playhead" disabled>${icon('columns-2')}Split</button>
@@ -10525,7 +10611,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}`
 }
 
 function audioList() {
@@ -11317,6 +11403,7 @@ async function audioAction(action, value, control) {
   const clip = currentAudioClip()
   if (action === 'audio-start') seekAudio(0)
   else if (action === 'audio-play') toggleAudio()
+  else if (action === 'audio-record') { if (!busy) audioRecorder.show() }
   else if (action === 'audio-split') splitAudioClip()
   else if (action === 'audio-linked-video' && clip?.linked_layer && !busy) {
     const id = clip.linked_layer
@@ -14112,7 +14199,7 @@ const paragraphs = () => doc.docs?.paragraphs || []
 const docsMaxBytes = 1024 * 1024
 const docxMaxBytes = 16 * 1024 * 1024
 const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-const docxScope = 'DOCX keeps paragraph styles and inline formatting. Page layout is omitted.'
+const docxScope = 'DOCX keeps supported styles, tracked edits and anchored comments. Detached comments stay in this project.'
 const docsMarkLabels = {bold: 'Bold', italic: 'Italic', underline: 'Underline', strike: 'Strikethrough'}
 const docsMarks = Object.keys(docsMarkLabels)
 let docsPreview = false
@@ -14225,14 +14312,14 @@ function syncDocsFormat() {
   $('#docs-preview').disabled = docsWorking
   for (const mark of [...docsMarks, 'clear']) {
     const button = tools.querySelector('[data-action="docs-format:' + mark + '"]')
-    button.disabled = docsWorking || !range || docsComposing
+    button.disabled = docsWorking || !range || docsComposing || Boolean(pendingParagraph(paragraphId))
     if (mark !== 'clear') button.setAttribute('aria-pressed', range ? docMarkState(runs, range, style, mark) : 'false')
   }
 }
 
 function formatDocsSelection(mark, restoreFocus = true) {
   const range = docsMarkSelection()
-  if (!range || docsWorking || docsComposing) return
+  if (!range || docsWorking || docsComposing || pendingParagraph(paragraphId)) return
   const editor = $('#docs-text'), draft = docsDrafts.get(paragraphId), item = paragraphs().find(item => item.id === paragraphId)
   const runs = draft?.runs ?? paragraphRuns(item), style = draft?.style ?? item?.style ?? 'normal'
   const {start, end} = range, result = sliceDocRuns(runs, 0, start)
@@ -14285,6 +14372,232 @@ function docsOutline() {
       ${!items.length && !docsDrafts.size ? '<p class="muted">Your paragraphs will appear here.</p>' : ''}</div>`
 }
 
+const paragraphReview = () => doc?.docs?.review ?? {}
+const reviewChanges = () => paragraphReview().changes ?? []
+const reviewThreads = () => paragraphReview().comments ?? []
+const pendingParagraph = id => reviewChanges().find(change => change.paragraph === id)
+let trackParagraphEdits = false, reviewAuthor = '', reviewCommentDraft
+
+function paragraphLabel(id) {
+  const index = paragraphs().findIndex(item => item.id === id)
+  return index >= 0 ? 'Paragraph ' + (index + 1) : 'Removed paragraph'
+}
+
+function reviewParagraphLink(id) {
+  return paragraphs().some(item => item.id === id)
+    ? `<button type="button" data-action="docs-review-anchor:${escape(id)}">${paragraphLabel(id)}</button>`
+    : `<span>${paragraphLabel(id)}</span>`
+}
+
+function reviewComparison(base, proposal) {
+  const original = Array.from(base.text), revised = Array.from(proposal.text)
+  const common = Math.min(original.length, revised.length)
+  let prefix = 0, suffix = 0
+  while (prefix < common && original[prefix] === revised[prefix]) prefix++
+  while (suffix < common - prefix && original[original.length - suffix - 1] === revised[revised.length - suffix - 1]) suffix++
+  const version = (item, characters, tag) => {
+    const end = characters.length - suffix
+    const runs = paragraphRuns(item)
+    const snippet = (from, to) => formattedDocText(characters.slice(from, to).join(''), sliceDocRuns(runs, from, to, -from))
+    const changed = prefix < end ? `<${tag} class="review-difference">${snippet(prefix, end)}</${tag}>` : ''
+    return (snippet(0, prefix) + changed + snippet(end, characters.length)) || 'Empty paragraph'
+  }
+  return `<details class="review-comparison"><summary>Compare text and formatting</summary>
+    <div class="review-version previous"><small>Saved · ${escape(docsStyles[base.style])}</small>
+      <p class="docs-writing" data-style="${escape(base.style)}">${version(base, original, 'del')}</p></div>
+    <div class="review-version proposed"><small>Proposed · ${escape(docsStyles[proposal.style])}</small>
+      <p class="docs-writing" data-style="${escape(proposal.style)}">${version(proposal, revised, 'ins')}</p></div>
+  </details>`
+}
+
+function docsReviewPanel() {
+  const changes = reviewChanges(), threads = reviewThreads()
+  const current = pendingParagraph(paragraphId)
+  const hasDraft = docsDrafts.has(paragraphId)
+  const available = paragraphs().some(item => item.id === paragraphId)
+  const proposalCard = proposal => {
+    const base = paragraphs().find(item => item.id === proposal.paragraph)
+    if (!base) return ''
+    return `<article class="review-card ${proposal.paragraph === paragraphId ? 'current' : ''}">
+      <div class="review-card-head">${reviewParagraphLink(proposal.paragraph)}<span>${escape(proposal.author)}</span></div>
+      ${reviewComparison(base, proposal)}
+      <div class="review-actions">
+        <button type="button" data-action="docs-proposal-accept:${escape(proposal.id)}" aria-label="Accept change in ${paragraphLabel(proposal.paragraph)}" class="cta">Accept</button>
+        <button type="button" data-action="docs-proposal-reject:${escape(proposal.id)}" aria-label="Reject change in ${paragraphLabel(proposal.paragraph)}">Reject</button>
+      </div></article>`
+  }
+  const commentCard = thread => `<article class="review-card ${thread.anchor.paragraph === paragraphId ? 'current' : ''}">
+    <div class="review-card-head">
+      ${thread.anchor.detached ? '<span>Detached</span>' : `<button type="button" data-action="docs-comment-anchor:${escape(thread.id)}"
+        aria-label="Select comment text in ${paragraphLabel(thread.anchor.paragraph)}">${paragraphLabel(thread.anchor.paragraph)}</button>`}
+      ${thread.resolved ? '<span class="review-resolved">Resolved</span>' : ''}
+    </div>
+    ${thread.anchor.quote ? `<blockquote>${escape(thread.anchor.quote)}</blockquote>` : '<p class="muted">At the cursor</p>'}
+    <p><strong>${escape(thread.author)}</strong></p><p class="review-message">${escape(thread.text)}</p>
+    ${thread.replies?.length ? `<ul class="review-replies">${thread.replies.map(reply =>
+      `<li><strong>${escape(reply.author)}</strong><p class="review-message">${escape(reply.text)}</p></li>`).join('')}</ul>` : ''}
+    <div class="review-actions">
+      ${thread.resolved ? '' : `<button type="button" data-action="docs-comment-reply:${escape(thread.id)}" aria-haspopup="dialog">Reply</button>`}
+      <button type="button" data-action="docs-comment-${thread.resolved ? 'reopen' : 'resolve'}:${escape(thread.id)}">${thread.resolved ? 'Reopen' : 'Resolve'}</button>
+    </div></article>`
+  return `<section class="block docs-review-pane" aria-labelledby="docs-review-heading">
+    <h3 id="docs-review-heading" tabindex="-1">Review</h3>
+    <label class="review-track"><input type="checkbox" id="docs-track-edits" ${trackParagraphEdits ? 'checked' : ''}>Track paragraph edits</label>
+    ${trackParagraphEdits ? `<label for="docs-review-author">Review author</label>
+      <input id="docs-review-author" autocomplete="off" maxlength="128" value="${escape(reviewAuthor)}">
+      <p class="muted">${current ? 'Resolve the current proposal before editing this paragraph.' : 'Save as a proposal to keep the current paragraph available for review.'}</p>` : ''}
+    <div class="review-section-head"><h3>Changes</h3><span>${changes.length}</span></div>
+    ${changes.length > 1 ? '<div class="review-actions"><button type="button" data-action="docs-proposal-accept-all">Accept all</button><button type="button" data-action="docs-proposal-reject-all">Reject all</button></div>' : ''}
+    ${changes.length ? changes.map(proposalCard).join('') : '<p class="muted">No pending changes.</p>'}
+    <div class="review-section-head"><h3>Comments</h3><span>${threads.length}</span></div>
+    <button type="button" data-action="docs-comment-add" aria-haspopup="dialog" ${!available || hasDraft ? 'disabled' : ''}>${icon('plus')}New comment</button>
+    ${hasDraft ? '<p class="muted">Save or discard the draft before anchoring a comment.</p>' : ''}
+    ${threads.length ? threads.map(commentCard).join('') : '<p class="muted">No comment threads.</p>'}
+  </section>`
+}
+
+function docsReviewDialog() {
+  return `<dialog id="docs-comment-dialog" aria-labelledby="docs-comment-heading">
+    <form id="docs-comment-form">
+      <h2 id="docs-comment-heading">New comment</h2>
+      <p class="muted" id="docs-comment-anchor"></p>
+      <label for="docs-comment-author">Author</label>
+      <input id="docs-comment-author" name="author" maxlength="128" required autocomplete="off">
+      <label for="docs-comment-text">Message</label>
+      <textarea id="docs-comment-text" name="text" rows="4" maxlength="4096" required></textarea>
+      <p id="docs-comment-error" role="alert" hidden></p>
+      <div class="review-actions"><button type="button" data-action="docs-comment-cancel">Cancel</button>
+      <button type="submit" class="cta">Post</button></div>
+    </form>
+  </dialog>`
+}
+
+function openDocsReview() {
+  tab = 'review'
+  $('#inspector').classList.add('show')
+  panels()
+  $('#docs-review-heading')?.focus({preventScroll: true})
+}
+
+function openDocsComment(control, threadId) {
+  const thread = reviewThreads().find(item => item.id === threadId)
+  if (threadId && (!thread || thread.resolved)) return
+  const paragraph = paragraphs().find(item => item.id === paragraphId)
+  if (!thread && (!paragraph || docsDrafts.has(paragraphId))) return
+  const editor = $('#docs-text')
+  const range = !thread && editor?.dataset.id === paragraphId
+    ? [editor.selectionStart, editor.selectionEnd].map(offset => [...editor.value.slice(0, offset)].length)
+    : [0, 0]
+  const quote = thread ? thread.anchor.quote : [...paragraph.text].slice(...range).join('')
+  reviewCommentDraft = {threadId, paragraph: paragraphId, range, revision: doc.revision, opener: control.dataset.action}
+  const form = $('#docs-comment-form')
+  form.reset()
+  form.elements.author.value = reviewAuthor
+  $('#docs-comment-heading').textContent = thread ? 'Reply to comment' : 'New comment'
+  $('#docs-comment-anchor').textContent = quote ? '“' + quote + '”' : paragraphLabel(paragraphId)
+  $('#docs-comment-error').hidden = true
+  $('#docs-comment-dialog').showModal()
+  const field = reviewAuthor ? form.elements.text : form.elements.author
+  field.focus()
+}
+
+function setupDocsReview() {
+  const dialog = $('#docs-comment-dialog'), form = $('#docs-comment-form')
+  dialog.addEventListener('cancel', event => {
+    if (docsWorking) event.preventDefault()
+  })
+  dialog.addEventListener('close', () => {
+    const action = reviewCommentDraft?.opener
+    reviewCommentDraft = null
+    const opener = action && $(`[data-action="${CSS.escape(action)}"]`)
+    const target = opener || $('#docs-review-heading') || $('#docs-review-open')
+    target?.focus({preventScroll: true})
+  })
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    const draft = reviewCommentDraft
+    if (!draft || docsWorking || busy) return
+    const author = form.elements.author.value.trim(), text = form.elements.text.value
+    const error = $('#docs-comment-error')
+    const fail = message => { error.hidden = false; error.textContent = message }
+    if (draft.revision !== doc.revision) return fail('The project changed. Reopen the comment form to review the latest text.')
+    if (!author || textBytes(author) > 128 || !text.trim() || textBytes(text) > 4096) return fail('Enter an author and a message of at most 4,096 UTF-8 bytes.')
+    const id = (draft.threadId ? 'reply-' : 'comment-') + crypto.randomUUID()
+    const change = draft.threadId
+      ? {op: 'reply_comment', id, comment: draft.threadId, author, text}
+      : {op: 'add_comment', id, paragraph: draft.paragraph, start: draft.range[0], end: draft.range[1], author, text}
+    docsWorking = true
+    error.hidden = true
+    event.submitter.disabled = true
+    try {
+      if (await apply([change], draft.revision, fail)) {
+        reviewAuthor = author
+        dialog.close()
+      }
+    } finally {
+      docsWorking = false
+      event.submitter.disabled = false
+      if (mode === 'docs' && docsView === 'document') panels()
+    }
+  })
+}
+
+async function saveParagraphProposal(id, draft) {
+  const author = reviewAuthor.trim()
+  if (!paragraphs().some(item => item.id === id) || !author || textBytes(author) > 128 || lineBreaks.test(draft.text)) {
+    docsMessage = 'Enter a review author and edit one saved paragraph at a time.'
+    syncDocsControls()
+    return
+  }
+  await docsApply([{
+    op: 'propose_paragraph', id: 'change-' + crypto.randomUUID(), paragraph: id, author,
+    text: draft.text, style: draft.style, runs: draft.runs,
+  }], draft.revision, () => { docsDrafts.delete(id); tab = 'review' })
+  if (mode === 'docs' && !docsDrafts.has(id)) openDocsReview()
+}
+
+async function actOnDocsReview(action, id, control) {
+  if (action === 'docs-review-panel') { openDocsReview(); return }
+  if (action === 'docs-comment-cancel') { $('#docs-comment-dialog').close(); return }
+  if (action === 'docs-comment-add' || action === 'docs-comment-reply') { openDocsComment(control, id); return }
+  if (action === 'docs-review-anchor') { focusDocsParagraph(id, true); return }
+  if (action === 'docs-comment-anchor') {
+    const anchor = reviewThreads().find(thread => thread.id === id)?.anchor
+    if (!anchor || anchor.detached) return
+    const item = paragraphs().find(paragraph => paragraph.id === anchor.paragraph)
+    if (!item) return
+    focusDocsParagraph(item.id, true)
+    if (docsDrafts.has(item.id)) {
+      docsMessage = 'Discard or save this draft before selecting the saved comment anchor.'
+      syncDocsControls()
+      return
+    }
+    const characters = Array.from(item.text)
+    const offsets = [anchor.start, anchor.end].map(offset => characters.slice(0, offset).join('').length)
+    $('#docs-text')?.setSelectionRange(...offsets)
+    if (matchMedia('(max-width: 640px)').matches) $('#inspector').classList.remove('show')
+    return
+  }
+  let change
+  if (action.startsWith('docs-proposal-')) {
+    const all = action.endsWith('-all'), decision = action.includes('-accept') ? 'accept' : 'reject'
+    const targets = all ? reviewChanges() : reviewChanges().filter(item => item.id === id)
+    if (!targets.length) return
+    if (decision === 'accept' && targets.some(item => docsDrafts.has(item.paragraph))) {
+      docsMessage = 'Discard the local paragraph draft before accepting its proposal.'
+      syncDocsControls()
+      return
+    }
+    change = {op: 'decide_review', decision, ...(all ? {all} : {id})}
+  } else if (action === 'docs-comment-resolve' || action === 'docs-comment-reopen') {
+    change = {op: 'resolve_comment', id, resolved: action === 'docs-comment-resolve'}
+  }
+  if (change) {
+    await docsApply([change], doc.revision, () => {})
+    if (mode === 'docs' && document.activeElement === document.body) $('#docs-review-heading')?.focus({preventScroll: true})
+  }
+}
+
 function docsInspector() {
   const items = paragraphs(), index = items.findIndex(item => item.id === paragraphId), item = items[index]
   const draft = docsDrafts.get(paragraphId)
@@ -14328,7 +14641,13 @@ function syncDocsControls() {
   const draft = docsDrafts.get(paragraphId)
   const item = paragraphs().find(item => item.id === paragraphId)
   const stale = Boolean(draft && draft.revision !== doc.revision)
-  $('#docs-save').disabled = !draft || stale || docsWorking
+  const pending = Boolean(pendingParagraph(paragraphId))
+  $('#docs-save').disabled = !draft || stale || docsWorking || pending
+  $('#docs-save').textContent = trackParagraphEdits && item ? 'Save proposal' : 'Save draft'
+  $('#docs-hint').textContent = pending ? 'Resolve the pending proposal to edit this paragraph.'
+    : trackParagraphEdits ? 'Ctrl/⌘+S saves a proposal for this paragraph.' : 'Enter starts a new paragraph · Ctrl/⌘+S saves'
+  const reviewButton = $('#docs-review-open')
+  reviewButton.textContent = reviewChanges().length ? 'Review (' + reviewChanges().length + ')' : 'Review'
   $('#docs-discard').hidden = !draft
   $('#docs-discard').disabled = docsWorking
   const conflict = $('#docs-conflict')
@@ -14351,17 +14670,22 @@ function syncDocsControls() {
     if (button) button.disabled = !item || Boolean(draft) || (action === 'up' ? index <= 0 : index >= paragraphs().length - 1)
   }
   const styleField = $('#docs-style')
-  if (styleField) styleField.disabled = docsWorking
+  if (styleField) styleField.disabled = docsWorking || pending
   const remove = $('#inspector [data-action="docs-remove"]')
-  if (remove) remove.disabled = !item || Boolean(draft)
+  if (remove) remove.disabled = !item || Boolean(draft) || pending
   $('#docs-export').disabled = !doc.docs || Boolean(docsDownload)
-  $('#docs-export-note').textContent = docsDrafts.size ? 'Downloads exclude unsaved drafts.' : 'Downloads the saved revision.'
+  $('#docs-export-note').textContent = docsDrafts.size ? 'Downloads exclude unsaved drafts.'
+    : reviewChanges().length || reviewThreads().length ? 'TXT, Markdown and mail merge use accepted text. DOCX includes changes and anchored threads.'
+    : 'Downloads the saved revision.'
   syncDocsFormat()
   syncMerge()
 }
 
 function renderDocs() {
   const items = paragraphs()
+  const authorField = $('#docs-review-author')
+  const authorFocused = authorField && document.activeElement === authorField
+  const authorRange = authorFocused && [authorField.selectionStart, authorField.selectionEnd, authorField.selectionDirection]
   const prior = $('#docs-text')
   const focused = document.activeElement === prior && prior
   const selected = prior?.dataset.id
@@ -14369,20 +14693,26 @@ function renderDocs() {
   if (!items.some(item => item.id === paragraphId) && !docsDrafts.has(paragraphId)) paragraphId = items[0]?.id || ''
   $('#layers').innerHTML = docsOutline()
   $('#inspector').innerHTML = `<div class="tabs"><button data-action="tab:design" class="${tab === 'design' ? 'active' : ''}">Paragraph</button>
-    <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Outline</button></div>
-    ${tab === 'layers' ? docsOutline() : docsInspector()}`
+    <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Outline</button>
+    <button type="button" data-action="tab:review" aria-pressed="${tab === 'review'}" class="${tab === 'review' ? 'active' : ''}">Review</button></div>
+    ${tab === 'layers' ? docsOutline() : tab === 'review' ? docsReviewPanel() : docsInspector()}`
   $('#docs-paper').innerHTML = docsPaper()
   const editor = $('#docs-text')
   if (editor) {
     const item = items.find(item => item.id === paragraphId)
     editor.dataset.id = paragraphId
     editor.value = docsDrafts.get(paragraphId)?.text ?? item?.text ?? ''
-    editor.readOnly = docsWorking
+    editor.readOnly = docsWorking || Boolean(pendingParagraph(paragraphId))
     if (focused && selected === paragraphId) {
       editor.focus({preventScroll: true})
       editor.setSelectionRange(...oldRange)
     }
     sizeDocsEditor(editor)
+  }
+  if (authorFocused) {
+    const field = $('#docs-review-author')
+    field?.focus({preventScroll: true})
+    field?.setSelectionRange(...authorRange)
   }
   syncDocsControls()
 }
@@ -14395,7 +14725,7 @@ function sizeDocsEditor(editor) {
 
 function writeDocsDraft(field, value) {
   const item = paragraphs().find(item => item.id === paragraphId)
-  if (docsWorking || (!item && !docsDrafts.has(paragraphId))) return
+  if (docsWorking || pendingParagraph(paragraphId) || (!item && !docsDrafts.has(paragraphId))) return
   const draft = docsDrafts.get(paragraphId) || {
     text: item.text, style: item.style, runs: paragraphRuns(item),
     baseText: item.text, baseStyle: item.style, baseRuns: paragraphRuns(item), revision: doc.revision,
@@ -14452,7 +14782,11 @@ async function docsApply(changes, revision, after) {
 
 async function saveDocsParagraph(insert = false) {
   const id = paragraphId, draft = docsDrafts.get(id)
-  if (!draft || draft.revision !== doc.revision || docsWorking || busy) return
+  if (!draft || draft.revision !== doc.revision || docsWorking || busy || pendingParagraph(id)) return
+  if (trackParagraphEdits && paragraphs().some(item => item.id === id)) {
+    await saveParagraphProposal(id, draft)
+    return
+  }
   let offset = 0
   const separators = draft.text.match(/\r\n?|\n/g) ?? []
   const lines = draft.text.split(lineBreaks).map((text, index) => {
@@ -14502,6 +14836,9 @@ async function docsAction(action, value, control) {
     return
   }
   if (mode !== 'docs' || docsView !== 'document' || docsWorking || busy) return
+  if (action === 'docs-review-panel' || action === 'docs-review-anchor' || action.startsWith('docs-proposal-') || action.startsWith('docs-comment-')) {
+    return actOnDocsReview(action, value, control)
+  }
   if (action === 'docs-select' || action === 'docs-edit') {
     const compactOutline = control.closest('#inspector') && tab === 'layers'
     if (compactOutline) {
@@ -14548,6 +14885,7 @@ async function docsAction(action, value, control) {
     const items = paragraphs(), index = items.findIndex(item => item.id === paragraphId)
     if (index < 0) return
     const removing = action === 'docs-remove'
+    if (removing && pendingParagraph(paragraphId)) return
     const target = index + (value === 'up' ? -1 : 1)
     if (!removing && (target < 0 || target >= items.length)) return
     await docsApply([removing ? {op: 'remove_paragraph', id: paragraphId}
@@ -14584,17 +14922,29 @@ async function importDocs(event) {
   }
 }
 
+// A transfer can outlive its revision even after the server checked the request.
+async function downloadIsCurrent(revision, active) {
+  if (!active()) return false
+  const current = await readState(stateTag)
+  if (!active()) return false
+  if (current && current.next.revision > doc.revision) acceptState(current)
+  if (doc.revision !== revision || (current && current.next.revision !== revision)) {
+    throw Error('The project changed. Download again from the latest revision.')
+  }
+  return active()
+}
+
 async function downloadDocs(format) {
   if (!doc.docs || docsDownload || !['txt', 'md', 'docx'].includes(format)) return
   $('#docs-export-menu').hidePopover()
-  const controller = new AbortController()
+  const controller = new AbortController(), revision = doc.revision
   docsDownload = controller
   syncDocsControls()
   try {
     const response = await fetch(`${projectPrefix}/export.${format}?revision=${doc.revision}`, {signal: controller.signal})
     if (!response.ok) await jsonReply(response)
     const blob = await response.blob()
-    if (controller.signal.aborted) return
+    if (!await downloadIsCurrent(revision, () => !controller.signal.aborted && docsDownload === controller && mode === 'docs')) return
     const name = project.filename.replace(/\.[^.]+$/, '') + '.' + format
     saveDownload(blob, name)
   } catch (error) {
@@ -18555,6 +18905,7 @@ function docsStage() {
     <div class="docs-toolbar"><div class="docs-status">
       <span id="docs-state" role="status">Saved</span>
       <span id="docs-hint">Enter starts a new paragraph · Ctrl/⌘+S saves</span></div>
+      <button type="button" id="docs-review-open" data-action="docs-review-panel" aria-controls="inspector">Review</button>
       <button type="button" id="merge-toggle" data-action="merge-toggle" aria-controls="merge-panel" aria-expanded="false">Mail merge</button>
       <button type="button" data-action="docs-discard" id="docs-discard" hidden>Discard draft</button>
       <button type="button" class="cta" data-action="docs-save" id="docs-save">Save draft</button>
@@ -18579,6 +18930,7 @@ function docsStage() {
       ${docsMergePanel()}
     </div>
     </div>
+    ${docsReviewDialog()}
     ${sheetStage()}
     ${sheetChartDialog()}
     ${sheetTableDialog()}
@@ -18621,9 +18973,18 @@ window.addEventListener('beforeunload', event => {
   event.returnValue = true
 })
 
+function syncDraftingDisplay() {
+  const sculpt = mode === 'sculpt'
+  const drafting = sculpt && Drafting.active(doc)
+  $('#cad-stage').hidden = !drafting
+  $('#sculpt-stage').hidden = $('#sculpt-exports').hidden = !sculpt || drafting
+  if (sculpt) $('#layers').setAttribute('aria-label', drafting ? 'Sketch layers' : 'Mesh geometry')
+}
+
 function sculptStage() {
   return `<section id="sculpt-stage" aria-label="Sculpt workspace" tabindex="-1" hidden>
     <header class="sculpt-bar">
+      <button type="button" id="sculpt-open-drafting" data-action="sculpt-drafting">Drafting</button>
       <div class="sculpt-modes" role="group" aria-label="Viewport display">
         <button type="button" data-action="sculpt-view:shaded" aria-pressed="true">Shaded</button>
         <button type="button" data-action="sculpt-view:color" aria-pressed="false">Color</button>
@@ -20577,7 +20938,7 @@ function syncSculptStage() {
   $('#sculpt-viewport').hidden = !ready
   $('#sculpt-hint').hidden = !ready
   for (const control of document.querySelectorAll('.sculpt-bar [data-action]')) {
-    control.disabled = !ready
+    control.disabled = !ready && control.id !== 'sculpt-open-drafting'
     if (control.dataset.action.startsWith('sculpt-view:')) control.setAttribute('aria-pressed', String(control.dataset.action === 'sculpt-view:' + sculptView))
   }
   const materialView=$('#sculpt-material-view')
@@ -21738,7 +22099,9 @@ function panels() {
   const linkPickerLayer = focused?.id === 'video-link-clip' ? focused.closest('#video-link')?.dataset.layerId : null
   const scroll = [left.scrollTop, right.scrollTop]
   if (mode === 'sculpt') {
-    sculptPanels(left, right, focused)
+    syncDraftingDisplay()
+    if (Drafting.active(doc)) Drafting.panels(left, right)
+    else sculptPanels(left, right, focused)
   } else if (mode === 'docs') {
     syncSheetsWorkspace()
     if (docsView === 'sheets') renderSheets()
@@ -21854,8 +22217,8 @@ function panels() {
       || (focused.closest('.layer-controls') ? controls?.querySelector('button:enabled') || controls : null)
     replacement?.focus({preventScroll: true})
   }
-  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? (audioView === 'beats' ? sequenceState().patterns.length : audioClips().length) : mode === 'docs' ? (docsView === 'sheets' ? workbookSheets().length : docsView==='slides' ? deckSlides().length : paragraphs().length) : mode === 'sculpt' ? Number(Boolean(doc.sculpt)) : doc.layers.length
-  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? (audioView === 'beats' ? 'pattern' : 'clip') : mode === 'docs' ? (docsView === 'sheets' ? 'sheet' : docsView==='slides' ? 'slide' : 'paragraph') : mode === 'sculpt' ? 'mesh' : 'layer'
+  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? (audioView === 'beats' ? sequenceState().patterns.length : audioClips().length) : mode === 'docs' ? (docsView === 'sheets' ? workbookSheets().length : docsView==='slides' ? deckSlides().length : paragraphs().length) : mode === 'sculpt' ? (Drafting.active(doc) ? doc.sketch?.entities.length ?? 0 : Number(Boolean(doc.sculpt))) : doc.layers.length
+  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? (audioView === 'beats' ? 'pattern' : 'clip') : mode === 'docs' ? (docsView === 'sheets' ? 'sheet' : docsView==='slides' ? 'slide' : 'paragraph') : mode === 'sculpt' ? (Drafting.active(doc) ? 'entity' : 'mesh') : 'layer'
   for (const control of right.querySelectorAll('.tabs [data-action^="tab:"]')) {
     control.setAttribute('aria-pressed', String(control.classList.contains('active')))
   }
@@ -21863,7 +22226,7 @@ function panels() {
   right.dataset.focusContext = focusContext(right)
   restorePanelFocus(focus)
   syncInspectorControl()
-  $('#count').textContent = `${count} ${item}${count === 1 ? '' : item === 'mesh' ? 'es' : 's'}`
+  $('#count').textContent = `${count} ${count !== 1 && item === 'entity' ? 'entities' : item + (count === 1 ? '' : item === 'mesh' ? 'es' : 's')}`
   syncBoard()
   $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
   $('#rev').setAttribute('aria-label', `Local revision ${doc.revision}`)
@@ -22426,7 +22789,11 @@ function view() {
 
 function draw() {
   syncOnionPreview()
-  if (mode === 'sculpt') { loadSculptGeometry(); return }
+  if (mode === 'sculpt') {
+    if (Drafting.active(doc)) Drafting.draw()
+    else loadSculptGeometry()
+    return
+  }
   if (mode === 'audio' || mode === 'docs') return
   updatePhotoBrushUI()
   if (supportsType() && tool === 'text' || shapeTool()) {
@@ -23230,14 +23597,7 @@ async function downloadLayeredPhoto(key) {
       ? signature.byteLength >= 6 && signature.getUint32(0) === 0x38425053 && signature.getUint16(4) === format.version
       : signature.byteLength >= 4 && signature.getUint32(0) === 0x504b0304
     if (!valid) throw new Error(`Studio did not return a valid ${format.label} file.`)
-    // A slow transfer can outlive its project revision, even after the
-    // server accepted the original revision guard.
-    const current = await readState(stateTag)
-    if (controller.signal.aborted || layeredPhotoDownload !== controller || mode !== 'photo') return
-    if (current && current.next.revision > doc.revision) acceptState(current)
-    if (doc.revision !== revision || (current && current.next.revision !== revision)) {
-      throw Error('The project changed. Download again from the latest revision.')
-    }
+    if (!await downloadIsCurrent(revision, () => !controller.signal.aborted && layeredPhotoDownload === controller && mode === 'photo')) return
     saveDownload(blob, project.filename.replace(/\.[^.]+$/, '') + '.' + key)
     const menu = $('#photo-export-menu')
     if (menu.matches(':popover-open')) menu.hidePopover()
@@ -23638,6 +23998,13 @@ document.addEventListener('input', event => {
   }
   if (rememberStrokeInput(event.target) || rememberGradientInput(event.target) || rememberNodeAppearance(event.target)
     || rememberLayerGeometry(event.target)) return
+  if (event.target.id === 'docs-review-author') { reviewAuthor = event.target.value; return }
+  if (event.target.id === 'docs-track-edits') {
+    trackParagraphEdits = event.target.checked
+    panels()
+    $('#docs-track-edits')?.focus({preventScroll:true})
+    return
+  }
   if (event.target.id === 'docs-text') { writeDocsDraft('text', event.target.value); return }
   if (rememberSculptEdit(event.target)) return
   const input = event.target
@@ -23854,6 +24221,14 @@ function cliCommands(cli, filePath, shell) {
       '--from', '0', '--to', String(Math.min(doc.timeline.frames - 1, 3)),
       ...(doc.artboards ? ['--board', board.id] : [])),
   ] : []
+  if (mode === 'sculpt' && Drafting.active(doc)) return [
+    commandFor('sculpt', 'new-sketch', 'new-sketch.json', '--unit', 'mm'),
+    ...(doc.sketch ? [
+      command('read-sketch', '--if-revision', String(doc.revision)),
+      command('snap-sketch', '--x', '0', '--y', '0', '--tolerance', '1'),
+      command('export-sketch', 'drawing.svg', '--if-revision', String(doc.revision)),
+    ] : [command('init-sketch', '--unit', 'mm', '--if-revision', String(doc.revision))])
+  ].join('\n')
   if (mode === 'sculpt') return [
     commandFor('sculpt', 'import', 'new-mesh.json', 'source.obj'),
     commandFor('sculpt', 'import', 'new-model.json', 'source.glb'),
@@ -23970,6 +24345,10 @@ function cliCommands(cli, filePath, shell) {
       commandFor('audio', 'import', 'new-midi.json', 'source.mid', '--split', 'track'),
       command('place-midi', midiPrefixDefault(), 'source.mid', '--start', String(Math.round(beatTicks(audioHead))),
         '--split', 'track', '--if-revision', revision),
+      command('record-pcm', nextAudioId(), 'capture.pcm', '--start', String(audioHead),
+        '--sample-rate', String(audioRate()), '--channels', '1', '--format', 's16le', '--if-revision', revision),
+      command('record-midi', midiPrefixDefault(), 'capture.ndjson', '--start', String(audioHead),
+        '--track', '0', '--if-revision', revision),
       ...(audioView === 'beats' ? [
         command('set-tempo', '--bpm', '120', '--swing', '0.2', '--if-revision', revision),
         command('add-pattern', beatUniqueId('pattern', sequenceState().patterns), '--bars', '1', '--if-revision', revision),
@@ -24159,7 +24538,7 @@ async function setup() {
       ${supportsType() ? '<p>Replace <code>your-font.ttf</code> with a supported TrueType font you have permission to embed.</p>' : ''}
       ${mode === 'audio' ? '<p>Use a WAV, Broadcast Wave, AIFF, AIFF-C or FLAC source. FLAC supports mono or stereo PCM16/24 at 44.1 or 48 kHz. Positions use zero-based sample frames. Bounce writes a stereo mix as WAV, AIFF or FLAC.</p>' : ''}
       ${mode === 'photo' ? '<p>Use your JPEG or PNG filename in place of <code>source.jpg</code>. Import creates a project. Place adds a raster layer at the active artboard origin. JPEG orientation is applied and metadata is omitted. CMYK, YCCK and embedded color profiles are unsupported. Export PNG, JPEG or layered ORA, PSD and PSB.</p>' : ''}
-      ${mode === 'sculpt' ? '<p>Import opens an OBJ in a new project. Place adds one mesh to this project. Export writes a triangulated OBJ to a new file.</p>' : ''}
+      ${mode === 'sculpt' && !Drafting.active(doc) ? '<p>Import opens an OBJ in a new project. Place adds one mesh to this project. Export writes a triangulated OBJ to a new file.</p>' : ''}
       <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown.${['canvas', 'draw', 'photo', 'video'].includes(mode) ? ' Render saves a PNG to a new file.' : ''}</p>
       <label class="guide-shell">Shell <select id="guide-shell">
         <option value="posix">POSIX shell (bash, zsh, or WSL)</option>
@@ -24258,6 +24637,16 @@ document.addEventListener('click', async event => {
     $('#photo-export-menu').hidePopover()
     $('#png-format').value = action === 'photo-export-jpeg' ? 'jpeg' : 'still'
     $('#png-export').showPopover()
+  }
+  else if (action === 'sculpt-drafting' || action === 'sculpt-mesh-view') {
+    if (mode !== 'sculpt' || busy) return
+    leaveSculpt()
+    Drafting.selectView(action === 'sculpt-drafting')
+    panels()
+    draw()
+    if (action === 'sculpt-drafting') {
+      ($('#cad-create:enabled') || $('#cad-board'))?.focus({preventScroll: true})
+    } else $('#sculpt-open-drafting').focus({preventScroll: true})
   }
   else if (action.startsWith('sculpt-')) sculptAction(action, value)
   else if (action.startsWith('merge-')) mergeAction(action)
@@ -24460,6 +24849,10 @@ document.addEventListener('keydown', event => {
       event.preventDefault()
       const editor = event.target
       if (editor.readOnly || busy) return
+      if (trackParagraphEdits && paragraphs().some(item => item.id === paragraphId)) {
+        saveDocsParagraph()
+        return
+      }
       editor.setRangeText('\n', editor.selectionStart, editor.selectionEnd, 'end')
       writeDocsDraft('text', editor.value)
       saveDocsParagraph(true)

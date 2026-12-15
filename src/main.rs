@@ -6,6 +6,7 @@ mod fonts_cli;
 mod jpeg_cli;
 mod photo;
 mod sculpt_cli;
+mod sketch_cli;
 mod studio;
 mod typography_cli;
 mod video;
@@ -219,6 +220,11 @@ fn stroke_style_help() -> Value {
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if !workspace.verbs().contains(&verb) {
         return Err(workspace.unknown_verb(verb));
+    }
+    if workspace == Workspace::Sculpt
+        && let Some(description) = sketch_cli::describe(verb)
+    {
+        return Ok(description);
     }
     let namespace = workspace.name();
     let paragraph = || argument("id", "paragraph-id", true);
@@ -596,6 +602,34 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID --start N --end N [--bold BOOL] [--italic BOOL] [--underline BOOL] [--strike BOOL] or ID --start N --end N --clear true",
             "story.json title --start 0 --end 5 --bold true".into(),
         ),
+        "read-review" => (
+            vec![], vec![], "[--if-revision N]", "story.json".into(),
+        ),
+        "propose-paragraph" => (
+            vec![argument("id", "proposal-id", true), argument("paragraph", "paragraph-id", true)],
+            vec![option("author", "review-author", true), option("text", "paragraph-text", false), style(), option("runs", "inline-runs-json-array", false)],
+            "ID PARAGRAPH --author NAME [--text TEXT] [--style STYLE] [--runs JSON]",
+            "story.json change-1 p-1 --author Mira --text 'Revised sentence.'".into(),
+        ),
+        "accept-change" | "reject-change" => (
+            vec![argument("id", "proposal-id", false)], vec![option("all", "flag", false)],
+            "ID|--all", "story.json change-1".into(),
+        ),
+        "add-comment" => (
+            vec![argument("id", "comment-id", true), argument("paragraph", "paragraph-id", true)],
+            vec![option("author", "review-author", true), option("text", "comment-text", true),
+                option("start", "unicode-scalar-offset", true), option("end", "unicode-scalar-offset", true)],
+            "ID PARAGRAPH --author NAME --start N --end N --text TEXT",
+            "story.json comment-1 p-1 --author Mira --start 0 --end 7 --text 'Check the name.'".into(),
+        ),
+        "reply-comment" => (
+            vec![argument("id", "reply-id", true), argument("comment", "comment-id", true)],
+            vec![option("author", "review-author", true), option("text", "comment-text", true)],
+            "ID COMMENT --author NAME --text TEXT", "story.json reply-1 comment-1 --author Lee --text 'Checked.'".into(),
+        ),
+        "resolve-comment" | "reopen-comment" => (
+            vec![argument("id", "comment-id", true)], vec![], "ID", "story.json comment-1".into(),
+        ),
         "move-paragraph" => (
             vec![paragraph()],
             vec![option("index", "nonnegative-integer", true)],
@@ -656,7 +690,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "export" if workspace == Workspace::Docs => (
             vec![argument("output", "file-or-stdout", true)],
             vec![
-                json!({"name":"--format","type":"enum","values":docs_cli::EXPORT_FORMATS,"required":false,"required_unless":"output filename ends in .csv, .tsv, or .xlsx"}),
+                json!({"name":"--format","type":"enum","values":docs_cli::EXPORT_FORMATS,"required":false,"required_unless":"output filename ends in .txt, .md, .docx, .csv, .tsv, or .xlsx"}),
                 option("sheet", "sheet-id", false),
             ],
             "OUTPUT|- [--format txt|md|docx|csv|tsv|xlsx] [--sheet ID]",
@@ -700,6 +734,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|- --start N",
             "sound.json voice voice.wav --start 4800".into(),
         ),
+        "record-pcm" | "record-midi" => audio::recording::describe(verb),
         "scan-fonts" => (
             vec![argument("directory", "local-directory", true)],
             vec![option("sample", "sample-string", false)],
@@ -1751,6 +1786,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "options": options,
         "examples": [example.trim_end()],
     });
+    if verb == "read-review" || docs_cli::REVIEW_EDITS.contains(&verb) {
+        description["review"] = docs_cli::review_help();
+    }
     if matches!(
         verb,
         "set"
@@ -2507,7 +2545,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["delimited_limits"] =
                 json!({"maximum_cells":liris::GRID_MAX_CELLS,"maximum_bytes":MAX_FILE_BYTES});
             description["behavior"] = json!(
-                "Writes UTF-8 text with CRLF line endings, paragraph-style Markdown with LF line endings, or a DOCX package with supported inline formatting. TXT and Markdown omit direct inline marks. Use CSV or TSV for sheet values and select the sheet with --sheet. A .csv, .tsv or .xlsx suffix selects that format. XLSX exports the entire workbook. Use - and an explicit --format for stdout. File output refuses existing destinations."
+                "Writes UTF-8 text with CRLF line endings, paragraph-style Markdown with LF line endings, or a DOCX package with supported inline formatting. TXT and Markdown omit direct inline marks. Use CSV or TSV for sheet values and select the sheet with --sheet. A .txt, .md, .docx, .csv, .tsv or .xlsx suffix selects that format case-insensitively. XLSX exports the entire workbook. Use - and an explicit --format for stdout. File output refuses existing destinations."
             );
             description["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
             description["examples"] = json!([
@@ -3030,6 +3068,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_note",
                 "place_pattern",
                 "set_placement",
+                "split_placement",
                 "remove_placement",
                 "add_paragraph",
                 "set_paragraph",
@@ -3142,6 +3181,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if workspace == Workspace::Audio && matches!(verb, "import" | "place-midi" | "midi-info") {
         description["midi_import"] = audio::midi_import::help();
+    }
+    if workspace == Workspace::Audio && matches!(verb, "record-pcm" | "record-midi") {
+        description["recording"] = audio::recording::help();
     }
     match verb {
         "export-midi" => description["midi_export"] = BeatExport::Midi.help(),
@@ -3274,6 +3316,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Sculpt {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
+        help["sketch"] = sketch_cli::help();
         help["bake"] = sculpt_cli::bake_help();
         help["mesh_maps"] = sculpt_cli::mesh_map_help();
         help["mesh_import"] = sculpt_cli::mesh_import_help();
@@ -3297,6 +3340,7 @@ fn help(workspace: Workspace) -> Value {
         help["slide_outline"] = docs_cli::outline_help();
         help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
         help["inline_formatting"] = docs_cli::inline_format_help();
+        help["review"] = docs_cli::review_help();
         help["spreadsheet"] = docs_cli::spreadsheet_help();
         help["charts"] = docs_cli::chart::help();
         help["tables"] = docs_cli::table::help();
@@ -3312,6 +3356,7 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Audio {
         help["sequencer"] = audio::sequence_help();
         help["midi_import"] = audio::midi_import::help();
+        help["recording"] = audio::recording::help();
         help["midi_export"] = BeatExport::Midi.help();
         help["stem_export"] = BeatExport::Stems.help();
         help["audio_options"] = json!(
@@ -3622,6 +3667,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("add-paragraph" | "set-paragraph", [id, flags @ ..]) => {
             docs_cli::paragraph_fields(id, flags, op == "add-paragraph")?
+        }
+        (verb, args) if docs_cli::REVIEW_EDITS.contains(&verb) => {
+            return Ok(vec![docs_cli::review_change(verb, args)?]);
         }
         ("format-text", [id, flags @ ..]) => docs_cli::format_fields(id, flags)?,
         ("move-paragraph", [id, flag, index]) if flag == "--index" => {
@@ -4194,6 +4242,9 @@ fn run() -> Result<Option<Value>> {
     }
     let op = input.remove(0);
     let project = ProjectFile::new(input.remove(0));
+    if workspace == Workspace::Sculpt && sketch_cli::handles(&op) {
+        return sketch_cli::run(&op, &project, &input);
+    }
     if op == "import-sheet" {
         return docs_cli::import_sheet(&project, &input).map(Some);
     }
@@ -4232,6 +4283,9 @@ fn run() -> Result<Option<Value>> {
         op.as_str(),
         "remove-font"
             | "move-to-track"
+            | "propose-paragraph"
+            | "add-comment"
+            | "reply-comment"
             | "add-photo"
             | "place-photo"
             | "include-photo"
@@ -4366,7 +4420,10 @@ fn run() -> Result<Option<Value>> {
             .find(|&i| input[i] == "--if-revision")
     } else if op == "place-mov" {
         (2..input.len()).find(|&i| input[i] == "--if-revision")
-    } else if matches!(op.as_str(), "place" | "place-sequence" | "place-midi") {
+    } else if matches!(
+        op.as_str(),
+        "place" | "place-sequence" | "place-midi" | "record-pcm" | "record-midi"
+    ) {
         let start = if workspace == Workspace::Sculpt { 1 } else { 2 };
         (start..input.len())
             .step_by(2)
@@ -4385,6 +4442,9 @@ fn run() -> Result<Option<Value>> {
         input.drain(i..i + 2);
     }
     let args = &input[..];
+    if workspace == Workspace::Audio && matches!(op.as_str(), "record-pcm" | "record-midi") {
+        return audio::recording::run(&project, &op, args, expected).map(Some);
+    }
     let read_only = matches!(
         op.as_str(),
         "preview-merge"
@@ -4403,6 +4463,7 @@ fn run() -> Result<Option<Value>> {
             | "render-slide"
             | "read-chart"
             | "read-table"
+            | "read-review"
             | "read-pivot"
             | "font-collections"
             | "photos"
@@ -4516,6 +4577,14 @@ fn run() -> Result<Option<Value>> {
             "font-collections" => fonts_cli::collections(&snapshot, args).map(Some),
             "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),
             "read-table" => docs_cli::table::read(&snapshot, args).map(Some),
+            "read-review" if args.is_empty() => {
+                let mut review = snapshot.document.paragraph_review();
+                review["revision"] = json!(revision);
+                Ok(Some(review))
+            }
+            "read-review" => {
+                Err("Expected liris docs read-review PROJECT [--if-revision N]".into())
+            }
             "read-chart" => docs_cli::chart::read(&snapshot, args).map(Some),
             "export-chart" => docs_cli::chart::export(&snapshot, args),
             "export-slides" => docs_cli::export_slides(&snapshot, args),
