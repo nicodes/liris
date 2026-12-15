@@ -10512,3 +10512,81 @@ fn studio_photo_xmp_requires_strict_revisioned_requests_and_matches_cli() {
     );
     assert_eq!(cli.stdout, exported.body);
 }
+
+#[test]
+fn studio_photo_slides_validates_revision_options_and_matches_cli_pptx() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_photo","id":"first","name":"First.png","image_data":STANDARD.encode(support::photo_png([118,118,118,255]))},
+                {"op":"save_filter","id":"chosen","name":"Chosen","query":{"search":"First"}}
+            ]}),
+        )
+        .assert_status(200);
+    let saved = fs::read(&studio.project).unwrap();
+    let request = json!({"revision":1,"filter":"chosen","layout":"1title","captions":true});
+    let plan = studio.post("/preview-photo-slides", request.clone());
+    plan.assert_status(200);
+    assert_eq!(plan.json()["revision"], 1);
+    assert_eq!(plan.json()["slides"][0]["title"], "First");
+    for invalid in [
+        json!({"revision":1,"filter":null}),
+        json!({"revision":1,"layout":"3"}),
+        json!({"revision":1,"path":"other.pptx"}),
+        json!({"filter":"chosen"}),
+    ] {
+        studio
+            .post("/preview-photo-slides", invalid)
+            .assert_status(400);
+    }
+    studio
+        .post(
+            "/preview-photo-slides",
+            json!({"revision":1,"filter":"chosen","album":"other"}),
+        )
+        .assert_status(422);
+    studio
+        .post(
+            "/export-photo-slides",
+            json!({"revision":0,"filter":"chosen"}),
+        )
+        .assert_status(409);
+    let export = studio.post("/export-photo-slides", request);
+    export.assert_status(200);
+    assert!(
+        export
+            .headers
+            .contains("application/vnd.openxmlformats-officedocument.presentationml.presentation")
+    );
+    assert!(export.headers.contains("-photo-slides.pptx"));
+    let cli = workspace
+        .liris()
+        .args([
+            "photo",
+            "export-slides",
+            "main.json",
+            "-",
+            "--filter",
+            "chosen",
+            "--layout",
+            "1title",
+            "--captions",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(export.body, cli.stdout);
+    assert_eq!(fs::read(&studio.project).unwrap(), saved);
+}

@@ -461,6 +461,23 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a separate Photo presentation without replacing an existing file.
+    pub fn write_photo_slides(
+        &self,
+        path: &Path,
+        options: &crate::PhotoSlidesOptions,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_photo_slides(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a photo XMP sidecar without replacing an existing file.
     pub fn write_xmp(&self, path: &Path, id: &str) -> Result<usize, ProjectError> {
         if optional_metadata(path)?.is_some() {

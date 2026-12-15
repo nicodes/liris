@@ -156,10 +156,10 @@ impl PhotoQuery {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Photo {
-    id: String,
-    name: String,
-    asset: String,
+pub(crate) struct Photo {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) asset: String,
     #[serde(
         default,
         deserialize_with = "present",
@@ -184,8 +184,8 @@ struct Photo {
         skip_serializing_if = "Vec::is_empty"
     )]
     local_masks: Vec<PhotoLocalMask>,
-    width: u32,
-    height: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
     rating: u8,
     flag: Flag,
     label: Label,
@@ -508,6 +508,30 @@ impl PhotoImportWork {
 impl Document {
     /// Queries the current photo library with an ad hoc or saved predicate.
     pub fn photos(&self, query: &PhotoQuery, filter: Option<&str>) -> Result<Value, String> {
+        let photos = self.selected_photos(query, filter)?;
+        let library = &self.photo_library;
+        Ok(json!({"photos":photos,"albums":library.albums,"filters":library.filters}))
+    }
+
+    pub(crate) fn photos_for_slides(
+        &self,
+        album: Option<&str>,
+        filter: Option<&str>,
+    ) -> Result<Vec<&Photo>, String> {
+        self.selected_photos(
+            &PhotoQuery {
+                album: album.map(str::to_owned),
+                ..PhotoQuery::default()
+            },
+            filter,
+        )
+    }
+
+    fn selected_photos(
+        &self,
+        query: &PhotoQuery,
+        filter: Option<&str>,
+    ) -> Result<Vec<&Photo>, String> {
         let library = &self.photo_library;
         let query = if let Some(id) = filter {
             if !query.is_empty() {
@@ -533,7 +557,7 @@ impl Document {
             })
             .transpose()?;
         let search = query.search.as_ref().map(|search| search.to_lowercase());
-        let photos = library
+        Ok(library
             .photos
             .iter()
             .filter(|photo| {
@@ -543,8 +567,7 @@ impl Document {
                         .as_ref()
                         .is_none_or(|search| photo.name.to_lowercase().contains(search))
             })
-            .collect::<Vec<_>>();
-        Ok(json!({"photos":photos,"albums":library.albums,"filters":library.filters}))
+            .collect())
     }
 
     pub(crate) fn add_photo(

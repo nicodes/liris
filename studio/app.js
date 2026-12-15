@@ -631,7 +631,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}
+  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -13206,11 +13206,221 @@ function setupPhotoXmp() {
   })
 }
 
+const photoSlidesLayouts={fit:'Fit photo','1':'1 photo per slide','2':'2 photos per slide','4':'4 photos per slide',
+  '1title':'1 photo + title','2title':'2 photos + title','4title':'4 photos + title'}
+let photoSlidesSession
+
+function photoSlidesDialog() {
+  return `<dialog id="photo-slides-dialog" aria-labelledby="photo-slides-heading">
+    <header class="photo-library-heading"><div><h2 id="photo-slides-heading">Photo slides</h2>
+      <p class="muted">Create a separate PowerPoint from saved library photos.</p></div>
+      <button type="button" id="photo-slides-close">Close</button></header>
+    <div class="photo-slides-body">
+      <div class="photo-slides-controls">
+        <label>Photos<select id="photo-slides-source"></select></label>
+        <label>Layout<select id="photo-slides-layout">${libraryOptionMarkup(Object.entries(photoSlidesLayouts))}</select></label>
+        <label class="photo-slides-caption"><input type="checkbox" id="photo-slides-captions">Include captions</label>
+        <p class="muted">Titles and captions use photo names. The presentation contains the saved images and leaves your project unchanged.</p>
+      </div>
+      <figure>
+        <div id="photo-slides-preview-frame">
+          <div id="photo-slides-art" role="img" aria-label="Presentation page preview" hidden></div>
+          <p id="photo-slides-empty">Preview a layout to see the pages.</p>
+        </div>
+        <figcaption class="photo-library-actions">
+          <button type="button" id="photo-slides-prev" aria-label="Previous slide">Previous</button>
+          <span id="photo-slides-page" role="status"></span>
+          <button type="button" id="photo-slides-next" aria-label="Next slide">Next</button>
+        </figcaption>
+      </figure>
+    </div>
+    <footer class="photo-slides-footer">
+      <p id="photo-slides-status" role="status" hidden></p>
+      <div class="photo-library-actions">
+        <button type="button" id="photo-slides-preview">Preview slides</button>
+        <button type="button" id="photo-slides-download" class="cta">Download PowerPoint</button>
+      </div>
+    </footer>
+  </dialog>`
+}
+
+function photoSlidesSource(source) {
+  const [kind,...parts]=source.split(':')
+  const id=parts.join(':')
+  if (kind==='album' && libraryAlbum(id)) return {album:id}
+  if (kind==='filter' && libraryFilter(id)) return {filter:id}
+  return source ? null : {}
+}
+
+function photoSlidesPayload(session) {
+  const scope=photoSlidesSource(session.source)
+  if (!scope) return null
+  return {revision:doc.revision,...scope,layout:session.layout,captions:session.captions}
+}
+
+function clearPhotoSlidesRead(session) {
+  session.read?.abort()
+  session.read=undefined
+  session.result=undefined
+  session.page=0
+}
+
+function photoSlideMarkup(plan,index) {
+  const slide=plan?.slides[index]
+  if (!slide) return ''
+  const {width,height}=plan
+  const x=value=>value/width*100
+  const y=value=>value/height*100
+  const rect=(left,top,w,h)=>`left:${x(left)}%;top:${y(top)}%;width:${x(w)}%;height:${y(h)}%`
+  const title=slide.title===undefined?'':`<strong class="photo-slide-title" style="${rect(36,8,888,28.8)}">${escape(slide.title)}</strong>`
+  return title+slide.pictures.map(item=>{
+    const asset=libraryAsset(item.asset)
+    if (!asset || ![item.x,item.y,item.width,item.height].every(Number.isFinite)) return ''
+    const label=item.caption===undefined?'':`<span class="photo-slide-caption" style="${rect(item.x,item.y+item.height+4,item.width,28.8)}">${escape(item.caption)}</span>`
+    return `<img src="${asset}" alt="" style="${rect(item.x,item.y,item.width,item.height)}">${label}`
+  }).join('')
+}
+
+function syncPhotoSlides() {
+  const session=photoSlidesSession
+  if (!session) return
+  const {albums,filters}=photoLibraryState()
+  const scope=photoSlidesSource(session.source)
+  const busy=Boolean(session.exporting), revision=doc.revision
+  if (session.revision!==revision) {
+    clearPhotoSlidesRead(session)
+    session.revision=revision
+    session.message='The project changed. Preview the latest photos before downloading.'
+  }
+  const options=[['','Whole library'],...albums.map(album=>['album:'+album.id,`Album · ${album.name}`]),
+    ...filters.map(filter=>['filter:'+filter.id,`Filter · ${filter.name}`])]
+  if (!scope) options.push([session.source,'Source unavailable'])
+  libraryOptions($('#photo-slides-source'),options,session.source)
+  $('#photo-slides-source').disabled=$('#photo-slides-layout').disabled=$('#photo-slides-captions').disabled=busy
+  $('#photo-slides-layout').value=session.layout
+  $('#photo-slides-captions').checked=session.captions
+  const plan=session.result?.plan, count=plan?.slides.length ?? 0
+  const art=$('#photo-slides-art'), html=photoSlideMarkup(plan,session.page)
+  if (html!==session.markup) art.innerHTML=session.markup=html
+  art.hidden=!count
+  if (count) {
+    const title=plan.slides[session.page].title
+    art.setAttribute('aria-label',`Slide ${session.page+1} of ${count}${title?`, ${title}`:''}`)
+  }
+  $('#photo-slides-empty').hidden=Boolean(count)
+  $('#photo-slides-page').textContent=count?`Slide ${session.page+1} of ${count}`:'No preview'
+  $('#photo-slides-prev').disabled=session.page<=0
+  $('#photo-slides-next').disabled=session.page+1>=count
+  $('#photo-slides-preview').disabled=busy || Boolean(session.read) || !scope || mode!=='photo'
+  $('#photo-slides-download').disabled=busy || Boolean(session.read) || !count || !scope || mode!=='photo'
+  const status=$('#photo-slides-status')
+  status.textContent=session.read?'Planning your presentation…':!scope?'That album or filter was removed. Choose another source.':session.message
+  status.hidden=!status.textContent
+}
+
+function openPhotoSlides() {
+  const library=photoLibrarySession
+  if (mode!=='photo' || !library || library.draft || library.saving || photoSlidesSession) return
+  const source=library.filter?'filter:'+library.filter:library.query.album?'album:'+library.query.album:''
+  photoSlidesSession={revision:doc.revision,source,layout:'fit',captions:false,page:0,message:''}
+  syncPhotoSlides()
+  $('#photo-slides-dialog').showModal()
+  $('#photo-slides-source').focus()
+  previewPhotoSlides()
+}
+
+
+async function previewPhotoSlides() {
+  const session=photoSlidesSession, payload=session&&photoSlidesPayload(session)
+  if (!payload || mode!=='photo' || session.read || session.exporting) return
+  clearPhotoSlidesRead(session)
+  const read=session.read=new AbortController()
+  session.message=''
+  syncPhotoSlides()
+  try {
+    const plan=await request(projectPrefix+'/preview-photo-slides',{method:'POST',signal:read.signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+    if (photoSlidesSession!==session || session.read!==read || read.signal.aborted || doc.revision!==payload.revision) return
+    if (plan.revision!==payload.revision || plan.layout!==payload.layout || plan.captions!==payload.captions
+      || plan.width!==960 || plan.height!==540 || !Array.isArray(plan.slides) || !plan.slides.length)
+      throw Error('Studio did not return a usable slide preview.')
+    session.result={plan,payload}
+  } catch(error) {
+    if (photoSlidesSession===session && session.read===read && !read.signal.aborted) session.message=error.message || 'Could not preview slides.'
+  } finally {
+    if (photoSlidesSession===session && session.read===read) {session.read=undefined;syncPhotoSlides()}
+  }
+}
+
+async function downloadPhotoSlides() {
+  const session=photoSlidesSession, result=session?.result, payload=result?.payload
+  if (!payload || mode!=='photo' || session.exporting || session.read || JSON.stringify(payload)!==JSON.stringify(photoSlidesPayload(session))) return
+  const job=session.exporting=new AbortController(), signal=job.signal
+  const current=()=>photoSlidesSession===session && session.exporting===job && !signal.aborted && mode==='photo'
+  session.message='Preparing PowerPoint…'
+  syncPhotoSlides()
+  try {
+    const response=await fetch(projectPrefix+'/export-photo-slides',{method:'POST',signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+    if (!response.ok) await jsonReply(response)
+    if (response.headers.get('Content-Type')?.split(';')[0]!==slidesPptxType) throw Error('Studio returned an unexpected presentation format.')
+    const blob=await response.blob()
+    const [p,k,third,fourth]=new Uint8Array(await blob.slice(0,4).arrayBuffer())
+    if (p!==0x50 || k!==0x4b || third!==3 || fourth!==4) throw Error('Studio did not return a valid PowerPoint package.')
+    if (!current()) return
+    const latest=await readState(stateTag)
+    if (!current()) return
+    if (latest && latest.next.revision>doc.revision) acceptState(latest)
+    if (!current() || result!==session.result || doc.revision!==payload.revision || latest && latest.next.revision!==payload.revision) {
+      if (current()) session.message='The project changed. Preview the latest photos before downloading.'
+      return
+    }
+    const filename=response.headers.get('Content-Disposition')?.match(/^attachment; filename="([a-z0-9._-]+\.pptx)"$/i)?.[1] ?? 'photo-slides.pptx'
+    saveDownload(blob,filename)
+    session.message='PowerPoint downloaded.'
+  } catch(error) {
+    if (current()) session.message=error.message || 'Could not download the presentation.'
+  } finally {
+    if (photoSlidesSession===session && session.exporting===job) {session.exporting=undefined;syncPhotoSlides()}
+  }
+}
+
+function setupPhotoSlides() {
+  const dialog=$('#photo-slides-dialog')
+  $('#photo-library-slides-open').addEventListener('click',openPhotoSlides)
+  for (const key of ['source','layout','captions']) $('#photo-slides-'+key).addEventListener('change',event=>{
+    const session=photoSlidesSession
+    if (!session || session.exporting) return
+    session[key]=key==='captions'?event.target.checked:event.target.value
+    clearPhotoSlidesRead(session)
+    session.message=''
+    previewPhotoSlides()
+    syncPhotoSlides()
+  })
+  for (const [id,delta] of [['prev',-1],['next',1]]) $('#photo-slides-'+id).addEventListener('click',()=>{
+    photoSlidesSession.page+=delta
+    syncPhotoSlides()
+  })
+  $('#photo-slides-preview').addEventListener('click',previewPhotoSlides)
+  $('#photo-slides-download').addEventListener('click',downloadPhotoSlides)
+  $('#photo-slides-close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('close',()=>{
+    if (photoSlidesSession) {
+      clearPhotoSlidesRead(photoSlidesSession)
+      photoSlidesSession.exporting?.abort()
+    }
+    photoSlidesSession=undefined
+    $('#photo-slides-art').replaceChildren()
+    $('#photo-library-slides-open:enabled')?.focus({preventScroll:true})
+  })
+}
+
 function photoLibraryDialog() {
   return `<dialog id="photo-library-dialog" aria-labelledby="photo-library-heading">
     <header class="photo-library-heading">
       <div><h2 id="photo-library-heading">Photo library</h2><p id="photo-library-count" class="muted"></p></div>
       <div class="photo-library-actions"><button type="button" id="photo-library-choose" class="cta">Add photos…</button>
+        <button type="button" id="photo-library-slides-open" aria-haspopup="dialog">Photo slides…</button>
         <button type="button" id="photo-library-close">Close</button></div>
       <input type="file" id="photo-library-files" accept=".png,.jpg,.jpeg,.dng,.tif,.tiff,image/png,image/jpeg,image/tiff,image/x-adobe-dng" multiple hidden>
     </header>
@@ -13357,6 +13567,7 @@ function syncPhotoLibrary() {
   }
   $('#photo-library-count').textContent=shown.length===photos.length?`${photos.length} ${photos.length===1?'photo':'photos'}`:`${shown.length} of ${photos.length} photos`
   $('#photo-library-more').hidden=visible.length===shown.length
+  $('#photo-library-slides-open').disabled=allBlocked || Boolean(draft) || !photos.length
   $('#photo-library-choose').disabled=allBlocked || Boolean(draft && draft.kind!=='files') || photos.length>=128
   $('#photo-library-upload').hidden=draft?.kind!=='files'
   const additionalFiles=draft?.kind==='files'?draft.files.length-1:0
@@ -13595,6 +13806,7 @@ async function commitPhotoLibrary(action) {
 }
 
 function setupPhotoLibrary() {
+  setupPhotoSlides()
   setupPhotoXmp()
   const dialog=$('#photo-library-dialog'), files=$('#photo-library-files')
   $('#photo-library-open').addEventListener('click',openPhotoLibrary)
@@ -22593,6 +22805,7 @@ function update(next) {
   photoLibraryChanged()
   photoDevelopmentChanged()
   syncPhotoXmp()
+  syncPhotoSlides()
   syncVideoTracks()
   syncPrototypePreview()
   if (midiImport) syncMidiImport()
@@ -23329,6 +23542,7 @@ function cliCommands(cli, filePath, shell) {
       commandFor('photo', 'new', 'new-photo.json', '--width', '1080', '--height', '1080', '--background', 'transparent'),
       commandFor('photo', 'import', 'new-import.json', 'source.jpg'),
       command('photos','--rating','3','--rating-op','at-least','--if-revision',String(doc.revision)),
+      command('export-slides','photo-album.pptx','--layout','4title','--captions','--if-revision',String(doc.revision)),
       command('add-photo',makeLibraryId('photo-',photoLibraryState().photos)(),'source.jpg','--if-revision',String(doc.revision)),
       ...(photoLibraryState().photos[0] ? [
         command('preview-xmp',photoLibraryState().photos[0].id,'source.xmp','--scope','metadata','--if-revision',String(doc.revision)),

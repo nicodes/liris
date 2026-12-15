@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c06f806cb6a3b96e2cf545e5c08a8963dd93ccc18329cc4ad60f5d050ce92633 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3957abcc8dc578c3ea57158a0e3f1447abbd4066ec876811180fcfa33bf136ad -->
 
 # Liris
 
@@ -632,6 +632,19 @@ liris photo import-xmp shoot.json wide lakeside.xmp --also detail --scope develo
 Use `-` to read or write an XMP packet through standard input or output. A file destination must be new. You can repeat `--also ID` to apply one sidecar to multiple library photos in a single undoable edit. By default, import applies all supported fields present in the packet. Choose `--scope metadata` for rating, color label and flag or `--scope development` for global exposure, temperature and tint. Missing fields stay unchanged. Local masks and previously placed layers stay in the project.
 
 Liris reads standard XMP rating and label properties, Camera Raw exposure and custom white balance controls, and a subset of photo flag and adjustment extensions. A rating of −1 rejects the photo and clears its stars. As Shot restores the neutral white balance. Export creates a fresh sidecar with the supported fields. It leaves out source paths, camera metadata, other application settings and local masks. Keep the original sidecar to preserve other metadata. Input must be UTF-8 XML up to 256 KiB without a document type declaration.
+
+## Make a PowerPoint presentation from photos
+
+In **Photo library**, open **Photo slides** to preview and download a separate presentation. Choose the whole library, an album or a saved filter. Changes you have already applied to the photos appear in the deck.
+
+```sh
+liris photo preview-slides shoot.json --album water --layout 2title --captions
+liris photo export-slides shoot.json album.pptx --layout 2 --captions
+```
+
+Use `--filter best` for the saved Favorites filter. Leave out both selectors to include the whole library in library order. The default `fit` layout fits one picture inside a narrow margin. Use `1`, `2` or `4` for a wider margin and a regular grid. Append `title` to a grid layout to use the first photo name on each slide as its heading. Titles and captions show photo names without the last extension.
+
+The slides contain editable PowerPoint pictures of the developed photos. They leave out original RAW files and existing project slides. Use a new `.pptx` path or `-` for standard output. Export leaves the project unchanged. The Docs text slide importer cannot reopen picture slides.
 
 ## Exchange layered images with OpenRaster
 

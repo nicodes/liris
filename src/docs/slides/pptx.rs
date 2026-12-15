@@ -10,6 +10,8 @@ mod art;
 mod import;
 pub use import::PPTX_IMPORT_MAX_BYTES;
 mod master;
+mod photo;
+pub use photo::{PhotoSlideLayout, PhotoSlidesOptions};
 
 pub const PPTX_MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_XML_BYTES: usize = 64 * 1024 * 1024;
@@ -69,6 +71,11 @@ impl SlideLayout {
     }
 }
 
+enum SlidePart<'a> {
+    Text(&'a super::Slide),
+    Photos(&'a photo::Page<'a>),
+}
+
 impl Document {
     /// Exports editable slides as a self-contained PowerPoint presentation.
     pub fn export_pptx(&self, visible: bool) -> Result<Vec<u8>, String> {
@@ -86,7 +93,20 @@ impl Document {
             return Err("PPTX export requires at least one selected slide".into());
         }
         let notes = !visible && slides.iter().any(|slide| !slide.notes.is_empty());
-        let palette = Palette::from(deck.theme);
+        Self::encode_deck(
+            slides.into_iter().map(SlidePart::Text),
+            &Palette::from(deck.theme),
+            notes,
+            &[],
+        )
+    }
+
+    fn encode_deck<'a>(
+        slides: impl Iterator<Item = SlidePart<'a>>,
+        palette: &Palette,
+        notes: bool,
+        media: &[&[u8]],
+    ) -> Result<Vec<u8>, String> {
         let output = LimitedOutput::new(PPTX_MAX_BYTES as u64, "PPTX");
         let mut zip = ZipWriter::new_stream(output);
         let options = SimpleFileOptions::default()
@@ -102,7 +122,7 @@ impl Document {
                 .map_err(|error| format!("cannot write PPTX: {error}"))
         };
 
-        let mut types = content_types(notes);
+        let mut types = content_types(notes, !media.is_empty());
         let mut presentation = open_xml("presentation", "");
         presentation.push_str(
             "<p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst>",
@@ -126,11 +146,10 @@ impl Document {
             );
         }
         presentation.push_str("<p:sldIdLst>");
-        for (index, slide) in slides.into_iter().enumerate() {
+        for (index, slide) in slides.enumerate() {
             let number = index + 1;
             let slide_rels = index + 3;
             let slide_id = index + 256;
-            let has_notes = notes && !slide.notes.is_empty();
             let _ = write!(
                 presentation,
                 "<p:sldId id=\"{slide_id}\" r:id=\"rId{slide_rels}\"/>"
@@ -143,18 +162,37 @@ impl Document {
             );
             let part = format!("ppt/slides/slide{number}.xml");
             part_type(&mut types, &part, &format!("{CONTENT}.slide+xml"));
-            write(&part, &art::slide(slide, &palette)?)?;
             let mut rels = relationships();
+            let (layout, note_text) = match slide {
+                SlidePart::Text(slide) => {
+                    write(&part, &art::slide(slide, palette)?)?;
+                    (
+                        slide.layout,
+                        notes
+                            .then_some(slide.notes.as_str())
+                            .filter(|text| !text.is_empty()),
+                    )
+                }
+                SlidePart::Photos(page) => {
+                    write(&part, &photo::slide_xml(page)?)?;
+                    for (index, picture) in page.pictures.iter().enumerate() {
+                        relation(
+                            &mut rels,
+                            index + 2,
+                            "image",
+                            &format!("../media/image{}.png", picture.media),
+                        );
+                    }
+                    (SlideLayout::Blank, None)
+                }
+            };
             relation(
                 &mut rels,
                 1,
                 "slideLayout",
-                &format!(
-                    "../slideLayouts/slideLayout{}.xml",
-                    slide.layout.pptx_index()
-                ),
+                &format!("../slideLayouts/slideLayout{}.xml", layout.pptx_index()),
             );
-            if has_notes {
+            if let Some(note_text) = note_text {
                 relation(
                     &mut rels,
                     2,
@@ -163,7 +201,7 @@ impl Document {
                 );
                 let part = format!("ppt/notesSlides/notesSlide{number}.xml");
                 part_type(&mut types, &part, &format!("{CONTENT}.notesSlide+xml"));
-                write(&part, &master::notes_slide(&slide.notes)?)?;
+                write(&part, &master::notes_slide(note_text)?)?;
                 let mut note_rels = relationships();
                 relation(
                     &mut note_rels,
@@ -196,7 +234,7 @@ impl Document {
         write("ppt/_rels/presentation.xml.rels", &presentation_rels)?;
         write(
             "ppt/slideMasters/slideMaster1.xml",
-            &master::slide_master(&palette),
+            &master::slide_master(palette),
         )?;
         let mut rels = relationships();
         relation(&mut rels, 1, "theme", "../theme/theme1.xml");
@@ -204,7 +242,7 @@ impl Document {
             let index = layout.pptx_index();
             let part = format!("ppt/slideLayouts/slideLayout{index}.xml");
             part_type(&mut types, &part, &format!("{CONTENT}.slideLayout+xml"));
-            write(&part, &art::layout(layout, &palette)?)?;
+            write(&part, &art::layout(layout, palette)?)?;
             relation(
                 &mut rels,
                 index + 1,
@@ -226,7 +264,7 @@ impl Document {
         }
         rels.push_str("</Relationships>");
         write("ppt/slideMasters/_rels/slideMaster1.xml.rels", &rels)?;
-        write("ppt/theme/theme1.xml", &master::theme(&palette))?;
+        write("ppt/theme/theme1.xml", &master::theme(palette))?;
         if notes {
             write(
                 "ppt/notesMasters/notesMaster1.xml",
@@ -243,6 +281,13 @@ impl Document {
         relation(&mut root, 1, "officeDocument", "ppt/presentation.xml");
         root.push_str("</Relationships>");
         write("_rels/.rels", &root)?;
+        let image_options = options.compression_method(CompressionMethod::Stored);
+        for (index, image) in media.iter().enumerate() {
+            zip.start_file(format!("ppt/media/image{}.png", index + 1), image_options)
+                .map_err(zip_error)?;
+            zip.write_all(image)
+                .map_err(|err| format!("cannot write PPTX picture: {err}"))?;
+        }
         Ok(zip.finish().map_err(zip_error)?.into_inner().bytes)
     }
 }
@@ -268,10 +313,13 @@ fn open_xml(root: &str, attributes: &str) -> String {
     )
 }
 
-fn content_types(notes: bool) -> String {
+fn content_types(notes: bool, images: bool) -> String {
     let mut types = format!(
         "{XML}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>"
     );
+    if images {
+        types.push_str(r#"<Default Extension="png" ContentType="image/png"/>"#);
+    }
     part_type(
         &mut types,
         "ppt/presentation.xml",

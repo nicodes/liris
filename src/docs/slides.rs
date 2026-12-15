@@ -20,7 +20,7 @@ pub use pdf::{PDF_MAX_BYTES, SlidePaper, SlidePdfInfo, SlidePdfLayout, SlidePdfO
 mod render;
 pub use outline::OUTLINE_MAX_BYTES;
 pub(crate) use outline::OutlineImport;
-pub use pptx::{PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES};
+pub use pptx::{PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES, PhotoSlideLayout, PhotoSlidesOptions};
 pub use render::{SLIDE_IMAGE_MAX_SCALE, SlideImageFormat};
 
 pub const MAX_SLIDES: usize = 512;

@@ -2588,3 +2588,35 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #photo-xmp-dialog button{min-height:32px;padding:4px 8px;font-size:12px}
 #photo-xmp-status{margin:2px 0 6px;font-size:12px;overflow-wrap:anywhere}
 @media(max-width:360px){#photo-xmp-dialog{padding:10px}}
+
+#photo-slides-dialog{width:min(860px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px}
+#photo-slides-dialog[open]{display:flex;flex-direction:column;gap:9px;overflow:hidden}
+.photo-slides-body{display:grid;grid-template-columns:minmax(130px,.52fr) minmax(0,1.5fr);gap:10px;min-height:0;overflow:auto;scrollbar-width:thin}
+.photo-slides-body figure{margin:0;min-width:0}
+.photo-slides-controls{display:grid;align-content:start;gap:8px}
+.photo-slides-controls label{display:grid;gap:4px;color:var(--muted);font-size:11px;min-width:0}
+.photo-slides-controls select{min-width:0;width:100%;min-height:32px;padding:4px 6px;border:1px solid var(--line);border-radius:5px;color:var(--ink);background:var(--input)}
+.photo-slides-controls .photo-slides-caption{display:flex;align-items:center;gap:6px;color:var(--ink);min-height:22px}
+.photo-slides-caption input{margin:0;accent-color:#b89dfb}
+.photo-slides-controls p,#photo-slides-status{font-size:12px;margin:0;line-height:1.4;overflow-wrap:anywhere}
+#photo-slides-preview-frame{aspect-ratio:16/9;position:relative;display:grid;place-items:center;background:#232030;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+#photo-slides-art{position:absolute;inset:0;background:white;color:#161922;container-type:inline-size}
+#photo-slides-art :is(img,strong,span){position:absolute;overflow:hidden;display:block}
+#photo-slides-art img{object-fit:contain}
+.photo-slide-title{font-size:2.65cqw;line-height:1.05;text-overflow:ellipsis;white-space:nowrap}
+.photo-slide-caption{font-size:1.45cqw;line-height:1.12;text-overflow:ellipsis;white-space:nowrap}
+#photo-slides-empty{margin:5px;color:var(--muted);font-size:12px;text-align:center}
+.photo-slides-body figcaption{align-items:center;justify-content:center;margin-top:6px}
+#photo-slides-page{min-width:90px;text-align:center;font-size:11px;color:var(--muted)}
+#photo-slides-dialog button{min-height:32px;padding:4px 8px;font-size:12px}
+.photo-slides-footer{display:grid;gap:5px}
+@media(max-width:620px){
+  #photo-slides-dialog{padding:10px}
+  .photo-slides-body{grid-template-columns:1fr}
+  .photo-slides-controls{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 7px}
+  .photo-slides-controls p{grid-column:1 / -1;font-size:11px}
+  #photo-library-dialog .photo-library-heading{flex-wrap:wrap}
+}
+@media(max-width:420px){
+  .photo-slides-controls{grid-template-columns:1fr}
+}

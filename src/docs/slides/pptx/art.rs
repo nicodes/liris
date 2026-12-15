@@ -7,7 +7,7 @@ use crate::docs::slides::{
 };
 
 pub(super) const COLOR_MAP: &str = r#"<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>"#;
-const COLOR_OVERRIDE: &str = "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>";
+pub(super) const COLOR_OVERRIDE: &str = "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>";
 const MAX_PART_XML_BYTES: usize = 2 * 1024 * 1024;
 const RUN_OPEN: &str = "<a:p><a:r><a:t xml:space=\"preserve\">";
 const RUN_CLOSE: &str = "</a:t></a:r></a:p>";
@@ -225,13 +225,46 @@ pub(super) fn placeholder(xml: &mut String, field: &Placeholder<'_>) -> Result<(
         xml,
         "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"{name}\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"{kind}\" idx=\"{index}\"/></p:nvPr></p:nvSpPr><p:spPr>"
     );
+    text_box_content(xml, value, geometry, style, "")
+}
+
+pub(super) fn text_box(
+    xml: &mut String,
+    id: usize,
+    value: &str,
+    geometry: BoxGeometry,
+    style: BoxStyle<'_>,
+) -> Result<(), String> {
+    let _ = write!(
+        xml,
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>"#
+    );
+    text_box_content(
+        xml,
+        value,
+        geometry,
+        style,
+        r#" vertOverflow="clip" horzOverflow="clip""#,
+    )
+}
+
+fn text_box_content(
+    xml: &mut String,
+    value: &str,
+    geometry: BoxGeometry,
+    style: BoxStyle<'_>,
+    overflow: &str,
+) -> Result<(), String> {
     let [x, y, width, height] = [geometry.x, geometry.y, geometry.width, geometry.height]
         .map(|coord| (coord * 12_700.0).round() as u32);
     let _ = write!(
         xml,
         "<a:xfrm><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{width}\" cy=\"{height}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr>"
     );
-    xml.push_str(r#"<p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"><a:normAutofit/></a:bodyPr><a:lstStyle>"#);
+    let _ = write!(
+        xml,
+        r#"<p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"{overflow}><a:normAutofit/></a:bodyPr><a:lstStyle>"#
+    );
     let size = (style.size * 100.0).round() as u32;
     let bold = u8::from(style.bold);
     let normalized = value.replace("\r\n", "\n").replace('\r', "\n");

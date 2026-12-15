@@ -444,6 +444,14 @@ pub(super) fn help() -> Value {
         "maximum_preview_json_bytes":PHOTO_XMP_PREVIEW_LIMIT,
         "scope":crate::photo::sidecar::help()
     });
+    help["photo_slides"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-photo-slides",
+        "export":"POST [PROJECT_PREFIX]/export-photo-slides",
+        "request":{"revision":3,"album":"selects","layout":"2title","captions":true},
+        "export_media_type":crate::docs_cli::PPTX_MEDIA_TYPE,
+        "maximum_request_json_bytes":PHOTO_LIST_LIMIT,
+        "scope":crate::photo::slides::help()
+    });
     help["photo_library"] = json!({
         "query":"POST [PROJECT_PREFIX]/photos",
         "edit":"POST [PROJECT_PREFIX]/apply",
@@ -2056,6 +2064,42 @@ impl Studio {
                     &export_filename(&info.filename, None, "-photo.xmp"),
                 )
             }
+            Post::PhotoSlides { project, export } => {
+                let request: PhotoSlidesRequest = decode(&body, "Invalid photo slideshow request")?;
+                let (info, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let options = request.into_options();
+                if !export {
+                    let mut plan = snapshot
+                        .document
+                        .preview_photo_slides(&options)
+                        .map_err(render_error)?;
+                    plan["revision"] = json!(snapshot.revision);
+                    return Ok(json_reply(StatusCode::OK, plan));
+                }
+                let slot = Arc::clone(&self.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another document. Try again.")
+                    })?;
+                let bytes = snapshot
+                    .document
+                    .export_photo_slides(&options)
+                    .map_err(render_error)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                attachment(
+                    crate::docs_cli::PPTX_MEDIA_TYPE,
+                    body,
+                    &export_filename(&info.filename, None, "-photo-slides.pptx"),
+                )
+            }
             Post::Photos(project) => {
                 let request: PhotoList =
                     decode(&body, "Expected revision and one of query or filter")?;
@@ -2277,6 +2321,31 @@ struct PhotoXmpExport {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PhotoSlidesRequest {
+    revision: u64,
+    #[serde(default, deserialize_with = "present_photo_value")]
+    album: Option<String>,
+    #[serde(default, deserialize_with = "present_photo_value")]
+    filter: Option<String>,
+    #[serde(default)]
+    layout: liris::PhotoSlideLayout,
+    #[serde(default)]
+    captions: bool,
+}
+
+impl PhotoSlidesRequest {
+    fn into_options(self) -> liris::PhotoSlidesOptions {
+        liris::PhotoSlidesOptions {
+            album: self.album,
+            filter: self.filter,
+            layout: self.layout,
+            captions: self.captions,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PhotoExportRequest {
     revision: u64,
     id: String,
@@ -2356,6 +2425,10 @@ enum Post {
     ExportPhoto(Option<String>),
     PreviewXmp(Option<String>),
     ExportXmp(Option<String>),
+    PhotoSlides {
+        project: Option<String>,
+        export: bool,
+    },
     PreviewColors(Option<String>),
     PreviewOutline(Option<String>),
     ImportAudio(AudioFormat),
@@ -2543,6 +2616,17 @@ impl Post {
                         Self::PreviewXmp(id)
                     } else {
                         Self::ExportXmp(id)
+                    });
+                }
+                if matches!(operation, "preview-photo-slides" | "export-photo-slides") {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Photo slideshow requests take JSON options",
+                        ));
+                    }
+                    return Ok(Self::PhotoSlides {
+                        project: id.map(str::to_owned),
+                        export: operation == "export-photo-slides",
                     });
                 }
                 if operation == "photos" {
@@ -4112,7 +4196,10 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             PHOTO_XMP_PREVIEW_LIMIT,
             "Expected photo XMP preview JSON within the request byte limit",
         ),
-        Post::Photos(..) | Post::ExportPhoto(..) | Post::ExportXmp(..) => (
+        Post::Photos(..)
+        | Post::ExportPhoto(..)
+        | Post::ExportXmp(..)
+        | Post::PhotoSlides { .. } => (
             JSON,
             PHOTO_LIST_LIMIT,
             "Expected photo request JSON of at most 8 KiB",

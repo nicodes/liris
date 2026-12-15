@@ -613,7 +613,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID OUTPUT.png|OUTPUT.jpg|- [--format png|jpeg] [--scale 1|2|3|4] [--transparent]",
             "story.json intro slide.png --scale 2".into(),
         ),
-        "export-slides" => (
+        "export-slides" if workspace == Workspace::Docs => (
             vec![argument("output","pptx-gif-pdf-file-or-stdout",true)],
             vec![
                 option("format","pptx|gif|pdf",false),option("width","pixels-or-named-size",false),
@@ -873,6 +873,21 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "ID OUTPUT|- ([--exposure N] [--temperature K] [--tint N] [--masks FILE|- | --clear-masks] | --reset)"
             },
             if verb == "develop" {"shoot.json frame --exposure 1.25"} else {"shoot.json frame preview.png --temperature 7200"}.into(),
+        ),
+        "preview-slides" | "export-slides" if workspace == Workspace::Photo => (
+            if verb == "export-slides" { vec![argument("output","pptx-file-or-stdout",true)] } else { vec![] },
+            vec![
+                json!({"name":"--album","type":"album-id","required":false,"conflicts_with":["--filter"]}),
+                json!({"name":"--filter","type":"filter-id","required":false,"conflicts_with":["--album"]}),
+                json!({"name":"--layout","type":"enum","values":photo::slides::LAYOUTS,"default":"fit","required":false}),
+                json!({"name":"--captions","type":"switch","required":false}),
+            ],
+            if verb == "export-slides" {
+                "OUTPUT.pptx|- [--album ID | --filter ID] [--layout LAYOUT] [--captions]"
+            } else {
+                "[--album ID | --filter ID] [--layout LAYOUT] [--captions]"
+            },
+            if verb == "export-slides" { "shoot.json selects.pptx --layout 4title --captions" } else { "shoot.json --album selects --layout 2" }.into(),
         ),
         "preview-xmp" | "import-xmp" | "export-xmp" => (
             vec![
@@ -2460,6 +2475,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["slide_outline"] = docs_cli::outline_help()
         }
         "render-slide" => description["slide_render"] = docs_cli::slide_render_help(),
+        "preview-slides" | "export-slides" if workspace == Workspace::Photo => {
+            description["photo_slides"] = photo::slides::help();
+        }
         "export-slides" => description["slide_export"] = docs_cli::slide_export_help(),
         "slides" | "add-slide" | "set-slide" | "duplicate-slide" | "move-slide"
         | "remove-slide" | "set-slide-theme" => {
@@ -3306,6 +3324,7 @@ fn help(workspace: Workspace) -> Value {
             help["photo_library"] = photo::library::help();
             help["photo_development"] = photo::development::help();
             help["photo_xmp"] = photo::sidecar::help();
+            help["photo_slides"] = photo::slides::help();
             help["image_options"] = json!(
                 "Import opens a new project from PNG, JPEG or OpenRaster. Place adds an embedded PNG or JPEG. Export writes SVG or layered OpenRaster. Use describe import and describe export for formats and scope."
             );
@@ -4074,6 +4093,10 @@ fn run() -> Result<Option<Value>> {
         (arrange_cli::option_start(&input)..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
+    } else if workspace == Workspace::Photo
+        && matches!(op.as_str(), "preview-slides" | "export-slides")
+    {
+        photo::slides::revision_index(&input, usize::from(op == "export-slides"))
     } else if matches!(op.as_str(), "preview-development" | "develop") {
         let start = if op == "develop" { 1 } else { 2 };
         photo::development::revision_index(&input, start)
@@ -4260,6 +4283,7 @@ fn run() -> Result<Option<Value>> {
                 | "preview-colors"
                 | "slides"
                 | "export-slides"
+                | "preview-slides"
                 | "render-slide"
                 | "read-chart"
                 | "read-table"
@@ -4368,6 +4392,12 @@ fn run() -> Result<Option<Value>> {
                 "slides" => docs_cli::slides(&snapshot, args).map(Some),
                 "preview-development" => photo::development::preview(&snapshot, args),
                 "export-photo" => photo::development::export(&snapshot, args),
+                "preview-slides" if workspace == Workspace::Photo => {
+                    photo::slides::preview(&snapshot, args)
+                }
+                "export-slides" if workspace == Workspace::Photo => {
+                    photo::slides::export(&snapshot, args)
+                }
                 "preview-xmp" => photo::sidecar::preview(&snapshot, args),
                 "export-xmp" => photo::sidecar::export(&snapshot, args),
                 "photos" => photo::library::read(&snapshot, args).map(Some),

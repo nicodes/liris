@@ -18423,3 +18423,101 @@ fn photo_xmp_cli_previews_then_imports_multiple_targets_atomically() {
     photo(&["undo", PROJECT]);
     assert_ne!(photo(&["photos", PROJECT])["photos"][1]["rating"], 4);
 }
+
+#[test]
+fn photo_slides_cli_previews_selected_album_and_exports_without_mutating() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    let image = support::photo_png([118, 118, 118, 255]);
+    fs::write(workspace.0.join("First.png"), &image).unwrap();
+    fs::write(workspace.0.join("Second.png"), &image).unwrap();
+    photo(&[
+        "add-photos",
+        PROJECT,
+        "first",
+        "First.png",
+        "second",
+        "Second.png",
+        "skip",
+        "First.png",
+    ]);
+    photo(&["add-album", PROJECT, "chosen", "--name", "Chosen"]);
+    photo(&["include-photo", PROJECT, "chosen", "first"]);
+    photo(&["include-photo", PROJECT, "chosen", "second"]);
+    let saved_path = workspace.0.join(PROJECT);
+    let saved = fs::read(&saved_path).unwrap();
+    let options = [
+        "--album",
+        "chosen",
+        "--layout",
+        "2title",
+        "--captions",
+        "--if-revision",
+        "4",
+    ];
+    let preview = photo(&[&["preview-slides", PROJECT][..], &options].concat());
+    assert_eq!(preview["revision"], 4);
+    assert_eq!(preview["width"], 960);
+    assert_eq!(preview["height"], 540);
+    assert_eq!(preview["slides"].as_array().unwrap().len(), 1);
+    let slide = &preview["slides"][0];
+    assert_eq!(slide["title"], "First");
+    assert_eq!(slide["pictures"][0]["caption"], "First");
+    assert_eq!(slide["pictures"][1]["id"], "second");
+    assert!(
+        slide["pictures"][0]["x"].as_f64().unwrap() < slide["pictures"][1]["x"].as_f64().unwrap()
+    );
+
+    let describe = photo(&["describe", "export-slides"]);
+    assert_eq!(describe["photo_slides"]["default_layout"], "fit");
+    let loose = [&["export-slides", PROJECT, "album.PPTX"][..], &options].concat();
+    let result = photo(&loose);
+    assert_eq!(result["layout"], "2title");
+    assert_eq!(result["captions"], true);
+    let bytes = fs::read(workspace.0.join("album.PPTX")).unwrap();
+    let stdout = workspace
+        .workspace_command(
+            "photo",
+            &[&["export-slides", PROJECT, "-"][..], &options].concat(),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        stdout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout.stderr)
+    );
+    assert_eq!(bytes, stdout.stdout);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let slide = std::io::read_to_string(zip.by_name("ppt/slides/slide1.xml").unwrap()).unwrap();
+    assert!(slide.contains("<p:pic>"));
+    assert!(slide.contains("First"));
+    assert_eq!(
+        zip.file_names()
+            .map(Result::unwrap)
+            .filter(|name| name.starts_with("ppt/media/"))
+            .count(),
+        1
+    );
+    workspace.workspace_fails("photo", &loose);
+    workspace.workspace_fails("photo", &["export-slides", PROJECT, "wrong.zip"]);
+    workspace.workspace_fails(
+        "photo",
+        &["export-slides", PROJECT, "stale.pptx", "--if-revision", "3"],
+    );
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "preview-slides",
+            PROJECT,
+            "--album",
+            "chosen",
+            "--filter",
+            "chosen",
+        ],
+    );
+    workspace.workspace_fails("photo", &["preview-slides", PROJECT, "--layout", "3"]);
+    assert!(!workspace.0.join("stale.pptx").exists());
+    assert_eq!(fs::read(&saved_path).unwrap(), saved);
+}
