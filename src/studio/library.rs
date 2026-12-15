@@ -263,11 +263,13 @@ fn owner_writable_only(_: &Metadata) -> bool {
 }
 
 fn make_private_dir(path: &Path) -> io::Result<()> {
-    let mut builder = DirBuilder::new();
+    let builder = DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
         builder.mode(0o700);
-    }
+        builder
+    };
     builder.create(path)
 }
