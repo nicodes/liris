@@ -133,7 +133,7 @@ impl<'a> Package<'a> {
         self.read_relationships(owner, None)
     }
 
-    pub(super) fn drawing_relationships(
+    pub(super) fn part_relationships(
         &mut self,
         owner: &str,
         kind: &str,
@@ -187,7 +187,7 @@ impl<'a> Package<'a> {
                 return Err("external XLSX relationship is unsupported".into());
             }
             let target = if desired_kind.is_some() {
-                drawing_target(dir, target)?
+                part_target(dir, target)?
             } else {
                 let path = match target.strip_prefix('/') {
                     Some(absolute) => absolute.to_owned(),
@@ -210,14 +210,28 @@ impl<'a> Package<'a> {
     }
 }
 
-fn drawing_target(dir: &str, target: &str) -> Result<String, String> {
+pub(super) fn relationship_id<'a, 'input>(node: Node<'a, 'input>) -> Result<&'a str, String> {
+    let mut ids = [REL_NS, STRICT_REL_NS]
+        .into_iter()
+        .filter_map(|ns| node.attribute((ns, "id")));
+    let id = ids
+        .next()
+        .filter(|id| !id.is_empty())
+        .ok_or("missing XLSX part relationship ID")?;
+    if ids.next().is_some() {
+        return Err("ambiguous XLSX part relationship ID".into());
+    }
+    Ok(id)
+}
+
+fn part_target(dir: &str, target: &str) -> Result<String, String> {
     if target.len() > 512 {
-        return Err("invalid XLSX drawing relationship target".into());
+        return Err("invalid XLSX part relationship target".into());
     }
     if let Some(path) = target.strip_prefix('/') {
         return valid_path(path)
             .then(|| path.to_owned())
-            .ok_or_else(|| "invalid XLSX drawing relationship target".into());
+            .ok_or_else(|| "invalid XLSX part relationship target".into());
     }
     let mut parts: Vec<_> = dir
         .split('/')
@@ -226,18 +240,18 @@ fn drawing_target(dir: &str, target: &str) -> Result<String, String> {
     for segment in target.split('/') {
         if segment == ".." {
             if parts.pop().is_none() {
-                return Err("XLSX drawing relationship escapes the archive root".into());
+                return Err("XLSX part relationship escapes the archive root".into());
             }
         } else if segment != "[Content_Types].xml" && valid_path(segment) {
             parts.push(segment);
         } else {
-            return Err("invalid XLSX drawing relationship target".into());
+            return Err("invalid XLSX part relationship target".into());
         }
     }
     let path = parts.join("/");
     valid_path(&path)
         .then_some(path)
-        .ok_or_else(|| "invalid XLSX drawing relationship target".into())
+        .ok_or_else(|| "invalid XLSX part relationship target".into())
 }
 
 fn valid_path(path: &str) -> bool {

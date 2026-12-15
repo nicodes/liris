@@ -30,7 +30,7 @@ pub(crate) fn help() -> Value {
         "names":"Table names are workbook-unique, ignoring case. Start with an ASCII letter or underscore and use only ASCII letters, digits, underscores or periods. Cell references and the reserved names R and C are invalid.",
         "headers":"Header cells become literal text. Blank headers get ColumnN names and duplicate names receive numeric suffixes. Headers cannot contain a formula or spill.",
         "state":"Inspect docs.sheets[].tables. Read-table returns the table settings, resolved columns and live data rows without the header.",
-        "scope":"Removing a table preserves underlying cells, styles and formulas. Totals, sorting, filtering, table references in formulas and slicers are unavailable. XLSX, CSV and TSV exports omit table definitions."
+        "scope":"Removing a table preserves underlying cells, styles and formulas. Totals, sorting, filtering, table references in formulas and slicers are unavailable. XLSX preserves supported named tables. CSV and TSV export cell values only."
     })
 }
 

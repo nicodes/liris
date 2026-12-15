@@ -408,7 +408,7 @@ function mount() {
         <button type="button" data-action="sheet-export:csv">${icon('download')}Download CSV</button>
         <button type="button" data-action="sheet-export:tsv">${icon('download')}Download TSV</button>
         <button type="button" data-action="sheet-export:xlsx">${icon('download')}Download XLSX workbook</button>
-        <p class="muted">XLSX preserves sheets, supported formulas, cell formatting, and editable column, bar, line, and area charts. Chart positioning, chart styling, and table definitions are omitted.</p>
+        <p class="muted">XLSX preserves supported formulas, cell formatting, editable charts, and named tables across the workbook. Chart positioning and styling are omitted.</p>
         <p id="sheet-export-note" class="muted">CSV and TSV export calculated values from the saved sheet.</p>
         <p id="sheet-export-status" role="status" hidden></p>
         <p id="sheet-export-error" role="alert" hidden></p>
@@ -11748,16 +11748,18 @@ function openDelimited() {
   $('#open-delimited-file').click()
 }
 
+const xlsxRetryKind = ['charts','tables']
+const xlsxRetrySuffix = kind => `; retry with --without-${kind} to recover worksheet data`
 let pendingXlsxRetry
 
 function xlsxChartRetryDialog() {
   return `<dialog id="xlsx-chart-retry" aria-labelledby="xlsx-chart-retry-title">
-    <h2 id="xlsx-chart-retry-title">Open workbook without charts?</h2>
+    <h2 id="xlsx-chart-retry-title">Open workbook</h2>
     <p id="xlsx-chart-retry-example" role="status"></p>
-    <p class="muted">Retrying opens a new project with the workbook’s cells, formulas, and supported formatting. All charts are skipped.</p>
+    <p id="xlsx-retry-scope" class="muted"></p>
     <div class="sheet-chart-preview-actions">
       <button type="button" id="xlsx-chart-cancel" autofocus>Cancel</button>
-      <button type="button" id="xlsx-without-charts" class="cta">Open without charts</button>
+      ${xlsxRetryKind.map(kind=>`<button type="button" id="xlsx-without-${kind}" class="cta" hidden>Open without ${kind}</button>`).join('')}
     </div>
   </dialog>`
 }
@@ -11765,15 +11767,11 @@ function xlsxChartRetryDialog() {
 function setupXlsxChartRetry() {
   const dialog=$('#xlsx-chart-retry')
   $('#xlsx-chart-cancel').addEventListener('click',()=>dialog.close())
-  $('#xlsx-without-charts').addEventListener('click',()=>{
-    const file=pendingXlsxRetry
-    if (!file || busy || importing) return
-    if (hasMediaImportDrafts()) {
-      $('#xlsx-chart-retry-example').textContent='Save or discard your unsaved drafts before opening the workbook.'
-      return
-    }
-    dialog.close()
-    openDelimitedProject(file,'xlsx',true)
+  dialog.addEventListener('cancel',event=>{if (importing) event.preventDefault()})
+  for (const kind of xlsxRetryKind) $('#xlsx-without-'+kind).addEventListener('click',()=>{
+    const retry=pendingXlsxRetry
+    if (retry?.kind!==kind || busy || importing) return
+    openDelimitedProject(retry.file,'xlsx',[...retry.skip,kind])
   })
   dialog.addEventListener('close',()=>{
     pendingXlsxRetry=undefined
@@ -11782,33 +11780,57 @@ function setupXlsxChartRetry() {
   })
 }
 
-async function openDelimitedProject(file,format,withoutCharts=false) {
+function showXlsxRetry(file,skip,kind,reason) {
+  $('#toast').hidden=true
+  pendingXlsxRetry={file,skip,kind}
+  const dialog=$('#xlsx-chart-retry')
+  const omitted=[...skip,kind].join(' and ')
+  $('#xlsx-chart-retry-title').textContent=`Open workbook without ${omitted}?`
+  $('#xlsx-chart-retry-example').textContent=reason
+  $('#xlsx-retry-scope').textContent=`Retrying creates a new project with cells, supported formulas and formatting. All ${omitted} will be skipped.`
+  for (const choice of xlsxRetryKind) $('#xlsx-without-'+choice).hidden=choice!==kind
+  $('#xlsx-without-'+kind).textContent=`Open without ${omitted}`
+  if (!dialog.open) dialog.showModal()
+  $('#xlsx-chart-cancel').focus()
+}
+
+async function openDelimitedProject(file,format,skip=[]) {
   if (busy || importing) return
+  const dialog=$('#xlsx-chart-retry')
   if (format==='xlsx' && hasMediaImportDrafts()) {
-    say('Save or discard your unsaved drafts before opening the workbook.')
+    const warning='Save or discard your unsaved drafts before opening the workbook.'
+    if (dialog.open) $('#xlsx-chart-retry-example').textContent=warning
+    else say(warning)
     return
   }
-  importing = true
+  importing=true
+  if (dialog.open) {
+    for (const button of dialog.querySelectorAll('button')) button.disabled=true
+    $('#xlsx-chart-retry-example').textContent='Opening workbook…'
+  }
   try {
-    const created = await request('/import-' + format + (withoutCharts?'?without_charts=true':''), {method: 'POST',
-      headers: {'Content-Type': delimitedTypes[format], 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file})
+    const query=new URLSearchParams(skip.map(kind=>['without_'+kind,'true']))
+    const created=await request('/import-'+format+(skip.length?'?'+query:''), {method:'POST',
+      headers:{'Content-Type':delimitedTypes[format],'X-Liris-Filename':encodeURIComponent(file.name)},body:file})
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
+    if (dialog.open) dialog.close()
     if (format==='xlsx' && hasMediaImportDrafts()) {
       say('The workbook is in Projects. Save or discard your unsaved drafts before switching.')
       return
     }
-    location.assign(created.url + '#workspace=docs&view=sheets' + (format === 'xlsx' ? '' : '&sheet=sheet-1'))
+    location.assign(created.url+'#workspace=docs&view=sheets'+(format==='xlsx'?'':'&sheet=sheet-1'))
   } catch (error) {
-    const retryHint = '; retry with --without-charts to recover worksheet data'
-    if (format==='xlsx' && !withoutCharts && error.message.endsWith(retryHint)) {
-      pendingXlsxRetry=file
-      const dialog=$('#xlsx-chart-retry')
-      const reason=error.message.slice(0, -retryHint.length)
-      $('#xlsx-chart-retry-example').textContent=reason
-      dialog.showModal()
-    } else say(error.message || 'Could not open the file.')
+    const kind=format==='xlsx' && xlsxRetryKind.find(item=>!skip.includes(item) && error.message.endsWith(xlsxRetrySuffix(item)))
+    if (kind) {
+      showXlsxRetry(file,skip,kind,error.message.slice(0,-xlsxRetrySuffix(kind).length))
+    } else {
+      if (dialog.open) dialog.close()
+      say(error.message || 'Could not open the file.')
+    }
   } finally {
-    importing = false
+    importing=false
+    for (const button of dialog.querySelectorAll('button')) button.disabled=false
+    if (dialog.open) $('#xlsx-chart-cancel').focus()
   }
 }
 
@@ -20235,7 +20257,7 @@ function cliCommands(cli, filePath, shell) {
       commandFor('docs', 'import', 'imported-sheet.json', 'source.csv'),
       command('import-sheet', 'new-sheet', 'source.csv', '--name', 'Imported sheet', '--if-revision', String(doc.revision)),
       commandFor('docs', 'import', 'imported-workbook.json', 'source.xlsx'),
-      commandFor('docs','import','cells-only.json','source.xlsx','--without-charts'),
+      commandFor('docs','import','cells-only.json','source.xlsx','--without-charts','--without-tables'),
       ...(sheet ? [
         command('read-range', sheet.id, selectedSheetRange()),
         ...(sheet.tables?.length ? [command('read-table', sheet.id, sheet.tables[0].id)]

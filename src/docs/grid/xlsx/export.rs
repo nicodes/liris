@@ -1,5 +1,6 @@
 mod charts;
 mod styles;
+mod tables;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -53,14 +54,17 @@ impl Document {
         let mut has_dynamic = false;
         let mut styles = Styles::default();
         let mut chart_count = 0;
+        let mut table_count = 0;
         for (index, cells) in docs.calculated_grid()?.iter().enumerate() {
             let sheet = &docs.sheets[index];
+            let has_drawing = !sheet.charts.is_empty();
             let (worksheet, dynamic) = worksheet(
                 cells,
                 &sheet.name,
                 &sheet.styles,
                 &mut styles,
-                !sheet.charts.is_empty(),
+                has_drawing,
+                sheet.tables.len(),
             )?;
             has_dynamic |= dynamic;
             entry(
@@ -76,6 +80,14 @@ impl Document {
                 &sheet.charts,
                 cells,
                 &mut chart_count,
+            )?;
+            tables::write_parts(&mut archive, &mut types, &sheet.tables, &mut table_count)?;
+            write_sheet_relationships(
+                &mut archive,
+                index + 1,
+                has_drawing,
+                sheet.tables.len(),
+                table_count,
             )?;
         }
         entry(&mut archive, "xl/workbook.xml", &workbook)?;
@@ -128,6 +140,33 @@ impl Document {
     }
 }
 
+fn write_sheet_relationships(
+    archive: &mut ZipWriter<Cursor<Vec<u8>>>,
+    sheet_number: usize,
+    has_drawing: bool,
+    tables: usize,
+    last_table_number: usize,
+) -> Result<(), String> {
+    if !has_drawing && tables == 0 {
+        return Ok(());
+    }
+    let mut rels = format!(r#"{XML}<Relationships xmlns="{PACKAGE_REL}">"#);
+    if has_drawing {
+        write!(rels, r#"<Relationship Id="rId1" Type="{REL}/drawing" Target="../drawings/drawing{sheet_number}.xml"/>"#).unwrap();
+    }
+    for index in 0..tables {
+        let relationship = index + usize::from(has_drawing) + 1;
+        let number = last_table_number - tables + index + 1;
+        write!(rels, r#"<Relationship Id="rId{relationship}" Type="{REL}/table" Target="../tables/table{number}.xml"/>"#).unwrap();
+    }
+    rels.push_str("</Relationships>");
+    entry(
+        archive,
+        &format!("xl/worksheets/_rels/sheet{sheet_number}.xml.rels"),
+        &rels,
+    )
+}
+
 fn entry(
     archive: &mut ZipWriter<Cursor<Vec<u8>>>,
     name: &str,
@@ -156,8 +195,9 @@ fn worksheet<'a>(
     styles: &'a BTreeMap<Address, CellStyle>,
     style_table: &mut Styles<'a>,
     has_drawing: bool,
+    tables: usize,
 ) -> Result<(String, bool), String> {
-    let mut xml = if has_drawing {
+    let mut xml = if has_drawing || tables > 0 {
         format!(r#"{XML}<worksheet xmlns="{MAIN}" xmlns:r="{REL}"><sheetData>"#)
     } else {
         format!(r#"{XML}<worksheet xmlns="{MAIN}"><sheetData>"#)
@@ -228,6 +268,14 @@ fn worksheet<'a>(
     xml.push_str("</sheetData>");
     if has_drawing {
         xml.push_str(r#"<drawing r:id="rId1"/>"#);
+    }
+    if tables > 0 {
+        write!(xml, r#"<tableParts count="{tables}">"#).unwrap();
+        for index in 0..tables {
+            let relationship = index + usize::from(has_drawing) + 1;
+            write!(xml, r#"<tablePart r:id="rId{relationship}"/>"#).unwrap();
+        }
+        xml.push_str("</tableParts>");
     }
     xml.push_str("</worksheet>");
     Ok((xml, any_dynamic))

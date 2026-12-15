@@ -18,17 +18,17 @@ pub const GRID_TABLE_STYLES: &[&str] = &[
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Table {
-    id: String,
-    range: String,
-    name: String,
-    style: String,
-    banded_rows: bool,
-    banded_columns: bool,
-    first_column: bool,
-    last_column: bool,
+pub(in crate::docs::grid) struct Table {
+    pub(in crate::docs::grid) id: String,
+    pub(in crate::docs::grid) range: String,
+    pub(in crate::docs::grid) name: String,
+    pub(in crate::docs::grid) style: String,
+    pub(in crate::docs::grid) banded_rows: bool,
+    pub(in crate::docs::grid) banded_columns: bool,
+    pub(in crate::docs::grid) first_column: bool,
+    pub(in crate::docs::grid) last_column: bool,
     #[serde(deserialize_with = "deserialize_columns")]
-    columns: Vec<String>,
+    pub(in crate::docs::grid) columns: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -139,7 +139,7 @@ fn cell_reference(name: &str) -> bool {
             .is_ok_and(|row| (1..=1_048_576).contains(&row))
 }
 
-fn check_info(id: &str, name: &str, style: &str) -> Result<(), String> {
+pub(in crate::docs::grid) fn check_info(id: &str, name: &str, style: &str) -> Result<(), String> {
     if id.len() > GRID_MAX_TABLE_NAME_BYTES || !valid_layer_id(id) {
         return Err(format!("invalid table ID {id:?}"));
     }
@@ -158,7 +158,7 @@ fn check_info(id: &str, name: &str, style: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_header(header: &str) -> Result<(), String> {
+pub(in crate::docs::grid) fn check_header(header: &str) -> Result<(), String> {
     if header.trim().is_empty()
         || header.len() > GRID_MAX_TABLE_HEADER_BYTES
         || header

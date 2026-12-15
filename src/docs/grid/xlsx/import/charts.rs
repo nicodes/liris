@@ -11,7 +11,7 @@ use super::super::super::{
 };
 use super::{
     Address, Range, child,
-    package::{MAX_MANIFEST, Package, REL_NS, STRICT_REL_NS, parse_xml},
+    package::{MAX_MANIFEST, Package, parse_xml, relationship_id},
 };
 
 const DRAWING: [&str; 2] = [
@@ -31,20 +31,6 @@ fn unsupported(reason: &str) -> String {
     format!("{reason}; retry with --without-charts to recover worksheet data")
 }
 
-pub(super) fn relationship_id<'a, 'input>(node: Node<'a, 'input>) -> Result<&'a str, String> {
-    let mut ids = [REL_NS, STRICT_REL_NS]
-        .into_iter()
-        .filter_map(|ns| node.attribute((ns, "id")));
-    let id = ids
-        .next()
-        .filter(|id| !id.is_empty())
-        .ok_or("missing XLSX drawing relationship ID")?;
-    if ids.next().is_some() {
-        return Err("ambiguous XLSX drawing relationship ID".into());
-    }
-    Ok(id)
-}
-
 #[derive(Default)]
 pub(super) struct Charts {
     used: HashSet<String>,
@@ -59,7 +45,7 @@ impl Charts {
         drawing_id: &str,
         sheet: &str,
     ) -> Result<Vec<Chart>, String> {
-        let drawings = package.drawing_relationships(sheet_part, "drawing")?;
+        let drawings = package.part_relationships(sheet_part, "drawing")?;
         let drawing = &drawings
             .get(drawing_id)
             .ok_or("missing XLSX worksheet drawing relationship")?
@@ -144,7 +130,7 @@ impl Charts {
         if pending.is_empty() {
             return Ok(Vec::new());
         }
-        let relations = package.drawing_relationships(drawing, "chart")?;
+        let relations = package.part_relationships(drawing, "chart")?;
         let mut charts = Vec::new();
         let mut next_id = 1;
         for (link, id) in pending {
@@ -500,15 +486,21 @@ fn chart_title(chart: Node<'_, '_>, ns: &str, main: &str) -> Result<String, Stri
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::io::{Cursor, Read, Write};
 
     use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+    use super::super::REL_NS;
     use super::*;
     use crate::Document;
 
-    fn sample_chart(kind: &str, values: &str, categories: &str, names: &str) -> String {
+    pub(in crate::docs::grid::xlsx::import) fn sample_chart(
+        kind: &str,
+        values: &str,
+        categories: &str,
+        names: &str,
+    ) -> String {
         let tags = if kind == "barChart" {
             r#"<c:barDir val="col"/><c:grouping val="clustered"/>"#
         } else {
@@ -520,7 +512,11 @@ mod tests {
         )
     }
 
-    fn package(chart: String, target: &str, with_picture: bool) -> Vec<u8> {
+    pub(in crate::docs::grid::xlsx::import) fn package(
+        chart: String,
+        target: &str,
+        with_picture: bool,
+    ) -> Vec<u8> {
         let original = super::super::tests::workbook(
             r#"<row r="2"><c r="B2"><f>1+2</f><v>777</v></c></row>"#,
             "",

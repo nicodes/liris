@@ -13,6 +13,7 @@ use super::super::{
 mod charts;
 mod package;
 mod styles;
+mod tables;
 mod worksheet;
 use package::{MAX_MANIFEST, MAX_PART, Package, REL_NS, STRICT_REL_NS, parse_xml};
 use styles::Styles;
@@ -22,17 +23,22 @@ const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const STRICT_NS: &str = "http://purl.oclc.org/ooxml/spreadsheetml/main";
 
 impl Document {
-    /// Opens an XLSX workbook as editable cells, styles and supported charts.
+    /// Opens an XLSX workbook as editable cells, styles and supported charts and tables.
     pub fn from_xlsx(bytes: &[u8]) -> Result<Self, String> {
-        Self::open_xlsx(bytes, true)
+        Self::from_xlsx_with_options(bytes, false, false)
     }
 
     /// Opens XLSX cells and styles without processing chart drawings.
     pub fn from_xlsx_without_charts(bytes: &[u8]) -> Result<Self, String> {
-        Self::open_xlsx(bytes, false)
+        Self::from_xlsx_with_options(bytes, true, false)
     }
 
-    fn open_xlsx(bytes: &[u8], with_charts: bool) -> Result<Self, String> {
+    /// Opens XLSX, optionally skipping chart or table definitions independently.
+    pub fn from_xlsx_with_options(
+        bytes: &[u8],
+        without_charts: bool,
+        without_tables: bool,
+    ) -> Result<Self, String> {
         let mut package = Package::open(bytes)?;
         let roots = package.relationships("")?;
         let mut main_parts = roots.values().filter(|part| part.kind == "officeDocument");
@@ -88,6 +94,7 @@ impl Document {
         let mut seen_targets = HashSet::new();
         let mut totals = Totals::default();
         let mut charts = charts::Charts::default();
+        let mut tables = tables::Tables::default();
         for (index, sheet) in sheets.children().filter(Node::is_element).enumerate() {
             if index == GRID_MAX_SHEETS {
                 return Err(format!("XLSX exceeds the {GRID_MAX_SHEETS} sheet limit"));
@@ -109,11 +116,24 @@ impl Document {
             }
             document.add_sheet(format!("sheet-{}", index + 1), Some(name.to_owned()))?;
             let source = package.read(&part.target, MAX_PART)?;
-            let imported = parse_sheet(&source, ns, &strings, &styles, &mut totals, with_charts)
-                .map_err(|error| format!("XLSX sheet {name:?}: {error}"))?;
+            let imported = parse_sheet(
+                &source,
+                ns,
+                &strings,
+                &styles,
+                &mut totals,
+                !without_charts,
+                !without_tables,
+            )
+            .map_err(|error| format!("XLSX sheet {name:?}: {error}"))?;
             let sheet = &mut document.docs.as_mut().expect("new Docs project").sheets[index];
             sheet.cells = imported.cells;
             sheet.styles = imported.styles;
+            if !imported.tables.is_empty() {
+                sheet.tables = tables
+                    .read_sheet(&mut package, &part.target, &imported.tables, ns)
+                    .map_err(|error| format!("XLSX sheet {name:?}: {error}"))?;
+            }
             if let Some(drawing) = imported.drawing {
                 sheet.charts = charts
                     .read_sheet(&mut package, &part.target, &drawing, name)

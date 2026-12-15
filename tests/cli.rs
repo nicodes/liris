@@ -8454,7 +8454,7 @@ fn docs_delimited_import_export_preserves_literals_and_calculates_exports() {
 }
 
 #[test]
-fn docs_xlsx_charts_are_editable_and_can_be_explicitly_omitted() {
+fn docs_xlsx_charts_and_tables_are_editable_and_can_be_explicitly_omitted() {
     use std::io::Read;
 
     let workspace = Workspace::new();
@@ -8466,6 +8466,14 @@ fn docs_xlsx_charts_are_editable_and_can_be_explicitly_omitted() {
             .unwrap()
             .contains(&serde_json::json!({
                 "name":"--without-charts","type":"flag","required":false,"default":false
+            }))
+    );
+    assert!(
+        import_help["options"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!({
+                "name":"--without-tables","type":"flag","required":false,"default":false
             }))
     );
     let chart_help = docs(&["describe", "add-chart"]);
@@ -8480,7 +8488,8 @@ fn docs_xlsx_charts_are_editable_and_can_be_explicitly_omitted() {
         r#"[
         {"op":"add_sheet","id":"sales"},
         {"op":"set_range","sheet":"sales","start":"A1","values":[["Month","Revenue"],["April",2],["May","=B2*3"]]},
-        {"op":"add_chart","sheet":"sales","id":"trend","kind":"bar","range":"A1:B3","title":"Revenue"}
+        {"op":"add_chart","sheet":"sales","id":"trend","kind":"bar","range":"A1:B3","title":"Revenue"},
+        {"op":"add_table","sheet":"sales","id":"annual","range":"A1:B3","name":"Annual","style":"TableStyleMedium4","last_column":true}
     ]"#,
     ]);
     docs(&["export", PROJECT, "charts.xlsx"]);
@@ -8511,8 +8520,21 @@ fn docs_xlsx_charts_are_editable_and_can_be_explicitly_omitted() {
     assert_eq!(sheet["charts"][0]["title"], "Revenue");
     assert_eq!(sheet["charts"][0]["range"], "A1:B3");
     assert_eq!(sheet["charts"][0]["kind"], "bar");
+    let table = &sheet["tables"][0];
+    assert_eq!(table["name"], "Annual");
+    assert_eq!(table["range"], "A1:B3");
+    assert_eq!(table["style"], "TableStyleMedium4");
+    assert_eq!(table["last_column"], true);
+    assert_eq!(table["columns"], serde_json::json!(["Month", "Revenue"]));
     let id = sheet["id"].as_str().unwrap();
     docs(&["set-cell", "charts.json", id, "B2", "--input", "5"]);
+    let rows = docs(&[
+        "read-table",
+        "charts.json",
+        id,
+        table["id"].as_str().unwrap(),
+    ]);
+    assert_eq!(rows["rows"][1][1]["value"].as_f64(), Some(15.0));
     let chart_id = sheet["charts"][0]["id"].as_str().unwrap();
     let refreshed = docs(&["read-chart", "charts.json", id, chart_id]);
     assert_eq!(refreshed["series"][0]["values"][1].as_f64(), Some(15.0));
@@ -8532,6 +8554,34 @@ fn docs_xlsx_charts_are_editable_and_can_be_explicitly_omitted() {
     let data = docs(&["inspect", "data.json"]);
     assert!(data["docs"]["sheets"][0].get("charts").is_none());
     assert_eq!(data["docs"]["sheets"][0]["cells"]["B3"]["input"], "=B2*3");
+    assert_eq!(data["docs"]["sheets"][0]["tables"][0]["name"], "Annual");
+    docs(&["import", "no-table.json", "charts.xlsx", "--without-tables"]);
+    let no_table = docs(&["inspect", "no-table.json"]);
+    assert!(no_table["docs"]["sheets"][0].get("tables").is_none());
+    assert_eq!(
+        no_table["docs"]["sheets"][0]["charts"][0]["title"],
+        "Revenue"
+    );
+    docs(&[
+        "import",
+        "values.json",
+        "charts.xlsx",
+        "--without-tables",
+        "--without-charts",
+    ]);
+    let values = docs(&["inspect", "values.json"]);
+    assert!(values["docs"]["sheets"][0].get("tables").is_none());
+    assert!(values["docs"]["sheets"][0].get("charts").is_none());
+    assert_eq!(values["docs"]["sheets"][0]["cells"]["B3"]["input"], "=B2*3");
+    for extra in [
+        &["--without-tables", "--without-tables"][..],
+        &["--without-tables", "--format", "csv"][..],
+    ] {
+        let mut args = vec!["import", "bad-table.json", "charts.xlsx"];
+        args.extend_from_slice(extra);
+        workspace.workspace_fails("docs", &args);
+        assert!(!workspace.0.join("bad-table.json").exists());
+    }
     let mut unsupported =
         zip::ZipWriter::new(fs::File::create(workspace.0.join("pie.xlsx")).unwrap());
     for index in 0..package.len() {
@@ -8572,6 +8622,55 @@ fn docs_xlsx_charts_are_editable_and_can_be_explicitly_omitted() {
         recovered["docs"]["sheets"][0]["cells"]["B3"]["input"],
         "=B2*3"
     );
+    let mut unsupported_table =
+        zip::ZipWriter::new(fs::File::create(workspace.0.join("dark.xlsx")).unwrap());
+    let mut table_xml = String::new();
+    for index in 0..package.len() {
+        let mut entry = package.by_index(index).unwrap();
+        let path = entry.name().unwrap().into_owned();
+        if path.starts_with("xl/tables/") && path.ends_with(".xml") {
+            entry.read_to_string(&mut table_xml).unwrap();
+            unsupported_table
+                .start_file(path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            unsupported_table
+                .write_all(
+                    table_xml
+                        .replace("TableStyleMedium4", "TableStyleDark4")
+                        .as_bytes(),
+                )
+                .unwrap();
+        } else {
+            unsupported_table.raw_copy_file(entry).unwrap();
+        }
+    }
+    unsupported_table.finish().unwrap();
+    let definition = roxmltree::Document::parse(&table_xml).unwrap();
+    assert_eq!(
+        definition.root_element().attribute("displayName"),
+        Some("Annual")
+    );
+    assert_eq!(definition.root_element().attribute("ref"), Some("A1:B3"));
+    let invalid = workspace
+        .workspace_command("docs", &["import", "dark.json", "dark.xlsx"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("; retry with --without-tables to recover worksheet data"),
+        "{error}"
+    );
+    assert!(!workspace.0.join("dark.json").exists());
+    docs(&["import", "dark.json", "dark.xlsx", "--without-tables"]);
+    let recovered = docs(&["inspect", "dark.json"]);
+    let recovered = &recovered["docs"]["sheets"][0];
+    assert!(recovered.get("tables").is_none());
+    assert_eq!(recovered["charts"][0]["title"], "Revenue");
+    assert_eq!(recovered["cells"]["B3"]["input"], "=B2*3");
     let invalid = workspace
         .workspace_command(
             "docs",

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d34577c4d46f9d6e833521ec11760e6367c017d82cea428ea2133c3577146104 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3011f6a5914d917d753db27ef14251b7e578a978a32ab8488df3e7e0aa1c929b -->
 
 # Liris
 
@@ -1577,7 +1577,16 @@ Use the table ID (`stock`) for edits even after a rename. `read-table` returns t
 
 Headers become literal text. Blank headings get a name such as `Column3`. Duplicates gain a numeric suffix, ignoring case. Prefix a numeric heading with an apostrophe to keep leading zeros. Formula and spill headers are rejected. Table names must be unique across the workbook, ignoring case. Start with an ASCII letter or underscore, then use ASCII letters, digits, underscores and periods. Cell references, `R` and `C` are reserved. Table names and headings each allow up to 255 UTF-8 bytes.
 
-Tables cannot overlap. A workbook accepts up to 32 tables, each covering at most 16,384 positions. Table formulas use ordinary cell addresses. Structured references, total rows, filters and sorting are outside this workflow. Keep the project to preserve tables. XLSX, CSV and TSV omit table definitions.
+Tables cannot overlap. A workbook accepts up to 32 tables, each covering at most 16,384 positions. Table formulas use ordinary cell addresses. Structured references, total rows, filters and sorting are outside this workflow. XLSX preserves supported tables by name, including their ranges, headers, style, banding and column emphasis. CSV and TSV only contain cell values.
+
+```sh
+liris docs export shop.json catalog.xlsx
+liris docs import catalog-copy.json catalog.xlsx
+liris docs read-table catalog-copy.json sheet-1 table-1
+liris docs import catalog-cells.json catalog.xlsx --without-tables
+```
+
+On import, each sheet gets new table IDs starting at `table-1`. Find them with `liris docs inspect catalog-copy.json`. The table above keeps its name `Inventory`.
 
 ### Chart a range
 
@@ -1670,7 +1679,7 @@ liris docs export sales-copy.json updated.xlsx
 liris docs import data-only.json sales.xlsx --without-charts
 ```
 
-Use `docs inspect` to find the chart IDs on each imported sheet. If a chart cannot be represented, Studio offers **Open without charts**. That option and `--without-charts` omit every chart from the new project and keep supported cells, formatting and formulas. The original file stays untouched.
+Use `docs inspect` to find the chart IDs on each imported sheet. If a chart cannot be represented, Studio offers **Open without charts**. That option and `--without-charts` omit every chart from the new project and keep supported cells, formatting and formulas. If a table uses an unsupported feature such as a custom style, choose **Open without tables** or use `--without-tables` to omit all table definitions and keep the worksheet data. Each option affects only its own feature. To skip both, use `--without-tables --without-charts`. The original file stays untouched.
 
 XLSX exchange covers sheet names, cell values and supported formulas. Liris expands ordinary shared formulas and recalculates from their inputs when opening a workbook. Direct cell formatting includes bold, italic, single underline, strikethrough, RGB text and solid fills, horizontal alignment and supported fixed decimal, percent and dollar formats. XLSX supports up to 4,095 distinct nondefault cell formats and 4,094 custom fills on export and 4,096 entries per style table on import. Theme colors, row and column styling, dates, other custom formats and sheet layout are omitted. Dates stored as numbers remain serial numbers. Workbooks with macros, external workbook links or unsupported formulas cannot be opened. Input is limited to 16 MiB compressed, 32 MiB expanded and the native grid limits. Export requires Excel-compatible sheet names of up to 31 UTF-16 units. Keep the original file when it contains features outside this scope.
 

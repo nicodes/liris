@@ -300,7 +300,7 @@ pub(super) fn new(args: &[String]) -> Result<Document> {
 
 pub(super) const IMPORT_FORMATS: &[&str] = &["txt", "docx", "csv", "tsv", "xlsx", "pptx"];
 pub(super) const EXPORT_FORMATS: &[&str] = &["txt", "md", "docx", "csv", "tsv", "xlsx"];
-pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Export omits named table definitions. Import with --without-charts to open cells and formatting without the charts. Macros and external workbook resources are outside XLSX interchange.";
+pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Macros and external workbook resources are outside XLSX interchange.";
 pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
 pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
 pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";
@@ -336,13 +336,14 @@ fn check_structured_extension(path: &str, format: &str) -> Result<()> {
 }
 
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
-    const SYNTAX: &str = "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|csv|tsv|xlsx|pptx] [--without-charts]";
+    const SYNTAX: &str = "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|csv|tsv|xlsx|pptx] [--without-charts] [--without-tables]";
     let [source, rest @ ..] = args else {
         return Err(SYNTAX.into());
     };
     let mut rest = rest;
     let mut chosen_format = None;
     let mut without_charts = false;
+    let mut without_tables = false;
     while !rest.is_empty() {
         match rest {
             [flag, format, tail @ ..]
@@ -357,6 +358,10 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
                 without_charts = true;
                 rest = tail;
             }
+            [flag, tail @ ..] if flag == "--without-tables" && !without_tables => {
+                without_tables = true;
+                rest = tail;
+            }
             _ => return Err(SYNTAX.into()),
         }
     }
@@ -367,6 +372,9 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
     });
     if without_charts && format != "xlsx" {
         return Err("--without-charts is only supported for XLSX import".into());
+    }
+    if without_tables && format != "xlsx" {
+        return Err("--without-tables is only supported for XLSX import".into());
     }
     check_structured_extension(source, format)?;
     project
@@ -385,8 +393,7 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
     } else {
         match format {
             "docx" => Document::from_docx(&bytes),
-            "xlsx" if without_charts => Document::from_xlsx_without_charts(&bytes),
-            "xlsx" => Document::from_xlsx(&bytes),
+            "xlsx" => Document::from_xlsx_with_options(&bytes, without_charts, without_tables),
             "pptx" => Document::from_pptx(&bytes),
             _ => Document::from_txt(&bytes),
         }

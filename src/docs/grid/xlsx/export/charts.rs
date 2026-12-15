@@ -64,13 +64,6 @@ pub(super) fn write_parts(
         archive,
         &format!("xl/drawings/_rels/drawing{sheet_number}.xml.rels"),
         &chart_rels,
-    )?;
-    entry(
-        archive,
-        &format!("xl/worksheets/_rels/sheet{sheet_number}.xml.rels"),
-        &format!(
-            r#"{XML}<Relationships xmlns="{PACKAGE_REL}"><Relationship Id="rId1" Type="{REL}/drawing" Target="../drawings/drawing{sheet_number}.xml"/></Relationships>"#
-        ),
     )
 }
 

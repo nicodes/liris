@@ -77,6 +77,7 @@ pub(super) struct ImportedSheet {
     pub(super) cells: BTreeMap<Address, String>,
     pub(super) styles: BTreeMap<Address, CellStyle>,
     pub(super) drawing: Option<String>,
+    pub(super) tables: Vec<String>,
 }
 
 pub(super) fn parse_sheet(
@@ -86,6 +87,7 @@ pub(super) fn parse_sheet(
     styles: &Styles,
     totals: &mut Totals,
     with_charts: bool,
+    with_tables: bool,
 ) -> Result<ImportedSheet, String> {
     let xml = parse_xml(xml, MAX_NODES)?;
     let root = xml.root_element();
@@ -176,14 +178,20 @@ pub(super) fn parse_sheet(
 
     let drawing = if with_charts {
         child(root, ns, "drawing")?
-            .map(charts::relationship_id)
+            .map(package::relationship_id)
             .transpose()?
             .map(str::to_owned)
     } else {
         None
     };
+    let tables = if with_tables {
+        super::tables::relationships(root, ns)?
+    } else {
+        Vec::new()
+    };
     let mut result = ImportedSheet {
         drawing,
+        tables,
         ..ImportedSheet::default()
     };
     for (address, node) in physical {

@@ -233,7 +233,7 @@ fn docs_routes_help() -> Value {
         "docx_media_type":DOCX,
         "maximum_docx_upload_bytes":DOCX_IMPORT_MAX_BYTES,
         "docx_scope":crate::docs_cli::DOCX_SCOPE,
-        "import_xlsx":"POST /import-xlsx[?without_charts=true]",
+        "import_xlsx":"POST /import-xlsx with optional without_charts=true and without_tables=true query flags",
         "export_xlsx":"GET [PROJECT_PREFIX]/export.xlsx?revision=N",
         "xlsx_media_type":XLSX,
         "maximum_xlsx_upload_bytes":XLSX_IMPORT_MAX_BYTES,
@@ -1714,11 +1714,16 @@ impl Studio {
                     .create(imported_title(filename, suffix), document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
-            Post::ImportTxt | Post::ImportDocx | Post::ImportXlsx(_) | Post::ImportPptx => {
+            Post::ImportTxt | Post::ImportDocx | Post::ImportXlsx { .. } | Post::ImportPptx => {
                 let (document, suffix) = match action {
                     Post::ImportDocx => (Document::from_docx(&body), ".docx"),
-                    Post::ImportXlsx(true) => (Document::from_xlsx_without_charts(&body), ".xlsx"),
-                    Post::ImportXlsx(false) => (Document::from_xlsx(&body), ".xlsx"),
+                    Post::ImportXlsx {
+                        without_charts,
+                        without_tables,
+                    } => (
+                        Document::from_xlsx_with_options(&body, without_charts, without_tables),
+                        ".xlsx",
+                    ),
                     Post::ImportPptx => (Document::from_pptx(&body), ".pptx"),
                     _ => (Document::from_txt(&body), ".txt"),
                 };
@@ -2046,7 +2051,10 @@ enum Post {
     ImportTxt,
     ImportDocx,
     ImportPptx,
-    ImportXlsx(bool),
+    ImportXlsx {
+        without_charts: bool,
+        without_tables: bool,
+    },
     ImportDelimited(Delimiter),
     ImportSheet(Delimiter, Option<String>, SheetImport),
     ImportMesh(MeshInput),
@@ -2083,13 +2091,27 @@ impl Post {
             "/import-csv" | "/import-tsv" => Err(ApiError::invalid(
                 "Delimited import does not take query options",
             )),
-            "/import-xlsx" => match query {
-                None => Ok(Self::ImportXlsx(false)),
-                Some("without_charts=true") => Ok(Self::ImportXlsx(true)),
-                _ => Err(ApiError::invalid(
-                    "XLSX import accepts only without_charts=true",
-                )),
-            },
+            "/import-xlsx" => {
+                let mut without_charts = false;
+                let mut without_tables = false;
+                if let Some(query) = query {
+                    for flag in query.split('&') {
+                        match flag {
+                            "without_charts=true" if !without_charts => without_charts = true,
+                            "without_tables=true" if !without_tables => without_tables = true,
+                            _ => {
+                                return Err(ApiError::invalid(
+                                    "XLSX import accepts without_charts=true and without_tables=true once each",
+                                ));
+                            }
+                        }
+                    }
+                }
+                Ok(Self::ImportXlsx {
+                    without_charts,
+                    without_tables,
+                })
+            }
             "/import-pptx" if query.is_none() => Ok(Self::ImportPptx),
             "/import-pptx" => Err(ApiError::invalid("PPTX import does not take query options")),
             "/import-docx" if query.is_none() => Ok(Self::ImportDocx),
@@ -3607,7 +3629,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             DOCX_IMPORT_MAX_BYTES,
             "Choose a DOCX file of at most 16 MiB",
         ),
-        Post::ImportXlsx(_) => (
+        Post::ImportXlsx { .. } => (
             XLSX,
             XLSX_IMPORT_MAX_BYTES,
             "Choose an XLSX file of at most 16 MiB",

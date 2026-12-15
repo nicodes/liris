@@ -417,8 +417,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![
                 json!({"name":"--format","type":"enum","values":docs_cli::IMPORT_FORMATS,"required":false}),
                 json!({"name":"--without-charts","type":"flag","required":false,"default":false}),
+                json!({"name":"--without-tables","type":"flag","required":false,"default":false}),
             ],
-            "SOURCE|- [--format txt|docx|csv|tsv|xlsx|pptx] [--without-charts]",
+            "SOURCE|- [--format txt|docx|csv|tsv|xlsx|pptx] [--without-charts] [--without-tables]",
             "story.json draft.txt".into(),
         ),
         "inspect" if workspace == Workspace::Docs => (

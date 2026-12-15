@@ -4553,7 +4553,9 @@ fn studio_xlsx_routes_guard_and_round_trip_a_whole_workbook() {
                 {"op":"add_sheet","id":"other","name":"Other"},
                 {"op":"set_cell","sheet":"numbers","cell":"A1","input":"=SEQUENCE(2,2,1,1)"},
                 {"op":"set_cell","sheet":"other","cell":"A1","input":"=SUM(numbers!A1#)"},
-                {"op":"add_chart","sheet":"numbers","id":"trend","range":"A1:B2","kind":"line","title":"Quarterly trend","header_row":false,"header_column":false}
+                {"op":"add_chart","sheet":"numbers","id":"trend","range":"A1:B2","kind":"line","title":"Quarterly trend","header_row":false,"header_column":false},
+                {"op":"set_range","sheet":"other","start":"D1","values":[["Name","Value"],["West",42]]},
+                {"op":"add_table","sheet":"other","id":"regional","range":"D1:E2","name":"Regional"}
             ]}),
         )
         .assert_status(200);
@@ -4605,10 +4607,18 @@ fn studio_xlsx_routes_guard_and_round_trip_a_whole_workbook() {
     assert_eq!(chart["title"], "Quarterly trend");
     assert_eq!(chart["range"], "A1:B2");
     assert_eq!(chart["kind"], "line");
+    let table = &reopened["docs"]["sheets"][1]["tables"][0];
+    assert_eq!(table["name"], "Regional");
+    assert_eq!(table["range"], "D1:E2");
+    assert_eq!(table["columns"], json!(["Name", "Value"]));
     for query in [
         "?without_charts=false",
         "?without_charts=true&without_charts=true",
         "?without_charts=true&extra=1",
+        "?without_tables=false",
+        "?without_tables=true&without_tables=true",
+        "?without_tables=true&",
+        "?without_tables=true&without_charts=false",
     ] {
         upload(query, XLSX, &response.body).assert_status(400);
     }
@@ -4623,6 +4633,30 @@ fn studio_xlsx_routes_guard_and_round_trip_a_whole_workbook() {
         Some(10.0)
     );
     upload("?without_charts=true", XLSX, b"not an xlsx").assert_status(422);
+    assert_eq!(
+        cells_only["docs"]["sheets"][1]["tables"][0]["name"],
+        "Regional"
+    );
+    for (query, has_charts) in [
+        ("?without_tables=true", true),
+        ("?without_tables=true&without_charts=true", false),
+        ("?without_charts=true&without_tables=true", false),
+    ] {
+        let result = upload(query, XLSX, &response.body);
+        result.assert_status(201);
+        let info = result.json();
+        let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+        let state = studio.get(&format!("{prefix}/state")).json();
+        assert_eq!(
+            state["docs"]["sheets"][0].get("charts").is_some(),
+            has_charts
+        );
+        assert!(state["docs"]["sheets"][1].get("tables").is_none());
+        assert_eq!(
+            state["docs"]["sheets"][1]["cells"]["A1"]["value"].as_f64(),
+            Some(10.0)
+        );
+    }
     assert_eq!(studio.get("/state").json()["revision"], 1);
 }
 
