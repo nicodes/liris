@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b8ae8de117e88c027626d21f0b0908b4b1b95ead00d6f50fa17b208d179cfda0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c06f806cb6a3b96e2cf545e5c08a8963dd93ccc18329cc4ad60f5d050ce92633 -->
 
 # Liris
 
@@ -617,6 +617,21 @@ Pass a JSON array to `--masks FILE` or read from standard input with `--masks -`
 Each mask has a unique ID, a display name, an exposure from −5 to 5 stops and one or more components. Set `visible` to false to disable a mask. Set `invert` on a component or an entire mask to swap the affected area. Start with `add`, the default. Additional components can `add`, `subtract` or `intersect`. Up to eight masks and eight components per mask are supported, with 16 components total.
 
 Positions run from 0 to 1 across the width and height, starting at the upper left. Both radii use the longer side as the unit. A radial mask accepts a clockwise `angle` in degrees and `feather` from 0 to 100 percent. The example darkens the top of the photo and leaves a soft circular opening.
+
+## Exchange photo ratings and adjustments with XMP
+
+Use an XMP sidecar to transfer photo metadata or apply the same global exposure and white balance to several shots. Select the photo in **Photo library**, preview the fields in the sidecar, then choose which photos to update. Review the targets before applying.
+
+```sh
+liris photo export-xmp shoot.json wide lakeside.xmp
+liris photo preview-xmp shoot.json detail lakeside.xmp
+liris photo import-xmp shoot.json detail lakeside.xmp --scope metadata
+liris photo import-xmp shoot.json wide lakeside.xmp --also detail --scope development
+```
+
+Use `-` to read or write an XMP packet through standard input or output. A file destination must be new. You can repeat `--also ID` to apply one sidecar to multiple library photos in a single undoable edit. By default, import applies all supported fields present in the packet. Choose `--scope metadata` for rating, color label and flag or `--scope development` for global exposure, temperature and tint. Missing fields stay unchanged. Local masks and previously placed layers stay in the project.
+
+Liris reads standard XMP rating and label properties, Camera Raw exposure and custom white balance controls, and a subset of photo flag and adjustment extensions. A rating of −1 rejects the photo and clears its stars. As Shot restores the neutral white balance. Export creates a fresh sidecar with the supported fields. It leaves out source paths, camera metadata, other application settings and local masks. Keep the original sidecar to preserve other metadata. Input must be UTF-8 XML up to 256 KiB without a document type declaration.
 
 ## Exchange layered images with OpenRaster
 

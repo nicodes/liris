@@ -13,6 +13,7 @@ use super::{
 
 mod development;
 mod local_masks;
+mod xmp;
 use super::dng;
 use development::Development;
 pub use development::{PhotoDevelopmentEdit, PhotoExportFormat};
@@ -22,6 +23,7 @@ pub use local_masks::{
     PHOTO_MAX_MASK_WORK, PhotoLocalMask,
 };
 use local_masks::{deserialize_masks, validate_masks};
+pub use xmp::{PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PhotoXmpEdit, PhotoXmpScope};
 
 pub const PHOTO_MAX_PHOTOS: usize = 128;
 pub const PHOTO_MAX_ALBUMS: usize = 64;
@@ -36,6 +38,8 @@ pub(crate) struct PhotoImportWork {
     source_bytes: usize,
     jpeg_scan_pixels: u64,
     pub(crate) mask_work: u64,
+    xmp_packets: usize,
+    xmp_bytes: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]

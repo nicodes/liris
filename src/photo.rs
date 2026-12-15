@@ -1,5 +1,6 @@
 pub(crate) mod development;
 pub(crate) mod library;
+pub(crate) mod sidecar;
 
 use std::{
     fs::File,
@@ -28,6 +29,9 @@ pub(super) const VERBS: &[&str] = &[
     "develop",
     "preview-development",
     "export-photo",
+    "preview-xmp",
+    "import-xmp",
+    "export-xmp",
     "add-album",
     "set-album",
     "remove-album",

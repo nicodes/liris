@@ -18322,3 +18322,104 @@ fn photo_development_masks_accept_files_and_stdin_without_overwriting_preview() 
     assert!(empty["photos"][0].get("local_masks").is_none());
     assert_eq!(empty["photos"][0]["development"]["exposure"], 0.5);
 }
+
+#[test]
+fn photo_xmp_cli_previews_then_imports_multiple_targets_atomically() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    fs::write(
+        workspace.0.join("source.png"),
+        support::photo_png([118, 118, 118, 255]),
+    )
+    .unwrap();
+    photo(&[
+        "add-photos",
+        PROJECT,
+        "first",
+        "source.png",
+        "second",
+        "source.png",
+    ]);
+    let packet = br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/></rdf:RDF>"#;
+    fs::write(workspace.0.join("review.xmp"), packet).unwrap();
+    let path = workspace.0.join(PROJECT);
+    let base = fs::read(&path).unwrap();
+    let preview = photo(&[
+        "preview-xmp",
+        PROJECT,
+        "first",
+        "review.xmp",
+        "--also",
+        "second",
+        "--scope",
+        "metadata",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(preview["ids"], json!(["first", "second"]));
+    assert_eq!(preview["metadata"]["rating"], 4);
+    assert_eq!(preview["revision"], 1);
+    assert_eq!(fs::read(&path).unwrap(), base);
+    for flags in [
+        &["--also", "unknown"][..],
+        &["--also", "first"],
+        &["--if-revision", "0"],
+        &["--scope", "metadata", "--scope", "all"],
+    ] {
+        let mut args = vec!["import-xmp", PROJECT, "first", "review.xmp"];
+        args.extend_from_slice(flags);
+        workspace.workspace_fails("photo", &args);
+    }
+    assert_eq!(fs::read(&path).unwrap(), base);
+    let mut child = workspace
+        .workspace_command(
+            "photo",
+            &[
+                "import-xmp",
+                PROJECT,
+                "first",
+                "-",
+                "--also",
+                "second",
+                "--if-revision",
+                "1",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(packet).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let state = photo(&["photos", PROJECT]);
+    assert_eq!(state["revision"], 2);
+    assert_eq!(state["photos"][0]["rating"], 4);
+    assert_eq!(state["photos"][1]["rating"], 4);
+    photo(&[
+        "export-xmp",
+        PROJECT,
+        "first",
+        "saved.XMP",
+        "--if-revision",
+        "2",
+    ]);
+    let exported = fs::read(workspace.0.join("saved.XMP")).unwrap();
+    let stdout = workspace
+        .workspace_command("photo", &["export-xmp", PROJECT, "first", "-"])
+        .output()
+        .unwrap();
+    assert!(stdout.status.success());
+    assert_eq!(stdout.stdout, exported);
+    workspace.workspace_fails("photo", &["export-xmp", PROJECT, "first", "saved.XMP"]);
+    workspace.workspace_fails("photo", &["export-xmp", PROJECT, "first", "incorrect.txt"]);
+    assert_eq!(fs::read(workspace.0.join("saved.XMP")).unwrap(), exported);
+    photo(&["undo", PROJECT]);
+    assert_ne!(photo(&["photos", PROJECT])["photos"][1]["rating"], 4);
+}

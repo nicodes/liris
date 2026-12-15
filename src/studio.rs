@@ -59,6 +59,8 @@ const IMPORT_LIMIT: usize = 4 * 1024 * 1024;
 const PHOTO_LIST_LIMIT: usize = 8 * 1024;
 const PHOTO_DEVELOPMENT_LIMIT: usize =
     crate::photo::development::MASK_INPUT_MAX_BYTES + PHOTO_LIST_LIMIT;
+// Each input byte may expand to a six-byte JSON escape, plus space for target IDs.
+const PHOTO_XMP_PREVIEW_LIMIT: usize = 6 * liris::PHOTO_XMP_MAX_BYTES + 256 * 1024;
 const EDIT_LIMIT: usize = MAX_FILE_BYTES as usize;
 const NEW_LIMIT: usize = 4096;
 const MAX_FILENAME_BYTES: usize = 255;
@@ -430,6 +432,17 @@ pub(super) fn help() -> Value {
         "maximum_request_json_bytes":PHOTO_DEVELOPMENT_LIMIT,
         "maximum_export_json_bytes":PHOTO_LIST_LIMIT,
         "scope":development
+    });
+    help["photo_xmp"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-xmp",
+        "export":"POST [PROJECT_PREFIX]/export-xmp",
+        "apply":"POST [PROJECT_PREFIX]/apply",
+        "required_revision":true,
+        "preview_request":{"revision":3,"ids":["frame"],"xmp":"UTF-8 XMP text","scope":"all"},
+        "export_request":{"revision":3,"id":"frame"},
+        "export_media_type":"application/rdf+xml",
+        "maximum_preview_json_bytes":PHOTO_XMP_PREVIEW_LIMIT,
+        "scope":crate::photo::sidecar::help()
     });
     help["photo_library"] = json!({
         "query":"POST [PROJECT_PREFIX]/photos",
@@ -2004,6 +2017,45 @@ impl Studio {
                 let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
                 attachment(media, body, &export_filename(&info.filename, None, suffix))
             }
+            Post::PreviewXmp(project) => {
+                let request: PhotoXmpRequest = decode(&body, "Invalid photo XMP preview request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let edit = serde_json::to_value(request)
+                    .and_then(serde_json::from_value)
+                    .map_err(ApiError::invalid)?;
+                let mut preview = snapshot.document.preview_xmp(edit).map_err(render_error)?;
+                preview["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, preview))
+            }
+            Post::ExportXmp(project) => {
+                let request: PhotoXmpExport = decode(&body, "Invalid photo XMP export request")?;
+                let (info, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let bytes = snapshot
+                    .document
+                    .export_xmp(&request.id)
+                    .map_err(render_error)?;
+                attachment(
+                    "application/rdf+xml",
+                    bytes,
+                    &export_filename(&info.filename, None, "-photo.xmp"),
+                )
+            }
             Post::Photos(project) => {
                 let request: PhotoList =
                     decode(&body, "Expected revision and one of query or filter")?;
@@ -2201,6 +2253,28 @@ impl PhotoDevelopmentRequest {
     }
 }
 
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct PhotoXmpRequest {
+    #[serde(skip_serializing)]
+    revision: u64,
+    ids: Vec<String>,
+    xmp: String,
+    #[serde(
+        default,
+        deserialize_with = "present_photo_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    scope: Option<liris::PhotoXmpScope>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhotoXmpExport {
+    revision: u64,
+    id: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PhotoExportRequest {
@@ -2280,6 +2354,8 @@ enum Post {
     Photos(Option<String>),
     PreviewDevelopment(Option<String>),
     ExportPhoto(Option<String>),
+    PreviewXmp(Option<String>),
+    ExportXmp(Option<String>),
     PreviewColors(Option<String>),
     PreviewOutline(Option<String>),
     ImportAudio(AudioFormat),
@@ -2456,6 +2532,17 @@ impl Post {
                         Self::PreviewDevelopment(id)
                     } else {
                         Self::ExportPhoto(id)
+                    });
+                }
+                if matches!(operation, "preview-xmp" | "export-xmp") {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Photo XMP requests take JSON options"));
+                    }
+                    let id = id.map(str::to_owned);
+                    return Ok(if operation == "preview-xmp" {
+                        Self::PreviewXmp(id)
+                    } else {
+                        Self::ExportXmp(id)
                     });
                 }
                 if operation == "photos" {
@@ -4020,7 +4107,12 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             PHOTO_DEVELOPMENT_LIMIT,
             "Expected photo development preview JSON of at most 72 KiB",
         ),
-        Post::Photos(..) | Post::ExportPhoto(..) => (
+        Post::PreviewXmp(..) => (
+            JSON,
+            PHOTO_XMP_PREVIEW_LIMIT,
+            "Expected photo XMP preview JSON within the request byte limit",
+        ),
+        Post::Photos(..) | Post::ExportPhoto(..) | Post::ExportXmp(..) => (
             JSON,
             PHOTO_LIST_LIMIT,
             "Expected photo request JSON of at most 8 KiB",

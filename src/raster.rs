@@ -39,6 +39,7 @@ pub use catalog::{
     PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,
     PHOTO_MAX_MASK_WORK, PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask,
 };
+pub use catalog::{PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PhotoXmpEdit, PhotoXmpScope};
 mod clone_stamp;
 pub(crate) use brush::{
     MaskDeposit, Stroke, TextureChannelStroke, TextureMaskStroke, TextureStroke,

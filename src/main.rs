@@ -874,6 +874,22 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             },
             if verb == "develop" {"shoot.json frame --exposure 1.25"} else {"shoot.json frame preview.png --temperature 7200"}.into(),
         ),
+        "preview-xmp" | "import-xmp" | "export-xmp" => (
+            vec![
+                argument("id", "photo-id", true),
+                if verb == "export-xmp" {
+                    argument("output", "xmp-file-or-stdout", true)
+                } else {
+                    argument("source", "xmp-file-or-stdin", true)
+                },
+            ],
+            if verb == "export-xmp" { vec![] } else { vec![
+                json!({"name":"--also","type":"photo-id","repeatable":true,"required":false}),
+                json!({"name":"--scope","type":"enum","values":["all","metadata","development"],"default":"all","required":false}),
+            ] },
+            if verb == "export-xmp" { "ID OUTPUT.xmp|-" } else { "ID FILE|- [--also ID]... [--scope all|metadata|development]" },
+            "shoot.json frame frame.xmp".into(),
+        ),
         "export-photo" => (
             vec![argument("id","photo-id",true),argument("output","png-jpeg-file-or-stdout",true)],
             vec![json!({"name":"--format","type":"enum","values":["png","jpeg"],"required":false}),
@@ -2000,6 +2016,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ]);
             }
         }
+        "preview-xmp" | "import-xmp" | "export-xmp" => {
+            let help = photo::sidecar::help();
+            if verb == "import-xmp" {
+                description["batch_example"] = json!([help["batch_example"]]);
+            }
+            description["photo_xmp"] = help;
+        }
         "develop" | "preview-development" | "export-photo" => {
             let development = photo::development::help();
             if verb == "develop" {
@@ -2919,6 +2942,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_photo",
                 "place_photo",
                 "develop_photo",
+                "import_xmp",
                 "add_album",
                 "set_album",
                 "remove_album",
@@ -3281,6 +3305,7 @@ fn help(workspace: Workspace) -> Value {
         if workspace == Workspace::Photo {
             help["photo_library"] = photo::library::help();
             help["photo_development"] = photo::development::help();
+            help["photo_xmp"] = photo::sidecar::help();
             help["image_options"] = json!(
                 "Import opens a new project from PNG, JPEG or OpenRaster. Place adds an embedded PNG or JPEG. Export writes SVG or layered OpenRaster. Use describe import and describe export for formats and scope."
             );
@@ -3529,6 +3554,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             | "remove-filter",
             _,
         ) => return photo::library::steps(op, a),
+        ("import-xmp", _) => return Ok(vec![photo::sidecar::change(a)?]),
         ("develop", _) => return Ok(vec![photo::development::change(a)?]),
         ("add-layer", [id, flags @ ..]) => return Ok(vec![photo::add_layer(id, flags)?]),
         ("add-mask" | "set-mask" | "remove-mask" | "apply-mask", [id, flags @ ..]) => {
@@ -4051,7 +4077,10 @@ fn run() -> Result<Option<Value>> {
     } else if matches!(op.as_str(), "preview-development" | "develop") {
         let start = if op == "develop" { 1 } else { 2 };
         photo::development::revision_index(&input, start)
-    } else if op == "export-photo" {
+    } else if matches!(
+        op.as_str(),
+        "export-photo" | "preview-xmp" | "import-xmp" | "export-xmp"
+    ) {
         (2..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
@@ -4239,6 +4268,8 @@ fn run() -> Result<Option<Value>> {
                 | "photos"
                 | "preview-development"
                 | "export-photo"
+                | "preview-xmp"
+                | "export-xmp"
                 | "export-chart"
                 | "preview-outline"
                 | "preview"
@@ -4337,6 +4368,8 @@ fn run() -> Result<Option<Value>> {
                 "slides" => docs_cli::slides(&snapshot, args).map(Some),
                 "preview-development" => photo::development::preview(&snapshot, args),
                 "export-photo" => photo::development::export(&snapshot, args),
+                "preview-xmp" => photo::sidecar::preview(&snapshot, args),
+                "export-xmp" => photo::sidecar::export(&snapshot, args),
                 "photos" => photo::library::read(&snapshot, args).map(Some),
                 "font-collections" => fonts_cli::collections(&snapshot, args).map(Some),
                 "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),

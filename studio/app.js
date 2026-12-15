@@ -631,7 +631,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}
+  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -6444,7 +6444,7 @@ function chooseTimelineZip(opener) {
 function hasMediaImportDrafts() {
   return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
-    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || photoLibrarySession?.draft || photoDevelopSession && pendingPhotoDevelopment(photoDevelopSession) || videoTrackSession?.revision!==undefined || fontCollectionSession?.revision!==undefined || sculptDraft || slideOutline?.text.trim())
+    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || photoLibrarySession?.draft || photoXmpSession?.packet || photoDevelopSession && pendingPhotoDevelopment(photoDevelopSession) || videoTrackSession?.revision!==undefined || fontCollectionSession?.revision!==undefined || sculptDraft || slideOutline?.text.trim())
 }
 
 function warnTimelineImportDrafts() {
@@ -12909,10 +12909,11 @@ function setupPhotoDevelopment() {
   })
 }
 
-async function exportLibraryPhoto() {
+async function exportLibraryPhoto(sidecar) {
   const session=photoLibrarySession, photo=libraryPhoto(session?.photo)
   if (!photo || mode!=='photo' || photoLibraryDownload || session.draft || session.saving || busy) return
-  const format=$('#photo-library-download-format').value, quality=$('#photo-library-download-quality').valueAsNumber
+  const xmp=sidecar==='xmp'
+  const format=xmp?'xmp':$('#photo-library-download-format').value, quality=$('#photo-library-download-quality').valueAsNumber
   if (format==='jpeg' && (!Number.isInteger(quality)||quality<1||quality>100)) {
     session.message='Enter a JPEG quality from 1 to 100.'
     syncPhotoLibrary()
@@ -12924,21 +12925,29 @@ async function exportLibraryPhoto() {
   session.message='Preparing download…'
   syncPhotoLibrary()
   try {
-    const {blob,response}=await postPhotoLibraryImage('/export-photo',{revision,id:photo.id,format,...(format==='jpeg'?{quality}:{})},
-      controller.signal,format==='jpeg'?'image/jpeg':'image/png')
+    let blob,response
+    if (xmp) {
+      response=await fetch(projectPrefix+'/export-xmp',{method:'POST',signal:controller.signal,
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,id:photo.id})})
+      if (!response.ok) await jsonReply(response)
+      if (response.headers.get('Content-Type')?.split(';')[0]!=='application/rdf+xml') throw Error('Studio returned an unexpected sidecar format.')
+      blob=await response.blob()
+      if (!blob.size || blob.size>photoXmpLimit) throw Error('Studio returned an unreadable sidecar.')
+    } else ({blob,response}=await postPhotoLibraryImage('/export-photo',{revision,id:photo.id,format,...(format==='jpeg'?{quality}:{})},
+      controller.signal,format==='jpeg'?'image/jpeg':'image/png'))
     if (!current()) return
     const latest=await readState(stateTag)
     if (!current()) return
     if (latest && latest.next.revision>doc.revision) acceptState(latest)
     if (!current() || doc.revision!==revision || latest && latest.next.revision!==revision) {
-      if (photoLibrarySession===session) session.message='The project changed. Download the current saved photo again.'
+      if (photoLibrarySession===session) session.message=xmp?'The project changed. Download the current sidecar again.':'The project changed. Download the current saved photo again.'
       return
     }
-    const extension=format==='jpeg'?'jpg':'png'
+    const extension=xmp?'xmp':format==='jpeg'?'jpg':'png'
     const filename=response.headers.get('Content-Disposition')?.match(/^attachment; filename="([a-z0-9._-]+)"$/i)?.[1]
       ?? ((photo.name.replace(/\.[^.]+$/,'').replace(/[^a-z0-9_-]+/gi,'-').slice(0,100)||'photo')+'.'+extension)
     saveDownload(blob,filename)
-    session.message='Photo downloaded.'
+    session.message=xmp?'Sidecar downloaded.':'Photo downloaded.'
   } catch(error) {
     if (current()) session.message=error.message || 'Could not download this photo.'
   } finally {
@@ -12955,6 +12964,246 @@ async function photoLibraryFileType(file) {
   if (bytes[0]===255 && bytes[1]===216 && bytes[2]===255 || /\.(jpe?g|png)$/i.test(file.name)
     || [137,80,78,71,13,10,26,10].every((value,index)=>bytes[index]===value)) return 'raster'
   return ''
+}
+
+const photoXmpLimit=256*1024
+const photoXmpScopes={all:'Metadata and development',metadata:'Rating, flag and label',development:'Development only'}
+let photoXmpSession
+
+function photoXmpDialog() {
+  return `<dialog id="photo-xmp-dialog" aria-labelledby="photo-xmp-heading">
+    <header class="photo-library-heading"><div><h2 id="photo-xmp-heading">Import XMP sidecar</h2>
+      <p class="muted">Apply one sidecar to selected library photos.</p></div>
+      <button type="button" id="photo-xmp-close">Cancel</button></header>
+    <div class="photo-xmp-body">
+      <div class="photo-xmp-source">
+        <button type="button" id="photo-xmp-choose">Choose XMP…</button><span id="photo-xmp-filename" class="muted">No file selected</span>
+        <input type="file" id="photo-xmp-file" accept=".xmp,application/rdf+xml" hidden>
+      </div>
+      <label class="photo-xmp-scope">Apply<select id="photo-xmp-scope">${libraryOptionMarkup(Object.entries(photoXmpScopes))}</select></label>
+      <fieldset id="photo-xmp-photos">
+        <legend>Target photos</legend>
+        <div id="photo-xmp-targets"></div>
+      </fieldset>
+      <p class="muted">Applies supported fields only. Local masks, originals and placed layers stay unchanged.</p>
+      <section id="photo-xmp-result" aria-label="Previewed settings" hidden>
+        <h3 id="photo-xmp-result-heading"></h3><dl id="photo-xmp-values"></dl>
+      </section>
+    </div>
+    <footer class="photo-xmp-footer">
+      <p id="photo-xmp-status" role="status" hidden></p>
+      <div class="photo-library-actions">
+        <button type="button" id="photo-xmp-review" hidden>Review latest</button>
+        <button type="button" id="photo-xmp-preview">Preview sidecar</button>
+        <button type="button" id="photo-xmp-apply" class="cta">Apply sidecar</button>
+      </div>
+    </footer>
+  </dialog>`
+}
+
+function currentPhotoXmp(session) {
+  return photoXmpSession===session && session.revision===doc.revision && mode==='photo'
+}
+
+function clearPhotoXmpPreview(session) {
+  session.read?.abort()
+  session.read=undefined
+  session.result=undefined
+}
+
+function photoXmpSummary(result) {
+  const {metadata,development}=result
+  return [
+    ['Rating',Object.hasOwn(metadata,'rating')?libraryRatings[metadata.rating]?.[1]:undefined],
+    ['Flag',Object.hasOwn(metadata,'flag')?libraryFlags[metadata.flag]:undefined],
+    ['Color label',Object.hasOwn(metadata,'label')?libraryLabels[metadata.label]:undefined],
+    ['Exposure',Object.hasOwn(development,'exposure')?`${development.exposure} EV`:undefined],
+    ['Temperature',Object.hasOwn(development,'temperature')?`${development.temperature} K`:undefined],
+    ['Tint',development.tint],
+  ].filter(([,value])=>value!==undefined)
+}
+
+function syncPhotoXmp() {
+  const session=photoXmpSession
+  if (!session) return
+  const stale=session.revision!==doc.revision
+  if (stale && (session.read || session.result)) clearPhotoXmpPreview(session)
+  const blocked=session.saving || Boolean(session.fileRead) || mode!=='photo'
+  const photos=photoLibraryState().photos, byId=new Map(photos.map(photo=>[photo.id,photo]))
+  const absent=[...session.ids].filter(id=>!byId.has(id))
+  const choices=[...photos,...absent.map(id=>({id,name:'Unavailable photo'}))]
+  const targets=$('#photo-xmp-targets'), focus=document.activeElement?.dataset.xmpTarget
+  const markup=choices.map(photo=>`<label>
+    <input type="checkbox" data-xmp-target="${escape(photo.id)}" ${session.ids.has(photo.id)?'checked':''} ${blocked||stale?'disabled':''}>
+    <span><strong>${escape(photo.name)}</strong><small>${escape(photo.id)}</small></span></label>`).join('')
+  if (session.targets!==markup) {
+    session.targets=targets.innerHTML=markup
+    if (focus) targets.querySelector(`[data-xmp-target="${CSS.escape(focus)}"]:enabled`)?.focus({preventScroll:true})
+  }
+  $('#photo-xmp-photos legend').textContent=`Target photos · ${session.ids.size} selected`
+  $('#photo-xmp-filename').textContent=session.filename || 'No file selected'
+  $('#photo-xmp-scope').value=session.scope
+  $('#photo-xmp-scope').disabled=blocked || stale
+  $('#photo-xmp-choose').disabled=blocked
+  $('#photo-xmp-close').disabled=session.saving
+  $('#photo-xmp-review').hidden=!stale
+  $('#photo-xmp-review').disabled=blocked
+  $('#photo-xmp-preview').disabled=blocked || stale || !session.packet || !session.ids.size || !!absent.length || Boolean(session.read)
+  $('#photo-xmp-apply').disabled=blocked || stale || !session.result || !!absent.length || Boolean(session.read)
+  const result=$('#photo-xmp-result'), output=$('#photo-xmp-values')
+  result.hidden=!session.result
+  if (session.result) {
+    const count=session.result.ids.length
+    $('#photo-xmp-result-heading').textContent=`Changes for ${count} ${count===1?'photo':'photos'}`
+    output.replaceChildren(...photoXmpSummary(session.result).flatMap(([name,value])=>{
+      const key=document.createElement('dt'), item=document.createElement('dd')
+      key.textContent=name;item.textContent=value
+      return [key,item]
+    }))
+  } else output.replaceChildren()
+  const status=$('#photo-xmp-status')
+  status.textContent=stale?'The project changed. Review the latest photos and preview again.'
+    : absent.length?'A selected photo was removed. Uncheck it before previewing.'
+      : session.read?'Reading supported XMP fields…':session.message
+  status.hidden=!status.textContent
+}
+
+function openPhotoXmp() {
+  const library=photoLibrarySession, photo=libraryPhoto(library?.photo)
+  if (mode!=='photo' || !photo || !library || library.draft || library.saving || busy || photoXmpSession) return
+  photoXmpSession={revision:doc.revision,ids:new Set([photo.id]),scope:'all',message:''}
+  syncPhotoXmp()
+  $('#photo-xmp-dialog').showModal()
+  $('#photo-xmp-choose').focus()
+}
+
+async function loadPhotoXmpFile(input) {
+  const session=photoXmpSession,file=input.files[0]
+  input.value=''
+  if (!session || !file || session.saving) return
+  clearPhotoXmpPreview(session)
+  session.packet=session.filename=undefined
+  session.message=''
+  const read=session.fileRead={}
+  if (session.chooserRevision!==undefined) session.revision=session.chooserRevision
+  session.chooserRevision=undefined
+  syncPhotoXmp()
+  try {
+    if (!/\.xmp$/i.test(file.name) || !file.size || file.size>photoXmpLimit) throw Error('Choose a nonempty XMP file of at most 256 KiB.')
+    let packet
+    try {packet=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer())}
+    catch {throw Error('The sidecar must contain UTF-8 text.')}
+    if (photoXmpSession!==session || session.fileRead!==read) return
+    session.filename=file.name
+    session.packet=packet
+  } catch(error) {
+    if (photoXmpSession===session && session.fileRead===read) session.message=error.message
+  } finally {
+    if (photoXmpSession===session && session.fileRead===read) {
+      session.fileRead=undefined
+      syncPhotoXmp()
+    }
+  }
+}
+
+async function previewPhotoXmp() {
+  const session=photoXmpSession
+  if (!session || !currentPhotoXmp(session) || session.read || session.saving || !session.packet || !session.ids.size
+    || [...session.ids].some(id=>!libraryPhoto(id))) return
+  const read=session.read=new AbortController(), ids=[...session.ids]
+  const payload={revision:session.revision,ids,xmp:session.packet,scope:session.scope}
+  session.result=undefined
+  session.message=''
+  syncPhotoXmp()
+  try {
+    const result=await request(projectPrefix+'/preview-xmp',{method:'POST',signal:read.signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+    if (!currentPhotoXmp(session) || session.read!==read || read.signal.aborted) return
+    if (result.revision!==payload.revision || result.scope!==payload.scope || JSON.stringify(result.ids)!==JSON.stringify(ids))
+      throw Error('Studio returned a preview for a different selection.')
+    session.result={...result,payload}
+    session.message='Review the supported fields before applying.'
+  } catch(error) {
+    if (currentPhotoXmp(session) && session.read===read && !read.signal.aborted) session.message=error.message || 'Could not preview the sidecar.'
+  } finally {
+    if (photoXmpSession===session && session.read===read) {
+      session.read=undefined
+      syncPhotoXmp()
+    }
+  }
+}
+
+async function applyPhotoXmp() {
+  const session=photoXmpSession, payload=session?.result?.payload
+  if (!payload || !currentPhotoXmp(session) || session.read || session.saving || busy) return
+  if (payload.xmp!==session.packet || payload.scope!==session.scope || JSON.stringify(payload.ids)!==JSON.stringify([...session.ids])) return
+  const {revision,...fields}=payload
+  session.saving=true
+  session.message='Applying sidecar…'
+  syncPhotoXmp()
+  try {
+    if (await apply([{op:'import_xmp',...fields}],revision,error=>{session.message=error})) {
+      const count=fields.ids.length
+      if (photoLibrarySession) {
+        photoLibrarySession.message=`Applied XMP to ${count} ${count===1?'photo':'photos'}.`
+        syncPhotoLibrary()
+      }
+      $('#photo-xmp-dialog').close()
+    }
+  } finally {
+    session.saving=false
+    syncPhotoXmp()
+  }
+}
+
+function setupPhotoXmp() {
+  const dialog=$('#photo-xmp-dialog'), file=$('#photo-xmp-file')
+  $('#photo-library-xmp-open').addEventListener('click',openPhotoXmp)
+  $('#photo-library-xmp-download').addEventListener('click',()=>exportLibraryPhoto('xmp'))
+  $('#photo-xmp-choose').addEventListener('click',()=>{
+    photoXmpSession.chooserRevision=photoXmpSession.revision
+    file.value=''
+    file.click()
+  })
+  file.addEventListener('change',()=>loadPhotoXmpFile(file))
+  $('#photo-xmp-targets').addEventListener('change',event=>{
+    const session=photoXmpSession,id=event.target.dataset.xmpTarget
+    if (!session || !id || !currentPhotoXmp(session)) return
+    if (event.target.checked) session.ids.add(id)
+    else session.ids.delete(id)
+    clearPhotoXmpPreview(session)
+    session.message=''
+    syncPhotoXmp()
+  })
+  $('#photo-xmp-scope').addEventListener('change',event=>{
+    const session=photoXmpSession
+    if (!session || !currentPhotoXmp(session) || !Object.hasOwn(photoXmpScopes,event.target.value)) return
+    session.scope=event.target.value
+    session.message=''
+    clearPhotoXmpPreview(session)
+    syncPhotoXmp()
+  })
+  $('#photo-xmp-review').addEventListener('click',()=>{
+    const session=photoXmpSession
+    session.revision=doc.revision
+    session.message='Latest photos reviewed. Preview the sidecar again.'
+    clearPhotoXmpPreview(session)
+    syncPhotoXmp()
+  })
+  $('#photo-xmp-preview').addEventListener('click',previewPhotoXmp)
+  $('#photo-xmp-apply').addEventListener('click',applyPhotoXmp)
+  $('#photo-xmp-close').addEventListener('click',()=>{if (!photoXmpSession?.saving) dialog.close()})
+  dialog.addEventListener('cancel',event=>{if (photoXmpSession?.saving) event.preventDefault()})
+  dialog.addEventListener('close',()=>{
+    if (photoXmpSession) clearPhotoXmpPreview(photoXmpSession)
+    photoXmpSession=undefined
+    $('#photo-library-xmp-open:enabled')?.focus({preventScroll:true})
+  })
+  window.addEventListener('beforeunload',event=>{
+    if (!photoXmpSession?.packet) return
+    event.preventDefault()
+    event.returnValue=''
+  })
 }
 
 function photoLibraryDialog() {
@@ -13010,6 +13259,14 @@ function photoLibraryDialog() {
             <label id="photo-library-download-quality-label" hidden>JPEG quality<input id="photo-library-download-quality" type="number" min="1" max="100" step="1" value="90"></label>
           </div>
           <button type="button" id="photo-library-download">Download</button>
+        </details>
+        <details id="photo-library-xmp">
+          <summary>XMP sidecar</summary>
+          <div class="photo-library-actions">
+            <button type="button" id="photo-library-xmp-open" aria-haspopup="dialog">Import XMP…</button>
+            <button type="button" id="photo-library-xmp-download">Download XMP</button>
+          </div>
+          <p class="muted">Share rating, flag, color label and global development settings.</p>
         </details>
         <details id="photo-library-albums">
           <summary>Manage albums</summary>
@@ -13125,9 +13382,10 @@ function syncPhotoLibrary() {
   $('#photo-library-save').disabled=blocked || !photo || !pendingPhoto
   $('#photo-library-place').disabled=$('#photo-library-remove').disabled=$('#photo-library-develop').disabled=
     allBlocked || !photo || Boolean(draft)
-  $('#photo-library-export').hidden=!photo
+  $('#photo-library-export').hidden=$('#photo-library-xmp').hidden=!photo
   const exporting=photoLibraryDownload?.session===session, jpeg=$('#photo-library-download-format').value==='jpeg'
-  $('#photo-library-download').disabled=allBlocked || !photo || Boolean(draft || exporting)
+  $('#photo-library-download').disabled=$('#photo-library-xmp-open').disabled=$('#photo-library-xmp-download').disabled=
+    allBlocked || !photo || Boolean(draft || exporting)
   $('#photo-library-download-quality-label').hidden=!jpeg
   $('#photo-library-download-format').disabled=$('#photo-library-download-quality').disabled=Boolean(exporting)
   libraryOptions($('#photo-library-album-target'),[['','New album'],...albums.map(item=>[item.id,`${item.name} · ${item.photos.length}`])],album?.id ?? '')
@@ -13337,6 +13595,7 @@ async function commitPhotoLibrary(action) {
 }
 
 function setupPhotoLibrary() {
+  setupPhotoXmp()
   const dialog=$('#photo-library-dialog'), files=$('#photo-library-files')
   $('#photo-library-open').addEventListener('click',openPhotoLibrary)
   $('#photo-library-choose').addEventListener('click',()=>{
@@ -22333,6 +22592,7 @@ function update(next) {
   doc = next
   photoLibraryChanged()
   photoDevelopmentChanged()
+  syncPhotoXmp()
   syncVideoTracks()
   syncPrototypePreview()
   if (midiImport) syncMidiImport()
@@ -23071,6 +23331,8 @@ function cliCommands(cli, filePath, shell) {
       command('photos','--rating','3','--rating-op','at-least','--if-revision',String(doc.revision)),
       command('add-photo',makeLibraryId('photo-',photoLibraryState().photos)(),'source.jpg','--if-revision',String(doc.revision)),
       ...(photoLibraryState().photos[0] ? [
+        command('preview-xmp',photoLibraryState().photos[0].id,'source.xmp','--scope','metadata','--if-revision',String(doc.revision)),
+        command('export-xmp',photoLibraryState().photos[0].id,'saved-photo.xmp','--if-revision',String(doc.revision)),
         command('preview-development',photoLibraryState().photos[0].id,'preview.png','--exposure','0.5','--if-revision',String(doc.revision)),
         command('export-photo',photoLibraryState().photos[0].id,'saved-photo.jpg','--quality','90','--if-revision',String(doc.revision)),
         command('place-photo',photoLibraryState().photos[0].id,uniqueLayerId('image'),

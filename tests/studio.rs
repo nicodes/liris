@@ -10425,3 +10425,90 @@ fn studio_photo_development_masks_preview_matches_committed_export() {
     exported.assert_status(200);
     assert_eq!(exported.body, preview.body);
 }
+
+#[test]
+fn studio_photo_xmp_requires_strict_revisioned_requests_and_matches_cli() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let source = STANDARD.encode(support::photo_png([118, 118, 118, 255]));
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_photo","id":"first","name":"First","image_data":source},
+                {"op":"add_photo","id":"second","name":"Second","image_data":source}
+            ]}),
+        )
+        .assert_status(200);
+    let packet = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="5"/></rdf:RDF>"#;
+    let saved = fs::read(&studio.project).unwrap();
+    for invalid in [
+        json!({"revision":1,"ids":["first"],"xmp":packet,"scope":null}),
+        json!({"revision":1,"ids":["first"],"xmp":packet,"path":"ignored.xmp"}),
+        json!({"ids":["first"],"xmp":packet}),
+    ] {
+        studio.post("/preview-xmp", invalid).assert_status(400);
+    }
+    studio
+        .post(
+            "/preview-xmp",
+            json!({"revision":0,"ids":["first"],"xmp":packet}),
+        )
+        .assert_status(409);
+    let preview = studio.post(
+        "/preview-xmp",
+        json!({"revision":1,"ids":["first","second"],"xmp":packet,"scope":"metadata"}),
+    );
+    preview.assert_status(200);
+    assert_eq!(preview.json()["metadata"]["rating"], 5);
+    assert_eq!(preview.json()["revision"], 1);
+    let dtd = format!("<!DOCTYPE x [<!ENTITY value SYSTEM 'file:///path'>]>{packet}");
+    studio
+        .post(
+            "/preview-xmp",
+            json!({"revision":1,"ids":["first"],"xmp":dtd}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), saved);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"import_xmp","ids":["first","second"],"xmp":packet,"scope":"metadata"}
+            ]}),
+        )
+        .assert_status(200);
+    studio
+        .post("/export-xmp", json!({"revision":1,"id":"first"}))
+        .assert_status(409);
+    let exported = studio.post("/export-xmp", json!({"revision":2,"id":"first"}));
+    exported.assert_status(200);
+    assert!(
+        exported
+            .headers
+            .contains("content-type: application/rdf+xml")
+    );
+    assert!(exported.headers.contains("-photo.xmp"));
+    let cli = workspace
+        .liris()
+        .args([
+            "photo",
+            "export-xmp",
+            "main.json",
+            "first",
+            "-",
+            "--if-revision",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, exported.body);
+}

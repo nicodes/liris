@@ -2563,3 +2563,28 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #photo-develop-masks input[type=checkbox]{accent-color:#b597f4;margin:0}
 #photo-develop-masks[open]>:not(summary),#photo-local-mask-controls>:not(:first-child){margin-top:6px}
 #photo-mask-handles[aria-pressed=true]{color:#e2cbff}
+
+#photo-xmp-dialog{width:min(510px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px}
+#photo-xmp-dialog[open]{display:flex;flex-direction:column;gap:8px;overflow:hidden}
+.photo-xmp-body{display:grid;gap:8px;min-height:0;overflow:auto;scrollbar-width:thin}
+.photo-xmp-body .muted{margin:0;font-size:11px;line-height:1.4;overflow-wrap:anywhere}
+.photo-xmp-source{display:flex;align-items:center;gap:6px;min-width:0}
+#photo-xmp-choose{flex:none}
+.photo-xmp-scope{display:grid;gap:4px;font-size:12px;color:var(--muted)}
+#photo-xmp-scope{min-height:34px;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:5px;padding:5px}
+#photo-xmp-photos{min-width:0;margin:0;padding:6px;border:1px solid var(--line);border-radius:6px;font-size:12px}
+#photo-xmp-photos legend{padding:0 4px}
+#photo-xmp-targets{max-height:min(150px,24dvh);overflow:auto;scrollbar-width:thin}
+#photo-xmp-targets label{display:flex;gap:6px;align-items:center;padding:4px;font-size:12px}
+#photo-xmp-targets label:hover{background:var(--hover)}
+#photo-xmp-targets input{flex:none;accent-color:#a98be8}
+#photo-xmp-targets span{min-width:0;overflow-wrap:anywhere}
+#photo-xmp-targets small{display:block;color:var(--muted);font-size:10px}
+#photo-xmp-result{padding:7px;border:1px solid var(--line);border-radius:6px}
+#photo-xmp-result h3{font-size:12px;margin:0 0 5px}
+#photo-xmp-values{display:grid;grid-template-columns:1fr 1fr;gap:3px;margin:0;font-size:12px}
+#photo-xmp-values dd{margin:0}
+#photo-xmp-values dt{color:var(--muted)}
+#photo-xmp-dialog button{min-height:32px;padding:4px 8px;font-size:12px}
+#photo-xmp-status{margin:2px 0 6px;font-size:12px;overflow-wrap:anywhere}
+@media(max-width:360px){#photo-xmp-dialog{padding:10px}}

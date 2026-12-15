@@ -41,37 +41,37 @@ impl Development {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhotoDevelopmentEdit {
-    id: String,
+    pub(super) id: String,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    exposure: Option<f64>,
+    pub(super) exposure: Option<f64>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    temperature: Option<u32>,
+    pub(super) temperature: Option<u32>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    tint: Option<f64>,
+    pub(super) tint: Option<f64>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    reset: Option<bool>,
+    pub(super) reset: Option<bool>,
     #[serde(
         default,
         deserialize_with = "optional_masks",
         skip_serializing_if = "Option::is_none"
     )]
-    masks: Option<Vec<PhotoLocalMask>>,
+    pub(super) masks: Option<Vec<PhotoLocalMask>>,
 }
 
 impl PhotoDevelopmentEdit {
