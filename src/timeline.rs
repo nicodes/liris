@@ -429,6 +429,11 @@ impl Keyframe {
                     .into(),
             );
         }
+        if matches!(layer.fill_rule, crate::FillRule::Evenodd)
+            && self.shape.as_ref().is_some_and(ShapeKey::is_compound)
+        {
+            return Err("compound shape keys require the nonzero fill rule".into());
+        }
         for property in KeyProperty::ALL.into_iter().chain([KeyProperty::Shape]) {
             if let Some(curve) = property.easing(self) {
                 let name = property.name();

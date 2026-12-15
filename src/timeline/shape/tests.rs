@@ -3,6 +3,7 @@ use std::io::Cursor;
 use serde_json::{Value, json};
 
 use super::*;
+mod compound;
 
 fn scene() -> crate::Document {
     let mut doc = crate::Document::new(160, 112).unwrap();
@@ -189,7 +190,7 @@ fn shape_key_validation_rejects_malformed_payloads_atomically() {
         json!({"op":"set_key","id":"art","frame":1,"shape":null}),
         json!({"op":"set_key","id":"art","frame":1,"shape":{"kind":"rectangle","width":4,"height":3,"fill":"#ffffff","d":"M0 0 L4 3 Z"}}),
         json!({"op":"set_key","id":"art","frame":1,"shape":{"kind":"path","width":4,"height":3,"fill":"#ffffff","d":"M0 0 L4 3"}}),
-        json!({"op":"set_key","id":"art","frame":1,"shape":{"kind":"path","width":4,"height":3,"fill":"#ffffff","d":"M0 0 L4 3 Z M0 2 L3 3 Z"}}),
+        json!({"op":"set_key","id":"art","frame":1,"shape":{"kind":"path","width":4,"height":3,"fill":"#ffffff","d":"M0 0 L4 3 Z M0 2 L3 3"}}),
         json!({"op":"set_key","id":"art","frame":1,"x":5,"easing":{"shape":"hold"}}),
     ];
     for edit in invalid {

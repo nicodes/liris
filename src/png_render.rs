@@ -1,4 +1,5 @@
 mod blend;
+mod thin_rect;
 
 use std::cell::RefCell;
 
@@ -11,6 +12,15 @@ use crate::{
     Document, MAX_FILE_BYTES,
     raster::{NativeRasterAssets, RENDER_ASSET_PREFIX},
 };
+
+pub(super) use thin_rect::RasterGrid;
+
+pub(super) struct NativeSvg<'a> {
+    pub(super) assets: &'a mut NativeRasterAssets,
+    pub(super) scale: u32,
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
 
 /// Highest integer supersampling scale supported by PNG export.
 pub const PNG_MAX_SCALE: u32 = 8;
@@ -101,7 +111,15 @@ impl<'a> PngPlan<'a> {
         mut svg_budget: Option<&mut usize>,
     ) -> Result<Vec<u8>, String> {
         let mut native_assets = self.native_assets.borrow_mut();
-        let svg = document.svg_viewport(self.board, Some(&mut native_assets))?;
+        let svg = document.svg_viewport(
+            self.board,
+            Some(NativeSvg {
+                assets: &mut native_assets,
+                scale: self.scale,
+                width: self.width,
+                height: self.height,
+            }),
+        )?;
         let native_assets: &NativeRasterAssets = &native_assets;
         if let Some(budget) = svg_budget.as_deref_mut() {
             *budget = budget
@@ -247,6 +265,104 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn thin_animated_rectangle_retains_coverage_until_zero_scale() {
+        let mut doc = Document::new(32, 16).unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"thin","kind":"rectangle","x":6.125,"y":2.25,"width":24,"height":8,"fill":"#ff6535"}),
+            json!({"op":"set_timeline","fps":12,"frames":3}),
+            json!({"op":"set_key","id":"thin","frame":0,"x":6.125,"scale_x":0.01,"anchor_x":0}),
+            json!({"op":"set_key","id":"thin","frame":1,"scale_x":0,"anchor_x":0}),
+            json!({"op":"set_key","id":"thin","frame":2,"x":7.11,"scale_x":-0.01,"anchor_x":0}),
+        ]).unwrap();
+        let plan = PngPlan::new(&doc, None, 1, None).unwrap();
+        let frames = [0, 1, 2].map(|frame| {
+            plan.render_pixels(&doc.at_frame(frame).unwrap(), None)
+                .unwrap()
+        });
+        let alpha = |frame: usize, x: usize, y: usize| frames[frame][(y * 32 + x) * 4 + 3];
+        assert_eq!(alpha(0, 6, 5), 61);
+        assert_eq!(alpha(0, 6, 2), 46);
+        assert_eq!(alpha(0, 7, 5), 0);
+        assert_eq!(alpha(1, 6, 5), 0);
+        assert_eq!(alpha(2, 6, 5), 33);
+        assert_eq!(alpha(2, 7, 5), 28);
+    }
+
+    #[test]
+    fn thin_rectangle_respects_fractional_board_rotation_clip_and_opacity() {
+        let mut doc = Document::new(32, 16).unwrap();
+        doc.edit(&[
+            json!({"op":"add_board","id":"detail","name":"Detail","x":11.25,"y":1.5,"width":12,"height":8}),
+            json!({"op":"create","id":"thin","kind":"rectangle","x":2,"y":3,"width":0.24,"height":7,"fill":"#ff0000","opacity":0.5}),
+            json!({"op":"create","id":"mask","kind":"rectangle","x":0,"y":5,"width":6,"height":3,"fill":"none"}),
+            json!({"op":"group","id":"quarter","members":["thin","mask"]}),
+            json!({"op":"clip","id":"quarter","mask":"mask"}),
+            json!({"op":"transform","id":"quarter","matrix":[0,1,-1,0,19.25,0.625]}),
+        ]).unwrap();
+        let pixels = PngPlan::new(&doc, Some("detail"), 2, None)
+            .unwrap()
+            .render_pixels(&doc, None)
+            .unwrap();
+        let pixel = |x: usize, y: usize| &pixels[(y * 24 + x) * 4..][..4];
+        assert_eq!(pixel(0, 2), [255, 0, 0, 61]);
+        assert_eq!(pixel(5, 2), [255, 0, 0, 61]);
+        assert_eq!(pixel(6, 2), [0; 4]);
+        assert_eq!(pixel(0, 1), [0; 4]);
+        assert_eq!(pixel(0, 3), [0; 4]);
+    }
+
+    #[test]
+    fn thin_rectangle_preserves_stroke_and_public_svg() {
+        let mut doc = Document::new(32, 16).unwrap();
+        doc.edit(&[json!({
+            "op":"create","id":"thin","kind":"rectangle","x":6.01,"y":2.25,"width":0.24,"height":8,
+            "fill":"#ff0000","stroke":"#0000ff","stroke_width":2,"opacity":0.5
+        })])
+        .unwrap();
+        assert_eq!(
+            doc.svg().unwrap(),
+            concat!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"16\" viewBox=\"0 0 32 16\">\n",
+                "  <rect id=\"thin\" x=\"6.01\" y=\"2.25\" width=\"0.24\" height=\"8\" fill=\"#ff0000\" opacity=\"0.5\" stroke=\"#0000ff\" stroke-width=\"2\"/>\n",
+                "</svg>\n",
+            )
+        );
+        let pixels = PngPlan::new(&doc, None, 1, None)
+            .unwrap()
+            .render_pixels(&doc, None)
+            .unwrap();
+        let pixel = |x: usize, y: usize| &pixels[(y * 32 + x) * 4..][..4];
+        // Opaque stroke over the fill is composited once at layer opacity.
+        assert_eq!(pixel(6, 5), [0, 0, 255, 128]);
+    }
+
+    #[test]
+    fn wide_rectangles_use_the_unmodified_native_svg_path() {
+        let mut doc = Document::new_sized(22.5, 20.75).unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"wide","kind":"rectangle","x":1.125,"y":2.75,"width":1,"height":7,"fill":"#ff6535"}),
+            json!({"op":"create","id":"gradient","kind":"rectangle","x":5.125,"y":2.75,"width":0.24,"height":7,
+                "gradient":{"kind":"linear","x1":0,"y1":0,"x2":1,"y2":1,"stops":[{"offset":0,"color":"#ddaa33"},{"offset":1,"color":"#88bb55"}]}}),
+        ]).unwrap();
+        let mut assets = NativeRasterAssets::default();
+        for scale in [1, 2] {
+            let plan = PngPlan::new(&doc, None, scale, None).unwrap();
+            let native = doc
+                .svg_viewport(
+                    None,
+                    Some(NativeSvg {
+                        assets: &mut assets,
+                        scale,
+                        width: plan.width,
+                        height: plan.height,
+                    }),
+                )
+                .unwrap();
+            assert_eq!(native, doc.svg().unwrap());
+        }
+    }
 
     #[test]
     fn fractional_png_and_animation_share_half_up_raster_dimensions() {

@@ -11,12 +11,14 @@ use crate::{Layer, Shape, path::PathData, present};
 
 use super::{KeyProperty, Keyframe};
 
+mod contours;
 mod hints;
 pub(crate) use hints::{Hint, HintEdit, HintSide};
 pub(super) use hints::{protect_hinted_endpoints, validate_hints};
 
 const MAX_PATH_BYTES: usize = 16 * 1024;
 const MAX_SEGMENTS: usize = 128;
+const MAX_CONTOURS: usize = 16;
 const MAX_COORD: f64 = u32::MAX as f64;
 pub(super) const MAX_SHAPE_KEYS: usize = 1024;
 pub(super) const MAX_SHAPE_SEGMENTS: usize = 8192;
@@ -52,7 +54,7 @@ struct Data {
     wire: Wire,
     rgb: [u8; 3],
     path: Option<PathData>,
-    outline: Vec<Cubic>,
+    outlines: Vec<Vec<Cubic>>,
 }
 
 #[derive(Clone, Debug)]
@@ -103,11 +105,11 @@ impl ShapeKey {
             .ok_or("shape key fill must be #RRGGBB")?;
         let rgb = u32::from_str_radix(hex, 16).map_err(|_| "shape key fill must be #RRGGBB")?;
         let rgb = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
-        let (path, outline) = match (wire.kind, wire.d.as_deref()) {
+        let (path, outlines) = match (wire.kind, wire.d.as_deref()) {
             (Kind::Path, Some(d)) if d.len() <= MAX_PATH_BYTES => {
                 let path = PathData::try_from(d.to_owned())?;
-                let outline = path_outline(&path)?;
-                (Some(path), outline)
+                let outlines = path_outlines(&path)?;
+                (Some(path), outlines)
             }
             (Kind::Path, Some(_)) => {
                 return Err(format!("shape key path exceeds {MAX_PATH_BYTES} bytes"));
@@ -120,12 +122,16 @@ impl ShapeKey {
             wire,
             rgb,
             path,
-            outline,
+            outlines,
         })))
     }
 
     pub(super) fn cost(&self) -> usize {
-        self.0.outline.len().max(8)
+        self.0.outlines.iter().map(Vec::len).sum::<usize>().max(8)
+    }
+
+    pub(super) fn is_compound(&self) -> bool {
+        self.0.outlines.len() > 1
     }
 
     fn exact(&self, layer: &mut Layer) {
@@ -155,8 +161,15 @@ struct Track {
     pairs: Vec<Option<Pair>>,
 }
 
-#[derive(Debug)]
-struct Pair {
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum Pair {
+    Single(ContourPair),
+    Compound { contours: Vec<ContourPair> },
+}
+
+#[derive(Debug, Serialize)]
+struct ContourPair {
     a: Vec<f64>,
     b: Vec<f64>,
 }
@@ -165,8 +178,8 @@ struct Pair {
 pub(crate) struct ShapeSegment<'a> {
     from: u32,
     to: u32,
-    a: &'a [f64],
-    b: &'a [f64],
+    #[serde(flatten)]
+    pair: &'a Pair,
 }
 
 impl ShapeCache {
@@ -230,8 +243,7 @@ impl Layer {
                 Some(ShapeSegment {
                     from: self.keyframes[indices[0]].frame,
                     to: self.keyframes[indices[1]].frame,
-                    a: &pair.a,
-                    b: &pair.b,
+                    pair,
                 })
             })
             .collect()
@@ -309,31 +321,62 @@ fn set_pose(
 
 impl Pair {
     fn new(a: &ShapeKey, b: &ShapeKey) -> Option<Self> {
+        if a.is_compound() || b.is_compound() {
+            return Some(Self::Compound {
+                contours: contours::match_outlines(a, b),
+            });
+        }
         let ka = a.0.wire.kind;
         let kb = b.0.wire.kind;
         if ka == kb && ka != Kind::Path {
             return None;
         }
         let contact = ka != Kind::Path && kb != Kind::Path;
-        let mut first = contour(a, contact);
-        let mut second = contour(b, contact);
+        let first = contour(a, contact);
+        let second = contour(b, contact);
         if !contact {
-            // Keep starts anchored to their authored position when reversing.
-            if area(&first) * area(&second) < 0.0 {
-                second.reverse();
-                for segment in &mut second {
-                    segment.reverse();
-                }
-            }
-            let count = first.len().max(second.len());
-            subdivide(&mut first, count);
-            subdivide(&mut second, count);
-            align(&first, &mut second);
+            return Some(Self::Single(ContourPair::aligned(first, second)));
         }
         Some(Self::from_contours(&first, &second))
     }
 
     fn from_contours(first: &[Cubic], second: &[Cubic]) -> Self {
+        Self::Single(ContourPair::new(first, second))
+    }
+
+    fn at(&self, t: f64) -> Result<PathData, String> {
+        let contours = match self {
+            Self::Single(contour) => std::slice::from_ref(contour),
+            Self::Compound { contours } => contours.as_slice(),
+        };
+        let mut d = String::new();
+        for contour in contours {
+            if !d.is_empty() {
+                d.push(' ');
+            }
+            contour.write_at(&mut d, t);
+        }
+        PathData::try_from(d)
+    }
+}
+
+impl ContourPair {
+    fn aligned(mut first: Vec<Cubic>, mut second: Vec<Cubic>) -> Self {
+        // Keep the authored start anchored when reversing the target winding.
+        if area(&first) * area(&second) < 0.0 {
+            second.reverse();
+            for segment in &mut second {
+                segment.reverse();
+            }
+        }
+        let count = first.len().max(second.len());
+        subdivide(&mut first, count);
+        subdivide(&mut second, count);
+        align(&first, &mut second);
+        Self::new(&first, &second)
+    }
+
+    fn new(first: &[Cubic], second: &[Cubic]) -> Self {
         let flatten = |segments: &[Cubic]| {
             segments[0][0]
                 .into_iter()
@@ -350,9 +393,9 @@ impl Pair {
         }
     }
 
-    fn at(&self, t: f64) -> Result<PathData, String> {
+    fn write_at(&self, d: &mut String, t: f64) {
         let value = |i: usize| mix(self.a[i], self.b[i], t);
-        let mut d = format!("M{} {}", value(0), value(1));
+        write!(d, "M{} {}", value(0), value(1)).unwrap();
         for i in (2..self.a.len()).step_by(6) {
             write!(
                 d,
@@ -367,7 +410,6 @@ impl Pair {
             .unwrap();
         }
         d.push_str(" Z");
-        PathData::try_from(d)
     }
 }
 
@@ -381,7 +423,7 @@ fn contour(key: &ShapeKey, contact: bool) -> Vec<Cubic> {
     let (w, h) = (data.wire.width, data.wire.height);
     let (rw, rh) = (w * 0.5, h * 0.5);
     match data.wire.kind {
-        Kind::Path => data.outline.clone(),
+        Kind::Path => data.outlines[0].clone(),
         Kind::Rectangle => {
             let vertices: &[Point] = if contact {
                 &[
@@ -433,20 +475,14 @@ fn contour(key: &ShapeKey, contact: bool) -> Vec<Cubic> {
     }
 }
 
-fn path_outline(path: &PathData) -> Result<Vec<Cubic>, String> {
-    let segments = path.segments();
-    if segments.len() > MAX_SEGMENTS + 2 {
-        return Err(format!(
-            "shape key paths support at most {MAX_SEGMENTS} segments"
-        ));
-    }
+fn path_outlines(path: &PathData) -> Result<Vec<Vec<Cubic>>, String> {
+    const INVALID: &str = "shape key paths require nonempty closed contours, each ending in Z";
+    let too_many = || format!("shape key paths support at most {MAX_SEGMENTS} segments in total");
     let mut result = Vec::new();
-    let (mut start, mut last) = ([0.0; 2], [0.0; 2]);
-    let mut closed = false;
-    for (index, segment) in segments.iter().enumerate() {
-        if closed || index > 0 && segment.command == b'M' {
-            return Err("shape key paths must contain one closed contour".into());
-        }
+    let mut outline = Vec::new();
+    let (mut start, mut last) = (None, [0.0; 2]);
+    let (mut commands, mut edges) = (0, 0);
+    for segment in path.segments() {
         if segment
             .coordinates
             .iter()
@@ -460,16 +496,29 @@ fn path_outline(path: &PathData) -> Result<Vec<Cubic>, String> {
                 segment.coordinates[2 * i + 1].value,
             ]
         };
+        if segment.command == b'M' {
+            if start.is_some() {
+                return Err(INVALID.into());
+            }
+            if result.len() == MAX_CONTOURS {
+                return Err(format!(
+                    "shape key paths support at most {MAX_CONTOURS} contours"
+                ));
+            }
+            last = at(0);
+            start = Some(last);
+            continue;
+        }
+        let origin = start.ok_or(INVALID)?;
+        let closed = segment.command == b'Z';
+        if !closed {
+            commands += 1;
+            if commands > MAX_SEGMENTS {
+                return Err(too_many());
+            }
+        }
         let cubic = match segment.command {
-            b'M' => {
-                start = at(0);
-                last = start;
-                continue;
-            }
-            b'Z' => {
-                closed = true;
-                line(last, start)
-            }
+            b'Z' => line(last, origin),
             b'L' => line(last, at(0)),
             b'Q' => {
                 let c = at(0);
@@ -486,16 +535,22 @@ fn path_outline(path: &PathData) -> Result<Vec<Cubic>, String> {
         };
         last = cubic[3];
         if cubic.iter().any(|&point| point != cubic[0]) {
-            result.push(cubic);
+            edges += 1;
+            if edges > MAX_SEGMENTS {
+                return Err(too_many());
+            }
+            outline.push(cubic);
+        }
+        if closed {
+            if outline.is_empty() {
+                return Err(INVALID.into());
+            }
+            result.push(std::mem::take(&mut outline));
+            start = None;
         }
     }
-    if !closed || result.is_empty() {
-        return Err("shape key paths must have one nonempty closed contour ending in Z".into());
-    }
-    if result.len() > MAX_SEGMENTS {
-        return Err(format!(
-            "shape key paths support at most {MAX_SEGMENTS} segments"
-        ));
+    if start.is_some() || result.is_empty() {
+        return Err(INVALID.into());
     }
     Ok(result)
 }

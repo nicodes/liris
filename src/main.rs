@@ -407,9 +407,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "scene.json --x 3 --scale 2 --rotate-z 90".into(),
         ),
         "export" if workspace == Workspace::Sculpt => (
-            vec![argument("output", "obj-glb-file-or-stdout", true)],
-            vec![option("format","glb|obj",false),option("if-revision","nonnegative-integer",false)],
-            "OUTPUT.obj|OUTPUT.glb|- [--format glb|obj]",
+            vec![argument("output", "obj-glb-usdz-file-or-stdout", true)],
+            vec![option("format","obj|glb|usdz",false),option("if-revision","nonnegative-integer",false)],
+            sculpt_cli::EXPORT_SYNTAX,
             "scene.json evaluated.obj".into(),
         ),
         "new" if workspace == Workspace::Docs => (vec![], vec![], "", "story.json".into()),
@@ -2281,11 +2281,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "export" if workspace == Workspace::Sculpt => {
             description["behavior"] = json!(
-                "Writes evaluated geometry as OBJ or binary glTF. Use .glb or --format glb for binary glTF. Stdout defaults to raw OBJ."
+                "Writes evaluated geometry as OBJ, binary glTF or portable USDZ. Use .glb or .usdz to select a binary format for a file, and --format glb or --format usdz for binary stdout. Stdout defaults to raw OBJ."
             );
             description["scope"] = json!(sculpt_cli::SCOPE);
             description["file_response"] = json!(["revision", "output", "bytes"]);
             description["glb"] = sculpt_cli::glb_help();
+            description["usdz"] = sculpt_cli::usdz_help();
         }
         "new" if workspace == Workspace::Docs => {
             description["behavior"] = json!(
@@ -3282,6 +3283,7 @@ fn help(workspace: Workspace) -> Value {
         help["mesh_maps"] = sculpt_cli::mesh_map_help();
         help["mesh_import"] = sculpt_cli::mesh_import_help();
         help["glb"] = sculpt_cli::glb_help();
+        help["usdz"] = sculpt_cli::usdz_help();
         help["texture_layers"] = sculpt_cli::texture_layer_help();
         help["texture_masks"] = sculpt_cli::texture_mask_help();
         help["texture_channels"] = sculpt_cli::texture_channel_help();

@@ -5,10 +5,9 @@ use serde_json::{Value, json};
 use super::{Document, EvaluatedMesh, Point, cross, normalize, sub};
 use crate::bounded_output::LimitedOutput;
 
-mod atlas;
 mod import;
 mod read;
-use atlas::Atlas;
+use super::atlas::{self, Atlas};
 pub use import::GlbPlacement;
 pub(super) use import::linear_to_srgb;
 
@@ -241,10 +240,8 @@ impl Primitive {
             normals.push(normal.map(|value| value as f32));
             let original = mesh.uvs[index as usize];
             original_uv.push(original);
-            let mapped = atlas.map_or([original[0], 1.0 - original[1]], |atlas| {
-                atlas.remap(original)
-            });
-            uv.push(mapped.map(|component| component as f32));
+            let [u, v] = atlas.map_or(original, |atlas| atlas.remap(original));
+            uv.push([u as f32, (1.0 - v) as f32]);
         }
         for triangle in &self.indices {
             let [a, b, c] = triangle.map(|index| positions[index as usize].map(f64::from));

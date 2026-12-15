@@ -1,4 +1,4 @@
-use super::super::{Document, Point, Sculpt, Uv, render::texture::Image};
+use super::{Document, Point, Sculpt, Uv, render::texture::Image};
 use crate::bounded_output::LimitedOutput;
 
 const MAX_DIMENSION: u32 = 8192;
@@ -12,11 +12,10 @@ pub(super) struct Atlas {
 }
 
 impl Atlas {
-    pub(super) fn remap(&self, [u, v]: Uv) -> Uv {
-        [
-            ((u - f64::from(self.min[0])) / f64::from(self.cells[0])).clamp(0.0, 1.0),
-            (1.0 - (v - f64::from(self.min[1])) / f64::from(self.cells[1])).clamp(0.0, 1.0),
-        ]
+    pub(super) fn remap(&self, uv: Uv) -> Uv {
+        std::array::from_fn(|axis| {
+            ((uv[axis] - f64::from(self.min[axis])) / f64::from(self.cells[axis])).clamp(0.0, 1.0)
+        })
     }
 
     pub(super) fn build(
@@ -71,7 +70,9 @@ impl Atlas {
                 .checked_mul(cell)
                 .filter(|&size| size <= MAX_DIMENSION)
                 .ok_or_else(|| {
-                    format!("GLB texture atlas for {material:?} exceeds {MAX_DIMENSION}px per side")
+                    format!(
+                        "Sculpt texture atlas for {material:?} exceeds {MAX_DIMENSION}px per side"
+                    )
                 })
         };
         let width = dimension(cells[0], cell_width)?;
@@ -80,7 +81,9 @@ impl Atlas {
         let has_channels = textures.iter().any(|slot| slot.has_scalar_channels());
         *pixels_left = pixels_left
             .checked_sub(count * (1 + u64::from(has_channels)))
-            .ok_or_else(|| format!("GLB texture atlases exceed the {MAX_PIXELS} pixel budget"))?;
+            .ok_or_else(|| {
+                format!("Sculpt texture atlases exceed the {MAX_PIXELS} pixel budget")
+            })?;
 
         let fallback_rgb = fallback.map(to_byte);
         // The output is opaque, so encode RGB instead of spending a byte per pixel on alpha.
@@ -178,7 +181,7 @@ fn encode_png(
     limit: usize,
     srgb: bool,
 ) -> Result<Vec<u8>, String> {
-    let mut out = LimitedOutput::new(limit as u64, "GLB texture PNG");
+    let mut out = LimitedOutput::new(limit as u64, "Sculpt texture PNG");
     let mut encoder = png::Encoder::new(&mut out, width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);

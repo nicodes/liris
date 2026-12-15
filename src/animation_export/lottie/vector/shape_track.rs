@@ -185,6 +185,9 @@ impl Contour {
                         ]
                     };
                     match segment.command {
+                        b'M' if !contour.vertices.is_empty() => {
+                            return Err(unsupported(layer, "compound shape tween geometry"));
+                        }
                         b'M' => contour.point(at(0), [0.0; 2]),
                         b'Z' => {}
                         command => {

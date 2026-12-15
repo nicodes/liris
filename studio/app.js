@@ -384,6 +384,7 @@ function mount() {
         <p class="muted">Exports saved geometry. Apply any transform edits you want to include.</p>
         <div class="sculpt-model-option">
           <button type="button" class="cta" id="sculpt-export-glb" data-action="sculpt-export:glb">${icon('download')}Download GLB</button>
+          <button type="button" class="cta" id="sculpt-export-usdz" data-action="sculpt-export:usdz">${icon('download')}Download USDZ</button>
           <p>Embeds saved color, roughness and metallic maps. Texture layers and masks are composited into the exported maps.</p>
         </div>
         <div class="sculpt-model-option">
@@ -7469,7 +7470,7 @@ function sampleVideoLayer(layer, draft, previewEasing = false, motionPath = true
     result[other] = videoAreaDerivedScale(videoChannelValue(result, other), first, videoChannelValue(result, axis))
   }
   const shapeDraft = previewEasing && currentVideoShapeDraft(layer)
-  const candidate = shapeDraft?.revision === doc.revision ? videoShapePayload(videoShapeDraftValues(layer, shapeDraft)) : null
+  const candidate = shapeDraft?.revision === doc.revision ? videoShapePayload(videoShapeDraftValues(layer, shapeDraft), layer) : null
   const shape = candidate || sampleVideoShape(layer, previewEasing)
   if (shape) {
     result.kind = shape.kind
@@ -8321,10 +8322,13 @@ function sampleVideoShape(layer, previewEasing = false) {
   if (!segment || segment.to !== to) {
     return a.kind === b.kind && a.kind !== 'path' ? {kind: a.kind, width, height, fill} : a
   }
-  const pointsAtTime = segment.a.map((value, i) => mix(value, segment.b[i]))
-  const commands = [`M${pointsAtTime[0]} ${pointsAtTime[1]}`]
-  for (let i = 2; i < pointsAtTime.length; i += 6) commands.push('C' + pointsAtTime.slice(i, i + 6).join(' '))
-  return {kind: 'path', width, height, fill, d: commands.join(' ') + ' Z'}
+  const d = (segment.contours ?? [segment]).map(contour => {
+    const points = contour.a.map((value, i) => mix(value, contour.b[i]))
+    const commands = [`M${points[0]} ${points[1]}`]
+    for (let i = 2; i < points.length; i += 6) commands.push('C' + points.slice(i, i + 6).join(' '))
+    return commands.join(' ') + ' Z'
+  }).join(' ')
+  return {kind: 'path', width, height, fill, d}
 }
 
 function videoShapeBase(layer) {
@@ -8369,37 +8373,48 @@ function videoShapeDraftValues(layer, draft) {
 function videoShapePathTokens(d = '') {
   if (d.length > 16384 || d.replace(pathTokens, '').replace(/[ ,\t\n\r]/g, '')) return null
   const tokens = d.match(pathTokens) ?? []
-  if (tokens[0] !== 'M' || tokens.at(-1) !== 'Z') return null
-  let commands = 0, segments = 0, i = 0, start, last
+  let contours = 0, commands = 0, edges = 0, i = 0, first, start, last
   while (i < tokens.length) {
     const cmd = tokens[i++], count = pathArity[cmd]
-    if (count === undefined || cmd === 'M' && i !== 1 || cmd === 'Z' && i !== tokens.length) return null
+    if (count === undefined || (cmd === 'M') === Boolean(start)) return null
     const points = []
     for (let n = 0; n < count; n++) {
       const point = [Number(tokens[i++]), Number(tokens[i++])]
       if (!point.every(value => Number.isFinite(value) && Math.abs(value) <= videoShapeLimit)) return null
       points.push(point)
     }
-    if (++commands > 130) return null
-    if (cmd === 'M') start = points[0]
-    else {
+    if (cmd === 'M') {
+      if (++contours > 16) return null
+      first = edges
+      start = last = points[0]
+    } else {
       if (cmd === 'Z') points.push(start)
-      if (points.some(([x, y]) => x !== last[0] || y !== last[1]) && ++segments > 128) return null
+      else if (++commands > 128) return null
+      if (points.some(([x, y]) => x !== last[0] || y !== last[1]) && ++edges > 128) return null
+      last = points.at(-1)
+      if (cmd === 'Z') {
+        if (edges === first) return null
+        start = undefined
+      }
     }
-    last = points.at(-1)
   }
-  return segments && commands >= 3 ? tokens : null
+  return contours && !start ? tokens : null
 }
 
-function videoShapePayload(shape) {
+function isCompoundVideoShape(shape) {
+  return shape.kind === 'path' && shape.d.indexOf('M', shape.d.indexOf('M') + 1) !== -1
+}
+
+function videoShapePayload(shape, layer) {
   const width = Number(shape.width), height = Number(shape.height)
   if (!Object.hasOwn(videoShapeKinds, shape.kind) || !/^#[0-9a-f]{6}$/i.test(shape.fill) ||
     ![width, height].every(validVideoShapeDimension)) return null
   const result = {kind: shape.kind, width, height, fill: shape.fill}
   if (shape.kind === 'path') {
     const tokens = videoShapePathTokens(shape.d)
-    if (!tokens) return null
-    result.d = tokens.join(' ')
+    if (!tokens || layer.fill_rule === 'evenodd' && isCompoundVideoShape(shape)) return null
+    const normalized = tokens.join(' ')
+    result.d = normalized.length <= 16384 ? normalized : shape.d
   }
   return result
 }
@@ -8416,7 +8431,7 @@ function videoShapeInspector(layer, keyframe) {
   const draft = currentVideoShapeDraft(layer), shape = videoShapeDraftValues(layer, draft)
   const saving = playback || itemLocked(layer)
   const stale = draft && draft.revision !== doc.revision
-  const valid = videoShapePayload(shape)
+  const valid = videoShapePayload(shape, layer)
   const compared = keyframe?.shape ?? (sampleVideoShape(layer) || videoShapeBase(layer))
   return `<details class="video-shape" ${videoShapeOpen ? 'open' : ''}>
     <summary>Shape tween <span id="video-shape-badge">${keyframe?.shape ? 'Keyed' : draft ? 'Draft' : ''}</span></summary>
@@ -8437,7 +8452,7 @@ function videoShapeInspector(layer, keyframe) {
         ${shape.kind === 'path' ? `<label class="video-shape-path">Path data
           <textarea id="video-shape-path" name="d" rows="3" maxlength="16384" spellcheck="false"
             aria-describedby="video-shape-path-help">${escape(shape.d ?? '')}</textarea></label>
-          <p class="muted" id="video-shape-path-help">Use one closed path in local pixels with absolute M, L, Q, C and Z commands. Changing Width or Height scales the coordinates.</p>` : ''}
+          <p class="muted" id="video-shape-path-help">Use absolute M, L, Q, C and Z commands in local pixels. Close each contour with Z. Compound paths require the Nonzero fill rule. Width and Height scale all contours.</p>` : ''}
         <div class="video-shape-source">
           <button type="button" data-action="video-shape-base">Use original shape</button>
           <button type="button" data-action="video-shape-sample">Use sampled shape</button>
@@ -8449,7 +8464,7 @@ function videoShapeInspector(layer, keyframe) {
           ${keyframe?.shape ? `<button type="button" id="video-shape-remove" data-action="video-shape-remove" ${draft ? 'disabled' : ''}>Remove shape key</button>` : ''}
         </div>
         <p class="muted" id="video-shape-preview-note" ${draft && !stale && valid ? '' : 'hidden'}>Draft preview. Playback and export use saved keys.</p>
-        <p class="video-ease-error" id="video-shape-problem" role="status" ${valid ? 'hidden' : ''}>Enter positive dimensions and valid closed path data.</p>
+        <p class="video-ease-error" id="video-shape-problem" role="status" ${valid ? 'hidden' : ''}>Check the dimensions and path data. A key can contain up to 16 closed contours and 128 segments total.</p>
       </fieldset>
       ${stale ? `<p class="muted" role="status">The project changed. Saved ${keyframe?.shape ? 'key' : 'sample'}:
         ${videoShapeKinds[compared.kind]}, ${escape(compared.width)} × ${escape(compared.height)}, ${escape(compared.fill)}.</p>
@@ -8493,7 +8508,7 @@ function rememberVideoShape(input) {
   else {
     const path = $('#video-shape-path')
     if (path && ['width', 'height'].includes(input.name) && path.value !== next.d) path.value = next.d ?? ''
-    const valid = Boolean(videoShapePayload(next))
+    const valid = Boolean(videoShapePayload(next, layer))
     const stale = draft.revision !== doc.revision
     $('#video-shape-save').disabled = !valid || stale
     $('#video-shape-discard').hidden = false
@@ -8542,7 +8557,7 @@ async function applyVideoShape(form) {
   if (!layer || revision !== doc.revision) return
   const id = videoKeyId(layer.id, videoFrame)
   const pending = currentVideoShapeDraft(layer)
-  const shape = videoShapePayload(videoShapeDraftValues(layer, pending))
+  const shape = videoShapePayload(videoShapeDraftValues(layer, pending), layer)
   if (!shape) return
   const draft = pending ?? {id: layer.id, frame: videoFrame, revision, fields: {...shape}}
   videoShapeDrafts.set(id, draft)
@@ -8570,7 +8585,8 @@ function videoHintSpan(layer) {
   const following = keys.findIndex(key => key.frame > videoFrame)
   const index = following < 0 ? keys.length - 2 : Math.max(0, following - 1)
   const from = keys[index], to = keys[index + 1]
-  return {from, to, keys, id: videoKeyId(layer.id, from.frame), hints: from.hints ?? []}
+  return {from, to, keys, id: videoKeyId(layer.id, from.frame), hints: from.hints ?? [],
+    compound: isCompoundVideoShape(from.shape) || isCompoundVideoShape(to.shape)}
 }
 
 const hintLetter = index => String.fromCharCode(97 + index)
@@ -8645,16 +8661,18 @@ function videoHintsInspector(layer) {
   const placement = selected
     ? (selected.start && selected.end ? 'Both points placed.' : selected.start ? 'Place the end point.' : selected.end ? 'Place the start point.' : 'Place both points.')
     : 'Add a hint to match points on the two outlines.'
+  const spanControl = `<label class="video-hint-segment">Span
+          <select id="video-hint-span" name="span" ${disabled ? 'disabled' : ''}>${keys.slice(0, -1).map((key, index) =>
+            `<option value="${key.frame}" ${key.frame === from.frame ? 'selected' : ''}>Frames ${key.frame} → ${keys[index + 1].frame}</option>`).join('')}</select>
+        </label>`
   return `<details class="video-shape-hints" ${videoHintsOpen ? 'open' : ''}>
     <summary>Shape hints <span>${count ? `${active}/${count} active` : ''}</span></summary>
     <form data-video-hints="${escape(layer.id)}" data-from="${from.frame}" data-to="${to.frame}"
       data-revision="${draft?.revision ?? doc.revision}" novalidate>
+      ${span.compound ? `${spanControl}<p class="muted">Shape hints require a single contour at both ends of the span.</p>` : `
       <p class="muted">Pair points on the start and end outlines to guide the tween. Points snap to the contour.</p>
       <fieldset ${disabled ? 'disabled' : ''}>
-        <label class="video-hint-segment">Span
-          <select id="video-hint-span" name="span">${keys.slice(0, -1).map((key, index) =>
-            `<option value="${key.frame}" ${key.frame === from.frame ? 'selected' : ''}>Frames ${key.frame} → ${keys[index + 1].frame}</option>`).join('')}</select>
-        </label>
+        ${spanControl}
         <div class="video-hint-previews">
           ${videoHintPreview(from, 'start', hints, choice, disabled || !selected || Boolean(draft))}
           ${videoHintPreview(to, 'end', hints, choice, disabled || !selected || Boolean(draft))}
@@ -8685,7 +8703,7 @@ function videoHintsInspector(layer) {
       ${stale ? `<p class="muted" role="status">${canReview ? 'The project changed. Review this pair before placing your coordinates.'
         : 'The keys or hints changed. Discard these coordinates to avoid moving a different point.'}</p>
         ${canReview ? '<button type="button" id="video-hint-review" data-action="video-hint-review">Review latest</button>' : ''}` : ''}
-      <p id="video-hint-error" class="video-ease-error" role="alert" hidden></p>
+      <p id="video-hint-error" class="video-ease-error" role="alert" hidden></p>`}
     </form>
   </details>`
 }
@@ -8709,6 +8727,7 @@ function rememberVideoHints(input) {
     $('#video-hint-span')?.focus({preventScroll: true})
     return true
   }
+  if (span.compound) return true
   if (input.name === 'hint' || input.name === 'side') {
     if (videoHintDrafts.has(span.id)) return true
     if (input.name === 'hint') choice.index = Number(input.value)
@@ -8750,6 +8769,7 @@ async function applyVideoHint(form, change, focus, selection) {
   const target = videoHintFormTarget(form), revision = Number(form?.dataset.revision)
   if (!target) return
   const {layer, span} = target
+  if (span.compound) return
   if (revision !== doc.revision) { say('The saved hints changed. Review the latest pair.'); videoHintFocus(focus); return }
   let failure
   form.querySelector('fieldset').disabled = true
@@ -20393,13 +20413,18 @@ function syncSculptStage() {
   syncSculptBake()
   const mesh = doc.sculpt
   $('#sculpt-model-settings').disabled = !mesh
-  for (const selector of ['#sculpt-export','#sculpt-export-glb']) $(selector).disabled = !mesh || Boolean(sculptDownload)
+  for (const [selector, label] of [
+    ['#sculpt-export', 'Wavefront OBJ'], ['#sculpt-export-glb', 'binary glTF'], ['#sculpt-export-usdz', 'USDZ'],
+  ]) {
+    const button = $(selector)
+    button.disabled = !mesh || Boolean(sculptDownload)
+    button.title = sculptDraft ? 'Export saved mesh. Unapplied transforms are excluded.' : 'Download ' + label
+  }
   const modelStatus=$('#sculpt-model-status')
   modelStatus.textContent=sculptModelMessage
   modelStatus.hidden=!sculptModelMessage
   $('#sculpt-png-settings').disabled = !mesh || !sculptGeometry || Boolean(sculptDownload)
   if ($('#sculpt-png-export').matches(':popover-open')) syncSculptPngFields()
-  $('#sculpt-export').title = sculptDraft ? 'Export saved mesh. Unapplied transforms are excluded.' : 'Download Wavefront OBJ'
   const place = $('#project-menu [data-action="sculpt-place"]')
   place.disabled = Boolean(mesh) || importing
   const ready = Boolean(mesh && sculptGeometry)
@@ -20588,9 +20613,9 @@ async function importSculptMesh(event, place) {
 }
 
 async function exportSculptModel(format) {
-  if (!doc.sculpt || sculptDownload || mode!=='sculpt' || !['obj','glb'].includes(format)) return
+  if (!doc.sculpt || sculptDownload || mode!=='sculpt' || !['obj','glb','usdz'].includes(format)) return
   const controller=new AbortController(), revision=doc.revision
-  sculptModelMessage=format==='glb'?'Preparing GLB…':'Preparing OBJ…'
+  sculptModelMessage='Preparing ' + format.toUpperCase() + '…'
   sculptDownload = controller
   sculptError = ''
   syncSculptStage()
@@ -20606,8 +20631,9 @@ async function exportSculptModel(format) {
     if (doc.revision!==revision || current && current.next.revision!==revision)
       throw Error('The project changed. Download again from the latest revision.')
     const disposition=response.headers.get('Content-Disposition') ?? ''
-    if (format==='glb' && (!blob.size || blob.type.split(';')[0]!=='model/gltf-binary' || !/^attachment\b/i.test(disposition)))
-      throw Error('Studio did not return a binary glTF file.')
+    const mediaType = {glb:'model/gltf-binary', usdz:'model/vnd.usdz+zip'}[format]
+    if (mediaType && (!blob.size || blob.type.split(';')[0]!==mediaType || !/^attachment\b/i.test(disposition)))
+      throw Error(format === 'usdz' ? 'Studio did not return a USDZ file.' : 'Studio did not return a binary glTF file.')
     const name=new RegExp('filename="([a-z0-9][a-z0-9._-]*[.]'+format+')"','i').exec(disposition)?.[1]
     saveDownload(blob,name || project.filename.replace(/\.svg$/i,'')+'.'+format)
     sculptModelMessage='Download started.'
@@ -23411,6 +23437,7 @@ function cliCommands(cli, filePath, shell) {
       command('set-mesh', '--rotate-y', '30', '--if-revision', String(doc.revision)),
       command('export', 'mesh.obj'),
       command('export', 'mesh.glb', '--if-revision', String(doc.revision)),
+      command('export', 'mesh.usdz', '--if-revision', String(doc.revision)),
       ...((() => {
         const {material, tile, texture} = sculptTextureSlot()
         if (tile == null) return []

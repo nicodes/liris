@@ -6,15 +6,16 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Blend, Document, Layer, Shape,
+    Blend, Document, Layer, Shape, SvgGeometryPaint,
     gradient::{GradientIds, SvgPaintIds},
+    png_render::RasterGrid,
     presentation, valid_layer_id,
 };
 
 struct SvgRender<'a> {
     paints: &'a SvgPaintIds,
     visible: &'a HashSet<&'a str>,
-    native: bool,
+    raster_grid: Option<RasterGrid>,
 }
 
 const MAX_GROUP_DEPTH: usize = 64;
@@ -679,7 +680,7 @@ impl Document {
         output: &mut String,
         paints: &SvgPaintIds,
         visible: &HashSet<&str>,
-        native: bool,
+        raster_grid: Option<RasterGrid>,
     ) -> Result<(), String> {
         if self.groups.is_empty() {
             for layer in self
@@ -687,7 +688,7 @@ impl Document {
                 .iter()
                 .filter(|layer| layer.visible && !layer.empty_path_text())
             {
-                layer.write_svg_rendered(output, paints, native, Matrix::IDENTITY)?;
+                layer.write_svg_rendered(output, paints, raster_grid, Matrix::IDENTITY)?;
             }
             return Ok(());
         }
@@ -696,7 +697,7 @@ impl Document {
         let render = SvgRender {
             paints,
             visible,
-            native,
+            raster_grid,
         };
         for root in hierarchy.roots(self)? {
             self.write_svg_node(
@@ -728,7 +729,7 @@ impl Document {
             Node::Layer(index) => {
                 let layer = &self.layers[index];
                 if layer.visible {
-                    layer.write_svg_rendered(output, paints, render.native, parent)?;
+                    layer.write_svg_rendered(output, paints, render.raster_grid, parent)?;
                 }
             }
             Node::Group(index) => {
@@ -769,7 +770,7 @@ impl Document {
                         ">\n  <defs><clipPath id=\"{clip_id}\" clipPathUnits=\"userSpaceOnUse\">"
                     )
                     .expect("writing to a String is infallible");
-                    mask.write_svg_geometry(output, true, paints, false, world)?;
+                    mask.write_svg_geometry(output, paints, SvgGeometryPaint::Clip, world)?;
                     output.push_str("  </clipPath></defs>\n");
                     if painted_mask.is_some() {
                         mask.write_mask_paint(output, false, &paints.gradients, world)?;
@@ -786,7 +787,7 @@ impl Document {
                 }
                 if let Some(mask) = painted_mask {
                     output.push_str("  </g>\n");
-                    if render.native && mask.uses_document_stroke() {
+                    if render.raster_grid.is_some() && mask.uses_document_stroke() {
                         mask.write_fixed_stroke(output, world, true)?;
                     } else {
                         mask.write_mask_paint(output, true, &paints.gradients, world)?;
@@ -804,18 +805,34 @@ impl Layer {
         &self,
         output: &mut String,
         paints: &SvgPaintIds,
-        native: bool,
+        raster_grid: Option<RasterGrid>,
         parent: Matrix,
     ) -> Result<(), String> {
-        if !(native && self.uses_document_stroke()) {
-            self.write_svg_geometry(output, false, paints, false, parent)?;
+        let fixed_stroke = raster_grid.is_some() && self.uses_document_stroke();
+        if let Some(fill) = raster_grid.and_then(|grid| grid.thin_rectangle(self, parent)) {
+            let _ = write!(
+                output,
+                "  <g id=\"{}\" opacity=\"{}\"",
+                self.id, self.opacity
+            );
+            self.blend.write_layer(output);
+            output.push_str(">\n");
+            fill.write_svg(output, &self.fill);
+            if fixed_stroke {
+                self.write_fixed_stroke(output, parent, false)?;
+            } else if self.stroke != "none" {
+                self.write_svg_geometry(output, paints, SvgGeometryPaint::Stroke, parent)?;
+            }
+            output.push_str("  </g>\n");
+        } else if !fixed_stroke {
+            self.write_svg_geometry(output, paints, SvgGeometryPaint::Layer, parent)?;
         } else if self.fill == "none" {
             self.write_fixed_stroke(output, parent, true)?;
         } else {
             let _ = write!(output, "  <g opacity=\"{}\"", self.opacity);
             self.blend.write_layer(output);
             output.push_str(">\n");
-            self.write_svg_geometry(output, false, paints, true, parent)?;
+            self.write_svg_geometry(output, paints, SvgGeometryPaint::Fill, parent)?;
             self.write_fixed_stroke(output, parent, false)?;
             output.push_str("  </g>\n");
         }

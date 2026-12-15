@@ -6821,7 +6821,7 @@ fn studio_shape_tween_batches_match_render_and_reject_invalid_shape_edits() {
         .assert_status(409);
     studio.post("/apply",json!({"revision":1,"changes":[remove,{
         "op":"set_key","id":"mark","frame":4,
-        "shape":{"kind":"path","width":12,"height":10,"fill":"#c86432","d":"M0 0 L2 2 Z M3 4 L5 6 Z"}
+        "shape":{"kind":"path","width":12,"height":10,"fill":"#c86432","d":"M0 0 L2 2 Z M3 4 L5 6"}
     }]})).assert_status(422);
     assert_eq!(fs::read(&studio.project).unwrap(), before);
     let vector = studio.get("/export.lottie.json?revision=1&from=1&to=3");
@@ -6886,6 +6886,47 @@ fn studio_shape_tween_batches_match_render_and_reject_invalid_shape_edits() {
         .post("/undo", json!({"revision":2}))
         .assert_status(200);
     assert_eq!(studio.get("/export.png?frame=2").body, preview.body);
+}
+
+#[test]
+fn studio_compound_shape_keys_share_prepared_contours_and_exports_with_cli() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","id":"art","kind":"rectangle","x":2,"y":2,"width":12,"height":8,"fill":"#ff0000"},
+        {"op":"set_timeline","fps":12,"frames":5},
+        {"op":"set_key","id":"art","frame":0,"shape":{"kind":"rectangle","width":12,"height":8,"fill":"#ff0000"}},
+        {"op":"set_key","id":"art","frame":4,"shape":{"kind":"path","width":12,"height":8,"fill":"#ff0000",
+            "d":"M0 0 L12 0 L12 8 L0 8 Z M2 2 L2 6 L10 6 L10 2 Z"}}
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    let span = &state["layers"][0]["shape_segments"][0];
+    assert_eq!(span["contours"].as_array().unwrap().len(), 2);
+    assert_eq!(span["from"], 0);
+    assert_eq!(span["to"], 4);
+    let preview = studio.get("/export.png?revision=1&frame=2");
+    preview.assert_status(200);
+    let pixmap = resvg::tiny_skia::Pixmap::decode_png(&preview.body).unwrap();
+    assert_eq!(pixmap.pixel(4, 5).unwrap().alpha(), 255);
+    assert_eq!(pixmap.pixel(8, 5).unwrap().alpha(), 0);
+    let cli = workspace
+        .liris()
+        .args(["video", "render", "main.json", "-", "--frame", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, preview.body);
+    let vector = studio.get("/export.lottie.json?revision=1");
+    vector.assert_status(422);
+    assert!(String::from_utf8_lossy(&vector.body).contains("use frames mode"));
+    studio
+        .get("/export.lottie.json?revision=1&lottie_mode=frames")
+        .assert_status(200);
 }
 
 #[test]
@@ -8671,7 +8712,7 @@ fn studio_slide_pdf_matches_cli_and_guards_notes_exports() {
 }
 
 #[test]
-fn studio_sculpt_glb_matches_pinned_cli_binary_export() {
+fn studio_sculpt_binary_mesh_exports_match_pinned_cli() {
     let workspace = Workspace::new();
     fs::write(
         workspace.0.join("tri.obj"),
@@ -8689,35 +8730,42 @@ fn studio_sculpt_glb_matches_pinned_cli_binary_export() {
         String::from_utf8_lossy(&created.stderr)
     );
     let studio = workspace.serve(&["main.json", "--title", "Mesh Study"]);
-    let response = studio.get("/export.glb?revision=0");
-    response.assert_status(200);
-    assert!(response.headers.contains("content-type: model/gltf-binary"));
-    assert!(response.headers.contains("mesh-study.glb"));
-    let cli = workspace
-        .liris()
-        .args([
-            "sculpt",
-            "export",
-            "main.json",
-            "-",
-            "--format",
-            "glb",
-            "--if-revision",
-            "0",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        cli.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cli.stderr)
-    );
-    assert_eq!(response.body, cli.stdout);
-    studio.get("/export.glb?revision=1").assert_status(409);
-    studio.get("/export.glb").assert_status(400);
-    studio
-        .get("/export.glb?revision=0&format=obj")
-        .assert_status(400);
+    for (format, media) in [("glb", "model/gltf-binary"), ("usdz", "model/vnd.usdz+zip")] {
+        let path = format!("/export.{format}");
+        let pinned = format!("{path}?revision=0");
+        let response = studio.get(&pinned);
+        response.assert_status(200);
+        assert!(response.headers.contains(&format!("content-type: {media}")));
+        assert!(response.headers.contains(&format!("mesh-study.{format}")));
+        let cli = workspace
+            .liris()
+            .args([
+                "sculpt",
+                "export",
+                "main.json",
+                "-",
+                "--format",
+                format,
+                "--if-revision",
+                "0",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(response.body, cli.stdout);
+        studio.get(&format!("{path}?revision=1")).assert_status(409);
+        studio.get(&path).assert_status(400);
+        studio
+            .get(&format!("{pinned}&format=obj"))
+            .assert_status(400);
+        studio
+            .get(&format!("{pinned}&revision=0"))
+            .assert_status(400);
+    }
     studio.get("/export.obj?revision=0").assert_status(200);
     assert_eq!(studio.get("/state").json()["revision"], 0);
 }

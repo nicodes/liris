@@ -119,7 +119,7 @@ pub use sculpt::{
     SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, SCULPT_TEXTURE_MAX_COUNT,
     SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_LAYERS, SCULPT_TEXTURE_MAX_PIXELS,
     SCULPT_TEXTURE_MAX_TILE, SculptBakeMap, SculptBakeOptions, SculptMeshMap, SculptRenderOptions,
-    TexturePlacement, is_valid_sculpt_material_name,
+    TexturePlacement, USDZ_MAX_BYTES, is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 use timeline::saved_tracks::{AddTrack, SavedTracks, SetTrack};
@@ -1607,7 +1607,7 @@ impl Document {
     fn svg_viewport(
         &self,
         id: Option<&str>,
-        native_assets: Option<&mut raster::NativeRasterAssets>,
+        native: Option<png_render::NativeSvg<'_>>,
     ) -> Result<String, String> {
         self.validate()?;
         let boards = self.artboards();
@@ -1629,12 +1629,24 @@ impl Document {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"{x} {y} {width} {height}\">\n",
         );
         let visible = self.svg_visible_nodes()?;
-        let native = native_assets.is_some();
+        let (raster_grid, native_assets) = match native {
+            Some(native) => (
+                Some(png_render::RasterGrid::new(
+                    *x,
+                    *y,
+                    native.scale,
+                    native.width,
+                    native.height,
+                )),
+                Some(native.assets),
+            ),
+            None => (None, None),
+        };
         let paints = SvgPaintIds {
             rasters: self.write_raster_defs(&mut output, &visible, native_assets)?,
             gradients: self.write_gradient_defs(&mut output, &visible),
         };
-        self.write_svg_layers(&mut output, &paints, &visible, native)?;
+        self.write_svg_layers(&mut output, &paints, &visible, raster_grid)?;
         output.push_str("</svg>\n");
         Ok(output)
     }
@@ -2521,33 +2533,36 @@ impl Layer {
     fn write_svg_geometry(
         &self,
         output: &mut String,
-        clip: bool,
         paints: &SvgPaintIds,
-        fill_pass: bool,
+        paint: SvgGeometryPaint,
         parent: Matrix,
     ) -> Result<(), String> {
         if matches!(self.kind, Shape::Raster) {
             self.write_raster_svg(output, &paints.rasters);
             return Ok(());
         }
+        let id = if paint == SvgGeometryPaint::Stroke {
+            String::new()
+        } else {
+            format!(" id=\"{}\"", self.id)
+        };
         let geometry = match self.kind {
             Shape::Rectangle => format!(
-                "rect id=\"{}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
-                self.id, self.x, self.y, self.width, self.height
+                "rect{id} x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
+                self.x, self.y, self.width, self.height
             ),
             Shape::Ellipse => {
                 let rx = self.width / 2.0;
                 let ry = self.height / 2.0;
                 format!(
-                    "ellipse id=\"{}\" cx=\"{}\" cy=\"{}\" rx=\"{rx}\" ry=\"{ry}\"",
-                    self.id,
+                    "ellipse{id} cx=\"{}\" cy=\"{}\" rx=\"{rx}\" ry=\"{ry}\"",
                     self.x + rx,
                     self.y + ry
                 )
             }
             Shape::Path => {
                 let d = self.d.as_ref().expect("validated path data").as_str();
-                format!("path id=\"{}\" d=\"{d}\"", self.id)
+                format!("path{id} d=\"{d}\"")
             }
             Shape::Raster => unreachable!(),
         };
@@ -2574,7 +2589,7 @@ impl Layer {
             output.push('"');
         }
         presentation::write_name(self.name.as_deref(), output);
-        if clip {
+        if paint == SvgGeometryPaint::Clip {
             self.blend.write_mask_metadata(output);
             if self.uses_document_stroke() {
                 output.push_str(" vector-effect=\"non-scaling-stroke\"");
@@ -2585,18 +2600,22 @@ impl Layer {
             output.push_str("/>\n");
             return Ok(());
         }
-        if !fill_pass {
+        if paint == SvgGeometryPaint::Layer {
             self.blend.write_layer(output);
         }
-        self.write_svg_fill(output, &paints.gradients);
-        if !fill_pass {
+        if paint == SvgGeometryPaint::Stroke {
+            output.push_str(" fill=\"none\"");
+        } else {
+            self.write_svg_fill(output, &paints.gradients);
+        }
+        if paint == SvgGeometryPaint::Layer {
             write!(output, " opacity=\"{}\"", self.opacity)
                 .expect("writing to a String is infallible");
         }
         if matches!(self.fill_rule, FillRule::Evenodd) {
             output.push_str(" fill-rule=\"evenodd\"");
         }
-        if !fill_pass && self.stroke != "none" {
+        if paint != SvgGeometryPaint::Fill && self.stroke != "none" {
             let stroke = self.resolved_stroke(parent)?;
             write!(
                 output,
@@ -2609,6 +2628,14 @@ impl Layer {
         writeln!(output, "/>").expect("writing to a String is infallible");
         Ok(())
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SvgGeometryPaint {
+    Layer,
+    Clip,
+    Fill,
+    Stroke,
 }
 
 #[cfg(test)]

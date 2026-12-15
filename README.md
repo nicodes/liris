@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6118cb7d546286dc9daf130944ba93e280173ea5ded6053f3a845b81b7cf6135 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4b285ed6aa8c6bee98305ec616a7704ba4a86d89b284323d2c9a4c80c5ba0463 -->
 
 # Liris
 
@@ -518,6 +518,8 @@ liris canvas render lake.json print.png --board main --background '#ffffff'
 
 In Draw and Canvas, open the arrow next to **Export SVG**. In Photo, choose **Export image** and then **Export PNG**. Set the scale and background, check the dimensions and download the active artboard. In the CLI use `-` as the destination to write PNG bytes to standard output. A file destination must be new. Omit `--board` to render the first artboard.
 
+A solid rectangle that stays aligned to the pixel axes can be thinner than one output pixel. Its fill opacity accounts for how much of each pixel it covers. The original vector dimensions are preserved.
+
 The scaled raster can have up to 9,000,000 pixels, with neither dimension exceeding 16,384 pixels. The estimated raster surface budget is 128 MiB including isolated groups and masks. For hue, saturation, color and luminosity blends, extra compositing passes can cover up to 36 million pixels per frame, counting clipping separately. Encoded output is limited to 32 MiB. Use `liris draw describe render` to inspect the limits.
 
 ## Render a JPEG
@@ -896,9 +898,21 @@ liris draw remove-key morph.json badge --frame 8 --property shape
 
 A shape key sets `kind`, positive `width` and `height`, and a six-digit solid `fill`. Position, opacity, stroke and transforms remain independent. The default motion pivot follows the sampled size. Before the first shape key and after the last, the nearest shape holds. Removing the shape channel keeps other values on that frame.
 
-For `"kind":"path"`, include `"d":"M32 0 L64 20 L32 40 L0 20 Z"` or another single closed contour in local pixels. Use absolute M, L, Q, C and Z commands, up to 128 segments and 16 KiB. Supply coordinates at the desired size in CLI and batch edits. Studio scales the coordinates when you resize a path in the shape inspector. Mixed outlines use cubic curves. The engine pairs their starting points and subdivides curves to match the segment counts. Inspect `shape_segments` for the derived pairs. A complex outline can fold during a transition.
+For `"kind":"path"`, include `"d":"M32 0 L64 20 L32 40 L0 20 Z"` or another closed path in local pixels. Use absolute M, L, Q, C and Z commands. Each path can have up to 16 closed contours, 128 segments in total and 16 KiB of path data. Supply coordinates at the desired size in CLI and batch edits. Studio scales the coordinates when you resize a path in the shape inspector. Mixed outlines use cubic curves. The engine pairs their starting points and subdivides curves to match the segment counts. Inspect `shape_segments` for the derived pairs. A complex outline can fold during a transition.
 
-Raster layers, gradients and editable text cannot receive shape keys. A clip with no base fill stays unpainted. Set its fill explicitly in Draw to show the keyed colors behind its contents. Editable Lottie export preserves the changing outline and solid fill.
+Start each contour with M and close it with Z. For holes, reverse the direction of the inner contour and use the nonzero fill rule. Liris pairs contours from largest to smallest by enclosed area, using their order in the path to break ties. Unpaired contours grow from a point or shrink away. This example animates a hole opening inside a rectangle.
+
+```sh
+liris draw new opening.json --width 160 --height 112
+liris draw create opening.json rectangle tile --x 20 --y 20 --width 100 --height 70 --fill '#4055cc'
+liris video set-timeline opening.json --frames 9 --fps 12
+liris draw set-key opening.json tile --frame 0 --shape '{"kind":"rectangle","width":100,"height":70,"fill":"#4055cc"}'
+liris draw set-key opening.json tile --frame 8 --shape '{"kind":"path","width":100,"height":70,"fill":"#4055cc","d":"M0 0 L100 0 L100 70 L0 70 Z M20 10 L20 55 L80 55 L80 10 Z"}'
+liris video render opening.json opening-animation.png --format apng
+liris video render opening.json opening-lottie.json --format lottie --lottie-mode frames
+```
+
+Raster layers, gradients and editable text cannot receive shape keys. A clip with no base fill stays unpainted. Set its fill explicitly in Draw to show the keyed colors behind its contents. Single-contour shapes support shape hints and editable Lottie export. For compound shape keys, use **Rendered frames** or `--lottie-mode frames`.
 
 ### Guide a tween with shape hints
 
@@ -1019,7 +1033,7 @@ Use a `.json` destination or `-` for JSON on standard output. Frame numbers are 
 
 Vector mode keeps rectangles, ellipses and paths editable, including solid fills, linear gradients and circular radial gradients. It preserves nested groups, group opacity and animated clips made from one unpainted rectangle, ellipse or single-contour path with a nonzero fill rule. Motion includes position, opacity, rotation, scale and pivot. Liris samples animated properties at the original frame rate. Playback between frames can differ from the original curves.
 
-Shape tweens export as editable paths, including animated clips. When the number of vertices changes, Liris splits curves to give each pose the same number of points. Playback holds at changes of contour direction or starting point that could twist the shape between source frames. Shape animation allows up to 65,536 sampled vertices per layer and 130,000 across artwork. Animated masks share a separate limit of 65,536. Shorten the range or choose **Rendered frames** if the animation exceeds these limits.
+Single-contour shape tweens export as editable paths, including animated clips. When the number of vertices changes, Liris splits curves to give each pose the same number of points. Playback holds at changes of contour direction or starting point that could twist the shape between source frames. Shape animation allows up to 65,536 sampled vertices per layer and 130,000 across artwork. Animated masks share a separate limit of 65,536. Shorten the range or choose **Rendered frames** if the animation exceeds these limits.
 
 Convert editable text to outlines first. Use rendered frames for raster layers, painted or compound clips, even-odd path clips, repeated or reflected gradients, elliptical radial gradients, unsupported transforms and non-normal blending. Liris reports unsupported artwork instead of automatically changing modes.
 
@@ -1556,18 +1570,19 @@ Each stroke updates one tile. Use `create_texture` and `paint_texture` in an `ap
 
 ### Share a painted model
 
-Choose **Sculpt → Model → Download GLB** to save the transformed mesh and its material maps together. Apply any pending transform edits first. Choose **Download OBJ** for geometry and material names alone.
+Choose **Sculpt → Model → Download GLB** or **Download USDZ** to save the transformed mesh and its material maps together. Apply any pending transform edits first. Choose **Download OBJ** for geometry and material names alone.
 
 ```sh
 liris sculpt export stripe.json painted.glb --if-revision 3
 liris sculpt export stripe.json - --format glb > streamed.glb
+liris sculpt export stripe.json painted.usdz --if-revision 3
 ```
 
-A `.glb` filename selects binary glTF 2.0. Standard output defaults to OBJ. File export refuses to replace an existing file.
+A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz` selects a self-contained USD package with a USDA scene, Y-up geometry in meters and embedded textures. Open the exported package in a USD viewer. Liris imports OBJ and GLB. Standard output defaults to OBJ. File export refuses to replace an existing file.
 
-GLB packs the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. Viewers can blend adjacent tile edges during filtering. The output includes base color, any saved roughness and metallic maps, positions, normals, triangle indices and texture coordinates. It does not carry project history or editable strokes.
+Both formats pack the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. Viewers can blend adjacent tile edges during filtering. The output includes base color, any saved roughness and metallic maps, positions, normals, triangle indices and texture coordinates. Keep the original project for editable strokes, assigned normal and occlusion maps, and history.
 
-Each atlas is limited to 8,192 pixels per side, with 16,777,216 pixels total across atlases and 32 MiB for the whole GLB. Widely separated UV tiles can exceed these limits. If the coordinates lose precision and a triangle collapses at export, move the model closer to the origin or use OBJ.
+Each atlas is limited to 8,192 pixels per side, with 16,777,216 pixels total across atlases and 32 MiB for each exported file. Widely separated UV tiles can exceed these limits. If the coordinates lose precision and a triangle collapses at export, move the model closer to the origin or use OBJ.
 
 ### Open a binary glTF model
 

@@ -18596,3 +18596,44 @@ fn docs_slide_images_zip_uses_requested_order_and_guards_destinations() {
     assert!(!workspace.0.join("bad.zip").exists());
     assert_eq!(fs::read(path).unwrap(), initial);
 }
+
+#[test]
+fn sculpt_usdz_export_discovers_format_and_protects_destinations() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(workspace.0.join("tri.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "tri.obj"]);
+    sculpt(&["set-mesh", PROJECT, "--x", "2"]);
+    let describe = sculpt(&["describe", "export"]);
+    assert_eq!(describe["usdz"]["media_type"], "model/vnd.usdz+zip");
+    assert!(describe["syntax"].as_str().unwrap().contains("OUTPUT.usdz"));
+    let result = sculpt(&["export", PROJECT, "model.USDZ", "--if-revision", "1"]);
+    let bytes = fs::read(workspace.0.join("model.USDZ")).unwrap();
+    assert_eq!(result["revision"], 1);
+    assert_eq!(result["format"], "usdz");
+    assert_eq!(result["bytes"], bytes.len());
+    assert_eq!(&bytes[..4], b"PK\x03\x04");
+    let stdout = workspace
+        .workspace_command("sculpt", &["export", PROJECT, "-", "--format", "usdz"])
+        .output()
+        .unwrap();
+    assert!(
+        stdout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout.stderr)
+    );
+    assert_eq!(stdout.stdout, bytes);
+
+    for args in [
+        vec!["export", PROJECT, "model.USDZ"],
+        vec!["export", PROJECT, "stale.usdz", "--if-revision", "0"],
+        vec!["export", PROJECT, "conflict.usdz", "--format", "glb"],
+        vec!["export", PROJECT, "conflict.obj", "--format", "usdz"],
+    ] {
+        workspace.workspace_fails("sculpt", &args);
+    }
+    assert_eq!(fs::read(workspace.0.join("model.USDZ")).unwrap(), bytes);
+    for name in ["stale.usdz", "conflict.usdz", "conflict.obj"] {
+        assert!(!workspace.0.join(name).exists());
+    }
+}

@@ -1538,6 +1538,7 @@ impl Studio {
                 .map_err(render_error)?
                 .into_bytes(),
             MeshOutput::Glb => snapshot.document.export_glb().map_err(render_error)?,
+            MeshOutput::Usdz => snapshot.document.export_usdz().map_err(render_error)?,
             MeshOutput::Json => {
                 let mesh = snapshot.document.mesh_json().map_err(render_error)?;
                 serde_json::to_vec(&mesh).map_err(|_| {
@@ -1552,6 +1553,7 @@ impl Studio {
         let (media, extension) = match output {
             MeshOutput::Obj => (OBJ, ".obj"),
             MeshOutput::Glb => (crate::sculpt_cli::GLB_MEDIA_TYPE, ".glb"),
+            MeshOutput::Usdz => (crate::sculpt_cli::USDZ_MEDIA_TYPE, ".usdz"),
             MeshOutput::Json => return Ok(response(StatusCode::OK, JSON, body)),
         };
         attachment(
@@ -3506,6 +3508,7 @@ enum MeshOutput {
     Json,
     Obj,
     Glb,
+    Usdz,
 }
 
 struct SlottedBody {
@@ -4379,6 +4382,7 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 "mesh.json" => Some(MeshOutput::Json),
                 "export.obj" => Some(MeshOutput::Obj),
                 "export.glb" => Some(MeshOutput::Glb),
+                "export.usdz" => Some(MeshOutput::Usdz),
                 _ => None,
             } {
                 let revision = required_revision(parts.uri.query(), "Mesh read")?;

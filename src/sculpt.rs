@@ -14,6 +14,7 @@ pub use bake::{
     SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE, SCULPT_BAKE_RAY_BUDGET,
     SculptBakeMap, SculptBakeOptions,
 };
+mod atlas;
 mod glb;
 mod mesh_map;
 pub use mesh_map::{
@@ -23,6 +24,8 @@ pub use mesh_map::{
 mod obj;
 pub use glb::{GLB_MAX_BYTES, GlbPlacement};
 mod render;
+mod usdz;
+pub use usdz::USDZ_MAX_BYTES;
 pub(crate) mod texture;
 pub use render::{SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, SculptRenderOptions};
 use texture::Texture;

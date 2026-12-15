@@ -10,6 +10,13 @@ const MAX_HINT_WORK: usize = 32_768;
 const ARC_STEPS: usize = 32;
 const POSITION_EPSILON: f64 = 1e-10;
 
+fn require_single_contours(a: &ShapeKey, b: &ShapeKey) -> Result<(), String> {
+    if a.is_compound() || b.is_compound() {
+        return Err("shape hints require single-contour shapes at both endpoints".into());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Hint {
@@ -78,6 +85,7 @@ impl Document {
             .iter()
             .find_map(|key| key.shape.as_ref())
             .ok_or("shape hints require a following shape key")?;
+        require_single_contours(a, b)?;
         let snap = |shape: &ShapeKey, point| {
             let outline = Outline::new(contour(shape, false))?;
             Ok::<_, String>(outline.nearest(point)?.point)
@@ -312,6 +320,7 @@ pub(super) fn correspondence(
     b: &ShapeKey,
     hints: &[Hint],
 ) -> Result<Option<Pair>, String> {
+    require_single_contours(a, b)?;
     let first = contour(a, false);
     let mut second = contour(b, false);
     if area(&first) * area(&second) < 0.0 {

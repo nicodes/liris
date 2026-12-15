@@ -180,6 +180,19 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes an embedded USDZ export without replacing an existing file.
+    pub fn write_usdz(&self, path: &Path) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_usdz()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a Sculpt OBJ export without replacing an existing file.
     pub fn write_obj(&self, path: &Path) -> Result<usize, ProjectError> {
         let obj = self

@@ -65,7 +65,7 @@ pub(super) const TRANSFORM_OPTIONS: &[(&str, &str)] = &[
     ("rotate-z", "rotate_z"),
 ];
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_mesh","x":3,"scale":2,"rotate_z":90}]"#;
-pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Use embedded PNG textures for base color. GLB interchange supports evaluated geometry, material groups, and embedded base-color, roughness, and metallic textures.";
+pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Use embedded PNG textures for base color. GLB interchange supports evaluated geometry, material groups, and embedded base-color, roughness, and metallic textures. USDZ exports the same mesh and maps in an editable USD scene.";
 
 #[derive(Clone, Copy)]
 pub(crate) enum MeshInput {
@@ -202,6 +202,10 @@ pub(super) fn set_mesh(args: &[String]) -> Result<Value> {
 }
 
 pub(super) const GLB_MEDIA_TYPE: &str = "model/gltf-binary";
+pub(super) const USDZ_MEDIA_TYPE: &str = "model/vnd.usdz+zip";
+const EXPORT_FORMATS: &[&str] = &["obj", "glb", "usdz"];
+pub(super) const EXPORT_SYNTAX: &str =
+    "OUTPUT.obj|OUTPUT.glb|OUTPUT.usdz|- [--format obj|glb|usdz] [--if-revision N]";
 
 pub(super) fn glb_help() -> Value {
     json!({
@@ -215,24 +219,37 @@ pub(super) fn glb_help() -> Value {
     })
 }
 
+pub(super) fn usdz_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/export.usdz?revision=N",
+        "media_type":USDZ_MEDIA_TYPE,
+        "maximum_output_bytes":liris::USDZ_MAX_BYTES,
+        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":16_777_216,"includes_all_maps":true},
+        "file_response":["revision","output","bytes","format"],
+        "scope":"Exports a portable USDZ with a USDA root layer, evaluated Y-up mesh geometry, indexed triangles, normals, UVs, material bindings, and embedded PNG atlas textures. Base color is opaque. Optional roughness and metallic are sampled from green and blue channels of a linear PNG. Assigned normal and occlusion maps are omitted.",
+        "formats":"A .usdz filename selects USDZ. Use --format usdz with - for USDZ on stdout. Existing destinations are protected."
+    })
+}
+
 pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     let (target, explicit) = match args {
         [target] => (target, None),
         [target, flag, format]
-            if flag == "--format" && matches!(format.as_str(), "glb" | "obj") =>
+            if flag == "--format" && EXPORT_FORMATS.contains(&format.as_str()) =>
         {
             (target, Some(format.as_str()))
         }
         _ => {
-            return Err(
-                "Expected OUTPUT.obj, OUTPUT.glb or - with optional --format glb|obj".into(),
-            );
+            return Err(format!(
+                "Expected liris sculpt export PROJECT {EXPORT_SYNTAX}"
+            ));
         }
     };
     let path = Path::new(target);
     let known_extension = path.extension().and_then(|ext| {
-        ["obj", "glb"]
-            .into_iter()
+        EXPORT_FORMATS
+            .iter()
+            .copied()
             .find(|format| ext.eq_ignore_ascii_case(format))
     });
     if explicit
@@ -241,23 +258,23 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     {
         return Err("--format conflicts with the output extension".into());
     }
-    let glb = explicit.or(known_extension) == Some("glb");
+    let format = explicit.or(known_extension).unwrap_or("obj");
     if target == "-" {
-        return if glb {
-            crate::write_binary_stdout(&snapshot.document.export_glb()?)
-        } else {
-            crate::write_binary_stdout(snapshot.document.export_obj()?.as_bytes())
+        return match format {
+            "glb" => crate::write_binary_stdout(&snapshot.document.export_glb()?),
+            "usdz" => crate::write_binary_stdout(&snapshot.document.export_usdz()?),
+            _ => crate::write_binary_stdout(snapshot.document.export_obj()?.as_bytes()),
         };
     }
-    let bytes = if glb {
-        snapshot.write_glb(path)
-    } else {
-        snapshot.write_obj(path)
+    let bytes = match format {
+        "glb" => snapshot.write_glb(path),
+        "usdz" => snapshot.write_usdz(path),
+        _ => snapshot.write_obj(path),
     }
     .map_err(|error| error.to_string())?;
     let mut result = json!({"revision":snapshot.revision,"output":target,"bytes":bytes});
-    if glb {
-        result["format"] = json!("glb");
+    if format != "obj" {
+        result["format"] = json!(format);
     }
     Ok(Some(result))
 }
