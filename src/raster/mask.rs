@@ -36,6 +36,16 @@ pub(crate) enum MaskOrigin {
 }
 
 impl RasterMask {
+    pub(super) fn from_asset(asset: String, enabled: bool) -> Self {
+        Self {
+            asset,
+            enabled,
+            density: 1.0,
+            feather: 0.0,
+            feather_cache: Default::default(),
+        }
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         if !(0.0..=1.0).contains(&self.density) {
             return Err("raster mask density must be from 0 to 1".into());

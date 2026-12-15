@@ -132,6 +132,8 @@ fn repair_rejects_invalid_and_unbounded_edits_atomically() {
         json!({"op":"repair","id":"image","points":[]}),
         json!({"op":"repair","id":"image","points":[[72,32]],"source":[21,5]}),
         json!({"op":"repair","id":"image","points":[[72,32]],"pressure":null}),
+        json!({"op":"repair","id":"image","points":[[72,32]],"method":null}),
+        json!({"op":"repair","id":"image","points":[[72,32]],"method":"unknown"}),
         json!({"op":"repair","id":"image","points":[[50,32]],"size":5000}),
     ] {
         assert!(doc.edit(&[repair(), invalid]).is_err());
@@ -147,6 +149,125 @@ fn repair_rejects_invalid_and_unbounded_edits_atomically() {
     };
     assert!(work.charge(4).is_err());
     assert_eq!(batch, MAX_RASTER_EDIT_PIXELS - 3);
+}
+
+#[test]
+fn repair_methods_preserve_default_and_produce_distinct_local_results() {
+    let (doc, _) = surface(
+        |x, y| gray(112 + ((x * 2377 + y * 1897 + x * y * 173) % 71) as u8),
+        spot,
+        gray(18),
+    );
+    let original = read(&doc);
+    let run = |method: &str| {
+        let mut result = doc.clone();
+        let mut command = repair();
+        if !method.is_empty() {
+            command["method"] = json!(method);
+        }
+        result.edit(&[command]).unwrap();
+        read(&result)
+    };
+    let content_aware = run("content-aware");
+    assert_eq!(content_aware, run(""));
+    let proximity = run("proximity");
+    let texture = run("texture");
+    assert_ne!(content_aware, proximity);
+    assert_ne!(texture, proximity);
+    assert_eq!(texture, run("texture"));
+    for image in [&content_aware, &proximity, &texture] {
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let i = (y * WIDTH + x) * 4;
+                if spot(x, y) {
+                    assert!(
+                        image[i] > 90,
+                        "residual blemish at ({x}, {y}): {}",
+                        image[i]
+                    );
+                } else if !(59..85).contains(&x) || !(19..45).contains(&y) {
+                    assert_eq!(&image[i..i + 4], &original[i..i + 4]);
+                }
+            }
+        }
+    }
+    let values = (29..35).flat_map(|y| (69..75).map(move |x| (y * WIDTH + x) * 4));
+    let (lo, hi) = values.fold((u8::MAX, u8::MIN), |(lo, hi), i| {
+        (lo.min(texture[i]), hi.max(texture[i]))
+    });
+    assert!(hi - lo >= 24, "texture lost contrast: {lo}–{hi}");
+}
+
+#[test]
+fn alternative_repairs_respect_opacity_and_image_edges() {
+    for method in ["proximity", "texture"] {
+        let (mut doc, clean) = surface(|_, _| gray(168), |x, y| x < 5 && y < 5, gray(36));
+        let mut change = json!({"op":"repair","id":"image","method":method,"points":[[3,3]],"size":18,"opacity":0.5});
+        doc.edit(&[change.clone()]).unwrap();
+        assert_eq!(&read(&doc)[..4], &gray(102), "{method}");
+        doc.edit(&[json!({"op":"adjust","id":"image","adjustment":{"kind":"reset"}})])
+            .unwrap();
+        change["opacity"] = json!(1);
+        doc.edit(&[change]).unwrap();
+        assert_eq!(read(&doc), clean, "{method}");
+        let (mut alpha, _) = surface(|_, _| [125, 50, 165, 120], spot, [220, 180, 30, 160]);
+        let mut change = repair();
+        change["method"] = json!(method);
+        alpha.edit(&[change]).unwrap();
+        let i = (32 * WIDTH + 72) * 4;
+        assert_eq!(&read(&alpha)[i..i + 4], &[164, 104, 109, 205]);
+        let mut tiny = Document::new_photo(5.0, 5.0, "#a0a0a0", "image").unwrap();
+        let before = tiny.inspect();
+        assert!(
+            tiny.edit(&[
+                json!({"op":"repair","id":"image","method":method,"points":[[2,2]],"size":30})
+            ])
+            .is_err()
+        );
+        assert_eq!(tiny.inspect(), before);
+    }
+}
+
+#[test]
+fn proximity_matches_a_single_dab_and_uses_shared_structure_for_a_drag() {
+    let (doc, _) = surface(
+        |x, _| gray(if x < 48 { 65 } else { 195 }),
+        |x, y| (x as f64 + 0.5 - 48.0).hypot(y as f64 + 0.5 - 32.0) < 3.0,
+        gray(18),
+    );
+    let mut stroke = json!({"op":"repair","id":"image","size":18,"points":[[48,32],[54,32]]});
+    let mut shared = doc.clone();
+    shared.edit(&[stroke.clone()]).unwrap();
+    stroke["method"] = json!("proximity");
+    let mut proximity = doc.clone();
+    proximity.edit(&[stroke.clone()]).unwrap();
+    assert_eq!(read(&proximity), read(&shared));
+    stroke["spacing"] = json!(1);
+    let mut spaced = doc;
+    spaced.edit(&[stroke]).unwrap();
+    let center = read(&spaced)[(32 * WIDTH + 48) * 4];
+    assert!(
+        (95..180).contains(&center),
+        "single-dab edge value {center}"
+    );
+}
+
+#[test]
+fn all_repairs_preserve_repeating_detail_across_a_drag() {
+    let (doc, clean) = surface(
+        |x, y| gray(if (x / 3 + y / 3) % 2 == 0 { 85 } else { 195 }),
+        |x, y| (36..62).contains(&x) && (30..34).contains(&y),
+        gray(15),
+    );
+    for method in ["content-aware", "proximity", "texture"] {
+        let mut fixed = doc.clone();
+        fixed
+            .edit(&[json!({
+                "op":"repair","id":"image","method":method,"points":[[36,32],[62,32]],"size":12
+            })])
+            .unwrap();
+        assert_eq!(read(&fixed), clean, "{method}");
+    }
 }
 
 #[test]

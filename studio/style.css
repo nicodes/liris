@@ -2627,3 +2627,12 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #slides-images-panel .slides-pdf-checks label{display:flex;align-items:center;gap:5px}
 #slides-images-status{margin:0;overflow-wrap:anywhere}
 #slides-images-panel .slides-pdf-fields{display:grid;gap:6px;grid-template-columns:minmax(0,1.6fr) minmax(70px,1fr)}
+
+.skip-controls{position:absolute;height:0;padding:0;border:0;z-index:20}
+.skip-controls button{position:fixed;top:8px;left:8px;background:var(--surface);border:1px solid var(--accent)}
+.skip-controls button:not(:focus){clip-path:inset(50%);width:1px;height:1px;padding:0;overflow:hidden}
+:is(select,textarea,summary,[tabindex]):focus-visible{outline:2px solid var(--accent,#ad9aff);outline-offset:1px}
+:is(#stage,#audio-stage,#docs-stage,#sculpt-stage,#inspector,#layers):focus-visible{outline-offset:-3px}
+#project-list-status{font-size:11px;color:var(--muted);margin:.45rem}
+.layer-geometry fieldset{min-width:0;margin:0;padding:0;border:0}
+.layer-geometry [data-geometry-error]{margin-top:8px;color:#ffadad}

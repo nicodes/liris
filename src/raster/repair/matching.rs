@@ -30,6 +30,11 @@ pub(super) struct Patch {
 }
 
 impl Patch {
+    pub(super) fn sample(self, repair: &Repair<'_>, point: Point) -> Option<Color> {
+        let source = shift(point, self.shift);
+        (repair.inside(source) && repair.coverage(source) == 0.0).then(|| repair.color(source))
+    }
+
     pub(super) fn color(self, repair: &Repair<'_>, point: Point) -> Color {
         let original = repair.color(shift(point, self.shift));
         std::array::from_fn(|i| original[i] + self.bias[i])
@@ -37,6 +42,50 @@ impl Patch {
 }
 
 impl Repair<'_> {
+    pub(super) fn find_proximity_patch(
+        &self,
+        tile: Region,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Patch>, String> {
+        let ring = Region {
+            min: [(tile.min[0] - 4).max(0), (tile.min[1] - 4).max(0)],
+            max: [
+                (tile.max[0] + 4).min(self.size[0]),
+                (tile.max[1] + 4).min(self.size[1]),
+            ],
+        };
+        let context = self.context(ring, work)?;
+        if context.len() < 4 {
+            return Ok(None);
+        }
+        let mut best = None::<(f64, Patch)>;
+        // Compare discrete nearby neighborhoods so the result is not
+        // sensitive to single-pixel changes in the brush bounds.
+        for y in -6..=6 {
+            for x in -6..=6 {
+                let delta = [x * 10, y * 10];
+                let translated = ring.shifted(delta);
+                if translated.min.into_iter().any(|v| v < 0)
+                    || translated
+                        .max
+                        .into_iter()
+                        .zip(self.size)
+                        .any(|(v, limit)| v > limit)
+                {
+                    continue;
+                }
+                if let Some(patch) = self.match_patch(tile, delta, &context, work)? {
+                    let distance = f64::from(x * x + y * y);
+                    let score = patch.score + 2.0 * distance;
+                    if best.is_none_or(|(old, _)| score < old) {
+                        best = Some((score, patch));
+                    }
+                }
+            }
+        }
+        Ok(best.map(|(_, patch)| patch))
+    }
+
     pub(super) fn find_patch(
         &self,
         tile: Region,

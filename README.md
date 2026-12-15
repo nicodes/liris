@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4b285ed6aa8c6bee98305ec616a7704ba4a86d89b284323d2c9a4c80c5ba0463 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 18a2dcb0997da6fbf8fa7438d05b0a5f70da56174a8ca3ff060ca347182c41ce -->
 
 # Liris
 
@@ -21,8 +21,10 @@ liris draw select lake.json sun
 liris draw selection lake.json
 liris draw set lake.json @selection --fill '#f6b942'
 liris draw inspect lake.json
-liris draw export lake.json lake.svg
+liris draw export lake.json lake.svg --if-revision 5
 ```
+
+To work alongside another editor, use the `revision` returned by `inspect` or the last successful edit. Append `--if-revision N` to a project read, export or edit to require that snapshot. The example creates five revisions before exporting. If the saved revision has changed, the CLI reports a conflict before writing output. Inspect the latest state before retrying. A long export uses the snapshot it read at the start.
 
 Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use `liris draw help` for commands and options.
 
@@ -34,11 +36,13 @@ Run `liris studio lake.json` after creating the example project. Open the URL in
 
 Use **CLI setup** in Studio to copy shell commands for the active file. An external agent can use the same file while Studio is open. Studio polls for saved revisions and checks the revision before writing an edit. If another editor saved first, review the updated file and retry the change.
 
+Use Tab to reach the project menu or the workspace switcher. From Draw, press R for a rectangle or E for an ellipse, then Enter to place it in the center. Use the skip links to reach the layers or the inspector. In **Geometry**, enter dimensions or a position and choose **Apply**. An edit to several fields saves in one step. If another process changes the project, compare the saved values and choose **Review latest** before applying your draft. Press Escape to close the narrow inspector. Use Ctrl+Z to undo and Ctrl+Shift+Z to redo, or Command on macOS. Text fields keep their ordinary editing shortcuts.
+
 Open the workspace menu in the top left and choose **Canvas** to add or reframe an artboard. Choose **Draw** to edit shapes or **Photo** to work with images. Switching workspaces keeps the same project and artboard. The address bar records the active view. The exported SVG uses that artboard.
 
 Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.
 
-The project menu can create drawings, import SVG, JPEG, PNG, ORA, WAV, BWF, AIFF, FLAC or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
+The project menu can create drawings, import SVG, JPEG, PNG, ORA, PSD, PSB, WAV, BWF, AIFF, FLAC or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
 
 ## Import an SVG
 
@@ -648,6 +652,25 @@ Use `--filter best` for the saved Favorites filter. Leave out both selectors to 
 
 The slides contain editable PowerPoint pictures of the developed photos. They leave out original RAW files and existing project slides. Use a new `.pptx` path or `-` for standard output. Export leaves the project unchanged. The Docs text slide importer cannot reopen picture slides.
 
+## Edit PSD and PSB layers
+
+In Photo choose **Open image** and select a PSD or PSB. Open **Export image** and choose **Download PSD** or **Download PSB** to share the edited layers and a merged preview. Keep your Liris project for undo history.
+
+```sh
+liris photo new mist.json --width 240 --height 180 --background '#244155'
+liris photo add-layer mist.json fog
+liris photo paint mist.json fog --points '[[48,115],[120,95],[190,102]]' --size 36 --color '#bad3da'
+liris photo add-mask mist.json fog --from alpha
+liris photo export mist.json mist.psd --if-revision 3
+liris photo import mist-reopened.json mist.psd
+liris photo inspect mist-reopened.json
+liris photo export mist-reopened.json - --format psb | liris photo import mist-copy.json - --format psb
+```
+
+Both formats support 8-bit RGB raster layers, alpha, Raw or PackBits compression, signed whole-pixel offsets, names, compatible blend modes, opacity, visibility, full edit locks and simple pixel masks. Use one whole-pixel artboard at the origin. Files are limited to 32 MiB, with up to 128 layers and 16 million layer and mask pixels in total. PSB uses the same Liris limits as PSD.
+
+Groups, effects, clipped layers, editable text, vector artwork, embedded color profiles, live adjustments, resized or rotated layers, and masks with density or feather cannot be represented by this workflow. For a flat copy, use **Export PNG**.
+
 ## Exchange layered images with OpenRaster
 
 In Photo, choose **Open image** to open a layered `.ora` file in a new project. To save the latest project revision as ORA, choose **Export image** and then **Download ORA**. Use **Export PNG** in the same menu for a flattened image.
@@ -734,6 +757,8 @@ liris photo paint sample.json image --points '[[60,48],[80,48]]' --size 5 --colo
 liris photo repair sample.json image --points '[[60,48],[80,48]]' --size 14 --if-revision 1
 liris photo render sample.json repaired-surface.png
 ```
+
+In brush settings, choose **Content aware** to follow surrounding detail, **Proximity match** for a nearby patch or **Create texture** to rebuild detail from local samples. A proximity stroke with multiple dabs follows the same edges as Content aware. Use `--method content-aware`, `--method proximity` or `--method texture` from the CLI, or set `"method"` in an edit batch. Omitting the option chooses Content aware.
 
 Spot repair uses surrounding pixels on that image. It works best on small marks with clean texture nearby. Check edges and fine details after the repair. Undo the stroke and try **Heal** to choose a sample yourself if the result looks wrong. Keep enough clean pixels around each mark. The brush can follow a consistent row or column of pixels, or look for matching patches up to 64 pixels away. The repair area and its border must fit 524,288 pixels. Each stroke allows up to 12 million search steps within the shared batch limit. Use a smaller brush or shorter strokes if a repair exceeds those limits.
 

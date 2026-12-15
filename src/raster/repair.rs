@@ -7,16 +7,31 @@ use super::{
 };
 
 mod matching;
+mod variants;
 
 const MAX_SEARCH_WORK: u64 = 12_000_000;
 const TILE: usize = 32;
 const FULL_PATCH: usize = 56;
+
+/// Spot repair methods accepted by the CLI and batch edits.
+pub const PHOTO_REPAIR_METHODS: [&str; 3] = ["content-aware", "proximity", "texture"];
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum RepairMethod {
+    #[default]
+    ContentAware,
+    Proximity,
+    Texture,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RepairStroke {
     pub(crate) id: String,
     points: Vec<BrushPoint>,
+    #[serde(default)]
+    method: RepairMethod,
     #[serde(flatten)]
     settings: DabSettings,
 }
@@ -55,7 +70,13 @@ impl Document {
             used: 0,
             batch: processed_pixels,
         };
-        if repair.fill(&mut output, stroke.settings.opacity, &mut budget)? {
+        let changed = repair.fill_with_method(
+            stroke.method,
+            &mut output,
+            stroke.settings.opacity,
+            &mut budget,
+        )?;
+        if changed {
             drop(pixels);
             drop(mask);
             let image = encode_image(raster.width, raster.height, output)?;
@@ -72,6 +93,10 @@ struct Work<'a> {
 }
 
 impl Work<'_> {
+    fn remaining(&self) -> usize {
+        (MAX_SEARCH_WORK - self.used).min(MAX_RASTER_EDIT_PIXELS - *self.batch) as usize
+    }
+
     fn charge(&mut self, count: usize) -> Result<(), String> {
         let count = count as u64;
         if self.used + count > MAX_SEARCH_WORK || *self.batch + count > MAX_RASTER_EDIT_PIXELS {

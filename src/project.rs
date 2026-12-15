@@ -47,6 +47,23 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Writes an editable Photoshop document without replacing an existing file.
+    pub fn write_photoshop(
+        &self,
+        path: &Path,
+        format: crate::PhotoshopFormat,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_photoshop(format)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes an OpenRaster export without replacing an existing file.
     pub fn write_ora(&self, path: &Path) -> Result<usize, ProjectError> {
         if optional_metadata(path)?.is_some() {

@@ -446,6 +446,56 @@ fn persists_native_edits_and_rejects_stale_concurrent_requests() {
 }
 
 #[test]
+fn studio_geometry_batch_keeps_selection_and_undoes_position_and_size_together() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"create","kind":"rectangle","id":"shape","x":2,"y":3,"width":5,"height":7},
+                {"op":"select","id":"shape"}
+            ]}),
+        )
+        .assert_status(200);
+
+    let geometry = |revision, width| {
+        studio.post(
+            "/apply",
+            json!({"revision":revision,"changes":[
+                {"op":"move","id":"shape","x":10,"y":11},
+                {"op":"set","id":"shape","width":width,"height":17}
+            ]}),
+        )
+    };
+    let assert_geometry = |revision, x, y, width, height| {
+        let state = studio.get("/state").json();
+        assert_eq!(state["revision"], revision);
+        assert_eq!(state["selection"], "shape");
+        let layer = &state["layers"][0];
+        assert_eq!(layer["x"].as_f64(), Some(f64::from(x)));
+        assert_eq!(layer["y"].as_f64(), Some(f64::from(y)));
+        assert_eq!(layer["width"].as_f64(), Some(f64::from(width)));
+        assert_eq!(layer["height"].as_f64(), Some(f64::from(height)));
+    };
+
+    geometry(0, 19).assert_status(409);
+    geometry(1, -1).assert_status(422);
+    assert_geometry(1, 2, 3, 5, 7);
+    geometry(1, 19).assert_status(200);
+    assert_geometry(2, 10, 11, 19, 17);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_geometry(3, 2, 3, 5, 7);
+    studio
+        .post("/redo", json!({"revision":3}))
+        .assert_status(200);
+    assert_geometry(4, 10, 11, 19, 17);
+}
+
+#[test]
 fn checks_request_authority_origin_body_size_and_routes() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -2817,6 +2867,72 @@ fn studio_layer_names_and_blends_match_cli_and_fail_atomically() {
         .post("/redo", json!({"revision":3}))
         .assert_status(200);
     assert_eq!(studio.get("/export.png").body, exported.body);
+}
+
+#[test]
+fn studio_photoshop_upload_and_download_preserve_layers_and_guard_revisions() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let photo = |args: &[&str]| {
+        let output = workspace.liris().arg("photo").args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    photo(&[
+        "new",
+        "source.json",
+        "--width",
+        "33",
+        "--height",
+        "13",
+        "--background",
+        "#305161",
+    ]);
+    photo(&["add-mask", "source.json", "image"]);
+    photo(&["set", "source.json", "image", "--name", "Paper 雪"]);
+    let studio = workspace.serve(&["main.json"]);
+    let media = "image/vnd.adobe.photoshop";
+    for (format, version) in [("psd", 1), ("psb", 2)] {
+        let bytes = photo(&["export", "source.json", "-", "--format", format]);
+        let upload = |path: &str, content_type: &str| {
+            studio.raw(&format!(
+            "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {content_type}\r\nX-Liris-Filename: Night%20Sky.{format}\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, bytes.len(),
+        ), &bytes)
+        };
+        upload(&format!("/import-{format}?unexpected=1"), media).assert_status(400);
+        upload(&format!("/import-{format}"), "image/png").assert_status(400);
+        let imported = upload(&format!("/import-{format}"), media);
+        imported.assert_status(201);
+        let info = imported.json();
+        assert_eq!(info["name"], "Night Sky");
+        let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+        let state = studio.get(&format!("{prefix}/state")).json();
+        assert_eq!(state["revision"], 0);
+        assert_eq!(state["layers"][0]["name"], "Paper 雪");
+        assert_eq!(state["layers"][0]["raster"]["mask"]["enabled"], true);
+        studio
+            .get(&format!("{prefix}/export.{format}?revision=5"))
+            .assert_status(409);
+        studio
+            .get(&format!("{prefix}/export.{format}"))
+            .assert_status(400);
+        let download = studio.get(&format!("{prefix}/export.{format}?revision=0"));
+        download.assert_status(200);
+        assert!(download.headers.contains(&format!("content-type: {media}")));
+        assert!(
+            download
+                .headers
+                .contains(&format!("filename=\"night-sky.{format}\""))
+        );
+        assert!(download.headers.contains("x-content-type-options: nosniff"));
+        assert_eq!(&download.body[..6], &[b'8', b'B', b'P', b'S', 0, version]);
+        assert_eq!(download.body, bytes);
+    }
 }
 
 #[test]
@@ -6251,7 +6367,7 @@ fn studio_repair_import_and_edit_match_cli_and_reject_invalid_batches() {
     };
     let before = studio.get(&format!("{url}state")).json();
     let before_bytes = fs::read(project).unwrap();
-    let edit = json!({"op":"repair","id":"@selection","points":[[20.5,20.5]],"size":12});
+    let edit = json!({"op":"repair","id":"@selection","method":"texture","points":[[20.5,20.5]],"size":12});
     apply(1, json!([edit])).assert_status(409);
     apply(
         0,
@@ -6283,6 +6399,8 @@ fn studio_repair_import_and_edit_match_cli_and_reject_invalid_batches() {
             "@selection",
             "--points",
             "[[20.5,20.5]]",
+            "--method",
+            "texture",
             "--size",
             "12",
             "--if-revision",

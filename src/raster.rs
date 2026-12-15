@@ -3,6 +3,7 @@ pub use mask::MASK_FEATHER_MAX;
 pub(crate) use mask::MaskOrigin;
 use mask::RasterMask;
 mod repair;
+pub use repair::PHOTO_REPAIR_METHODS;
 pub(crate) use repair::RepairStroke;
 
 use std::{
@@ -27,6 +28,7 @@ use crate::{
 mod adjust;
 mod brush;
 mod catalog;
+mod heal_solver;
 pub(crate) use catalog::LocalExposure;
 pub(crate) use catalog::{
     AddPhoto, PhotoImportWork, PhotoLibrary, PlacePhoto, SavePhotoFilter, SetPhoto,
@@ -125,7 +127,7 @@ pub(super) struct Raster {
         deserialize_with = "super::present",
         skip_serializing_if = "Option::is_none"
     )]
-    original: Option<String>,
+    pub(super) original: Option<String>,
     pub(super) width: u32,
     pub(super) height: u32,
     #[serde(
@@ -320,6 +322,43 @@ impl Assets {
             return Err("OpenRaster exceeds the embedded PNG asset budget".into());
         }
         Ok(raster)
+    }
+
+    pub(super) fn add_layer_pixels(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        mask: Option<(Vec<u8>, bool)>,
+    ) -> Result<Raster, String> {
+        validate_dimensions(width, height)?;
+        let image = encode_image(width, height, rgba)?;
+        let asset = digest(&image.png);
+        self.insert(asset.clone(), image);
+        let mask = if let Some((alpha, enabled)) = mask {
+            let pixels = alpha
+                .into_iter()
+                .flat_map(|value| [255, 255, 255, value])
+                .collect();
+            let image = encode_image(width, height, pixels)?;
+            let asset = digest(&image.png);
+            self.insert(asset.clone(), image);
+            Some(RasterMask::from_asset(asset, enabled))
+        } else {
+            None
+        };
+        if !self.within_limits() || self.field_bytes() > super::MAX_FILE_BYTES as usize {
+            return Err("Photoshop image exceeds the embedded PNG asset budget".into());
+        }
+        Ok(Raster {
+            asset,
+            original: None,
+            mask,
+            sequence: None,
+            sampled_frame: None,
+            width,
+            height,
+        })
     }
 
     pub(super) fn image(&self, asset: &str) -> Option<&Image> {
@@ -590,7 +629,7 @@ pub(crate) fn png_is_opaque(bytes: &[u8]) -> Result<bool, String> {
     Ok(true)
 }
 
-fn decode_rgba(bytes: &[u8], stored: bool) -> Result<(u32, u32, Vec<u8>), String> {
+pub(super) fn decode_rgba(bytes: &[u8], stored: bool) -> Result<(u32, u32, Vec<u8>), String> {
     decode_pixels(open_png(bytes, stored)?)
 }
 

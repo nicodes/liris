@@ -651,6 +651,7 @@ pub(super) struct HealMask {
     pub(super) width: usize,
     pub(super) height: usize,
     pub(super) cover: Vec<f32>,
+    pub(super) dab_count: usize,
 }
 
 impl DabSettings {
@@ -672,6 +673,7 @@ impl DabSettings {
         let source_bottom = source_top + source_size[1] as isize;
         let (mut left, mut top, mut right, mut bottom) =
             (source_right, source_bottom, source_left, source_top);
+        let mut dab_count = 0;
         for dab in &dabs {
             if dab.radius == 0.0 || dab.opacity == 0.0 {
                 continue;
@@ -686,6 +688,7 @@ impl DabSettings {
                 top = top.min(y_min);
                 right = right.max(x_max);
                 bottom = bottom.max(y_max);
+                dab_count += 1;
             }
         }
         if left >= right
@@ -717,6 +720,7 @@ impl DabSettings {
             width,
             height,
             cover,
+            dab_count,
         }))
     }
 }

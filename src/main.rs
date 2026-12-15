@@ -408,7 +408,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "export" if workspace == Workspace::Sculpt => (
             vec![argument("output", "obj-glb-usdz-file-or-stdout", true)],
-            vec![option("format","obj|glb|usdz",false),option("if-revision","nonnegative-integer",false)],
+            vec![option("format","obj|glb|usdz",false)],
             sculpt_cli::EXPORT_SYNTAX,
             "scene.json evaluated.obj".into(),
         ),
@@ -827,12 +827,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "sound.json mix.wav --start 3600 --end 12000".into(),
         ),
         "import" if workspace == Workspace::Photo => (
-            vec![argument("source", "png-jpeg-or-ora-file-or-stdin", true)],
+            vec![argument("source", "png-jpeg-ora-psd-or-psb-file-or-stdin", true)],
             vec![
                 json!({"name":"--id","type":"new-layer-id","required":false,"default":photo::DEFAULT_ID,"formats":["png","jpeg","jpg"]}),
-                json!({"name":"--format","type":"enum","values":["png","jpeg","jpg","ora"],"required":false}),
+                json!({"name":"--format","type":"enum","values":["png","jpeg","jpg","ora","psd","psb"],"required":false}),
             ],
-            "INPUT.png|INPUT.jpg|INPUT.jpeg|INPUT.ora|- [--format png|jpeg|jpg|ora] [--id ID]",
+            "INPUT.png|INPUT.jpg|INPUT.jpeg|INPUT.ora|INPUT.psd|INPUT.psb|- [--format png|jpeg|jpg|ora|psd|psb] [--id ID]",
             "drawing.json scan.png --id scan".into(),
         ),
         "place" => (
@@ -1044,7 +1044,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "repair" => (
             vec![argument("id", "raster-layer-id", true)],
             photo::stamp_options(verb),
-            "ID --points JSON [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
+            "ID --points JSON [--method content-aware|proximity|texture] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
             "drawing.json image-1 --points '[[20.5,20.5]]' --size 12".into(),
         ),
         "clone" | "heal" => (
@@ -1615,15 +1615,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "export" if workspace == Workspace::Photo => (
             vec![argument(
                 "output",
-                "svg-or-ora-file-directory-or-stdout",
+                "svg-ora-psd-or-psb-file-directory-or-stdout",
                 true,
             )],
             vec![
                 option("board", "board-id", false),
                 option("range", "one-based-board-range", false),
-                json!({"name":"--format","type":"enum","values":["svg","ora"],"required":false}),
+                json!({"name":"--format","type":"enum","values":["svg","ora","psd","psb"],"required":false}),
             ],
-            "OUTPUT.svg|- [--board ID] or DIRECTORY --range 1-3,5, optionally --format svg, or OUTPUT.ora|- [--format ora]",
+            "OUTPUT.svg|- [--board ID] or DIRECTORY --range 1-3,5, optionally --format svg, or OUTPUT.ora|OUTPUT.psd|OUTPUT.psb|- [--format ora|psd|psb]",
             "drawing.json drawing.svg".into(),
         ),
         "export" => (
@@ -1740,29 +1740,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         positionals.push(argument("file", "project-file", true));
     }
     positionals.extend(arguments);
-    if !standalone_font
-        && !matches!(
-            verb,
-            "new"
-                | "import"
-                | "selection"
-                | "inspect"
-                | "colors"
-                | "bounds"
-                | "points"
-                | "export"
-                | "export-texture"
-                | "mesh"
-                | "render"
-                | "sample"
-                | "bounce"
-                | "boards"
-                | "read-range"
-                | "midi-info"
-                | "describe"
-                | "help"
-        )
-    {
+    if !standalone_font && !matches!(verb, "new" | "import" | "midi-info" | "describe" | "help") {
         options.push(option("if-revision", "nonnegative-integer", false));
     }
     let example = format!("liris {namespace} {verb} {example}");
@@ -2028,9 +2006,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     "maximum_output_bytes":ORA_MAX_BYTES,
                     "file_response":["revision","output","format","bytes"]
                 });
+                description["photoshop"] = json!({
+                    "scope":photo::PHOTOSHOP_SCOPE,
+                    "maximum_output_bytes":liris::PHOTOSHOP_MAX_BYTES,
+                    "behavior":"Case-insensitive .psd and .psb suffixes select the document version. Use --format psd or --format psb for binary stdout. All layered file outputs refuse existing destinations.",
+                    "file_response":["revision","output","format","bytes"]
+                });
                 description["examples"].as_array_mut().unwrap().extend([
                     json!("liris photo export drawing.json drawing.ora"),
                     json!("liris photo export drawing.json - --format ora"),
+                    json!("liris photo export drawing.json drawing.psd"),
+                    json!("liris photo export drawing.json - --format psb"),
                 ]);
             }
         }
@@ -2163,6 +2149,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["behavior"] = json!(photo::REPAIR_BEHAVIOR);
             description["coordinates"] = json!(photo::PAINT_COORDINATES);
             description["batch_example"] = json!([photo::repair_example()]);
+            description["methods"] = photo::repair_methods();
         }
         "clone" | "heal" => {
             description["exactly_one_of"] = json!(["--source", "--offset"]);
@@ -2654,7 +2641,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             });
             description["behavior"] = if verb == "import" {
                 json!(
-                    "Creates a revision-zero project from PNG, JPEG, or layered OpenRaster. Recognizes case-insensitive .jpg, .jpeg, and .ora suffixes. Stdin defaults to PNG. Use --format jpeg or --format ora for those stdin formats. The destination must be new."
+                    "Creates a revision-zero project from PNG, JPEG, OpenRaster, PSD or PSB. Filename suffixes are case-insensitive. Stdin defaults to PNG. Use --format to select a different stdin format. The destination must be new."
                 )
             } else {
                 json!(
@@ -2664,9 +2651,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             if verb == "import" {
                 description["openraster"] =
                     json!({"scope":photo::ORA_SCOPE,"maximum_input_bytes":ORA_MAX_BYTES});
+                description["photoshop"] = json!({
+                    "scope":photo::PHOTOSHOP_SCOPE,"maximum_input_bytes":liris::PHOTOSHOP_MAX_BYTES,
+                    "maximum_width": PNG_MAX_DIMENSION,"maximum_height":PNG_MAX_DIMENSION,
+                    "maximum_pixels_per_layer":PNG_MAX_PIXELS
+                });
                 description["examples"].as_array_mut().unwrap().extend([
                     json!("liris photo import drawing.json drawing.ora"),
                     json!("liris photo import drawing.json - --format ora"),
+                    json!("liris photo import drawing.json drawing.psd"),
+                    json!("liris photo import drawing.json - --format psb"),
                 ]);
             }
         }
@@ -3193,6 +3187,7 @@ fn help(workspace: Workspace) -> Value {
         "studio": studio::help(),
         "usage":format!("liris {namespace} VERB FILE [arguments] or liris {namespace} describe VERB"),
         "draw_aliases": ["vector"],
+        "revision_guard":"Use --if-revision N on a saved project to reject stale reads, exports and edits. A guarded export reads one snapshot and checks its revision before writing output.",
         "commands": command_help(workspace),
         "raster_options":"Use render for PNG or JPEG snapshots of individual artboards. See render --help for scales, backgrounds, quality, and size limits.",
         "board_options":"Use liris canvas boards to list stable artboard IDs and dimensions, and fit-board to fit a viewport to artwork. Artboard dimensions can be fractional. Draw, Canvas, Photo, and Video export one artboard by ID or a range by ordinal.",
@@ -3331,7 +3326,7 @@ fn help(workspace: Workspace) -> Value {
             help["photo_xmp"] = photo::sidecar::help();
             help["photo_slides"] = photo::slides::help();
             help["image_options"] = json!(
-                "Import opens a new project from PNG, JPEG or OpenRaster. Place adds an embedded PNG or JPEG. Export writes SVG or layered OpenRaster. Use describe import and describe export for formats and scope."
+                "Import opens a new project from PNG, JPEG, OpenRaster, PSD or PSB. Place adds an embedded PNG or JPEG. Export writes SVG or layered OpenRaster, PSD or PSB. Use describe import and describe export for formats and scope."
             );
             help["layer_mask"] = photo::mask_help();
             help["paint_options"] = json!(
@@ -4002,6 +3997,123 @@ fn render_animation(
     }
     Ok(Some(result))
 }
+fn read_snapshot(
+    workspace: Workspace,
+    op: &str,
+    args: &[String],
+    snapshot: Snapshot,
+) -> Result<Option<Value>> {
+    let revision = snapshot.revision;
+    if op == "read-range" {
+        return docs_cli::read_range(&snapshot, args).map(Some);
+    }
+    if op == "bounce" {
+        return if workspace == Workspace::Video {
+            video::bounce(&snapshot, args)
+        } else {
+            audio::bounce(&snapshot, args)
+        };
+    }
+    if op == "mesh" {
+        if !args.is_empty() {
+            return Err("Expected liris sculpt mesh PROJECT".into());
+        }
+        return snapshot.document.mesh_json().map(Some);
+    }
+    if op == "export" {
+        return match workspace {
+            Workspace::Sculpt => sculpt_cli::export(&snapshot, args),
+            Workspace::Docs => docs_cli::export(&snapshot, args),
+            Workspace::Photo => photo::export(&snapshot, args),
+            _ => canvas::export(&snapshot, args),
+        };
+    }
+    if op == "export-texture" {
+        return sculpt_cli::export_texture(&snapshot, args);
+    }
+    if op == "render" {
+        if workspace == Workspace::Sculpt {
+            return sculpt_cli::render(&snapshot, args);
+        }
+        return render_image(workspace, snapshot, args);
+    }
+    if op == "sample" {
+        let [flag, value] = args else {
+            return Err(format!(
+                "Expected liris {} sample PROJECT --frame N",
+                workspace.name()
+            ));
+        };
+        if flag != "--frame" {
+            return Err(format!("Unknown sample option {flag}"));
+        }
+        let frame = video::frame_number(value)?;
+        let mut sample = snapshot.document.sample_frame(frame)?;
+        sample["frame"] = json!(frame);
+        sample["revision"] = json!(revision);
+        return Ok(Some(sample));
+    }
+    if op == "boards" {
+        if !args.is_empty() {
+            return Err("Expected liris canvas boards PROJECT".into());
+        }
+        return Ok(Some(
+            json!({"revision":revision,"boards":snapshot.document.artboards()}),
+        ));
+    }
+    if op == "bounds" {
+        let [id] = args else {
+            return Err(format!(
+                "Expected liris {} bounds PROJECT ID",
+                workspace.name()
+            ));
+        };
+        let mut info = json!(snapshot.document.bounds(id)?);
+        info["revision"] = json!(revision);
+        return Ok(Some(info));
+    }
+    let document = snapshot.document.inspect();
+    match (op, args) {
+        ("colors", []) => Ok(Some(canvas::colors(&snapshot))),
+        ("inspect", []) => {
+            let mut info = document;
+            info["revision"] = json!(revision);
+            Ok(Some(info))
+        }
+        ("inspect", [_]) if workspace == Workspace::Sculpt => {
+            Err("Expected liris sculpt inspect PROJECT".into())
+        }
+        ("inspect", [id]) if workspace == Workspace::Docs => {
+            let paragraph = find_entry(&document["docs"]["paragraphs"], id)
+                .ok_or_else(|| format!("Unknown paragraph {id}"))?;
+            Ok(Some(paragraph.clone()))
+        }
+        ("inspect", [id]) if workspace == Workspace::Audio => {
+            let clip = find_entry(&document["audio"]["clips"], id)
+                .ok_or_else(|| format!("Unknown clip {id}"))?;
+            Ok(Some(clip.clone()))
+        }
+        ("inspect", [id]) => {
+            let id = resolve(&document, id)?;
+            let entry = find_entry(&document["layers"], id)
+                .or_else(|| find_entry(&document["groups"], id))
+                .ok_or_else(|| format!("Unknown layer or group {id}"))?;
+            Ok(Some(entry.clone()))
+        }
+        ("points", [id]) => {
+            let points = snapshot.document.points(resolve(&document, id)?)?;
+            Ok(Some(json!({"revision": revision, "points": points})))
+        }
+        ("selection", []) => Ok(Some(match document["selection"].as_str() {
+            Some(id) => find_entry(&document["layers"], id)
+                .cloned()
+                .ok_or_else(|| format!("Unknown layer {id}"))?,
+            None => Value::Null,
+        })),
+        _ => Err(format!("Invalid arguments for {op}")),
+    }
+}
+
 fn run() -> Result<Option<Value>> {
     let mut input = env::args().skip(1).collect::<Vec<_>>();
     if input.first().is_some_and(|arg| arg == "studio") {
@@ -4273,62 +4385,57 @@ fn run() -> Result<Option<Value>> {
         input.drain(i..i + 2);
     }
     let args = &input[..];
-    let merge_read = matches!(op.as_str(), "preview-merge" | "merge");
-    let revisioned_read = merge_read
-        || (workspace == Workspace::Sculpt && op == "export")
-        || matches!(
-            op.as_str(),
-            "export-prototype"
-                | "export-colors"
-                | "export-texture-mask"
-                | "export-texture-channel"
-                | "bake"
-                | "onion"
-                | "export-mesh-map"
-                | "preview-colors"
-                | "slides"
-                | "export-slides"
-                | "preview-slides"
-                | "render-slide"
-                | "read-chart"
-                | "read-table"
-                | "read-pivot"
-                | "font-collections"
-                | "photos"
-                | "preview-development"
-                | "export-photo"
-                | "preview-xmp"
-                | "export-xmp"
-                | "export-chart"
-                | "preview-outline"
-                | "preview"
-                | "preview-edit"
-                | "lanes"
-                | "export-otio"
-                | "export-fcpxml"
-                | "export-midi"
-                | "export-stems"
-        );
-    let read_only = revisioned_read
-        || matches!(
-            op.as_str(),
-            "selection"
-                | "colors"
-                | "inspect"
-                | "bounds"
-                | "points"
-                | "export"
-                | "export-texture"
-                | "mesh"
-                | "render"
-                | "sample"
-                | "bounce"
-                | "boards"
-                | "read-range"
-        );
+    let read_only = matches!(
+        op.as_str(),
+        "preview-merge"
+            | "merge"
+            | "export-prototype"
+            | "export-colors"
+            | "export-texture-mask"
+            | "export-texture-channel"
+            | "bake"
+            | "onion"
+            | "export-mesh-map"
+            | "preview-colors"
+            | "slides"
+            | "export-slides"
+            | "preview-slides"
+            | "render-slide"
+            | "read-chart"
+            | "read-table"
+            | "read-pivot"
+            | "font-collections"
+            | "photos"
+            | "preview-development"
+            | "export-photo"
+            | "preview-xmp"
+            | "export-xmp"
+            | "export-chart"
+            | "preview-outline"
+            | "preview"
+            | "preview-edit"
+            | "lanes"
+            | "export-otio"
+            | "export-fcpxml"
+            | "export-midi"
+            | "export-stems"
+            | "selection"
+            | "colors"
+            | "inspect"
+            | "bounds"
+            | "points"
+            | "export"
+            | "export-texture"
+            | "mesh"
+            | "render"
+            | "sample"
+            | "bounce"
+            | "boards"
+            | "read-range"
+    );
     let creates_project = matches!(op.as_str(), "new" | "import");
-    if expected.is_some() && ((read_only && !revisioned_read) || creates_project) {
-        return Err("Revision checks apply to edits only".into());
+    if expected.is_some() && creates_project {
+        return Err("Revision checks require an existing project".into());
     }
     if creates_project {
         let document = if op == "new" && workspace == Workspace::Docs {
@@ -4372,165 +4479,57 @@ fn run() -> Result<Option<Value>> {
     if read_only {
         let snapshot = project.read().map_err(|e| e.to_string())?;
         let revision = snapshot.revision;
-        if revisioned_read {
-            if let Some(expected) = expected
-                && expected != revision
-            {
-                return Err(liris::ProjectError::Conflict {
-                    current_revision: revision,
-                }
-                .to_string());
+        // Check the same immutable snapshot that supplies the result. A second
+        // file read could race a concurrent edit before the export starts.
+        if let Some(expected) = expected
+            && expected != revision
+        {
+            return Err(liris::ProjectError::Conflict {
+                current_revision: revision,
             }
-            return match op.as_str() {
-                "export" => sculpt_cli::export(&snapshot, args),
-                "bake" => sculpt_cli::bake(&snapshot, args),
-                "onion" => video::onion::render(&snapshot, args),
-                "export-mesh-map" => sculpt_cli::export_mesh_map(&snapshot, args),
-                "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
-                "preview" => canvas::prototype_args(&snapshot, args).map(Some),
-                "export-prototype" => canvas::export_prototype(&snapshot, args),
-                "export-colors" => canvas::export_colors(&snapshot, args),
-                "export-texture-mask" | "export-texture-channel" => {
-                    sculpt_cli::export_texture_scalar(&snapshot, &op, args)
-                }
-                "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
-                "slides" => docs_cli::slides(&snapshot, args).map(Some),
-                "preview-development" => photo::development::preview(&snapshot, args),
-                "export-photo" => photo::development::export(&snapshot, args),
-                "preview-slides" if workspace == Workspace::Photo => {
-                    photo::slides::preview(&snapshot, args)
-                }
-                "export-slides" if workspace == Workspace::Photo => {
-                    photo::slides::export(&snapshot, args)
-                }
-                "preview-xmp" => photo::sidecar::preview(&snapshot, args),
-                "export-xmp" => photo::sidecar::export(&snapshot, args),
-                "photos" => photo::library::read(&snapshot, args).map(Some),
-                "font-collections" => fonts_cli::collections(&snapshot, args).map(Some),
-                "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),
-                "read-table" => docs_cli::table::read(&snapshot, args).map(Some),
-                "read-chart" => docs_cli::chart::read(&snapshot, args).map(Some),
-                "export-chart" => docs_cli::chart::export(&snapshot, args),
-                "export-slides" => docs_cli::export_slides(&snapshot, args),
-                "render-slide" => docs_cli::render_slide(&snapshot, args),
-                "preview-outline" => docs_cli::outline_preview_args(&snapshot, args).map(Some),
-                "export-otio" => video::InterchangeFormat::Otio.export(&snapshot, args),
-                "export-fcpxml" => video::InterchangeFormat::Fcpxml.export(&snapshot, args),
-                "export-midi" => BeatExport::Midi.export(&snapshot, args),
-                "export-stems" => BeatExport::Stems.export(&snapshot, args),
-                "lanes" if args.is_empty() => video::lanes(&snapshot).map(Some),
-                "lanes" => Err("Expected liris video lanes PROJECT [--if-revision N]".into()),
-                "preview-merge" => docs_cli::preview_merge(&snapshot, args).map(Some),
-                _ => docs_cli::merge(&snapshot, args),
-            };
+            .to_string());
         }
-        if op == "read-range" {
-            return docs_cli::read_range(&snapshot, args).map(Some);
-        }
-        if op == "bounce" {
-            return if workspace == Workspace::Video {
-                video::bounce(&snapshot, args)
-            } else {
-                audio::bounce(&snapshot, args)
-            };
-        }
-        if op == "mesh" {
-            if !args.is_empty() {
-                return Err("Expected liris sculpt mesh PROJECT".into());
+        return match op.as_str() {
+            "bake" => sculpt_cli::bake(&snapshot, args),
+            "onion" => video::onion::render(&snapshot, args),
+            "export-mesh-map" => sculpt_cli::export_mesh_map(&snapshot, args),
+            "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
+            "preview" => canvas::prototype_args(&snapshot, args).map(Some),
+            "export-prototype" => canvas::export_prototype(&snapshot, args),
+            "export-colors" => canvas::export_colors(&snapshot, args),
+            "export-texture-mask" | "export-texture-channel" => {
+                sculpt_cli::export_texture_scalar(&snapshot, &op, args)
             }
-            return snapshot.document.mesh_json().map(Some);
-        }
-        if op == "export" {
-            return match workspace {
-                Workspace::Sculpt => sculpt_cli::export(&snapshot, args),
-                Workspace::Docs => docs_cli::export(&snapshot, args),
-                Workspace::Photo => photo::export(&snapshot, args),
-                _ => canvas::export(&snapshot, args),
-            };
-        }
-        if op == "export-texture" {
-            return sculpt_cli::export_texture(&snapshot, args);
-        }
-        if op == "render" {
-            if workspace == Workspace::Sculpt {
-                return sculpt_cli::render(&snapshot, args);
+            "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
+            "slides" => docs_cli::slides(&snapshot, args).map(Some),
+            "preview-development" => photo::development::preview(&snapshot, args),
+            "export-photo" => photo::development::export(&snapshot, args),
+            "preview-slides" if workspace == Workspace::Photo => {
+                photo::slides::preview(&snapshot, args)
             }
-            return render_image(workspace, snapshot, args);
-        }
-        if op == "sample" {
-            let [flag, value] = args else {
-                return Err(format!(
-                    "Expected liris {} sample PROJECT --frame N",
-                    workspace.name()
-                ));
-            };
-            if flag != "--frame" {
-                return Err(format!("Unknown sample option {flag}"));
+            "export-slides" if workspace == Workspace::Photo => {
+                photo::slides::export(&snapshot, args)
             }
-            let frame = video::frame_number(value)?;
-            let mut sample = snapshot.document.sample_frame(frame)?;
-            sample["frame"] = json!(frame);
-            sample["revision"] = json!(revision);
-            return Ok(Some(sample));
-        }
-        if op == "boards" {
-            if !args.is_empty() {
-                return Err("Expected liris canvas boards PROJECT".into());
-            }
-            return Ok(Some(
-                json!({"revision":revision,"boards":snapshot.document.artboards()}),
-            ));
-        }
-        if op == "bounds" {
-            let [id] = args else {
-                return Err(format!(
-                    "Expected liris {} bounds PROJECT ID",
-                    workspace.name()
-                ));
-            };
-            let mut info = json!(snapshot.document.bounds(id)?);
-            info["revision"] = json!(revision);
-            return Ok(Some(info));
-        }
-        let document = snapshot.document.inspect();
-        return match (op.as_str(), args) {
-            ("colors", []) => Ok(Some(canvas::colors(&snapshot))),
-            ("inspect", []) => {
-                let mut info = document;
-                info["revision"] = json!(revision);
-                Ok(Some(info))
-            }
-            ("inspect", [_]) if workspace == Workspace::Sculpt => {
-                Err("Expected liris sculpt inspect PROJECT".into())
-            }
-            ("inspect", [id]) if workspace == Workspace::Docs => {
-                let paragraph = find_entry(&document["docs"]["paragraphs"], id)
-                    .ok_or_else(|| format!("Unknown paragraph {id}"))?;
-                Ok(Some(paragraph.clone()))
-            }
-            ("inspect", [id]) if workspace == Workspace::Audio => {
-                let clip = find_entry(&document["audio"]["clips"], id)
-                    .ok_or_else(|| format!("Unknown clip {id}"))?;
-                Ok(Some(clip.clone()))
-            }
-            ("inspect", [id]) => {
-                let id = resolve(&document, id)?;
-                let entry = find_entry(&document["layers"], id)
-                    .or_else(|| find_entry(&document["groups"], id))
-                    .ok_or_else(|| format!("Unknown layer or group {id}"))?;
-                Ok(Some(entry.clone()))
-            }
-            ("points", [id]) => {
-                let points = snapshot.document.points(resolve(&document, id)?)?;
-                Ok(Some(json!({"revision": revision, "points": points})))
-            }
-            ("selection", []) => Ok(Some(match document["selection"].as_str() {
-                Some(id) => find_entry(&document["layers"], id)
-                    .cloned()
-                    .ok_or_else(|| format!("Unknown layer {id}"))?,
-                None => Value::Null,
-            })),
-            _ => Err(format!("Invalid arguments for {op}")),
+            "preview-xmp" => photo::sidecar::preview(&snapshot, args),
+            "export-xmp" => photo::sidecar::export(&snapshot, args),
+            "photos" => photo::library::read(&snapshot, args).map(Some),
+            "font-collections" => fonts_cli::collections(&snapshot, args).map(Some),
+            "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),
+            "read-table" => docs_cli::table::read(&snapshot, args).map(Some),
+            "read-chart" => docs_cli::chart::read(&snapshot, args).map(Some),
+            "export-chart" => docs_cli::chart::export(&snapshot, args),
+            "export-slides" => docs_cli::export_slides(&snapshot, args),
+            "render-slide" => docs_cli::render_slide(&snapshot, args),
+            "preview-outline" => docs_cli::outline_preview_args(&snapshot, args).map(Some),
+            "export-otio" => video::InterchangeFormat::Otio.export(&snapshot, args),
+            "export-fcpxml" => video::InterchangeFormat::Fcpxml.export(&snapshot, args),
+            "export-midi" => BeatExport::Midi.export(&snapshot, args),
+            "export-stems" => BeatExport::Stems.export(&snapshot, args),
+            "lanes" if args.is_empty() => video::lanes(&snapshot).map(Some),
+            "lanes" => Err("Expected liris video lanes PROJECT [--if-revision N]".into()),
+            "preview-merge" => docs_cli::preview_merge(&snapshot, args).map(Some),
+            "merge" => docs_cli::merge(&snapshot, args),
+            _ => read_snapshot(workspace, &op, args, snapshot),
         };
     }
     let edit = match (op.as_str(), args) {

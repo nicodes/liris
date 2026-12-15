@@ -123,7 +123,7 @@ function changeView(nextMode, nextId, method) {
     closeSheetExport()
   }
   if (mode === 'photo' && nextMode !== 'photo') {
-    oraDownload?.abort()
+    layeredPhotoDownload?.abort()
     const menu = $('#photo-export-menu')
     if (menu.matches(':popover-open')) menu.hidePopover()
   }
@@ -191,8 +191,8 @@ const handleLabels = {nw: 'Resize top left', ne: 'Resize top right',
   sw: 'Resize bottom left', se: 'Resize bottom right', rotate: 'Rotate selection'}
 const transformHandles = Object.entries(handleLabels).map(([key, label]) => {
   const hint = key === 'rotate' ? 'Shift snaps to 15°' : 'Shift keeps aspect ratio · Alt resizes from center'
-  return `<button type="button" class="transform-handle ${key}" data-handle="${key}" tabindex="-1"
-    aria-label="${label}" aria-description="${hint}" title="${label} · ${hint}"></button>`
+  return `<button type="button" class="transform-handle ${key}" data-handle="${key}" tabindex="${['se', 'rotate'].includes(key) ? 0 : -1}"
+    aria-label="${label}" aria-description="Enter opens numeric transform controls. ${hint}" title="${label} · ${hint}"></button>`
 }).join('')
 
 function activeWorldMatrix(id) {
@@ -257,12 +257,22 @@ function groupingProblem() {
   return ''
 }
 
-function say(message) {
+function announce(id, message) {
+  const region = document.getElementById(id)
+  if (region && region.textContent !== message) region.textContent = message
+}
+
+function say(message, error = false) {
+  announce(error ? 'studio-error' : 'studio-message', message)
   const toast = $('#toast')
   clearTimeout(toastTimer)
   toast.textContent = message
   toast.hidden = false
-  toastTimer = setTimeout(() => { toast.hidden = true }, 4800)
+  toastTimer = setTimeout(() => {
+    toast.hidden = true
+    announce('studio-error', '')
+    announce('studio-message', '')
+  }, 4800)
 }
 
 function toolbar() {
@@ -310,8 +320,13 @@ function progressLink() {
 }
 
 function mount() {
-  $('#studio').innerHTML = `<section id="editor"><header class="bar">
-    <button type="button" class="brand" popovertarget="workspaces" aria-label="Liris Draw workspaces">
+  $('#studio').innerHTML = `<section id="editor">
+  <nav class="skip-controls" aria-label="Skip to">
+    <button type="button" data-action="skip-workspace">Skip to workspace</button>
+    <button type="button" data-action="skip-layers">Skip to layers or project items</button>
+    <button type="button" data-action="skip-inspector">Skip to inspector</button>
+  </nav><header class="bar">
+    <button type="button" class="brand" popovertarget="workspaces" aria-controls="workspaces" aria-label="Liris Draw workspaces">
       ${mark}<span><span class="brand-suite">Liris </span><span id="workspace-name">Draw</span></span>${icon('chevron-down')}
     </button>
     <section id="workspaces" popover aria-labelledby="workspaces-heading" tabindex="-1" autofocus>
@@ -327,17 +342,18 @@ function mount() {
       </ul>
     </section>
     <span class="breadcrumb muted">${icon('chevron-right')}</span>
-    <button type="button" class="project-name" popovertarget="project-menu" aria-label="Projects · ${escape(project.name)}">
+    <button type="button" class="project-name" popovertarget="project-menu" aria-controls="project-menu" aria-label="Projects · ${escape(project.name)}">
       <span>${escape(project.name)}</span>${icon('chevron-down')}
     </button>
-    <section id="project-menu" popover aria-labelledby="project-heading">
+    <section id="project-menu" popover aria-labelledby="project-heading" tabindex="-1" autofocus>
       <h2 id="project-heading">Projects</h2>
       <div id="project-list" role="group" aria-label="Local projects"></div>
+      <p id="project-list-status" role="status" hidden></p>
       <div class="project-actions">
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
-        <button type="button" data-action="open-png" title="JPEG, PNG or OpenRaster">${icon('image')}Open image as project…</button>
+        <button type="button" data-action="open-png" title="JPEG, PNG, OpenRaster, PSD or PSB">${icon('image')}Open image as project…</button>
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
         <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV as project…</button>
         <button type="button" id="project-open-timeline" data-action="video-open-timeline">${icon('folder-open')}Open timeline ZIP as project…</button>
@@ -355,7 +371,7 @@ function mount() {
       </div>
     </section>
     <input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden>
-    <input id="open-png-file" type="file" accept=".jpg,.jpeg,.png,.ora,image/jpeg,image/png,${ORA_MEDIA}" hidden>
+    <input id="open-png-file" type="file" accept=".jpg,.jpeg,.png,.ora,.psd,.psb,image/jpeg,image/png,${ORA_MEDIA},${PHOTOSHOP_MEDIA}" hidden>
     <input id="place-png-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
     <input id="open-mov-file" type="file" accept=".mov,video/quicktime" hidden>
     <input id="open-wav-file" type="file" accept=".wav,.bwf,.aif,.aiff,.aifc,.flac,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac" hidden>
@@ -369,8 +385,8 @@ function mount() {
     <input id="open-delimited-file" type="file" accept=".csv,.tsv,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <div class="spacer"></div>
     <div class="chip"><i></i><span id="connection">Saved locally</span></div>${separator}
-    <div class="ctrl">${button('undo', 'undo-2', 'Undo (Ctrl Z)')}${button('redo', 'redo-2', 'Redo (Ctrl Shift Z)')}</div>
-    ${button('panel', 'panel-right', 'Toggle inspector', 'mobile')}
+    <div class="ctrl">${button('undo', 'undo-2', 'Undo (Ctrl or Command+Z)').replace('<button ', '<button aria-keyshortcuts="Control+z Meta+z" ')}${button('redo', 'redo-2', 'Redo (Ctrl or Command+Shift+Z)').replace('<button ', '<button aria-keyshortcuts="Control+Shift+z Meta+Shift+z Control+y" ')}</div>
+    ${button('panel', 'panel-right', 'Show inspector', 'mobile').replace('<button ', '<button aria-controls="inspector" aria-expanded="false" ')}
     ${button('guide', 'terminal', 'CLI setup')}
     ${progressLink()}
     <div class="export-actions">
@@ -468,9 +484,10 @@ function mount() {
         <button type="button" id="photo-export-png" data-action="photo-export-png" aria-haspopup="dialog">${icon('image')}Export PNG…</button>
         <button type="button" id="photo-export-jpeg" data-action="photo-export-jpeg" aria-haspopup="dialog">${icon('image')}Export JPEG…</button>
         <button type="button" id="photo-export-ora" data-action="photo-export-ora">${icon('layers')}Download ORA</button>
-        <p id="photo-mask-export-note" class="muted" hidden>SVG and the project retain hidden pixels. ORA export requires applying or removing editable masks.</p>
+        <button type="button" id="photo-export-psd" data-action="photo-export-psd">${icon('layers')}Download PSD</button>
+        <button type="button" id="photo-export-psb" data-action="photo-export-psb">${icon('layers')}Download PSB</button>
+        <p id="photo-mask-export-note" class="muted" hidden>Apply or remove editable masks to download ORA.</p>
         <a id="photo-export-svg" data-action="photo-export-svg" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
-        <p class="muted">ORA exports the saved raster layers.</p>
         <p id="photo-ora-status" class="muted" role="status" hidden></p>
         <p id="photo-ora-error" role="alert" hidden></p>
       </section>
@@ -602,8 +619,8 @@ function mount() {
     </section>
   </header>
   <div class="workspace">
-    <aside id="layers" aria-label="Layers"></aside>
-    <div id="stage" class="grid"><div id="plot"><div id="sheet" data-tool="select">
+    <aside id="layers" aria-label="Layers" tabindex="-1"></aside>
+    <div id="stage" class="grid" role="region" tabindex="0" aria-label="Artwork canvas"><div id="plot"><div id="sheet" data-tool="select">
       <div class="boardlabel"><span>${escape(project.name)}</span><span id="dimensions"></span></div>
       <svg id="art" role="img" aria-label="${escape(project.name)} artboard"></svg>
       <img id="onion-overlay" alt="" aria-hidden="true" hidden>
@@ -623,7 +640,7 @@ function mount() {
     ${audioStage()}
     ${docsStage()}
     ${sculptStage()}
-    <aside id="inspector" aria-label="Inspector"></aside>
+    <aside id="inspector" aria-label="Inspector" tabindex="-1"></aside>
   </div>
   ${videoTransport()}
   <footer class="foot"><div class="cluster">${icon('hard-drive')}<span id="rev"></span></div>${separator}
@@ -631,7 +648,7 @@ function mount() {
     <label id="board-switcher" class="cluster" hidden>${icon('frame')}<select aria-label="Active artboard" id="active-board"></select></label>
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
-    <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
+    <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
   </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
@@ -650,6 +667,23 @@ function mount() {
     </div>
     <input id="open-timeline-file" type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden>
   </dialog></section>`
+  setupStudioKeyboard()
+  $('#stage').addEventListener('keydown', event => {
+    if (!['Enter', ' '].includes(event.key) || event.isComposing) return
+    const handle = event.target.closest('[data-handle]')
+    if (!handle) return
+    event.preventDefault()
+    tab = 'design'
+    panels()
+    setInspectorOpen(true)
+    const details = $('#inspector .affine-editor')
+    if (details) {
+      details.open = true
+      if (!focusControl(details.querySelector(handle.dataset.handle === 'rotate' ? '[name="rotation"]' : '[name="sx"]'), false)) {
+        focusControl(details.querySelector('summary'), false)
+      }
+    }
+  })
   setupArrange()
   setupPrototypePreview()
   setupPaletteImport()
@@ -1124,11 +1158,16 @@ async function applyNodeAppearance(form) {
   if (error) { nodeAppearanceError(form, error); return }
   const patch = {op: 'set', id, ...draft.fields}
   if (patch.opacity != null) patch.opacity = Number(patch.opacity) / 100
+  const opener = document.activeElement
+  const restoreFocus = form.contains(opener)
   for (const control of form.elements) control.disabled = true
   if (await apply([patch], draft.revision) && nodeAppearanceDrafts.get(id) === draft) nodeAppearanceDrafts.delete(id)
   if (mode === 'draw' || mode === 'photo') {
     panels()
-    if (!nodeAppearanceDrafts.has(id)) $('#inspector [data-node-appearance] [name="name"]:enabled')?.focus({preventScroll: true})
+    if (restoreFocus && document.activeElement === document.body && (focusedGroup || displayedLayer()?.id) === id) {
+      const next = $('#inspector [data-node-appearance]')
+      focusControl(next?.elements[opener.name || 'name'])
+    }
   }
 }
 
@@ -1768,7 +1807,7 @@ function setupCanvasFrames() {
 function showCanvasFrameSizing() {
   tab = 'frame'
   panels()
-  $('#inspector').classList.add('show')
+  setInspectorOpen(true)
   $('#canvas-frame-width:not([readonly]), #canvas-frame-height:not([readonly])')?.focus()
 }
 
@@ -3713,7 +3752,7 @@ async function saveTypography(event) {
       tab = mode === 'canvas' ? 'type' : 'design'
       if (!draft.id) setTool(mode === 'canvas' ? 'hand' : 'select')
       panels()
-      $('#inspector').classList.add('show')
+      setInspectorOpen(true)
       $('#inspector [data-action="type-edit"]')?.focus({preventScroll: true})
     }
   } catch (error) {
@@ -3793,6 +3832,94 @@ function setupType() {
   })
 }
 
+const geometryDrafts = new Map()
+const geometryFields = [['x', 'X position'], ['y', 'Y position'], ['width', 'Width'], ['height', 'Height']]
+
+function layerGeometry(layer) {
+  const draft = geometryDrafts.get(layer.id)
+  const stale = draft && draft.revision !== doc.revision
+  const locked = itemLocked(layer)
+  const input = ([key, label]) => {
+    const value = draft?.fields[key] ?? layer[key]
+    const positive = key === 'width' || key === 'height'
+    return `<label class="field">${positive ? label : label[0]}<input name="${key}" data-key="${key}"
+      aria-label="${label}" type="number" step="any" ${positive ? 'min="0.001"' : ''} value="${escape(value)}" required></label>`
+  }
+  return `<div class="block layer-geometry"><h3>Geometry</h3>
+    <form data-layer-geometry="${escape(layer.id)}" data-revision="${draft?.revision ?? doc.revision}">
+      <fieldset ${locked ? 'disabled' : ''}>
+        <div class="pair">${geometryFields.slice(0, 2).map(input).join('')}</div>
+        <div class="pair">${geometryFields.slice(2).map(input).join('')}</div>
+      </fieldset>
+      ${stale ? `<p class="muted" role="status">The project changed. Saved geometry:
+        X ${layer.x}, Y ${layer.y}, width ${layer.width}, height ${layer.height}.</p>
+        <button type="button" data-action="review-layer-geometry" ${locked ? 'disabled' : ''}>Review latest</button>` : ''}
+      <p role="alert" data-geometry-error hidden></p>
+      <div class="node-appearance-actions">
+        <button type="submit" class="cta" aria-label="Apply geometry" ${!draft || stale || locked || busy ? 'disabled' : ''}>Apply</button>
+        <button type="button" data-action="discard-layer-geometry" ${draft ? '' : 'hidden'}>Discard</button>
+      </div>
+    </form></div>`
+}
+
+function rememberLayerGeometry(input) {
+  const form = input.closest('[data-layer-geometry]')
+  if (!form) return false
+  const id = form.dataset.layerGeometry, layer = layers.get(id)
+  if (!layer || itemLocked(layer) || busy) return true
+  const draft = geometryDrafts.get(id) ?? {revision: Number(form.dataset.revision), fields: {}}
+  if (draft.revision === doc.revision && input.value && input.valueAsNumber === layer[input.name]) delete draft.fields[input.name]
+  else draft.fields[input.name] = input.value
+  const dirty = Object.keys(draft.fields).length > 0
+  if (dirty) geometryDrafts.set(id, draft)
+  else geometryDrafts.delete(id)
+  form.querySelector('[type="submit"]').disabled = !dirty || draft.revision !== doc.revision
+  form.querySelector('[data-action="discard-layer-geometry"]').hidden = !dirty
+  form.querySelector('[data-geometry-error]').hidden = true
+  return true
+}
+
+function focusGeometryField(id, name = 'x') {
+  if (displayedLayer()?.id !== id) return
+  const form = $('#inspector [data-layer-geometry]')
+  focusControl(form?.elements[name])
+}
+
+async function applyLayerGeometry(form) {
+  const id = form.dataset.layerGeometry, layer = layers.get(id), draft = geometryDrafts.get(id)
+  if (!draft || busy || drag || !layer || itemLocked(layer) || draft.revision !== doc.revision) return
+  if (!form.reportValidity()) return
+  const {x, y, ...size} = Object.fromEntries(Object.entries(draft.fields).map(([key, value]) => [key, Number(value)]))
+  const changes = []
+  if (x != null || y != null) changes.push({op: 'move', id, x: x ?? layer.x, y: y ?? layer.y})
+  if (Object.keys(size).length) changes.push({op: 'set', id, ...size})
+  const focused = document.activeElement
+  const fromForm = form.contains(focused)
+  for (const control of form.elements) control.disabled = true
+  let error
+  if (await apply(changes, draft.revision, message => { error = message })) geometryDrafts.delete(id)
+  if (displayedLayer()?.id !== id || !['draw', 'photo'].includes(mode)) return
+  panels()
+  if (error) {
+    const status = $('#inspector [data-geometry-error]')
+    if (status) {
+      status.hidden = false
+      status.textContent = error
+    } else say(error, true)
+  }
+  if (fromForm && document.activeElement === document.body) focusGeometryField(id, focused.name || 'x')
+}
+
+function reviewLayerGeometry(form, discard) {
+  const id = form?.dataset.layerGeometry, draft = geometryDrafts.get(id)
+  if (!draft || busy) return
+  if (discard) geometryDrafts.delete(id)
+  else if (!itemLocked(layers.get(id))) draft.revision = doc.revision
+  panels()
+  if (discard) focusGeometryField(id)
+  else focusControl($('#inspector [data-layer-geometry] button[type="submit"]'))
+}
+
 function properties(layer) {
   if (!layer) return '<div class="block muted">Select a layer to edit its properties.</div>'
   const raster = layer.kind === 'raster'
@@ -3808,9 +3935,7 @@ function properties(layer) {
     ${parents.has(layer.id) ? `<div class="block relationship"><button type="button" data-action="focus-group:${parents.get(layer.id)}">Open parent group</button>
       ${groups.get(parents.get(layer.id))?.clip === layer.id ? '<small>Mask outline shown on the artboard.</small>' : ''}</div>` : ''}
     ${raster || mode === 'photo' ? '' : fillEditor(layer)}
-    <div class="block"><h3>Geometry</h3>
-    <div class="pair">${field(layer, 'x', 'X')}${field(layer, 'y', 'Y')}</div>
-    <div class="pair">${field(layer, 'width', 'W', 'min="0.001"')}${field(layer, 'height', 'H', 'min="0.001"')}</div></div>
+    ${layerGeometry(layer)}
     ${affineEditor(layer)}
     ${raster || layer.stroke === undefined ? '' : `<div class="block"><h3>Stroke</h3>${paintTokenTag(layer,'stroke')}${paint(layer, 'stroke', 'Stroke')}
     <div class="pair">${field(layer, 'stroke_width', 'Width', 'min="0.001"')}</div>
@@ -3847,7 +3972,7 @@ function syncWorkspace() {
   imageExport.hidden = video || audio || docs || sculpt
   imageExport.setAttribute('popovertarget', photo ? 'photo-export-menu' : 'png-export')
   imageExport.setAttribute('aria-label', photo ? 'Export image' : 'Image export settings')
-  imageExport.title = photo ? 'Export PNG, JPEG, ORA or SVG' : 'Export PNG or JPEG'
+  imageExport.title = photo ? 'Export PNG, JPEG, ORA, PSD, PSB or SVG' : 'Export PNG or JPEG'
   imageExport.classList.toggle('photo-export-primary', photo)
   imageExport.innerHTML = photo ? icon('download') + 'Export image' : icon('chevron-down')
   $('.export-actions > [data-board-export]').hidden = photo || video || audio || docs || sculpt
@@ -4941,9 +5066,7 @@ function syncBoard() {
     link.download = filename
     link.title = doc.artboards ? `Download ${board.name} as SVG` : 'Download SVG'
   }
-  const masked = doc.layers.some(layer => Boolean(layer.raster?.mask))
-  $('#photo-mask-export-note').hidden = !masked
-  $('#photo-export-ora').disabled = masked || Boolean(oraDownload)
+  syncLayeredPhotoButtons()
   const label = doc.artboards || mode === 'canvas' ? board.name : project.name
   $('.boardlabel span:first-child').textContent = label
   $('#art').setAttribute('aria-label', `${label} artboard`)
@@ -6443,7 +6566,7 @@ function chooseTimelineZip(opener) {
 }
 
 function hasMediaImportDrafts() {
-  return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
+  return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, geometryDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
     || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || photoLibrarySession?.draft || photoXmpSession?.packet || photoDevelopSession && pendingPhotoDevelopment(photoDevelopSession) || videoTrackSession?.revision!==undefined || fontCollectionSession?.revision!==undefined || sculptDraft || slideOutline?.text.trim())
 }
@@ -7871,7 +7994,7 @@ function videoAction(action, value, control, event) {
   else if (action === 'video-span-controls') {
     stopVideo()
     tab = 'design'
-    $('#inspector').classList.add('show')
+    setInspectorOpen(true)
     panels()
     $('#video-span-panel')?.scrollIntoView({block: 'nearest'})
     $('#video-span-start')?.focus({preventScroll: true})
@@ -7888,7 +8011,7 @@ function videoAction(action, value, control, event) {
   else if (action === 'video-settings') {
     stopVideo()
     tab = 'design'
-    $('#inspector').classList.add('show')
+    setInspectorOpen(true)
     panels()
     const field = $('[data-video-settings] input[name="fps"]:enabled') || $('[data-video-settings] input[name="frames"]')
     field?.focus()
@@ -10369,7 +10492,7 @@ function audioFiles() {
 }
 
 function audioStage() {
-  return `<section id="audio-stage" aria-label="Audio arrangement" hidden>
+  return `<section id="audio-stage" aria-label="Audio arrangement" tabindex="-1" hidden>
     <div class="audio-transport">
       ${button('audio-start', 'arrow-left', 'Go to start')}
       ${button('audio-play', 'play', 'Play mix')}
@@ -11203,7 +11326,7 @@ async function audioAction(action, value, control) {
     focusedGroup = null
     tab = 'design'
     changeView('video', activeBoard().id, 'pushState')
-    $('#inspector').classList.add('show')
+    setInspectorOpen(true)
     $('#video-link')?.scrollIntoView({block: 'nearest'})
     $('#video-link [data-action="video-link-remove"]')?.focus({preventScroll: true})
   }
@@ -11293,6 +11416,12 @@ const photoBrush = {
   ...Object.fromEntries(Object.entries(photoBrushFields).map(([key, [, value]]) => [key, value])),
   color: '#000000', pressure: 'none',
 }
+const repairMethods = {
+  'content-aware': ['Content aware', 'Follow nearby edges and repeated detail.'],
+  proximity: ['Proximity match', 'Match a dab to nearby pixels. Drag to follow surrounding detail.'],
+  texture: ['Create texture', 'Rebuild detail from nearby texture.'],
+}
+let photoRepairMethod = 'content-aware'
 const photoBrushTools = ['brush', 'eraser', 'clone', 'heal', 'repair']
 const isPhotoBrush = () => mode === 'photo' && photoBrushTools.includes(tool)
 const photoBrushMaxPoints = 8192
@@ -11332,7 +11461,9 @@ function syncRetouchSource(layer) {
   if (!state) {
     if (maskPainting) setRetouchStatus(!layer ? 'Mask selected · Unlock and show the image to edit.'
       : layer.raster.mask.enabled ? 'Editing mask · White reveals, black hides.' : 'Editing mask · Mask disabled.')
-    else if (repairing) setRetouchStatus(layer ? 'Spot repair · Paint over a blemish.' : 'Select an unlocked, visible image layer.')
+    else if (repairing) setRetouchStatus(layer
+      ? `${photoRepairMethod === 'content-aware' ? 'Spot repair' : repairMethods[photoRepairMethod][0]} · Paint over a blemish.`
+      : 'Select an unlocked, visible image layer.')
     return
   }
   const sourceList = $('#clone-source-layer')
@@ -11421,7 +11552,8 @@ function photoStrokeSnapshot(layer) {
 
 function photoStrokeLabel(payload) {
   if (payload.op === 'paint') return payload.mode === 'erase' ? 'Eraser' : 'Brush'
-  return {heal: 'Heal', clone: 'Clone', repair: 'Spot repair'}[payload.op]
+  if (payload.op === 'repair') return `Spot repair · ${repairMethods[payload.method ?? 'content-aware'][0]}`
+  return {heal: 'Heal', clone: 'Clone'}[payload.op]
 }
 
 function retainRetouchAlignment(retouch) {
@@ -11623,6 +11755,9 @@ function photoBrushSettings() {
       <button type="button" id="mask-paint-reveal">White · Reveal</button>
     </div>
     <div class="brush-settings-grid">
+      <label id="repair-method-label" for="repair-method" hidden>Method</label>
+      <select id="repair-method" hidden>${Object.entries(repairMethods).map(([value, [label]]) =>
+        `<option value="${value}">${label}</option>`).join('')}</select>
       <label id="brush-color-field" for="brush-color">Color</label>
       <input id="brush-color" aria-label="Brush color" type="color" value="${photoBrush.color}">
       ${Object.entries(photoBrushFields).map(([key, [label, value, min, max, unit]]) => `
@@ -11669,7 +11804,7 @@ function brushPayload(layer, points, retouch) {
   const settings = {id: layer.id, points, size: photoBrush.size, hardness: photoBrush.hardness / 100,
     opacity: photoBrush.opacity / 100, flow: photoBrush.flow / 100, spacing: photoBrush.spacing / 100,
     pressure: photoBrush.pressure}
-  if (tool === 'repair') return {op: 'repair', ...settings}
+  if (tool === 'repair') return {op: 'repair', method: photoRepairMethod, ...settings}
   const mask = editsPhotoMask(layer)
   const target = mask ? {target: 'mask'} : {}
   return retouch
@@ -11806,18 +11941,20 @@ function updatePhotoBrushUI() {
     stage.setAttribute('aria-label', repairing ? 'Photo spot repair canvas' : retouch ? `Photo ${retouchAction()} canvas` : maskPainting ? 'Photo layer mask canvas' : 'Photo brush canvas')
     stage.setAttribute('aria-describedby', 'brush-keyboard-help')
   } else {
-    stage.removeAttribute('tabindex')
-    stage.removeAttribute('aria-label')
+    stage.tabIndex = 0
+    stage.setAttribute('aria-label', 'Artwork canvas')
     stage.removeAttribute('aria-describedby')
   }
   $('#brush-color-field').hidden = $('#brush-color').hidden = tool === 'eraser' || Boolean(retouch) || repairing
   $('#brush-color').setAttribute('aria-label', maskPainting ? 'Mask brush color' : 'Brush color')
   $('#brush-color').value = maskPainting ? photoMaskBrushColor : photoBrush.color
   $('#mask-color-presets').hidden = !maskPainting || tool === 'eraser'
+  $('#repair-method-label').hidden = $('#repair-method').hidden = !repairing
+  $('#repair-method').value = photoRepairMethod
   $('#brush-heading').textContent = maskPainting ? 'Mask brush settings' : repairing ? 'Spot repair settings' : tool === 'heal' ? 'Heal settings' : tool === 'clone' ? 'Clone settings' : 'Brush settings'
   const purpose = $('#retouch-purpose')
   purpose.hidden = !retouch && !repairing && !maskPainting
-  purpose.textContent = maskPainting ? 'White reveals, black hides and grays partially reveal. Eraser reveals.' : repairing ? 'Click or drag over the blemish. Spot repair uses nearby texture and edges. The result appears after the stroke.' : tool === 'heal' ? 'Use sampled texture to repair a blemish while blending with nearby color and tone. The result appears after the stroke.'
+  purpose.textContent = maskPainting ? 'White reveals, black hides and grays partially reveal. Eraser reveals.' : repairing ? `${repairMethods[photoRepairMethod][1]} The result appears after the stroke.` : tool === 'heal' ? 'Use sampled texture to repair a blemish while blending with nearby color and tone. The result appears after the stroke.'
     : 'Copy pixels directly from the sampled area.'
   syncRetouchSource(layer)
   const sequence = doc && mode === 'photo' && displayedLayer()?.raster?.sequence
@@ -11863,6 +12000,11 @@ function setupPhotoBrush() {
       updatePhotoBrushUI()
     })
   }
+  $('#repair-method').addEventListener('change', event => {
+    const method = event.target.value
+    if (Object.hasOwn(repairMethods, method)) photoRepairMethod = method
+    updatePhotoBrushUI()
+  })
   $('#clone-source-layer').addEventListener('change', event => {
     const state = activeRetouchSource()
     if (!state) return
@@ -13954,10 +14096,10 @@ function setupPhotoLibrary() {
 
 function photoTools() {
   return `<div class="photo-tools" role="group" aria-label="Photo files">
-    <button type="button" data-action="open-png" aria-description="Open JPEG, PNG or OpenRaster as a new project">${icon('folder-open')}Open image…</button>
+    <button type="button" data-action="open-png" aria-description="Open JPEG, PNG, OpenRaster, PSD or PSB as a new project">${icon('folder-open')}Open image…</button>
     <button type="button" class="cta" data-action="place-png" aria-description="Place JPEG or PNG as a layer">${icon('plus')}Place image…</button>
     <button type="button" data-action="photo-new-layer">${icon('layers-3')}New layer…</button>
-    <small class="photo-formats muted">JPEG &amp; PNG · Open ORA projects</small>
+    <small class="photo-formats muted">JPEG, PNG, ORA, PSD, PSB</small>
   </div>`
 }
 
@@ -18398,7 +18540,7 @@ function setupSlides() {
 }
 
 function docsStage() {
-  return `<section id="docs-stage" aria-label="Docs workspace" hidden>
+  return `<section id="docs-stage" aria-label="Docs workspace" tabindex="-1" hidden>
     <div id="docs-views" role="group" aria-label="Docs views">
       <button type="button" data-action="docs-view:document" aria-pressed="true">${icon('file-text')}Document</button>
       <button type="button" data-action="docs-view:sheets" aria-pressed="false">${icon('grid-2x2')}Sheets</button>
@@ -18480,7 +18622,7 @@ window.addEventListener('beforeunload', event => {
 })
 
 function sculptStage() {
-  return `<section id="sculpt-stage" aria-label="Sculpt workspace" hidden>
+  return `<section id="sculpt-stage" aria-label="Sculpt workspace" tabindex="-1" hidden>
     <header class="sculpt-bar">
       <div class="sculpt-modes" role="group" aria-label="Viewport display">
         <button type="button" data-action="sculpt-view:shaded" aria-pressed="true">Shaded</button>
@@ -20526,9 +20668,16 @@ async function applySculptTransform(form) {
     setSculptError('Enter finite values and a scale greater than zero.')
     return
   }
+  const opener = document.activeElement
+  const restoreFocus = form.contains(opener)
   for (const control of form.elements) control.disabled = true
   if (await apply([{op: 'set_mesh', ...fields}], draft.revision, setSculptError) && sculptDraft === draft) sculptDraft = null
-  if (mode === 'sculpt') panels()
+  if (mode === 'sculpt') {
+    panels()
+    if (restoreFocus && document.activeElement === document.body && doc.sculpt?.asset === draft.asset) {
+      focusControl($('#sculpt-transform')?.elements[opener.name || 'x'])
+    }
+  }
 }
 
 function setSculptError(message) {
@@ -21335,11 +21484,215 @@ function renderSculpt() {
   if (hint.textContent !== hintText) hint.textContent = hintText
 }
 
+// Shared keyboard navigation and focus restoration for controls rebuilt by panels().
+function controlCanFocus(control) {
+  if (!control || !control.isConnected || control.matches(':disabled') || control.closest('[inert], [aria-hidden="true"]')) return false
+  return control.getClientRects().length > 0 && getComputedStyle(control).visibility !== 'hidden'
+}
+
+function focusControl(control, preventScroll = true) {
+  if (!controlCanFocus(control)) return false
+  control.focus({preventScroll})
+  return document.activeElement === control
+}
+
+function focusWorkspace() {
+  const region = ['audio', 'docs', 'sculpt'].includes(mode) ? $('#' + mode + '-stage') : $('#stage')
+  focusControl(region)
+}
+
+function syncInspectorControl() {
+  const control = $('[data-action="panel"]')
+  const expanded = $('#inspector').classList.contains('show')
+  control.setAttribute('aria-expanded', String(expanded))
+  control.setAttribute('aria-label', expanded ? 'Hide inspector' : 'Show inspector')
+  control.title = control.getAttribute('aria-label')
+}
+
+function setInspectorOpen(open) {
+  $('#inspector').classList.toggle('show', open)
+  syncInspectorControl()
+}
+
+function focusInspector() {
+  setInspectorOpen(true)
+  const panel = $('#inspector')
+  const tabButton = [...panel.querySelectorAll('.tabs button')].find(controlCanFocus)
+  if (!focusControl(tabButton) && !focusControl(panel)) focusWorkspace()
+}
+
+function toggleInspector() {
+  if ($('#inspector').classList.contains('show')) {
+    setInspectorOpen(false)
+    focusControl($('[data-action="panel"]'))
+  } else focusInspector()
+}
+
+const projectItemControls = '.layerlist .pick, .board-row, [data-action^="audio-select:"], [data-action^="docs-select:"]'
+
+function pickInPanel(panel) {
+  const picks = [...panel.querySelectorAll(projectItemControls)]
+    .filter(controlCanFocus)
+  return picks.find(control => control.matches('[aria-pressed="true"], [aria-current]:not([aria-current="false"])')) || picks[0]
+}
+
+function focusProjectItems(priorSelector) {
+  const left = $('#layers'), right = $('#inspector')
+  if (controlCanFocus(left)) {
+    focusControl(pickInPanel(left) || left)
+    return
+  }
+  const special = mode === 'audio' && audioView === 'beats' ? $('#beats-pattern-select')
+    : mode === 'docs' && docsView === 'sheets' ? $('#sheet-tabs [aria-pressed="true"]')
+    : mode === 'docs' && docsView === 'slides' ? $('#slides-navigator [aria-pressed="true"]') : null
+  if (focusControl(special)) return
+  if (['draw', 'photo', 'video', 'audio', 'canvas', 'docs'].includes(mode) && !special) {
+    tab = 'layers'
+    panels()
+    setInspectorOpen(true)
+    const prior = priorSelector && right.querySelector(priorSelector)
+    if (focusControl(prior) || focusControl(pickInPanel(right)) || focusControl(right.querySelector('[data-action="tab:layers"]'))) return
+  }
+  focusInspector()
+}
+
+function moveListFocus(event, region, selector) {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return
+  const key = event.key
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return
+  const items = [...region.querySelectorAll(selector)].filter(controlCanFocus)
+  const index = items.indexOf(event.target)
+  if (!items.length || index < 0 && event.target !== region) return
+  const next = key === 'Home' || index < 0 && key === 'ArrowDown' ? 0
+    : key === 'End' || index < 0 ? items.length - 1
+    : Math.min(items.length - 1, Math.max(0, index + (key === 'ArrowDown' ? 1 : -1)))
+  event.preventDefault()
+  focusControl(items[next], false)
+}
+
+function focusContext(panel) {
+  if (panel.id === 'layers' || tab === 'layers') return mode + ':items'
+  const id = mode === 'audio' ? currentAudioClip()?.id : mode === 'docs' ? paragraphId
+    : mode === 'sculpt' ? doc.sculpt?.asset : focusedGroup || displayedLayer()?.id
+  return [mode, tab, mode === 'canvas' ? activeBoard().id : '', id].join(':')
+}
+
+function attributeSelector(attribute, value) {
+  return `[${attribute}="${CSS.escape(value)}"]`
+}
+
+function controlSelector(control) {
+  for (const attribute of ['id', 'data-action', 'data-key', 'data-clip', 'data-paragraph', 'name', 'aria-label', 'title']) {
+    const value = control.getAttribute(attribute)
+    if (value) return control.localName + attributeSelector(attribute, value)
+  }
+  if (control.matches('summary') && control.parentElement.classList.length) {
+    return 'details.' + CSS.escape(control.parentElement.classList[0]) + ' > summary'
+  }
+  if (control.matches('button[type="submit"]')) return 'button[type="submit"]'
+  return ''
+}
+
+function focusRecord(panel, control) {
+  if (!panel?.contains(control)) return null
+  const selector = controlSelector(control)
+  if (!selector) return null
+  const form = control.closest('form')
+  const ownerAttribute = form?.getAttributeNames().find(name => name === 'id' || name.startsWith('data-') && name !== 'data-revision')
+  const owner = ownerAttribute && form.getAttribute(ownerAttribute)
+  const scope = owner ? 'form' + attributeSelector(ownerAttribute, owner) : ''
+  const caret = typeof control.selectionStart === 'number'
+    ? [control.selectionStart, control.selectionEnd, control.selectionDirection] : null
+  return {
+    panel, control, selector, scope, caret, value: control.value, context: panel.dataset.focusContext,
+    shared: Boolean(control.closest('.tabs, .layerlist, .board-list, .layer-controls')) || panel.id === 'layers',
+  }
+}
+
+function restorePanelFocus(record) {
+  if (!record) return
+  const {panel, control, selector, scope, caret, value, context, shared} = record
+  if (control.isConnected || !controlCanFocus(panel)) return
+  const current = document.activeElement
+  const sameContext = shared || panel.dataset.focusContext === context
+  if (sameContext) {
+    const parent = scope ? panel.querySelector(scope) : panel
+    const target = parent?.querySelector(selector)
+    if ((current === document.body || current === target) && focusControl(target)) {
+      if (caret && target.value === value) target.setSelectionRange(...caret)
+      return
+    }
+  }
+  if (current !== document.body && (sameContext || !panel.contains(current))) return
+  const fallback = pickInPanel(panel) || panel.querySelector('.tabs button.active')
+  if (!focusControl(fallback)) focusControl(panel)
+}
+
+function setupStudioKeyboard() {
+  for (const [popover, selector] of [
+    ['#workspaces', '[data-action^="workspace:"]'],
+    ['#project-menu', 'a[href], .project-actions button'],
+  ]) {
+    const region = $(popover)
+    region.addEventListener('keydown', event => moveListFocus(event, region, selector))
+  }
+  const left = $('#layers'), right = $('#inspector')
+  for (const panel of [left, right]) panel.addEventListener('keydown', event => {
+    const list = event.target.closest('.layerlist, .board-list, .audio-clip-list, .docs-outline')
+    if (list) moveListFocus(event, list, projectItemControls)
+  })
+  right.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing
+      || event.target.closest('input, select, textarea, [contenteditable]')) return
+    if (right.classList.contains('show') && controlCanFocus($('[data-action="panel"]'))) {
+      event.preventDefault()
+      toggleInspector()
+    }
+  })
+  let panelFocus, previousWidth
+  document.addEventListener('focusin', event => {
+    const panel = event.target.closest('#layers, #inspector')
+    panelFocus = panel ? {panel, control: event.target, selector: controlSelector(event.target)} : null
+  })
+  new ResizeObserver(([entry]) => {
+    const width = entry.contentRect.width
+    const changed = previousWidth !== undefined && width !== previousWidth
+    previousWidth = width
+    if (!changed || !panelFocus || !doc || document.querySelector('dialog[open], [popover]:popover-open')) return
+    const {panel, control, selector} = panelFocus
+    if (controlCanFocus(panel) || ![control, document.body].includes(document.activeElement)) return
+    if (panel === left) focusProjectItems(selector)
+    else if (controlCanFocus($('[data-action="panel"]'))) {
+      setInspectorOpen(true)
+      if (!focusControl(control)) focusInspector()
+    } else focusWorkspace()
+  }).observe($('#editor'))
+  // Native modal focus return handles connected openers. Rebuilt and hidden openers need a fallback.
+  const dialogOpeners = new WeakMap()
+  document.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open' && event.target instanceof HTMLDialogElement) {
+      const opener = document.activeElement
+      dialogOpeners.set(event.target, {opener, panel: focusRecord(opener.closest('aside'), opener)})
+    }
+  }, true)
+  document.addEventListener('close', event => {
+    if (!(event.target instanceof HTMLDialogElement)) return
+    const record = dialogOpeners.get(event.target)
+    queueMicrotask(() => {
+      if (document.activeElement !== document.body || document.querySelector('dialog[open]')) return
+      if (focusControl(record?.opener)) return
+      restorePanelFocus(record?.panel)
+      if (document.activeElement === document.body) focusControl($('.project-name'))
+    })
+  }, true)
+}
+
 function panels() {
   syncPaletteImport()
   rememberVideoDetails()
   const left = $('#layers'), right = $('#inspector')
   const focused = document.activeElement
+  const focus = focusRecord(focused.closest('aside'), focused)
   const previousFill = right.querySelector('[data-gradient-form]')
   const openGradientGeometry = previousFill?.querySelector('.gradient-geometry')?.open
   const gradientFocus = focused?.closest('[data-gradient-form]') && focused.name
@@ -21503,9 +21856,18 @@ function panels() {
   }
   const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? (audioView === 'beats' ? sequenceState().patterns.length : audioClips().length) : mode === 'docs' ? (docsView === 'sheets' ? workbookSheets().length : docsView==='slides' ? deckSlides().length : paragraphs().length) : mode === 'sculpt' ? Number(Boolean(doc.sculpt)) : doc.layers.length
   const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? (audioView === 'beats' ? 'pattern' : 'clip') : mode === 'docs' ? (docsView === 'sheets' ? 'sheet' : docsView==='slides' ? 'slide' : 'paragraph') : mode === 'sculpt' ? 'mesh' : 'layer'
+  for (const control of right.querySelectorAll('.tabs [data-action^="tab:"]')) {
+    control.setAttribute('aria-pressed', String(control.classList.contains('active')))
+  }
+  left.dataset.focusContext = focusContext(left)
+  right.dataset.focusContext = focusContext(right)
+  restorePanelFocus(focus)
+  syncInspectorControl()
   $('#count').textContent = `${count} ${item}${count === 1 ? '' : item === 'mesh' ? 'es' : 's'}`
   syncBoard()
   $('#rev').textContent = `Local · r${String(doc.revision).padStart(3, '0')}`
+  $('#rev').setAttribute('aria-label', `Local revision ${doc.revision}`)
+  announce('studio-revision', `Revision ${doc.revision}`)
   syncArrange()
   syncTypeDialog()
   syncFontCollections()
@@ -21956,6 +22318,12 @@ function drawPathOverlay() {
     hints.hidden = true
     return
   }
+  if (shapeTool()) {
+    overlay.replaceChildren()
+    hints.hidden = false
+    hints.textContent = `Drag to draw or press Enter on the canvas to add a centered ${tool}.`
+    return
+  }
   if (supportsType() && tool === 'text') {
     overlay.replaceChildren()
     hints.hidden = false
@@ -22061,9 +22429,8 @@ function draw() {
   if (mode === 'sculpt') { loadSculptGeometry(); return }
   if (mode === 'audio' || mode === 'docs') return
   updatePhotoBrushUI()
-  if (supportsType() && tool === 'text') {
-    $('#stage').tabIndex = 0
-    $('#stage').setAttribute('aria-label', 'Text placement canvas')
+  if (supportsType() && tool === 'text' || shapeTool()) {
+    $('#stage').setAttribute('aria-label', shapeTool() ? 'Shape placement canvas' : 'Text placement canvas')
     $('#stage').setAttribute('aria-describedby', 'tool-hint')
   }
   const board = activeBoard()
@@ -22728,13 +23095,23 @@ projectForm.addEventListener('submit', async event => {
   }
 })
 
+let projectListRequest = 0
+
 async function loadProjects() {
-  const list = $('#project-list')
-  if (!list.childElementCount) list.textContent = 'Loading projects…'
+  const list = $('#project-list'), menu = $('#project-menu'), status = $('#project-list-status')
+  const generation = ++projectListRequest
+  list.setAttribute('aria-busy', 'true')
+  if (!list.childElementCount) {
+    status.hidden = false
+    status.textContent = 'Loading projects…'
+  }
   try {
     const projects = await request('/projects')
+    if (generation !== projectListRequest) return
+    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.project : null
     list.replaceChildren(...projects.map(item => {
       const link = document.createElement('a')
+      link.dataset.project = item.id
       link.href = openProject(item.url)
       link.textContent = item.name
       if (item.id === project.id) {
@@ -22743,8 +23120,17 @@ async function loadProjects() {
       }
       return link
     }))
+    if (focused && menu.matches(':popover-open')) {
+      focusControl(list.querySelector(attributeSelector('data-project', focused)) || menu)
+    }
+    status.textContent = ''
+    status.hidden = true
   } catch (error) {
-    list.textContent = error.message
+    if (generation !== projectListRequest) return
+    status.hidden = false
+    status.textContent = error.message
+  } finally {
+    if (generation === projectListRequest) list.removeAttribute('aria-busy')
   }
 }
 
@@ -22752,12 +23138,16 @@ const PNG_IMPORT_MAX_BYTES = 16 * 1024 * 1024
 const JPEG_IMPORT_MAX_BYTES = 16 * 1024 * 1024
 const ORA_IMPORT_MAX_BYTES = 32 * 1024 * 1024
 const ORA_MEDIA = 'image/openraster'
+const PHOTOSHOP_MEDIA = 'image/vnd.adobe.photoshop'
+const PHOTOSHOP_MAX_BYTES = 32 * 1024 * 1024
 const photoFormats = [
   {key: 'ora', label: 'OpenRaster', ext: /\.ora$/i, type: ORA_MEDIA, limit: ORA_IMPORT_MAX_BYTES, projectOnly: true},
+  {key: 'psd', label: 'PSD', ext: /\.psd$/i, type: PHOTOSHOP_MEDIA, limit: PHOTOSHOP_MAX_BYTES, projectOnly: true, version: 1},
+  {key: 'psb', label: 'PSB', ext: /\.psb$/i, type: PHOTOSHOP_MEDIA, limit: PHOTOSHOP_MAX_BYTES, projectOnly: true, version: 2},
   {key: 'jpeg', label: 'JPEG', ext: /\.jpe?g$/i, type: 'image/jpeg', limit: JPEG_IMPORT_MAX_BYTES},
   {key: 'png', label: 'PNG', ext: /\.png$/i, type: 'image/png', limit: PNG_IMPORT_MAX_BYTES},
 ]
-let photoPlacement, oraDownload
+let photoPlacement, layeredPhotoDownload
 
 function choosePhotoFile(action) {
   if (busy || importing || drag) return
@@ -22777,9 +23167,9 @@ function takePhotoFile(input, place) {
   input.value = ''
   if (!file) return null
   const format = photoFormats.find(format => format.ext.test(file.name)) ??
-    photoFormats.find(format => file.type === format.type)
+    photoFormats.find(format => !format.version && file.type === format.type)
   if (!format || place && format.projectOnly) {
-    say(place ? 'Choose a JPEG or PNG image to place.' : 'Choose a JPEG, PNG or OpenRaster file.')
+    say(place ? 'Choose a JPEG or PNG image to place.' : 'Choose a JPEG, PNG, ORA, PSD or PSB file.')
     return null
   }
   if (!file.size || file.size > format.limit) {
@@ -22808,39 +23198,61 @@ async function importPhoto(event) {
   }
 }
 
-async function downloadOra() {
-  if (mode !== 'photo' || oraDownload || busy || doc.layers.some(layer => layer.raster?.mask)) return
+function syncLayeredPhotoButtons() {
+  const masked = doc.layers.some(layer => Boolean(layer.raster?.mask))
+  $('#photo-mask-export-note').hidden = !masked
+  for (const {key, projectOnly} of photoFormats) {
+    if (projectOnly) $('#photo-export-' + key).disabled = Boolean(layeredPhotoDownload) || key === 'ora' && masked
+  }
+}
+
+async function downloadLayeredPhoto(key) {
+  const format = photoFormats.find(item => item.key === key && item.projectOnly)
+  if (!format || mode !== 'photo' || layeredPhotoDownload || busy || $('#photo-export-' + key).disabled) return
   const controller = new AbortController(), revision = doc.revision
-  oraDownload = controller
-  const button = $('#photo-export-ora'), status = $('#photo-ora-status'), alert = $('#photo-ora-error')
-  button.disabled = true
-  status.textContent = 'Preparing ORA…'
+  layeredPhotoDownload = controller
+  syncLayeredPhotoButtons()
+  const status = $('#photo-ora-status'), alert = $('#photo-ora-error')
+  status.textContent = `Preparing ${format.label}…`
   status.hidden = false
   alert.hidden = true
   try {
     const query = new URLSearchParams({revision})
-    const response = await fetch(`${projectPrefix}/export.ora?${query}`, {signal: controller.signal})
+    const response = await fetch(`${projectPrefix}/export.${key}?${query}`, {signal: controller.signal})
     if (!response.ok) await jsonReply(response)
-    if (response.headers.get('Content-Type')?.split(';')[0] !== ORA_MEDIA) throw new Error('Studio did not return an OpenRaster file.')
+    if (response.headers.get('Content-Type')?.split(';')[0] !== format.type) {
+      throw new Error(`Studio did not return a ${format.label} file.`)
+    }
     const blob = await response.blob()
-    const signature = new DataView(await blob.slice(0, 4).arrayBuffer())
+    const signature = new DataView(await blob.slice(0, 6).arrayBuffer())
     if (controller.signal.aborted || mode !== 'photo') return
-    if (signature.byteLength < 4 || signature.getUint32(0) !== 0x504b0304) throw new Error('Studio did not return a valid OpenRaster file.')
-    saveDownload(blob, project.filename.replace(/\.[^.]+$/, '') + '.ora')
+    const valid = format.version
+      ? signature.byteLength >= 6 && signature.getUint32(0) === 0x38425053 && signature.getUint16(4) === format.version
+      : signature.byteLength >= 4 && signature.getUint32(0) === 0x504b0304
+    if (!valid) throw new Error(`Studio did not return a valid ${format.label} file.`)
+    // A slow transfer can outlive its project revision, even after the
+    // server accepted the original revision guard.
+    const current = await readState(stateTag)
+    if (controller.signal.aborted || layeredPhotoDownload !== controller || mode !== 'photo') return
+    if (current && current.next.revision > doc.revision) acceptState(current)
+    if (doc.revision !== revision || (current && current.next.revision !== revision)) {
+      throw Error('The project changed. Download again from the latest revision.')
+    }
+    saveDownload(blob, project.filename.replace(/\.[^.]+$/, '') + '.' + key)
     const menu = $('#photo-export-menu')
     if (menu.matches(':popover-open')) menu.hidePopover()
     $('#png-settings').focus({preventScroll: true})
   } catch (error) {
     if (!controller.signal.aborted) {
-      const message = error.message || 'Could not export the saved project as OpenRaster.'
+      const message = error.message || `Could not export the saved project as ${format.label}.`
       alert.textContent = message
       alert.hidden = false
       if (!$('#photo-export-menu').matches(':popover-open')) say(message)
     }
   } finally {
-    if (oraDownload === controller) oraDownload = null
+    if (layeredPhotoDownload === controller) layeredPhotoDownload = null
     status.hidden = true
-    button.disabled = doc.layers.some(layer => layer.raster?.mask)
+    syncLayeredPhotoButtons()
   }
 }
 
@@ -22921,6 +23333,7 @@ function update(next) {
     say('The project changed before resizing finished.')
   }
   const prior = doc && activeBoard().id
+  if (doc && next.selection !== doc.selection) focusedGroup = null
   if (doc && next.revision !== doc.revision) {
     if (drag?.brush) endPhotoStroke(false)
     stopVideo(false)
@@ -22990,6 +23403,12 @@ function update(next) {
       say('A layer with unapplied fill edits was removed')
     }
   }
+  for (const id of geometryDrafts.keys()) {
+    if (!layers.has(id)) {
+      geometryDrafts.delete(id)
+      say('A layer with unapplied geometry edits was removed')
+    }
+  }
   for (const id of nodeAppearanceDrafts.keys()) {
     if (!layers.has(id) && !groups.has(id)) {
       nodeAppearanceDrafts.delete(id)
@@ -23001,11 +23420,12 @@ function update(next) {
 }
 
 function connection(label, offline = false) {
-  $('#connection').textContent = label
+  announce('connection', label)
+  announce('studio-connection', label)
   $('.chip').classList.toggle('offline', offline)
 }
 
-async function edit(action, changes, revision = doc.revision, reportError = say) {
+async function edit(action, changes, revision = doc.revision, reportError = message => say(message, true)) {
   if (busy || drag?.handle || drag?.brush) return
   busy = true
   connection('Saving…')
@@ -23216,7 +23636,8 @@ document.addEventListener('input', event => {
     slider.setAttribute('aria-valuetext', slider.value + ' pixels')
     return
   }
-  if (rememberStrokeInput(event.target) || rememberGradientInput(event.target) || rememberNodeAppearance(event.target)) return
+  if (rememberStrokeInput(event.target) || rememberGradientInput(event.target) || rememberNodeAppearance(event.target)
+    || rememberLayerGeometry(event.target)) return
   if (event.target.id === 'docs-text') { writeDocsDraft('text', event.target.value); return }
   if (rememberSculptEdit(event.target)) return
   const input = event.target
@@ -23262,6 +23683,11 @@ document.addEventListener('submit', async event => {
   if (form.hasAttribute('data-node-appearance')) {
     event.preventDefault()
     await applyNodeAppearance(form)
+    return
+  }
+  if (form.hasAttribute('data-layer-geometry')) {
+    event.preventDefault()
+    await applyLayerGeometry(form)
     return
   }
   if (form.id === 'sculpt-transform') {
@@ -23680,7 +24106,7 @@ function cliCommands(cli, filePath, shell) {
         command('place-photo',photoLibraryState().photos[0].id,uniqueLayerId('image'),
         '--x',String(x),'--y',String(y),'--if-revision',String(doc.revision))] : []),
       command('add-layer', uniqueLayerId('image'), '--board', activeBoard().id, '--background', 'transparent'),
-      commandFor('photo', 'import', 'new-layered-photo.json', 'source.ora'),
+      commandFor('photo', 'import', 'new-layered-photo.json', 'source.psd'),
       command('place', uniqueLayerId('image'), 'source.jpg', '--x', String(x), '--y', String(y),
         '--if-revision', String(doc.revision)),
       ...(displayedLayer()?.kind === 'raster' ? [
@@ -23696,12 +24122,14 @@ function cliCommands(cli, filePath, shell) {
         command('heal', displayedLayer().id, '--points', '[[32.5,30.5],[44.5,30.5]]', '--source', '12.5,30.5',
           '--size', '18', '--if-revision', String(doc.revision)),
         command('repair', displayedLayer().id, '--points', '[[32.5,30.5]]', '--size', '18',
-          '--if-revision', String(doc.revision)),
+          '--method', photoRepairMethod, '--if-revision', String(doc.revision)),
         command('paint', displayedLayer().id, '--points', '[[10.5,12.5],[24.5,20.5,0.6]]', '--size', '20',
           '--pressure', 'both', '--if-revision', String(doc.revision)),
         command('adjust', displayedLayer().id, '--exposure', '1', '--if-revision', String(doc.revision)),
       ] : []),
-      command('export', 'layered-photo.ora'),
+      command('export', 'layered-photo.psd', '--if-revision', String(doc.revision)),
+      command('export', 'layered-photo.psb', '--if-revision', String(doc.revision)),
+      command('export', 'layered-photo.ora', '--if-revision', String(doc.revision)),
       render,
       renderJpeg,
     ].join('\n')
@@ -23730,7 +24158,7 @@ async function setup() {
       ${mode === 'video' && doc.timeline ? '<p>Animation and numbered sequence examples use an inclusive zero-based range. The sequence writes to a new directory.</p>' : ''}
       ${supportsType() ? '<p>Replace <code>your-font.ttf</code> with a supported TrueType font you have permission to embed.</p>' : ''}
       ${mode === 'audio' ? '<p>Use a WAV, Broadcast Wave, AIFF, AIFF-C or FLAC source. FLAC supports mono or stereo PCM16/24 at 44.1 or 48 kHz. Positions use zero-based sample frames. Bounce writes a stereo mix as WAV, AIFF or FLAC.</p>' : ''}
-      ${mode === 'photo' ? '<p>Use your JPEG or PNG filename in place of <code>source.jpg</code>. Import creates a project. Place adds a raster layer at the active artboard origin. JPEG orientation is applied and metadata is omitted. CMYK, YCCK and embedded color profiles are unsupported. Export PNG, JPEG or layered ORA.</p>' : ''}
+      ${mode === 'photo' ? '<p>Use your JPEG or PNG filename in place of <code>source.jpg</code>. Import creates a project. Place adds a raster layer at the active artboard origin. JPEG orientation is applied and metadata is omitted. CMYK, YCCK and embedded color profiles are unsupported. Export PNG, JPEG or layered ORA, PSD and PSB.</p>' : ''}
       ${mode === 'sculpt' ? '<p>Import opens an OBJ in a new project. Place adds one mesh to this project. Export writes a triangulated OBJ to a new file.</p>' : ''}
       <p>${mode === 'canvas' ? 'Canvas and Draw share the same project.' : 'Studio follows selection and saved edits in the same project.'} Use a terminal with access to the paths shown.${['canvas', 'draw', 'photo', 'video'].includes(mode) ? ' Render saves a PNG to a new file.' : ''}</p>
       <label class="guide-shell">Shell <select id="guide-shell">
@@ -23788,20 +24216,20 @@ document.addEventListener('click', async event => {
   else if (action === 'workspace') {
     $('#workspaces').hidePopover()
     if (value !== mode) changeView(value, activeBoard().id, 'pushState')
-    $('.bar .brand').focus()
+    focusControl($('.bar .brand'))
   } else if (action === 'select-board') changeView(mode, value, 'pushState')
   else if (action === 'open-shape-hints' && mode === 'draw' && !busy && !drag && videoHintSpan(displayedLayer())) {
     videoHintsOpen = true
     tab = 'design'
     changeView('video', activeBoard().id, 'pushState')
-    $('#inspector').classList.add('show')
+    setInspectorOpen(true)
     $('.video-shape-hints > summary')?.focus()
   }
   else if (action === 'open-motion-path' && mode === 'draw' && doc.timeline && !busy && !drag) {
     videoPathOpen = true
     tab = 'design'
     changeView('video', activeBoard().id, 'pushState')
-    $('#inspector').classList.add('show')
+    setInspectorOpen(true)
     $('.video-path-panel > summary')?.focus()
   }
   else if (action === 'onion-toggle') toggleOnion()
@@ -23823,7 +24251,7 @@ document.addEventListener('click', async event => {
   else if (action === 'photo-new-layer') openNewRaster(control)
   else if (action === 'clone-source') toggleRetouchSampling()
   else if (control.id === 'photo-export-svg') $('#photo-export-menu').hidePopover()
-  else if (action === 'photo-export-ora') downloadOra()
+  else if (['photo-export-ora', 'photo-export-psd', 'photo-export-psb'].includes(action)) downloadLayeredPhoto(action.slice('photo-export-'.length))
   else if (action === 'photo-mask-target') selectPhotoMaskTarget(value)
   else if (action === 'photo-mask-resolve') showPhotoMaskDecision(value)
   else if (action === 'photo-export-png' || action === 'photo-export-jpeg') {
@@ -23903,7 +24331,13 @@ document.addEventListener('click', async event => {
     tab = 'design'
     focusLeaf(value)
   }
-  else if (action === 'panel') $('#inspector').classList.toggle('show')
+  else if (action === 'panel') toggleInspector()
+  else if (action === 'skip-workspace') focusWorkspace()
+  else if (action === 'skip-layers') focusProjectItems()
+  else if (action === 'skip-inspector') focusInspector()
+  else if (action === 'review-layer-geometry' || action === 'discard-layer-geometry') {
+    reviewLayerGeometry(control.closest('[data-layer-geometry]'), action === 'discard-layer-geometry')
+  }
   else if (action === 'tab') { tab = value; panels() }
   else if (action === 'undo' || action === 'redo') edit(action)
   else if (action === 'select') focusLeaf(value)
@@ -23914,14 +24348,16 @@ document.addEventListener('click', async event => {
   else if (action === 'tool') {
     const focused = document.activeElement === control
     setTool(value)
-    if (value === 'text' && supportsType()) $('#stage').focus({preventScroll: true})
+    if (value === 'text' && supportsType() || shapeTool()) $('#stage').focus({preventScroll: true})
     else if (focused) $(`.tools [data-action="tool:${CSS.escape(value)}"]`)?.focus({preventScroll: true})
   }
   else if (action === 'grid' || action === 'bounds') {
     if (action === 'grid') grid = !grid
     else bounds = !bounds
     $('#stage').classList.toggle('grid', grid)
+    const restoreFocus = document.activeElement === control
     $('.tools').innerHTML = toolbar()
+    if (restoreFocus) focusControl($(`.tools [data-action="${action}"]`))
     draw()
   } else if (action === 'fit') { zoom = 1; pan = [0, 0]; view() }
   else if (action === 'plus' || action === 'minus') changeZoom(action === 'plus' ? 1.2 : 1 / 1.2)
@@ -23973,7 +24409,7 @@ document.addEventListener('change', event => {
     }
     return
   }
-  if (!key || !layer || busy) return
+  if (!key || !layer || busy || input.closest('[data-layer-geometry]')) return
   if (key === 'fill_rule') {
     if (input.value !== (layer.fill_rule || 'nonzero')) set(layer.id, key, input.value)
     return
@@ -23985,9 +24421,7 @@ document.addEventListener('change', event => {
     return
   }
   const value = isPaint ? input.value.toLowerCase() : Number(input.value) / (key === 'opacity' ? 100 : 1)
-  if (key === 'x' || key === 'y') {
-    apply([{op: 'move', id: layer.id, x: layer.x, y: layer.y, [key]: value}])
-  } else set(layer.id, key, value)
+  set(layer.id, key, value)
 })
 
 document.addEventListener('keydown', event => {
@@ -24003,7 +24437,8 @@ document.addEventListener('keydown', event => {
     } else if (key === 'shift' || key === 'alt') updateHandleModifiers(event)
     return
   }
-  if (!doc || document.querySelector('dialog[open]') || document.querySelector('[popover]:popover-open') || event.target.isContentEditable) return
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || !doc
+    || document.querySelector('dialog[open], [popover]:popover-open') || event.target.isContentEditable) return
   if (mode === 'docs' && (event.target.id === 'docs-text' && (event.isComposing || docsComposing || event.keyCode === 229))) return
   if (mode === 'docs' && docsView === 'document' && !event.isComposing && !docsComposing) {
     const primary = event.ctrlKey || event.metaKey
@@ -24065,6 +24500,13 @@ document.addEventListener('keydown', event => {
     toggleRetouchSampling()
     return
   }
+  if (shapeTool() && event.target.id === 'stage' && key === 'enter' && !event.repeat
+    && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    event.preventDefault()
+    const board = activeBoard(), width = board.width / 4, height = board.height / 4
+    addShape(tool, {x: board.x + (board.width - width) / 2, y: board.y + (board.height - height) / 2, width, height})
+    return
+  }
   if (supportsType() && tool === 'text' && event.target.id === 'stage' && key === 'enter'
     && !event.ctrlKey && !event.metaKey && !event.altKey) {
     event.preventDefault()
@@ -24108,12 +24550,26 @@ document.addEventListener('keydown', event => {
     g: 'grid', b: 'bounds', '0': 'fit', '+': 'plus', '-': 'minus'}[key]
   if (supportsType() && key === 't') action = 'tool:text'
   if (mode === 'photo') action = {p: 'tool:brush', e: 'tool:eraser', s: 'tool:clone', j: event.shiftKey ? 'tool:repair' : 'tool:heal'}[key] ?? action
-  if (event.ctrlKey || event.metaKey) action = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : undefined
-  if (!event.altKey && action) {
+  if (primary) action = key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
+    : event.ctrlKey && !event.shiftKey && key === 'y' ? 'redo' : undefined
+  const shortcut = !event.altKey && action && [...document.querySelectorAll(`[data-action="${action}"]`)].find(controlCanFocus)
+  if (shortcut) {
     event.preventDefault()
-    document.querySelector(`[data-action="${action}"]`)?.click()
+    if (!primary || !event.repeat) shortcut.click()
   }
 })
+
+function shapeTool() {
+  return mode === 'draw' && (tool === 'rectangle' || tool === 'ellipse')
+}
+
+function addShape(kind, geometry, revision = doc.revision) {
+  if (busy) return
+  const id = uniqueLayerId(kind)
+  focusedGroup = null
+  setTool('select')
+  return apply([{op: 'create', kind, id, fill: '#AB86CA', ...geometry}, {op: 'select', id}], revision)
+}
 
 function boxBetween(x, y, endX, endY) {
   return {x: Math.round(Math.min(x, endX)), y: Math.round(Math.min(y, endY)),
@@ -24353,9 +24809,7 @@ function finish(event) {
   }
   if (creating && final) {
     const {kind, x, y, width, height, fill} = final
-    const newId = uniqueLayerId(kind)
-    setTool('select')
-    apply([{op: 'create', kind, id: newId, x, y, width, height, fill}, {op: 'select', id: newId}], revision)
+    addShape(kind, {x, y, width, height, fill}, revision)
   } else if (id) {
     const changes = []
     if (id !== doc.selection) changes.push({op: 'select', id})
@@ -24370,7 +24824,13 @@ document.addEventListener('lostpointercapture', event => {
   if (drag?.handle && drag.pointer === event.pointerId) endHandle(false)
 })
 
-const editingField = () => docsComposing || document.activeElement?.matches('#inspector :is(input:not(#canvas-frame-wrap,#project-color-collection), textarea, select:not(#video-link-clip,#canvas-frame-item-member,#canvas-frame-lines,#prototype-layer,#prototype-action,#prototype-target,#project-color-token,#project-color-layer,#project-color-field,#project-color-bind-token,#project-color-mode,#project-color-mode-from)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
+function editingField() {
+  const field = document.activeElement
+  // These forms keep revision-pinned drafts and can be rebuilt during a remote update.
+  if (docsComposing) return true
+  if (field?.closest('[data-node-appearance], [data-layer-geometry], #sculpt-transform')) return false
+  return field?.matches('#inspector :is(input:not(#canvas-frame-wrap,#project-color-collection), textarea, select:not(#video-link-clip,#canvas-frame-item-member,#canvas-frame-lines,#prototype-layer,#prototype-action,#prototype-target,#project-color-token,#project-color-layer,#project-color-field,#project-color-bind-token,#project-color-mode,#project-color-mode-from)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
+}
 
 async function refresh() {
   if (busy || drag || videoPathDrag || polling || document.hidden || editingField()) return

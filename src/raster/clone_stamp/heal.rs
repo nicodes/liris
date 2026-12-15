@@ -1,13 +1,8 @@
-use crate::raster::{MAX_RASTER_EDIT_PIXELS, brush::HealMask};
-
-const MAX_SWEEPS: usize = 192;
-
-#[derive(Clone, Copy, Default)]
-struct Equation {
-    value: [f32; 4],
-    boundary: [f32; 4],
-    active_neighbors: u8,
-}
+use crate::raster::{
+    MAX_RASTER_EDIT_PIXELS,
+    brush::HealMask,
+    heal_solver::{Equation, MAX_SWEEPS, relax},
+};
 
 pub(super) fn composite(
     destination: &mut [u8],
@@ -85,7 +80,9 @@ pub(super) fn composite(
     for &index in &active {
         cells[index].value = initial;
     }
-    relax(&mut cells, &active, pitch, work)?;
+    relax(&mut cells, &active, pitch, MAX_SWEEPS, |count| {
+        charge(work, count)
+    })?;
 
     let mut changed = false;
     for index in active {
@@ -140,41 +137,6 @@ fn charge(work: &mut u64, pixels: usize) -> Result<(), String> {
         ));
     }
     *work = next;
-    Ok(())
-}
-
-fn relax(
-    cells: &mut [Equation],
-    active: &[usize],
-    pitch: usize,
-    work: &mut u64,
-) -> Result<(), String> {
-    for _ in 0..MAX_SWEEPS {
-        charge(work, active.len())?;
-        let mut movement = 0.0_f32;
-        for &index in active {
-            let cell = cells[index];
-            let mut sum = cell.boundary;
-            for (side, neighbor) in [index - 1, index + 1, index - pitch, index + pitch]
-                .into_iter()
-                .enumerate()
-            {
-                if cell.active_neighbors & (1 << side) != 0 {
-                    for (total, value) in sum.iter_mut().zip(cells[neighbor].value) {
-                        *total += value;
-                    }
-                }
-            }
-            for ((new, old), sum) in cells[index].value.iter_mut().zip(cell.value).zip(sum) {
-                let delta = 1.8 * (sum * 0.25 - old);
-                *new = old + delta;
-                movement = movement.max(delta.abs());
-            }
-        }
-        if movement < 0.002 {
-            break;
-        }
-    }
     Ok(())
 }
 
@@ -397,7 +359,10 @@ mod tests {
         let mut cells = vec![super::Equation::default(); 9];
         cells[4].boundary = [60.0; 4];
         let mut budget = super::MAX_RASTER_EDIT_PIXELS - 1;
-        let error = super::relax(&mut cells, &[4], 3, &mut budget).unwrap_err();
+        let error = super::relax(&mut cells, &[4], 3, super::MAX_SWEEPS, |count| {
+            super::charge(&mut budget, count)
+        })
+        .unwrap_err();
         assert!(error.contains("pixel work limit"), "{error}");
         assert_eq!(budget, super::MAX_RASTER_EDIT_PIXELS);
     }

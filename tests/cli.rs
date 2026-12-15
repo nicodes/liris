@@ -150,6 +150,58 @@ fn persists_edits_selection_and_history_between_invocations() {
 }
 
 #[test]
+fn snapshot_commands_reject_stale_revisions_before_output() {
+    let w = Workspace::new();
+    w.create_project();
+    w.create_dot();
+    let path = w.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for app in [
+        "draw", "canvas", "photo", "video", "audio", "docs", "sculpt",
+    ] {
+        let info = w.workspace_ok(app, &["describe", "inspect"]);
+        assert_eq!(
+            info["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|opt| opt["name"] == "--if-revision")
+                .count(),
+            1,
+            "{app}"
+        );
+        let report = w.workspace_ok(app, &["inspect", PROJECT, "--if-revision", "1"]);
+        assert_eq!(report["revision"], 1);
+        w.workspace_fails(app, &["inspect", PROJECT, "--if-revision", "0"]);
+    }
+    for args in [
+        &["render", PROJECT, "-", "--if-revision", "0"][..],
+        &["export", PROJECT, "old.svg", "--if-revision", "0"],
+        &[
+            "render",
+            PROJECT,
+            "old.png",
+            "--if-revision",
+            "1",
+            "--if-revision",
+            "1",
+        ],
+    ] {
+        let result = w.run(args);
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert!(serde_json::from_slice::<Value>(&result.stderr).unwrap()["error"].is_string());
+    }
+    assert!(!w.0.join("old.svg").exists());
+    assert!(!w.0.join("old.png").exists());
+    let png = w.run(&["render", PROJECT, "-", "--if-revision", "1"]);
+    assert!(png.status.success());
+    assert_eq!(png.stdout, w.run(&["render", PROJECT, "-"]).stdout);
+    let bounds = w.ok(&["bounds", PROJECT, "dot", "--if-revision", "1"]);
+    assert_eq!(bounds, w.ok(&["bounds", PROJECT, "dot"]));
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
 fn rejects_stale_revisions_and_applies_batches_atomically() {
     let workspace = Workspace::new();
     workspace.create_project();
@@ -665,7 +717,10 @@ fn describes_path_point_commands_and_batch_fields() {
     let workspace = Workspace::new();
     let points = workspace.ok(&["describe", "points"]);
     assert_eq!(points["arguments"][1]["name"], "id");
-    assert!(points["options"].as_array().unwrap().is_empty());
+    assert_eq!(
+        points["options"],
+        json!([{"name":"--if-revision","required":false,"type":"nonnegative-integer"}])
+    );
     let edit = workspace.ok(&["move-point", "--help"]);
     let options = edit["options"].as_array().unwrap();
     for name in ["--segment", "--point"] {
@@ -1250,7 +1305,7 @@ fn bounds_measure_transformed_layers_groups_and_mask_geometry() {
     );
     assert_eq!(before, workspace.inspect());
     workspace.fails(&["bounds", PROJECT, "missing"]);
-    workspace.fails(&["bounds", PROJECT, "rect", "--if-revision", "1"]);
+    workspace.fails(&["bounds", PROJECT, "rect", "--if-revision", "0"]);
 
     let changes = serde_json::json!([
         {"op":"set","id":"ellipse","locked":false},
@@ -1314,7 +1369,10 @@ fn bounds_use_curve_extrema_and_the_transformed_ellipse() {
 
     let description = workspace.ok(&["describe", "bounds"]);
     assert_eq!(description["syntax"], "ID");
-    assert_eq!(description["options"], serde_json::json!([]));
+    assert_eq!(
+        description["options"],
+        json!([{"name":"--if-revision","required":false,"type":"nonnegative-integer"}])
+    );
     assert_eq!(
         description["response"],
         serde_json::json!(["revision", "id", "x", "y", "width", "height"])
@@ -1574,7 +1632,7 @@ fn exports_named_artboards_and_validated_ranges_without_clobbering() {
         "--board",
         "main",
         "--if-revision",
-        "2",
+        "0",
     ]);
     let id = "z".repeat(128);
     canvas(&[
@@ -2017,7 +2075,7 @@ fn png_render_refuses_invalid_options_overlarge_artboards_and_existing_outputs()
         &["--background", "none"][..],
         &["--background", "#010203", "--background", "#050607"][..],
         &["--background"][..],
-        &["--if-revision", "0"][..],
+        &["--if-revision", "1"][..],
     ] {
         let mut args = vec!["render", PROJECT, "invalid.png"];
         args.extend_from_slice(flags);
@@ -2629,13 +2687,9 @@ fn discovers_timeline_verbs_in_video_and_draw() {
     assert_eq!(timeline["options"][0]["maximum"], 240);
     assert_eq!(timeline["options"][1]["maximum"], 1_000_000);
     assert_eq!(timeline["options"][2]["name"], "--if-revision");
-    assert_eq!(
-        video(&["describe", "sample"])["options"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    let sample = video(&["describe", "sample"]);
+    assert_eq!(sample["options"].as_array().unwrap().len(), 2);
+    assert_eq!(sample["options"][1]["name"], "--if-revision");
     assert_eq!(
         video(&["describe", "render"])["options"][3]["name"],
         "--frame"
@@ -2837,7 +2891,7 @@ fn merges_and_removes_sparse_timeline_keys_and_rejects_invalid_edits() {
         unchanged(&["render", PROJECT, "invalid.png", "--frame", frame]);
     }
     assert!(!workspace.0.join("invalid.png").exists());
-    unchanged(&["sample", PROJECT, "--frame", "0", "--if-revision", "2"]);
+    unchanged(&["sample", PROJECT, "--frame", "0", "--if-revision", "0"]);
 
     video(&["set-key", PROJECT, "dot", "--frame", "15", "--x", "30"]);
     video(&[
@@ -3977,7 +4031,8 @@ fn video_bounce_discovers_frame_flags_and_reports_the_actual_wav_range() {
     assert_eq!(help["syntax"], video(&["help"])["commands"]["bounce"]);
     assert_eq!(help["options"][0]["name"], "--from");
     assert_eq!(help["options"][1]["name"], "--to");
-    assert_eq!(help["options"].as_array().unwrap().len(), 3);
+    assert_eq!(help["options"].as_array().unwrap().len(), 4);
+    assert_eq!(help["options"][3]["name"], "--if-revision");
     assert_eq!(
         audio(&["describe", "bounce"])["options"][0]["name"],
         "--start"
@@ -4093,7 +4148,7 @@ fn video_bounce_rejects_missing_tracks_invalid_ranges_and_existing_destinations(
         &["--from", "0", "--from", "1"][..],
         &["--to"][..],
         &["--start", "4000", "--end", "8000"][..],
-        &["--if-revision", "1"][..],
+        &["--if-revision", "0"][..],
     ] {
         let mut args = vec!["bounce", PROJECT, "invalid.wav"];
         args.extend_from_slice(flags);
@@ -4607,7 +4662,14 @@ fn sculpt_renders_png_to_new_files_and_stdout_without_editing_project() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|option| { option["name"] != "--if-revision" && option["name"] != "--board" })
+            .any(|opt| opt["name"] == "--if-revision")
+    );
+    assert!(
+        describe["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|option| option["name"] != "--board")
     );
 
     workspace.create_project();
@@ -4682,7 +4744,7 @@ fn sculpt_renders_png_to_new_files_and_stdout_without_editing_project() {
         &["--background", "#abc"],
         &["--background", "Transparent"],
         &["--zoom"],
-        &["--if-revision", "1"],
+        &["--if-revision", "0"],
         &["--board", "main"],
     ] {
         let mut args = vec!["render", PROJECT, "invalid.png"];
@@ -4712,7 +4774,7 @@ fn sculpt_texture_slots_render_and_round_trip_with_history() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|option| option["name"] != "--if-revision")
+            .any(|option| option["name"] == "--if-revision")
     );
     let obj = std::str::from_utf8(support::TRIANGLE_OBJ)
         .unwrap()
@@ -4849,7 +4911,7 @@ fn sculpt_texture_slots_render_and_round_trip_with_history() {
         "--tile",
         "1001",
         "--if-revision",
-        "1",
+        "0",
     ]);
     fail(&[
         "set-texture",
@@ -5417,6 +5479,102 @@ fn photo_blends_embedded_png_pixels_with_the_shared_artwork() {
 }
 
 #[test]
+fn photo_photoshop_round_trips_files_and_streams_without_flattening() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let raw = |args: &[&str]| {
+        let result = workspace.workspace_command("photo", args).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    let help = photo(&["describe", "import"]);
+    assert_eq!(help["photoshop"]["maximum_input_bytes"], 32 * 1024 * 1024);
+    fs::write(
+        workspace.0.join("top.png"),
+        support::photo_png([28, 104, 200, 96]),
+    )
+    .unwrap();
+    photo(&[
+        "new",
+        PROJECT,
+        "--width",
+        "13",
+        "--height",
+        "9",
+        "--background",
+        "#675345",
+    ]);
+    photo(&[
+        "place", PROJECT, "light", "top.png", "--x", "-1", "--y", "2",
+    ]);
+    photo(&[
+        "set",
+        PROJECT,
+        "light",
+        "--name",
+        "High 山",
+        "--opacity",
+        "0.6",
+        "--blend",
+        "screen",
+    ]);
+    photo(&["add-mask", PROJECT, "light", "--from", "alpha"]);
+    let file = workspace.0.join(PROJECT);
+    let baseline = fs::read(&file).unwrap();
+    let png = raw(&["render", PROJECT, "-"]);
+
+    for (name, format, version) in [("layered.PSD", "psd", 1), ("layered.PSB", "psb", 2)] {
+        let receipt = photo(&["export", PROJECT, name]);
+        let bytes = fs::read(workspace.0.join(name)).unwrap();
+        assert_eq!(&bytes[..6], &[b'8', b'B', b'P', b'S', 0, version]);
+        assert_eq!(receipt["format"], format);
+        assert_eq!(receipt["bytes"], bytes.len());
+        assert_eq!(bytes, raw(&["export", PROJECT, "-", "--format", format]));
+        let destination = format!("opened-{format}.json");
+        let mut child = workspace
+            .workspace_command("photo", &["import", &destination, "-", "--format", format])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let state = photo(&["inspect", &destination]);
+        assert_eq!(state["revision"], 0);
+        assert_eq!(state["layers"].as_array().unwrap().len(), 2);
+        let top = &state["layers"][1];
+        assert_eq!(top["name"], "High 山");
+        assert_eq!(top["x"], -1.0);
+        assert_eq!(top["opacity"], 0.6);
+        assert_eq!(top["blend"], "screen");
+        assert_eq!(top["raster"]["mask"]["enabled"], true);
+        assert_eq!(raw(&["render", &destination, "-"]), png);
+        workspace.workspace_fails("photo", &["import", &destination, name]);
+        workspace.workspace_fails("photo", &["export", PROJECT, name]);
+        assert_eq!(fs::read(workspace.0.join(name)).unwrap(), bytes);
+    }
+    workspace.workspace_fails(
+        "photo",
+        &["import", "conflict.json", "layered.PSD", "--format", "psb"],
+    );
+    assert!(!workspace.0.join("conflict.json").exists());
+    fs::copy(workspace.0.join("layered.PSD"), workspace.0.join("bad.PSB")).unwrap();
+    workspace.workspace_fails("photo", &["import", "wrong-version.json", "bad.PSB"]);
+    assert!(!workspace.0.join("wrong-version.json").exists());
+    assert_eq!(fs::read(file).unwrap(), baseline);
+}
+
+#[test]
 fn photo_openraster_round_trips_edited_layers_and_preserves_png_svg_defaults() {
     let workspace = Workspace::new();
     let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
@@ -5424,14 +5582,17 @@ fn photo_openraster_round_trips_edited_layers_and_preserves_png_svg_defaults() {
     let import = photo(&["describe", "import"]);
     assert_eq!(
         import["options"][1]["values"],
-        json!(["png", "jpeg", "jpg", "ora"])
+        json!(["png", "jpeg", "jpg", "ora", "psd", "psb"])
     );
     assert_eq!(
         import["openraster"]["maximum_input_bytes"],
         32 * 1024 * 1024
     );
     let export = photo(&["describe", "export"]);
-    assert_eq!(export["options"][2]["values"], json!(["svg", "ora"]));
+    assert_eq!(
+        export["options"][2]["values"],
+        json!(["svg", "ora", "psd", "psb"])
+    );
 
     fs::write(
         workspace.0.join("back.png"),
@@ -8113,7 +8274,7 @@ fn docs_spreadsheets_recalculate_spills_and_keep_shared_history() {
     assert_eq!(help["spreadsheet"]["maximum_cells_per_range"], 16_384);
     let read_help = docs(&["describe", "read-range"]);
     assert!(
-        !read_help["options"]
+        read_help["options"]
             .as_array()
             .unwrap()
             .iter()
@@ -8299,7 +8460,7 @@ fn docs_spreadsheets_recalculate_spills_and_keep_shared_history() {
             "budget",
             "A1:B2",
             "--if-revision",
-            "13",
+            "12",
         ][..],
     ] {
         workspace.workspace_fails("docs", invalid);
@@ -11272,6 +11433,17 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
     photo(&["import", PROJECT, "blemish.png", "--id", "target"]);
     let help = photo(&["describe", "repair"]);
     assert_eq!(help["batch_example"][0]["op"], "repair");
+    assert_eq!(help["methods"]["default"], "content-aware");
+    let method = help["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["name"] == "--method")
+        .unwrap();
+    assert_eq!(
+        method["values"],
+        json!(["content-aware", "proximity", "texture"])
+    );
     let options: Vec<_> = help["options"]
         .as_array()
         .unwrap()
@@ -11287,6 +11459,7 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
             "--opacity",
             "--flow",
             "--spacing",
+            "--method",
             "--pressure",
             "--if-revision"
         ]
@@ -11323,6 +11496,7 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
         ("--source-layer", "target"),
         ("--color", "#ffffff"),
         ("--mode", "normal"),
+        ("--method", "unknown"),
         ("--if-revision", "1"),
     ] {
         workspace.workspace_fails(
@@ -11362,6 +11536,18 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
     photo(&["undo", PROJECT, "--if-revision", "1"]);
     assert_eq!(photo(&["inspect", PROJECT])["layers"], before["layers"]);
     assert_eq!(rendered(), original);
+    photo(&[
+        "repair",
+        PROJECT,
+        "target",
+        "--method",
+        "proximity",
+        "--points",
+        points,
+        "--size",
+        "12",
+    ]);
+    assert_eq!(rendered(), fixed);
     photo(&["set", PROJECT, "target", "--locked", "true"]);
     let locked = fs::read(&path).unwrap();
     workspace.workspace_fails("photo", &["repair", PROJECT, "target", "--points", points]);

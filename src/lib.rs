@@ -30,7 +30,9 @@ mod frame;
 mod interchange;
 mod onion;
 mod openraster;
+mod photoshop;
 pub use onion::{ONION_MAX_NEIGHBORS, OnionOptions, OnionRange};
+pub use photoshop::{PHOTOSHOP_MAX_BYTES, PhotoshopFormat};
 mod otio;
 pub use interchange::INTERCHANGE_MAX_BYTES;
 pub use openraster::ORA_MAX_BYTES;
@@ -48,7 +50,7 @@ pub use prototype::{
     PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_INTERACTIONS,
 };
 mod raster;
-pub use raster::MASK_FEATHER_MAX;
+pub use raster::{MASK_FEATHER_MAX, PHOTO_REPAIR_METHODS};
 mod sculpt;
 mod stroke_style;
 mod svg_import;

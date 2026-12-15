@@ -1,5 +1,5 @@
 use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
-use crate::photo::RasterInput;
+use crate::photo::{LayeredFormat, PHOTOSHOP_MEDIA, RasterInput};
 use crate::sculpt_cli::MeshInput;
 mod library;
 
@@ -249,6 +249,30 @@ fn docs_routes_help() -> Value {
 }
 
 pub(super) fn help() -> Value {
+    let photo_routes = json!({
+        "import_ora":"POST /import-ora",
+        "export_ora":"GET [PROJECT_PREFIX]/export.ora?revision=N",
+        "ora_media_type":ORA,
+        "maximum_ora_bytes":ORA_MAX_BYTES,
+        "ora_scope":crate::photo::ORA_SCOPE,
+        "import_psd":"POST /import-psd",
+        "import_psb":"POST /import-psb",
+        "export_psd":"GET [PROJECT_PREFIX]/export.psd?revision=N",
+        "export_psb":"GET [PROJECT_PREFIX]/export.psb?revision=N",
+        "photoshop_media_type":PHOTOSHOP_MEDIA,
+        "maximum_photoshop_bytes":liris::PHOTOSHOP_MAX_BYTES,
+        "photoshop_scope":crate::photo::PHOTOSHOP_SCOPE,
+        "import":"POST /import-png",
+        "place":"POST [PROJECT_PREFIX]/place-png?id=ID&revision=N&x=X&y=Y",
+        "import_jpeg":"POST /import-jpeg",
+        "place_jpeg":"POST [PROJECT_PREFIX]/place-jpeg?id=ID&revision=N&x=X&y=Y",
+        "jpeg_media_type":JPEG,
+        "maximum_jpeg_bytes":JPEG_IMPORT_MAX_BYTES,
+        "jpeg_scope":crate::photo::JPEG_SCOPE,
+        "asset":"GET [PROJECT_PREFIX]/assets/SHA256.png",
+        "media_type":"image/png",
+        "maximum_upload_bytes":PNG_IMPORT_MAX_BYTES
+    });
     let mut help = json!({
         "usage":"liris studio PROJECT [--port N] [--library DIR] [--title NAME] [--progress-port N]",
         "arguments":[{"name":"project","type":"existing-project-file","required":true}],
@@ -358,23 +382,7 @@ pub(super) fn help() -> Value {
             "coordinates":crate::photo::PAINT_COORDINATES,
             "cli_describe":"liris photo describe paint"
         },
-        "photo_routes":{
-            "import_ora":"POST /import-ora",
-            "export_ora":"GET [PROJECT_PREFIX]/export.ora?revision=N",
-            "ora_media_type":ORA,
-            "maximum_ora_bytes":ORA_MAX_BYTES,
-            "ora_scope":crate::photo::ORA_SCOPE,
-            "import":"POST /import-png",
-            "place":"POST [PROJECT_PREFIX]/place-png?id=ID&revision=N&x=X&y=Y",
-            "import_jpeg":"POST /import-jpeg",
-            "place_jpeg":"POST [PROJECT_PREFIX]/place-jpeg?id=ID&revision=N&x=X&y=Y",
-            "jpeg_media_type":JPEG,
-            "maximum_jpeg_bytes":JPEG_IMPORT_MAX_BYTES,
-            "jpeg_scope":crate::photo::JPEG_SCOPE,
-            "asset":"GET [PROJECT_PREFIX]/assets/SHA256.png",
-            "media_type":"image/png",
-            "maximum_upload_bytes":PNG_IMPORT_MAX_BYTES
-        },
+        "photo_routes":photo_routes,
         "examples":["liris studio drawing.json", "liris studio drawing.json --port 4391 --title Drawing"]
     });
     help["png_export"] = json!(
@@ -571,6 +579,7 @@ pub(super) fn help() -> Value {
         "route":"POST [PROJECT_PREFIX]/apply",
         "behavior":crate::photo::REPAIR_BEHAVIOR,
         "example":crate::photo::repair_example(),
+        "methods":crate::photo::repair_methods(),
         "coordinates":crate::photo::PAINT_COORDINATES,
         "cli_describe":"liris photo describe repair"
     });
@@ -1345,8 +1354,9 @@ impl Studio {
         )
     }
 
-    fn export_ora(
+    fn export_layered_photo(
         &self,
+        format: LayeredFormat,
         project: Option<&str>,
         revision: u64,
         slot: OwnedSemaphorePermit,
@@ -1354,7 +1364,10 @@ impl Studio {
     ) -> ApiResult<Reply> {
         let check_cancelled = || {
             if cancelled.load(Ordering::Relaxed) {
-                Err(ApiError::unavailable("OpenRaster export cancelled"))
+                Err(ApiError::unavailable(format!(
+                    "{} export cancelled",
+                    format.label()
+                )))
             } else {
                 Ok(())
             }
@@ -1370,10 +1383,20 @@ impl Studio {
             }));
         }
         check_cancelled()?;
-        let bytes = snapshot.document.export_ora().map_err(render_error)?;
+        let bytes = format
+            .export(&snapshot.document, || cancelled.load(Ordering::Relaxed))
+            .map_err(render_error)?;
         check_cancelled()?;
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
-        attachment(ORA, body, &export_filename(&info.filename, None, ".ora"))
+        let media = match format {
+            LayeredFormat::Ora => ORA,
+            LayeredFormat::Photoshop(_) => PHOTOSHOP_MEDIA,
+        };
+        attachment(
+            media,
+            body,
+            &export_filename(&info.filename, None, format.extension()),
+        )
     }
 
     fn mesh_map(
@@ -1715,11 +1738,11 @@ impl Studio {
                     self.library.create(name, document)?,
                 ))
             }
-            Post::ImportOra => {
-                let document = Document::from_ora(&body).map_err(render_error)?;
+            Post::ImportLayeredPhoto(format) => {
+                let document = format.document(&body).map_err(render_error)?;
                 let info = self
                     .library
-                    .create(imported_title(filename, ".ora"), document)?;
+                    .create(imported_title(filename, format.extension()), document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
             Post::ImportRaster(format) => {
@@ -2486,7 +2509,7 @@ enum Post {
         axes: liris::FontAxes,
     },
     ImportSvg,
-    ImportOra,
+    ImportLayeredPhoto(LayeredFormat),
     ImportRaster(RasterInput),
     PlaceRaster(RasterInput, Option<String>, PlaceOptions),
     PlaceSequence(Option<String>),
@@ -2548,10 +2571,17 @@ impl Post {
                 "Font endpoints take headers and no query options",
             )),
             "/import" => Ok(Self::ImportSvg),
-            "/import-ora" if query.is_none() => Ok(Self::ImportOra),
-            "/import-ora" => Err(ApiError::invalid(
-                "OpenRaster import does not take query options",
-            )),
+            "/import-ora" | "/import-psd" | "/import-psb" => {
+                let format = LayeredFormat::parse(&path["/import-".len()..])
+                    .expect("known layered image format");
+                if query.is_some() {
+                    return Err(ApiError::invalid(format!(
+                        "{} import does not take query options",
+                        format.label()
+                    )));
+                }
+                Ok(Self::ImportLayeredPhoto(format))
+            }
             "/import-png" if query.is_none() => Ok(Self::ImportRaster(RasterInput::Png)),
             "/import-jpeg" if query.is_none() => Ok(Self::ImportRaster(RasterInput::Jpeg)),
             "/import-jpeg" => Err(ApiError::invalid("JPEG import does not take query options")),
@@ -4205,10 +4235,15 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             XLSX_IMPORT_MAX_BYTES,
             "Choose an XLSX file of at most 16 MiB",
         ),
-        Post::ImportOra => (
+        Post::ImportLayeredPhoto(LayeredFormat::Ora) => (
             ORA,
             ORA_MAX_BYTES,
             "Choose an OpenRaster file of at most 32 MiB",
+        ),
+        Post::ImportLayeredPhoto(LayeredFormat::Photoshop(_)) => (
+            PHOTOSHOP_MEDIA,
+            liris::PHOTOSHOP_MAX_BYTES,
+            "Choose a PSD or PSB file of at most 32 MiB",
         ),
         Post::ImportRaster(RasterInput::Jpeg) | Post::PlaceRaster(RasterInput::Jpeg, ..) => (
             JPEG,
@@ -4567,8 +4602,12 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 })
                 .await;
             }
-            if endpoint == "export.ora" {
-                let revision = required_revision(parts.uri.query(), "OpenRaster export")?;
+            if let Some(format) = endpoint
+                .strip_prefix("export.")
+                .and_then(LayeredFormat::parse)
+            {
+                let revision =
+                    required_revision(parts.uri.query(), &format!("{} export", format.label()))?;
                 let slot = Arc::clone(&studio.png_exports)
                     .try_acquire_owned()
                     .map_err(|_| {
@@ -4578,7 +4617,13 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 let cancelled = Arc::new(AtomicBool::new(false));
                 let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
                 return blocking(move || {
-                    studio.export_ora(project.as_deref(), revision, slot, &cancelled)
+                    studio.export_layered_photo(
+                        format,
+                        project.as_deref(),
+                        revision,
+                        slot,
+                        &cancelled,
+                    )
                 })
                 .await;
             }

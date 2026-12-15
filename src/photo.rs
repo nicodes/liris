@@ -10,8 +10,8 @@ use std::{
 };
 
 use liris::{
-    Document, JPEG_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile,
-    Snapshot,
+    Document, JPEG_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PHOTO_REPAIR_METHODS, PHOTOSHOP_MAX_BYTES,
+    PNG_IMPORT_MAX_BYTES, PhotoshopFormat, ProjectEdit, ProjectFile, Snapshot,
 };
 use serde_json::{Value, json};
 
@@ -130,10 +130,84 @@ impl RasterInput {
 
 pub(super) const ORA_SCOPE: &str = "OpenRaster preserves supported raster layers and groups with integer offsets, names, opacity, visibility, and blend modes. Export requires native-size raster layers and a single origin-zero artboard with whole-pixel dimensions. Masks, group transforms, and affine raster transforms other than integer translation are outside the export scope.";
 
+pub(super) const PHOTOSHOP_MEDIA: &str = "image/vnd.adobe.photoshop";
+pub(super) const PHOTOSHOP_SCOPE: &str = "PSD and PSB exchange top-level 8-bit RGB raster layers with alpha, integer offsets, Unicode names, opacity, visibility, full edit locks, compatible blends and basic pixel masks. Channels use Raw or PackBits RLE. Groups, vector and text layers, clipping, effects, color profiles, adjustments, transformed artwork and masks with density or feather are unsupported.";
+
+#[derive(Clone, Copy)]
+pub(super) enum LayeredFormat {
+    Ora,
+    Photoshop(PhotoshopFormat),
+}
+
+impl LayeredFormat {
+    pub(super) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "ora" => Some(Self::Ora),
+            "psd" => Some(Self::Photoshop(PhotoshopFormat::Psd)),
+            "psb" => Some(Self::Photoshop(PhotoshopFormat::Psb)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Ora => "OpenRaster",
+            Self::Photoshop(PhotoshopFormat::Psd) => "PSD",
+            Self::Photoshop(PhotoshopFormat::Psb) => "PSB",
+        }
+    }
+
+    pub(super) fn extension(self) -> &'static str {
+        match self {
+            Self::Ora => ".ora",
+            Self::Photoshop(PhotoshopFormat::Psd) => ".psd",
+            Self::Photoshop(PhotoshopFormat::Psb) => ".psb",
+        }
+    }
+
+    pub(super) fn max_bytes(self) -> usize {
+        match self {
+            Self::Ora => ORA_MAX_BYTES,
+            Self::Photoshop(_) => PHOTOSHOP_MAX_BYTES,
+        }
+    }
+
+    pub(super) fn document(self, bytes: &[u8]) -> Result<Document> {
+        match self {
+            Self::Ora => Document::from_ora(bytes),
+            Self::Photoshop(format) => Document::from_photoshop(bytes, format),
+        }
+    }
+
+    pub(super) fn export(
+        self,
+        document: &Document,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<u8>> {
+        match self {
+            Self::Ora => document.export_ora(),
+            Self::Photoshop(format) => document.export_photoshop_cancellable(format, cancelled),
+        }
+    }
+
+    fn write(self, snapshot: &Snapshot, path: &Path) -> Result<usize> {
+        match self {
+            Self::Ora => snapshot.write_ora(path),
+            Self::Photoshop(format) => snapshot.write_photoshop(path, format),
+        }
+        .map_err(|error| error.to_string())
+    }
+}
+
+enum PhotoInput {
+    Raster(RasterInput),
+    Layered(LayeredFormat),
+}
+
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
     let [source, flags @ ..] = args else {
         return Err(
-            "Expected liris photo import PROJECT INPUT|- [--format png|jpeg|jpg|ora] [--id ID]"
+            "Expected liris photo import PROJECT INPUT|- [--format png|jpeg|jpg|ora|psd|psb] [--id ID]"
                 .into(),
         );
     };
@@ -142,13 +216,17 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
     project
         .check_new_destination()
         .map_err(|error| error.to_string())?;
-    let Some(input) = input else {
-        if !rest.is_empty() {
-            return Err(
-                "--id and other raster import options are unavailable for OpenRaster".into(),
-            );
+    let input = match input {
+        PhotoInput::Raster(input) => input,
+        PhotoInput::Layered(format) => {
+            if !rest.is_empty() {
+                return Err(format!(
+                    "--id and other single-image import options are unavailable for {}",
+                    format.label()
+                ));
+            }
+            return format.document(&read_input(source, format.max_bytes(), format.label())?);
         }
-        return Document::from_ora(&read_input(source, ORA_MAX_BYTES, "OpenRaster")?);
     };
     let id = match rest.as_slice() {
         [] => DEFAULT_ID,
@@ -165,7 +243,9 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
 
 pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     let [target, flags @ ..] = args else {
-        return Err("Expected liris photo export PROJECT OUTPUT|- [--format svg|ora]".into());
+        return Err(
+            "Expected liris photo export PROJECT OUTPUT|- [--format svg|ora|psd|psb]".into(),
+        );
     };
     let (format, rest) = extract_format(flags)?;
     if crate::jpeg_cli::has_jpeg_extension(target)
@@ -173,25 +253,27 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     {
         return Err("Use liris photo render for JPEG output".into());
     }
-    if !is_ora(target, format.as_deref(), "svg")? {
+    let Some(format) = layered_output(target, format.as_deref())? else {
         let mut svg_args = vec![target.clone()];
         svg_args.extend(rest);
         return crate::canvas::export(snapshot, &svg_args);
-    }
+    };
     if !rest.is_empty() {
-        return Err(
-            "--board, --range and other SVG export options are unavailable for OpenRaster".into(),
-        );
+        return Err(format!(
+            "--board, --range and other SVG export options are unavailable for {}",
+            format.label()
+        ));
     }
     if target == "-" {
-        return crate::write_binary_stdout(&snapshot.document.export_ora()?);
+        return crate::write_binary_stdout(&format.export(&snapshot.document, || false)?);
     }
-    let bytes = snapshot
-        .write_ora(Path::new(target))
-        .map_err(|error| error.to_string())?;
-    Ok(Some(
-        json!({"revision":snapshot.revision,"output":target,"format":"ora","bytes":bytes}),
-    ))
+    let bytes = format.write(snapshot, Path::new(target))?;
+    Ok(Some(json!({
+        "revision":snapshot.revision,
+        "output":target,
+        "format": &format.extension()[1..],
+        "bytes":bytes
+    })))
 }
 
 fn extract_format(flags: &[String]) -> Result<(Option<String>, Vec<String>)> {
@@ -212,15 +294,19 @@ fn extract_format(flags: &[String]) -> Result<(Option<String>, Vec<String>)> {
     Ok((format, rest))
 }
 
-fn is_ora(path: &str, format: Option<&str>, default: &str) -> Result<bool> {
-    let extension = Path::new(path).extension().and_then(|extension| {
-        ["ora", "png", "svg"]
-            .into_iter()
-            .find(|name| extension.eq_ignore_ascii_case(name))
-    });
+fn known_extension<'a>(path: &str, formats: &'a [&str]) -> Option<&'a str> {
+    let ext = Path::new(path).extension()?;
+    formats
+        .iter()
+        .copied()
+        .find(|name| ext.eq_ignore_ascii_case(name))
+}
+
+fn layered_output(path: &str, format: Option<&str>) -> Result<Option<LayeredFormat>> {
+    let extension = known_extension(path, &["ora", "psd", "psb", "png", "svg"]);
     if let Some(format) = format {
-        if format != "ora" && format != default {
-            return Err(format!("Expected --format {default} or ora"));
+        if format != "svg" && LayeredFormat::parse(format).is_none() {
+            return Err("Expected --format svg, ora, psd, or psb".into());
         }
         if let Some(extension) = extension
             && extension != format
@@ -229,18 +315,12 @@ fn is_ora(path: &str, format: Option<&str>, default: &str) -> Result<bool> {
                 "--format {format} conflicts with .{extension} extension"
             ));
         }
-        Ok(format == "ora")
-    } else {
-        Ok(extension == Some("ora"))
     }
+    Ok(format.or(extension).and_then(LayeredFormat::parse))
 }
 
-fn input_format(path: &str, format: Option<&str>, allow_ora: bool) -> Result<Option<RasterInput>> {
-    let extension = Path::new(path).extension().and_then(|extension| {
-        ["ora", "png", "jpg", "jpeg", "svg"]
-            .into_iter()
-            .find(|name| extension.eq_ignore_ascii_case(name))
-    });
+fn input_format(path: &str, format: Option<&str>, allow_layered: bool) -> Result<PhotoInput> {
+    let extension = known_extension(path, &["ora", "psd", "psb", "png", "jpg", "jpeg", "svg"]);
     let canonical = |name| if name == "jpg" { "jpeg" } else { name };
     let format = format.map(canonical);
     let extension = extension.map(canonical);
@@ -255,10 +335,11 @@ fn input_format(path: &str, format: Option<&str>, allow_ora: bool) -> Result<Opt
         .or(extension.filter(|extension| *extension != "svg"))
         .unwrap_or("png")
     {
-        "png" => Ok(Some(RasterInput::Png)),
-        "jpeg" => Ok(Some(RasterInput::Jpeg)),
-        "ora" if allow_ora => Ok(None),
-        _ if allow_ora => Err("Expected --format png, jpeg, jpg, or ora".into()),
+        "png" => Ok(PhotoInput::Raster(RasterInput::Png)),
+        "jpeg" => Ok(PhotoInput::Raster(RasterInput::Jpeg)),
+        value if allow_layered => LayeredFormat::parse(value)
+            .map(PhotoInput::Layered)
+            .ok_or_else(|| "Expected --format png, jpeg, jpg, ora, psd, or psb".into()),
         _ => Err("Expected --format png, jpeg, or jpg".into()),
     }
 }
@@ -271,8 +352,9 @@ pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
         );
     };
     let (format, coordinates) = extract_format(flags)?;
-    let input =
-        input_format(source, format.as_deref(), false)?.ok_or("Expected a PNG or JPEG image")?;
+    let PhotoInput::Raster(input) = input_format(source, format.as_deref(), false)? else {
+        return Err("Expected a PNG or JPEG image".into());
+    };
     let fields = props(&coordinates)?;
     if coordinates.len() != 4 {
         return Err("Provide --x and --y for image placement".into());
@@ -438,6 +520,8 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
             json!({"name":"--offset","type":"comma-separated-number-pair","required":false}),
             json!({"name":"--source-layer","type":"raster-layer-id","required":false,"default":"target layer"}),
         ]);
+    } else if verb == "repair" {
+        options.push(json!({"name":"--method","type":"enum","values":PHOTO_REPAIR_METHODS,"default":PHOTO_REPAIR_METHODS[0]}));
     } else if matches!(
         verb,
         "paint" | "paint-texture" | "paint-texture-mask" | "paint-texture-channel"
@@ -464,7 +548,16 @@ pub(super) fn paint_example() -> Value {
 pub(super) const REPAIR_BEHAVIOR: &str = "Automatically repairs blemishes using nearby clean texture and structure from the active raster layer. Use @selection for the active target. The target must be unlocked. Each stroke is one undoable edit.";
 
 pub(super) fn repair_example() -> Value {
-    json!({"op":"repair","id":"@selection","points":[[20.5,20.5]],"size":12})
+    json!({"op":"repair","id":"@selection","points":[[20.5,20.5]],"size":12,"method":"content-aware"})
+}
+
+pub(super) fn repair_methods() -> Value {
+    json!({
+        "default":"content-aware",
+        "content-aware":"Follows nearby edges and repeated detail.",
+        "proximity":"Matches a single dab to nearby pixels and follows surrounding detail during a drag.",
+        "texture":"Rebuilds detail from the texture of nearby clean pixels."
+    })
 }
 
 pub(super) fn sampled_stamp_example(verb: &str) -> Value {
@@ -510,6 +603,15 @@ pub(super) fn stamp_fields<'a>(
                 json!(finite_number(value, flag)?)
             }
             "--pressure" => json!(value),
+            "--method" if verb == "repair" => {
+                if !PHOTO_REPAIR_METHODS.contains(&value) {
+                    return Err(format!(
+                        "Repair method must be {}",
+                        PHOTO_REPAIR_METHODS.join(", ")
+                    ));
+                }
+                json!(value)
+            }
             "--color" if matches!(verb, "paint" | "paint-texture") => json!(value),
             "--mode"
                 if matches!(
