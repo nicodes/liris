@@ -48,16 +48,37 @@ pub(crate) fn develop(
     temperature: u32,
     tint: f64,
 ) -> Result<Vec<u8>, String> {
+    develop_local(
+        bytes,
+        exposure,
+        temperature,
+        tint,
+        &super::LocalExposure::default(),
+    )
+}
+
+pub(crate) fn develop_local(
+    bytes: &[u8],
+    exposure: f64,
+    temperature: u32,
+    tint: f64,
+    local: &super::LocalExposure,
+) -> Result<Vec<u8>, String> {
     let gains = color::controls(exposure, temperature, tint)?;
     let image = Image::read(bytes)?;
     let mut output = Vec::with_capacity(image.width as usize * image.height as usize * 4);
     for y in 0..image.height {
         for x in 0..image.width {
             let linear = color::apply(image.to_srgb, image.pixel(x, y));
+            let gain = if local.is_empty() {
+                1.0
+            } else {
+                local.gain(x, y)
+            };
             output.extend([
-                color::srgb_encode(linear[0] * gains[0]),
-                color::srgb_encode(linear[1] * gains[1]),
-                color::srgb_encode(linear[2] * gains[2]),
+                color::srgb_encode(linear[0] * gains[0] * gain),
+                color::srgb_encode(linear[1] * gains[1] * gain),
+                color::srgb_encode(linear[2] * gains[2] * gain),
                 255,
             ]);
         }
@@ -84,6 +105,38 @@ pub(crate) fn adjust_rgba(
     for pixel in rgba.chunks_exact_mut(4) {
         for channel in 0..3 {
             pixel[channel] = lookup[channel][usize::from(pixel[channel])];
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn adjust_rgba_local(
+    rgba: &mut [u8],
+    dimensions: (u32, u32),
+    exposure: f64,
+    temperature: u32,
+    tint: f64,
+    local: &super::LocalExposure,
+) -> Result<(), String> {
+    if local.is_empty() {
+        return adjust_rgba(rgba, exposure, temperature, tint);
+    }
+    let (width, height) = dimensions;
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 || pixels > MAX_PIXELS || pixels * 4 != rgba.len() as u64 {
+        return Err("Expected bounded RGBA8 pixels".into());
+    }
+    let gains = color::controls(exposure, temperature, tint)?;
+    let lookup = std::array::from_fn::<_, 256, _>(|i| color::srgb_decode(i as u8));
+    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        let i = i as u32;
+        let gain = local.gain(i % width, i / width);
+        if gain == 1.0 && gains == [1.0; 3] {
+            continue;
+        }
+        for channel in 0..3 {
+            pixel[channel] =
+                color::srgb_encode(lookup[usize::from(pixel[channel])] * gains[channel] * gain);
         }
     }
     Ok(())

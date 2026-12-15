@@ -57,6 +57,8 @@ const TEXTURE_READ_WAIT: Duration = Duration::from_secs(2);
 const MAX_CONNECTIONS: usize = 64;
 const IMPORT_LIMIT: usize = 4 * 1024 * 1024;
 const PHOTO_LIST_LIMIT: usize = 8 * 1024;
+const PHOTO_DEVELOPMENT_LIMIT: usize =
+    crate::photo::development::MASK_INPUT_MAX_BYTES + PHOTO_LIST_LIMIT;
 const EDIT_LIMIT: usize = MAX_FILE_BYTES as usize;
 const NEW_LIMIT: usize = 4096;
 const MAX_FILENAME_BYTES: usize = 255;
@@ -415,13 +417,19 @@ pub(super) fn help() -> Value {
         "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N",
         "scope":crate::audio::sequence_help()
     });
+    let development = crate::photo::development::help();
+    let mut mask_preview = development["batch_examples"]["masks"].clone();
+    mask_preview.as_object_mut().unwrap().remove("op");
+    mask_preview["revision"] = json!(3);
     help["photo_development"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-development",
         "export":"POST [PROJECT_PREFIX]/export-photo",
         "preview_example":{"revision":3,"id":"frame","exposure":1.25},
+        "mask_preview_example":mask_preview,
         "export_example":{"revision":3,"id":"frame","format":"jpeg","quality":85},
-        "maximum_request_json_bytes":PHOTO_LIST_LIMIT,
-        "scope":crate::photo::development::help()
+        "maximum_request_json_bytes":PHOTO_DEVELOPMENT_LIMIT,
+        "maximum_export_json_bytes":PHOTO_LIST_LIMIT,
+        "scope":development
     });
     help["photo_library"] = json!({
         "query":"POST [PROJECT_PREFIX]/photos",
@@ -2177,6 +2185,12 @@ struct PhotoDevelopmentRequest {
         skip_serializing_if = "Option::is_none"
     )]
     reset: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present_photo_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    masks: Option<Vec<liris::PhotoLocalMask>>,
 }
 
 impl PhotoDevelopmentRequest {
@@ -4001,7 +4015,12 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             crate::video::sequence::UPLOAD_MAX_BYTES,
             "Expected PNG sequence JSON of at most 24 MiB",
         ),
-        Post::Photos(..) | Post::PreviewDevelopment(..) | Post::ExportPhoto(..) => (
+        Post::PreviewDevelopment(..) => (
+            JSON,
+            PHOTO_DEVELOPMENT_LIMIT,
+            "Expected photo development preview JSON of at most 72 KiB",
+        ),
+        Post::Photos(..) | Post::ExportPhoto(..) => (
             JSON,
             PHOTO_LIST_LIMIT,
             "Expected photo request JSON of at most 8 KiB",

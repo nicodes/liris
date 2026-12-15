@@ -12,9 +12,16 @@ use super::{
 };
 
 mod development;
+mod local_masks;
 use super::dng;
 use development::Development;
 pub use development::{PhotoDevelopmentEdit, PhotoExportFormat};
+pub(crate) use local_masks::LocalExposure;
+pub use local_masks::{
+    PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,
+    PHOTO_MAX_MASK_WORK, PhotoLocalMask,
+};
+use local_masks::{deserialize_masks, validate_masks};
 
 pub const PHOTO_MAX_PHOTOS: usize = 128;
 pub const PHOTO_MAX_ALBUMS: usize = 64;
@@ -28,6 +35,7 @@ const MAX_SEARCH_CHARS: usize = 512;
 pub(crate) struct PhotoImportWork {
     source_bytes: usize,
     jpeg_scan_pixels: u64,
+    pub(crate) mask_work: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -166,6 +174,12 @@ struct Photo {
         skip_serializing_if = "Option::is_none"
     )]
     development: Option<Development>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_masks",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    local_masks: Vec<PhotoLocalMask>,
     width: u32,
     height: u32,
     rating: u8,
@@ -387,11 +401,14 @@ impl PhotoLibrary {
                 .as_deref()
                 .is_some_and(|raw| !valid_digest(raw))
                 || photo.source_asset.as_deref().is_some_and(|source| {
-                    !valid_digest(source) || source == photo.asset || photo.development.is_none()
+                    !valid_digest(source)
+                        || source == photo.asset
+                        || (photo.development.is_none() && photo.local_masks.is_empty())
                 })
             {
                 return Err("invalid retained photo source metadata".into());
             }
+            validate_masks(&photo.local_masks)?;
             if let Some(development) = photo.development {
                 development.validate()?;
                 if development == Development::NEUTRAL {
@@ -592,6 +609,7 @@ impl Document {
             source_asset: None,
             raw_asset,
             development: None,
+            local_masks: Vec::new(),
             width: image.width,
             height: image.height,
             rating: 0,

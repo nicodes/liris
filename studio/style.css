@@ -2545,3 +2545,21 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   .photo-develop-frame{height:min(240px,33dvh)}
   #photo-develop-form{gap:6px}
 }
+
+.photo-develop-frame{position:relative}
+#photo-develop-mask-overlay{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);overflow:hidden;pointer-events:none}
+.photo-mask-outline{stroke:#e9d7ff;stroke-width:2px;fill:none;vector-effect:non-scaling-stroke;paint-order:stroke;filter:drop-shadow(0 1px 1px #150c27)}
+.photo-mask-handle{fill:#eddafa;stroke:#4a3272;stroke-width:2px;vector-effect:non-scaling-stroke;pointer-events:none}
+.photo-mask-hit{fill:transparent;pointer-events:all;cursor:grab;touch-action:none}
+.photo-mask-hit:active{cursor:grabbing}
+#photo-develop-masks{min-width:0;padding:7px;border:1px solid var(--line);border-radius:6px}
+#photo-develop-masks summary{cursor:pointer;font-size:12px;font-weight:650}
+#photo-develop-masks label{display:grid;gap:3px;min-width:0;font-size:11px;color:var(--muted)}
+#photo-develop-masks :is(input:not([type=checkbox]),select){width:100%;min-width:0;height:30px;padding:4px 6px;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:4px;font:inherit}
+#photo-develop-masks button{font-size:11px}
+.photo-local-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+.photo-local-mask-actions,.photo-local-checks{display:flex;flex-wrap:wrap;gap:5px}
+#photo-develop-masks :is(.photo-local-checkbox,.photo-local-checks label){display:flex;align-items:center;gap:4px}
+#photo-develop-masks input[type=checkbox]{accent-color:#b597f4;margin:0}
+#photo-develop-masks[open]>:not(summary),#photo-local-mask-controls>:not(:first-child){margin-top:6px}
+#photo-mask-handles[aria-pressed=true]{color:#e2cbff}

@@ -18204,3 +18204,121 @@ fn photo_development_cli_preserves_dng_and_exports_preview_pixels_without_mutati
     photo(&["undo", PROJECT]);
     assert_eq!(read(&["export-photo", PROJECT, "raw", "-"]), preview);
 }
+
+#[test]
+fn photo_development_masks_accept_files_and_stdin_without_overwriting_preview() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    for verb in ["develop", "preview-development"] {
+        let discovery = photo(&["describe", verb]);
+        assert_eq!(
+            discovery["photo_development"]["local_masks"]["max_input_bytes"],
+            65_536
+        );
+        let description = discovery.to_string();
+        assert!(description.contains("--masks FILE|-"));
+        assert!(description.contains("--clear-masks"));
+    }
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    fs::write(workspace.0.join("source.dng"), support::tiny_linear_dng()).unwrap();
+    photo(&["add-photo", PROJECT, "raw", "source.dng"]);
+    let masks = br#"[{"id":"sky","name":"Sky","exposure":1,"components":[{"kind":"linear","start":[0.25,0],"end":[0.75,0]}]}]"#;
+    fs::write(workspace.0.join("masks.json"), masks).unwrap();
+    fs::write(workspace.0.join("large.json"), vec![b' '; 65_537]).unwrap();
+    fs::write(workspace.0.join("invalid.json"), b"[null]").unwrap();
+    let project = workspace.0.join(PROJECT);
+    let initial = fs::read(&project).unwrap();
+    photo(&[
+        "preview-development",
+        PROJECT,
+        "raw",
+        "preview.png",
+        "--masks",
+        "masks.json",
+        "--if-revision",
+        "1",
+    ]);
+    let preview = fs::read(workspace.0.join("preview.png")).unwrap();
+    assert_eq!(
+        decode_rgba_png(&preview).2[..8],
+        [162, 162, 162, 255, 118, 118, 118, 255]
+    );
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "preview-development",
+            PROJECT,
+            "raw",
+            "preview.png",
+            "--clear-masks",
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join("preview.png")).unwrap(), preview);
+    for flags in [
+        &["--masks", "large.json"][..],
+        &["--masks", "invalid.json"],
+        &["--reset", "--clear-masks"],
+        &["--clear-masks", "--masks", "masks.json"],
+        &["--masks", "masks.json", "--if-revision", "0"],
+    ] {
+        let mut args = vec!["develop", PROJECT, "raw"];
+        args.extend_from_slice(flags);
+        workspace.workspace_fails("photo", &args);
+    }
+    assert_eq!(fs::read(&project).unwrap(), initial);
+    let mut child = workspace
+        .workspace_command(
+            "photo",
+            &[
+                "develop",
+                PROJECT,
+                "raw",
+                "--masks",
+                "-",
+                "--if-revision",
+                "1",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(masks).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        photo(&["photos", PROJECT])["photos"][0]["local_masks"][0]["id"],
+        "sky"
+    );
+    photo(&["develop", PROJECT, "raw", "--exposure", "0.5"]);
+    assert_eq!(
+        photo(&["photos", PROJECT])["photos"][0]["local_masks"][0]["id"],
+        "sky"
+    );
+    photo(&[
+        "develop",
+        PROJECT,
+        "raw",
+        "--clear-masks",
+        "--if-revision",
+        "3",
+    ]);
+    let state = photo(&["photos", PROJECT]);
+    assert!(state["photos"][0].get("local_masks").is_none());
+    assert_eq!(state["photos"][0]["development"]["exposure"], 0.5);
+    photo(&["undo", PROJECT]);
+    assert_eq!(
+        photo(&["photos", PROJECT])["photos"][0]["local_masks"][0]["id"],
+        "sky"
+    );
+    fs::write(workspace.0.join("masks.json"), b"[]").unwrap();
+    photo(&["develop", PROJECT, "raw", "--masks", "masks.json"]);
+    let empty = photo(&["photos", PROJECT]);
+    assert!(empty["photos"][0].get("local_masks").is_none());
+    assert_eq!(empty["photos"][0]["development"]["exposure"], 0.5);
+}

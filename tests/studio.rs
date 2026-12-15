@@ -10350,3 +10350,78 @@ fn studio_photo_development_preview_and_export_share_cli_without_writing() {
     current_jpeg.assert_status(200);
     assert_eq!(current_jpeg.body, jpeg.body);
 }
+
+#[test]
+fn studio_photo_development_masks_preview_matches_committed_export() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_photo","id":"raw","name":"Raw.dng","image_data":STANDARD.encode(support::tiny_linear_dng())}
+    ]})).assert_status(200);
+    let initial = fs::read(&studio.project).unwrap();
+    let masks = json!([{"id":"sky","name":"Sky","exposure":1,"components":[{"kind":"linear","start":[0.25,0],"end":[0.75,0]}]}]);
+    let preview = studio.post(
+        "/preview-development",
+        json!({"revision":1,"id":"raw","masks":masks}),
+    );
+    preview.assert_status(200);
+    studio
+        .post(
+            "/preview-development",
+            json!({"revision":0,"id":"raw","masks":masks}),
+        )
+        .assert_status(409);
+    for invalid in [
+        Value::Null,
+        json!([{"id":"sky","name":"Sky","exposure":1,"components":[{"kind":"linear","start":[0,0],"end":[1,0],"unknown":true}]}]),
+    ] {
+        studio
+            .post(
+                "/preview-development",
+                json!({"revision":1,"id":"raw","masks":invalid}),
+            )
+            .assert_status(400);
+    }
+    let duplicate = masks[0].clone();
+    studio
+        .post(
+            "/preview-development",
+            json!({"revision":1,"id":"raw","masks":[duplicate,duplicate]}),
+        )
+        .assert_status(422);
+    let body = br#"{"revision":1,"id":"raw","masks":[],"masks":[]}"#;
+    studio.raw(&format!("POST /preview-development HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/json\r\nContent-Length: {1}\r\n\r\n", studio.authority, body.len()), body).assert_status(400);
+    let mut padded = serde_json::to_vec(&json!({"revision":1,"id":"raw","masks":masks})).unwrap();
+    padded.resize(9 * 1024, b' ');
+    let headers = |path, len| {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\n\r\n",
+            studio.authority
+        )
+    };
+    assert_eq!(
+        studio
+            .raw(&headers("/preview-development", padded.len()), &padded)
+            .body,
+        preview.body
+    );
+    studio
+        .raw(&headers("/preview-development", 72 * 1024 + 1), b"")
+        .assert_status(400);
+    studio
+        .raw(&headers("/export-photo", padded.len()), b"")
+        .assert_status(400);
+    assert_eq!(fs::read(&studio.project).unwrap(), initial);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"develop_photo","id":"raw","masks":masks}]}),
+        )
+        .assert_status(200);
+    let exported = studio.post("/export-photo", json!({"revision":2,"id":"raw"}));
+    exported.assert_status(200);
+    assert_eq!(exported.body, preview.body);
+}

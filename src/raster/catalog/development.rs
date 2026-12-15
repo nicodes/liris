@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Document, JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES, jpeg_render::encode_jpeg, present};
 
-use super::{Photo, digest};
+use super::{
+    Photo, digest,
+    local_masks::{LocalExposure, PhotoLocalMask, optional_masks, validate_masks},
+};
 use crate::raster::{Image, MAX_RASTER_EDIT_PIXELS, decode_rgba, dng, encode_image};
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -63,21 +66,32 @@ pub struct PhotoDevelopmentEdit {
         skip_serializing_if = "Option::is_none"
     )]
     reset: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "optional_masks",
+        skip_serializing_if = "Option::is_none"
+    )]
+    masks: Option<Vec<PhotoLocalMask>>,
 }
 
 impl PhotoDevelopmentEdit {
-    fn settings(&self, photo: &Photo) -> Result<Development, String> {
-        let has_controls =
-            self.exposure.is_some() || self.temperature.is_some() || self.tint.is_some();
+    fn settings<'a>(
+        &'a self,
+        photo: &'a Photo,
+    ) -> Result<(Development, &'a [PhotoLocalMask]), String> {
+        let has_controls = self.exposure.is_some()
+            || self.temperature.is_some()
+            || self.tint.is_some()
+            || self.masks.is_some();
         if let Some(reset) = self.reset {
             if !reset || has_controls {
                 return Err("photo development reset must be true and supplied by itself".into());
             }
-            return Ok(Development::NEUTRAL);
+            return Ok((Development::NEUTRAL, &[]));
         }
         if !has_controls {
             return Err(
-                "photo development requires an exposure, temperature, tint or reset".into(),
+                "photo development requires an exposure, temperature, tint, masks or reset".into(),
             );
         }
         let current = photo.development.unwrap_or(Development::NEUTRAL);
@@ -87,7 +101,9 @@ impl PhotoDevelopmentEdit {
             tint: self.tint.unwrap_or(current.tint),
         };
         next.validate()?;
-        Ok(next)
+        let masks = self.masks.as_deref().unwrap_or(&photo.local_masks);
+        validate_masks(masks)?;
+        Ok((next, masks))
     }
 }
 
@@ -104,7 +120,9 @@ impl Document {
         &self,
         photo: &Photo,
         settings: Development,
+        masks: &[PhotoLocalMask],
         work: &mut u64,
+        mask_work: &mut u64,
     ) -> Result<Image, String> {
         let pixels = u64::from(photo.width) * u64::from(photo.height);
         *work = work
@@ -113,14 +131,17 @@ impl Document {
             .ok_or_else(|| {
                 format!("photo development exceeds the {MAX_RASTER_EDIT_PIXELS} pixel batch limit")
             })?;
+        let local = LocalExposure::new(photo.width, photo.height, masks, mask_work)?;
         let base = self
             .assets
             .image(photo.source_digest())
             .ok_or("missing original photo PNG")?;
-        if settings == Development::NEUTRAL {
+        if settings == Development::NEUTRAL && local.is_empty() {
             return Ok(base.clone());
         }
-        if photo.development == Some(settings) {
+        if photo.development.unwrap_or(Development::NEUTRAL) == settings
+            && photo.local_masks == masks
+        {
             return self
                 .assets
                 .image(&photo.asset)
@@ -128,19 +149,22 @@ impl Document {
                 .ok_or_else(|| "missing developed photo PNG".into());
         }
         let rgba = if let Some(raw) = &photo.raw_asset {
-            dng::develop(
+            dng::develop_local(
                 self.raw_assets.bytes(raw)?,
                 settings.exposure,
                 settings.temperature,
                 settings.tint,
+                &local,
             )?
         } else {
             let (_, _, mut rgba) = decode_rgba(&base.png, true)?;
-            dng::adjust_rgba(
+            dng::adjust_rgba_local(
                 &mut rgba,
+                (photo.width, photo.height),
                 settings.exposure,
                 settings.temperature,
                 settings.tint,
+                &local,
             )?;
             rgba
         };
@@ -151,17 +175,20 @@ impl Document {
         &mut self,
         edit: PhotoDevelopmentEdit,
         work: &mut u64,
+        mask_work: &mut u64,
     ) -> Result<(), String> {
         let index = self.photo_library.photo_index(&edit.id)?;
         let photo = &self.photo_library.photos[index];
-        let settings = edit.settings(photo)?;
-        let image = self.render_photo_development(photo, settings, work)?;
+        let (settings, masks) = edit.settings(photo)?;
+        let image = self.render_photo_development(photo, settings, masks, work, mask_work)?;
+        let masks = masks.to_vec();
         let asset = digest(&image.png);
         let source = photo.source_digest().to_owned();
         self.assets.insert(asset.clone(), image);
         let photo = &mut self.photo_library.photos[index];
         photo.source_asset = (source != asset).then_some(source);
         photo.asset = asset;
+        photo.local_masks = masks;
         photo.development = (settings != Development::NEUTRAL).then_some(settings);
         Ok(())
     }
@@ -169,8 +196,8 @@ impl Document {
     /// Previews an adjustment from the photo's original pixels without editing the document.
     pub fn preview_development(&self, edit: PhotoDevelopmentEdit) -> Result<Vec<u8>, String> {
         let photo = &self.photo_library.photos[self.photo_library.photo_index(&edit.id)?];
-        let settings = edit.settings(photo)?;
-        let image = self.render_photo_development(photo, settings, &mut 0)?;
+        let (settings, masks) = edit.settings(photo)?;
+        let image = self.render_photo_development(photo, settings, masks, &mut 0, &mut 0)?;
         Ok(image.png.as_ref().clone())
     }
 
@@ -300,6 +327,59 @@ mod tests {
 
     fn photo(doc: &Document) -> Value {
         doc.inspect()["photo_library"]["photos"][0].clone()
+    }
+
+    #[test]
+    fn local_masks_replace_independently_and_roundtrip_without_touching_source() {
+        let mut doc = Document::new(20, 16).unwrap();
+        let source = encode_png(12, 8, [72, 40, 36, 127].repeat(96)).unwrap();
+        doc.edit(&[add("shot", &source)]).unwrap();
+        let original = photo(&doc);
+        let masks = json!([{"id":"sky","name":"Sky","exposure":1.0,"components":[
+            {"kind":"linear","start":[0.25,0.0],"end":[0.75,0.0]}
+        ]}]);
+        let controls = json!({"masks":masks});
+        let preview = doc.preview_development(patch(controls.clone())).unwrap();
+        assert_eq!(photo(&doc), original);
+        let (_, _, rgba) = decode_rgba(&preview, true).unwrap();
+        assert!(rgba[0] > 72);
+        assert_eq!(rgba[44..48], [72, 40, 36, 127]);
+        assert!(rgba.chunks_exact(4).all(|pixel| pixel[3] == 127));
+        doc.edit(&[edit(controls)]).unwrap();
+        assert_eq!(photo(&doc)["source_asset"], original["asset"]);
+        assert_eq!(photo(&doc)["local_masks"], masks);
+        assert_eq!(
+            doc.export_photo("shot", PhotoExportFormat::Png, None)
+                .unwrap(),
+            preview
+        );
+        let mut doc: Document = serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(photo(&doc)["local_masks"], masks);
+        doc.edit(&[edit(json!({"exposure":0.5}))]).unwrap();
+        assert_eq!(photo(&doc)["local_masks"], masks);
+        doc.edit(&[edit(json!({"masks":[]}))]).unwrap();
+        assert!(photo(&doc).get("local_masks").is_none());
+        assert_eq!(photo(&doc)["development"]["exposure"], 0.5);
+        doc.edit(&[edit(json!({"reset":true}))]).unwrap();
+        assert_eq!(photo(&doc), original);
+    }
+
+    #[test]
+    fn local_exposure_on_raw_precedes_display_clipping() {
+        let mut doc = Document::new(20, 16).unwrap();
+        doc.edit(&[add("shot", &dng_fixture())]).unwrap();
+        let original = doc
+            .export_photo("shot", PhotoExportFormat::Png, None)
+            .unwrap();
+        let controls = json!({"exposure":5,"masks":[{"id":"cancel","name":"Cancel","exposure":-5,
+            "components":[{"kind":"linear","start":[0.9,0.0],"end":[1.0,0.0]}]}]});
+        assert_eq!(
+            doc.preview_development(patch(controls.clone())).unwrap(),
+            original
+        );
+        doc.edit(&[edit(controls)]).unwrap();
+        assert_eq!(photo(&doc)["local_masks"][0]["id"], "cancel");
+        assert!(photo(&doc).get("source_asset").is_none());
     }
 
     #[test]
@@ -526,7 +606,7 @@ mod tests {
         assert!(serde_json::from_value::<Document>(orphan).is_err());
         let mut invalid_work = u64::MAX;
         assert!(
-            doc.develop_photo(patch(json!({"reset":true})), &mut invalid_work)
+            doc.develop_photo(patch(json!({"reset":true})), &mut invalid_work, &mut 0)
                 .is_err()
         );
         assert_eq!(doc.inspect(), original);

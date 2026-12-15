@@ -27,6 +27,7 @@ use crate::{
 mod adjust;
 mod brush;
 mod catalog;
+pub(crate) use catalog::LocalExposure;
 pub(crate) use catalog::{
     AddPhoto, PhotoImportWork, PhotoLibrary, PlacePhoto, SavePhotoFilter, SetPhoto,
 };
@@ -34,7 +35,10 @@ pub use catalog::{
     PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS, PHOTO_MAX_FILTERS, PHOTO_MAX_NAME_CHARS,
     PHOTO_MAX_PHOTOS, PhotoQuery,
 };
-pub use catalog::{PhotoDevelopmentEdit, PhotoExportFormat};
+pub use catalog::{
+    PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,
+    PHOTO_MAX_MASK_WORK, PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask,
+};
 mod clone_stamp;
 pub(crate) use brush::{
     MaskDeposit, Stroke, TextureChannelStroke, TextureMaskStroke, TextureStroke,

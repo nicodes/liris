@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: df3f9ab670f406c7ed02905d7e33e996a5937cad626206c8754fd3ddd2e5a179 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b8ae8de117e88c027626d21f0b0908b4b1b95ead00d6f50fa17b208d179cfda0 -->
 
 # Liris
 
@@ -599,6 +599,24 @@ Each edit starts from the source. Unspecified settings keep their previous value
 Preview writes a PNG without saving edits. Export uses the saved appearance at the library image’s own dimensions, independent of the canvas. Give a new path or use `-` for standard output. Choose `--format png` or `--format jpeg` when streaming. JPEG uses a white background and accepts quality 1 through 100.
 
 DNG support covers small, single-image classic TIFF files with uncompressed 16-bit strips, 2 × 2 RGB Bayer patterns or three-channel linear RGB, a single camera matrix and as-shot neutral values. Both byte orders are supported. Development uses bilinear interpolation for Bayer data and a linear exposure adjustment before conversion to sRGB. Temperature and tint are relative adjustments. Previews, placed pixels and exports are 8-bit. Compressed or tiled DNG, embedded preview directories, rotated or cropped data, dual profiles and other camera RAW formats are unsupported. The original bytes and previews share the project's size limit.
+
+## Adjust exposure in part of a photo
+
+Open **Develop** for a library photo and expand **Local exposure masks**. A linear gradient starts at full strength and fades to zero. A radial mask changes exposure inside an ellipse. Drag the handles on the picture or enter the coordinates in the editor. These adjustments belong to the library photo. A raster layer mask controls the transparency of a placed layer.
+
+```sh
+printf '%s\n' '[{"id":"sky","name":"Sky","exposure":-0.75,"components":[{"kind":"linear","start":[0.5,0.15],"end":[0.5,0.65]},{"kind":"radial","op":"subtract","center":[0.65,0.22],"rx":0.12,"ry":0.12,"feather":50}]}]' > sky-masks.json
+liris photo preview-development shoot.json wide sky-preview.png --masks sky-masks.json
+liris photo develop shoot.json wide --masks sky-masks.json
+liris photo export-photo shoot.json wide sky-adjusted.png
+liris photo develop shoot.json wide --clear-masks
+```
+
+Pass a JSON array to `--masks FILE` or read from standard input with `--masks -`. The array replaces the photo’s local masks. Omitting the option preserves them when you change global settings. `--clear-masks` keeps those settings. `--reset` removes both local and global adjustments. Use `local_masks` from `photos` to inspect or reuse saved masks. In a batch, send the array as `masks` on `develop_photo`.
+
+Each mask has a unique ID, a display name, an exposure from −5 to 5 stops and one or more components. Set `visible` to false to disable a mask. Set `invert` on a component or an entire mask to swap the affected area. Start with `add`, the default. Additional components can `add`, `subtract` or `intersect`. Up to eight masks and eight components per mask are supported, with 16 components total.
+
+Positions run from 0 to 1 across the width and height, starting at the upper left. Both radii use the longer side as the unit. A radial mask accepts a clockwise `angle` in degrees and `feather` from 0 to 100 percent. The example darkens the top of the photo and leaves a soft circular opening.
 
 ## Exchange layered images with OpenRaster
 

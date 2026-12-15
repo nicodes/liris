@@ -104,9 +104,10 @@ use raster::{
 };
 pub use raster::{
     JPEG_IMPORT_MAX_BYTES, PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS, PHOTO_MAX_FILTERS,
-    PHOTO_MAX_NAME_CHARS, PHOTO_MAX_PHOTOS, PNG_IMPORT_MAX_BYTES, PhotoDevelopmentEdit,
-    PhotoExportFormat, PhotoQuery, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS,
-    SEQUENCE_MIN_FRAMES,
+    PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,
+    PHOTO_MAX_MASK_WORK, PHOTO_MAX_NAME_CHARS, PHOTO_MAX_PHOTOS, PNG_IMPORT_MAX_BYTES,
+    PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask, PhotoQuery, SEQUENCE_MAX_BYTES,
+    SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
 };
 pub use sculpt::{
     GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
@@ -2156,7 +2157,9 @@ impl Document {
             Change::ApplyMask { id } => self.apply_raster_mask(&id, processed_pixels)?,
             Change::AddPhoto(args) => self.add_photo(args, photo_work, processed_pixels)?,
             Change::SetPhoto(args) => self.set_photo(args)?,
-            Change::DevelopPhoto(args) => self.develop_photo(args, processed_pixels)?,
+            Change::DevelopPhoto(args) => {
+                self.develop_photo(args, processed_pixels, &mut photo_work.mask_work)?
+            }
             Change::RemovePhoto { id } => self.remove_photo(&id)?,
             Change::PlacePhoto(args) => self.place_photo(args)?,
             Change::AddAlbum { id, name } => self.add_photo_album(id, name)?,

@@ -1,9 +1,11 @@
 use std::path::Path;
 
-use liris::{PhotoDevelopmentEdit, PhotoExportFormat, Snapshot};
+use liris::{PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask, Snapshot};
 use serde_json::{Value, json};
 
 use crate::{Result, finite_number, jpeg_cli};
+
+pub(crate) const MASK_INPUT_MAX_BYTES: usize = 64 * 1024;
 
 pub(crate) fn help() -> Value {
     json!({
@@ -12,16 +14,28 @@ pub(crate) fn help() -> Value {
             "temperature":{"minimum":2000,"maximum":50000,"default":6500,"unit":"K"},
             "tint":{"minimum":-150,"maximum":150,"default":0}
         },
-        "settings":"Edits patch the current settings and render again from the original. Use --reset alone to restore the original PNG. Existing placed layers retain the pixels they had when placed.",
+        "settings":"Edits patch the current settings and render again from the original. Use --reset alone to clear global settings and local masks and restore the original PNG. Existing placed layers retain the pixels they had when placed.",
         "inputs":"Add-photo and add-photos recognize PNG, JPEG and the supported DNG subset by content.",
         "dng":"Classic TIFF DNG with a single full-image directory, uncompressed stripped 16-bit unsigned RGB LinearRaw or one of four Bayer layouts, standard orientation, black and white levels, ColorMatrix1 and AsShotNeutral. Dimensions 2–16,384 per axis and at most 9 million pixels. Other RAW formats are outside scope.",
         "privacy":"DNG imports embed the original file, including its metadata, in the saved project. Photo queries, inspect and Studio assets expose only normalized PNGs or digests.",
         "limits":{"maximum_batch_import_bytes":liris::PHOTO_IMPORT_MAX_BATCH_BYTES,"maximum_project_bytes":liris::MAX_FILE_BYTES},
+        "local_masks":{
+            "input":"--masks FILE|- reads a UTF-8 JSON array. It replaces all masks. Use [] or --clear-masks to clear masks while retaining global settings.",
+            "max_input_bytes":MASK_INPUT_MAX_BYTES,
+            "max_masks":liris::PHOTO_MAX_LOCAL_MASKS,
+            "max_components_per_mask":liris::PHOTO_MAX_MASK_COMPONENTS,
+            "max_total_components":liris::PHOTO_MAX_LOCAL_COMPONENTS,
+            "max_pixel_component_work":liris::PHOTO_MAX_MASK_WORK,
+            "mask":"Unique id, printable name (1–80 characters), exposure (-5..5 EV), optional visible and invert, and components.",
+            "geometry":"Linear: start and end normalized pairs, full at start and fading to zero at end. Radial: center normalized pair, rx and ry in (0,2] relative to longer side, optional angle (-360..360 clockwise) and feather (0..100).",
+            "component_ops":"add (default), subtract, intersect. First component must add. Optional invert applies before combining."
+        },
         "preview":"Read-only PNG of the proposed settings. It shares the same development logic as apply.",
         "export":{"formats":["png","jpeg"],"stdout_default":"png","file_inference":"JPEG for .jpg or .jpeg; otherwise PNG",
             "jpeg_quality":jpeg_cli::quality_info(),"jpeg_matte":"white","source":"current saved development"},
         "batch_examples":{
             "develop":{"op":"develop_photo","id":"frame","exposure":1.25,"temperature":7200,"tint":-12},
+            "masks":{"op":"develop_photo","id":"frame","masks":[{"id":"sky","name":"Sky","exposure":-1,"components":[{"kind":"linear","start":[0,0],"end":[0,0.6]}]}]},
             "reset":{"op":"develop_photo","id":"frame","reset":true}
         }
     })
@@ -32,8 +46,21 @@ pub(crate) fn options() -> Vec<Value> {
         json!({"name":"--exposure","type":"number","minimum":-5,"maximum":5,"required":false}),
         json!({"name":"--temperature","type":"integer","minimum":2000,"maximum":50000,"required":false}),
         json!({"name":"--tint","type":"number","minimum":-150,"maximum":150,"required":false}),
+        json!({"name":"--masks","type":"file-or-stdin","required":false,"maximum_bytes":MASK_INPUT_MAX_BYTES,"conflicts_with":["--reset","--clear-masks"]}),
+        json!({"name":"--clear-masks","type":"switch","required":false,"conflicts_with":["--reset","--masks"]}),
         json!({"name":"--reset","type":"switch","required":false,"exclusive":true}),
     ]
+}
+
+pub(crate) fn revision_index(args: &[String], mut index: usize) -> Option<usize> {
+    while let Some(option) = args.get(index).map(String::as_str) {
+        match option {
+            "--if-revision" => return Some(index),
+            "--reset" | "--clear-masks" => index += 1,
+            _ => index += 2,
+        }
+    }
+    None
 }
 
 fn patch(id: &str, flags: &[String]) -> Result<PhotoDevelopmentEdit> {
@@ -41,25 +68,46 @@ fn patch(id: &str, flags: &[String]) -> Result<PhotoDevelopmentEdit> {
     if flags == ["--reset"] {
         patch["reset"] = json!(true);
     } else {
-        if flags.is_empty() || !flags.len().is_multiple_of(2) {
-            return Err("Supply development setting/value pairs or --reset alone".into());
+        if flags.is_empty() {
+            return Err("Supply development settings, --clear-masks, or --reset alone".into());
         }
-        for pair in flags.chunks_exact(2) {
-            let flag = pair[0].as_str();
-            let field = flag.strip_prefix("--").unwrap_or_default();
+        let mut flags = flags.iter();
+        while let Some(flag) = flags.next().map(String::as_str) {
+            let field = match flag {
+                "--exposure" => "exposure",
+                "--tint" => "tint",
+                "--temperature" => "temperature",
+                "--masks" | "--clear-masks" => "masks",
+                "--reset" => return Err("--reset must be used alone".into()),
+                _ => return Err(format!("Unknown development option {flag}")),
+            };
             if patch.get(field).is_some() {
-                return Err(format!("Repeated development option {flag}"));
+                return Err(format!("Repeated or conflicting development option {flag}"));
             }
+            if flag == "--clear-masks" {
+                patch[field] = json!([]);
+                continue;
+            }
+            let value = flags
+                .next()
+                .ok_or_else(|| format!("{flag} requires a value"))?;
             patch[field] = match flag {
-                "--exposure" | "--tint" => json!(finite_number(&pair[1], flag)?),
+                "--exposure" | "--tint" => json!(finite_number(value, flag)?),
                 "--temperature" => json!(
-                    pair[1]
+                    value
                         .parse::<u32>()
                         .ok()
-                        .filter(|_| pair[1].bytes().all(|byte| byte.is_ascii_digit()))
+                        .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
                         .ok_or("--temperature requires an integer in kelvin")?
                 ),
-                _ => return Err(format!("Unknown development option {flag}")),
+                "--masks" => {
+                    let bytes =
+                        crate::read_source(value, MASK_INPUT_MAX_BYTES, "Photo masks JSON")?;
+                    let masks: Vec<PhotoLocalMask> = serde_json::from_slice(&bytes)
+                        .map_err(|error| format!("Invalid photo masks JSON: {error}"))?;
+                    json!(masks)
+                }
+                _ => unreachable!(),
             };
         }
     }

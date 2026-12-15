@@ -868,9 +868,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             },
             photo::development::options(),
             if verb == "develop" {
-                "ID ([--exposure N] [--temperature K] [--tint N] | --reset)"
+                "ID ([--exposure N] [--temperature K] [--tint N] [--masks FILE|- | --clear-masks] | --reset)"
             } else {
-                "ID OUTPUT|- ([--exposure N] [--temperature K] [--tint N] | --reset)"
+                "ID OUTPUT|- ([--exposure N] [--temperature K] [--tint N] [--masks FILE|- | --clear-masks] | --reset)"
             },
             if verb == "develop" {"shoot.json frame --exposure 1.25"} else {"shoot.json frame preview.png --temperature 7200"}.into(),
         ),
@@ -2004,6 +2004,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             let development = photo::development::help();
             if verb == "develop" {
                 description["batch_example"] = json!([development["batch_examples"]["develop"]]);
+                description["examples"] = json!([
+                    "liris photo develop shoot.json frame --exposure 1.25",
+                    "liris photo develop shoot.json frame --masks masks.json --if-revision 3",
+                    "liris photo develop shoot.json frame --clear-masks"
+                ]);
             }
             description["photo_development"] = development;
         }
@@ -4043,10 +4048,13 @@ fn run() -> Result<Option<Value>> {
         (arrange_cli::option_start(&input)..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
-    } else if matches!(op.as_str(), "preview-development" | "export-photo") {
-        (2..input.len()).find(|&i| input[i] == "--if-revision")
-    } else if op == "develop" {
-        (1..input.len()).find(|&i| input[i] == "--if-revision")
+    } else if matches!(op.as_str(), "preview-development" | "develop") {
+        let start = if op == "develop" { 1 } else { 2 };
+        photo::development::revision_index(&input, start)
+    } else if op == "export-photo" {
+        (2..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
     } else if matches!(op.as_str(), "photos" | "add-photos") {
         (0..input.len())
             .step_by(2)

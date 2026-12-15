@@ -12338,15 +12338,293 @@ const libraryOptionMarkup=items=>items.map(([id,label])=>`<option value="${escap
 const photoDevelopFields={exposure:['Exposure (EV)',-5,5,.05,0],temperature:['Temperature (K)',2000,50000,50,6500],tint:['Tint',-150,150,1,0]}
 let photoDevelopSession, photoLibraryDownload
 
+const photoMaskGeometry={
+  x1:['Start X',0,1],y1:['Start Y',0,1],x2:['End X',0,1],y2:['End Y',0,1],
+  cx:['Center X',0,1],cy:['Center Y',0,1],rx:['Radius X',0,2],ry:['Radius Y',0,2],
+  angle:['Rotation (°)',-360,360],feather:['Feather (%)',0,100],
+}
+
+function photoLocalMaskEditor() {
+  return `<details id="photo-develop-masks"><summary>Local exposure masks</summary>
+    <div class="photo-local-mask-actions">
+      <button type="button" id="photo-mask-new-linear">+ Linear mask</button>
+      <button type="button" id="photo-mask-new-radial">+ Radial mask</button>
+    </div>
+    <label>Mask<select id="photo-local-mask-select"></select></label>
+    <div id="photo-local-mask-controls" hidden>
+      <div class="photo-local-grid">
+        <label>Name<input id="photo-local-mask-name" maxlength="160"></label>
+        <label>Exposure (EV)<input id="photo-local-mask-exposure" type="number" min="-5" max="5" step="any"></label>
+      </div>
+      <div class="photo-local-checks">
+        <label><input type="checkbox" id="photo-local-mask-visible">Enabled</label>
+        <label><input type="checkbox" id="photo-local-mask-invert">Invert mask</label>
+      </div>
+      <label>Shape<select id="photo-mask-component-select"></select></label>
+      <div class="photo-local-grid">
+        <label>Combine<select id="photo-mask-component-op"><option value="add">Add</option><option value="subtract">Subtract</option><option value="intersect">Intersect</option></select></label>
+        <label class="photo-local-checkbox"><input type="checkbox" id="photo-mask-component-invert">Invert shape</label>
+      </div>
+      <div class="photo-local-grid" id="photo-mask-geometry">
+        ${Object.entries(photoMaskGeometry).map(([key,[name,min,max]])=>`<label data-mask-geometry="${key}">${name}
+          <input type="number" data-photo-mask-field="${key}" min="${min}" max="${max}" step="any"></label>`).join('')}
+      </div>
+      <p class="muted">Drag the points on the photo or enter positions from 0 to 1. Radii use the longer side as 1.</p>
+      <div class="photo-local-mask-actions">
+        <button type="button" id="photo-mask-component-add-linear">+ Linear</button>
+        <button type="button" id="photo-mask-component-add-radial">+ Radial</button>
+        <button type="button" id="photo-mask-component-remove">Remove shape</button>
+      </div>
+      <button type="button" id="photo-local-mask-remove">Remove mask</button>
+    </div>
+  </details>`
+}
+
+const photoLocalMasks=(session,photo)=>session.reset?[]:session.masks ?? photo?.local_masks ?? []
+const photoMasksSignature=photo=>JSON.stringify(photo?.local_masks ?? [])
+const photoMaskConflict=(session,photo)=>(session.reset || session.masks!==undefined) && session.maskBase!==photoMasksSignature(photo)
+const photoSelectedMask=(session,photo)=>photoLocalMasks(session,photo).find(item=>item.id===session.maskId)
+const photoMaskPart=(session,photo)=>photoSelectedMask(session,photo)?.components[session.component ?? 0]
+
+function photoLocalMaskProblem(masks) {
+  for (const mask of masks) {
+    if (!mask.name.trim() || [...mask.name].length>80 || /[\u0000-\u001f\u007f-\u009f]/u.test(mask.name))
+      return 'Use a mask name of 1–80 printable characters.'
+    if (!Number.isFinite(mask.exposure) || Math.abs(mask.exposure)>5) return 'Mask exposure must be between −5 and 5 EV.'
+    for (const part of mask.components) {
+      const positions=part.kind==='linear'?[...part.start,...part.end]:part.center
+      if (positions.some(value=>!Number.isFinite(value)||value<0||value>1)) return 'Mask positions must be between 0 and 1.'
+      if (part.kind==='linear' && part.start.every((value,index)=>value===part.end[index])) return 'Move the linear endpoints apart.'
+      if (part.kind==='radial' && (![part.rx,part.ry].every(value=>Number.isFinite(value)&&value>0&&value<=2)
+        || !Number.isFinite(part.angle ?? 0) || Math.abs(part.angle ?? 0)>360
+        || !Number.isFinite(part.feather ?? 0) || (part.feather ?? 0)<0 || (part.feather ?? 0)>100))
+        return 'Use positive radii up to 2, rotation from −360° to 360°, and feather from 0% to 100%.'
+    }
+  }
+  return ''
+}
+
+function photoMaskNumericValues(part) {
+  if (part.kind==='linear') return {x1:part.start[0],y1:part.start[1],x2:part.end[0],y2:part.end[1]}
+  return {cx:part.center[0],cy:part.center[1],rx:part.rx,ry:part.ry,angle:part.angle ?? 0,feather:part.feather ?? 0}
+}
+
+function syncPhotoLocalMasks(session,photo,blocked) {
+  const masks=photoLocalMasks(session,photo)
+  if (!masks.some(item=>item.id===session.maskId)) {session.maskId=masks[0]?.id;session.component=0}
+  const mask=photoSelectedMask(session,photo)
+  const select=$('#photo-local-mask-select')
+  libraryOptions(select,masks.length?masks.map(item=>[item.id,item.name || 'Unnamed mask']):[['','No masks yet']],mask?.id ?? '')
+  select.disabled=!masks.length || blocked
+  for (const kind of ['linear','radial']) $('#photo-mask-new-'+kind).disabled=blocked || masks.length>=8
+    || masks.reduce((count,item)=>count+item.components.length,0)>=16
+  $('#photo-local-mask-controls').hidden=!mask
+  if (!mask) return
+  const index=Math.min(session.component ?? 0,mask.components.length-1)
+  session.component=index
+  const part=mask.components[index]
+  libraryOptions($('#photo-mask-component-select'),mask.components.map((item,i)=>
+    [String(i),`${i+1} · ${item.kind==='linear'?'Linear':'Radial'}`]),String(index))
+  const set=(id,value)=>{
+    const field=$('#'+id)
+    if (field.type==='checkbox') field.checked=value
+    else if (field!==document.activeElement) field.value=Number.isNaN(value)?'':value
+    field.disabled=blocked
+  }
+  set('photo-local-mask-name',mask.name)
+  set('photo-local-mask-exposure',mask.exposure)
+  set('photo-local-mask-visible',mask.visible!==false)
+  set('photo-local-mask-invert',mask.invert===true)
+  set('photo-mask-component-op',part.op ?? 'add')
+  set('photo-mask-component-invert',part.invert===true)
+  $('#photo-mask-component-op').disabled=blocked || index===0
+  $('#photo-mask-component-select').disabled=blocked
+  const values=photoMaskNumericValues(part)
+  for (const input of $('#photo-mask-geometry').querySelectorAll('[data-photo-mask-field]')) {
+    const key=input.dataset.photoMaskField, value=values[key]
+    input.parentElement.hidden=!Object.hasOwn(values,key)
+    if (input!==document.activeElement && typeof value==='number') input.value=Number.isFinite(value)?String(Number(value.toPrecision(8))):''
+    input.disabled=blocked
+  }
+  const max=mask.components.length>=8 || masks.reduce((count,item)=>count+item.components.length,0)>=16
+  for (const kind of ['linear','radial']) $('#photo-mask-component-add-'+kind).disabled=blocked || max
+  $('#photo-mask-component-remove').disabled=blocked || mask.components.length===1
+  $('#photo-local-mask-remove').disabled=blocked
+}
+
+function photoMaskOverlay(session,photo) {
+  const svg=$('#photo-develop-mask-overlay'), frame=svg.parentElement, part=photoMaskPart(session,photo)
+  const visible=Boolean(photo && part && session.handles && !session.original && $('#photo-develop-masks').open)
+  svg.toggleAttribute('hidden',!visible)
+  if (!visible) return
+  const {width,height}=photo, scale=Math.min(frame.clientWidth/width,frame.clientHeight/height)
+  if (!(scale>0)) return
+  Object.assign(svg.style,{width:`${width*scale}px`,height:`${height*scale}px`})
+  svg.setAttribute('viewBox',`0 0 ${width} ${height}`)
+  const point=([x,y])=>[x*width,y*height]
+  const elements=[]
+  const handle=(name,x,y)=>{
+    if (![x,y].every(Number.isFinite)) return
+    elements.push(svgEl('circle',{cx:x,cy:y,r:16/scale,class:'photo-mask-hit','data-photo-mask-handle':name}),
+      svgEl('circle',{cx:x,cy:y,r:8/scale,class:'photo-mask-handle'}))
+  }
+  if (part.kind==='linear') {
+    const [[x1,y1],[x2,y2]]=[point(part.start),point(part.end)]
+    if ([x1,y1,x2,y2].every(Number.isFinite)) {
+      elements.push(svgEl('line',{x1,y1,x2,y2,class:'photo-mask-outline'}))
+      handle('start',x1,y1)
+      handle('end',x2,y2)
+    }
+  } else {
+    const [cx,cy]=point(part.center), side=Math.max(width,height)
+    if ([cx,cy,part.rx,part.ry,part.angle ?? 0].every(Number.isFinite) && part.rx>0 && part.ry>0)
+      elements.push(svgEl('ellipse',{cx,cy,rx:part.rx*side,ry:part.ry*side,transform:`rotate(${part.angle ?? 0} ${cx} ${cy})`,class:'photo-mask-outline'}))
+    handle('center',cx,cy)
+  }
+  svg.replaceChildren(...elements)
+}
+
+function beginPhotoMaskDraft(session) {
+  const photo=libraryPhoto(session.id)
+  if (session.reset) {
+    session.patch=savedPhotoDevelopment(null)
+    session.masks=[]
+    session.reset=false
+  }
+  session.masks ??=structuredClone(photo?.local_masks ?? [])
+  session.original=false
+  return session.masks
+}
+
+function photoMaskComponent(kind) {
+  return kind==='linear'?{kind,start:[.27,.4],end:[.73,.6]}:{kind,center:[.5,.5],rx:.25,ry:.19,feather:35}
+}
+
+function editPhotoMask(action) {
+  const session=photoDevelopSession, photo=session&&libraryPhoto(session.id)
+  if (!photo || session.revision!==doc.revision || session.applying) return
+  const masks=beginPhotoMaskDraft(session)
+  const mask=photoSelectedMask(session,photo), part=photoMaskPart(session,photo)
+  action(masks,mask,part)
+  session.message=''
+  schedulePhotoDevelopPreview()
+}
+
+function setPhotoMaskCoordinate(part,key,value) {
+  if (key==='x1') part.start[0]=value
+  else if (key==='y1') part.start[1]=value
+  else if (key==='x2') part.end[0]=value
+  else if (key==='y2') part.end[1]=value
+  else if (key==='cx') part.center[0]=value
+  else if (key==='cy') part.center[1]=value
+  else part[key]=value
+}
+
+function setupPhotoLocalMasks() {
+  const details=$('#photo-develop-masks'), overlay=$('#photo-develop-mask-overlay')
+  const sync=()=>{if (photoDevelopSession) syncPhotoDevelop()}
+  details.addEventListener('toggle',sync)
+  new ResizeObserver(sync).observe(overlay.parentElement)
+  $('#photo-mask-handles').addEventListener('click',()=>{
+    photoDevelopSession.handles=!photoDevelopSession.handles
+    sync()
+  })
+  $('#photo-local-mask-select').addEventListener('change',event=>{
+    photoDevelopSession.maskId=event.target.value
+    photoDevelopSession.component=0
+    sync()
+  })
+  $('#photo-mask-component-select').addEventListener('change',event=>{
+    photoDevelopSession.component=Number(event.target.value)
+    sync()
+  })
+  for (const kind of ['linear','radial']) {
+    $('#photo-mask-new-'+kind).addEventListener('click',()=>editPhotoMask(masks=>{
+      let number=1
+      while (masks.some(mask=>mask.id==='mask-'+number)) number++
+      const id='mask-'+number
+      masks.push({id,name:`${kind==='linear'?'Linear':'Radial'} mask ${number}`,exposure:1,components:[photoMaskComponent(kind)]})
+      photoDevelopSession.maskId=id
+      photoDevelopSession.component=0
+    }))
+    $('#photo-mask-component-add-'+kind).addEventListener('click',()=>editPhotoMask((_,mask)=>{
+      photoDevelopSession.component=mask.components.push(photoMaskComponent(kind))-1
+    }))
+  }
+  $('#photo-mask-component-remove').addEventListener('click',()=>editPhotoMask((_,mask)=>{
+    mask.components.splice(photoDevelopSession.component,1)
+    delete mask.components[0].op
+    photoDevelopSession.component=Math.max(0,photoDevelopSession.component-1)
+  }))
+  $('#photo-local-mask-remove').addEventListener('click',()=>editPhotoMask((masks,mask)=>{
+    masks.splice(masks.indexOf(mask),1)
+    photoDevelopSession.maskId=undefined
+    photoDevelopSession.component=0
+  }))
+  const fields={
+    'photo-local-mask-name':(event,mask)=>{mask.name=event.target.value},
+    'photo-local-mask-exposure':(event,mask)=>{mask.exposure=event.target.valueAsNumber},
+    'photo-local-mask-visible':(event,mask)=>{mask.visible=event.target.checked},
+    'photo-local-mask-invert':(event,mask)=>{mask.invert=event.target.checked},
+    'photo-mask-component-op':(event,mask,part)=>{part.op=event.target.value},
+    'photo-mask-component-invert':(event,mask,part)=>{part.invert=event.target.checked},
+  }
+  for (const [id,assign] of Object.entries(fields)) $('#'+id).addEventListener('input',event=>editPhotoMask((_,mask,part)=>assign(event,mask,part)))
+  $('#photo-mask-geometry').addEventListener('input',event=>{
+    const key=event.target.dataset.photoMaskField
+    if (key) editPhotoMask((_,mask,part)=>setPhotoMaskCoordinate(part,key,event.target.valueAsNumber))
+  })
+  overlay.addEventListener('pointerdown',event=>{
+    const handle=event.target.dataset.photoMaskHandle, session=photoDevelopSession
+    if (!handle || event.button!==0 || !session || session.applying || session.revision!==doc.revision) return
+    event.preventDefault()
+    const previous={masks:session.masks&&structuredClone(session.masks),reset:session.reset,patch:{...session.patch}}
+    session.maskDrag={id:event.pointerId,handle,previous,moved:false}
+    overlay.setPointerCapture(event.pointerId)
+  })
+  overlay.addEventListener('pointermove',event=>{
+    const session=photoDevelopSession, drag=session?.maskDrag
+    if (!drag || drag.id!==event.pointerId || session.revision!==doc.revision) return
+    const photo=libraryPhoto(session.id), rect=overlay.getBoundingClientRect()
+    if (!(rect.width>0 && rect.height>0) || !photo) return
+    if (!drag.moved) {beginPhotoMaskDraft(session);drag.moved=true;clearPhotoDevelopPreview(session)}
+    const part=photoMaskPart(session,photo)
+    if (!part) return
+    part[drag.handle]=[Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)),
+      Math.max(0,Math.min(1,(event.clientY-rect.top)/rect.height))]
+    sync()
+  })
+  const end=(event,cancel)=>{
+    const session=photoDevelopSession, drag=session?.maskDrag
+    if (!drag || drag.id!==event.pointerId) return
+    session.maskDrag=undefined
+    if (cancel) Object.assign(session,drag.previous)
+    if (drag.moved) schedulePhotoDevelopPreview()
+  }
+  overlay.addEventListener('pointerup',event=>end(event,false))
+  overlay.addEventListener('pointercancel',event=>end(event,true))
+  overlay.addEventListener('lostpointercapture',event=>end(event,true))
+  $('#photo-local-mask-discard-conflict').addEventListener('click',()=>{
+    const session=photoDevelopSession, photo=libraryPhoto(session.id)
+    session.masks=undefined
+    session.reset=false
+    session.maskBase=photoMasksSignature(photo)
+    session.revision=doc.revision
+    session.message='Using the saved masks. Other draft settings were kept.'
+    schedulePhotoDevelopPreview()
+  })
+}
+
 function photoDevelopDialog() {
   return `<dialog id="photo-develop-dialog" aria-labelledby="photo-develop-heading">
     <header class="photo-library-heading"><div><h2 id="photo-develop-heading">Develop photo</h2><p id="photo-develop-name" class="muted"></p></div>
       <button type="button" id="photo-develop-cancel">Close</button></header>
     <div class="photo-develop-body">
       <div class="photo-develop-visual">
-        <div class="photo-develop-frame"><img id="photo-develop-image" alt=""></div>
+        <div class="photo-develop-frame"><img id="photo-develop-image" alt=""><svg id="photo-develop-mask-overlay" aria-hidden="true" hidden></svg></div>
         <div class="photo-library-actions">
           <button type="button" id="photo-develop-original" aria-pressed="false">Compare original</button>
+          <button type="button" id="photo-mask-handles" aria-pressed="true" hidden>Hide handles</button>
           <button type="button" id="photo-develop-retry" hidden>Retry preview</button>
         </div>
       </div>
@@ -12356,7 +12634,8 @@ function photoDevelopDialog() {
           <input type="number" id="photo-develop-${key}" data-develop-field="${key}" min="${min}" max="${max}" step="${key==='temperature'?1:'any'}" value="${base}">
           <input type="range" id="photo-develop-${key}-slider" data-develop-field="${key}" aria-label="${name} slider" min="${min}" max="${max}" step="${step}" value="${base}">
         </div>`).join('')}
-        <button type="button" id="photo-develop-reset">Reset adjustments</button>
+        ${photoLocalMaskEditor()}
+        <button type="button" id="photo-develop-reset">Reset development</button>
         <p class="muted">Adjustments use the library original. Changes apply to future placements.</p>
       </form>
     </div>
@@ -12365,6 +12644,7 @@ function photoDevelopDialog() {
       <div class="photo-library-actions">
         <button type="submit" form="photo-develop-form" id="photo-develop-apply" class="cta">Apply adjustments</button>
         <button type="button" id="photo-develop-review" hidden>Review latest</button>
+        <button type="button" id="photo-local-mask-discard-conflict" hidden>Use saved masks</button>
         <button type="button" id="photo-develop-discard" hidden>Discard draft</button>
       </div>
     </footer>
@@ -12376,7 +12656,7 @@ function savedPhotoDevelopment(photo) {
 }
 
 function pendingPhotoDevelopment(session) {
-  return session.reset || Object.keys(session.patch).length>0
+  return session.reset || session.masks!==undefined || Object.keys(session.patch).length>0
 }
 
 function photoDevelopValues(session,photo) {
@@ -12390,6 +12670,10 @@ function photoDevelopPatch(session) {
     const [,min,max]=photoDevelopFields[key]
     if (!Number.isFinite(value) || value<min || value>max || key==='temperature' && !Number.isInteger(value)) return null
     patch[key]=value
+  }
+  if (session.masks!==undefined) {
+    if (photoLocalMaskProblem(session.masks)) return null
+    patch.masks=session.masks
   }
   return patch
 }
@@ -12408,7 +12692,15 @@ function syncPhotoDevelop() {
   const photo=libraryPhoto(session.id), dirty=pendingPhotoDevelopment(session), stale=session.revision!==doc.revision
   const values=photoDevelopValues(session,photo)
   const blocked=session.applying || !photo || mode!=='photo' || stale
+  const conflict=Boolean(stale && photo && photoMaskConflict(session,photo))
   const patch=photoDevelopPatch(session)
+  syncPhotoLocalMasks(session,photo,blocked)
+  const handles=$('#photo-mask-handles')
+  handles.hidden=!photoMaskPart(session,photo)
+  handles.disabled=session.original
+  handles.setAttribute('aria-pressed',String(session.handles))
+  handles.textContent=session.handles?'Hide handles':'Show handles'
+  photoMaskOverlay(session,photo)
   $('#photo-develop-name').textContent=photo?photo.name:'Unavailable photo'
   for (const [key,value] of Object.entries(values)) {
     const input=$('#photo-develop-'+key), slider=$('#photo-develop-'+key+'-slider')
@@ -12428,21 +12720,24 @@ function syncPhotoDevelop() {
   if (url && image.getAttribute('src')!==url) image.src=url
   else if (!url) image.removeAttribute('src')
   image.alt=photo?`${photo.name}, ${session.original?'original':preview?'preview':'saved development'}`:''
-  $('#photo-develop-apply').disabled=blocked || !dirty || !patch || !preview || Boolean(session.preview)
-  $('#photo-develop-reset').disabled=blocked || (!dirty&&!photo?.development)
+  $('#photo-develop-apply').disabled=blocked || !dirty || !patch || !preview || Boolean(session.preview || session.maskDrag)
+  $('#photo-develop-reset').disabled=blocked || (!dirty&&!photo?.development&&!photo?.local_masks?.length)
   $('#photo-develop-cancel').disabled=session.applying
   $('#photo-develop-cancel').textContent=dirty?'Cancel':'Close'
   $('#photo-develop-retry').hidden=!session.error || stale || !dirty || !patch
   $('#photo-develop-retry').disabled=blocked || Boolean(session.preview)
-  $('#photo-develop-review').hidden=!stale || !photo
+  $('#photo-develop-review').hidden=!stale || !photo || conflict
+  $('#photo-local-mask-discard-conflict').hidden=!conflict
+  $('#photo-local-mask-discard-conflict').disabled=session.applying
   $('#photo-develop-review').disabled=session.applying
   $('#photo-develop-discard').hidden=!dirty
   $('#photo-develop-discard').disabled=session.applying
   const status=$('#photo-develop-status')
   const saved=savedPhotoDevelopment(photo)
   status.textContent=!photo?'This photo was removed. Close or discard the draft.'
-    : stale?`The photo changed. Saved settings are ${saved.exposure} EV, ${saved.temperature} K and tint ${saved.tint}. Review to keep only your changes.`
-      : !patch?'Enter values within the ranges shown. Temperature must be a whole number.'
+    : conflict?'The saved masks changed while you were editing. Use the saved masks to keep other draft settings, or discard the whole draft.'
+      : stale?`The photo changed. Saved settings are ${saved.exposure} EV, ${saved.temperature} K and tint ${saved.tint}. Review to keep only your changes.`
+      : !patch?(session.masks && photoLocalMaskProblem(session.masks) || 'Enter values within the ranges shown. Temperature must be a whole number.')
         : session.error || (session.preview?'Preparing preview…':session.message)
   status.hidden=!status.textContent
 }
@@ -12498,7 +12793,10 @@ function photoDevelopmentChanged() {
   if (!session) return
   if (session.revision!==doc.revision) {
     clearPhotoDevelopPreview(session)
-    if (!pendingPhotoDevelopment(session) && !session.applying) session.revision=doc.revision
+    if (!pendingPhotoDevelopment(session) && !session.applying) {
+      session.revision=doc.revision
+      session.maskBase=photoMasksSignature(libraryPhoto(session.id))
+    }
   }
   syncPhotoDevelop()
 }
@@ -12506,7 +12804,9 @@ function photoDevelopmentChanged() {
 function openPhotoDevelop() {
   const library=photoLibrarySession, photo=libraryPhoto(library?.photo)
   if (mode!=='photo' || !photo || library.draft || library.saving || busy || photoDevelopSession) return
-  photoDevelopSession={id:photo.id,revision:doc.revision,patch:{},message:'',error:'',original:false}
+  photoDevelopSession={id:photo.id,revision:doc.revision,patch:{},message:'',error:'',original:false,
+    maskBase:photoMasksSignature(photo),handles:true}
+  $('#photo-develop-masks').open=Boolean(photo.local_masks?.length)
   syncPhotoDevelop()
   $('#photo-develop-dialog').showModal()
   $('#photo-develop-exposure').focus()
@@ -12516,7 +12816,7 @@ async function applyPhotoDevelopment(event) {
   event.preventDefault()
   const session=photoDevelopSession, patch=session&&photoDevelopPatch(session)
   if (!session || !patch || busy || session.applying || session.revision!==doc.revision || !libraryPhoto(session.id) ||
-    session.preview || session.result?.revision!==doc.revision || session.result?.key!==JSON.stringify(patch)) return
+    session.preview || session.maskDrag || session.result?.revision!==doc.revision || session.result?.key!==JSON.stringify(patch)) return
   session.applying=true
   session.message='Saving adjustments…'
   syncPhotoDevelop()
@@ -12524,6 +12824,8 @@ async function applyPhotoDevelopment(event) {
     const saved=await apply([{op:'develop_photo',id:session.id,...patch}],session.revision,error=>{session.error=error})
     if (saved && photoDevelopSession===session) {
       session.patch={}
+      session.masks=undefined
+      session.maskBase=photoMasksSignature(libraryPhoto(session.id))
       session.reset=false
       session.revision=doc.revision
       session.original=false
@@ -12538,6 +12840,7 @@ async function applyPhotoDevelopment(event) {
 }
 
 function setupPhotoDevelopment() {
+  setupPhotoLocalMasks()
   const dialog=$('#photo-develop-dialog'),form=$('#photo-develop-form')
   $('#photo-library-develop').addEventListener('click',openPhotoDevelop)
   form.addEventListener('input',event=>{
@@ -12546,6 +12849,7 @@ function setupPhotoDevelopment() {
     if (session.reset) {
       // A manual change following reset keeps the other settings at their defaults.
       session.patch=savedPhotoDevelopment(null)
+      session.masks=[]
       session.reset=false
     }
     session.patch[key]=event.target.valueAsNumber
@@ -12556,6 +12860,7 @@ function setupPhotoDevelopment() {
   form.addEventListener('submit',applyPhotoDevelopment)
   $('#photo-develop-reset').addEventListener('click',()=>{
     photoDevelopSession.patch={}
+    photoDevelopSession.masks=undefined
     photoDevelopSession.reset=true
     photoDevelopSession.original=false
     schedulePhotoDevelopPreview()
@@ -12566,13 +12871,18 @@ function setupPhotoDevelopment() {
   })
   $('#photo-develop-retry').addEventListener('click',()=>schedulePhotoDevelopPreview(0))
   $('#photo-develop-review').addEventListener('click',()=>{
-    photoDevelopSession.revision=doc.revision
-    photoDevelopSession.message='Latest settings reviewed.'
+    const session=photoDevelopSession, photo=libraryPhoto(session.id)
+    if (photoMaskConflict(session,photo)) return
+    session.revision=doc.revision
+    session.maskBase=photoMasksSignature(photo)
+    session.message='Latest settings reviewed.'
     schedulePhotoDevelopPreview(0)
   })
   $('#photo-develop-discard').addEventListener('click',()=>{
     const session=photoDevelopSession
     session.patch={}
+    session.masks=undefined
+    session.maskBase=photoMasksSignature(libraryPhoto(session.id))
     session.reset=false
     session.original=false
     session.revision=doc.revision
