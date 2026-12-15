@@ -16486,3 +16486,120 @@ fn audio_bwf_cli_preserves_exact_source_clock_and_opts_in_to_export() {
         assert!(!workspace.0.join(invalid[0]).exists());
     }
 }
+
+#[test]
+fn docs_live_chart_queries_and_exports_follow_sheet_values() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&["add-sheet", PROJECT, "sales"]);
+    docs(&[
+        "set-range",
+        PROJECT,
+        "sales",
+        "A1",
+        "--values",
+        r#"[["Month","Projection","Actual"],["Jan","=C2*2",3],["Feb","=C3*2",4]]"#,
+    ]);
+    let help = docs(&["describe", "add-chart"]);
+    assert_eq!(help["chart"]["limits"]["maximum_charts"], 16);
+    assert_eq!(help["batch_example"][0]["op"], "add_chart");
+    docs(&[
+        "add-chart",
+        PROJECT,
+        "sales",
+        "trend",
+        "--range",
+        "A1:C3",
+        "--kind",
+        "line",
+        "--title",
+        "--if-revision",
+        "--if-revision",
+        "2",
+    ]);
+    let read = || docs(&["read-chart", PROJECT, "sales", "trend"]);
+    let first = read();
+    assert_eq!(first["chart"]["title"], "--if-revision");
+    assert_eq!(first["categories"], serde_json::json!(["Jan", "Feb"]));
+    assert_eq!(first["series"][0]["name"], "Projection");
+    assert_eq!(first["series"][0]["values"][0].as_f64(), Some(6.0));
+    assert_eq!(first["series"][0]["values"][1].as_f64(), Some(8.0));
+    docs(&["set-cell", PROJECT, "sales", "C3", "--input", "7"]);
+    let edited = read();
+    assert_eq!(edited["series"][0]["values"][0].as_f64(), Some(6.0));
+    assert_eq!(edited["series"][0]["values"][1].as_f64(), Some(14.0));
+    let pinned = edited["revision"].as_u64().unwrap().to_string();
+    let svg = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "export-chart",
+                PROJECT,
+                "sales",
+                "trend",
+                "-",
+                "--if-revision",
+                &pinned,
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        svg.status.success(),
+        "{}",
+        String::from_utf8_lossy(&svg.stderr)
+    );
+    let xml = roxmltree::Document::parse(std::str::from_utf8(&svg.stdout).unwrap()).unwrap();
+    assert_eq!(xml.root_element().tag_name().name(), "svg");
+    let target = ["export-chart", PROJECT, "sales", "trend", "trend.SVG"];
+    docs(&target);
+    assert_eq!(fs::read(workspace.0.join("trend.SVG")).unwrap(), svg.stdout);
+    workspace.workspace_fails("docs", &target);
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "export-chart",
+            PROJECT,
+            "sales",
+            "trend",
+            "stale.svg",
+            "--if-revision",
+            "0",
+        ],
+    );
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "set-chart",
+            PROJECT,
+            "sales",
+            "trend",
+            "--header-row",
+            "maybe",
+        ],
+    );
+    assert!(!workspace.0.join("stale.svg").exists());
+    assert_eq!(read(), edited);
+    docs(&[
+        "set-chart",
+        PROJECT,
+        "sales",
+        "trend",
+        "--by",
+        "rows",
+        "--legend",
+        "none",
+    ]);
+    let modified = read();
+    assert_eq!(modified["chart"]["header_row"], true);
+    assert_eq!(modified["chart"]["header_column"], true);
+    assert_eq!(
+        modified["categories"],
+        serde_json::json!(["Projection", "Actual"])
+    );
+    docs(&["remove-chart", PROJECT, "sales", "trend"]);
+    workspace.workspace_fails("docs", &["read-chart", PROJECT, "sales", "trend"]);
+    docs(&["undo", PROJECT]);
+    assert_eq!(read()["chart"], modified["chart"]);
+}

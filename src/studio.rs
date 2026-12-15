@@ -414,6 +414,12 @@ pub(super) fn help() -> Value {
         "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N",
         "scope":crate::audio::sequence_help()
     });
+    help["sheet_charts"] = json!({
+        "preview":"GET [PROJECT_PREFIX]/chart.svg?revision=N&sheet=ID&chart=ID",
+        "media_type":SVG,
+        "edit":"POST [PROJECT_PREFIX]/apply with add_chart, set_chart or remove_chart",
+        "scope":crate::docs_cli::chart::help()
+    });
     help["bwf_routes"] = json!({
         "import":"POST /import-wav",
         "place":"POST [PROJECT_PREFIX]/place-wav?id=ID&start=N&revision=N",
@@ -1003,6 +1009,31 @@ impl Studio {
         let filename = export_filename(&info.filename, sheet_suffix, extension);
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(media, body, &filename)
+    }
+
+    fn render_chart(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        sheet: &str,
+        chart: &str,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (_, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = snapshot
+            .document
+            .export_sheet_chart(sheet, chart)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        Ok(response(StatusCode::OK, SVG, body))
     }
 
     fn render_slide(
@@ -3732,6 +3763,34 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     })?;
                 return blocking(move || studio.mesh(project.as_deref(), revision, output, slot))
                     .await;
+            }
+            if endpoint == "chart.svg" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Chart preview")?;
+                let invalid = || {
+                    ApiError::invalid("Chart preview requires revision=N, sheet=ID and chart=ID")
+                };
+                let sheet = fields
+                    .remove("sheet")
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(invalid)?;
+                let chart = fields
+                    .remove("chart")
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(invalid)?;
+                if !fields.is_empty() {
+                    return Err(invalid());
+                }
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.render_chart(project.as_deref(), revision, &sheet, &chart, slot)
+                })
+                .await;
             }
             if let Some(format) = match endpoint {
                 "slide.png" => Some(liris::SlideImageFormat::Png),

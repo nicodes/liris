@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3f50c39334983a42cd5006b8a20db848268ed98c5bb5da26d1bcc6eb021570fc -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 24ac9e67e1828edb1e799291792ea7a31c33878956fa016a211a7cc10bfb4409 -->
 
 # Liris
 
@@ -1555,6 +1555,32 @@ D4 displays `$18.00` and keeps its value of 18 and its formula. A formatted numb
 Set `--bold`, `--italic`, `--underline` or `--strike` to `true` or `false`. Use `#RRGGBB` or `auto` for text color and fill. Alignment accepts `left`, `center`, `right` or `auto`. Choose `number`, `percent` or `currency` for fixed decimals, percentages or dollar amounts. Precision defaults to two places and accepts zero through nine. Setting decimals alone changes general numbers to fixed decimals. Use `--number-format general` to reset the number format and precision.
 
 Use `--clear true` alone to remove all formatting from a range. The separate `clear-range` command removes contents and leaves styles in place. A workbook can hold 16,384 styled cells across all sheets. A batch of `format_range` operations may visit up to 65,536 positions, counting overlapping ranges each time.
+
+### Chart a range
+
+In **Docs → Sheets**, select the cells, including any labels. Open **Charts** and choose **Create chart**. Use **New chart** to add another. Change the data range, chart type, series direction, title, headers or legend and choose **Save chart**. **Actual size** lets you scroll the full chart on smaller screens. **Fit** restores the scaled preview. Choose **Download SVG** for the saved chart.
+
+```sh
+liris docs new sales.json
+liris docs add-sheet sales.json shop --name Orders
+liris docs set-range sales.json shop A1 --values '[["Month","Online","Store"],["Jan",21,14],["Feb",32,20],["Mar","=B3+4",27]]'
+liris docs add-chart sales.json shop trend --range A1:C4 --kind column --title 'Monthly orders'
+liris docs read-chart sales.json shop trend
+liris docs set-cell sales.json shop B3 --input 41
+liris docs set-chart sales.json shop trend --kind line --by columns --legend bottom
+liris docs export-chart sales.json shop trend orders.svg
+liris docs export-chart sales.json shop trend - > copy.svg
+liris docs remove-chart sales.json shop trend
+liris docs undo sales.json
+```
+
+The March online total changes from 36 to 45 when you edit B3. Charts use saved, calculated cell values. Blanks, errors and nonnumeric values leave gaps. Chart settings appear in `docs.sheets[].charts` in the inspection result. Use `read-chart` for the revision, categories and series with `null` at gaps.
+
+Choose `column`, `bar`, `line` or `area`. Use `--by rows` to plot each row as a series. The default is columns except for a one-row source. Header detection runs when creating a chart or changing the source range. Set `--header-row` and `--header-column` to `true` or `false` to override it. Changing values or switching direction preserves the header choices. Hide the legend with `--legend none`.
+
+An atomic batch can trigger up to 16 intermediate recalculations for header detection after cell edits. Put all cell updates first or set both header flags to avoid repeated recalculation.
+
+A workbook supports 16 charts. Each uses a rectangular range on the same sheet with up to 8 series, 128 categories and a single-line title up to 256 UTF-8 bytes. Labels use up to 128 characters and can appear shorter in the image. Export writes an 800 × 480 SVG. Keep the project to edit the chart again. CSV, TSV and XLSX omit charts.
 
 ### Open CSV or TSV and export a sheet
 

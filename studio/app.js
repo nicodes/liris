@@ -5299,7 +5299,7 @@ function chooseTimelineZip(opener) {
 function hasMediaImportDrafts() {
   return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
-    || Boolean(adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft || slideOutline?.text.trim())
+    || Boolean(sheetChart?.draft || adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft || slideOutline?.text.trim())
 }
 
 function warnTimelineImportDrafts() {
@@ -12233,6 +12233,308 @@ function setupSheetFormat() {
   dialog.addEventListener('keydown', event => event.stopPropagation())
 }
 
+const sheetChartKinds={column:'Column',bar:'Bar',line:'Line',area:'Area'}
+const sheetChartFields=['range','kind','by','title','legend','header_row','header_column']
+let sheetChart
+window.addEventListener('beforeunload',event=>{
+  if (!sheetChart?.draft) return
+  event.preventDefault()
+  event.returnValue=''
+})
+
+function sheetChartDialog() {
+  return `<dialog id="sheet-chart-dialog" aria-labelledby="sheet-chart-heading">
+    <header class="sheet-chart-heading"><h2 id="sheet-chart-heading">Sheet charts</h2><button type="button" id="sheet-chart-close">Close</button></header>
+    <div class="sheet-chart-workspace">
+      <div class="sheet-chart-visual">
+        <div class="sheet-chart-picker"><label>Saved chart<select id="sheet-chart-select"></select></label>
+          <button type="button" id="sheet-chart-new">New chart</button></div>
+        <figure id="sheet-chart-preview">
+          <div id="sheet-chart-viewport" role="region" aria-label="Chart preview" tabindex="-1"><img id="sheet-chart-image" alt="Saved sheet chart" hidden></div>
+          <figcaption id="sheet-chart-caption"></figcaption>
+        </figure>
+        <div class="sheet-chart-preview-actions">
+          <button type="button" id="sheet-chart-refresh" hidden>Retry preview</button>
+          <button type="button" id="sheet-chart-size" aria-controls="sheet-chart-viewport" aria-pressed="false" disabled>Actual size</button>
+          <button type="button" id="sheet-chart-download" disabled>${icon('download')}Download SVG</button>
+        </div>
+      </div>
+      <form id="sheet-chart-form">
+        <div class="sheet-chart-source"><label>Data range<input id="sheet-chart-range" name="range" placeholder="A1:C5" spellcheck="false" required></label>
+          <button type="button" id="sheet-chart-use-selection">Use selection</button></div>
+        <label>Title<input id="sheet-chart-title" name="title" placeholder="Optional" maxlength="256"></label>
+        <div class="sheet-chart-pair">
+          <label>Type<select id="sheet-chart-kind" name="kind">${Object.entries(sheetChartKinds).map(([id,name])=>`<option value="${id}">${name}</option>`).join('')}</select></label>
+          <label>Series by<select id="sheet-chart-by" name="by"><option value="">Auto</option><option value="columns">Columns</option><option value="rows">Rows</option></select></label>
+          <label>Header row<select id="sheet-chart-header-row" name="header_row"><option value="">Auto</option><option value="true">Yes</option><option value="false">No</option></select></label>
+          <label>Header column<select id="sheet-chart-header-column" name="header_column"><option value="">Auto</option><option value="true">Yes</option><option value="false">No</option></select></label>
+        </div>
+        <label>Legend<select id="sheet-chart-legend" name="legend"><option value="bottom">Bottom</option><option value="none">None</option></select></label>
+        <p id="sheet-chart-range-help" class="muted">Charts use saved cells. XLSX exports cell data and formatting. Download charts separately as SVG.</p>
+      </form>
+    </div>
+    <footer class="sheet-chart-actions">
+      <button type="submit" form="sheet-chart-form" class="cta" id="sheet-chart-save">Create chart</button>
+      <button type="button" id="sheet-chart-review" hidden>Review latest</button>
+      <button type="button" id="sheet-chart-discard" hidden>Discard changes</button>
+      <button type="button" id="sheet-chart-delete" disabled>Delete</button>
+    </footer>
+    <p id="sheet-chart-status" role="status" hidden></p>
+  </dialog>`
+}
+
+function savedSheetChart(session) {
+  return currentSheet()?.charts?.find(chart=>chart.id===session.id)
+}
+
+function clearSheetChartPreview(session) {
+  session.read?.abort()
+  session.read=undefined
+  if (session.url) URL.revokeObjectURL(session.url)
+  session.url=session.blob=session.key=undefined
+  const image=$('#sheet-chart-image')
+  image.hidden=true
+  image.removeAttribute('src')
+}
+
+function syncSheetChart() {
+  const session=sheetChart
+  if (!session) return
+  const sheet=currentSheet(), same=sheet?.id===session.sheet && mode==='docs' && docsView==='sheets'
+  const charts=same?sheet.charts ?? []:[], saved=savedSheetChart(session)
+  const draft=session.draft, stale=draft && draft.revision!==doc.revision
+  const fields={range:session.range,kind:'column',by:'',title:'',legend:'bottom',header_row:'',header_column:'',...saved,...draft?.fields}
+  if (saved && draft?.fields.range && draft.fields.range!==saved.range) {
+    for (const key of ['header_row','header_column']) if (!Object.hasOwn(draft.fields,key)) fields[key]=''
+  }
+  const picker=$('#sheet-chart-select'), signature=JSON.stringify(charts.map(chart=>[chart.id,chart.title || chart.range]))
+  if (session.options!==signature) {
+    picker.replaceChildren(new Option('New chart',''),...charts.map(chart=>new Option(chart.title || chart.range,chart.id)))
+    session.options=signature
+  }
+  picker.value=saved?.id ?? ''
+  picker.disabled=!same || Boolean(draft || session.saving)
+  $('#sheet-chart-new').disabled=picker.disabled
+  const missing=Boolean(session.id && !saved)
+  for (const key of sheetChartFields) {
+    const field=$('#sheet-chart-form').elements.namedItem(key), value=String(fields[key] ?? '')
+    if (field.value!==value) field.value=value
+    field.disabled=!same || missing || Boolean(session.saving)
+    if (field.tagName==='SELECT' && field.options[0].value==='') {
+      field.options[0].disabled=Boolean(saved && (key==='by' || fields.range===saved.range))
+    }
+  }
+  $('#sheet-chart-use-selection').disabled=!same || missing || Boolean(session.saving)
+  $('#sheet-chart-close').disabled=Boolean(session.saving)
+  $('#sheet-chart-save').textContent=saved?'Save chart':'Create chart'
+  $('#sheet-chart-save').disabled=!same || missing || Boolean(stale || session.saving || saved&&!draft)
+  $('#sheet-chart-delete').disabled=!same || !saved || Boolean(draft || session.saving)
+  $('#sheet-chart-review').hidden=!stale || missing || !same
+  $('#sheet-chart-discard').hidden=!draft && !missing
+  const status=$('#sheet-chart-status')
+  status.textContent=!same?'The current sheet changed. Close and open charts for its saved data.':
+    missing?'This chart was removed. Discard its draft before creating another.':
+    stale?`The workbook changed. Saved source ${saved?.range ?? 'New chart'}${saved?.title?` · ${saved.title}`:''}. Review before saving.`:
+    session.message ?? ''
+  status.hidden=!status.textContent
+  const key=same && saved ? JSON.stringify([doc.revision,sheet.id,saved.id]):''
+  if (key!==session.key) {
+    clearSheetChartPreview(session)
+    session.key=key
+    session.previewStatus=''
+    if (key) loadSheetChartPreview(session,saved)
+  }
+  $('#sheet-chart-refresh').hidden=!session.previewStatus || Boolean(session.read)
+  $('#sheet-chart-download').disabled=!session.blob || Boolean(session.checking)
+  const size=$('#sheet-chart-size'), viewport=$('#sheet-chart-viewport')
+  size.disabled=!session.blob
+  size.textContent=session.actualSize?'Fit':'Actual size'
+  size.setAttribute('aria-pressed',String(Boolean(session.actualSize)))
+  viewport.classList.toggle('actual-size',Boolean(session.actualSize && session.blob))
+  viewport.tabIndex=session.actualSize && session.blob?0:-1
+  $('#sheet-chart-caption').textContent=session.previewStatus ||
+    (session.read?'Rendering saved chart…': saved?'Saved chart · Updates with saved cells':'Save a chart to see its preview.')
+}
+
+async function loadSheetChartPreview(session,chart) {
+  const read=new AbortController(), key=session.key, revision=doc.revision
+  session.read=read
+  try {
+    const query=new URLSearchParams({revision,sheet:session.sheet,chart:chart.id})
+    const response=await fetch(projectPrefix+'/chart.svg?'+query,{signal:read.signal,cache:'no-store'})
+    if (!response.ok) await jsonReply(response)
+    const blob=await response.blob()
+    if (sheetChart!==session || read.signal.aborted || session.key!==key || doc.revision!==revision) return
+    if (blob.type.split(';')[0]!=='image/svg+xml' || !blob.size) throw Error('Studio did not return a chart SVG.')
+    session.url=URL.createObjectURL(blob)
+    const image=$('#sheet-chart-image')
+    image.src=session.url
+    image.alt=chart.title || 'Chart of '+chart.range
+    await image.decode()
+    if (sheetChart!==session || read.signal.aborted || session.key!==key || doc.revision!==revision) return
+    session.blob=blob
+    session.previewRevision=revision
+    image.hidden=false
+  } catch(error) {
+    if (sheetChart===session && !read.signal.aborted) {
+      if (session.url) URL.revokeObjectURL(session.url)
+      session.url=undefined
+      $('#sheet-chart-image').removeAttribute('src')
+      session.previewStatus=error.message || 'Could not load the chart preview.'
+    }
+  } finally {
+    if (sheetChart===session && session.read===read) {
+      session.read=undefined
+      syncSheetChart()
+    }
+  }
+}
+
+function openSheetCharts() {
+  const sheet=currentSheet()
+  if (!sheet || sheetChart || busy || mode!=='docs' || docsView!=='sheets') return
+  sheetChart={sheet:sheet.id,id:sheet.charts?.[0]?.id ?? '',range:selectedSheetRange()}
+  syncSheetChart()
+  $('#sheet-chart-dialog').showModal()
+  $('#sheet-chart-'+(sheetChart.id?'select':'range')).focus()
+}
+
+async function saveSheetChart(remove=false) {
+  const session=sheetChart, saved=session&&savedSheetChart(session), draft=session?.draft
+  if (!session || session.saving || busy || currentSheet()?.id!==session.sheet ||
+      (remove?!saved||draft:saved&&!draft) || draft && draft.revision!==doc.revision) return
+  const revision=draft?.revision ?? doc.revision
+  const ids=new Set((currentSheet().charts ?? []).map(chart=>chart.id))
+  let next=1
+  while (ids.has('chart-'+next)) next++
+  const id=saved?.id ?? 'chart-'+next
+  const fields=saved?{...draft?.fields}:{range:session.range,...draft?.fields}
+  for (const key of ['header_row','header_column','by']) {
+    if (fields[key]==='') delete fields[key]
+    else if (['header_row','header_column'].includes(key) && typeof fields[key]==='string') fields[key]=fields[key]==='true'
+  }
+  if (!remove && fields.title!==undefined && new TextEncoder().encode(fields.title).length>256) {
+    session.message='Use up to 256 UTF-8 bytes for the chart title.'
+    syncSheetChart()
+    return
+  }
+  if (fields.range!==undefined) fields.range=fields.range.trim()
+  session.saving=true
+  session.message='Saving chart…'
+  syncSheetChart()
+  const change={op:remove?'remove_chart':saved?'set_chart':'add_chart',sheet:session.sheet,id,...(!remove?fields:{})}
+  const ok=await apply([change],revision,error=>{session.message=error})
+  if (sheetChart!==session) return
+  session.saving=false
+  if (ok) {
+    session.id=remove?'':id
+    session.draft=undefined
+    session.message=remove?'Chart deleted.':'Chart saved.'
+  }
+  syncSheetChart()
+}
+
+async function downloadSheetChart() {
+  const session=sheetChart
+  if (!session?.blob || session.checking || session.previewRevision!==doc.revision) return
+  const {blob,id,previewRevision}=session
+  session.checking=true
+  syncSheetChart()
+  try {
+    const latest=await readState(stateTag)
+    if (sheetChart!==session || session.blob!==blob) return
+    if (latest && latest.next.revision>doc.revision) acceptState(latest)
+    if (doc.revision!==previewRevision || latest && latest.next.revision!==previewRevision)
+      throw Error('The workbook changed. Download the refreshed chart.')
+    if (sheetChart===session && session.blob===blob && currentSheet()?.id===session.sheet)
+      saveDownload(blob,id+'.svg')
+  } catch(error) {
+    if (sheetChart===session) session.message=error.message || 'Could not export the chart.'
+  } finally {
+    if (sheetChart===session) {session.checking=false;syncSheetChart()}
+  }
+}
+
+function setupSheetCharts() {
+  const dialog=$('#sheet-chart-dialog'), form=$('#sheet-chart-form')
+  $('#sheet-charts-open').addEventListener('click',openSheetCharts)
+  const close=()=>{
+    if (sheetChart?.saving) return
+    if (sheetChart?.draft && !window.confirm('Discard the unsaved chart changes?')) return
+    dialog.close()
+  }
+  $('#sheet-chart-close').addEventListener('click',close)
+  dialog.addEventListener('cancel',event=>{event.preventDefault();close()})
+  dialog.addEventListener('close',()=>{
+    if (sheetChart) clearSheetChartPreview(sheetChart)
+    sheetChart=undefined
+    $('#sheet-charts-open')?.focus({preventScroll:true})
+  })
+  $('#sheet-chart-select').addEventListener('change',event=>{
+    if (!sheetChart || sheetChart.draft) return
+    sheetChart.id=event.target.value
+    sheetChart.message=''
+    syncSheetChart()
+  })
+  $('#sheet-chart-new').addEventListener('click',()=>{
+    if (!sheetChart || sheetChart.draft) return
+    sheetChart.id=''
+    sheetChart.range=selectedSheetRange()
+    sheetChart.message=''
+    syncSheetChart()
+    $('#sheet-chart-range').focus()
+  })
+  const fieldChange=field=>{
+    const session=sheetChart
+    if (!session || session.saving || !sheetChartFields.includes(field.name)) return
+    session.draft ??={revision:doc.revision,fields:{}}
+    session.draft.fields[field.name]=field.value
+    const saved=savedSheetChart(session)
+    if (saved && session.draft.revision===doc.revision && String(saved[field.name])===field.value) {
+      delete session.draft.fields[field.name]
+      if (!Object.keys(session.draft.fields).length) session.draft=undefined
+    }
+    session.message=''
+    syncSheetChart()
+  }
+  form.addEventListener('input',event=>fieldChange(event.target))
+  form.addEventListener('submit',event=>{event.preventDefault();saveSheetChart()})
+  $('#sheet-chart-use-selection').addEventListener('click',()=>{
+    const range=$('#sheet-chart-range')
+    range.value=selectedSheetRange()
+    fieldChange(range)
+  })
+  $('#sheet-chart-discard').addEventListener('click',()=>{
+    if (!sheetChart) return
+    sheetChart.draft=undefined
+    if (!savedSheetChart(sheetChart)) sheetChart.id=''
+    sheetChart.message=''
+    syncSheetChart()
+  })
+  $('#sheet-chart-review').addEventListener('click',()=>{
+    if (!sheetChart?.draft) return
+    sheetChart.draft.revision=doc.revision
+    syncSheetChart()
+  })
+  $('#sheet-chart-delete').addEventListener('click',()=>{
+    if(window.confirm('Delete this chart? The source cells stay unchanged.')) saveSheetChart(true)
+  })
+  $('#sheet-chart-refresh').addEventListener('click',()=>{
+    if (!sheetChart) return
+    clearSheetChartPreview(sheetChart)
+    syncSheetChart()
+  })
+  $('#sheet-chart-size').addEventListener('click',()=>{
+    if (!sheetChart?.blob) return
+    sheetChart.actualSize=!sheetChart.actualSize
+    syncSheetChart()
+    const viewport=$('#sheet-chart-viewport')
+    viewport.scrollLeft=viewport.scrollTop=0
+    if (sheetChart.actualSize) viewport.focus({preventScroll:true})
+  })
+  $('#sheet-chart-download').addEventListener('click',downloadSheetChart)
+}
+
 function sheetStage() {
   return `<div id="sheets-stage" aria-label="Workbook" hidden>
     <div id="sheet-toolbar">
@@ -12243,6 +12545,7 @@ function sheetStage() {
       <span id="sheet-formula-help" class="sheet-sr">Enter saves. Alt+Enter inserts a line break. Reference another sheet with =Source!A1. Underscores can be used directly. Put names with spaces or dashes in single quotes, as in ='Sales-2026'!A1.</span>
       <button type="button" id="sheet-commit" data-action="sheet-commit" title="Save cell (Enter)" aria-label="Save cell">${icon('check')}<span>Apply</span></button>
       <button type="button" id="sheet-format-open" aria-label="Format selected cells" aria-haspopup="dialog" title="Format selected cells (Ctrl or ⌘ Shift F)">${icon('type')}<span>Format</span></button>
+      <button type="button" id="sheet-charts-open" aria-label="Sheet charts" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5"/></svg><span>Charts</span></button>
       <button type="button" id="sheet-open-paste" data-action="sheet-paste" title="Paste cells" aria-label="Paste cells">${icon('clipboard')}</button>
     </div>
     <div id="sheet-notice" hidden>
@@ -12458,6 +12761,7 @@ function renderSheets() {
     sheetAnchor = remembered?.anchor ?? sheetActive
   }
   grid.dataset.sheetId = sheetId
+  syncSheetChart()
   $('#sheet-grid').hidden = $('#sheet-toolbar').hidden = $('#sheet-footer').hidden = !sheet
   $('#sheet-empty').hidden = Boolean(sheet)
   $('#sheet-file-tools').hidden = !sheet
@@ -12844,6 +13148,7 @@ function sheetAction(action, value) {
 
 function setupSheets() {
   setupSheetFormat()
+  setupSheetCharts()
   const grid = $('#sheet-grid'), formula = $('#sheet-formula'), address = $('#sheet-address')
   grid.addEventListener('scroll', queueSheetGrid, {passive: true})
   let viewport
@@ -14628,6 +14933,7 @@ function docsStage() {
     </div>
     </div>
     ${sheetStage()}
+    ${sheetChartDialog()}
     ${slidesStage()}
     ${sheetAttachmentDialog()}
   </section>`
@@ -19647,6 +19953,8 @@ function cliCommands(cli, filePath, shell) {
         command('export', 'worksheet.csv', '--format', 'csv', '--sheet', sheet.id),
         command('export', 'worksheet.tsv', '--format', 'tsv', '--sheet', sheet.id),
         command('export', 'workbook.xlsx', '--format', 'xlsx'),
+        ...((sheet.charts ?? []).length?[command('export-chart',sheet.id,sheet.charts[0].id,'chart.svg','--if-revision',String(doc.revision))]:
+          [command('add-chart',sheet.id,'chart-1','--range',selectedSheetRange(),'--if-revision',String(doc.revision))]),
       ] : [command('add-sheet', 'sheet-1', '--name', 'Sheet 1', '--if-revision', String(doc.revision))]),
     ].join('\n')
   }

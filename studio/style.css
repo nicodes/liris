@@ -2196,3 +2196,35 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #audio-bwf-fields{border:0;margin:0;padding:0;min-width:0}
 #audio-bwf-fields .wav-depth{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr)}
 #audio-bwf-export-help{font-size:11px;line-height:1.4;margin:5px 0 0}
+
+#sheet-chart-dialog{width:min(850px,calc(100vw - 22px));max-height:calc(100dvh - 22px);padding:13px}
+#sheet-chart-dialog[open]{display:flex;flex-direction:column}
+.sheet-chart-heading,.sheet-chart-picker,.sheet-chart-actions{display:flex;align-items:end;gap:6px}
+.sheet-chart-heading{align-items:center;justify-content:space-between;margin-bottom:8px}
+.sheet-chart-heading h2{margin:0}
+.sheet-chart-workspace{min-height:0;overflow:auto;display:grid;grid-template-columns:minmax(0,1.55fr) minmax(210px,1fr);gap:12px}
+.sheet-chart-visual{min-width:0}
+#sheet-chart-form{display:grid;align-content:start;gap:7px}
+#sheet-chart-dialog label{display:grid;min-width:0;gap:3px;color:var(--muted);font-size:11px}
+#sheet-chart-dialog :is(input,select){width:100%;min-width:0;height:30px;padding:4px 6px;background:var(--input);border:1px solid var(--line);border-radius:5px;color:var(--ink);font:inherit}
+#sheet-chart-dialog button{min-height:30px;padding:4px 7px;font-size:11px}
+.sheet-chart-picker label{flex:1}
+.sheet-chart-source,.sheet-chart-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;align-items:end}
+.sheet-chart-source{grid-template-columns:minmax(0,1fr) auto}
+.sheet-chart-actions{flex-wrap:wrap}
+#sheet-chart-preview{margin:8px 0;border:1px solid var(--line);border-radius:7px;overflow:hidden;background:#171921}
+#sheet-chart-image{display:block;width:100%;height:auto}
+#sheet-chart-image[hidden]{display:none}
+#sheet-chart-caption{font-size:11px;color:var(--muted);padding:8px;overflow-wrap:anywhere}
+#sheet-chart-range-help,#sheet-chart-status{font-size:11px;margin:3px 0;overflow-wrap:anywhere}
+#sheet-chart-status{flex:none;margin:7px 0 0}
+@media(max-width:620px){.sheet-chart-workspace{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:440px){#sheet-charts-open span{display:none}}
+#sheet-charts-open{height:28px;min-width:28px;gap:4px;padding:4px 6px;color:#254e40;background:#e0ece4;font-size:11px}
+#sheet-charts-open .i{width:13px;height:13px}
+.sheet-chart-actions{flex:none;padding-top:7px;margin-top:7px;border-top:1px solid var(--line)}
+.sheet-chart-preview-actions{display:flex;gap:6px;flex-wrap:wrap}
+#sheet-chart-size{border:1px solid var(--line);background:var(--input)}
+#sheet-chart-viewport.actual-size{overflow:auto;max-height:clamp(125px,38dvh,420px);overscroll-behavior:contain}
+#sheet-chart-viewport.actual-size #sheet-chart-image{width:800px;height:480px;max-width:none}
+#sheet-chart-viewport:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}

@@ -294,6 +294,24 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a calculated spreadsheet chart without replacing an existing file.
+    pub fn write_sheet_chart(
+        &self,
+        path: &Path,
+        sheet: &str,
+        id: &str,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_sheet_chart(sheet, id)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes an editable workbook without replacing an existing file.
     pub fn write_xlsx(&self, path: &Path) -> Result<usize, ProjectError> {
         if optional_metadata(path)?.is_some() {

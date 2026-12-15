@@ -470,6 +470,28 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SHEET RANGE",
             "story.json budget A1:D4".into(),
         ),
+        "add-chart" | "set-chart" => (
+            vec![argument("sheet", "sheet-id", true), argument("id", "chart-id", true)],
+            docs_cli::chart::FLAGS.iter().map(|(name, kind)| option(name, kind, verb == "add-chart" && *name == "range")).collect(),
+            if verb == "add-chart" {
+                "SHEET ID --range RANGE [--kind KIND] [--by BY] [--title TEXT] [--legend LEGEND] [--header-row BOOL] [--header-column BOOL]"
+            } else {
+                "SHEET ID [--range RANGE] [--kind KIND] [--by BY] [--title TEXT] [--legend LEGEND] [--header-row BOOL] [--header-column BOOL]"
+            },
+            if verb == "add-chart" { "story.json budget trend --range A1:C5 --kind column" } else { "story.json budget trend --kind line" }.into(),
+        ),
+        "remove-chart" | "read-chart" => (
+            vec![argument("sheet", "sheet-id", true), argument("id", "chart-id", true)],
+            vec![],
+            "SHEET ID",
+            "story.json budget trend".into(),
+        ),
+        "export-chart" => (
+            vec![argument("sheet", "sheet-id", true), argument("id", "chart-id", true), argument("output", "svg-file-or-stdout", true)],
+            vec![],
+            "SHEET ID OUTPUT.svg|-",
+            "story.json budget trend trend.svg".into(),
+        ),
         "preview-merge" => (
             vec![],
             vec![option("sheet", "sheet-id", true),
@@ -2078,6 +2100,36 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 }
             }
         }
+        "add-chart" | "set-chart" | "remove-chart" | "read-chart" | "export-chart" => {
+            description["chart"] = docs_cli::chart::help();
+            match verb {
+                "add-chart" => {
+                    description["batch_example"] = json!([{
+                        "op":"add_chart","sheet":"budget","id":"trend","range":"A1:C5"
+                    }])
+                }
+                "set-chart" => {
+                    description["batch_example"] = json!([{
+                        "op":"set_chart","sheet":"budget","id":"trend","kind":"line"
+                    }])
+                }
+                "remove-chart" => {
+                    description["batch_example"] = json!([{
+                        "op":"remove_chart","sheet":"budget","id":"trend"
+                    }])
+                }
+                "read-chart" => {
+                    description["response"] = json!({
+                        "revision":"integer","sheet":"sheet-id","chart":"chart settings",
+                        "categories":["label"],"series":[{"name":"label","values":["number or null"]}]
+                    })
+                }
+                _ => {
+                    description["file_response"] =
+                        json!(["revision", "sheet", "chart", "output", "bytes"])
+                }
+            }
+        }
         "preview-outline" | "import-outline" => {
             description["slide_outline"] = docs_cli::outline_help()
         }
@@ -2627,6 +2679,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "set_range",
                 "clear_range",
                 "format_range",
+                "add_chart",
+                "set_chart",
+                "remove_chart",
                 "set_mesh",
                 "remove_mesh",
                 "create_texture",
@@ -2838,6 +2893,7 @@ fn help(workspace: Workspace) -> Value {
         help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
         help["inline_formatting"] = docs_cli::inline_format_help();
         help["spreadsheet"] = docs_cli::spreadsheet_help();
+        help["charts"] = docs_cli::chart::help();
         help["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
         help["import_sheet"] = json!(docs_cli::IMPORT_SHEET_SCOPE);
         help["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
@@ -3131,6 +3187,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             | "clear-range" | "format-range",
             _,
         ) => docs_cli::sheet_change(op, a)?,
+        ("add-chart" | "set-chart" | "remove-chart", _) => docs_cli::chart::change(op, a)?,
         ("add-paragraph" | "set-paragraph", [id, flags @ ..]) => {
             docs_cli::paragraph_fields(id, flags, op == "add-paragraph")?
         }
@@ -3598,9 +3655,22 @@ fn run() -> Result<Option<Value>> {
         (arrange_cli::option_start(&input)..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
+    } else if op == "export-chart" {
+        (3..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
     } else if op == "render-slide" {
         (2..input.len()).find(|&i| input[i] == "--if-revision")
-    } else if matches!(op.as_str(), "set-cell" | "set-range" | "format-range") {
+    } else if matches!(
+        op.as_str(),
+        "set-cell"
+            | "set-range"
+            | "format-range"
+            | "add-chart"
+            | "set-chart"
+            | "remove-chart"
+            | "read-chart"
+    ) {
         (2..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
@@ -3723,6 +3793,8 @@ fn run() -> Result<Option<Value>> {
                 | "slides"
                 | "export-slides"
                 | "render-slide"
+                | "read-chart"
+                | "export-chart"
                 | "preview-outline"
                 | "preview"
                 | "preview-edit"
@@ -3818,6 +3890,8 @@ fn run() -> Result<Option<Value>> {
                 }
                 "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
                 "slides" => docs_cli::slides(&snapshot, args).map(Some),
+                "read-chart" => docs_cli::chart::read(&snapshot, args).map(Some),
+                "export-chart" => docs_cli::chart::export(&snapshot, args),
                 "export-slides" => docs_cli::export_slides(&snapshot, args),
                 "render-slide" => docs_cli::render_slide(&snapshot, args),
                 "preview-outline" => docs_cli::outline_preview_args(&snapshot, args).map(Some),

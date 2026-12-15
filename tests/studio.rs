@@ -9340,3 +9340,60 @@ fn studio_bwf_uses_wav_upload_and_requires_explicit_metadata_source() {
     );
     assert_eq!(cli.stdout, rendered.body);
 }
+
+#[test]
+fn studio_charts_share_guarded_live_svg_with_docs_cli() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_sheet","id":"live"},
+        {"op":"set_range","sheet":"live","start":"A1","values":[["Day","Count"],["M < N",2],["T & Q","=B2*2"]]},
+        {"op":"add_chart","sheet":"live","id":"trend","range":"A1:B3","title":"<script>alert(1)</script>"}
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    let chart = &state["docs"]["sheets"][0]["charts"][0];
+    assert_eq!(chart["id"], "trend");
+    assert_eq!(chart["header_column"], true);
+    assert!(chart.get("series").is_none());
+    let request = "/chart.svg?revision=1&sheet=live&chart=trend";
+    let svg = studio.get(request);
+    svg.assert_status(200);
+    assert!(svg.headers.contains("content-type: image/svg+xml"));
+    let xml = roxmltree::Document::parse(svg.text()).unwrap();
+    assert!(!xml.descendants().any(|node| node.has_tag_name("script")));
+    let cli = workspace
+        .liris()
+        .args(["docs", "export-chart", "main.json", "live", "trend", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, svg.body);
+    studio
+        .get("/chart.svg?revision=0&sheet=live&chart=trend")
+        .assert_status(409);
+    for path in [
+        "/chart.svg?sheet=live&chart=trend",
+        "/chart.svg?revision=1&sheet=live&chart=",
+        "/chart.svg?revision=1&sheet=live&chart=trend&%63hart=trend",
+        "/chart.svg?revision=1&sheet=live&chart=trend&extra=1",
+    ] {
+        studio.get(path).assert_status(400);
+    }
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_cell","sheet":"live","cell":"B2","input":"7"}
+            ]}),
+        )
+        .assert_status(200);
+    studio.get(request).assert_status(409);
+    let updated = studio.get("/chart.svg?revision=2&sheet=live&chart=trend");
+    updated.assert_status(200);
+    assert_ne!(updated.body, svg.body);
+}

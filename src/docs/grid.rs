@@ -10,6 +10,12 @@ use serde_json::{Value, json};
 use super::{Docs, Document};
 use crate::valid_layer_id;
 
+mod chart;
+pub(crate) use chart::ChartEdit;
+pub use chart::{
+    GRID_MAX_CHART_CATEGORIES, GRID_MAX_CHART_LABEL_CHARS, GRID_MAX_CHART_SERIES,
+    GRID_MAX_CHART_TITLE_BYTES, GRID_MAX_CHARTS,
+};
 mod delimited;
 use delimited::CsvSeparator;
 pub(crate) use delimited::SheetImport;
@@ -232,6 +238,12 @@ pub(super) struct Sheet {
     styles: BTreeMap<Address, CellStyle>,
     #[serde(default, skip_serializing_if = "CsvSeparator::is_comma")]
     csv_separator: CsvSeparator,
+    #[serde(
+        default,
+        deserialize_with = "chart::deserialize",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    charts: Vec<chart::Chart>,
 }
 
 #[derive(Deserialize)]
@@ -301,6 +313,7 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
             "document exceeds the {GRID_MAX_SHEETS} sheet limit"
         ));
     }
+    chart::validate(sheets)?;
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     let mut input_count = 0;
@@ -456,6 +469,9 @@ impl Docs {
                     if !sheet.styles.is_empty() {
                         info["styles"] = json!(sheet.styles);
                     }
+                    if !sheet.charts.is_empty() {
+                        info["charts"] = json!(sheet.charts);
+                    }
                     info
                 })
                 .collect(),
@@ -511,6 +527,7 @@ impl Document {
                 cells: BTreeMap::new(),
                 styles: BTreeMap::new(),
                 csv_separator: CsvSeparator::default(),
+                charts: Vec::new(),
             })
     }
 

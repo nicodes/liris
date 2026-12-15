@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 use crate::{Result, read_source};
 
+pub(crate) mod chart;
+
 pub(super) const VERBS: &[&str] = &[
     "new",
     "import",
@@ -39,6 +41,11 @@ pub(super) const VERBS: &[&str] = &[
     "clear-range",
     "format-range",
     "read-range",
+    "add-chart",
+    "set-chart",
+    "remove-chart",
+    "read-chart",
+    "export-chart",
     "preview-merge",
     "merge",
     "export",

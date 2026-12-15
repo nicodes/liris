@@ -252,6 +252,7 @@ impl SheetImport {
             row += 1;
         }
         Ok(Self(Sheet {
+            charts: Vec::new(),
             id: id.to_owned(),
             name: name.to_owned(),
             cells,
