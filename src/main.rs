@@ -1335,6 +1335,34 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "LEFT ID RIGHT --frames N",
             "scene.json left middle right --frames 2".into(),
         ),
+        "save-tracks" => (vec![], vec![], "", "scene.json".into()),
+        "add-track" | "set-track" => (
+            vec![argument("id", "track-id", true)],
+            {
+                let mut options = vec![
+                    json!({"name":"--name","type":"string","required":verb=="add-track","maximum_characters":liris::VIDEO_TRACK_MAX_NAME_CHARS}),
+                    json!({"name":"--position","type":"integer","minimum":1,"maximum":liris::VIDEO_MAX_TRACKS_PER_KIND,"required":false}),
+                ];
+                if verb == "add-track" {
+                    options.insert(0,json!({"name":"--kind","type":"enum","values":["video","audio"],"required":true}));
+                }
+                options
+            },
+            if verb == "add-track" { "ID --kind video|audio --name NAME [--position N]" } else { "ID [--name NAME] [--position N]" },
+            if verb == "add-track" { "scene.json titles --kind video --name Titles" } else { "scene.json titles --name 'On-screen text' --position 1" }.into(),
+        ),
+        "remove-track" => (
+            vec![argument("id", "empty-track-id", true)],
+            vec![],
+            "ID",
+            "scene.json titles".into(),
+        ),
+        "move-to-track" => (
+            vec![argument("clip", "timed-layer-or-audio-clip-id", true), argument("track", "destination-track-id", true)],
+            vec![],
+            "CLIP TRACK",
+            "scene.json caption titles".into(),
+        ),
         "lanes" => (vec![], vec![], "", "scene.json".into()),
         "preview-edit" => (
             vec![argument("change","cut-edit-json-object",true)],
@@ -2521,6 +2549,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "lanes" => {
             description["timeline_lanes"] = video::lanes_help();
+            description["tracks"] = video::tracks::help();
+        }
+        "save-tracks" | "add-track" | "set-track" | "remove-track" | "move-to-track" => {
+            let tracks = video::tracks::help();
+            description["batch_example"] = json!([tracks["batch_examples"][verb]]);
+            description["tracks"] = tracks;
         }
         "slip" | "roll" | "slide" | "ripple" | "preview-edit" => {
             let cut = video::cut_help();
@@ -2759,6 +2793,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "add_text",
                 "text_on_path",
                 "set_text",
+                "save_tracks",
+                "add_track",
+                "set_track",
+                "remove_track",
+                "move_to_track",
                 "outline_text",
                 "add_font_collection",
                 "set_font_collection",
@@ -3019,6 +3058,7 @@ fn help(workspace: Workspace) -> Value {
         help["fcpxml"] = video::InterchangeFormat::Fcpxml.help();
         help["span_preview"] = video::span_preview_help();
         help["timeline_lanes"] = video::lanes_help();
+        help["tracks"] = video::tracks::help();
         help["linked_clips"] = video::link_help();
         help["quicktime"] = video::quicktime::help();
         help["quicktime_import"] = video::movie_import::help();
@@ -3450,6 +3490,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("set-onion", [id, flags @ ..]) => video::onion::edit(id, flags)?,
         ("set-keep-area", [id, flags @ ..]) => video::keep_area(id, flags)?,
         ("set-span" | "clear-span" | "move-span" | "split-layer", _) => video::span_edit(op, a)?,
+        ("save-tracks" | "add-track" | "set-track" | "remove-track" | "move-to-track", _) => {
+            video::tracks::change(op, a)?
+        }
         ("slip" | "roll" | "slide", _) => video::cut_edit(op, a)?,
         ("ripple", _) => video::ripple_edit(a)?,
         ("link" | "unlink", _) => video::link_edit(op, a)?,
@@ -3869,7 +3912,7 @@ fn run() -> Result<Option<Value>> {
         (arrange_cli::option_start(&input)..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
-    } else if op == "remove-font" {
+    } else if matches!(op.as_str(), "remove-font" | "move-to-track") {
         (2..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
@@ -3937,6 +3980,9 @@ fn run() -> Result<Option<Value>> {
             | "text-on-path"
             | "set-text"
             | "add-font"
+            | "add-track"
+            | "set-track"
+            | "remove-track"
             | "add-font-collection"
             | "set-font-collection"
             | "remove-font-collection"

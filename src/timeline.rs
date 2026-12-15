@@ -8,6 +8,8 @@ use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
 mod cuts;
 mod keep_area;
 mod lanes;
+pub(crate) mod saved_tracks;
+pub use saved_tracks::{VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS};
 mod motion_path;
 pub(crate) use motion_path::MotionPathEdit;
 mod shape;
@@ -658,6 +660,7 @@ impl Document {
             end: frame,
         });
         self.layers[index + 1..].rotate_right(1);
+        self.inherit_saved_track(saved_tracks::TrackKind::Video, id, &new_id);
         self.selection = Some(new_id);
         Ok(())
     }
@@ -883,7 +886,8 @@ impl Document {
                 }
             }
         }
-        evaluated.validate()?;
+        // Evaluation adjusts only presentation and cannot change track assignments or timing.
+        evaluated.validate_document(false)?;
         Ok((evaluated, motions))
     }
 }

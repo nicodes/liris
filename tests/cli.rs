@@ -17557,3 +17557,205 @@ fn canvas_font_collections_embed_once_and_share_fonts_with_draw() {
     draw(&["outline-text", PROJECT, "heading"]);
     workspace.workspace_fails("canvas", &["add-font", PROJECT, "posters", "--font", id]);
 }
+
+#[test]
+fn video_saved_tracks_preserve_timings_and_control_picture_stacking() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    workspace.workspace_fails("video", &["save-tracks", PROJECT]);
+    video(&["new", "empty.json", "--width", "16", "--height", "16"]);
+    video(&["set-timeline", "empty.json", "--fps", "12", "--frames", "8"]);
+    video(&["save-tracks", "empty.json", "--if-revision", "1"]);
+    assert!(video(&["lanes", "empty.json"])["tracks"].is_object());
+
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[
+            {"op":"set_timeline","fps":12,"frames":8},
+            {"op":"create","kind":"rectangle","id":"base","x":0,"y":0,"width":8,"height":8,"fill":"#993311"},
+            {"op":"set_span","id":"base","start":1,"end":7},
+            {"op":"create","kind":"rectangle","id":"overlay","x":1,"y":1,"width":6,"height":6,"fill":"#228844"},
+            {"op":"set_span","id":"overlay","start":2,"end":6},
+            {"op":"create","kind":"rectangle","id":"untimed","x":12,"y":12,"width":2,"height":2,"fill":"#1155cc"}
+        ]"##,
+    ]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", PROJECT, "overlay", "tone.wav", "--start", "8031"],
+    );
+
+    let lanes = || video(&["lanes", PROJECT]);
+    let automatic = lanes();
+    assert!(automatic.get("tracks").is_none());
+    workspace.workspace_fails(
+        "video",
+        &[
+            "add-track",
+            PROJECT,
+            "titles",
+            "--kind",
+            "video",
+            "--name",
+            "Titles",
+        ],
+    );
+    let render = || {
+        let output = workspace
+            .workspace_command("video", &["render", PROJECT, "-", "--frame", "3"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let before = render();
+    video(&["save-tracks", PROJECT, "--if-revision", "2"]);
+    let saved = lanes();
+    assert_eq!(
+        saved["tracks"]["video"],
+        serde_json::json!([
+            {"id":"video-1","name":"Video 1"},{"id":"video-2","name":"Video 2"}
+        ])
+    );
+    assert_eq!(
+        saved["tracks"]["audio"],
+        serde_json::json!([{"id":"audio-1","name":"Audio 1"}])
+    );
+    assert_eq!(saved["video"], automatic["video"]);
+    assert_eq!(saved["audio"], automatic["audio"]);
+    assert_eq!(before, render());
+    workspace.workspace_fails("video", &["save-tracks", PROJECT]);
+    workspace.workspace_fails("video", &["move-to-track", PROJECT, "overlay", "video-1"]);
+    workspace.workspace_fails("video", &["remove-track", PROJECT, "video-2"]);
+
+    video(&[
+        "add-track",
+        PROJECT,
+        "titles",
+        "--kind",
+        "video",
+        "--name",
+        "Titles",
+        "--position",
+        "1",
+    ]);
+    let inserted = lanes();
+    assert_eq!(inserted["tracks"]["video"][0]["id"], "titles");
+    assert_eq!(inserted["video"][0]["lane"], 2);
+    assert_eq!(before, render());
+    video(&[
+        "move-to-track",
+        PROJECT,
+        "overlay",
+        "titles",
+        "--if-revision",
+        "4",
+    ]);
+    let moved = lanes();
+    assert_eq!(moved["video"][0]["id"], "overlay");
+    assert_eq!(moved["video"][0]["start"], 2);
+    assert_eq!(moved["video"][0]["end"], 6);
+    assert_eq!(moved["audio"], saved["audio"]);
+    let (_, _, pixels) = decode_rgba_png(&render());
+    assert_eq!(
+        &pixels[(3 * 16 + 3) * 4..(3 * 16 + 3) * 4 + 4],
+        &[0x99, 0x33, 0x11, 255]
+    );
+
+    video(&[
+        "add-track",
+        PROJECT,
+        "sound",
+        "--kind",
+        "audio",
+        "--name",
+        "Sound",
+    ]);
+    video(&["move-to-track", PROJECT, "overlay", "sound"]);
+    let audio_moved = lanes();
+    assert_eq!(audio_moved["video"], moved["video"]);
+    assert_eq!(audio_moved["audio"][0]["lane"], 2);
+    assert_eq!(audio_moved["audio"][0]["sample_start"], 8031);
+    assert_eq!(
+        audio_moved["audio"][0]["sample_end"],
+        saved["audio"][0]["sample_end"]
+    );
+
+    video(&[
+        "set-track",
+        PROJECT,
+        "titles",
+        "--name",
+        "--if-revision",
+        "--position",
+        "3",
+        "--if-revision",
+        "7",
+    ]);
+    let reordered = lanes();
+    assert_eq!(reordered["tracks"]["video"][2]["name"], "--if-revision");
+    assert_eq!(reordered["video"][1]["id"], "overlay");
+    assert_eq!(before, render());
+    let file = workspace.0.join(PROJECT);
+    let snapshot = fs::read(&file).unwrap();
+    for invalid in [
+        &["set-track", PROJECT, "titles", "--position", "0"][..],
+        &[
+            "set-track",
+            PROJECT,
+            "titles",
+            "--position",
+            "3",
+            "--position",
+            "2",
+        ],
+        &[
+            "move-to-track",
+            PROJECT,
+            "overlay",
+            "video-2",
+            "--if-revision",
+            "3",
+        ],
+    ] {
+        workspace.workspace_fails("video", invalid);
+        assert_eq!(fs::read(&file).unwrap(), snapshot);
+    }
+
+    video(&["remove-track", PROJECT, "video-2"]);
+    assert_eq!(lanes()["tracks"]["video"].as_array().unwrap().len(), 2);
+    video(&["undo", PROJECT]);
+    assert_eq!(lanes()["tracks"], reordered["tracks"]);
+    video(&["redo", PROJECT]);
+    assert_eq!(lanes()["tracks"]["video"].as_array().unwrap().len(), 2);
+    video(&["split-layer", PROJECT, "base", "tail", "--frame", "4"]);
+    let split = lanes();
+    let base = split["video"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "base")
+        .unwrap();
+    let tail = split["video"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "tail")
+        .unwrap();
+    assert_eq!(base["lane"], tail["lane"]);
+    assert_eq!(base["end"], tail["start"]);
+    video(&["clear-span", PROJECT, "tail"]);
+    assert!(
+        lanes()["video"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["id"] != "tail")
+    );
+}

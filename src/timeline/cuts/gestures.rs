@@ -55,8 +55,13 @@ impl Document {
                 "key_shift": plan.key_shift,
             }],
         });
-        if let Some(edit) = plan.audio {
-            preview["audio"] = Value::Array(vec![self.linked_audio_preview(&edit)]);
+        if let Some(edit) = &plan.audio {
+            preview["audio"] = Value::Array(vec![self.linked_audio_preview(edit)]);
+        }
+        if self.tracks.is_some() {
+            let mut candidate = self.clone();
+            candidate.apply_span(plan);
+            candidate.reconcile_saved_tracks()?;
         }
         Ok(preview)
     }

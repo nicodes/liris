@@ -630,7 +630,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}
+  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -5481,12 +5481,300 @@ function videoTransport() {
 
 const videoLanes = {projection: null, read: null, failed: null, items: new Map(), selection: null, frame: null, initialized: false}
 
+let videoTrackSession
+const trackKindName=kind=>kind==='video'?'Video':'Audio'
+const videoTrackRows=()=>doc?.tracks ?? null
+
+function videoTracksDialog() {
+  return `<dialog id="video-tracks-dialog" aria-labelledby="video-tracks-heading">
+    <header class="video-track-heading"><h2 id="video-tracks-heading">Timeline tracks</h2><button type="button" id="video-track-close">Close</button></header>
+    <section id="video-track-adopt" hidden>
+      <p>The lanes are arranged automatically. Save their current layout to name and reorder tracks, add empty tracks, and move clips between them.</p>
+      <button type="button" id="video-save-tracks" class="cta">Save tracks</button>
+    </section>
+    <div id="video-track-editor" hidden>
+      <div class="video-track-picker"><label>Track<select id="video-track-select"></select></label><button type="button" id="video-track-add">New track</button></div>
+      <form id="video-track-form">
+        <label id="video-track-kind-label">Kind<select id="video-track-kind" name="kind"><option value="video">Video</option><option value="audio">Audio</option></select></label>
+        <label>Track name<input id="video-track-name" name="name" maxlength="160" required></label>
+        <label>Position<select id="video-track-position" name="position"></select></label>
+        <div class="video-track-actions">
+          <button type="submit" class="cta" id="video-track-save">Save track</button>
+          <button type="button" id="video-track-remove" hidden>Remove empty track</button>
+        </div>
+      </form>
+      <section id="video-track-assignment" aria-labelledby="video-track-assignment-title" hidden>
+        <h3 id="video-track-assignment-title">Move a clip</h3>
+        <div class="video-track-pair">
+          <label>Clip on this track<select id="video-track-clip"></select></label>
+          <label>Destination track<select id="video-track-destination"></select></label>
+        </div>
+        <p class="muted">Moving a clip keeps its timing. Linked picture and sound stay linked and move independently.</p>
+        <button type="button" class="cta" id="video-track-move">Move clip</button>
+      </section>
+    </div>
+    <p id="video-track-status" role="status" hidden></p>
+    <div class="video-track-actions">
+      <button type="button" id="video-track-review" hidden>Review latest</button>
+      <button type="button" id="video-track-discard" hidden>Discard changes</button>
+    </div>
+  </dialog>`
+}
+
+function videoTrackForId(id) {
+  const tracks=videoTrackRows()
+  if (!tracks) return null
+  for (const kind of ['video','audio']) {
+    const index=tracks[kind].findIndex(track=>track.id===id)
+    if (index>=0) return {...tracks[kind][index],kind,position:index+1}
+  }
+  return null
+}
+
+function videoTrackProjection() {
+  const projection=videoLanes.projection
+  return projection?.revision===doc?.revision ? projection : null
+}
+
+function videoTrackClips(track) {
+  return (videoTrackProjection()?.[track?.kind] ?? []).filter(item=>item.lane===track.position)
+}
+
+function videoTrackOptions(select,options,value) {
+  const signature=JSON.stringify(options)
+  if (signature!==select.dataset.options) {
+    select.replaceChildren(...options.map(([id,label])=>new Option(label,id)))
+    select.dataset.options=signature
+  }
+  if (select.value!==String(value)) select.value=value
+}
+
+function videoTrackLabel(track) {
+  return `${track.kind==='video'?'V':'A'}${track.position} · ${track.name}`
+}
+
+function trackMoveProblem(track,clip) {
+  if (!track || !clip) return ''
+  if (clip.locked) return 'Unlock this clip before moving it to a different track.'
+  if (track.kind==='video') {
+    const layer=layers.get(clip.id)
+    if (!layer || lockedNodes.has(clip.id)) return 'Unlock this picture layer before moving it.'
+    if (videoSpanDrafts.has(clip.id)||videoSpanHasKeyDraft(layer)) return 'Save or discard this layer’s timing draft first.'
+  } else {
+    const sound=audioClips().find(item=>item.id===clip.id)
+    if (sound && clipHasDraft(sound)) return 'Save or discard this clip’s Audio draft first.'
+  }
+  return ''
+}
+
+function syncVideoTracks() {
+  const session=videoTrackSession
+  if (!session) return
+  const tracks=videoTrackRows(), projection=videoTrackProjection(), track=videoTrackForId(session.id)
+  const pending=session.revision!==undefined, stale=pending && session.revision!==doc.revision
+  const missing=Boolean(session.id && !track), available=mode==='video' && Boolean(doc.timeline)
+  const editingTrack=Object.keys(session.fields).length>0, moving=Boolean(session.clip || session.destination)
+  const blocked=!available || session.saving || stale || missing
+  $('#video-track-adopt').hidden=Boolean(tracks)
+  $('#video-track-editor').hidden=!tracks
+  $('#video-save-tracks').disabled=blocked || pending
+  $('#video-track-review').hidden=!stale || missing || !tracks
+  $('#video-track-review').disabled=session.saving || !projection
+  $('#video-track-discard').hidden=!pending
+  $('#video-track-discard').disabled=session.saving
+  let issue=''
+  if (tracks) {
+    const availableTracks=['video','audio'].flatMap(kind=>tracks[kind].map((item,index)=>({...item,kind,position:index+1})))
+    videoTrackOptions($('#video-track-select'),[['','New track'],...availableTracks.map(item=>[item.id,videoTrackLabel(item)])],track?.id ?? '')
+    $('#video-track-select').disabled=$('#video-track-add').disabled=session.saving || pending
+    const form=$('#video-track-form'), fields={kind:track?.kind ?? session.kind,name:track?.name ?? '',position:track?.position ?? '',...session.fields}
+    $('#video-track-kind-label').hidden=Boolean(track)
+    const last=tracks[fields.kind].length+(track?0:1)
+    videoTrackOptions(form.elements.position,[...(!track?[['','Append']]:[]),
+      ...Array.from({length:last},(_,index)=>[index+1,String(index+1)])],fields.position)
+    for (const key of ['name','kind']) {
+      if (form.elements[key].value!==fields[key]) form.elements[key].value=fields[key]
+    }
+    for (const input of form.querySelectorAll('input,select')) input.disabled=blocked || moving
+    $('#video-track-save').textContent=track?'Save track':'Create track'
+    $('#video-track-save').disabled=blocked || moving || !fields.name.trim() || (track?!editingTrack:last>128)
+    const clips=track?videoTrackClips(track):[]
+    $('#video-track-remove').hidden=!track
+    $('#video-track-remove').disabled=blocked || pending || !projection || clips.length>0
+    $('#video-track-remove').title=clips.length?'Move all clips to another track before removing this track.':''
+    $('#video-track-assignment').hidden=!track
+    const destinations=track?tracks[track.kind].filter(item=>item.id!==track.id):[]
+    const clip=clips.find(item=>item.id===session.clip)
+    const destination=destinations.find(item=>item.id===session.destination)
+    const clipOptions=[['',clips.length?'Select clip':'No clips'],...clips.map(item=>[item.id,videoLaneClipName(track.kind,item.id)])]
+    if (session.clip && !clip) clipOptions.push([session.clip,'Previous clip unavailable'])
+    const destinationOptions=[['',destinations.length?'Select track':'No other tracks'],...destinations.map(item=>[item.id,videoTrackLabel(videoTrackForId(item.id))])]
+    if (session.destination && !destination) destinationOptions.push([session.destination,'Previous track unavailable'])
+    videoTrackOptions($('#video-track-clip'),clipOptions,session.clip ?? '')
+    videoTrackOptions($('#video-track-destination'),destinationOptions,session.destination ?? '')
+    $('#video-track-clip').disabled=blocked || editingTrack || !projection || (!clips.length && !session.clip)
+    $('#video-track-destination').disabled=blocked || editingTrack || !projection || (!destinations.length && !session.destination)
+    issue=trackMoveProblem(track,clip)
+    $('#video-track-move').disabled=blocked || editingTrack || !clip || !destination || Boolean(issue)
+  }
+  const status=$('#video-track-status')
+  status.textContent=!available?'The timeline is unavailable.':missing?'This track was removed. Discard changes or choose another track.':stale
+    ? `The timeline changed. ${track?`Saved track ${track.name} is at position ${track.position}. `:''}Review the latest tracks before applying.`
+    : issue || session.message || (tracks && !projection ? 'Waiting for the saved clip layout.' : '')
+  status.hidden=!status.textContent
+}
+
+function openVideoTracks(id='',opener=document.activeElement) {
+  if (mode!=='video' || !doc?.timeline || videoTrackSession || busy || videoSpanGesture) return
+  const tracks=videoTrackRows()
+  videoTrackSession={id:id || tracks?.video[0]?.id || tracks?.audio[0]?.id || '',kind:'video',fields:{},message:'',opener}
+  syncVideoTracks()
+  $('#video-tracks-dialog').showModal()
+  $(tracks?'#video-track-select':'#video-save-tracks').focus()
+}
+
+function clearVideoTrackDraft(session) {
+  session.fields={}
+  session.revision=session.clip=session.destination=undefined
+}
+
+function selectVideoTrack(id) {
+  const session=videoTrackSession
+  if (!session) return
+  const track=videoTrackForId(id)
+  session.id=id
+  if (track) session.kind=track.kind
+  clearVideoTrackDraft(session)
+  session.message=''
+  syncVideoTracks()
+}
+
+async function saveVideoTrack(action) {
+  const session=videoTrackSession, track=session&&videoTrackForId(session.id)
+  if (!session || mode!=='video' || !doc?.timeline || busy || session.saving || session.id && !track ||
+    session.revision!==undefined && session.revision!==doc.revision) return
+  const revision=session.revision ?? doc.revision
+  let change
+  if (action==='adopt') {
+    if (videoTrackRows()) return
+    change={op:'save_tracks'}
+  } else if (action==='remove') {
+    if (!track || !videoTrackProjection() || videoTrackClips(track).length || session.revision!==undefined) return
+    if (!window.confirm(`Remove empty track ${track.name}?`)) return
+    change={op:'remove_track',id:track.id}
+  } else if (action==='move') {
+    const clip=track&&videoTrackClips(track).find(item=>item.id===session.clip)
+    const destination=videoTrackForId(session.destination)
+    const issue=trackMoveProblem(track,clip)
+    if (!clip || !destination || destination.id===track.id || destination.kind!==track.kind || issue) return
+    change={op:'move_to_track',id:clip.id,track:destination.id}
+  } else {
+    const tracks=videoTrackRows()
+    if (!tracks) return
+    const {kind=track?.kind ?? session.kind,name=track?.name ?? '',position=''}=session.fields
+    const trimmed=name.trim()
+    if (!trimmed || [...trimmed].length>80 || /[\u0000-\u001f\u007f-\u009f]/u.test(trimmed)) {
+      session.message='Enter a track name of 1–80 printable characters.'
+      syncVideoTracks()
+      return
+    }
+    const fields={...session.fields}
+    delete fields.kind
+    if (Object.hasOwn(fields,'name')) fields.name=trimmed
+    if (position) fields.position=Number(position)
+    else delete fields.position
+    if (track) {
+      if (!Object.keys(fields).length) return
+      change={op:'set_track',id:track.id,...fields}
+    } else {
+      if (tracks[kind].length>=128) return
+      const ids=new Set([...tracks.video,...tracks.audio].map(item=>item.id))
+      let next=1
+      while (ids.has(kind+'-'+next)) next++
+      change={op:'add_track',id:kind+'-'+next,kind,name:trimmed,...fields}
+    }
+  }
+  session.saving=true
+  session.message='Saving tracks…'
+  syncVideoTracks()
+  try {
+    if (!await apply([change],revision,error=>{session.message=error})) return
+    const result=videoTrackRows()
+    const id=change.op==='add_track'?change.id:change.op==='move_to_track'?change.track
+      :change.op==='remove_track'||change.op==='save_tracks'?result?.video[0]?.id ?? result?.audio[0]?.id ?? '':session.id
+    selectVideoTrack(id)
+    session.message=action==='move'?'Clip moved without changing its timing.':action==='adopt'?'Tracks saved.':action==='remove'?'Track removed.':'Track saved.'
+  } catch(error) {
+    session.message=error.message || 'Could not save timeline tracks.'
+  } finally {
+    session.saving=false
+    syncVideoTracks()
+  }
+}
+
+function setupVideoTracks() {
+  const dialog=$('#video-tracks-dialog'), form=$('#video-track-form')
+  $('#video-tracks-open').addEventListener('click',event=>openVideoTracks('',event.currentTarget))
+  $('#video-lanes-rows').addEventListener('click',event=>{
+    const row=event.target.closest('[data-track-id]')
+    if (row?.matches('button')) openVideoTracks(row.dataset.trackId,row)
+  })
+  $('#video-save-tracks').addEventListener('click',()=>saveVideoTrack('adopt'))
+  $('#video-track-select').addEventListener('change',event=>selectVideoTrack(event.target.value))
+  $('#video-track-add').addEventListener('click',()=>{selectVideoTrack('');$('#video-track-name').focus()})
+  $('#video-track-remove').addEventListener('click',()=>saveVideoTrack('remove'))
+  $('#video-track-move').addEventListener('click',()=>saveVideoTrack('move'))
+  form.addEventListener('input',event=>{
+    const session=videoTrackSession,{name,value}=event.target
+    if (!session || !name || session.saving) return
+    session.revision ??=doc.revision
+    session.fields[name]=value
+    if (name==='kind') delete session.fields.position
+    session.message=''
+    syncVideoTracks()
+  })
+  form.addEventListener('submit',event=>{event.preventDefault();saveVideoTrack('save')})
+  for (const key of ['clip','destination']) $('#video-track-'+key).addEventListener('change',event=>{
+    const session=videoTrackSession
+    session[key]=event.target.value
+    session.revision=session.clip || session.destination?session.revision ?? doc.revision:undefined
+    session.message=''
+    syncVideoTracks()
+  })
+  $('#video-track-review').addEventListener('click',()=>{
+    const session=videoTrackSession
+    session.revision=doc.revision
+    session.message='Latest revision reviewed. Apply to save your changes.'
+    syncVideoTracks()
+  })
+  $('#video-track-discard').addEventListener('click',()=>selectVideoTrack(videoTrackForId(videoTrackSession.id)?.id ?? ''))
+  const close=()=>{
+    if (videoTrackSession?.saving || videoTrackSession?.revision!==undefined && !window.confirm('Discard pending track changes?')) return
+    dialog.close()
+  }
+  $('#video-track-close').addEventListener('click',close)
+  dialog.addEventListener('cancel',event=>{event.preventDefault();close()})
+  dialog.addEventListener('close',()=>{
+    const opener=videoTrackSession?.opener
+    videoTrackSession=undefined
+    ;(opener?.isConnected?opener:$('#video-tracks-open')).focus({preventScroll:true})
+  })
+  window.addEventListener('beforeunload',event=>{
+    if (videoTrackSession?.revision===undefined) return
+    event.preventDefault()
+    event.returnValue=''
+  })
+}
+
 function videoLanesPanel() {
   return `<details id="video-lanes-view" hidden>
     <summary id="video-lanes-summary"><strong>Timeline lanes</strong><span id="video-lanes-count"></span></summary>
-    <label class="video-lanes-zoom-control" for="video-lanes-zoom">Zoom<select id="video-lanes-zoom">
-      <option value="1">Fit</option><option value="4">4×</option><option value="16">16×</option>
-    </select></label>
+    <div class="video-lane-utilities">
+      <button type="button" id="video-tracks-open" aria-haspopup="dialog">Tracks</button>
+      <label class="video-lanes-zoom-control" for="video-lanes-zoom">Zoom<select id="video-lanes-zoom">
+        <option value="1">Fit</option><option value="4">4×</option><option value="16">16×</option>
+      </select></label>
+    </div>
     <div class="video-lanes-tools" id="video-lanes-tools" hidden>
       <p id="video-lanes-status" role="status" hidden></p>
       <button type="button" id="video-lanes-retry" hidden>Retry</button>
@@ -5547,7 +5835,9 @@ function renderVideoLaneTicks(frames) {
 }
 
 function renderVideoLanes(projection) {
-  const {video, audio, frames} = projection
+  const {video, audio, frames, tracks} = projection
+  $('#video-lanes-grid').toggleAttribute('data-saved-tracks',Boolean(tracks))
+  const rowFocus=document.activeElement?.dataset.trackId
   const scroll = $('#video-lanes-scroll'), focused = document.activeElement?.closest('[data-video-lane-id]')
   const focusKey = focused && `${focused.dataset.videoLaneKind}:${focused.dataset.videoLaneId}`
   videoLanes.items.clear()
@@ -5555,19 +5845,25 @@ function renderVideoLanes(projection) {
   const sections = [['video', 'V', video], ['audio', 'A', audio]]
   let outside = 0
   $('#video-lanes-rows').innerHTML = sections.map(([kind, prefix, items]) => {
-    const rows = new Map()
+    const rows = new Map((tracks?.[kind] ?? []).map((_,index)=>[index+1,[]]))
+    const offscreen=new Set()
     for (const item of items) {
       const start = Math.max(0, item.start), end = Math.min(frames, item.end)
-      if (end <= start) { outside++; continue }
+      if (end <= start) { outside++; offscreen.add(item.lane); continue }
       if (!rows.has(item.lane)) rows.set(item.lane, [])
       rows.get(item.lane).push({...item, start, end, kind})
     }
     return [...rows].sort(([a], [b]) => kind === 'video' ? b - a : a - b).map(([lane, clips]) => {
-      const label = prefix + lane
-      return `<div class="video-lane-row video-lane-row-${kind}" data-video-lane="${label}" role="group"
-        aria-label="${kind === 'video' ? 'Video' : 'Audio'} lane ${lane}">
-        <span class="video-lane-name" aria-hidden="true">${label}</span>
+      const label = prefix + lane, track=tracks?.[kind]?.[lane-1]
+      const caption=track?`${label} · ${track.name}`:label
+      const heading=track?`<button type="button" class="video-lane-name" data-track-id="${escape(track.id)}"
+        aria-haspopup="dialog" title="${escape(caption)}" aria-label="Manage ${escape(caption)}">
+        <strong>${label}</strong><span>${escape(track.name)}</span></button>`
+        :`<span class="video-lane-name" aria-hidden="true">${label}</span>`
+      return `<div class="video-lane-row video-lane-row-${kind}" data-video-lane="${label}" role="group" aria-label="${escape(caption)}">
+        ${heading}
         <div class="video-lane-track" data-video-lane-track>
+          ${track && !clips.length ? `<span class="video-empty-track">${offscreen.has(lane)?'Outside range':'Empty'}</span>` : ''}
           ${clips.map(item => {
             const {id, start, end, linked_layer, locked, muted, visible} = item
             const name = videoLaneClipName(kind, id)
@@ -5575,7 +5871,7 @@ function renderVideoLanes(projection) {
             const range = videoSpanLabel({start, end})
             const source = Number.isInteger(item.source_in) && Number.isInteger(item.source_out)
               ? `Source ${videoSpanLabel({start:item.source_in, end:item.source_out}).toLowerCase()}` : ''
-            const description = [name, label, range, source, linked, locked ? 'Locked' : '',
+            const description = [name, caption, range, source, linked, locked ? 'Locked' : '',
               muted ? 'Muted' : '', visible === false ? 'Hidden' : ''].filter(Boolean).join(' · ')
             videoLanes.items.set(`${kind}:${id}`, item)
             const canEdit = kind === 'video' && !locked && !linkedAudioForLayer(id)?.locked
@@ -5597,8 +5893,9 @@ function renderVideoLanes(projection) {
     ? `${items.length} ${kind}` : '').filter(Boolean).join(' · ')
   $('#video-lanes-count').textContent = count
   videoLanes.outside = outside
-  scroll.hidden = !videoLanes.items.size
+  scroll.hidden = !videoLanes.items.size && !tracks?.video?.length && !tracks?.audio?.length
   renderVideoLaneTicks(frames)
+  if (rowFocus) ($(`#video-lanes-rows [data-track-id="${CSS.escape(rowFocus)}"]`) || $('#video-tracks-open')).focus({preventScroll:true})
   if (focusKey) {
     const exact = [...scroll.querySelectorAll('[data-video-lane-id]')].find(node =>
       `${node.dataset.videoLaneKind}:${node.dataset.videoLaneId}` === focusKey)
@@ -5655,6 +5952,7 @@ async function readVideoLanes(revision) {
     renderVideoLanes(projection)
     videoLanes.projection = projection
     videoLanes.frame = null
+    syncVideoTracks()
   } catch (error) {
     if (videoLanes.read === request && !controller.signal.aborted && doc.revision === revision) {
       videoLanes.failed = {revision, message: error.message || 'Could not load timeline lanes.'}
@@ -5691,7 +5989,7 @@ function syncVideoLanes() {
   }
   const count = videoLanes.items.size, outside = videoLanes.outside
   videoLanesStatus(outside ? `${outside} ${outside === 1 ? 'clip is' : 'clips are'} outside the timeline.`
-    : count ? '' : 'Timed picture layers and audio clips will appear here.')
+    : count || videoLanes.projection.tracks?.video.length || videoLanes.projection.tracks?.audio.length ? '' : 'Timed picture layers and audio clips will appear here.')
   syncVideoLaneSelection()
   syncVideoLanePlayhead()
 }
@@ -5974,6 +6272,7 @@ function setupVideoSpanGestures(scroll) {
 
 
 function setupVideoLanes() {
+  setupVideoTracks()
   const panel = $('#video-lanes-view'), scroll = $('#video-lanes-scroll')
   setupVideoSpanGestures(scroll)
   panel.addEventListener('toggle', syncVideoLanes)
@@ -6116,7 +6415,7 @@ function chooseTimelineZip(opener) {
 function hasMediaImportDrafts() {
   return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
-    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || fontCollectionSession?.revision!==undefined || sculptDraft || slideOutline?.text.trim())
+    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || videoTrackSession?.revision!==undefined || fontCollectionSession?.revision!==undefined || sculptDraft || slideOutline?.text.trim())
 }
 
 function warnTimelineImportDrafts() {
@@ -20859,6 +21158,7 @@ function update(next) {
     audioMix = null
   }
   doc = next
+  syncVideoTracks()
   syncPrototypePreview()
   if (midiImport) syncMidiImport()
   if (!doc.sculpt && !sculptDraft) sculptFrameAsset = null
@@ -21533,6 +21833,8 @@ function cliCommands(cli, filePath, shell) {
         '--from', '0', '--to', String(Math.min(doc.timeline.frames - 1, 12)), '--d', 'M 20 20 Q 70 0 120 20',
         '--orient', 'true', '--if-revision', revision)] : []),
       command('lanes', '--if-revision', revision),
+      ...(doc.tracks?[command('add-track', 'new-track', '--kind', 'video', '--name', 'Cutaways', '--if-revision', revision)]
+        : [command('save-tracks', '--if-revision', revision)]),
       command('export-otio', timelinePackageFilename('otio'), '--if-revision', revision),
       command('export-fcpxml', timelinePackageFilename('fcpxml'), '--if-revision', revision),
       ...(layer?.span ? [command('preview-edit', JSON.stringify({op: 'move_span', id: layer.id, start: layer.span.start}),

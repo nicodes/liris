@@ -487,6 +487,12 @@ pub(super) fn help() -> Value {
         "media_type":crate::video::INTERCHANGE_MEDIA_TYPE,
         "scope":crate::video::sprite_sheet::help()
     });
+    help["video_tracks"] = json!({
+        "edit":"POST [PROJECT_PREFIX]/apply",
+        "lanes":"GET [PROJECT_PREFIX]/video-lanes[?revision=N]",
+        "state":"GET [PROJECT_PREFIX]/state",
+        "scope":crate::video::tracks::help()
+    });
     help["timeline_lanes"] = json!({
         "route":"GET [PROJECT_PREFIX]/video-lanes[?revision=N]",
         "scope":crate::video::lanes_help()

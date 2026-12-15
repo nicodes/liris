@@ -409,6 +409,7 @@ impl Document {
             return Err("linked split cannot preserve the original sample coverage".into());
         }
         let mut right_clip = clip.clone();
+        let prior_id = clip.id.clone();
         right_clip.id = new_id.to_owned();
         right_clip.linked_layer = Some(new_id.to_owned());
         right_clip.fade_in = None;
@@ -417,6 +418,11 @@ impl Document {
         audio.clips[index].fade_out = None;
         left.apply(&mut audio.clips[index]);
         audio.clips.insert(index + 1, right_clip);
+        self.inherit_saved_track(
+            crate::timeline::saved_tracks::TrackKind::Audio,
+            &prior_id,
+            new_id,
+        );
         Ok(())
     }
 }

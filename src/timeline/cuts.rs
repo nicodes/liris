@@ -152,11 +152,19 @@ impl Document {
                     .collect(),
             );
         }
+        if self.tracks.is_some() {
+            let mut candidate = self.clone();
+            candidate.apply_cut_plan(plan)?;
+            candidate.reconcile_saved_tracks()?;
+        }
         Ok(preview)
     }
 
     pub(crate) fn apply_cut(&mut self, change: &Change) -> Result<(), String> {
-        let plan = self.plan_cut(change)?;
+        self.apply_cut_plan(self.plan_cut(change)?)
+    }
+
+    fn apply_cut_plan(&mut self, plan: CutPlan) -> Result<(), String> {
         for edit in plan.layers {
             let layer = &mut self.layers[edit.index];
             layer.span = Some(LayerSpan {

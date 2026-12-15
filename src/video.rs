@@ -4,6 +4,7 @@ pub(crate) mod onion;
 pub(crate) mod quicktime;
 pub(crate) mod sequence;
 pub(crate) mod sprite_sheet;
+pub(crate) mod tracks;
 
 use liris::Snapshot;
 use serde_json::{Value, json};
@@ -39,6 +40,11 @@ pub(super) const VERBS: &[&str] = &[
     "slide",
     "preview-edit",
     "lanes",
+    "save-tracks",
+    "add-track",
+    "set-track",
+    "remove-track",
+    "move-to-track",
     "set-span",
     "clear-span",
     "move-span",
@@ -525,11 +531,11 @@ pub(super) fn cut_edit(verb: &str, args: &[String]) -> Result<Value> {
 
 pub(super) fn lanes_help() -> Value {
     json!({
-        "behavior":"Read a compact timeline projection from one saved revision. Requires a timeline. Only layers with explicit spans appear. Lane numbers are derived from the current project.",
-        "response":{"revision":"integer","frames":"integer","fps":"number","sample_rate":"integer-or-null","video":"array","audio":"array"},
+        "behavior":"Read a compact timeline projection from one saved revision. Requires a timeline. Only layers with explicit spans appear. Lane numbers are automatic by default. After save-tracks, lane numbers index the saved tracks and empty tracks remain visible.",
+        "response":{"revision":"integer","frames":"integer","fps":"number","sample_rate":"integer-or-null","video":"array","audio":"array","tracks":"optional saved video/audio tracks"},
         "ranges":"Timeline ranges are zero-based with inclusive start and exclusive end. Only sequences have source_in and source_out. Audio sample_start, sample_end and offset are in sample frames.",
-        "video":"Lane 1 is the lowest paint lane. Overlapping layers occupy a higher lane than earlier overlapping layers.",
-        "audio":"Clips use the lowest available lane in time order. Linked audio uses its layer span. Independent audio is rounded outward to display frames and can extend past the timeline."
+        "video":"Lane 1 is the lowest paint lane. Automatic placement gives a higher lane to later overlapping layers.",
+        "audio":"Automatic placement puts clips in the lowest available lane in time order. Linked audio uses its layer span. Independent audio is rounded outward to display frames and can extend past the timeline."
     })
 }
 

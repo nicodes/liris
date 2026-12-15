@@ -440,6 +440,11 @@ impl Document {
             .ok_or_else(|| "document has no audio session".into())
     }
 
+    pub(crate) fn require_track_audio_unlocked(&self, id: &str) -> Result<(), String> {
+        let audio = self.audio.as_ref().ok_or("document has no audio session")?;
+        audio.clips[audio.clip_index(id)?].require_unlocked()
+    }
+
     fn clip_mut(&mut self, id: &str) -> Result<&mut Clip, String> {
         let audio = self.audio_mut()?;
         let index = audio.clip_index(id)?;
@@ -511,7 +516,7 @@ impl Document {
         let mut right = left.clone();
         let left = &mut audio.clips[index];
         let left_length = at - left.start;
-        right.id = new_id;
+        right.id = new_id.clone();
         right.start = at;
         right.offset += left_length;
         right.length -= left_length;
@@ -521,6 +526,7 @@ impl Document {
         left.fade_out = None;
         left.clamp_fades();
         audio.clips.insert(index + 1, right);
+        self.inherit_saved_track(crate::timeline::saved_tracks::TrackKind::Audio, id, &new_id);
         Ok(())
     }
 

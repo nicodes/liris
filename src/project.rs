@@ -1161,6 +1161,9 @@ impl ProjectFile {
                 edited
                     .apply_sequence(placement)
                     .map_err(ProjectError::InvalidEdit)?;
+                edited
+                    .reconcile_saved_tracks()
+                    .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past
                     .push_back(std::mem::replace(&mut project.document, edited));
@@ -1170,6 +1173,9 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_mov_placement(*placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                edited
+                    .reconcile_saved_tracks()
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past
@@ -1190,6 +1196,9 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_wav(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                edited
+                    .reconcile_saved_tracks()
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past

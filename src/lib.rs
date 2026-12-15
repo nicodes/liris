@@ -1,6 +1,6 @@
 //! Editable vector documents with atomic changes and SVG export.
 
-use std::{collections::HashSet, fmt::Write};
+use std::{collections::HashSet, fmt::Write, sync::Arc};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -117,8 +117,9 @@ pub use sculpt::{
     TexturePlacement, is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
-pub use timeline::VideoAudioRange;
+use timeline::saved_tracks::{AddTrack, SavedTracks, SetTrack};
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
+pub use timeline::{VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS, VideoAudioRange};
 use typography::{
     AddFont, AddFontCollection, AddText, FontCollection, FontPool, FontRecord, LayoutValidation,
     SetFontCollection, SetText, TextOnPath, Typography,
@@ -144,6 +145,7 @@ pub struct Document {
     active_color_mode: Option<String>,
     openraster: Option<OpenRasterInfo>,
     timeline: Option<Timeline>,
+    tracks: Option<Arc<SavedTracks>>,
     selection: Option<String>,
     assets: Assets,
     audio: Option<Audio>,
@@ -177,6 +179,8 @@ struct DocumentData {
     openraster: Option<OpenRasterInfo>,
     #[serde(default, deserialize_with = "present")]
     timeline: Option<Timeline>,
+    #[serde(default, deserialize_with = "present")]
+    tracks: Option<SavedTracks>,
     selection: Option<String>,
     #[serde(default)]
     assets: Vec<AssetRecord>,
@@ -250,6 +254,7 @@ impl DocumentData {
             active_color_mode: data.active_color_mode.filter(|id| id != "base"),
             openraster: data.openraster,
             timeline: data.timeline,
+            tracks: data.tracks.map(Arc::new),
             selection: data.selection,
             assets,
             audio: data.audio,
@@ -290,6 +295,8 @@ struct DocumentView<'a> {
     openraster: Option<&'a OpenRasterInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     timeline: Option<Timeline>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tracks: Option<&'a SavedTracks>,
     selection: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<&'a Assets>,
@@ -826,6 +833,16 @@ enum Change {
         id: String,
         frame: u32,
     },
+    SaveTracks,
+    AddTrack(AddTrack),
+    SetTrack(SetTrack),
+    RemoveTrack {
+        id: String,
+    },
+    MoveToTrack {
+        id: String,
+        track: String,
+    },
     SetSpan {
         id: String,
         start: u32,
@@ -1149,6 +1166,11 @@ impl Change {
             | Self::RemoveTexture { .. }
             | Self::RemoveMeshMap { .. }
             | Self::Roll { .. }
+            | Self::SaveTracks
+            | Self::AddTrack(_)
+            | Self::SetTrack(_)
+            | Self::RemoveTrack { .. }
+            | Self::MoveToTrack { .. }
             | Self::SetTimeline { .. }
             | Self::Boolean { .. }
             | Self::AddBoard { .. }
@@ -1217,6 +1239,7 @@ impl Document {
             active_color_mode: None,
             openraster: None,
             timeline: None,
+            tracks: None,
             selection: None,
             assets: Vec::new(),
             audio: None,
@@ -1292,6 +1315,33 @@ impl Document {
                     }
                     _ => {}
                 }
+                let affects_tracks = matches!(
+                    &change,
+                    Change::Delete { .. }
+                        | Change::Duplicate { .. }
+                        | Change::Reorder { .. }
+                        | Change::Group { .. }
+                        | Change::Ungroup { .. }
+                        | Change::Clip { .. }
+                        | Change::Unclip { .. }
+                        | Change::Boolean { .. }
+                        | Change::SetSpan { .. }
+                        | Change::MoveSpan { .. }
+                        | Change::ClearSpan { .. }
+                        | Change::SplitLayer { .. }
+                        | Change::Link { .. }
+                        | Change::Unlink { .. }
+                        | Change::MoveClip { .. }
+                        | Change::TrimClip { .. }
+                        | Change::SplitClip { .. }
+                        | Change::RemoveClip { .. }
+                        | Change::SetTimeline { .. }
+                        | Change::MoveToTrack { .. }
+                        | Change::Slip { .. }
+                        | Change::Roll { .. }
+                        | Change::Slide { .. }
+                        | Change::Ripple { .. }
+                );
                 let affects_frames = change.affects_frames();
                 let absolute_anchor = match &change {
                     Change::SetFrameItem(args) => args.absolute_anchor(&candidate)?,
@@ -1305,6 +1355,9 @@ impl Document {
                     &mut grid_recalculations,
                 )?;
                 candidate.validate_hierarchy()?;
+                if affects_tracks {
+                    candidate.reconcile_saved_tracks()?;
+                }
                 let reflowed = affects_frames && candidate.reflow_frames(&mut frame_work)?;
                 let restored = if let Some(anchor) = absolute_anchor {
                     anchor.restore(&mut candidate)?
@@ -1319,6 +1372,7 @@ impl Document {
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
         candidate.validate_timeline()?;
+        candidate.validate_saved_tracks()?;
         candidate.validate_dash_work()?;
         if let Some(docs) = &mut candidate.docs {
             docs.validate()?;
@@ -1366,6 +1420,7 @@ impl Document {
             active_color_mode: self.active_color_mode.as_deref(),
             openraster: self.openraster.as_ref(),
             timeline: self.timeline,
+            tracks: self.tracks.as_deref(),
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
             audio: self.audio.as_ref(),
@@ -1386,6 +1441,9 @@ impl Document {
             serde_json::to_value(self.view(false)).expect("valid documents are JSON serializable");
         if !self.font_collections.is_empty() {
             state["font_collections"] = self.font_collections();
+        }
+        if let Some(tracks) = &self.tracks {
+            state["tracks"] = tracks.view();
         }
         if let Some(tiles) = self.sculpt.as_ref().and_then(Sculpt::material_tiles) {
             state["sculpt"]["material_tiles"] =
@@ -2012,6 +2070,11 @@ impl Document {
             Change::Adjust { id, adjustment } => {
                 self.adjust_raster(&id, adjustment, processed_pixels)?
             }
+            Change::SaveTracks => self.save_video_tracks()?,
+            Change::AddTrack(edit) => self.add_video_track(edit)?,
+            Change::SetTrack(edit) => self.set_video_track(edit)?,
+            Change::RemoveTrack { id } => self.remove_video_track(&id)?,
+            Change::MoveToTrack { id, track } => self.move_to_video_track(&id, &track)?,
             Change::SetSpan { id, start, end } => {
                 self.set_span(&id, timeline::LayerSpan { start, end })?
             }
@@ -2124,6 +2187,10 @@ impl Document {
     }
 
     fn validate(&self) -> Result<(), String> {
+        self.validate_document(true)
+    }
+
+    fn validate_document(&self, check_tracks: bool) -> Result<(), String> {
         if !valid_dimension(self.width) || !valid_dimension(self.height) {
             return Err(format!(
                 "document dimensions must be between 1 and {}",
@@ -2152,6 +2219,9 @@ impl Document {
         self.validate_timeline()?;
         if let Some(audio) = &self.audio {
             audio.validate()?;
+        }
+        if check_tracks {
+            self.validate_saved_tracks()?;
         }
         if let Some(docs) = &self.docs {
             docs.validate()?;

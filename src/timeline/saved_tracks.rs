@@ -1,0 +1,968 @@
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
+
+use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::{Value, json};
+
+use crate::{Document, groups::Hierarchy, present, valid_layer_id};
+
+use super::{LayerSpan, lanes::Coverage};
+
+pub const VIDEO_MAX_TRACKS_PER_KIND: usize = 128;
+pub const VIDEO_TRACK_MAX_NAME_CHARS: usize = 80;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TrackKind {
+    Video,
+    Audio,
+}
+
+impl TrackKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Video => "Video",
+            Self::Audio => "Audio",
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Audio => "audio",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedTrack {
+    id: String,
+    name: String,
+    #[serde(deserialize_with = "deserialize_members")]
+    members: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SavedTracks {
+    #[serde(deserialize_with = "deserialize_tracks")]
+    video: Vec<SavedTrack>,
+    #[serde(deserialize_with = "deserialize_tracks")]
+    audio: Vec<SavedTrack>,
+}
+
+fn deserialize_tracks<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<SavedTrack>, D::Error> {
+    bounded_list::<D, SavedTrack, VIDEO_MAX_TRACKS_PER_KIND>(deserializer)
+}
+
+fn deserialize_members<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    // Every timed picture occupies at least one distinct frame on its track.
+    bounded_list::<D, String, { super::MAX_TIMELINE_FRAMES as usize }>(deserializer)
+}
+
+fn bounded_list<'de, D: Deserializer<'de>, T: Deserialize<'de>, const MAX: usize>(
+    deserializer: D,
+) -> Result<Vec<T>, D::Error> {
+    struct Bounded<T, const MAX: usize>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>, const MAX: usize> de::Visitor<'de> for Bounded<T, MAX> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "a saved track list with at most {MAX} entries")
+        }
+
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut list = Vec::new();
+            while list.len() < MAX {
+                match seq.next_element()? {
+                    Some(item) => list.push(item),
+                    None => return Ok(list),
+                }
+            }
+            if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                return Err(de::Error::custom("saved track list exceeds its limit"));
+            }
+            Ok(list)
+        }
+    }
+    deserializer.deserialize_seq(Bounded::<T, MAX>(std::marker::PhantomData))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddTrack {
+    id: String,
+    kind: TrackKind,
+    name: String,
+    #[serde(default, deserialize_with = "present")]
+    position: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetTrack {
+    id: String,
+    #[serde(default, deserialize_with = "present")]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    position: Option<usize>,
+}
+
+fn check_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty()
+        || name.chars().count() > VIDEO_TRACK_MAX_NAME_CHARS
+        || name
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(format!(
+            "track name must contain 1 to {VIDEO_TRACK_MAX_NAME_CHARS} printable characters"
+        ));
+    }
+    Ok(())
+}
+
+fn check_position(requested: usize, count: usize) -> Result<usize, String> {
+    if (1..=count).contains(&requested) {
+        Ok(requested - 1)
+    } else {
+        Err(format!("track position must be between 1 and {count}"))
+    }
+}
+
+impl SavedTracks {
+    fn tracks(&self, kind: TrackKind) -> &[SavedTrack] {
+        match kind {
+            TrackKind::Video => &self.video,
+            TrackKind::Audio => &self.audio,
+        }
+    }
+
+    fn tracks_mut(&mut self, kind: TrackKind) -> &mut Vec<SavedTrack> {
+        match kind {
+            TrackKind::Video => &mut self.video,
+            TrackKind::Audio => &mut self.audio,
+        }
+    }
+
+    fn position(&self, id: &str) -> Option<(TrackKind, usize)> {
+        [TrackKind::Video, TrackKind::Audio]
+            .into_iter()
+            .find_map(|kind| {
+                self.tracks(kind)
+                    .iter()
+                    .position(|track| track.id == id)
+                    .map(|i| (kind, i))
+            })
+    }
+
+    fn locate_clip(&self, kind: TrackKind, id: &str) -> Option<usize> {
+        self.tracks(kind)
+            .iter()
+            .position(|track| track.members.iter().any(|member| member == id))
+    }
+
+    pub(super) fn membership(&self, kind: TrackKind) -> Result<HashMap<&str, usize>, String> {
+        let mut membership = HashMap::new();
+        for (index, track) in self.tracks(kind).iter().enumerate() {
+            for member in &track.members {
+                if membership.insert(member.as_str(), index).is_some() {
+                    return Err(format!(
+                        "duplicate saved track membership for clip {member:?}"
+                    ));
+                }
+            }
+        }
+        Ok(membership)
+    }
+
+    pub(crate) fn view(&self) -> Value {
+        let view = |kind| {
+            self.tracks(kind)
+                .iter()
+                .map(|track| json!({"id":track.id,"name":track.name}))
+                .collect::<Vec<_>>()
+        };
+        json!({"video":view(TrackKind::Video),"audio":view(TrackKind::Audio)})
+    }
+
+    fn append_default(&mut self, kind: TrackKind) -> Result<(), String> {
+        if self.tracks(kind).len() == VIDEO_MAX_TRACKS_PER_KIND {
+            return Err(format!(
+                "saved {} tracks exceed the {VIDEO_MAX_TRACKS_PER_KIND} track limit",
+                kind.prefix()
+            ));
+        }
+        let prefix = kind.prefix();
+        let number = (1..)
+            .find(|num| self.position(&format!("{prefix}-{num}")).is_none())
+            .expect("bounded track count");
+        self.tracks_mut(kind).push(SavedTrack {
+            id: format!("{prefix}-{number}"),
+            name: format!("{} {number}", kind.label()),
+            members: Vec::new(),
+        });
+        Ok(())
+    }
+
+    fn validate_labels(&self) -> Result<(), String> {
+        let mut seen = HashSet::new();
+        for track in self.video.iter().chain(&self.audio) {
+            if track.id.len() > 255 || !valid_layer_id(&track.id) || !seen.insert(track.id.as_str())
+            {
+                return Err(format!(
+                    "invalid or duplicate saved track ID {:?}",
+                    track.id
+                ));
+            }
+            check_name(&track.name)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Clip<'a> {
+    id: &'a str,
+    span: LayerSpan,
+    paint: usize,
+}
+
+#[derive(Default)]
+struct Intervals(BTreeMap<u32, (u32, usize)>);
+
+impl Intervals {
+    fn overlaps(&self, span: LayerSpan) -> impl Iterator<Item = usize> + '_ {
+        self.0
+            .range(..span.start)
+            .next_back()
+            .filter(move |(_, (end, _))| *end > span.start)
+            .into_iter()
+            .chain(self.0.range(span.start..span.end))
+            .map(|(_, (_, paint))| *paint)
+    }
+
+    fn add(&mut self, clip: Clip<'_>, track: &str) -> Result<(), String> {
+        if self.overlaps(clip.span).next().is_some() {
+            return Err(format!(
+                "clip {:?} overlaps another clip on track {track:?}",
+                clip.id
+            ));
+        }
+        self.0.insert(clip.span.start, (clip.span.end, clip.paint));
+        Ok(())
+    }
+}
+
+fn populated(
+    tracks: &SavedTracks,
+    kind: TrackKind,
+    clips: &[Clip<'_>],
+) -> Result<Vec<Intervals>, String> {
+    let membership = tracks.membership(kind)?;
+    let mut intervals = (0..tracks.tracks(kind).len())
+        .map(|_| Intervals::default())
+        .collect::<Vec<_>>();
+    for clip in clips.iter().copied() {
+        if let Some(&index) = membership.get(clip.id) {
+            intervals[index].add(clip, &tracks.tracks(kind)[index].id)?;
+        }
+    }
+    Ok(intervals)
+}
+
+fn check_stack(tracks: &SavedTracks, clips: &[Clip<'_>]) -> Result<(), String> {
+    check_stack_for(&tracks.membership(TrackKind::Video)?, clips)
+}
+
+fn check_stack_for(membership: &HashMap<&str, usize>, clips: &[Clip<'_>]) -> Result<(), String> {
+    let mut coverage = Coverage::default();
+    for clip in clips {
+        let lane = membership[clip.id] + 1;
+        coverage.require_lane(clip.span,lane).map_err(|()|
+            format!("saved picture track order conflicts with paint order at {:?}; move the clip to another track",clip.id)
+        )?;
+    }
+    Ok(())
+}
+
+impl Document {
+    fn picture_track_clips(&self) -> Vec<Clip<'_>> {
+        self.layers
+            .iter()
+            .enumerate()
+            .filter_map(|(paint, layer)| {
+                Some(Clip {
+                    id: &layer.id,
+                    span: layer.span?,
+                    paint,
+                })
+            })
+            .collect()
+    }
+
+    fn sound_track_clips(&self) -> Result<Vec<Clip<'_>>, String> {
+        let timeline = self.require_timeline()?;
+        let Some(audio) = &self.audio else {
+            return Ok(Vec::new());
+        };
+        let video = self.video_lane_items()?;
+        let sound = self.audio_lane_items(&video, timeline.fps)?;
+        let rate = audio.sample_rate;
+        // Linked sound can retain a final source sample past the frame clock's
+        // end. A visual seam remains a seam for track membership.
+        Ok(sound
+            .into_iter()
+            .map(|clip| {
+                let end = if clip.linked_layer.is_some() {
+                    let boundary =
+                        super::frame_sample(i64::from(clip.end), rate, timeline.fps).floor() as u32;
+                    if clip.sample_end == boundary.saturating_add(1) && boundary > clip.sample_start
+                    {
+                        boundary
+                    } else {
+                        clip.sample_end
+                    }
+                } else {
+                    clip.sample_end
+                };
+                Clip {
+                    id: clip.id,
+                    span: LayerSpan {
+                        start: clip.sample_start,
+                        end,
+                    },
+                    paint: 0,
+                }
+            })
+            .collect())
+    }
+
+    pub(crate) fn validate_saved_tracks(&self) -> Result<(), String> {
+        let Some(tracks) = &self.tracks else {
+            return Ok(());
+        };
+        tracks.validate_labels()?;
+        let video = self.picture_track_clips();
+        let audio = self.sound_track_clips()?;
+        for (kind, clips) in [(TrackKind::Video, &video), (TrackKind::Audio, &audio)] {
+            let membership = tracks.membership(kind)?;
+            if membership.len() != clips.len()
+                || clips.iter().any(|clip| !membership.contains_key(clip.id))
+            {
+                return Err(format!(
+                    "saved {} tracks must assign every live clip exactly once",
+                    kind.prefix()
+                ));
+            }
+            populated(tracks, kind, clips)?;
+        }
+        check_stack(tracks, &video)
+    }
+
+    pub(crate) fn reconcile_saved_tracks(&mut self) -> Result<(), String> {
+        let Some(mut tracks) = self.tracks.as_deref().cloned() else {
+            return Ok(());
+        };
+        let video = self.picture_track_clips();
+        let audio = self.sound_track_clips()?;
+        for (kind, clips) in [(TrackKind::Video, &video), (TrackKind::Audio, &audio)] {
+            let live = clips.iter().map(|clip| clip.id).collect::<HashSet<_>>();
+            for track in tracks.tracks_mut(kind) {
+                track.members.retain(|id| live.contains(id.as_str()));
+            }
+            let mut intervals = populated(&tracks, kind, clips)?;
+            let prior = tracks
+                .membership(kind)?
+                .into_keys()
+                .map(str::to_owned)
+                .collect::<HashSet<_>>();
+            for clip in clips
+                .iter()
+                .copied()
+                .filter(|clip| !prior.contains(clip.id))
+            {
+                let mut lower = 0;
+                let mut upper = intervals.len();
+                if kind == TrackKind::Video {
+                    for (lane, intervals) in intervals.iter().enumerate() {
+                        for paint in intervals.overlaps(clip.span) {
+                            if paint < clip.paint {
+                                lower = lower.max(lane + 1);
+                            } else {
+                                upper = upper.min(lane);
+                            }
+                        }
+                    }
+                }
+                let position =
+                    (lower..upper).find(|&i| intervals[i].overlaps(clip.span).next().is_none());
+                let index = match position {
+                    Some(index) => index,
+                    None if upper == intervals.len() && lower <= upper => {
+                        tracks.append_default(kind)?;
+                        intervals.push(Intervals::default());
+                        intervals.len() - 1
+                    }
+                    None => {
+                        // No existing numeric lane fits between overlapping
+                        // neighbors. Insert an empty lane directly below the upper ones.
+                        if lower > upper || intervals.len() == VIDEO_MAX_TRACKS_PER_KIND {
+                            return Err("no saved picture track fits the clip's paint order".into());
+                        }
+                        tracks.append_default(kind)?;
+                        tracks.tracks_mut(kind)[upper..].rotate_right(1);
+                        intervals.insert(upper, Intervals::default());
+                        upper
+                    }
+                };
+                let dest = &mut tracks.tracks_mut(kind)[index];
+                intervals[index].add(clip, &dest.id)?;
+                dest.members.push(clip.id.to_owned());
+            }
+        }
+        check_stack(&tracks, &video)?;
+        self.tracks = Some(Arc::new(tracks));
+        Ok(())
+    }
+
+    pub(crate) fn inherit_saved_track(&mut self, kind: TrackKind, prior: &str, next: &str) {
+        if let Some(tracks) = &mut self.tracks
+            && let Some(index) = tracks.locate_clip(kind, prior)
+        {
+            Arc::make_mut(tracks).tracks_mut(kind)[index]
+                .members
+                .push(next.to_owned());
+        }
+    }
+
+    pub(crate) fn save_video_tracks(&mut self) -> Result<(), String> {
+        if self.tracks.is_some() {
+            return Err("video tracks are already saved".into());
+        }
+        let timeline = self.require_timeline()?;
+        let video = self.video_lane_items()?;
+        let audio = self.audio_lane_items(&video, timeline.fps)?;
+        let mut tracks = SavedTracks::default();
+        for (kind, items) in [
+            (
+                TrackKind::Video,
+                video
+                    .iter()
+                    .map(|item| (item.lane, item.id))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                TrackKind::Audio,
+                audio.iter().map(|item| (item.lane, item.id)).collect(),
+            ),
+        ] {
+            for (lane, id) in items {
+                while tracks.tracks(kind).len() < lane {
+                    tracks.append_default(kind)?;
+                }
+                tracks.tracks_mut(kind)[lane - 1]
+                    .members
+                    .push(id.to_owned());
+            }
+        }
+        self.tracks = Some(Arc::new(tracks));
+        self.validate_saved_tracks()
+    }
+
+    fn saved_tracks_mut(&mut self) -> Result<&mut SavedTracks, String> {
+        self.tracks
+            .as_mut()
+            .map(Arc::make_mut)
+            .ok_or_else(|| "video tracks are automatic; call save-tracks first".into())
+    }
+
+    pub(crate) fn add_video_track(&mut self, edit: AddTrack) -> Result<(), String> {
+        let tracks = self.saved_tracks_mut()?;
+        if edit.id.len() > 255 || !valid_layer_id(&edit.id) || tracks.position(&edit.id).is_some() {
+            return Err(format!("invalid or duplicate track ID {:?}", edit.id));
+        }
+        check_name(&edit.name)?;
+        let list = tracks.tracks_mut(edit.kind);
+        if list.len() == VIDEO_MAX_TRACKS_PER_KIND {
+            return Err("saved track count exceeds the per-kind limit".into());
+        }
+        let position = check_position(edit.position.unwrap_or(list.len() + 1), list.len() + 1)?;
+        list.insert(
+            position,
+            SavedTrack {
+                id: edit.id,
+                name: edit.name,
+                members: Vec::new(),
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn set_video_track(&mut self, edit: SetTrack) -> Result<(), String> {
+        let tracks = self.saved_tracks_mut()?;
+        let (kind, prior) = tracks.position(&edit.id).ok_or("unknown saved track ID")?;
+        if edit.name.is_none() && edit.position.is_none() {
+            return Err("set_track requires a name or position".into());
+        }
+        let list = tracks.tracks_mut(kind);
+        if let Some(name) = edit.name {
+            check_name(&name)?;
+            list[prior].name = name;
+        }
+        if let Some(position) = edit.position {
+            let position = check_position(position, list.len())?;
+            if position != prior {
+                let low = prior.min(position);
+                let high = prior.max(position);
+                if position < prior {
+                    list[low..=high].rotate_right(1);
+                } else {
+                    list[low..=high].rotate_left(1);
+                }
+                if kind == TrackKind::Video {
+                    self.restack_saved_picture_range(low, high)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_video_track(&mut self, id: &str) -> Result<(), String> {
+        let tracks = self.saved_tracks_mut()?;
+        let (kind, index) = tracks.position(id).ok_or("unknown saved track ID")?;
+        let list = tracks.tracks_mut(kind);
+        if !list[index].members.is_empty() {
+            return Err("remove-track requires an empty track".into());
+        }
+        list.remove(index);
+        Ok(())
+    }
+
+    pub(crate) fn move_to_video_track(&mut self, id: &str, track: &str) -> Result<(), String> {
+        let (kind, dest) = self
+            .saved_tracks_mut()?
+            .position(track)
+            .ok_or("unknown saved track ID")?;
+        let id = if kind == TrackKind::Video {
+            self.resolve_selection(id)?.to_owned()
+        } else {
+            id.to_owned()
+        };
+        match kind {
+            TrackKind::Video => {
+                self.require_root_layer(&id, "move between video tracks")?;
+                self.unlocked_index(&id)?;
+            }
+            TrackKind::Audio => self.require_track_audio_unlocked(&id)?,
+        }
+        let tracks = self.saved_tracks_mut()?;
+        let prior = tracks
+            .locate_clip(kind, &id)
+            .ok_or("clip is not assigned to any saved track")?;
+        if prior == dest {
+            return Ok(());
+        }
+        tracks.tracks_mut(kind)[prior]
+            .members
+            .retain(|member| member != &id);
+        tracks.tracks_mut(kind)[dest].members.push(id);
+        if kind == TrackKind::Video {
+            let clips = self.picture_track_clips();
+            populated(self.tracks.as_ref().expect("saved tracks"), kind, &clips)?;
+            self.restack_saved_picture_range(prior.min(dest), prior.max(dest))?;
+        }
+        Ok(())
+    }
+
+    fn restack_saved_picture_range(&mut self, low: usize, high: usize) -> Result<(), String> {
+        let tracks = self.tracks.as_ref().expect("saved tracks");
+        if check_stack(tracks, &self.picture_track_clips()).is_ok() {
+            return Ok(());
+        }
+        let hierarchy = Hierarchy::new(self)?;
+        let membership = tracks.membership(TrackKind::Video)?;
+        let mut timed = self.picture_track_clips();
+        timed.sort_unstable_by_key(|clip| clip.span.start);
+        let mut sources = (0..self.layers.len()).collect::<Vec<_>>();
+        let mut first = 0;
+        while first < timed.len() {
+            let mut last = first + 1;
+            let mut end = timed[first].span.end;
+            while last < timed.len() && timed[last].span.start < end {
+                end = end.max(timed[last].span.end);
+                last += 1;
+            }
+            // Nonoverlapping components never trigger a restack elsewhere.
+            let mut component = timed[first..last].to_vec();
+            component.sort_unstable_by_key(|clip| clip.paint);
+            if check_stack_for(&membership, &component).is_err() {
+                let slots = component
+                    .iter()
+                    .filter_map(|clip| {
+                        let lane = membership[clip.id];
+                        (lane >= low
+                            && lane <= high
+                            && !hierarchy.parents.contains_key(clip.id)
+                            && !self.layers[clip.paint].locked)
+                            .then_some((clip.paint, lane))
+                    })
+                    .collect::<Vec<_>>();
+                let mut order = slots.clone();
+                order.sort_by_key(|&(_, lane)| lane);
+                for ((dest, _), (source, _)) in slots.into_iter().zip(order) {
+                    sources[dest] = source;
+                }
+            }
+            first = last;
+        }
+        let mut leaves = std::mem::take(&mut self.layers)
+            .into_iter()
+            .map(Some)
+            .collect::<Vec<_>>();
+        self.layers = sources
+            .into_iter()
+            .map(|source| leaves[source].take().expect("distinct layer slot"))
+            .collect();
+        check_stack(tracks, &self.picture_track_clips()).map_err(|_| {
+            "cannot restack the saved picture tracks without moving grouped or locked artwork"
+                .to_owned()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EditBatch, ProjectEdit, ProjectFile, audio::WavPlacement, png_render::encode_png};
+
+    fn workspace(label: &str) -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "liris-saved-tracks-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        path
+    }
+
+    fn scene() -> Document {
+        let mut document = Document::new(16, 12).unwrap();
+        document
+            .edit(&[json!({"op":"set_timeline","fps":12.0,"frames":20})])
+            .unwrap();
+        document
+    }
+
+    fn shape(id: &str, start: u32, end: u32, color: &str) -> [Value; 2] {
+        [
+            json!({"op":"create","id":id,"kind":"rectangle","x":0,"y":0,"width":16,"height":12,"fill":color}),
+            json!({"op":"set_span","id":id,"start":start,"end":end}),
+        ]
+    }
+
+    fn add(kind: &str, id: &str) -> Value {
+        json!({"op":"add_track","id":id,"kind":kind,"name":"New track"})
+    }
+
+    fn assign(id: &str, track: &str) -> Value {
+        json!({"op":"move_to_track","id":id,"track":track})
+    }
+
+    fn save() -> Value {
+        json!({"op":"save_tracks"})
+    }
+
+    fn lane(document: &Document, kind: &str, id: &str) -> usize {
+        document.video_lanes().unwrap()[kind]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|clip| clip["id"] == id)
+            .unwrap()["lane"]
+            .as_u64()
+            .unwrap() as usize
+    }
+
+    fn wav(frames: u32) -> Vec<u8> {
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + frames * 4).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        for value in [16_u32, 0x20001, 48_000, 192_000, 0x100004] {
+            wav.extend_from_slice(&value.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(frames * 4).to_le_bytes());
+        wav.resize(44 + frames as usize * 4, 0);
+        wav
+    }
+
+    #[test]
+    fn adoption_preserves_paint_and_tracks_reorder_only_affected_timed_art() {
+        let mut doc = scene();
+        doc.edit(&shape("back", 0, 5, "#f00")).unwrap();
+        doc.edit(&[json!({"op":"create","id":"untimed","kind":"rectangle","x":1,"y":1,"width":2,"height":3})]).unwrap();
+        doc.edit(&shape("top", 2, 6, "#00f")).unwrap();
+        doc.edit(&shape("later", 9, 13, "#321")).unwrap();
+        let before = doc.video_lanes().unwrap();
+        let svg = doc.at_frame(3).unwrap().svg().unwrap();
+        doc.edit(&[save()]).unwrap();
+        assert_eq!(doc.video_lanes().unwrap()["video"], before["video"]);
+        assert_eq!(doc.at_frame(3).unwrap().svg().unwrap(), svg);
+        assert!(doc.edit(&[add("audio", "video-1")]).is_err());
+        doc.edit(&[add("video", "padding"), assign("back", "padding")])
+            .unwrap();
+        let after = doc.inspect();
+        assert_eq!(after["tracks"]["video"][2]["id"], "padding");
+        assert_eq!(after["layers"][0]["id"], "top");
+        assert_eq!(after["layers"][1]["id"], "untimed");
+        assert_eq!(after["layers"][2]["id"], "back");
+        assert_eq!(after["layers"][3]["id"], "later");
+        assert_ne!(doc.at_frame(3).unwrap().svg().unwrap(), svg);
+        doc.edit(&[json!({"op":"set_track","id":"padding","name":"Below","position":1})])
+            .unwrap();
+        assert_eq!(doc.inspect()["tracks"]["video"][0]["name"], "Below");
+        assert_eq!(doc.at_frame(3).unwrap().svg().unwrap(), svg);
+        assert!(
+            doc.edit(&[json!({"op":"remove_track","id":"padding"})])
+                .is_err()
+        );
+        assert!(
+            doc.edit(&[json!({"op":"reorder","id":"back","index":2})])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn audio_split_can_share_a_frame_and_picture_planner_rejects_overlap() {
+        let mut doc = scene();
+        doc.edit(&shape("first", 0, 4, "#fff")).unwrap();
+        doc.edit(&shape("second", 4, 8, "#111")).unwrap();
+        doc.apply_wav(WavPlacement::new(&wav(100), "first", 8031).unwrap())
+            .unwrap();
+        doc.edit(&[save()]).unwrap();
+        assert_eq!(lane(&doc, "video", "second"), 1);
+        let change = json!({"op":"move_span","id":"second","start":3});
+        let before = doc.inspect();
+        assert!(
+            doc.preview_edit(change.clone())
+                .unwrap_err()
+                .contains("overlap")
+        );
+        assert!(doc.edit(&[change]).unwrap_err().contains("overlap"));
+        assert_eq!(doc.inspect(), before);
+        doc.edit(&[
+            json!({"op":"split_clip","id":"first","new_id":"sound-right","at":8080}),
+            json!({"op":"split_layer","id":"first","new_id":"picture-right","frame":2}),
+        ])
+        .unwrap();
+        assert_eq!(lane(&doc, "audio", "sound-right"), 1);
+        assert_eq!(lane(&doc, "video", "picture-right"), 1);
+        assert!(doc.edit(&[assign("second", "audio-1")]).is_err());
+        doc.edit(&[
+            json!({"op":"clear_span","id":"picture-right"}),
+            json!({"op":"remove_clip","id":"first"}),
+        ])
+        .unwrap();
+        assert_eq!(
+            doc.video_lanes().unwrap()["video"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(doc.video_lanes().unwrap()["audio"][0]["sample_start"], 8080);
+    }
+
+    #[test]
+    fn new_spans_auto_insert_between_incompatible_neighbors() {
+        let mut doc = scene();
+        doc.edit(&shape("back", 0, 7, "#fff")).unwrap();
+        doc.edit(&[json!({"op":"create","id":"middle","kind":"rectangle","x":0,"y":0,"width":2,"height":2})]).unwrap();
+        doc.edit(&shape("top", 0, 7, "#222")).unwrap();
+        doc.edit(&[
+            save(),
+            json!({"op":"set_span","id":"middle","start":0,"end":7}),
+        ])
+        .unwrap();
+        assert_eq!(lane(&doc, "video", "back"), 1);
+        assert_eq!(lane(&doc, "video", "middle"), 2);
+        assert_eq!(lane(&doc, "video", "top"), 3);
+        let tracks = doc.video_lanes().unwrap()["tracks"].clone();
+        assert_eq!(tracks["video"][2]["id"], "video-2");
+        assert_eq!(doc.inspect()["layers"][1]["id"], "middle");
+        doc.edit(&[json!({"op":"group","id":"pair","members":["back","middle"]})])
+            .unwrap();
+        assert!(
+            doc.edit(&[assign("middle", "video-2")])
+                .unwrap_err()
+                .contains("grouped")
+        );
+    }
+
+    #[test]
+    fn choosing_a_group_mask_cannot_reverse_the_saved_stack() {
+        let mut doc = scene();
+        doc.edit(&shape("lower", 0, 7, "#fff")).unwrap();
+        doc.edit(&shape("upper", 0, 7, "#111")).unwrap();
+        doc.edit(&[
+            save(),
+            json!({"op":"group","id":"pair","members":["lower","upper"]}),
+        ])
+        .unwrap();
+        let before = doc.inspect();
+        assert!(
+            doc.edit(&[json!({"op":"clip","id":"pair","mask":"upper"})])
+                .unwrap_err()
+                .contains("paint order")
+        );
+        assert_eq!(doc.inspect(), before);
+        doc.edit(&[json!({"op":"clip","id":"pair","mask":"lower"})])
+            .unwrap();
+        assert!(serde_json::from_value::<Document>(serde_json::to_value(&doc).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn linked_movie_placement_and_split_inherit_independent_track_choices() {
+        let mut source = scene();
+        source.edit(&shape("picture", 0, 8, "#2955cf")).unwrap();
+        source
+            .apply_wav(WavPlacement::new(&wav(16_000), "audio", 0).unwrap())
+            .unwrap();
+        let movie = source
+            .render_mov(
+                crate::AnimationOptions {
+                    from: Some(0),
+                    to: Some(3),
+                    ..Default::default()
+                },
+                90,
+                true,
+            )
+            .unwrap();
+        let mut dest = scene();
+        dest.edit(&[
+            save(),
+            add("video", "shots"),
+            add("audio", "bed"),
+            add("audio", "dialog"),
+        ])
+        .unwrap();
+        let path = workspace("movie");
+        let project = ProjectFile::new(path.join("book.json"));
+        project.create(dest).unwrap();
+        let placed = project
+            .update(
+                Some(0),
+                ProjectEdit::place_mov(&movie, "take", 3, 0, None, false).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(lane(&placed.document, "video", "take"), 1);
+        assert_eq!(lane(&placed.document, "audio", "take"), 1);
+        let edit = |changes| ProjectEdit::Batch(EditBatch::try_from(changes).unwrap());
+        assert!(
+            project
+                .update(
+                    Some(1),
+                    edit(vec![
+                        json!({"op":"set_clip","id":"take","locked":true}),
+                        assign("take", "dialog")
+                    ])
+                )
+                .is_err()
+        );
+        let split = project
+            .update(
+                Some(1),
+                edit(vec![
+                    assign("take", "dialog"),
+                    json!({"op":"split_layer","id":"take","new_id":"tail","frame":5}),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(lane(&split.document, "video", "tail"), 1);
+        assert_eq!(lane(&split.document, "audio", "take"), 2);
+        assert_eq!(lane(&split.document, "audio", "tail"), 2);
+        let lanes = split.document.video_lanes().unwrap();
+        assert_eq!(
+            lanes["audio"][0]["sample_end"],
+            lanes["audio"][1]["sample_start"]
+        );
+        assert_eq!(lanes["audio"][1]["linked_layer"], "tail");
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn persisted_placements_and_history_keep_tracks_and_reject_invalid_membership() {
+        let mut doc = scene();
+        doc.edit(&[
+            save(),
+            add("video", "future"),
+            add("video", "aux"),
+            add("audio", "narration"),
+        ])
+        .unwrap();
+        let path = workspace("history");
+        let project = ProjectFile::new(path.join("video.json"));
+        project.create(doc).unwrap();
+        let audio = project
+            .update(
+                Some(0),
+                ProjectEdit::place_wav(&wav(100), "tone", 4010).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(lane(&audio.document, "audio", "tone"), 1);
+        let png = encode_png(1, 1, vec![255; 4]).unwrap();
+        let frames = vec![("shot1.png".into(), png.clone()), ("shot2.png".into(), png)];
+        let picture = project
+            .update(
+                Some(1),
+                ProjectEdit::place_sequence(&frames, "shot", 1, 0.0, 0.0).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(lane(&picture.document, "video", "shot"), 1);
+        let saved = serde_json::to_value(&picture.document).unwrap();
+        let mut malformed = saved.clone();
+        malformed["tracks"]["video"][0]["members"] = json!(["missing"]);
+        assert!(serde_json::from_value::<Document>(malformed).is_err());
+        let mut malformed = saved.clone();
+        malformed["tracks"]["video"][1]["members"] = json!(["shot"]);
+        assert!(serde_json::from_value::<Document>(malformed).is_err());
+        let undone = project.update(Some(2), ProjectEdit::Undo).unwrap();
+        assert!(
+            undone.document.video_lanes().unwrap()["video"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            undone.document.inspect()["tracks"]["video"][0]["id"],
+            "future"
+        );
+        let redone = project.update(Some(3), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), picture.document.inspect());
+        assert!(
+            project
+                .update(
+                    Some(3),
+                    ProjectEdit::Batch(
+                        EditBatch::try_from(vec![assign("tone", "narration")]).unwrap()
+                    )
+                )
+                .is_err()
+        );
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}

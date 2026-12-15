@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{LayerSpan, layer_sequence};
+use super::{LayerSpan, layer_sequence, saved_tracks::TrackKind};
 use crate::Document;
 
 #[derive(Serialize)]
@@ -24,13 +24,35 @@ impl Document {
     /// Projects the current timeline into compact picture and audio lanes without editing it.
     pub fn video_lanes(&self) -> Result<Value, String> {
         let timeline = self.require_timeline()?;
-        let video = self.video_lane_items()?;
-        let audio = self.audio_lane_items(&video, timeline.fps)?;
-        Ok(json!({
+        let mut video = self.video_lane_items()?;
+        let mut audio = self.audio_lane_items(&video, timeline.fps)?;
+        if let Some(tracks) = &self.tracks {
+            let picture = tracks.membership(TrackKind::Video)?;
+            let sound = tracks.membership(TrackKind::Audio)?;
+            for item in &mut video {
+                item.lane = picture
+                    .get(item.id)
+                    .ok_or("picture is missing its saved track")?
+                    + 1;
+            }
+            for item in &mut audio {
+                item.lane = sound
+                    .get(item.id)
+                    .ok_or("sound is missing its saved track")?
+                    + 1;
+            }
+            video.sort_by_key(|item| (item.lane, item.start));
+            audio.sort_by_key(|item| (item.lane, item.sample_start));
+        }
+        let mut value = json!({
             "frames":timeline.frames,"fps":timeline.fps,
             "sample_rate":self.audio.as_ref().map(|audio| audio.sample_rate),
             "video":video,"audio":audio,
-        }))
+        });
+        if let Some(tracks) = &self.tracks {
+            value["tracks"] = tracks.view();
+        }
+        Ok(value)
     }
 
     pub(crate) fn video_lane_items(&self) -> Result<Vec<VideoLane<'_>>, String> {
@@ -110,10 +132,19 @@ struct Segment {
 /// Each insertion removes covered segments and creates at most two new ones,
 /// amortizing traversals across all layers.
 #[derive(Default)]
-struct Coverage(BTreeMap<u32, Segment>);
+pub(super) struct Coverage(BTreeMap<u32, Segment>);
 
 impl Coverage {
     fn assign(&mut self, span: LayerSpan) -> usize {
+        self.insert(span, None)
+            .expect("automatic coverage can always add a lane")
+    }
+
+    pub(super) fn require_lane(&mut self, span: LayerSpan, lane: usize) -> Result<(), ()> {
+        self.insert(span, Some(lane)).map(|_| ())
+    }
+
+    fn insert(&mut self, span: LayerSpan, requested: Option<usize>) -> Result<usize, ()> {
         let mut lane = 1;
         let mut tail = None;
         if let Some((&start, &prior)) = self.0.range(..span.start).next_back()
@@ -141,6 +172,12 @@ impl Coverage {
         if let Some(tail) = tail {
             self.0.insert(span.end, tail);
         }
+        if let Some(requested) = requested {
+            if requested < lane {
+                return Err(());
+            }
+            lane = requested;
+        }
         self.0.insert(
             span.start,
             Segment {
@@ -148,7 +185,7 @@ impl Coverage {
                 lane,
             },
         );
-        lane
+        Ok(lane)
     }
 }
 

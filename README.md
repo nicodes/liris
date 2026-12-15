@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3b2948e902f1ae87555f63375636d469ced9514f78fe26f31a0e23a6922a27ac -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c77c2d3701a612a858e20e029a2e04313741734d613a680b3be92a53b1135085 -->
 
 # Liris
 
@@ -1230,15 +1230,38 @@ liris video lanes review.json
 liris video lanes review.json --if-revision 9
 ```
 
-The CLI returns `video` and `audio` arrays from the same saved revision. Use the item IDs for edits. The lane numbers are calculated for display and can change when clips move. Higher video lanes appear above lower ones. Untimed artwork stays in the Layers panel. The CLI includes audio beyond the video duration. Studio shows only the visible time range.
+The CLI returns `video` and `audio` arrays from the same saved revision. Use the item IDs for edits. By default, lane numbers are calculated from overlaps and can change when clips move. Higher video lanes appear above lower ones. Untimed artwork stays in the Layers panel. The CLI includes audio beyond the video duration. Studio shows only the visible time range.
 
 For example, a clip with `start` 3 and `end` 5 covers frames 3 and 4. The same exclusive-end convention applies to `source_in` and `source_out` for sequences, and to `sample_start` and `sample_end` for audio. The sound's `offset` counts sample frames from the start of its source. For linked sound, `linked_layer` identifies the picture. Independent clips round outward to the frames they touch. Use sample positions for precise audio edits.
+
+### Save and organize tracks
+
+In Video, open **Timeline lanes**, choose **Tracks**, then **Save tracks**. This saves the current layout. You can now click a track heading to rename or reorder the track, move clips between tracks of the same kind, or create an empty track. Saving the layout is undoable.
+
+```sh
+liris video new tracks.json --width 640 --height 360
+liris video set-timeline tracks.json --fps 24 --frames 72
+liris video create tracks.json rectangle banner --x 20 --y 30 --width 360 --height 70 --fill '#7e4854'
+liris video set-span tracks.json banner --start 12 --end 48
+liris video save-tracks tracks.json
+liris video add-track tracks.json titles --kind video --name Titles
+liris video move-to-track tracks.json banner titles
+liris video set-track tracks.json titles --name 'Opening titles' --position 1
+liris video remove-track tracks.json video-1
+liris video lanes tracks.json
+```
+
+The saved `tracks.video` and `tracks.audio` arrays in `lanes` and `inspect` include empty tracks. Each clip’s lane is its track’s position, starting at 1. Use the stable track ID for edits. Each kind supports up to 128 tracks. Names can contain up to 80 characters. Use `--kind audio` to add a sound track.
+
+The destination track determines whether `move-to-track` moves a timed layer or a sound clip. Their timing and links stay intact. Higher video track numbers paint above lower ones. An edit that would overlap clips on the same track fails. Move grouped pictures out of their group before changing their track. Remove only empty tracks. A sound clip outside the visible timeline still occupies its track.
+
+Saved track names and empty tracks stay in the project. OpenTimelineIO and Final Cut Pro XML exports calculate compact lanes from picture stacking and sound timing.
 
 ### Move or trim a shot in the lanes
 
 Drag the middle of a picture clip to move it with its keys. Drag either edge to change the visible range while keeping the keyframes in place. The preview shows where the picture and linked sound will land. Release to save a valid change or press Escape to cancel. One undo restores the prior timing and selection. You can also type frame numbers in **Layer timing**.
 
-Preview the change before saving it from the CLI. This example moves the two-frame shot in the previous example one frame earlier, then previews a shorter version. Other shots keep their timing, so they can overlap.
+Preview the change before saving it from the CLI. This example moves the two-frame shot in the previous example one frame earlier, then previews a shorter version. Other shots keep their timing. Overlaps need separate lanes.
 
 ```sh
 liris video preview-edit review.json '{"op":"move_span","id":"reprise","start":2}' --if-revision 9
@@ -1288,7 +1311,7 @@ liris video export-fcpxml review.json edit.fcpxml.zip --if-revision 10
 
 **The ZIP includes full untrimmed media.** Check the unused footage and sound before sharing. Liris recompresses picture sources as Motion JPEG movies and includes linked sound in those movies as 16-bit stereo PCM. Independent sound stays in normalized WAV files. If the same pictures have different linked soundtracks, the package can contain more than one movie.
 
-The first video lane forms the primary storyline. Overlays and independent sound attach to it at their timeline positions. The XML includes gaps to the end of the saved timeline. Some editors shorten the timeline to the last piece of media. The same straight-cut restrictions and size limits apply as for OpenTimelineIO.
+The first video lane in the compact export forms the primary storyline. Overlays and independent sound attach to it at their timeline positions. The XML includes gaps to the end of the saved timeline. Some editors shorten the timeline to the last piece of media. The same straight-cut restrictions and size limits apply as for OpenTimelineIO.
 
 ### Open a Final Cut Pro XML package
 

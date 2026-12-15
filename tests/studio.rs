@@ -9894,3 +9894,85 @@ fn studio_font_collections_use_shared_apply_for_project_fonts_and_history() {
     assert_eq!(restored["font_collections"], saved["font_collections"]);
     assert!(restored["layers"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn studio_saved_video_tracks_share_guarded_edits_and_legacy_lane_projection() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"set_timeline","fps":24,"frames":8},
+                {"op":"create","kind":"rectangle","id":"caption","x":0,"y":0,"width":4,"height":4},
+                {"op":"set_span","id":"caption","start":2,"end":7}
+            ]}),
+        )
+        .assert_status(200);
+    let lanes = || studio.get("/video-lanes").json();
+    let automatic = lanes();
+    assert!(automatic.get("tracks").is_none());
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"save_tracks"},
+                {"op":"add_track","id":"titles","kind":"video","name":"Titles"},
+                {"op":"move_to_track","id":"caption","track":"titles"}
+            ]}),
+        )
+        .assert_status(200);
+    let saved = lanes();
+    assert_eq!(
+        saved["tracks"]["video"],
+        json!([
+            {"id":"video-1","name":"Video 1"},{"id":"titles","name":"Titles"}
+        ])
+    );
+    assert_eq!(saved["video"][0]["lane"], 2);
+    assert_eq!(saved["video"][0]["start"], automatic["video"][0]["start"]);
+    assert_eq!(saved["video"][0]["end"], automatic["video"][0]["end"]);
+    assert_eq!(studio.get("/state").json()["tracks"], saved["tracks"]);
+    let cli = workspace
+        .liris()
+        .args(["video", "lanes", "main.json", "--if-revision", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(serde_json::from_slice::<Value>(&cli.stdout).unwrap(), saved);
+
+    studio.get("/video-lanes?revision=1").assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_track","id":"titles","name":"stale"}
+            ]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"set_track","id":"titles","name":"rolled back"},
+                {"op":"remove_track","id":"titles"}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(lanes(), saved);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    let restored = lanes();
+    assert!(restored.get("tracks").is_none());
+    assert_eq!(restored["video"], automatic["video"]);
+    studio
+        .post("/redo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(lanes()["tracks"], saved["tracks"]);
+}
