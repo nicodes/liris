@@ -1478,7 +1478,6 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "export-texture"
             | "mesh"
             | "render"
-            | "onion"
             | "sample"
             | "bounce"
             | "boards"
@@ -3641,6 +3640,7 @@ fn run() -> Result<Option<Value>> {
             | "export-texture-mask"
             | "export-texture-channel"
             | "bake"
+            | "onion"
             | "set-mesh-map"
             | "export-mesh-map"
             | "export-midi"
@@ -3711,6 +3711,7 @@ fn run() -> Result<Option<Value>> {
                 | "export-texture-mask"
                 | "export-texture-channel"
                 | "bake"
+                | "onion"
                 | "export-mesh-map"
                 | "preview-colors"
                 | "slides"
@@ -3737,7 +3738,6 @@ fn run() -> Result<Option<Value>> {
                 | "export-texture"
                 | "mesh"
                 | "render"
-                | "onion"
                 | "sample"
                 | "bounce"
                 | "boards"
@@ -3801,6 +3801,7 @@ fn run() -> Result<Option<Value>> {
             return match op.as_str() {
                 "export" => sculpt_cli::export(&snapshot, args),
                 "bake" => sculpt_cli::bake(&snapshot, args),
+                "onion" => video::onion::render(&snapshot, args),
                 "export-mesh-map" => sculpt_cli::export_mesh_map(&snapshot, args),
                 "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
                 "preview" => canvas::prototype_args(&snapshot, args).map(Some),
@@ -3823,9 +3824,6 @@ fn run() -> Result<Option<Value>> {
                 "preview-merge" => docs_cli::preview_merge(&snapshot, args).map(Some),
                 _ => docs_cli::merge(&snapshot, args),
             };
-        }
-        if op == "onion" {
-            return video::onion::render(&snapshot, args);
         }
         if op == "read-range" {
             return docs_cli::read_range(&snapshot, args).map(Some);

@@ -15930,3 +15930,66 @@ fn sculpt_mesh_maps_assign_baked_data_with_revisioned_undo() {
     );
     assert_eq!(fs::read(workspace.0.join("saved.PNG")).unwrap(), png);
 }
+
+#[test]
+fn onion_fixed_ranges_match_relative_and_all_without_editing() {
+    let workspace = Workspace::new();
+    workspace.ok(&["new", PROJECT, "--width", "20", "--height", "8"]);
+    workspace.ok(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"create","id":"mark","kind":"rectangle","x":0,"y":1,"width":2,"height":2},
+        {"op":"set_timeline","fps":12,"frames":3},
+        {"op":"set_key","id":"mark","frame":0,"x":0},
+        {"op":"set_key","id":"mark","frame":2,"x":12}
+    ]"#,
+    ]);
+    let render = |workspace_name: &str, flags: &[&str]| {
+        let output = workspace
+            .workspace_command(
+                workspace_name,
+                &["onion", PROJECT, "-", "--frame", "1", "--if-revision", "1"],
+            )
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let relative = render("draw", &["--before", "1", "--after", "1"]);
+    assert_eq!(relative, render("video", &["--from", "0", "--to", "2"]));
+    assert_eq!(relative, render("draw", &["--all", "true"]));
+    let transparent = render(
+        "draw",
+        &["--from", "1", "--to", "1", "--overlay-only", "true"],
+    );
+    let (_, _, pixels) = decode_rgba_png(&transparent);
+    assert!(pixels.chunks_exact(4).all(|pixel| pixel[3] == 0));
+    let outside = render(
+        "draw",
+        &["--from", "2", "--to", "2", "--overlay-only", "true"],
+    );
+    let (_, _, pixels) = decode_rgba_png(&outside);
+    assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] != 0));
+    for flags in [
+        vec!["--from", "0"],
+        vec!["--from", "0", "--to", "2", "--before", "1"],
+        vec!["--all", "true", "--to", "2"],
+        vec!["--all", "false"],
+        vec!["--from", "2", "--to", "0"],
+        vec!["--from", "0", "--to", "4294967296"],
+        vec!["--from", "0", "--to", "600"],
+        vec!["--from", "0", "--to", "2", "--if-revision", "0"],
+    ] {
+        let mut args = vec!["onion", PROJECT, "bad.png", "--frame", "1"];
+        args.extend(flags);
+        workspace.workspace_fails("draw", &args);
+    }
+    assert!(!workspace.0.join("bad.png").exists());
+    assert_eq!(workspace.inspect()["revision"], 1);
+}

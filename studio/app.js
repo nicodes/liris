@@ -94,6 +94,7 @@ function changeView(nextMode, nextId, method) {
     colorExportStatus=''
   }
   cancelCanvasFrameResize()
+  if (onionMarkerDrag) finishOnionMarkerDrag(false)
   clearOnionPreview()
   const onionPopover = $('#onion-options')
   if (onionPopover.matches(':popover-open')) onionPopover.hidePopover()
@@ -4121,6 +4122,228 @@ const onionSettingsKey = 'liris.onion.settings'
 let onionEnabled = false, onionRequest, lastOnionStatus
 let onionSettings = {...onionDefaults}
 
+const onionMarkerLimit=600
+let onionFixed, onionMarkerDrag, onionProjectMarkerKey
+let onionAlwaysShow=false
+
+function onionRangeControls() {
+  return `<div class="onion-range-preferences">
+    <div class="onion-presets" role="group" aria-label="Onion range presets">
+      <button type="button" id="onion-preset-2" aria-pressed="true">±2</button>
+      <button type="button" id="onion-preset-5" aria-pressed="false">±5</button>
+      <button type="button" id="onion-preset-all" aria-pressed="false">All</button>
+    </div>
+    <div class="onion-range-checks">
+      <label><input type="checkbox" id="onion-anchor"> Anchor markers</label>
+      <label><input type="checkbox" id="onion-always-show"> Always show markers</label>
+    </div>
+    <p id="onion-range-status" class="muted" role="status" hidden></p>
+  </div>`
+}
+
+function onionMarkerTrack() {
+  return `<div id="onion-marker-track" role="group" aria-label="Onion skin range markers" hidden>
+    <div id="onion-marker-band" aria-hidden="true"></div>
+    <button type="button" id="onion-marker-start" data-onion-bound="from" role="slider" aria-label="Onion range start" aria-orientation="horizontal"></button>
+    <button type="button" id="onion-marker-end" data-onion-bound="to" role="slider" aria-label="Onion range end" aria-orientation="horizontal"></button>
+  </div>`
+}
+
+function onionFrameEnd() {return Math.max(0,(doc?.timeline?.frames ?? 1)-1)}
+
+function loadOnionMarkers() {
+  const identity=project?.project
+  if (!identity) return
+  const key='liris.onion.markers:'+identity
+  if (key===onionProjectMarkerKey) return
+  onionProjectMarkerKey=key
+  try {
+    onionAlwaysShow=localStorage.getItem('liris.onion.always-show')==='true'
+    const saved=JSON.parse(localStorage.getItem(key))
+    if (saved?.all===true) onionFixed={all:true}
+    else if (Number.isInteger(saved?.from) && Number.isInteger(saved?.to) && saved.from>=0 && saved.to>=saved.from)
+      onionFixed={from:saved.from,to:saved.to}
+  } catch { /* Optional browser settings. */ }
+}
+
+function rememberOnionMarkers() {
+  try {
+    localStorage.setItem('liris.onion.always-show',String(onionAlwaysShow))
+    if (onionProjectMarkerKey) localStorage.setItem(onionProjectMarkerKey,JSON.stringify(onionFixed ?? null))
+    if (validOnionRange(onionSettings)) localStorage.setItem(onionSettingsKey,JSON.stringify(onionSettings))
+  } catch { /* Optional browser settings. */ }
+}
+
+function onionMarkerRange() {
+  const end=onionFrameEnd(), frame=Math.max(0,Math.min(end,videoFrame))
+  if (onionFixed?.all) return {from:0,to:end}
+  if (onionFixed) return {from:Math.min(end,onionFixed.from),to:Math.min(end,onionFixed.to)}
+  const before=Math.min(12,Math.max(0,onionSettings.before||0)), after=Math.min(12,Math.max(0,onionSettings.after||0))
+  return {from:Math.max(0,frame-before),to:Math.min(end,frame+after)}
+}
+
+function syncOnionMarkers() {
+  loadOnionMarkers()
+  const timeline=mode==='video' && doc?.timeline
+  const track=$('#onion-marker-track')
+  if (!track) return
+  if (timeline && onionFixed && !onionFixed.all &&
+      (onionFixed.from>onionFrameEnd() || onionFixed.to>onionFrameEnd())) {
+    onionFixed=onionMarkerRange()
+    rememberOnionMarkers()
+  }
+  track.hidden=!(timeline && (onionEnabled || onionAlwaysShow))
+  $('#onion-anchor').checked=Boolean(onionFixed)
+  $('#onion-always-show').checked=onionAlwaysShow
+  $('#onion-fixed-fields').hidden=!onionFixed
+  $('#onion-relative-fields').hidden=Boolean(onionFixed)
+  for (const count of [2,5]) $('#onion-preset-'+count).setAttribute('aria-pressed',
+    String(!onionFixed && onionSettings.before===count && onionSettings.after===count))
+  $('#onion-preset-all').setAttribute('aria-pressed',String(Boolean(onionFixed?.all)))
+  if (!timeline) return
+  const max=onionFrameEnd(), {from,to}=onionMarkerRange(), whole=max || 1
+  const trackStart=max?from/whole*100:50, trackEnd=max?to/whole*100:50
+  track.style.setProperty('--onion-start',trackStart+'%')
+  track.style.setProperty('--onion-end',trackEnd+'%')
+  track.style.setProperty('--onion-before',onionSettings.before_color)
+  track.style.setProperty('--onion-after',onionSettings.after_color)
+  const problem=onionFixed && to-from+1>onionMarkerLimit
+    ? 'This range exceeds 600 frames. Narrow it or choose ±2 or ±5.' : ''
+  const status=$('#onion-range-status')
+  status.hidden=!problem
+  if (status.textContent!==problem) status.textContent=problem
+  for (const [side,value] of [['from',from],['to',to]]) {
+    const field=$('#onion-'+side)
+    field.max=max
+    if (field!==document.activeElement) field.value=value
+    const marker=$('#onion-marker-'+(side==='from'?'start':'end'))
+    marker.setAttribute('aria-valuemin',String(side==='from'?0:from))
+    marker.setAttribute('aria-valuemax',String(side==='from'?to:max))
+    marker.setAttribute('aria-valuenow',String(value))
+    marker.setAttribute('aria-valuetext','Frame '+value)
+    marker.title=(side==='from'?'Range start':'Range end')+' · Frame '+value
+    marker.disabled=Boolean(playback) || max===0
+  }
+}
+
+function updateOnionMarker(side,value) {
+  const current=onionMarkerRange(), frame=videoFrame
+  const limit=side==='from'?current.to:onionFrameEnd()
+  const minimum=side==='to'?current.from:0
+  value=Math.max(minimum,Math.min(limit,Math.round(value)))
+  const candidate={...current,[side]:value}
+  const delta=side==='from'?frame-value:value-frame
+  if (onionFixed || delta<0 || delta>12) onionFixed=candidate
+  else {
+    onionSettings[side==='from'?'before':'after']=delta
+    if (!validOnionRange(onionSettings)) onionFixed=candidate
+  }
+  updateOnionControls()
+  syncOnionPreview()
+}
+
+function finishOnionMarkerDrag(keep) {
+  const move=onionMarkerDrag
+  if (!move) return
+  onionMarkerDrag=undefined
+  if (move.element.hasPointerCapture(move.pointer)) move.element.releasePointerCapture(move.pointer)
+  if (!keep) {
+    onionFixed=move.fixed
+    onionSettings.before=move.before
+    onionSettings.after=move.after
+  }
+  rememberOnionMarkers()
+  updateOnionControls()
+  syncOnionPreview()
+}
+
+function setupOnionMarkers() {
+  const track=$('#onion-marker-track')
+  for (const [id,side] of [['start','from'],['end','to']]) {
+    const handle=$('#onion-marker-'+id)
+    handle.addEventListener('pointerdown',event=>{
+      if (!event.isPrimary || event.button!==0 || playback || !doc?.timeline || onionMarkerDrag) return
+      const width=track.getBoundingClientRect().width
+      if (!width) return
+      onionMarkerDrag={pointer:event.pointerId,element:handle,startX:event.clientX,base:onionMarkerRange()[side],width,
+        last:onionMarkerRange()[side],fixed:onionFixed,before:onionSettings.before,after:onionSettings.after}
+      handle.setPointerCapture(event.pointerId)
+      handle.focus({preventScroll:true})
+      clearOnionPreview()
+      event.preventDefault()
+    })
+    handle.addEventListener('pointermove',event=>{
+      const move=onionMarkerDrag
+      if (!move || move.pointer!==event.pointerId) return
+      const frame=move.base+Math.round((event.clientX-move.startX)/move.width*onionFrameEnd())
+      if (frame!==move.last) {
+        move.last=frame
+        updateOnionMarker(side,frame)
+      }
+    })
+    handle.addEventListener('pointerup',event=>{if(onionMarkerDrag?.pointer===event.pointerId) finishOnionMarkerDrag(true)})
+    for(const type of ['pointercancel','lostpointercapture'])
+      handle.addEventListener(type,event=>{if(onionMarkerDrag?.pointer===event.pointerId) finishOnionMarkerDrag(false)})
+    handle.addEventListener('keydown',event=>{
+      const range=onionMarkerRange(), delta={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[event.key]
+      let frame
+      if (delta) frame=range[side]+delta*(event.shiftKey?10:1)
+      else if (event.key==='Home') frame=side==='from'?0:range.from
+      else if (event.key==='End') frame=side==='to'?onionFrameEnd():range.to
+      else return
+      event.preventDefault()
+      event.stopPropagation()
+      updateOnionMarker(side,frame)
+      rememberOnionMarkers()
+    })
+  }
+  document.addEventListener('keydown',event=>{
+    if (event.key==='Escape' && onionMarkerDrag) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      finishOnionMarkerDrag(false)
+    }
+  },true)
+  for (const count of [2,5,'all']) $('#onion-preset-'+count).addEventListener('click',()=>{
+    if (count==='all') onionFixed={all:true}
+    else {
+      onionFixed=undefined
+      onionSettings.before=onionSettings.after=count
+    }
+    rememberOnionMarkers()
+    updateOnionControls()
+    syncOnionPreview()
+  })
+  $('#onion-anchor').addEventListener('change',event=>{
+    onionFixed=event.target.checked?onionMarkerRange():undefined
+    if (!onionFixed && !validOnionRange(onionSettings)) {
+      onionSettings.before=onionDefaults.before
+      onionSettings.after=onionDefaults.after
+    }
+    rememberOnionMarkers()
+    updateOnionControls()
+    syncOnionPreview()
+  })
+  $('#onion-always-show').addEventListener('change',event=>{
+    onionAlwaysShow=event.target.checked
+    rememberOnionMarkers()
+    syncOnionMarkers()
+  })
+  for (const side of ['from','to']) $('#onion-'+side).addEventListener('change',event=>{
+    const input=event.target, value=input.valueAsNumber
+    if (Number.isInteger(value)) updateOnionMarker(side,value)
+    input.value=onionMarkerRange()[side]
+    rememberOnionMarkers()
+  })
+}
+
+function onionRequestSettings() {
+  const {before,after,...appearance}=onionSettings
+  if (onionFixed?.all) return {...appearance,all:true}
+  if (onionFixed) return {...appearance,...onionMarkerRange()}
+  return {...appearance,before,after}
+}
+
 function onionControls() {
   return `<div class="onion-actions">
     <button type="button" id="onion-toggle" data-action="onion-toggle" aria-pressed="false"
@@ -4129,12 +4352,17 @@ function onionControls() {
       aria-label="Onion skin options" title="Onion skin options">${icon('chevron-down')}</button>
     <section id="onion-options" popover role="dialog" aria-labelledby="onion-heading">
       <h2 id="onion-heading">Onion skin</h2>
-      <p class="muted">Compare nearby frames while paused. Layer toggles control which artwork appears in the preview.</p>
+      <p class="muted">Compare frames while paused. Drag the timeline brackets or anchor them to fixed frames.</p>
+      ${onionRangeControls()}
       <fieldset class="onion-form">
         <legend class="visually-hidden">Ghost frames</legend>
-        <div class="onion-neighbors">
+        <div class="onion-neighbors" id="onion-relative-fields">
           <label><span><i class="onion-swatch past"></i>Before</span><input id="onion-before" name="before" type="number" min="0" max="12" step="1" value="2" required></label>
           <label><span><i class="onion-swatch future"></i>After</span><input id="onion-after" name="after" type="number" min="0" max="12" step="1" value="2" required></label>
+        </div>
+        <div class="onion-neighbors" id="onion-fixed-fields" hidden>
+          <label>Start<input id="onion-from" type="number" min="0" step="1"></label>
+          <label>End<input id="onion-to" type="number" min="0" step="1"></label>
         </div>
         <label class="onion-opacity" for="onion-opacity">Opacity <output id="onion-opacity-value" for="onion-opacity">35%</output></label>
         <input id="onion-opacity" name="opacity" type="range" min="0" max="100" value="35">
@@ -4211,6 +4439,7 @@ function updateOnionControls() {
     $('#onion-' + side + '-color').disabled = !onionSettings.tint
   }
   syncOnionSolo()
+  syncOnionMarkers()
 }
 
 function syncOnionSolo() {
@@ -4225,7 +4454,7 @@ function syncOnionSolo() {
 }
 
 function toggleOnion() {
-  if (!doc?.timeline || !['draw', 'video'].includes(mode) || drag || busy) return
+  if (!doc?.timeline || !['draw', 'video'].includes(mode) || drag || busy || onionMarkerDrag) return
   if (mode === 'draw') {
     onionEnabled = true
     changeView('video', activeBoard().id, 'pushState')
@@ -4267,15 +4496,17 @@ function clearOnionPreview() {
 
 function syncOnionPreview() {
   const showing = onionEnabled && mode === 'video' && doc?.timeline && !document.hidden
+  const range=onionMarkerRange()
+  const overLimit=onionFixed && range.to-range.from+1>onionMarkerLimit
   const problem = !showing ? '' : playback ? 'Onion skin appears when playback is paused.'
-    : !validOnionRange(onionSettings) ? 'Enter 0–12 frames on each side, with at least one side above zero.' : ''
-  if (!showing || playback || problem) {
+    : !onionFixed && !validOnionRange(onionSettings) ? 'Enter 0–12 frames on each side, with at least one side above zero.' : ''
+  if (!showing || playback || onionMarkerDrag || overLimit || problem || range.from===range.to && range.from===videoFrame) {
     clearOnionPreview()
     onionStatus(problem)
     return
   }
   const query = new URLSearchParams({revision: doc.revision, board: activeBoard().id, frame: videoFrame,
-    overlay_only: true, ...onionSettings})
+    overlay_only: true, ...onionRequestSettings()})
   const endpoint = projectPrefix + '/onion.png?' + query
   if (onionRequest?.endpoint === endpoint) return
   clearOnionPreview()
@@ -4319,6 +4550,7 @@ async function readOnionPreview(current) {
 
 function setupOnionPreview() {
   loadOnionSettings()
+  setupOnionMarkers()
   updateOnionControls()
   $('#onion-options').addEventListener('input', event => {
     const input = event.target, key = input.name
@@ -4409,6 +4641,7 @@ function videoTransport() {
     </div>
     ${videoLanesPanel()}
     <div class="video-rail">
+      ${onionMarkerTrack()}
       <input id="video-scrub" aria-label="Scrub timeline" type="range" min="0" max="0" step="1" value="0">
       <div id="video-markers" aria-label="Layer keyframes"></div>
     </div>
@@ -6143,6 +6376,7 @@ function updateVideoTransport() {
   const keys = selectedVideoKeys()
   const transport = $('#video-transport')
   transport.toggleAttribute('data-empty-timeline', !timeline)
+  syncOnionMarkers()
   $('#video-empty-timeline').hidden = Boolean(timeline)
   const [previous, next] = adjacentVideoKeys(keys)
   const controls = {
@@ -19383,7 +19617,9 @@ function cliCommands(cli, filePath, shell) {
     return [
       ...importVideo,
       command('onion', 'onion-overlay.png', '--frame', String(videoFrame), '--overlay-only', 'true',
-        ...(doc.artboards ? ['--board', activeBoard().id] : [])),
+        ...(onionFixed?.all?['--all','true']:onionFixed?['--from',String(onionMarkerRange().from),'--to',String(onionMarkerRange().to)]:
+          ['--before',String(onionSettings.before),'--after',String(onionSettings.after)]),
+        ...(doc.artboards ? ['--board', activeBoard().id] : []), '--if-revision',String(doc.revision)),
       ...(canVideoShape(layer) ? [command('set-key', layer.id, '--frame', String(videoFrame),
         '--shape', JSON.stringify({kind: 'ellipse', width: layer.width, height: layer.height, fill: videoShapeBase(layer).fill}),
         '--if-revision', revision)] : []),

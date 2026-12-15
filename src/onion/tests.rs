@@ -255,3 +255,166 @@ fn onion_refuses_invalid_inputs_and_is_cancellable() {
         .unwrap_err();
     assert!(error.contains("cancelled"));
 }
+
+#[test]
+fn marker_range_matches_relative_pixels_and_tie_order() {
+    let mut doc = scene();
+    doc.edit(&[json!({"op":"set_key","id":"mark","frame":6,"x":6})])
+        .unwrap();
+    let options = OnionOptions {
+        frame: 3,
+        before: 2,
+        after: 2,
+        overlay_only: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        doc.render_onion(options).unwrap(),
+        doc.render_onion(OnionOptions {
+            range: OnionRange::Fixed { from: 1, to: 5 },
+            ..options
+        })
+        .unwrap(),
+    );
+    assert_eq!(
+        doc.render_onion(OnionOptions {
+            range: OnionRange::All,
+            ..options
+        })
+        .unwrap(),
+        doc.render_onion(OnionOptions {
+            before: 3,
+            after: 3,
+            ..options
+        })
+        .unwrap(),
+    );
+    assert_eq!(
+        neighbors(&doc, options, 0..=6),
+        [(0, 3), (6, 3), (1, 2), (5, 2), (2, 1), (4, 1)],
+    );
+}
+
+#[test]
+fn marker_range_can_be_before_after_or_equal_to_playhead() {
+    let doc = scene();
+    let options = OnionOptions {
+        frame: 3,
+        overlay_only: true,
+        ..Default::default()
+    };
+    for (range, x, expected) in [
+        (OnionRange::Fixed { from: 0, to: 1 }, 0, [66, 133, 255, 30]),
+        (OnionRange::Fixed { from: 5, to: 6 }, 18, [22, 184, 119, 30]),
+    ] {
+        let result = image(&doc, OnionOptions { range, ..options });
+        assert_eq!(pixel(&result, x, 3), expected);
+        assert_eq!(pixel(&result, 9, 3), [0; 4]);
+    }
+    let only_now = OnionOptions {
+        range: OnionRange::Fixed { from: 3, to: 3 },
+        ..options
+    };
+    assert!(image(&doc, only_now).iter().all(|&byte| byte == 0));
+    let current = doc.at_frame(3).unwrap().render_png(None, 1, None).unwrap();
+    assert_eq!(
+        doc.render_onion(OnionOptions {
+            overlay_only: false,
+            ..only_now
+        })
+        .unwrap(),
+        current
+    );
+}
+
+#[test]
+fn fixed_and_all_ranges_validate_before_render_and_skip_the_distance_to_them() {
+    let mut doc = scene();
+    doc.edit(&[
+        json!({"op":"set_timeline","fps":12,"frames":1000000}),
+        json!({"op":"set_key","id":"mark","frame":999999,"x":3}),
+    ])
+    .unwrap();
+    let options = OnionOptions {
+        overlay_only: true,
+        keys_only: true,
+        fade: false,
+        ..Default::default()
+    };
+    for (range, message) in [
+        (OnionRange::All, "exceeds 600"),
+        (OnionRange::Fixed { from: 1, to: 601 }, "exceeds 600"),
+        (OnionRange::Fixed { from: 2, to: 1 }, "ordered"),
+        (
+            OnionRange::Fixed {
+                from: 0,
+                to: 1000000,
+            },
+            "endpoints",
+        ),
+    ] {
+        assert!(
+            doc.render_onion(OnionOptions { range, ..options })
+                .unwrap_err()
+                .contains(message)
+        );
+    }
+    let distant = OnionRange::Fixed {
+        from: 999400,
+        to: 999999,
+    };
+    let result = image(
+        &doc,
+        OnionOptions {
+            range: distant,
+            ..options
+        },
+    );
+    assert_eq!(pixel(&result, 3, 3), [22, 184, 119, 89]);
+    assert_eq!(pixel(&result, 10, 3), [0; 4]);
+
+    let mut polls = 0;
+    let result = doc.render_onion_with_cancel(
+        OnionOptions {
+            range: distant,
+            ..options
+        },
+        || {
+            polls += 1;
+            polls == 2
+        },
+    );
+    assert!(result.unwrap_err().contains("cancelled"));
+
+    let mut single = Document::new(24, 12).unwrap();
+    single
+        .edit(&[json!({"op":"set_timeline","fps":12,"frames":1})])
+        .unwrap();
+    assert!(
+        image(
+            &single,
+            OnionOptions {
+                range: OnionRange::All,
+                ..options
+            }
+        )
+        .iter()
+        .all(|&byte| byte == 0)
+    );
+}
+
+#[test]
+fn marker_range_obeys_existing_aggregate_render_budget() {
+    let mut doc = Document::new(800, 800).unwrap();
+    doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":600})])
+        .unwrap();
+    assert!(
+        doc.render_onion(OnionOptions {
+            range: OnionRange::All,
+            overlay_only: true,
+            ..Default::default()
+        })
+        .unwrap_err()
+        .contains("pixel work budget")
+    );
+}

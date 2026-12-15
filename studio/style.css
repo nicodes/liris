@@ -2168,3 +2168,21 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 @media(max-width:380px){
   #sculpt-bake-form > .sculpt-bake-settings:first-child{grid-template-columns:minmax(0,1fr) 70px}
 }
+
+.onion-range-preferences{display:grid;gap:6px;margin:8px 0}
+.onion-presets,.onion-range-checks{display:flex;gap:5px;flex-wrap:wrap}
+.onion-range-checks label{display:flex;align-items:center;gap:4px;font-size:11px}
+.onion-range-checks input{margin:0;accent-color:var(--accent)}
+#onion-options .onion-presets [aria-pressed=true]{color:#f3edff;background:#4d3f66}
+#onion-fixed-fields input{min-width:0;width:74px}
+#onion-marker-track{position:relative;height:19px;margin:0 9px 2px;touch-action:none}
+#onion-marker-band{position:absolute;left:var(--onion-start);right:calc(100% - var(--onion-end));top:8px;height:3px;min-width:1px;
+  background:linear-gradient(90deg,var(--onion-before),var(--onion-after));opacity:.65;border-radius:2px}
+#onion-marker-track button{position:absolute;top:0;width:18px;height:19px;display:block;padding:0;cursor:ew-resize;touch-action:none;background:transparent;color:var(--onion-before);border:0}
+#onion-marker-start{left:var(--onion-start);transform:translateX(-90%)}
+#onion-marker-track #onion-marker-end{left:var(--onion-end);transform:translateX(-10%);color:var(--onion-after)}
+#onion-marker-track button::before{content:"";position:absolute;top:2px;bottom:2px;width:5px;border:2px solid currentColor;border-right:0;right:0;border-radius:2px 0 0 2px}
+#onion-marker-track #onion-marker-end::before{left:0;right:auto;border:2px solid currentColor;border-left:0;border-radius:0 2px 2px 0}
+#onion-marker-track button:focus-visible{outline:2px solid var(--ink);outline-offset:-1px}
+#onion-range-status{color:#ffcc9a}
+#onion-relative-fields[hidden],#onion-fixed-fields[hidden],#onion-marker-track[hidden]{display:none}

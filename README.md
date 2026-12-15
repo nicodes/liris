@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9d962c4fcd198128f65ba0d3bf3add30315fcbc6f8b7cac86d8ec81fd59f1ce8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3d7553479ff1e00fd53f3e7407974d30c3a36717b4ed5cf5c2f7086b713135ac -->
 
 # Liris
 
@@ -800,16 +800,22 @@ Pause on a frame in Video and choose **Onion skin** or press **Alt+Shift+O**. In
 
 Open the arrow beside **Onion skin** to adjust the frame range, opacity and colors. **Outlines** shows the inner edge of the combined silhouette. **Keyframes only** includes neighboring frames where an eligible layer has a key or starts a visible range. Your preview settings stay in this browser.
 
+Drag the brackets above the Video ruler or focus one and use the arrow keys. Press **Escape** to cancel a drag. **±2** and **±5** follow the playhead. Choose **Anchor markers** to hold the range in place while you scrub, then adjust **Start** and **End**. Moving a bracket across the playhead or beyond the 12-frame limit also anchors the range. **All** selects the whole timeline. Turn on **Always show markers** to keep the brackets visible when the preview is off. This browser remembers fixed ranges separately for each project.
+
 Use the onion button beside a layer to include or exclude it. Alt-click the button or choose **Solo selected layer** to isolate a layer. Repeat to restore all unlocked layers. Hidden and locked artwork stays out of the ghosts. Lock a background to keep it visible at the current frame without tinting the whole scene. Layer choices are saved in the project and support undo.
 
 ```sh
 liris draw onion scene.json poses.png --frame 9
+liris draw onion scene.json anchored.png --frame 9 --from 2 --to 7
+liris video onion scene.json all-poses.png --frame 9 --all true
 liris video onion scene.json pose-outlines.png --frame 9 --before 5 --after 1 --outlines true --overlay-only true
 liris draw set-onion scene.json badge --enabled false
 liris draw set-onion scene.json badge --enabled true
 ```
 
 Both commands work in Draw and Video. Use `-` as the destination for raw PNG bytes. A file destination must be new. The preview includes the current frame by default. Use `--overlay-only true` for a transparent overlay. Choose 0 to 12 frames on each side, with at least one side above zero. Defaults are two per side at 0.35 opacity, divided by distance. Use `--fade false` for uniform opacity, `--tint false` for the original colors or `--before-color` and `--after-color` with quoted `#RRGGBB` values. Other options include `--keys-only true`, `--board ID` and `--scale N`.
+
+For a fixed range, supply both `--from` and `--to` as zero-based, inclusive frame numbers. Use `--all true` for the entire timeline. Choose one range mode per request. The playhead can be outside the range and never appears as a ghost. Distance for fading and tint direction always use the playhead position. Fixed ranges and **All** can span up to 600 frames, subject to rendering limits. For a large timeline, narrow the range or use relative counts.
 
 Omit `--enabled` to toggle a layer or use `--solo` to isolate or restore. In an edit batch use `{"op":"set_onion","id":"badge","enabled":false}` or `{"op":"set_onion","id":"badge","solo":true}`.
 

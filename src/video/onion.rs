@@ -1,11 +1,14 @@
 use std::{collections::HashSet, path::Path};
 
-use liris::{Artboard, ONION_MAX_NEIGHBORS, OnionOptions, PNG_MAX_SCALE, Snapshot};
+use liris::{
+    ANIMATION_MAX_FRAMES, Artboard, ONION_MAX_NEIGHBORS, OnionOptions, OnionRange, PNG_MAX_SCALE,
+    Snapshot,
+};
 use serde_json::{Value, json};
 
 use crate::{Result, write_binary_stdout};
 
-pub(crate) const SYNTAX: &str = "OUTPUT.png|- --frame N [--board ID] [--scale N] [--before N] [--after N] [--opacity A] [--tint BOOL] [--fade BOOL] [--outlines BOOL] [--keys-only BOOL] [--before-color #RRGGBB] [--after-color #RRGGBB] [--overlay-only BOOL]";
+pub(crate) const SYNTAX: &str = "OUTPUT.png|- --frame N [--board ID] [--scale N] [--from N --to N | --all true | [--before N] [--after N]] [--opacity A] [--tint BOOL] [--fade BOOL] [--outlines BOOL] [--keys-only BOOL] [--before-color #RRGGBB] [--after-color #RRGGBB] [--overlay-only BOOL]";
 
 pub(crate) fn options_help() -> Vec<Value> {
     let defaults = OnionOptions::default();
@@ -15,6 +18,9 @@ pub(crate) fn options_help() -> Vec<Value> {
         json!({"name":"--scale","type":"integer","minimum":1,"maximum":PNG_MAX_SCALE,"default":defaults.scale}),
         json!({"name":"--before","type":"integer","minimum":0,"maximum":ONION_MAX_NEIGHBORS,"default":defaults.before}),
         json!({"name":"--after","type":"integer","minimum":0,"maximum":ONION_MAX_NEIGHBORS,"default":defaults.after}),
+        json!({"name":"--from","type":"zero-based-frame","required_with":"--to"}),
+        json!({"name":"--to","type":"zero-based-frame","required_with":"--from"}),
+        json!({"name":"--all","type":"boolean","values":[true],"required":false}),
         json!({"name":"--opacity","type":"number","minimum":0,"maximum":1,"default":defaults.opacity}),
         json!({"name":"--tint","type":"boolean","default":defaults.tint}),
         json!({"name":"--fade","type":"boolean","default":defaults.fade}),
@@ -28,14 +34,17 @@ pub(crate) fn options_help() -> Vec<Value> {
 
 pub(crate) fn help() -> Value {
     json!({
-        "behavior":"Renders ghost artwork over the current frame, or returns transparent ghosts with overlay-only. Hidden and locked layers are excluded from ghosts. At least one of before and after must be greater than zero.",
+        "behavior":"Renders ghost artwork over the current frame, or returns transparent ghosts with overlay-only. Hidden and locked layers are excluded from ghosts. A relative range requires at least one of before and after to be greater than zero.",
+        "range":"Choose an inclusive fixed range with from and to, the entire timeline with all:true, or relative before/after neighbors. The current frame is always excluded from ghosts, even when it is the entire fixed range.",
+        "maximum_range_frames":ANIMATION_MAX_FRAMES,
         "tint":"Tints earlier frames blue and later frames green by default. With fade enabled, opacity decreases inversely with frame distance.",
         "keys_only":"Limits ghosts to frames with eligible keys or span starts.",
         "selection_alias":"@selection",
         "options":options_help(),
         "set_example":{"op":"set_onion","id":"@selection","enabled":false},
         "solo_example":{"op":"set_onion","id":"@selection","solo":true},
-        "file_response":["revision","output","bytes","frame","scale","board","overlay_only"]
+        "file_response":["revision","output","bytes","frame","scale","board","overlay_only"],
+        "range_file_response":{"fixed":["from","to"],"all":["all"]}
     })
 }
 
@@ -72,12 +81,24 @@ pub(crate) fn parse<'a>(
 ) -> Result<OnionOptions<'a>> {
     let mut options = OnionOptions::default();
     let mut seen = HashSet::new();
+    let mut from = None;
+    let mut to = None;
+    let mut all = false;
     for (key, value) in fields {
         if !seen.insert(key) {
             return Err(format!("Repeated onion option {key:?}"));
         }
         match key {
             "frame" => options.frame = super::frame_number(value)?,
+            "from" => from = Some(super::frame_number(value)?),
+            "to" => to = Some(super::frame_number(value)?),
+            "all" => {
+                if !boolean(value, key)? {
+                    return Err("Onion all requires true".into());
+                }
+                all = true;
+            }
+
             "board" if Artboard::is_valid_id(value) => options.board = Some(value),
             "board" => return Err("Invalid artboard ID".into()),
             "scale" => {
@@ -121,9 +142,30 @@ pub(crate) fn parse<'a>(
     if !seen.contains("frame") {
         return Err("Onion rendering requires a zero-based frame".into());
     }
-    if options.before == 0 && options.after == 0 {
-        return Err("Onion rendering requires at least one neighboring frame".into());
+    if (from.is_some() || to.is_some() || all)
+        && (seen.contains("before") || seen.contains("after"))
+    {
+        return Err("Fixed or all onion ranges cannot be combined with before or after".into());
     }
+    options.range = match (from, to, all) {
+        (Some(from), Some(to), false) => {
+            let length = to
+                .checked_sub(from)
+                .ok_or("Onion range requires from <= to")?;
+            if length >= ANIMATION_MAX_FRAMES {
+                return Err(format!(
+                    "Onion range supports at most {ANIMATION_MAX_FRAMES} frames"
+                ));
+            }
+            OnionRange::Fixed { from, to }
+        }
+        (None, None, true) => OnionRange::All,
+        (None, None, false) if options.before != 0 || options.after != 0 => OnionRange::Relative,
+        (None, None, false) => {
+            return Err("Onion rendering requires at least one neighboring frame".into());
+        }
+        _ => return Err("Choose paired from and to, or all:true".into()),
+    };
     Ok(options)
 }
 
@@ -160,6 +202,14 @@ pub(crate) fn render(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     });
     if let Some(board) = options.board {
         report["board"] = json!(board);
+    }
+    match options.range {
+        OnionRange::Fixed { from, to } => {
+            report["from"] = json!(from);
+            report["to"] = json!(to);
+        }
+        OnionRange::All => report["all"] = json!(true),
+        OnionRange::Relative => {}
     }
     let bytes = snapshot
         .write_onion(path, options)

@@ -30,7 +30,7 @@ mod frame;
 mod interchange;
 mod onion;
 mod openraster;
-pub use onion::{ONION_MAX_NEIGHBORS, OnionOptions};
+pub use onion::{ONION_MAX_NEIGHBORS, OnionOptions, OnionRange};
 mod otio;
 pub use interchange::INTERCHANGE_MAX_BYTES;
 pub use openraster::ORA_MAX_BYTES;

@@ -9008,3 +9008,64 @@ fn studio_sculpt_mesh_map_upload_and_revisioned_get_match_cli() {
         ))
         .assert_status(400);
 }
+
+#[test]
+fn studio_onion_fixed_ranges_share_cli_pixels_and_validate_combinations() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"create","id":"mark","kind":"rectangle","x":0,"y":1,"width":2,"height":2},
+                {"op":"set_timeline","fps":12,"frames":3},
+                {"op":"set_key","id":"mark","frame":0,"x":0},
+                {"op":"set_key","id":"mark","frame":2,"x":12}
+            ]}),
+        )
+        .assert_status(200);
+    let fixed = studio.get("/onion.png?revision=1&frame=1&from=0&to=2");
+    fixed.assert_status(200);
+    let all = studio.get("/onion.png?revision=1&frame=1&all=true");
+    all.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args([
+            "video",
+            "onion",
+            "main.json",
+            "-",
+            "--frame",
+            "1",
+            "--from",
+            "0",
+            "--to",
+            "2",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(fixed.body, cli.stdout);
+    assert_eq!(all.body, cli.stdout);
+    studio
+        .get("/onion.png?revision=0&frame=1&all=true")
+        .assert_status(409);
+    for suffix in [
+        "from=0",
+        "all=true&before=1",
+        "all=true&all=true",
+        "from=0&to=600",
+        "from=-1&to=2",
+    ] {
+        studio
+            .get(&format!("/onion.png?revision=1&frame=1&{suffix}"))
+            .assert_status(400);
+    }
+}

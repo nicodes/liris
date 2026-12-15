@@ -1,13 +1,27 @@
 //! Persisted onion-skin participation and bounded animation previews.
 
+use std::{cmp::Reverse, collections::HashSet, ops::RangeInclusive};
+
 use crate::{
-    ANIMATION_MAX_PIXELS, Document,
+    ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, Document,
     png_render::{PngPlan, encode_png},
 };
 
 /// Maximum onion-skin distance in each direction.
 pub const ONION_MAX_NEIGHBORS: u32 = 12;
 const MAX_ONION_SVG_WORK: usize = 256 * 1024 * 1024;
+
+/// Chooses which timeline frames may produce onion ghosts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnionRange {
+    /// The playhead-relative before and after counts in [`OnionOptions`].
+    #[default]
+    Relative,
+    /// Zero-based, inclusive endpoints independent of the playhead.
+    Fixed { from: u32, to: u32 },
+    /// The complete timeline, subject to the animation frame limit.
+    All,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct OnionOptions<'a> {
@@ -16,6 +30,7 @@ pub struct OnionOptions<'a> {
     pub scale: u32,
     pub before: u32,
     pub after: u32,
+    pub range: OnionRange,
     pub opacity: f64,
     pub tint: bool,
     pub fade: bool,
@@ -34,6 +49,7 @@ impl Default for OnionOptions<'_> {
             scale: 1,
             before: 2,
             after: 2,
+            range: OnionRange::Relative,
             opacity: 0.35,
             tint: true,
             fade: true,
@@ -97,14 +113,7 @@ impl Document {
         check(&mut cancelled)?;
         let timeline = self.require_timeline()?;
         timeline.require_frame(options.frame)?;
-        if options.before > ONION_MAX_NEIGHBORS
-            || options.after > ONION_MAX_NEIGHBORS
-            || options.before + options.after == 0
-        {
-            return Err(format!(
-                "onion previews require 0–{ONION_MAX_NEIGHBORS} frames per direction and at least one neighbor"
-            ));
-        }
+        let range = options.frames(timeline.frames)?;
         if !(0.0..=1.0).contains(&options.opacity) {
             return Err("onion opacity must be from 0 to 1".into());
         }
@@ -123,7 +132,7 @@ impl Document {
         } else {
             Some(PngPlan::new(self, options.board, options.scale, None)?)
         };
-        let neighbors = neighbors(&ghosts, options, timeline.frames);
+        let neighbors = neighbors(&ghosts, options, range);
         let current = if current_plan.is_some() { 1 } else { 0 };
         let count = neighbors.len() as u64;
         if ghost_plan.pixels * (current + count) > ANIMATION_MAX_PIXELS
@@ -143,7 +152,9 @@ impl Document {
         for (frame, distance) in neighbors {
             check(&mut cancelled)?;
             let evaluated = ghosts.at_frame(frame)?;
-            if options.keys_only && !has_key(&evaluated, frame) {
+            if options.keys_only
+                && !has_key(&evaluated, frame, &evaluated.nonrendering_group_members())
+            {
                 continue;
             }
             let pixels = ghost_plan.render_pixels(&evaluated, Some(&mut work))?;
@@ -175,30 +186,66 @@ impl Document {
     }
 }
 
-fn neighbors(doc: &Document, options: OnionOptions<'_>, frames: u32) -> Vec<(u32, u32)> {
-    let mut neighbors = Vec::new();
-    if options.opacity == 0.0 {
-        return neighbors;
-    }
-    for distance in (1..=options.before.max(options.after)).rev() {
-        let past = options
-            .frame
-            .checked_sub(distance)
-            .filter(|_| distance <= options.before);
-        let future = (distance <= options.after)
-            .then_some(options.frame + distance)
-            .filter(|&frame| frame < frames);
-        for frame in past.into_iter().chain(future) {
-            if !options.keys_only || has_key(doc, frame) {
-                neighbors.push((frame, distance));
+impl OnionOptions<'_> {
+    fn frames(&self, total: u32) -> Result<RangeInclusive<u32>, String> {
+        let (from, to) = match self.range {
+            OnionRange::Relative => {
+                if self.before > ONION_MAX_NEIGHBORS
+                    || self.after > ONION_MAX_NEIGHBORS
+                    || self.before + self.after == 0
+                {
+                    return Err(format!(
+                        "onion previews require 0–{ONION_MAX_NEIGHBORS} frames per direction and at least one neighbor"
+                    ));
+                }
+                (
+                    self.frame.saturating_sub(self.before),
+                    self.frame.saturating_add(self.after).min(total - 1),
+                )
             }
+            OnionRange::Fixed { from, to } => {
+                if from > to || to >= total {
+                    return Err(format!(
+                        "onion marker range must have ordered inclusive endpoints within frames 0–{}",
+                        total - 1,
+                    ));
+                }
+                (from, to)
+            }
+            OnionRange::All => (0, total - 1),
+        };
+        if to - from + 1 > ANIMATION_MAX_FRAMES {
+            return Err(format!(
+                "onion range exceeds {ANIMATION_MAX_FRAMES} frames; choose a shorter fixed range or relative neighbors"
+            ));
         }
+        Ok(from..=to)
     }
+}
+
+fn neighbors(
+    doc: &Document,
+    options: OnionOptions<'_>,
+    range: RangeInclusive<u32>,
+) -> Vec<(u32, u32)> {
+    if options.opacity == 0.0 {
+        return Vec::new();
+    }
+    let hidden = options.keys_only.then(|| doc.nonrendering_group_members());
+    let mut neighbors: Vec<_> = range
+        .filter(|&frame| frame != options.frame)
+        .filter(|&frame| {
+            hidden
+                .as_ref()
+                .is_none_or(|hidden| has_key(doc, frame, hidden))
+        })
+        .map(|frame| (frame, frame.abs_diff(options.frame)))
+        .collect();
+    neighbors.sort_unstable_by_key(|&(frame, distance)| (Reverse(distance), frame));
     neighbors
 }
 
-fn has_key(doc: &Document, frame: u32) -> bool {
-    let hidden = doc.nonrendering_group_members();
+fn has_key(doc: &Document, frame: u32, hidden: &HashSet<&str>) -> bool {
     doc.layers.iter().any(|layer| {
         layer.visible
             && !hidden.contains(layer.id.as_str())

@@ -422,7 +422,7 @@ pub(super) fn help() -> Value {
         "scope":crate::audio::aiff_help()
     });
     help["onion"] = json!({
-        "route":"GET [PROJECT_PREFIX]/onion.png?revision=N&frame=N[&board=ID][&scale=N][&before=N][&after=N][&opacity=A][&tint=BOOL][&fade=BOOL][&outlines=BOOL][&keys_only=BOOL][&before_color=%23RRGGBB][&after_color=%23RRGGBB][&overlay_only=BOOL]",
+        "route":"GET [PROJECT_PREFIX]/onion.png?revision=N&frame=N[&board=ID][&scale=N][&from=N&to=N | &all=true | &before=N&after=N][&opacity=A][&tint=BOOL][&fade=BOOL][&outlines=BOOL][&keys_only=BOOL][&before_color=%23RRGGBB][&after_color=%23RRGGBB][&overlay_only=BOOL]",
         "edits":"POST [PROJECT_PREFIX]/apply",
         "scope":crate::video::onion::help()
     });
@@ -761,41 +761,11 @@ impl Studio {
         slot: OwnedSemaphorePermit,
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
-        let query = query
-            .ok_or_else(|| ApiError::invalid("Onion rendering requires revision and frame"))?;
-        let mut fields = Vec::new();
-        let mut revision = None;
-        for pair in query.split('&') {
-            let (key, value) = pair
-                .split_once('=')
-                .ok_or_else(|| ApiError::invalid("Expected onion query keys and values"))?;
-            let key = percent_decode_str(key)
-                .decode_utf8()
-                .map_err(|_| ApiError::invalid("Invalid onion query key"))?;
-            let value = percent_decode_str(value)
-                .decode_utf8()
-                .map_err(|_| ApiError::invalid("Invalid onion query value"))?;
-            if key == "revision" {
-                if revision.is_some() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return Err(ApiError::invalid(
-                        "Expected exactly one nonnegative onion revision",
-                    ));
-                }
-                revision = Some(
-                    value
-                        .parse::<u64>()
-                        .map_err(|_| ApiError::invalid("Invalid onion revision"))?,
-                );
-            } else {
-                fields.push((key, value));
-            }
-        }
-        let revision =
-            revision.ok_or_else(|| ApiError::invalid("Onion rendering requires revision"))?;
+        let (revision, fields) = revision_query_fields(query, "Onion rendering")?;
         let options = crate::video::onion::parse(
             fields
                 .iter()
-                .map(|(key, value)| (key.as_ref(), value.as_ref())),
+                .map(|(key, value)| (key.as_str(), value.as_str())),
         )
         .map_err(ApiError::invalid)?;
         let (info, path) = self.map_project(project)?;
