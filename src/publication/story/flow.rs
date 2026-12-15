@@ -79,6 +79,7 @@ impl Flow {
                 transform: None,
                 raster: None,
                 typography: None,
+                instance: None,
                 shape_cache: Default::default(),
                 keyframes: Vec::new(),
                 span: None,

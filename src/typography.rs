@@ -768,6 +768,7 @@ impl Document {
             locked: false,
             track_locked: false,
             shape_cache: Default::default(),
+            instance: None,
             keyframes: Vec::new(),
             span: None,
         })?;

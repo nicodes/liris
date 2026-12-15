@@ -50,6 +50,20 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Writes an IDML publication package without replacing an existing file.
+    pub fn write_idml(
+        &self,
+        path: &Path,
+        allow_loss: bool,
+    ) -> Result<(usize, crate::IdmlReport), ProjectError> {
+        let (data, report) = self
+            .document
+            .export_idml(allow_loss)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &data, false)?;
+        Ok((data.len(), report))
+    }
+
     /// Writes this Smart Object's editable contents to a new native project file.
     pub fn write_smart_object(&self, id: &str, path: &Path) -> Result<usize, ProjectError> {
         let bytes = self
@@ -135,6 +149,18 @@ impl Snapshot {
             .document
             .texture_png(material, tile)
             .map_err(ProjectError::InvalidDocument)?;
+        store(path, bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes an editable procedural material package without replacing a file.
+    pub fn write_material_sbs(&self, path: &Path, bytes: &[u8]) -> Result<usize, ProjectError> {
+        store(path, bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a material map or preview PNG to a new file.
+    pub fn write_material_png(&self, path: &Path, bytes: &[u8]) -> Result<usize, ProjectError> {
         store(path, bytes, false)?;
         Ok(bytes.len())
     }
@@ -589,6 +615,42 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a sampled composition as SVG without replacing a file.
+    pub fn write_composition_svg(
+        &self,
+        path: &Path,
+        id: &str,
+        frame: u32,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let svg = self
+            .document
+            .composition_svg(id, frame)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, svg.as_bytes(), false)?;
+        Ok(svg.len())
+    }
+
+    /// Writes an isolated sampled symbol as SVG without replacing an existing file.
+    pub fn write_symbol_svg(
+        &self,
+        path: &Path,
+        id: &str,
+        frame: u32,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let svg = self
+            .document
+            .symbol_svg(id, frame)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, svg.as_bytes(), false)?;
+        Ok(svg.len())
+    }
+
     /// Writes an SRT or WebVTT sidecar without replacing an existing file.
     pub fn write_captions(
         &self,
@@ -979,6 +1041,7 @@ impl TryFrom<Vec<Value>> for EditBatch {
 
 /// A project mutation. A successful mutation advances the revision exactly once.
 pub enum ProjectEdit {
+    PlaceIdml(crate::PreparedIdml, bool),
     Batch(EditBatch),
     PlacePng(Placement),
     PlaceSmart(PreparedSmart, String, f64, f64),
@@ -994,6 +1057,8 @@ pub enum ProjectEdit {
     SetMeshMap(crate::MeshMapPlacement),
     ImportSheet(SheetImport),
     ImportSketchDxf(crate::SketchDxfImport, bool),
+    ApplyMaterial(crate::MaterialApply),
+    ImportMaterialSbs(crate::MaterialSbsImport, bool),
     Undo,
     Redo,
 }
@@ -1480,6 +1545,16 @@ impl ProjectFile {
             });
         }
         match edit {
+            ProjectEdit::PlaceIdml(source, allow_loss) => {
+                let mut edited = project.document.clone();
+                source
+                    .apply(&mut edited, allow_loss)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
             ProjectEdit::Batch(EditBatch(changes)) => {
                 let edited = project
                     .document
@@ -1613,6 +1688,26 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_mesh_map(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::ImportMaterialSbs(imported, allow_loss) => {
+                let mut edited = project.document.clone();
+                imported
+                    .attach(&mut edited, allow_loss)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::ApplyMaterial(options) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_material_graph(options)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past

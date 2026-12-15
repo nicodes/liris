@@ -72,8 +72,7 @@ impl<'a> PngPlan<'a> {
             return Err(format!("PNG area exceeds {PNG_MAX_PIXELS} pixels"));
         }
 
-        let mut source_pixels = 0;
-        let mut source_peak = 0;
+        let (mut source_pixels, mut source_peak) = document.nested_raster_work()?;
         let hidden = document.nonrendering_group_members();
         for raster in document
             .layers
@@ -91,6 +90,9 @@ impl<'a> PngPlan<'a> {
             if source_pixels > 36_000_000 {
                 return Err("PNG render exceeds the source image pixel budget".into());
             }
+        }
+        if source_pixels > 36_000_000 {
+            return Err("PNG render exceeds the source image pixel budget".into());
         }
         Ok(Self {
             board,

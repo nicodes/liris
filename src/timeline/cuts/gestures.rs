@@ -73,7 +73,11 @@ impl Document {
         let layer = &self.layers[index];
         let before = effective_span(layer, timeline);
         let sequence = layer_sequence(layer);
-        let previous_origin = sequence.map(|sequence| sequence.start);
+        let composition = layer
+            .instance
+            .as_ref()
+            .and_then(|instance| instance.source_origin);
+        let previous_origin = sequence.map(|sequence| sequence.start).or(composition);
         let (after, key_shift, write_span) = match target {
             SpanTarget::Set(span) => {
                 span.validate(timeline)?;
@@ -107,6 +111,16 @@ impl Document {
                     .ok_or("sequence source start overflows")
             })
             .transpose()?;
+        if composition.is_some() {
+            let mut projected = layer.clone();
+            projected.span = Some(after);
+            projected
+                .instance
+                .as_mut()
+                .expect("composition instance")
+                .source_origin = origin;
+            self.composition_source_span(&projected)?;
+        }
         let audio = self.plan_linked_audio(index, Some(after), origin)?;
         Ok(SpanPlan {
             index,
@@ -124,12 +138,15 @@ impl Document {
         let layer = &mut self.layers[plan.index];
         if plan.key_shift != 0 {
             if let Some(origin) = plan.origin {
-                layer
+                if let Some(sequence) = layer
                     .raster
                     .as_mut()
                     .and_then(|raster| raster.sequence.as_mut())
-                    .expect("planned image sequence layer")
-                    .start = origin;
+                {
+                    sequence.start = origin;
+                } else if let Some(instance) = &mut layer.instance {
+                    instance.source_origin = Some(origin);
+                }
             }
             for key in &mut layer.keyframes {
                 key.frame = (i64::from(key.frame) + plan.key_shift) as u32;

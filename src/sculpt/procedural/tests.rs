@@ -1,0 +1,230 @@
+use std::io::Cursor;
+
+use super::*;
+
+fn operation(edit: Value) -> Value {
+    json!({"op":"edit_material","edit":edit})
+}
+
+fn slate() -> Document {
+    let mut doc = Document::new(120, 120).unwrap();
+    doc.edit(&[operation(
+        json!({"action":"new","preset":"slate","name":"Slate","seed":42}),
+    )])
+    .unwrap();
+    doc
+}
+
+fn decode(bytes: &[u8]) -> (png::OutputInfo, Vec<u8>) {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+    let mut data = vec![0; decoder.output_buffer_size().unwrap()];
+    let format = decoder.next_frame(&mut data).unwrap();
+    data.truncate(format.buffer_size());
+    (format, data)
+}
+
+#[test]
+fn graph_positions_stay_distinct_and_editable_at_maximum_width_and_depth() {
+    let mut doc = Document::new(120, 120).unwrap();
+    doc.edit(&[operation(json!({"action":"new","name":"Full graph"}))])
+        .unwrap();
+    for i in 0..MAX_NODES {
+        let id = format!("source-{i}");
+        let chained = i > 0 && i <= MAX_DEPTH;
+        let spec = if chained {
+            json!({"kind":"invert"})
+        } else {
+            json!({"kind":"value","value":0.4})
+        };
+        let mut edits = vec![operation(
+            json!({"action":"add_node","id":id,"label":"Signal","spec":spec}),
+        )];
+        if chained {
+            edits.push(operation(json!({"action":"connect","node":id,"port":"source","source":format!("source-{}",i-1)})));
+        }
+        doc.edit(&edits).unwrap();
+    }
+    let check = |doc: &Document| {
+        let graph = doc.material_graph().unwrap();
+        for (i, node) in graph.nodes.iter().enumerate() {
+            assert!(node.at.iter().all(|n| (-4096..=4096).contains(n)));
+            for prior in &graph.nodes[..i] {
+                assert!(
+                    node.at[0].abs_diff(prior.at[0]) >= 192
+                        || node.at[1].abs_diff(prior.at[1]) >= 172
+                );
+            }
+        }
+    };
+    check(&doc);
+    let edits = [operation(json!({"action":"arrange"}))];
+    doc.edit(&edits).unwrap();
+    check(&doc);
+    let graph = doc.material_graph().unwrap();
+    assert!(
+        graph.nodes[..=MAX_DEPTH]
+            .windows(2)
+            .all(|pair| pair[0].at[0] < pair[1].at[0])
+    );
+    let first = doc.material_graph_state().unwrap();
+    doc.edit(&edits).unwrap();
+    assert_eq!(doc.material_graph_state().unwrap(), first);
+}
+
+#[test]
+fn seed_changes_propagate_without_changing_independent_maps_and_reopen_exactly() {
+    let mut doc = slate();
+    let read = |document: &Document, output| document.material_map_png(output, 96, 64, 16).unwrap();
+    let earlier = [
+        read(&doc, MaterialOutput::Height),
+        read(&doc, MaterialOutput::Metallic),
+    ];
+    assert_eq!(read(&doc, MaterialOutput::Height), earlier[0]);
+    doc.edit(&[operation(json!({"action":"set_graph","seed":27}))])
+        .unwrap();
+    assert_eq!(read(&doc, MaterialOutput::Metallic), earlier[1]);
+    let later = read(&doc, MaterialOutput::Height);
+    assert_ne!(later, earlier[0]);
+    let (format, pixels) = decode(&later);
+    assert_eq!(
+        (
+            format.width,
+            format.height,
+            format.bit_depth,
+            format.color_type
+        ),
+        (96, 64, png::BitDepth::Sixteen, png::ColorType::Grayscale)
+    );
+    assert!(pixels.chunks_exact(2).any(|pixel| pixel != &pixels[..2]));
+    let normalized = serde_json::to_vec(&doc).unwrap();
+    let reopened: Document = serde_json::from_slice(&normalized).unwrap();
+    assert_eq!(
+        reopened.material_graph_state().unwrap(),
+        doc.material_graph_state().unwrap()
+    );
+    assert_eq!(read(&reopened, MaterialOutput::Height), later);
+}
+
+#[test]
+fn composed_gray_color_and_normal_maps_preserve_png_signal_encoding() {
+    let mut doc = Document::new(120, 120).unwrap();
+    doc.edit(&[
+        operation(json!({"action":"new","name":"Swatch"})),
+        operation(json!({"action":"add_node","id":"a","label":"Constant","at":[0,0],"spec":{"kind":"value","value":0.25}})),
+        operation(json!({"action":"add_node","id":"b","label":"Invert","at":[220,0],"spec":{"kind":"invert"}})),
+        operation(json!({"action":"add_node","id":"n","label":"Normal","at":[440,0],"spec":{"kind":"normal","strength":1}})),
+        operation(json!({"action":"add_node","id":"c","label":"Color","at":[0,150],"spec":{"kind":"color","color":"#386e74"}})),
+        operation(json!({"action":"connect","node":"b","port":"source","source":"a"})),
+        operation(json!({"action":"connect","node":"n","port":"source","source":"b"})),
+        operation(json!({"action":"assign","output":"roughness","source":"b"})),
+        operation(json!({"action":"assign","output":"normal","source":"n"})),
+        operation(json!({"action":"assign","output":"base-color","source":"c"})),
+    ]).unwrap();
+    let map = |output, depth| decode(&doc.material_map_png(output, 3, 2, depth).unwrap());
+    let (format, pixels) = map(MaterialOutput::Roughness, 16);
+    assert_eq!(format.color_type, png::ColorType::Grayscale);
+    assert_eq!(pixels, [191, 255].repeat(6));
+    assert_eq!(
+        map(MaterialOutput::Normal, 16).1,
+        [128, 0, 128, 0, 255, 255].repeat(6)
+    );
+    assert_eq!(
+        map(MaterialOutput::BaseColor, 8).1,
+        [56, 110, 116].repeat(6)
+    );
+    assert!(
+        doc.material_map_png(MaterialOutput::Height, 16, 16, 8)
+            .is_err()
+    );
+}
+
+#[test]
+fn cycles_wrong_signals_unconnected_branches_and_work_are_bounded() {
+    let mut doc = slate();
+    let baseline = doc.material_graph_state().unwrap();
+    for edit in [
+        json!({"action":"connect","node":"relief","port":"source","source":"relief"}),
+        json!({"action":"connect","node":"normal","port":"source","source":"color"}),
+        json!({"action":"assign","output":"roughness","source":"normal"}),
+        json!({"action":"set_node","id":"grain","spec":{"kind":"noise","scale":8,"octaves":7,"persistence":0.5,"salt":0}}),
+    ] {
+        assert!(doc.edit(&[operation(edit)]).is_err());
+        assert_eq!(doc.material_graph_state().unwrap(), baseline);
+    }
+    doc.edit(&[
+        operation(json!({"action":"add_node","id":"expensive","label":"Another noise","at":[0,200],"spec":{"kind":"noise","scale":14,"octaves":6,"persistence":0.5,"salt":22}})),
+        operation(json!({"action":"add_node","id":"combined","label":"Multiply","at":[220,200],"spec":{"kind":"multiply"}})),
+        operation(json!({"action":"connect","node":"combined","port":"a","source":"grain"})),
+    ]).unwrap();
+    assert!(
+        doc.material_node_png("combined", 64, 64, 8)
+            .unwrap_err()
+            .contains("connect")
+    );
+    assert!(
+        doc.material_map_png(MaterialOutput::Roughness, 64, 64, 8)
+            .is_ok()
+    );
+    doc.edit(&[operation(
+        json!({"action":"connect","node":"combined","port":"b","source":"expensive"}),
+    )])
+    .unwrap();
+    assert!(
+        doc.material_node_png("combined", 1024, 1024, 8)
+            .unwrap_err()
+            .contains("budget")
+    );
+    assert!(doc.material_node_png("combined", 256, 256, 8).is_ok());
+}
+
+#[test]
+fn native_renderer_uses_the_baked_graph_and_uv_application_writes_editable_maps() {
+    let mut graph = slate();
+    let preview = MaterialPreview {
+        width: 192,
+        height: 144,
+        size: 64,
+        ..MaterialPreview::default()
+    };
+    let first = graph.material_preview_png(&preview).unwrap();
+    assert_eq!(first, graph.material_preview_png(&preview).unwrap());
+    graph
+        .edit(&[operation(json!({"action":"set_graph","seed":777}))])
+        .unwrap();
+    assert_ne!(first, graph.material_preview_png(&preview).unwrap());
+    let mesh = b"v -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl plate\nf 1/1 2/2 3/3 4/4\n";
+    let mut document = Document::from_obj(mesh).unwrap();
+    document.material_graph = graph.material_graph.clone();
+    let request = MaterialApply {
+        material: "plate".into(),
+        tile: 1001,
+        size: 64,
+        replace: false,
+    };
+    document.apply_material_graph(request.clone()).unwrap();
+    let roughness = document
+        .texture_channel_png("plate", 1001, "roughness", None)
+        .unwrap();
+    let expected = graph
+        .material_map_png(MaterialOutput::Roughness, 64, 64, 16)
+        .unwrap();
+    assert_eq!(decode(&roughness).1, decode(&expected).1);
+    let normal = document
+        .mesh_map_png("plate", 1001, crate::SculptMeshMap::Normal)
+        .unwrap();
+    assert_eq!(
+        decode(&normal).1,
+        decode(
+            &graph
+                .material_map_png(MaterialOutput::Normal, 64, 64, 16)
+                .unwrap()
+        )
+        .1
+    );
+    assert!(
+        document
+            .apply_material_graph(request)
+            .unwrap_err()
+            .contains("replace")
+    );
+}

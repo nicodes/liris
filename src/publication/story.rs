@@ -562,11 +562,20 @@ impl StoryBook {
 
 impl Document {
     pub(crate) fn edit_publication_story(&mut self, edit: StoryEdit) -> Result<(), String> {
+        self.edit_publication_story_batch([edit])
+    }
+
+    pub(super) fn edit_publication_story_batch(
+        &mut self,
+        edits: impl IntoIterator<Item = StoryEdit>,
+    ) -> Result<(), String> {
         let layout = self
             .publication
             .as_mut()
             .ok_or("start a publication before adding stories")?;
-        layout.stories.apply(edit)?;
+        for edit in edits {
+            layout.stories.apply(edit)?;
+        }
         layout.stories.validate(layout, &self.font_assets)?;
         layout.stories.layout(&self.font_assets)?;
         Ok(())

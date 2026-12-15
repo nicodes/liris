@@ -20488,3 +20488,786 @@ fn canvas_story_style_retains_an_embedded_face_and_preserves_missing_glyph_text(
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("publication-story-line"));
 }
+
+#[test]
+fn draw_and_video_symbols_reuse_guarded_scopes_and_export_deterministic_frames() {
+    let ws = Workspace::new();
+    ws.ok(&["new", PROJECT, "--width", "96", "--height", "48"]);
+    ws.ok(&[
+        "set-timeline",
+        PROJECT,
+        "--fps",
+        "12",
+        "--frames",
+        "8",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(
+        ws.ok(&["describe", "edit-symbol"])["arguments"][2]["type"],
+        "scoped-edit-array-or-stdin"
+    );
+    ws.ok(&[
+        "add-symbol",
+        PROJECT,
+        "flag",
+        "--name",
+        "Flag",
+        "--width",
+        "20",
+        "--height",
+        "20",
+        "--frames",
+        "3",
+        "--if-revision",
+        "1",
+    ]);
+    let changes = r##"[{"op":"create","kind":"rectangle","id":"object","x":1,"y":2,"width":4,"height":8,"fill":"#ed472c"},{"op":"set_key","id":"object","frame":0,"x":1},{"op":"set_key","id":"object","frame":2,"x":12}]"##;
+    ws.ok(&[
+        "edit-symbol",
+        PROJECT,
+        "flag",
+        changes,
+        "--if-revision",
+        "2",
+    ]);
+    ws.fails(&[
+        "edit-symbol",
+        PROJECT,
+        "flag",
+        changes,
+        "--if-revision",
+        "2",
+    ]);
+    ws.workspace_ok(
+        "video",
+        &[
+            "place-symbol",
+            PROJECT,
+            "a",
+            "flag",
+            "--x",
+            "12",
+            "--y",
+            "8",
+            "--offset",
+            "2",
+            "--playback",
+            "once",
+            "--if-revision",
+            "3",
+        ],
+    );
+    ws.ok(&[
+        "place-symbol",
+        PROJECT,
+        "b",
+        "flag",
+        "--x",
+        "46",
+        "--y",
+        "8",
+        "--if-revision",
+        "4",
+    ]);
+    ws.fails(&["read-symbols", PROJECT, "--if-revision", "4"]);
+    assert_eq!(
+        ws.ok(&["read-symbols", PROJECT, "--if-revision", "5"])["symbols"][0]["uses"],
+        2
+    );
+    assert_eq!(
+        ws.workspace_ok(
+            "video",
+            &["read-symbol", PROJECT, "flag", "--if-revision", "5"]
+        )["layers"][0]["keyframes"][1]["x"],
+        12.0
+    );
+    let frame = ws.ok(&["sample", PROJECT, "--frame", "2", "--if-revision", "5"]);
+    assert_eq!(frame["layers"][0]["symbol_frame"], 2);
+    assert_eq!(frame["layers"][1]["symbol_frame"], 2);
+    ws.ok(&[
+        "render",
+        PROJECT,
+        "draw.png",
+        "--frame",
+        "2",
+        "--if-revision",
+        "5",
+    ]);
+    ws.workspace_ok(
+        "video",
+        &[
+            "render",
+            PROJECT,
+            "video.png",
+            "--frame",
+            "2",
+            "--if-revision",
+            "5",
+        ],
+    );
+    assert_eq!(
+        fs::read(ws.0.join("draw.png")).unwrap(),
+        fs::read(ws.0.join("video.png")).unwrap()
+    );
+    ws.ok(&[
+        "render",
+        PROJECT,
+        "animated.png",
+        "--format",
+        "apng",
+        "--from",
+        "0",
+        "--to",
+        "4",
+        "--if-revision",
+        "5",
+    ]);
+    let bytes = fs::read(ws.0.join("animated.png")).unwrap();
+    assert!(bytes.windows(4).any(|bytes| bytes == b"acTL"));
+    ws.ok(&[
+        "render-symbol",
+        PROJECT,
+        "flag",
+        "symbol.svg",
+        "--frame",
+        "2",
+        "--if-revision",
+        "5",
+    ]);
+    assert!(
+        fs::read_to_string(ws.0.join("symbol.svg"))
+            .unwrap()
+            .contains("#ed472c")
+    );
+    ws.fails(&[
+        "render-symbol",
+        PROJECT,
+        "flag",
+        "symbol.svg",
+        "--frame",
+        "2",
+        "--if-revision",
+        "5",
+    ]);
+    ws.ok(&["undo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(
+        ws.ok(&["read-symbols", PROJECT, "--if-revision", "6"])["symbols"][0]["uses"],
+        1
+    );
+    ws.workspace_ok("video", &["redo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(
+        ws.ok(&["read-symbols", PROJECT, "--if-revision", "7"])["symbols"][0]["uses"],
+        2
+    );
+}
+
+#[test]
+fn draw_symbols_render_alongside_video_titles_and_smart_artwork_without_changing_either() {
+    let ws = Workspace::new();
+    let photo = |args: &[&str]| ws.workspace_ok("photo", args);
+    let video = |args: &[&str]| ws.workspace_ok("video", args);
+    photo(&[
+        "new",
+        "source.json",
+        "--width",
+        "8",
+        "--height",
+        "8",
+        "--background",
+        "#347aba",
+    ]);
+    photo(&["export", "source.json", "source.ora"]);
+    ws.ok(&["new", PROJECT, "--width", "96", "--height", "64"]);
+    photo(&[
+        "place-smart",
+        PROJECT,
+        "badge",
+        "source.ora",
+        "--x",
+        "6",
+        "--y",
+        "7",
+    ]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "6"]);
+    video(&[
+        "add-title",
+        PROJECT,
+        "title",
+        "Alpine",
+        "--start",
+        "0",
+        "--end",
+        "6",
+        "--x",
+        "18",
+        "--y",
+        "4",
+        "--size",
+        "14",
+    ]);
+    ws.ok(&[
+        "add-symbol",
+        PROJECT,
+        "mark",
+        "--name",
+        "Mark",
+        "--width",
+        "20",
+        "--height",
+        "20",
+        "--frames",
+        "3",
+    ]);
+    ws.ok(&["edit-symbol",PROJECT,"mark",r##"[{"op":"create","kind":"rectangle","id":"face","x":0,"y":0,"width":16,"height":14,"fill":"#e23c28"},{"op":"set_key","id":"face","frame":0,"x":0},{"op":"set_key","id":"face","frame":2,"x":6}]"##]);
+    ws.ok(&[
+        "place-symbol",
+        PROJECT,
+        "stamp",
+        "mark",
+        "--x",
+        "55",
+        "--y",
+        "34",
+    ]);
+    let saved = fs::read(ws.0.join(PROJECT)).unwrap();
+    for suffix in ["a", "b"] {
+        let png = format!("{suffix}.png");
+        let mov = format!("{suffix}.mov");
+        video(&[
+            "render",
+            PROJECT,
+            &png,
+            "--frame",
+            "2",
+            "--if-revision",
+            "6",
+        ]);
+        video(&[
+            "render",
+            PROJECT,
+            &mov,
+            "--audio",
+            "none",
+            "--if-revision",
+            "6",
+        ]);
+    }
+    for extension in ["png", "mov"] {
+        assert_eq!(
+            fs::read(ws.0.join(format!("a.{extension}"))).unwrap(),
+            fs::read(ws.0.join(format!("b.{extension}"))).unwrap()
+        );
+    }
+    assert_eq!(fs::read(ws.0.join(PROJECT)).unwrap(), saved);
+    let surface = video(&["sample", PROJECT, "--frame", "2"]);
+    assert!(surface["layers"][0]["raster"]["smart"].is_object());
+    assert_eq!(surface["layers"][1]["typography"]["text"], "Alpine");
+    assert_eq!(surface["layers"][2]["symbol_frame"], 2);
+    ws.workspace_fails("draw", &["export", PROJECT, "unsupported.svg"]);
+}
+
+#[test]
+fn sculpt_material_cli_applies_native_maps_as_one_undoable_guarded_edit() {
+    let workspace = Workspace::new();
+    let sculpt = |arguments: &[&str]| workspace.workspace_ok("sculpt", arguments);
+    let mesh = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl plate\nf 1/1 2/2 3/3 4/4\n";
+    fs::write(workspace.0.join("plate.obj"), mesh).unwrap();
+    sculpt(&["import", PROJECT, "plate.obj"]);
+    sculpt(&[
+        "init-material",
+        PROJECT,
+        "--preset",
+        "slate",
+        "--seed",
+        "55",
+        "--if-revision",
+        "0",
+    ]);
+    let node = sculpt(&["read-material", PROJECT, "--if-revision", "1"]);
+    assert_eq!(node["seed"], 55);
+    sculpt(&[
+        "export-material-map",
+        PROJECT,
+        "roughness",
+        "rough.png",
+        "--width",
+        "64",
+        "--height",
+        "64",
+        "--depth",
+        "16",
+    ]);
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "apply-material",
+            PROJECT,
+            "plate",
+            "1001",
+            "--size",
+            "64",
+            "--if-revision",
+            "0",
+        ],
+    );
+    let baked = sculpt(&[
+        "apply-material",
+        PROJECT,
+        "plate",
+        "1001",
+        "--size",
+        "64",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(baked["revision"], 2);
+    let inspect = sculpt(&["inspect", PROJECT]);
+    assert_eq!(inspect["sculpt"]["textures"][0]["material"], "plate");
+    assert_eq!(inspect["sculpt"]["mesh_maps"][0]["map"], "normal");
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "apply-material",
+            PROJECT,
+            "plate",
+            "1001",
+            "--size",
+            "64",
+            "--if-revision",
+            "2",
+        ],
+    );
+    sculpt(&["undo", PROJECT, "--if-revision", "2"]);
+    let undone = sculpt(&["inspect", PROJECT]);
+    assert_eq!(undone["material_graph"]["seed"], 55);
+    assert!(
+        undone["sculpt"]
+            .get("textures")
+            .is_none_or(|maps| maps.as_array().unwrap().is_empty())
+    );
+    sculpt(&["redo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(
+        sculpt(&["inspect", PROJECT])["sculpt"]["textures"][0]["material"],
+        "plate"
+    );
+    sculpt(&[
+        "add-texture-layer",
+        PROJECT,
+        "--material",
+        "plate",
+        "--tile",
+        "1001",
+        "--layer",
+        "ink",
+        "--if-revision",
+        "4",
+    ]);
+    let painted = sculpt(&["inspect", PROJECT]);
+    let before = &painted["sculpt"];
+    assert_eq!(before["textures"][0]["layers"].as_array().unwrap().len(), 2);
+    for flags in [["false", "5"], ["true", "4"]] {
+        workspace.workspace_fails(
+            "sculpt",
+            &[
+                "apply-material",
+                PROJECT,
+                "plate",
+                "1001",
+                "--size",
+                "128",
+                "--replace",
+                flags[0],
+                "--if-revision",
+                flags[1],
+            ],
+        );
+        assert_eq!(sculpt(&["inspect", PROJECT]), painted);
+    }
+    sculpt(&[
+        "apply-material",
+        PROJECT,
+        "plate",
+        "1001",
+        "--size",
+        "128",
+        "--replace",
+        "true",
+        "--if-revision",
+        "5",
+    ]);
+    let after = sculpt(&["inspect", PROJECT]);
+    assert_eq!(after["revision"], 6);
+    assert_eq!(
+        after["sculpt"]["textures"][0]["layers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(after["sculpt"]["textures"][0]["width"], 128);
+    assert_eq!(after["sculpt"]["mesh_maps"][0]["width"], 128);
+    sculpt(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(&sculpt(&["inspect", PROJECT])["sculpt"], before);
+}
+
+#[test]
+fn canvas_idml_exchange_is_editable_and_guarded() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let rejects = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    fs::write(
+        workspace.0.join("in.idml"),
+        support::idml::fixture(false, false),
+    )
+    .unwrap();
+    let report = canvas(&["inspect-idml", "in.idml"]);
+    assert_eq!(report["warnings"], json!([]));
+    assert_eq!(report["pages"], 3);
+    assert_eq!(report["parents"], 1);
+    assert_eq!(report["artwork"], 1);
+    assert_eq!(report["frames"], 2);
+    let help = canvas(&["help"]);
+    for verb in [
+        "inspect-idml",
+        "import-idml",
+        "place-idml",
+        "inspect-idml-export",
+        "export-idml",
+    ] {
+        let description = canvas(&["describe", verb]);
+        assert_eq!(help["commands"][verb], description["syntax"]);
+        assert_eq!(description, canvas(&[verb, "--help"]));
+    }
+    canvas(&["import-idml", PROJECT, "in.idml"]);
+    let publication = canvas(&["read-publication", PROJECT]);
+    assert_eq!(
+        publication["spreads"],
+        json!([["page-1"], ["page-2", "page-3"]])
+    );
+    assert_eq!(publication["start_number"], 9);
+    assert_eq!(publication["pages"][2]["name"], "Right");
+    assert!(
+        publication["pages"][0]["resolved_margins"]["left"]
+            .as_f64()
+            .unwrap()
+            < publication["pages"][1]["resolved_margins"]["left"]
+                .as_f64()
+                .unwrap()
+    );
+    let layout = canvas(&["read-stories", PROJECT]);
+    assert_eq!(layout["stories"][0]["text"], support::idml::TEXT);
+    assert_eq!(
+        layout["stories"][0]["frames"],
+        json!(["idml-frame-1", "idml-frame-2"])
+    );
+    assert_eq!(layout["frames"][1]["page"], "page-2");
+    assert!(
+        (layout["frames"][0]["rect"]["x_mm"].as_f64().unwrap() - 20.0 * 25.4 / 72.0).abs() < 1e-8
+    );
+    assert!(
+        layout["styles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|style| style["name"] == "Tide Body" && style["align"] == "center")
+    );
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+    rejects(&["import-idml", PROJECT, "in.idml"]);
+    rejects(&["export-idml", PROJECT, "out.idml", "--if-revision", "1"]);
+    assert!(!workspace.0.join("out.idml").exists());
+    canvas(&["export-idml", PROJECT, "out.idml", "--if-revision", "0"]);
+    let outgoing = fs::read(workspace.0.join("out.idml")).unwrap();
+    rejects(&["export-idml", PROJECT, "out.idml"]);
+    assert_eq!(outgoing, fs::read(workspace.0.join("out.idml")).unwrap());
+    assert_eq!(original, fs::read(workspace.0.join(PROJECT)).unwrap());
+
+    workspace.ok(&["new", "existing.json", "--width", "64", "--height", "32"]);
+    workspace.ok(&[
+        "create",
+        "existing.json",
+        "rectangle",
+        "idml-art-1",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "5",
+        "--height",
+        "5",
+    ]);
+    rejects(&[
+        "place-idml",
+        "existing.json",
+        "out.idml",
+        "--if-revision",
+        "0",
+    ]);
+    let mut place = workspace
+        .workspace_command(
+            "canvas",
+            &["place-idml", "existing.json", "-", "--if-revision", "1"],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    place.stdin.take().unwrap().write_all(&outgoing).unwrap();
+    let placed = place.wait_with_output().unwrap();
+    assert!(
+        placed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&placed.stderr)
+    );
+    let reopened = canvas(&["read-stories", "existing.json"]);
+    assert_eq!(layout["stories"][0]["text"], reopened["stories"][0]["text"]);
+    assert_eq!(
+        layout["styles"].as_array().unwrap().len(),
+        reopened["styles"].as_array().unwrap().len()
+    );
+    canvas(&["undo", "existing.json", "--if-revision", "2"]);
+    assert!(workspace.ok(&["inspect", "existing.json"])["publication"].is_null());
+    canvas(&["redo", "existing.json", "--if-revision", "3"]);
+    assert_eq!(
+        canvas(&["read-stories", "existing.json"])["stories"][0]["text"],
+        support::idml::TEXT
+    );
+}
+
+#[test]
+fn video_compositions_preserve_trimmed_imported_movie_handles_and_history() {
+    let ws = Workspace::new();
+    let video = |args: &[&str]| ws.workspace_ok("video", args);
+    video(&["new", "source.json", "--width", "32", "--height", "20"]);
+    video(&[
+        "apply",
+        "source.json",
+        r##"[
+        {"op":"set_timeline","fps":12,"frames":6},
+        {"op":"create","kind":"rectangle","id":"badge","x":3,"y":3,"width":12,"height":10,"fill":"#e67732"},
+        {"op":"set_key","id":"badge","frame":0,"x":0},
+        {"op":"set_key","id":"badge","frame":5,"x":18}
+    ]"##,
+    ]);
+    fs::write(ws.0.join("cue.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    ws.workspace_ok(
+        "audio",
+        &["place", "source.json", "cue", "cue.wav", "--start", "0"],
+    );
+    video(&["render", "source.json", "source.mov"]);
+    video(&["new", PROJECT, "--width", "32", "--height", "20"]);
+    video(&[
+        "set-timeline",
+        PROJECT,
+        "--fps",
+        "12",
+        "--frames",
+        "8",
+        "--if-revision",
+        "0",
+    ]);
+    video(&[
+        "place-mov",
+        PROJECT,
+        "shot",
+        "source.mov",
+        "--start",
+        "2",
+        "--from",
+        "1",
+        "--to",
+        "3",
+        "--if-revision",
+        "1",
+    ]);
+    let linked = fs::read(ws.0.join(PROJECT)).unwrap();
+    let precompose = [
+        "precompose",
+        PROJECT,
+        "nest",
+        "slot",
+        "--name",
+        "Nested Shot",
+        "--layer",
+        "shot",
+    ];
+    ws.workspace_fails("video", &precompose);
+    assert_eq!(fs::read(ws.0.join(PROJECT)).unwrap(), linked);
+    video(&["unlink", PROJECT, "shot", "--if-revision", "2"]);
+    video(&[
+        "render",
+        PROJECT,
+        "before.png",
+        "--frame",
+        "3",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(video(&precompose)["revision"], 4);
+    let scope = video(&["read-composition", PROJECT, "nest", "--if-revision", "4"]);
+    assert_eq!(scope["timeline"]["frames"], 3);
+    assert_eq!(
+        scope["layers"][0]["raster"]["sequence"]["frames"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    assert_eq!(scope["lanes"]["video"][0]["source_in"], 1);
+    assert_eq!(scope["lanes"]["video"][0]["source_out"], 4);
+    assert_eq!(
+        video(&["lanes", PROJECT])["audio"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    video(&[
+        "render",
+        PROJECT,
+        "after.png",
+        "--frame",
+        "3",
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(
+        fs::read(ws.0.join("before.png")).unwrap(),
+        fs::read(ws.0.join("after.png")).unwrap()
+    );
+    video(&[
+        "edit-composition",
+        PROJECT,
+        "nest",
+        r#"[{"op":"slip","id":"shot","frames":1}]"#,
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(
+        video(&["read-composition", PROJECT, "nest"])["lanes"]["video"][0]["source_in"],
+        2
+    );
+    video(&["render", PROJECT, "nested.mov", "--if-revision", "5"]);
+    ws.workspace_fails(
+        "video",
+        &["read-composition", PROJECT, "nest", "--if-revision", "4"],
+    );
+    video(&["undo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(
+        video(&["read-composition", PROJECT, "nest"])["lanes"]["video"][0]["source_in"],
+        1
+    );
+    video(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(
+        video(&["read-compositions", PROJECT])["compositions"],
+        json!([])
+    );
+    video(&["redo", PROJECT, "--if-revision", "7"]);
+    assert_eq!(
+        video(&["read-compositions", PROJECT])["instances"][0]["span"],
+        json!({"start":2,"end":5})
+    );
+}
+
+#[test]
+fn canvas_idml_rejects_unsafe_parts_invalid_threads_and_geometry_in_preflight() {
+    let workspace = Workspace::new();
+    for (path, data) in [
+        ("bad-links.idml", support::idml::fixture(true, false)),
+        ("past-bleed.idml", support::idml::fixture(false, true)),
+        (
+            "traversal.idml",
+            support::idml::package(&[("../unsafe.xml", "<Data/>")]),
+        ),
+        (
+            "case-alias.idml",
+            support::idml::package(&[("designmap.xml", "one"), ("Designmap.xml", "two")]),
+        ),
+        (
+            "doctype.idml",
+            support::idml::package(&[(
+                "designmap.xml",
+                r#"<!DOCTYPE Document [<!ENTITY data SYSTEM "file:///path.invalid">]><Document>&data;</Document>"#,
+            )]),
+        ),
+    ] {
+        fs::write(workspace.0.join(path), data).unwrap();
+        workspace.workspace_fails("canvas", &["inspect-idml", path]);
+        workspace.workspace_fails(
+            "canvas",
+            &["import-idml", PROJECT, path, "--allow-loss", "true"],
+        );
+        assert!(!workspace.0.join(PROJECT).exists());
+    }
+}
+
+#[test]
+fn sculpt_sbs_cli_installs_an_editable_graph_and_preserves_output_files() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    sculpt(&[
+        "new-material",
+        "donor.json",
+        "--preset",
+        "sbs",
+        "--seed",
+        "42",
+    ]);
+    assert_eq!(sculpt(&["read-material-sbs", "donor.json"])["nodes"], 4);
+    sculpt(&["export-sbs", "donor.json", "transfer.sbs"]);
+    workspace.workspace_fails("sculpt", &["export-sbs", "donor.json", "transfer.sbs"]);
+    let file = fs::read(workspace.0.join("transfer.sbs")).unwrap();
+    assert!(
+        std::str::from_utf8(&file)
+            .unwrap()
+            .contains("pixelprocessor")
+    );
+    assert_eq!(sculpt(&["read-sbs", "transfer.sbs"])["losses"], json!([]));
+    workspace.create_project();
+    workspace.workspace_fails("sculpt", &["import-sbs", PROJECT, "transfer.sbs"]);
+    workspace.workspace_fails(
+        "sculpt",
+        &["import-sbs", PROJECT, "transfer.sbs", "--if-revision", "1"],
+    );
+    let loaded = sculpt(&["import-sbs", PROJECT, "transfer.sbs", "--if-revision", "0"]);
+    assert_eq!(loaded["revision"], 1);
+    let graph = sculpt(&["read-material", PROJECT]);
+    assert_eq!(graph["seed"], 42);
+    assert_eq!(graph["nodes"].as_array().unwrap().len(), 4);
+    sculpt(&[
+        "export-material-map",
+        PROJECT,
+        "normal",
+        "loaded-normal.png",
+        "--width",
+        "128",
+        "--height",
+        "64",
+        "--depth",
+        "16",
+    ]);
+    sculpt(&[
+        "export-material-map",
+        "donor.json",
+        "normal",
+        "source-normal.png",
+        "--width",
+        "128",
+        "--height",
+        "64",
+        "--depth",
+        "16",
+    ]);
+    assert_eq!(
+        fs::read(workspace.0.join("source-normal.png")).unwrap(),
+        fs::read(workspace.0.join("loaded-normal.png")).unwrap()
+    );
+    sculpt(&["undo", PROJECT, "--if-revision", "1"]);
+    assert!(
+        sculpt(&["inspect", PROJECT])
+            .get("material_graph")
+            .is_none()
+    );
+}

@@ -34,6 +34,7 @@ const Drafting = (() => {
         <div class="cad-mode">
           <button type="button" data-action="sculpt-mesh-view">3D model</button>
           <strong>Drafting</strong>
+          <button type="button" data-open-material-graph>Material graph</button>
         </div>
         <div id="cad-tools" class="cad-tools" role="group" aria-label="Drafting tools" hidden>
           ${tools.map(([id, name]) => `<button type="button" data-cad-action="tool" data-tool="${id}" aria-pressed="${id === 'select'}">${name}</button>`).join('')}

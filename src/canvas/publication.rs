@@ -155,6 +155,7 @@ pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
     COMMANDS
         .iter()
         .chain(super::stories::COMMANDS)
+        .chain(super::idml::COMMANDS)
         .map(|command| command.verb)
 }
 
@@ -162,6 +163,7 @@ fn command(verb: &str) -> Option<&'static Command> {
     COMMANDS
         .iter()
         .chain(super::stories::COMMANDS)
+        .chain(super::idml::COMMANDS)
         .find(|command| command.verb == verb)
 }
 
@@ -186,6 +188,7 @@ fn syntax(command: &Command) -> String {
 pub(crate) fn describe(verb: &str) -> Option<Value> {
     let command = command(verb)?;
     let arguments: Vec<_> = std::iter::once(("file", "project-file"))
+        .filter(|_| verb != "inspect-idml")
         .chain(command.arguments.iter().copied())
         .map(|(name, kind)| crate::argument(name, kind, true))
         .collect();
@@ -193,7 +196,11 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         .flags
         .iter()
         .copied()
-        .chain([("if-revision", "nonnegative-integer", false, &[][..])])
+        .chain(
+            [("if-revision", "nonnegative-integer", false, &[][..])]
+                .into_iter()
+                .filter(|_| !matches!(verb, "inspect-idml" | "import-idml")),
+        )
         .map(|(name, kind, required, values)| {
             let mut field = crate::option(name, kind, required);
             if !values.is_empty() {
@@ -206,7 +213,8 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "verb":verb,"syntax":syntax(command),"arguments":arguments,"options":options,
         "examples":[format!("liris canvas {verb} {}",command.example)],
         "publication":help(),
-        "stories":super::stories::help()
+        "stories":super::stories::help(),
+        "idml":super::idml::help()
     }))
 }
 
@@ -242,6 +250,12 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
         }
     }
     let revision = optional_number::<u64>(&mut options, "--if-revision")?;
+    if super::idml::COMMANDS.iter().any(|item| item.verb == verb) {
+        if command.action == "preflight" && !options.is_empty() {
+            return Err("IDML export inspection accepts only --if-revision".into());
+        }
+        return super::idml::run(project, command, positionals, options, revision);
+    }
     if super::stories::COMMANDS
         .iter()
         .any(|item| item.verb == verb)

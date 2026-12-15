@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c83c644a4501af9dab7951d8984a4adbc28ab65b57be26e6cb5f09b4b30f8f02 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 58c891ecefffd4886fbd956b70efb7b2eb61e53f0ed682ce681195a2e287a1fb -->
 
 # Liris
 
@@ -420,6 +420,32 @@ liris canvas export-proof harbour-book.json harbour-spread.pdf --layout spreads 
 The first report shows exactly which text has yet to fit. The second shows the visible range in each frame, counted in Unicode characters. Frame rectangles use x, y, width, height and optional inset in millimetres. Text size is in CSS pixels. The story uses a single style and wraps at whitespace or explicit line breaks.
 
 Choose **Proof** to preview spreads. PDF output uses lossless RGB page images with the physical dimensions of the page or spread. Use `--scale 1`, `2` or `3` for 96, 192 or 288 pixels per inch. Proofs stop if text is overset. Increase the frame size, link another frame or explicitly pass `--allow-overset true` to print the visible portion. The proof is a raster preview and does not contain selectable text or press color separations.
+
+### Exchange an editable publication
+
+In Canvas, open the project menu and choose **Open IDML as project** or **Add IDML publication**. Adding a publication requires a project without one and can be undone. Choose **Export IDML** on the publication to inspect the editable contents and any conversion warnings.
+
+```sh
+liris canvas new almanac.json --width 480 --height 640
+liris canvas start-publication almanac.json --width-mm 105 --height-mm 148 --start-number 4 --start-side left
+liris canvas set-parent almanac.json parent-a --folios false
+liris canvas add-page almanac.json evening --name 'Evening' --parent parent-a
+liris canvas add-story-style almanac.json ink --name 'Marine' --size 19 --leading 1.3 --fill '#145a74'
+liris canvas add-story almanac.json entry --name 'The tidal pool' --style ink --text 'A crab hides beneath a silver fan of kelp. Below it, one long strand of sea lettuce traces the current. A small wave covers the pool and the crab is gone.'
+liris canvas add-story-frame almanac.json head --name 'First lines' --page page-1 --story entry --rect-mm 14,22,76,18,1
+liris canvas add-story-frame almanac.json rest --name 'Last lines' --page evening --rect-mm 14,22,76,98,1
+liris canvas link-story-frame almanac.json head rest
+liris canvas inspect-idml-export almanac.json
+liris canvas export-idml almanac.json almanac.idml --if-revision 8
+liris canvas inspect-idml almanac.idml
+liris canvas import-idml reflow.json almanac.idml
+liris canvas read-stories reflow.json
+liris canvas export-proof reflow.json spread.pdf --layout spreads
+```
+
+The imported manuscript stays editable across two linked frames. The PDF shows the full spread. Review the warnings before using `--allow-loss true` for a conversion. For an existing project use `place-idml` with its current revision.
+
+The IDML subset covers uniform page sizes, facing pages, simple parent artwork, basic paragraph styles, text threads, rectangles and ellipses. A manuscript has one style. Font substitution and omitted artwork appear in the report. Other editors can rename stories or supply default styles. Linked media, broken frame threads and binary INDD files are unsupported.
 
 ## Link artboards and preview a prototype
 
@@ -869,6 +895,34 @@ liris photo apply montage.json '[{"op":"adjust","id":"badge","adjustment":{"kind
 ```
 
 Pass one option per adjustment. Exposure accepts −20 to 20 stops. Posterize accepts 2 to 255 whole levels. Threshold accepts a whole number from 1 to 255. Use `--desaturate`, `--invert` and `--reset` without values. Use `@selection` in place of a layer ID to target the current selection. Adjustments in one batch can process up to 36 million source pixels in total, counting repeated operations on the same layer.
+
+## Share a symbol between video clips
+
+In Draw or Video, open **Symbols**. Create one definition, add artwork and set motion keys on its local timeline. Place it more than once on the stage or nest it in a second definition. Choose **Loop**, **Play once** or **Hold a frame** for each instance. Editing the definition updates every placement.
+
+In Video, use **Compositions → Precompose layers** to group consecutive picture layers into a reusable clip. Select a composition to edit its contents and preview a frame. Change the source in point to trim one placement without changing the others. Slip the footage inside a composition to update all of its placements.
+
+```sh
+liris draw new fireflies.json --width 360 --height 200
+liris video set-timeline fireflies.json --fps 12 --frames 24
+liris draw create fireflies.json rectangle dusk --x 0 --y 0 --width 360 --height 200 --gradient '{"kind":"linear","x1":0,"y1":0,"x2":0,"y2":1,"stops":[{"offset":0,"color":"#172044"},{"offset":1,"color":"#259588"}]}'
+liris draw create fireflies.json path bank --x 0 --y 100 --width 360 --height 100 --d 'M0 36 Q68 94 175 64 Q290 40 360 0 L360 100 L0 100 Z' --fill '#134855'
+liris draw create fireflies.json path reeds --x 0 --y 124 --width 360 --height 76 --d 'M0 0 L12 41 L17 16 L20 42 Q52 58 89 57 L82 35 L96 57 L100 14 L106 58 Q167 67 219 60 Q316 53 330 30 L320 4 L340 29 L349 3 L351 24 L360 5 L360 76 L0 76 Z' --fill '#0c2d42'
+liris draw add-symbol fireflies.json lamp --name 'Firefly' --width 48 --height 64 --frames 12
+printf '%s\n' '[{"op":"create","kind":"ellipse","id":"glow","x":0,"y":4,"width":40,"height":40,"gradient":{"kind":"radial","cx":0.5,"cy":0.5,"fx":0.5,"fy":0.5,"r":0.5,"stops":[{"offset":0,"color":"#fff796"},{"offset":1,"color":"#dfed69","opacity":0}]},"opacity":0.65},{"op":"create","kind":"ellipse","id":"light","x":15,"y":19,"width":9,"height":9,"fill":"#ffffc4"},{"op":"set_key","id":"light","frame":0,"opacity":0.3},{"op":"set_key","id":"light","frame":5,"opacity":1},{"op":"set_key","id":"light","frame":11,"opacity":0.3}]' | liris draw edit-symbol fireflies.json lamp -
+liris draw place-symbol fireflies.json first lamp --x 38 --y 94 --offset 0 --playback loop --start 0 --end 12
+liris draw place-symbol fireflies.json second lamp --x 118 --y 30 --offset 6 --playback loop --start 0 --end 12
+liris video precompose fireflies.json pair opening --name 'Firefly pair' --layer first --layer second --if-revision 8
+liris video place-composition fireflies.json echo pair --x 132 --y 34 --start 6 --end 18
+liris video place-composition fireflies.json last pair --x 50 --y 8 --start 12 --end 24
+liris video read-composition fireflies.json pair
+liris video render fireflies.json fireflies.gif --format gif
+liris video render fireflies.json fireflies.png --frame 9
+```
+
+The two lights share one symbol. Their offsets make them pulse six frames apart. Each placement of the pair reuses the same twelve frames. The end frame is exclusive.
+
+Use `read-symbols` or `read-compositions` for IDs and `edit-symbol` or `edit-composition` for an array of local edits. Use `--if-revision` on a write after reading the project. Editable compositions support simple vector artwork, stills, frame sequences and nested instances. They share the project frame rate. Unlink any attached sound before precomposing. Live text, embedded editable objects and color tokens cannot be precomposed.
 
 ## Animate a layer in Video
 
@@ -1636,6 +1690,26 @@ liris sculpt read-sketch copy-flange.json
 Here the width becomes a fixed 100 mm in DXF. Use `--allow-loss true` only after reviewing the conversion report. The native project keeps the dimension editable. To import into an existing project with no sketch, pass its current revision with `--if-revision`.
 
 The reader accepts a subset of planar ASCII DXF, including line segments, circles, rectangles, compatible block inserts, measurements and hatches. Unsupported drawings, DWG and binary DXF are rejected. Use a plotted SVG or PDF for sheet layout.
+
+## Build a procedural material
+
+In Sculpt, open **Material graph** and start with slate, mineral glaze, an empty graph or an editable SBS file. Connect an output to a matching input, then assign it to a channel. Use **Arrange nodes** to separate cards by their dependencies. Toggle **2D map** and **3D surface** to inspect an output or orbit a sphere or plane.
+
+```sh
+liris sculpt new-material glaze.json --preset sbs --name 'Moss glaze' --seed 42
+liris sculpt set-material-node glaze.json gradient --spec '{"kind":"random","limit":0.85}' --label 'Grain'
+liris sculpt arrange-material glaze.json --if-revision 1
+liris sculpt read-material glaze.json
+liris sculpt export-material-map glaze.json normal glaze-normal.png --width 256 --height 256 --depth 16
+liris sculpt render-material glaze.json glaze.png --mesh sphere --width 480 --height 360 --size 256
+liris sculpt read-material-sbs glaze.json
+liris sculpt export-sbs glaze.json glaze.sbs --if-revision 2
+liris sculpt import-sbs reopened-glaze.json glaze.sbs
+```
+
+Use `describe add-material-node` to see node specifications and compatible ports. A fixed seed makes repeated exports deterministic in Liris. Other applications can draw different random pixels for the same seed. The supported SBS XML subset includes uniform colors and values, coordinate gradients, random pixels, two-stop ramps, simple levels and normal maps. Check `read-sbs` before importing and `read-material-sbs` before exporting. Only accept reported losses after review. SBS archives and external resources are unsupported.
+
+In a mesh project, use `init-material` to add a graph. **Apply to mesh** bakes base color, roughness, metallic and an optional normal map to a material and UV tile. The CLI equivalent is `liris sculpt apply-material mesh.json Stone 1001 --size 256 --if-revision 3`. For an occupied slot, `--replace true` replaces all texture layers, masks and the normal map there. Undo restores them together. Export height separately. For a surface preview, `--size` sets the map resolution while `--width` and `--height` set the PNG dimensions.
 
 ## Inspect a mesh in Sculpt
 

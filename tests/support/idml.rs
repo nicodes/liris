@@ -1,0 +1,90 @@
+use std::io::{Cursor, Write};
+
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+pub const MEDIA: &str = "application/vnd.adobe.indesign-idml-package";
+pub const TEXT: &str = "Harbor & hill — café 水\n\n\tTide < three.\n";
+
+const NS: &str = "http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging";
+
+pub fn package(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, value) in std::iter::once(("mimetype", MEDIA)).chain(parts.iter().copied()) {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(value.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn wrapped(kind: &str, xml: &str) -> String {
+    format!(r#"<idPkg:{kind} xmlns:idPkg="{NS}" DOMVersion="16.0">{xml}</idPkg:{kind}>"#)
+}
+
+const RECT: &str = r#"<Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+<PathPointType Anchor="20 30"/><PathPointType Anchor="65 30"/><PathPointType Anchor="65 55"/><PathPointType Anchor="20 55"/>
+</PathPointArray></GeometryPathType></PathGeometry></Properties>"#;
+
+pub fn fixture(broken_thread: bool, outside: bool) -> Vec<u8> {
+    let relationship = if broken_thread { "n" } else { "frame-a" };
+    let second_x = if outside { -220 } else { -200 };
+    let second_rect = if outside {
+        RECT.replace("20 ", "-2 ").replace("65 ", "40 ")
+    } else {
+        RECT.to_owned()
+    };
+    let map = format!(
+        r#"<Document xmlns:idPkg="{NS}" DOMVersion="16.0">
+<Layer Self="drawing" Name="Artwork"/><idPkg:Preferences src="Resources/Preferences.xml"/>
+<idPkg:Styles src="Resources/Styles.xml"/><idPkg:MasterSpread src="MasterSpreads/Leaf.xml"/>
+<idPkg:Spread src="Spreads/First.xml"/><idPkg:Spread src="Spreads/Second.xml"/>
+<idPkg:Story src="Stories/Tide.xml"/><Section PageNumberStart="9" PageStart="first"/>
+</Document>"#
+    );
+    let pref = wrapped(
+        "Preferences",
+        r#"<DocumentPreference PageWidth="200" PageHeight="250" FacingPages="true"/><MarginPreference Top="10" Bottom="12" Left="15" Right="22"/>"#,
+    );
+    let styles = wrapped(
+        "Styles",
+        r#"<RootParagraphStyleGroup><ParagraphStyle Self="ParagraphStyle/tide" Name="Tide Body" PointSize="12" Justification="CenterAlign"><Properties><AppliedFont type="string">DejaVu Sans</AppliedFont></Properties></ParagraphStyle></RootParagraphStyleGroup>"#,
+    );
+    let master = wrapped(
+        "MasterSpread",
+        r#"<MasterSpread Self="leaf" Name="Leaf"><Page Self="leaf-left" GeometricBounds="0 0 250 200" ItemTransform="1 0 0 1 -200 0"/><Page Self="leaf-right" GeometricBounds="0 0 250 200"/></MasterSpread>"#,
+    );
+    let first = wrapped(
+        "Spread",
+        &format!(
+            r#"<Spread Self="spread-1" BindingLocation="0">
+<Page Self="first" Name="Front" GeometricBounds="0 0 250 200" AppliedMaster="leaf"/>
+<TextFrame Self="frame-a" ParentStory="tide" PreviousTextFrame="n" NextTextFrame="frame-b">{RECT}</TextFrame>
+</Spread>"#
+        ),
+    );
+    let second = wrapped(
+        "Spread",
+        &format!(
+            r#"<Spread Self="spread-2" BindingLocation="1">
+<Page Self="second" Name="Left" GeometricBounds="0 0 250 200" ItemTransform="1 0 0 1 -200 0" AppliedMaster="leaf"/>
+<Page Self="third" Name="Right" GeometricBounds="0 0 250 200" AppliedMaster="leaf"/>
+<TextFrame Self="frame-b" ParentStory="tide" PreviousTextFrame="{relationship}" NextTextFrame="n" ItemTransform="1 0 0 1 {second_x} 0">{second_rect}</TextFrame>
+<Rectangle Self="mark" Name="Black marker" FillColor="Color/Black" StrokeColor="Color/Black" StrokeWeight="0">{RECT}</Rectangle>
+</Spread>"#
+        ),
+    );
+    let story = wrapped(
+        "Story",
+        r#"<Story Self="tide" StoryTitle="Tide notes">
+<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/tide"><CharacterStyleRange><Content>Harbor &amp; hill — café 水</Content><Br/><Br/><Content>&#9;Tide &lt; three.</Content><Br/></CharacterStyleRange></ParagraphStyleRange>
+</Story>"#,
+    );
+    package(&[
+        ("designmap.xml", &map),
+        ("Resources/Preferences.xml", &pref),
+        ("Resources/Styles.xml", &styles),
+        ("MasterSpreads/Leaf.xml", &master),
+        ("Spreads/First.xml", &first),
+        ("Spreads/Second.xml", &second),
+        ("Stories/Tide.xml", &story),
+    ])
+}

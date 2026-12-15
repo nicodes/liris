@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 
 use crate::{Artboard, Document, presentation};
 
+mod idml;
 mod proof;
+pub use idml::{IDML_MAX_BYTES, IdmlReport, PreparedIdml};
 mod scene;
 mod story;
 use story::StoryBook;

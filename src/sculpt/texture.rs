@@ -74,8 +74,8 @@ impl TexturePlacement {
             planes: Vec::new(),
         }
     }
-    pub(super) fn from_pbr(image: Image, planes: [Image; 2], material: String) -> Self {
-        let mut placement = Self::from_image(image, material, 1001);
+    pub(super) fn from_pbr(image: Image, planes: [Image; 2], material: String, tile: u32) -> Self {
+        let mut placement = Self::from_image(image, material, tile);
         let [roughness, metallic] = planes.map(|image| (digest(&image.png), image));
         placement.texture.layers = Some(vec![layers::Layer::from_pbr(
             placement.texture.asset.clone(),
@@ -249,9 +249,11 @@ impl Document {
     }
 
     pub(super) fn refresh_texture_assets(&mut self) -> Result<(), String> {
-        self.assets =
-            self.assets
-                .referenced_by(&self.layers, self.sculpt.as_ref(), &self.photo_library)?;
+        self.assets = self.assets.referenced_by(
+            self.picture_layers(),
+            self.sculpt.as_ref(),
+            &self.photo_library,
+        )?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }

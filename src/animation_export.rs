@@ -231,6 +231,13 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
         .iter()
         .filter(|layer| !hidden.contains(layer.id.as_str()))
     {
+        if layer.instance.is_some() {
+            for frame in from + 1..=to {
+                if document.symbol_changes_at(layer, frame) {
+                    changes[(frame - from) as usize] = true;
+                }
+            }
+        }
         // Entering or leaving an explicit span can change paint even without keys.
         if let Some(span) = layer.span {
             for boundary in [span.start, span.end] {

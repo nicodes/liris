@@ -202,7 +202,14 @@ fn shift_layer(
             layer.id
         ));
     }
-    let origin = layer_sequence(layer).map(|sequence| sequence.start);
+    let origin = layer_sequence(layer)
+        .map(|sequence| sequence.start)
+        .or_else(|| {
+            layer
+                .instance
+                .as_ref()
+                .and_then(|instance| instance.source_origin)
+        });
     let moved_origin = origin
         .map(|value| {
             value

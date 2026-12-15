@@ -1,0 +1,1200 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use roxmltree::Node;
+
+use super::{
+    Artwork, BASE_STYLE, Frame, LIRIS_BODY, Layout, Margins, NONE, NS, PT_PER_MM, Page, Rect, Side,
+    Story, Style, Template,
+    package::{Package, parse, valid_path},
+};
+
+type Xml<'a, 'input> = Node<'a, 'input>;
+
+fn children<'a, 'input>(
+    node: Xml<'a, 'input>,
+    name: &str,
+) -> impl Iterator<Item = Xml<'a, 'input>> {
+    node.children()
+        .filter(move |child| child.is_element() && child.tag_name().name() == name)
+}
+
+fn child<'a, 'i>(node: Xml<'a, 'i>, name: &str) -> Option<Xml<'a, 'i>> {
+    children(node, name).next()
+}
+
+fn attr<'a>(node: Xml<'a, '_>, name: &str) -> Result<&'a str, String> {
+    node.attribute(name)
+        .ok_or_else(|| format!("IDML {} requires {name}", node.tag_name().name()))
+}
+
+fn id(node: Xml<'_, '_>) -> Result<String, String> {
+    let id = attr(node, "Self")?;
+    if id.is_empty() || id.len() > 192 || id.chars().any(char::is_control) {
+        return Err("invalid IDML object identifier".into());
+    }
+    Ok(id.to_owned())
+}
+
+fn label(node: Xml<'_, '_>, field: &str, fallback: &str) -> String {
+    node.attribute(field)
+        .filter(|raw| {
+            !raw.trim().is_empty()
+                && *raw != "$ID/"
+                && crate::presentation::validate_name(raw).is_ok()
+        })
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
+fn num(raw: &str) -> Result<f64, String> {
+    raw.parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && value.abs() <= 1_000_000.0)
+        .ok_or_else(|| format!("invalid IDML number {raw:?}"))
+}
+
+fn number(node: Xml<'_, '_>, name: &str, default: f64) -> Result<f64, String> {
+    node.attribute(name).map(num).unwrap_or(Ok(default))
+}
+
+fn flag(node: Xml<'_, '_>, name: &str, default: bool) -> Result<bool, String> {
+    match node.attribute(name) {
+        None => Ok(default),
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        _ => Err(format!("invalid IDML boolean {name}")),
+    }
+}
+
+fn list<const N: usize>(raw: &str) -> Result<[f64; N], String> {
+    raw.split_ascii_whitespace()
+        .map(num)
+        .collect::<Result<Vec<_>, _>>()?
+        .try_into()
+        .map_err(|_| format!("expected {N} IDML coordinate values"))
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.0001
+}
+
+fn translation(node: Xml<'_, '_>) -> Result<[f64; 2], String> {
+    let [a, b, c, d, x, y] = list(node.attribute("ItemTransform").unwrap_or("1 0 0 1 0 0"))?;
+    if !close(a, 1.0) || !close(b, 0.0) || !close(c, 0.0) || !close(d, 1.0) {
+        return Err("only translated IDML frame and page geometry is supported".into());
+    }
+    Ok([x, y])
+}
+
+fn panel_bounds(node: Xml<'_, '_>) -> Result<Rect, String> {
+    let [top, left, bottom, right] = list(attr(node, "GeometricBounds")?)?;
+    let [x, y] = translation(node)?;
+    let rect = Rect {
+        x: x + left,
+        y: y + top,
+        w: right - left,
+        h: bottom - top,
+    };
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return Err("IDML page has invalid bounds".into());
+    }
+    Ok(rect)
+}
+
+fn same_size(rect: Rect, width: f64, height: f64) -> Result<(), String> {
+    if !close(rect.w, width) || !close(rect.h, height) {
+        return Err("mixed IDML page sizes are unsupported".into());
+    }
+    Ok(())
+}
+
+fn margins(node: Xml<'_, '_>, fallback: Margins) -> Result<Margins, String> {
+    let Some(item) = child(node, "MarginPreference") else {
+        return Ok(fallback);
+    };
+    Ok(Margins {
+        top: number(item, "Top", fallback.top * PT_PER_MM)? / PT_PER_MM,
+        bottom: number(item, "Bottom", fallback.bottom * PT_PER_MM)? / PT_PER_MM,
+        inside: number(item, "Left", fallback.inside * PT_PER_MM)? / PT_PER_MM,
+        outside: number(item, "Right", fallback.outside * PT_PER_MM)? / PT_PER_MM,
+    })
+}
+
+fn columns(node: Xml<'_, '_>, warnings: &mut BTreeSet<String>) -> Result<(), String> {
+    if let Some(item) = child(node, "MarginPreference")
+        && (number(item, "ColumnCount", 1.0)? != 1.0
+            || child(item, "Properties")
+                .and_then(|props| child(props, "ColumnsPositions"))
+                .is_some())
+    {
+        warnings.insert("Page and parent column guides omitted.".into());
+    }
+    Ok(())
+}
+
+fn equal_margins(a: Margins, b: Margins) -> bool {
+    close(a.top, b.top)
+        && close(a.bottom, b.bottom)
+        && close(a.inside, b.inside)
+        && close(a.outside, b.outside)
+}
+
+struct Part {
+    kind: String,
+    path: String,
+}
+
+fn parts(root: Xml<'_, '_>, warnings: &mut BTreeSet<String>) -> Result<Vec<Part>, String> {
+    let mut paths = BTreeSet::new();
+    let mut result = Vec::new();
+    for node in root
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().namespace() == Some(NS))
+    {
+        let kind = node.tag_name().name();
+        let path = attr(node, "src")?;
+        let prefix = match kind {
+            "Preferences" | "Graphic" | "Styles" | "Fonts" => "Resources/",
+            "MasterSpread" => "MasterSpreads/",
+            "Spread" => "Spreads/",
+            "Story" => "Stories/",
+            _ => {
+                if !valid_path(path) {
+                    return Err("unsafe IDML package reference".into());
+                }
+                warnings.insert("Unsupported IDML package resources omitted.".into());
+                continue;
+            }
+        };
+        if !valid_path(path)
+            || !path.starts_with(prefix)
+            || !path.ends_with(".xml")
+            || !paths.insert(path.to_owned())
+        {
+            return Err(format!("invalid or duplicate IDML part reference {path:?}"));
+        }
+        result.push(Part {
+            kind: kind.into(),
+            path: path.into(),
+        });
+    }
+    for kind in ["Preferences", "Graphic", "Styles", "Fonts"] {
+        if result.iter().filter(|part| part.kind == kind).count() > 1 {
+            return Err(format!("duplicate IDML {kind} part"));
+        }
+    }
+    Ok(result)
+}
+
+fn package_node<'a, 'i>(root: Xml<'a, 'i>, kind: &str) -> Result<Xml<'a, 'i>, String> {
+    if root.tag_name().name() != kind || root.tag_name().namespace() != Some(NS) {
+        return Err(format!("invalid IDML {kind} package part"));
+    }
+    child(root, kind).ok_or_else(|| format!("IDML {kind} package part has no {kind}"))
+}
+
+pub(super) fn read(bytes: &[u8]) -> Result<Layout, String> {
+    let mut pkg = Package::open(bytes)?;
+    let index = pkg.read("designmap.xml")?;
+    let parsed = parse(&index)?;
+    let root = parsed.root_element();
+    if root.tag_name().name() != "Document" || root.tag_name().namespace().is_some() {
+        return Err("IDML designmap does not describe an InDesign document".into());
+    }
+    let mut warnings = BTreeSet::new();
+    let parts = parts(root, &mut warnings)?;
+    let pref = parts
+        .iter()
+        .find(|part| part.kind == "Preferences")
+        .ok_or("IDML document lacks Preferences")?;
+    let preferences = pkg.read(&pref.path)?;
+    let parsed = parse(&preferences)?;
+    let pref = parsed.root_element();
+    let paper = child(pref, "DocumentPreference").ok_or("IDML document lacks paper dimensions")?;
+    let width = num(attr(paper, "PageWidth")?)?;
+    let height = num(attr(paper, "PageHeight")?)?;
+    if !(25.0..=420.0).contains(&(width / PT_PER_MM))
+        || !(25.0..=420.0).contains(&(height / PT_PER_MM))
+    {
+        return Err("IDML publication page size must be 25–420 mm".into());
+    }
+    if paper
+        .attribute("PageBinding")
+        .is_some_and(|binding| binding != "LeftToRight")
+    {
+        return Err("right-to-left IDML page binding is unsupported".into());
+    }
+    for option in [
+        "DocumentBleedTopOffset",
+        "DocumentBleedBottomOffset",
+        "DocumentBleedInsideOrLeftOffset",
+        "DocumentBleedOutsideOrRightOffset",
+        "SlugTopOffset",
+        "SlugBottomOffset",
+        "SlugInsideOrLeftOffset",
+        "SlugRightOrOutsideOffset",
+    ] {
+        if number(paper, option, 0.0)? != 0.0 {
+            warnings.insert("Bleed and slug guide metadata omitted.".into());
+            break;
+        }
+    }
+    let facing = flag(paper, "FacingPages", false)?;
+    let default_margins = margins(
+        pref,
+        Margins {
+            top: 0.0,
+            bottom: 0.0,
+            inside: 0.0,
+            outside: 0.0,
+        },
+    )?;
+    default_margins.validate(width / PT_PER_MM, height / PT_PER_MM)?;
+    columns(pref, &mut warnings)?;
+    let mut sections = children(root, "Section");
+    let start = sections
+        .next()
+        .and_then(|item| item.attribute("PageNumberStart"))
+        .map(|raw| {
+            raw.parse::<u32>()
+                .map_err(|_| "invalid IDML section page number")
+        })
+        .transpose()?
+        .unwrap_or(1);
+    if sections.next().is_some() {
+        warnings.insert("Additional IDML numbering sections omitted.".into());
+    }
+    let graphics = parts
+        .iter()
+        .find(|part| part.kind == "Graphic")
+        .map(|part| pkg.read(&part.path))
+        .transpose()?;
+    let palette = Palette::new(graphics.as_deref())?;
+    let styles = parts
+        .iter()
+        .find(|part| part.kind == "Styles")
+        .map(|part| pkg.read(&part.path))
+        .transpose()?;
+    let styles = read_styles(styles.as_deref(), &palette, &mut warnings)?;
+    let mut model = Layout {
+        width,
+        height,
+        facing,
+        side: Side::Right,
+        start,
+        margins: default_margins,
+        parents: Vec::new(),
+        pages: Vec::new(),
+        styles,
+        stories: Vec::new(),
+        frames: Vec::new(),
+        art: Vec::new(),
+        warnings,
+    };
+    let mut parents = BTreeMap::new();
+    let mut ids = BTreeSet::new();
+    for part in parts.iter().filter(|part| part.kind == "MasterSpread") {
+        let input = pkg.read(&part.path)?;
+        let parsed = parse(&input)?;
+        let master = package_node(parsed.root_element(), "MasterSpread")?;
+        let master_id = id(master)?;
+        if !ids.insert(master_id.clone()) {
+            return Err("duplicate IDML master identifier".into());
+        }
+        let mut slots = Vec::new();
+        let mut master_margins = Vec::new();
+        for page in children(master, "Page") {
+            let rect = panel_bounds(page)?;
+            same_size(rect, width, height)?;
+            if page
+                .attribute("AppliedMaster")
+                .is_some_and(|value| value != NONE)
+            {
+                model
+                    .warnings
+                    .insert("Based-on parent relationships omitted.".into());
+            }
+            let margin = margins(page, default_margins)?;
+            margin.validate(width / PT_PER_MM, height / PT_PER_MM)?;
+            columns(page, &mut model.warnings)?;
+            master_margins.push(margin);
+            slots.push((id(page)?, rect));
+        }
+        if !(1..=2).contains(&slots.len()) {
+            return Err("unsupported IDML master spread geometry".into());
+        }
+        let mut art = vec![Vec::new(); slots.len()];
+        for node in master.children().filter(Node::is_element) {
+            if let Some(mut item) = read_art(node, &slots, &palette, &mut model.warnings)? {
+                let index = slots
+                    .iter()
+                    .position(|slot| slot.0 == item.board)
+                    .expect("known master slot");
+                if !ids.insert(item.id.clone()) {
+                    return Err("duplicate IDML artwork identifier".into());
+                }
+                item.board.clear();
+                art[index].push(item);
+            }
+        }
+        let identical = art.len() == 1
+            || art[0].len() == art[1].len()
+                && art[0].iter().zip(&art[1]).all(|(a, b)| {
+                    let mut a = a.clone();
+                    a.id.clone_from(&b.id);
+                    &a == b
+                });
+        let name = label(master, "Name", "Parent");
+        if identical {
+            model.parents.push(Template {
+                id: master_id.clone(),
+                name,
+            });
+            model
+                .art
+                .extend(art.swap_remove(0).into_iter().map(|mut item| {
+                    item.board = master_id.clone();
+                    item
+                }));
+            let right = *master_margins.last().expect("at least one parent page");
+            parents.insert(
+                master_id.clone(),
+                [(master_id.clone(), master_margins[0]), (master_id, right)],
+            );
+        } else {
+            model.warnings.insert("Different left and right parent artwork becomes two independently editable parents.".into());
+            let side_ids = [format!("{master_id}-left"), format!("{master_id}-right")];
+            for (index, slot_art) in art.into_iter().enumerate() {
+                let side = &side_ids[index];
+                model.parents.push(Template {
+                    id: side.clone(),
+                    name: format!("{name} ({})", if index == 0 { "left" } else { "right" }),
+                });
+                model.art.extend(slot_art.into_iter().map(|mut item| {
+                    item.board = side.clone();
+                    item
+                }));
+            }
+            let [left, right] = side_ids;
+            parents.insert(
+                master_id,
+                [(left, master_margins[0]), (right, master_margins[1])],
+            );
+        }
+    }
+    let mut links = BTreeMap::new();
+    let mut spread_sizes = Vec::new();
+    for part in parts.iter().filter(|part| part.kind == "Spread") {
+        let input = pkg.read(&part.path)?;
+        let parsed = parse(&input)?;
+        let spread = package_node(parsed.root_element(), "Spread")?;
+        translation(spread)?;
+        if spread_sizes.is_empty() && facing && number(spread, "BindingLocation", 0.0)? > 0.0 {
+            model.side = Side::Left;
+        }
+        let mut slots = Vec::new();
+        for page in children(spread, "Page") {
+            let rect = panel_bounds(page)?;
+            same_size(rect, width, height)?;
+            let id = id(page)?;
+            if !ids.insert(id.clone()) {
+                return Err("duplicate IDML page identifier".into());
+            }
+            let index = model.pages.len();
+            let left = if model.side == Side::Left {
+                index.is_multiple_of(2)
+            } else {
+                !index.is_multiple_of(2)
+            };
+            let parent = page
+                .attribute("AppliedMaster")
+                .filter(|value| *value != NONE)
+                .map(|value| {
+                    parents
+                        .get(value)
+                        .map(|ids| &ids[usize::from(!left)])
+                        .ok_or_else(|| format!("unknown IDML parent {value:?}"))
+                })
+                .transpose()?;
+            if page
+                .attribute("OverrideList")
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                model
+                    .warnings
+                    .insert("Parent override links become ordinary page artwork.".into());
+            }
+            let margin = margins(page, parent.map_or(default_margins, |(_, margin)| *margin))?;
+            margin.validate(width / PT_PER_MM, height / PT_PER_MM)?;
+            columns(page, &mut model.warnings)?;
+            model.pages.push(Page {
+                id: id.clone(),
+                name: label(page, "Name", "Page"),
+                parent: parent.map(|(id, _)| id.clone()),
+                margins: (!equal_margins(margin, default_margins)).then_some(margin),
+            });
+            slots.push((id, rect));
+        }
+        if !(1..=2).contains(&slots.len()) {
+            return Err("unsupported IDML spread size".into());
+        }
+        spread_sizes.push(slots.len());
+        for node in spread.children().filter(Node::is_element) {
+            if node.tag_name().name() == "TextFrame" {
+                let (frame, link) = read_frame(node, &slots, &mut model.warnings)?;
+                if !ids.insert(frame.id.clone()) {
+                    return Err("duplicate IDML frame identifier".into());
+                }
+                links.insert(frame.id.clone(), link);
+                model.frames.push(frame);
+            } else if let Some(art) = read_art(node, &slots, &palette, &mut model.warnings)? {
+                if !ids.insert(art.id.clone()) {
+                    return Err("duplicate IDML artwork identifier".into());
+                }
+                model.art.push(art);
+            }
+        }
+    }
+    let expected = spread_counts(model.pages.len(), model.facing, model.side);
+    if spread_sizes != expected {
+        model.warnings.insert(
+            "Custom spread grouping is regularized to the publication's facing-page order.".into(),
+        );
+    }
+    for part in parts.iter().filter(|part| part.kind == "Story") {
+        let text = pkg.read(&part.path)?;
+        let parsed = parse(&text)?;
+        let node = package_node(parsed.root_element(), "Story")?;
+        let story = read_story(node, &mut model.warnings)?;
+        if !ids.insert(story.id.clone()) {
+            return Err("duplicate IDML story identifier".into());
+        }
+        model.stories.push(story);
+    }
+    connect(&mut model, &links)?;
+    retain_distinct_defaults(&mut model.styles, &model.stories);
+    let has_native_body = model.styles.iter().any(|style| style.id == LIRIS_BODY);
+    if has_native_body && !model.stories.iter().any(|story| story.style == BASE_STYLE) {
+        model.styles.retain(|style| style.id != BASE_STYLE);
+    }
+    let has_body = model
+        .styles
+        .iter()
+        .any(|style| matches!(style.id.as_str(), BASE_STYLE | LIRIS_BODY));
+    if !(1..=64).contains(&model.pages.len())
+        || model.parents.len() > 12
+        || model.frames.len() > 96
+        || model.stories.len() > 32
+        || model.styles.len() + usize::from(!has_body) > 32
+        || model.art.len() > 256
+    {
+        return Err("IDML publication exceeds the supported page, parent, story, frame, style, or artwork count".into());
+    }
+    Ok(model)
+}
+
+// Some writers regenerate both built-in styles and re-emit the same two
+// styles under their display names. Share the built-in slot only
+// when both are unused and all supported attributes match.
+fn retain_distinct_defaults(styles: &mut Vec<Style>, stories: &[Story]) {
+    for (builtin, alias) in [
+        (BASE_STYLE, "ParagraphStyle/Base paragraph"),
+        (
+            "ParagraphStyle/$ID/NormalParagraphStyle",
+            "ParagraphStyle/Basic paragraph",
+        ),
+    ] {
+        if stories
+            .iter()
+            .any(|s| s.style == builtin || s.style == alias)
+        {
+            continue;
+        }
+        let Some(standard) = styles.iter().find(|item| item.id == builtin) else {
+            continue;
+        };
+        let Some(copy) = styles.iter().position(|item| {
+            item.id == alias
+                && item.name == standard.name
+                && item.size == standard.size
+                && item.leading == standard.leading
+                && item.fill == standard.fill
+                && item.align == standard.align
+        }) else {
+            continue;
+        };
+        styles.remove(copy);
+    }
+}
+
+pub(super) fn spread_counts(pages: usize, facing: bool, side: Side) -> Vec<usize> {
+    if !facing {
+        return vec![1; pages];
+    }
+    let mut sizes = Vec::new();
+    let first = usize::from(side == Side::Right && pages > 0);
+    if first > 0 {
+        sizes.push(1);
+    }
+    let rest = pages - first;
+    sizes.extend(std::iter::repeat_n(2, rest / 2));
+    if !rest.is_multiple_of(2) {
+        sizes.push(1);
+    }
+    sizes
+}
+
+struct Palette(BTreeMap<String, ([u8; 3], bool)>);
+
+impl Palette {
+    fn new(source: Option<&str>) -> Result<Self, String> {
+        let mut colors = BTreeMap::new();
+        if let Some(source) = source {
+            let tree = parse(source)?;
+            for node in tree.descendants().filter(|node| node.has_tag_name("Color")) {
+                let paint = id(node)?;
+                let (rgb, loss) = match node.attribute("Space") {
+                    Some("RGB") => {
+                        let values: [f64; 3] = list(attr(node, "ColorValue")?)?;
+                        if !values.iter().all(|value| (0.0..=255.0).contains(value)) {
+                            return Err("IDML RGB channel is outside its range".into());
+                        }
+                        (values.map(|value| value.round() as u8), false)
+                    }
+                    Some("CMYK") => {
+                        let [c, m, y, k]: [f64; 4] = list(attr(node, "ColorValue")?)?;
+                        if ![c, m, y, k]
+                            .iter()
+                            .all(|value| (0.0..=100.0001).contains(value))
+                        {
+                            return Err("IDML CMYK channel is outside its range".into());
+                        }
+                        (
+                            [c, m, y].map(|value| {
+                                (255.0 * (1.0 - value / 100.0) * (1.0 - k / 100.0)).round() as u8
+                            }),
+                            true,
+                        )
+                    }
+                    _ => continue,
+                };
+                if colors.insert(paint, (rgb, loss)).is_some() {
+                    return Err("duplicate IDML color identifier".into());
+                }
+            }
+        }
+        Ok(Self(colors))
+    }
+
+    fn paint(&self, id: &str, warnings: &mut BTreeSet<String>) -> String {
+        match id {
+            NONE | "Swatch/None" | "Swatch/$ID/None" => "none".into(),
+            "Color/Black" | "Color/$ID/Black" => "#000000".into(),
+            "Color/Paper" | "Color/$ID/Paper" => "#ffffff".into(),
+            _ => match self.0.get(id) {
+                Some(([r, g, b], loss)) => {
+                    if *loss {
+                        warnings.insert(
+                            "CMYK swatches are converted to approximate RGB colors.".into(),
+                        );
+                    }
+                    format!("#{r:02x}{g:02x}{b:02x}")
+                }
+                None => {
+                    warnings
+                        .insert("Unresolved or unsupported paint is replaced with black.".into());
+                    "#000000".into()
+                }
+            },
+        }
+    }
+}
+
+fn geometry(node: Xml<'_, '_>, ellipse: bool) -> Result<Rect, String> {
+    let [dx, dy] = translation(node)?;
+    let paths: Vec<_> = node
+        .descendants()
+        .filter(|node| node.has_tag_name("GeometryPathType"))
+        .collect();
+    if paths.len() != 1 || flag(paths[0], "PathOpen", false)? {
+        return Err("IDML item needs a single closed path".into());
+    }
+    let points: Vec<_> = paths[0]
+        .descendants()
+        .filter(|node| node.has_tag_name("PathPointType"))
+        .collect();
+    if points.len() != 4 {
+        return Err("IDML item needs four geometry anchors".into());
+    }
+    let anchors = points
+        .iter()
+        .map(|&point| list::<2>(attr(point, "Anchor")?))
+        .collect::<Result<Vec<_>, _>>()?;
+    let min_x = anchors.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+    let min_y = anchors.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+    let max_x = anchors
+        .iter()
+        .map(|p| p[0])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let max_y = anchors
+        .iter()
+        .map(|p| p[1])
+        .fold(f64::NEG_INFINITY, f64::max);
+    if max_x - min_x < 0.75 || max_y - min_y < 0.75 {
+        return Err("IDML artwork is below the minimum editable size".into());
+    }
+    let xs = [min_x, (min_x + max_x) / 2.0, max_x];
+    let ys = [min_y, (min_y + max_y) / 2.0, max_y];
+    let expected = if ellipse {
+        [(0, 1), (1, 0), (2, 1), (1, 2)]
+    } else {
+        [(0, 0), (2, 0), (2, 2), (0, 2)]
+    };
+    let order = anchors
+        .iter()
+        .map(|p| {
+            expected
+                .iter()
+                .position(|&(x, y)| close(p[0], xs[x]) && close(p[1], ys[y]))
+                .ok_or("IDML artwork is not an axis-aligned rectangle or ellipse")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if ![1, 3].iter().any(|step| {
+        order
+            .iter()
+            .enumerate()
+            .all(|(index, position)| *position == (order[0] + index * step) % 4)
+    }) {
+        return Err("IDML path anchors are out of order".into());
+    }
+    for (&point, anchor) in points.iter().zip(&anchors) {
+        let direction = |name| point.attribute(name).map(list::<2>).transpose();
+        let left = direction("LeftDirection")?.unwrap_or(*anchor);
+        let right = direction("RightDirection")?.unwrap_or(*anchor);
+        let handle = if !ellipse {
+            [0.0, 0.0]
+        } else if close(anchor[0], xs[1]) {
+            [(max_x - min_x) * 0.2761423749153967, 0.0]
+        } else {
+            [0.0, (max_y - min_y) * 0.2761423749153967]
+        };
+        if !(0..2).all(|axis| {
+            close((left[axis] - anchor[axis]).abs(), handle[axis])
+                && close(left[axis] + right[axis], 2.0 * anchor[axis])
+        }) {
+            return Err("IDML path has unsupported curve handles".into());
+        }
+    }
+    Ok(Rect {
+        x: min_x + dx,
+        y: min_y + dy,
+        w: max_x - min_x,
+        h: max_y - min_y,
+    })
+}
+
+fn local(rect: Rect, slots: &[(String, Rect)]) -> Result<(String, Rect), String> {
+    let x = rect.x + rect.w / 2.0;
+    let y = rect.y + rect.h / 2.0;
+    let (id, bounds) = slots
+        .iter()
+        .find(|(_, slot)| x >= slot.x && x < slot.x + slot.w && y >= slot.y && y < slot.y + slot.h)
+        .ok_or("IDML item is outside the publication page trim")?;
+    Ok((
+        id.clone(),
+        Rect {
+            x: rect.x - bounds.x,
+            y: rect.y - bounds.y,
+            ..rect
+        },
+    ))
+}
+
+fn read_art(
+    node: Xml<'_, '_>,
+    slots: &[(String, Rect)],
+    palette: &Palette,
+    warnings: &mut BTreeSet<String>,
+) -> Result<Option<Artwork>, String> {
+    let name = node.tag_name().name();
+    if matches!(name, "Page" | "Properties" | "FlattenerPreference") {
+        return Ok(None);
+    }
+    if name == "Guide" {
+        warnings.insert("Standalone page guides omitted.".into());
+        return Ok(None);
+    }
+    if node.descendants().any(|child| {
+        child.is_element()
+            && matches!(
+                child.tag_name().name(),
+                "Image" | "PDF" | "EPS" | "SVG" | "PICT" | "Link" | "ImportedPage"
+            )
+    }) {
+        return Err("linked or placed IDML graphic data is unsupported".into());
+    }
+    if node
+        .descendants()
+        .any(|child| child.has_tag_name("TextFrame"))
+    {
+        return Err("IDML parent, nested, or grouped text frames are unsupported".into());
+    }
+    if !matches!(name, "Rectangle" | "Oval" | "Ellipse") {
+        warnings.insert("Unsupported IDML spread artwork or metadata omitted.".into());
+        return Ok(None);
+    }
+    if flag(node, "Nonprinting", false)? {
+        warnings.insert("Nonprinting IDML artwork omitted.".into());
+        return Ok(None);
+    }
+    let ellipse = name != "Rectangle";
+    let (board, rect) = match geometry(node, ellipse).and_then(|rect| local(rect, slots)) {
+        Ok(value) => value,
+        Err(_) => {
+            warnings.insert("Transformed, complex, or pasteboard IDML artwork omitted.".into());
+            return Ok(None);
+        }
+    };
+    if number(node, "FillTint", 100.0)? != 100.0
+        || number(node, "StrokeTint", 100.0)? != 100.0
+        || node
+            .attribute("StrokeType")
+            .is_some_and(|kind| kind != "StrokeStyle/$ID/Solid")
+        || node.descendants().any(|item| {
+            item.has_tag_name("TextWrapPreference")
+                && item
+                    .attribute("TextWrapMode")
+                    .is_some_and(|mode| mode != "None")
+        })
+        || node
+            .descendants()
+            .any(|item| item.has_tag_name("TransparencySetting"))
+    {
+        warnings
+            .insert("Artwork tint, effects, non-solid stroke, or text wrapping omitted.".into());
+    }
+    let stroke_width = number(node, "StrokeWeight", 1.0)?;
+    if stroke_width < 0.0 {
+        return Err("IDML stroke weight cannot be negative".into());
+    }
+    let (stroke, stroke_width) = if stroke_width == 0.0 {
+        ("none".to_owned(), 1.0)
+    } else {
+        (
+            palette.paint(
+                node.attribute("StrokeColor").unwrap_or("Swatch/None"),
+                warnings,
+            ),
+            stroke_width,
+        )
+    };
+    Ok(Some(Artwork {
+        id: id(node)?,
+        name: label(node, "Name", if ellipse { "Ellipse" } else { "Rectangle" }),
+        board,
+        rect,
+        kind: if ellipse { "ellipse" } else { "rectangle" },
+        fill: palette.paint(
+            node.attribute("FillColor").unwrap_or("Swatch/None"),
+            warnings,
+        ),
+        stroke,
+        stroke_width,
+        visible: flag(node, "Visible", true)?,
+        locked: flag(node, "Locked", false)?,
+    }))
+}
+
+struct Link {
+    story: Option<String>,
+    prev: Option<String>,
+    next: Option<String>,
+}
+
+fn read_frame(
+    node: Xml<'_, '_>,
+    slots: &[(String, Rect)],
+    warnings: &mut BTreeSet<String>,
+) -> Result<(Frame, Link), String> {
+    let (page, rect) = local(geometry(node, false)?, slots)?;
+    if !flag(node, "Visible", true)? || flag(node, "Nonprinting", false)? {
+        return Err("hidden or nonprinting IDML text frames require manual review".into());
+    }
+    if flag(node, "Locked", false)?
+        || ["FillColor", "StrokeColor"].iter().any(|attribute| {
+            node.attribute(*attribute)
+                .is_some_and(|paint| paint != "Swatch/None")
+        })
+        || child(node, "TextWrapPreference")
+            .and_then(|wrap| wrap.attribute("TextWrapMode"))
+            .is_some_and(|mode| mode != "None")
+    {
+        warnings
+            .insert("Text frame locks, background paint, and text wrap settings omitted.".into());
+    }
+    let mut padding = 0.0;
+    if let Some(set) = child(node, "TextFramePreference") {
+        if number(set, "TextColumnCount", 1.0)? != 1.0
+            || set
+                .attribute("VerticalJustification")
+                .is_some_and(|value| value != "TopAlign")
+            || set
+                .attribute("AutoSizingType")
+                .is_some_and(|value| value != "Off")
+        {
+            return Err(
+                "multicolumn, auto-sized, and non-top-aligned IDML text frames are unsupported"
+                    .into(),
+            );
+        }
+        if let Some(insets) =
+            child(set, "Properties").and_then(|props| child(props, "InsetSpacing"))
+        {
+            let insets: Vec<_> = children(insets, "ListItem")
+                .map(|item| num(item.text().unwrap_or("")))
+                .collect::<Result<_, _>>()?;
+            let [top, left, bottom, right] = insets.as_slice() else {
+                return Err("IDML text inset requires four amounts".into());
+            };
+            if ![left, bottom, right]
+                .iter()
+                .all(|amount| close(**amount, *top))
+            {
+                return Err("asymmetric IDML text insets are unsupported".into());
+            }
+            padding = *top;
+        }
+    }
+    let reference = |name| {
+        node.attribute(name)
+            .filter(|value| *value != NONE)
+            .map(str::to_owned)
+    };
+    Ok((
+        Frame {
+            id: id(node)?,
+            name: label(node, "Name", "Text frame"),
+            page,
+            rect,
+            padding,
+        },
+        Link {
+            story: reference("ParentStory"),
+            prev: reference("PreviousTextFrame"),
+            next: reference("NextTextFrame"),
+        },
+    ))
+}
+
+fn read_story(node: Xml<'_, '_>, warnings: &mut BTreeSet<String>) -> Result<Story, String> {
+    if flag(node, "TrackChanges", false)? {
+        return Err("tracked changes in IDML stories are unsupported".into());
+    }
+    let mut text = String::new();
+    let mut style = None;
+    for paragraph in node.children().filter(Node::is_element) {
+        match paragraph.tag_name().name() {
+            "StoryPreference" => {
+                if paragraph
+                    .attribute("StoryDirection")
+                    .is_some_and(|value| value != "LeftToRightDirection")
+                {
+                    warnings.insert("Story direction is reset to the Liris default.".into());
+                }
+                if paragraph
+                    .attribute("StoryOrientation")
+                    .is_some_and(|value| value != "Horizontal")
+                {
+                    return Err("vertical IDML story orientation is unsupported".into());
+                }
+            }
+            "Properties" | "InCopyExportOption" => {}
+            "ParagraphStyleRange" => {
+                let id = attr(paragraph, "AppliedParagraphStyle")?;
+                if style.is_some_and(|previous| previous != id) {
+                    warnings.insert("Mixed paragraph formatting is normalized to the story's first named style.".into());
+                }
+                style.get_or_insert(id);
+                if paragraph
+                    .attributes()
+                    .any(|a| a.name() != "AppliedParagraphStyle")
+                {
+                    warnings.insert("Inline paragraph overrides omitted.".into());
+                }
+                for range in paragraph.children().filter(Node::is_element) {
+                    if range.tag_name().name() != "CharacterStyleRange" {
+                        return Err(format!(
+                            "unsupported story content {:?}",
+                            range.tag_name().name()
+                        ));
+                    }
+                    if range
+                        .attribute("AppliedCharacterStyle")
+                        .is_some_and(|value| !value.ends_with("[No character style]"))
+                        || range
+                            .attributes()
+                            .any(|a| a.name() != "AppliedCharacterStyle")
+                    {
+                        warnings.insert("Inline character formatting omitted.".into());
+                    }
+                    for part in range.children().filter(|part| {
+                        part.is_element()
+                            || part.is_pi()
+                            || part.is_text() && !part.text().unwrap_or("").trim().is_empty()
+                    }) {
+                        if part.is_pi() {
+                            return Err("special IDML story markers are unsupported".into());
+                        }
+                        match part.tag_name().name() {
+                            "Content" => {
+                                if part
+                                    .children()
+                                    .any(|item| item.is_element() || item.is_pi())
+                                {
+                                    return Err(
+                                        "special content in IDML text is unsupported".into()
+                                    );
+                                }
+                                for value in part.children().filter_map(|item| item.text()) {
+                                    text.push_str(value);
+                                }
+                            }
+                            "Br" => text.push('\n'),
+                            "Properties" => {
+                                warnings.insert("Inline character formatting omitted.".into());
+                            }
+                            other => {
+                                return Err(format!("unsupported IDML story content {other:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+            other => return Err(format!("unsupported IDML story content {other:?}")),
+        }
+    }
+    Ok(Story {
+        id: id(node)?,
+        name: label(node, "StoryTitle", "Story"),
+        text,
+        style: style.unwrap_or("").into(),
+        order: Vec::new(),
+    })
+}
+
+fn connect(layout: &mut Layout, links: &BTreeMap<String, Link>) -> Result<(), String> {
+    let stories: BTreeSet<_> = layout
+        .stories
+        .iter()
+        .map(|story| story.id.as_str())
+        .collect();
+    for link in links.values() {
+        if let Some(story) = &link.story {
+            if !stories.contains(story.as_str()) {
+                return Err(format!("IDML frame references missing story {story:?}"));
+            }
+        } else if link.prev.is_some() || link.next.is_some() {
+            return Err("unassigned IDML frame cannot have thread links".into());
+        }
+    }
+    for story in &mut layout.stories {
+        let members: BTreeSet<_> = links
+            .iter()
+            .filter(|(_, link)| link.story.as_ref() == Some(&story.id))
+            .map(|(id, _)| id)
+            .collect();
+        if !layout.styles.iter().any(|style| style.id == story.style) && !story.style.is_empty() {
+            layout.warnings.insert(
+                "A missing IDML paragraph style is replaced by the default story style.".into(),
+            );
+        }
+        if members.is_empty() {
+            continue;
+        }
+        let heads: Vec<_> = members
+            .iter()
+            .filter(|id| links[**id].prev.is_none())
+            .collect();
+        if heads.len() != 1 {
+            return Err("IDML story must have one thread origin".into());
+        }
+        let mut cursor = Some((*heads[0]).clone());
+        let mut previous = None;
+        let mut visited = BTreeSet::new();
+        while let Some(id) = cursor {
+            if !members.contains(&id) || !visited.insert(id.clone()) || links[&id].prev != previous
+            {
+                return Err("invalid cyclic, nonreciprocal, or disconnected IDML thread".into());
+            }
+            cursor = links[&id].next.clone();
+            previous = Some(id.clone());
+            story.order.push(id);
+        }
+        if visited.len() != members.len() {
+            return Err("IDML story contains disconnected text frames".into());
+        }
+    }
+    Ok(())
+}
+
+fn setting<'a>(node: Xml<'a, '_>, key: &str) -> Option<&'a str> {
+    node.attribute(key).or_else(|| {
+        child(node, "Properties")
+            .and_then(|props| child(props, key))
+            .and_then(|item| item.text())
+    })
+}
+
+fn read_styles(
+    source: Option<&str>,
+    palette: &Palette,
+    warnings: &mut BTreeSet<String>,
+) -> Result<Vec<Style>, String> {
+    let Some(source) = source else {
+        return Ok(Vec::new());
+    };
+    let tree = parse(source)?;
+    let mut nodes = BTreeMap::new();
+    let mut names = BTreeMap::new();
+    for node in tree
+        .descendants()
+        .filter(|node| node.has_tag_name("ParagraphStyle"))
+    {
+        let key = id(node)?;
+        if nodes.insert(key.clone(), node).is_some() {
+            return Err("duplicate IDML paragraph style".into());
+        }
+        if let Some(name) = node.attribute("Name") {
+            names.entry(name).or_insert(key);
+        }
+    }
+    let mut styles = Vec::new();
+    for (id, node) in &nodes {
+        let mut chain = vec![*node];
+        let mut seen = BTreeSet::from([id.as_str()]);
+        while let Some(base) =
+            setting(*chain.last().expect("style"), "BasedOn").filter(|base| *base != NONE)
+        {
+            let key = if nodes.contains_key(base) {
+                base
+            } else {
+                names.get(base).map(String::as_str).unwrap_or(base)
+            };
+            let Some(ancestor) = nodes.get(key) else {
+                warnings.insert(
+                    "Missing base paragraph styles are replaced with default settings.".into(),
+                );
+                break;
+            };
+            if !seen.insert(key) || chain.len() >= 16 {
+                return Err("cyclic or excessive IDML paragraph style inheritance".into());
+            }
+            chain.push(*ancestor);
+        }
+        let value = |field| chain.iter().find_map(|node| setting(*node, field));
+        let size = value("PointSize").map(num).transpose()?.unwrap_or(12.0);
+        if !(4.5..=108.0).contains(&size) {
+            return Err("IDML text size is outside 4.5–108 points".into());
+        }
+        let automatic = value("AutoLeading").map(num).transpose()?.unwrap_or(120.0) / 100.0;
+        let leading = value("Leading")
+            .filter(|value| *value != "Auto")
+            .map(num)
+            .transpose()?
+            .map(|leading| leading / size)
+            .unwrap_or(automatic);
+        let align = match value("Justification") {
+            None | Some("LeftAlign") => "left",
+            Some("CenterAlign") => "center",
+            Some("RightAlign") => "right",
+            _ => {
+                warnings
+                    .insert("Unsupported paragraph justification becomes left alignment.".into());
+                "left"
+            }
+        };
+        if value("AppliedFont").is_some_and(|face| !face.eq_ignore_ascii_case("DejaVu Sans"))
+            || value("FontStyle").is_some_and(|style| style != "Regular" && style != "Book")
+        {
+            warnings
+                .insert("Unavailable IDML font faces are replaced by bundled DejaVu Sans.".into());
+        }
+        if !(0.8..=3.0).contains(&leading) {
+            warnings.insert("Unsupported leading is clamped to the Liris story range.".into());
+        }
+        for option in [
+            "LeftIndent",
+            "RightIndent",
+            "FirstLineIndent",
+            "SpaceBefore",
+            "SpaceAfter",
+            "Tracking",
+        ] {
+            if value(option).map(num).transpose()?.unwrap_or(0.0) != 0.0 {
+                warnings.insert(
+                    "Unsupported paragraph spacing, indentation, or tracking omitted.".into(),
+                );
+            }
+        }
+        let color = palette.paint(value("FillColor").unwrap_or("Color/Black"), warnings);
+        let name = label(*node, "Name", "Paragraph Style");
+        let name = match name.as_str() {
+            "$ID/[No paragraph style]" => "Base paragraph".into(),
+            "$ID/NormalParagraphStyle" => "Basic paragraph".into(),
+            _ => name,
+        };
+        styles.push(Style {
+            id: id.clone(),
+            name,
+            size,
+            leading: leading.clamp(0.8, 3.0),
+            align: align.into(),
+            fill: if color == "none" {
+                "#000000".into()
+            } else {
+                color
+            },
+        });
+    }
+    Ok(styles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regenerated_paragraph_defaults_only_coalesce_unassigned_equivalents() {
+        let style = |id: &str, size: f64| Style {
+            id: id.into(),
+            name: "Base paragraph".into(),
+            size,
+            leading: 1.2,
+            fill: "#000000".into(),
+            align: "left".into(),
+        };
+        let alias = "ParagraphStyle/Base paragraph";
+        let mut styles = vec![
+            style(BASE_STYLE, 12.0),
+            style(alias, 12.0),
+            style("ParagraphStyle/user", 12.0),
+        ];
+        retain_distinct_defaults(&mut styles, &[]);
+        assert_eq!(styles.len(), 2);
+        assert_eq!(styles[0].id, BASE_STYLE);
+        assert_eq!(styles[1].id, "ParagraphStyle/user");
+        styles.push(style(alias, 14.0));
+        retain_distinct_defaults(&mut styles, &[]);
+        assert_eq!(styles.len(), 3);
+        styles[2].size = 12.0;
+        let story = Story {
+            id: "story".into(),
+            name: "Sample".into(),
+            text: "Title".into(),
+            style: alias.into(),
+            order: vec![],
+        };
+        retain_distinct_defaults(&mut styles, &[story]);
+        assert_eq!(styles.len(), 3);
+    }
+}

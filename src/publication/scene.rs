@@ -155,7 +155,7 @@ impl<'a> PublicationScene<'a> {
         result.interactions.clear();
         result.selection = None;
         result.publication = None;
-        result.timeline = None;
+        // Timed artwork and nested footage on a page still need the source frame rate.
         result.captions = None;
         result.tracks = None;
         result.audio = None;
@@ -163,6 +163,7 @@ impl<'a> PublicationScene<'a> {
         result.docs = None;
         result.sketch = None;
         result.sculpt = None;
+        result.material_graph = None;
         result.mesh_assets = Default::default();
         result.openraster = None;
         result.artboards = Some(vec![Artboard {
@@ -228,9 +229,10 @@ impl<'a> PublicationScene<'a> {
             )?;
         }
         result.font_assets = self.document.font_assets.clone();
-        result.assets = result
-            .assets
-            .referenced_by(&result.layers, None, &result.photo_library)?;
+        result.assets =
+            result
+                .assets
+                .referenced_by(result.picture_layers(), None, &result.photo_library)?;
         result.smart_assets = result.smart_assets.referenced_by(&result.layers)?;
         Ok(result)
     }
@@ -238,6 +240,8 @@ impl<'a> PublicationScene<'a> {
     fn story_overlay(&self, layout: &Publication, board: &str) -> Result<Document, String> {
         layout.page_index(board)?;
         let mut result = self.projected_base(self.board(board)?);
+        result.symbols = None;
+        result.smart_assets = Default::default();
         result.photo_library = Default::default();
         result.assets = Default::default();
         layout

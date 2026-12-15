@@ -10,6 +10,7 @@ mod cuts;
 mod keep_area;
 mod lanes;
 pub(crate) mod saved_tracks;
+pub(crate) mod symbols;
 pub use saved_tracks::{VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS};
 mod motion_path;
 pub(crate) use motion_path::MotionPathEdit;
@@ -619,8 +620,18 @@ impl Document {
     pub(super) fn clear_span(&mut self, id: &str) -> Result<(), String> {
         let index = self.unlocked_index(id)?;
         let timeline = self.require_timeline()?;
-        let span = if let Some(sequence) = layer_sequence(&self.layers[index]) {
-            let (start, end) = sequence.bounds()?;
+        let layer = &self.layers[index];
+        let composition = layer
+            .instance
+            .as_ref()
+            .filter(|instance| instance.source_origin.is_some())
+            .map(|instance| self.composition_bounds(instance))
+            .transpose()?;
+        let source_bounds = layer_sequence(layer)
+            .map(|sequence| sequence.bounds())
+            .transpose()?
+            .or(composition);
+        let span = if let Some((start, end)) = source_bounds {
             let clip = |frame: i64| frame.clamp(0, i64::from(timeline.frames)) as u32;
             let span = LayerSpan {
                 start: clip(start),
@@ -816,6 +827,14 @@ impl Document {
             state["layers"][index]["motion"] = serde_json::to_value(motion)
                 .expect("validated motion values are JSON serializable");
         }
+        for (id, local) in evaluated.sampled_symbol_frames(frame)? {
+            if let Some(layer) = state["layers"]
+                .as_array_mut()
+                .and_then(|layers| layers.iter_mut().find(|layer| layer["id"] == id))
+            {
+                layer["symbol_frame"] = serde_json::json!(local);
+            }
+        }
         Ok(state)
     }
 
@@ -834,6 +853,7 @@ impl Document {
             .filter_map(|group| group.clip.as_deref())
             .collect::<HashSet<_>>();
         let mut evaluated = self.clone();
+        evaluated.symbol_frame = Some(frame);
         let mut absent = HashSet::new();
         let mut motions = Vec::new();
         for (index, layer) in evaluated.layers.iter_mut().enumerate() {

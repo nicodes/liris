@@ -250,15 +250,15 @@ impl Assets {
         Ok(assets)
     }
 
-    pub(super) fn referenced_by(
+    pub(super) fn referenced_by<'a>(
         &self,
-        layers: &[Layer],
+        layers: impl IntoIterator<Item = &'a Layer>,
         sculpt: Option<&Sculpt>,
         photos: &PhotoLibrary,
     ) -> Result<Self, String> {
         let mut referenced = BTreeMap::new();
         let (mut feather_masks, mut feather_pixels) = (0, 0);
-        for raster in layers.iter().filter_map(|layer| layer.raster.as_ref()) {
+        for raster in layers.into_iter().filter_map(|layer| layer.raster.as_ref()) {
             if raster.mask.as_ref().is_some_and(|mask| mask.feather > 0.0) {
                 feather_masks += 1;
                 feather_pixels += raster.pixels();
@@ -496,6 +496,7 @@ impl Raster {
             raster: Some(self),
             typography: None,
             shape_cache: Default::default(),
+            instance: None,
             keyframes: Vec::new(),
             span: None,
             transform: None,
@@ -517,6 +518,10 @@ impl Raster {
                     .iter()
                     .flat_map(|sequence| sequence.frames.iter().map(String::as_str)),
             )
+    }
+
+    pub(crate) fn is_smart(&self) -> bool {
+        self.smart.is_some()
     }
 
     pub(super) fn display_asset(&self) -> &str {

@@ -4,6 +4,8 @@ mod canvas;
 mod docs_cli;
 mod fonts_cli;
 mod jpeg_cli;
+mod material_cli;
+mod material_sbs_cli;
 mod photo;
 mod sculpt_cli;
 mod sketch_cli;
@@ -65,6 +67,15 @@ const WORKSPACES: &[(&str, &str, &str)] = &[
 ];
 
 const DRAW_VERBS: &[&str] = &[
+    "read-symbols",
+    "read-symbol",
+    "render-symbol",
+    "add-symbol",
+    "set-symbol",
+    "remove-symbol",
+    "place-symbol",
+    "set-symbol-instance",
+    "edit-symbol",
     "new",
     "import",
     "create",
@@ -228,8 +239,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Err(workspace.unknown_verb(verb));
     }
     if workspace == Workspace::Sculpt
-        && let Some(description) =
-            sketch_cli::describe(verb).or_else(|| sketch_dxf_cli::describe(verb))
+        && let Some(description) = sketch_cli::describe(verb)
+            .or_else(|| sketch_dxf_cli::describe(verb))
+            .or_else(|| material_cli::describe(verb))
+            .or_else(|| material_sbs_cli::describe(verb))
     {
         return Ok(description);
     }
@@ -270,6 +283,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     };
     let path_data = || json!({"name":"--d", "type":"svg-path-data", "required":false, "allowed_for":{"kind":"path"}});
     let (arguments, mut options, syntax, example) = match verb {
+        verb if video::compositions::positions(verb).is_some() => video::compositions::describe(verb),
+        verb if video::symbols::positions(verb).is_some() => video::symbols::describe(verb),
         verb if workspace == Workspace::Video && video::captions::positions(verb).is_some() => video::captions::describe(verb),
         "import" | "place" if workspace == Workspace::Sculpt => (
             vec![argument("source", "obj-glb-file-or-stdin", true)],
@@ -3249,6 +3264,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "export-stems" => description["stem_export"] = BeatExport::Stems.help(),
         _ => {}
     }
+    if matches!(workspace, Workspace::Video | Workspace::Draw)
+        && (video::symbols::positions(verb).is_some() || matches!(verb, "apply" | "sample"))
+    {
+        description["symbols"] = video::symbols::help();
+    }
+    if workspace == Workspace::Video
+        && (video::compositions::positions(verb).is_some()
+            || matches!(verb, "apply" | "lanes" | "render"))
+    {
+        description["compositions"] = video::compositions::help();
+    }
     Ok(description)
 }
 
@@ -3312,7 +3338,11 @@ fn help(workspace: Workspace) -> Value {
             "Use set --name to rename a layer or group and set --blend to change its compositing mode. See set --help for modes and group settings."
         );
     }
+    if workspace == Workspace::Video {
+        help["compositions"] = video::compositions::help();
+    }
     if workspace.supports_timeline() {
+        help["symbols"] = video::symbols::help();
         help["layer_timing"] = video::span_help();
         help["onion"] = video::onion::help();
         help["keep_area"] = video::keep_area_help();
@@ -3380,6 +3410,8 @@ fn help(workspace: Workspace) -> Value {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
         help["sketch"] = sketch_cli::help();
         help["dxf"] = sketch_dxf_cli::help();
+        help["material"] = material_cli::help();
+        help["sbs"] = material_sbs_cli::help();
         help["bake"] = sculpt_cli::bake_help();
         help["mesh_maps"] = sculpt_cli::mesh_map_help();
         help["mesh_import"] = sculpt_cli::mesh_import_help();
@@ -3638,6 +3670,8 @@ fn transform_matrix(args: &[String]) -> Result<[f64; 6]> {
 
 fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
     let mut v = match (op, a) {
+        (op, args) if video::compositions::is_edit(op) => video::compositions::edit(op, args)?,
+        (op, args) if video::symbols::is_edit(op) => video::symbols::edit(op, args)?,
         ("apply", [source]) => {
             let input = if source == "-" {
                 data(std::io::stdin().lock())?
@@ -4354,6 +4388,9 @@ fn run() -> Result<Option<Value>> {
         }
         _ => {}
     }
+    if workspace == Workspace::Canvas && input[0] == "inspect-idml" {
+        return canvas::idml::inspect(&input[1..]);
+    }
     if workspace == Workspace::Canvas && fonts_cli::VERBS.contains(&input[0].as_str()) {
         return fonts_cli::run(&input[0], &input[1..]);
     }
@@ -4363,11 +4400,17 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Sculpt && sketch_dxf_cli::VERBS.contains(&input[0].as_str()) {
         return sketch_dxf_cli::run(&input[0], &input[1..]);
     }
+    if workspace == Workspace::Sculpt && material_sbs_cli::VERBS.contains(&input[0].as_str()) {
+        return material_sbs_cli::run(&input[0], &input[1..]);
+    }
     if input.len() < 2 {
         return Err("Expected a project file. Run liris help".into());
     }
     let op = input.remove(0);
     let project = ProjectFile::new(input.remove(0));
+    if workspace == Workspace::Sculpt && material_cli::VERBS.contains(&op.as_str()) {
+        return material_cli::run(&op, &project, &input);
+    }
     if workspace == Workspace::Sculpt && sketch_cli::handles(&op) {
         return sketch_cli::run(&op, &project, &input);
     }
@@ -4379,6 +4422,12 @@ fn run() -> Result<Option<Value>> {
     }
     let mut expected = None;
     let revision_index = if let Some(start) =
+        video::symbols::positions(&op).or_else(|| video::compositions::positions(&op))
+    {
+        (start..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else if let Some(start) =
         video::captions::positions(&op).filter(|_| workspace == Workspace::Video)
     {
         (start..input.len())
@@ -4610,6 +4659,12 @@ fn run() -> Result<Option<Value>> {
             | "read-table"
             | "read-review"
             | "read-mixer"
+            | "read-compositions"
+            | "read-composition"
+            | "render-composition"
+            | "read-symbols"
+            | "read-symbol"
+            | "render-symbol"
             | "read-captions"
             | "export-captions"
             | "read-pivot"
@@ -4741,6 +4796,12 @@ fn run() -> Result<Option<Value>> {
             }
             "read-review" => {
                 Err("Expected liris docs read-review PROJECT [--if-revision N]".into())
+            }
+            "read-compositions" | "read-composition" | "render-composition" => {
+                video::compositions::read(&op, &snapshot, args)
+            }
+            "read-symbols" | "read-symbol" | "render-symbol" => {
+                video::symbols::read(&op, &snapshot, args)
             }
             "read-captions" => video::captions::read(&snapshot, args),
             "export-captions" => video::captions::export(&snapshot, args),

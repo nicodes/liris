@@ -3,6 +3,8 @@ use crate::photo::{LayeredFormat, PHOTOSHOP_MEDIA, RasterInput};
 use crate::sculpt_cli::MeshInput;
 mod audio_recording;
 mod library;
+mod material;
+mod sbs;
 
 use std::{
     borrow::Cow,
@@ -318,6 +320,8 @@ pub(super) fn help() -> Value {
             "cli_describe":["liris draw describe align","liris canvas describe distribute"]
         },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N][&burn_captions=TRACK]",
+        "compositions":{"read":"GET [PROJECT_PREFIX]/compositions?revision=N","scope":"GET [PROJECT_PREFIX]/composition?revision=N&id=ID","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&symbol=ID&frame=N","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::compositions::help()},
+        "symbols":{"read":"GET [PROJECT_PREFIX]/symbols?revision=N","scope":"GET [PROJECT_PREFIX]/symbol?revision=N&id=ID","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N[&symbol=ID][&frame=N][&board=ID]","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::symbols::help()},
         "captions":{"read":"GET [PROJECT_PREFIX]/captions?revision=N","preview":"GET [PROJECT_PREFIX]/caption-overlay?revision=N&track=ID&frame=N[&board=ID]","export":"GET [PROJECT_PREFIX]/export.srt or /export.vtt?revision=N&track=ID","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::captions::help()},
         "jpeg_export":{
             "route":"GET [PROJECT_PREFIX]/export.jpg?revision=N[&quality=N&board=ID&scale=N&background=%23RRGGBB&frame=N]",
@@ -411,6 +415,8 @@ pub(super) fn help() -> Value {
     });
     help["timeline_edits"]["shape_key"] = crate::video::shape_key_help();
     help["sculpt_routes"]["mesh_maps"] = crate::sculpt_cli::mesh_map_help();
+    help["sculpt_routes"]["material_graph"] = material::help();
+    help["sculpt_routes"]["material_sbs"] = sbs::help();
     help["sculpt_routes"]["sketch"] = json!({
         "edit":"POST [PROJECT_PREFIX]/apply",
         "inspection":"GET [PROJECT_PREFIX]/state",
@@ -615,6 +621,15 @@ pub(super) fn help() -> Value {
     });
     help["publication"] = crate::canvas::publication::help();
     help["publication_stories"] = crate::canvas::stories::help();
+    help["publication_idml"] = crate::canvas::idml::help();
+    help["publication_idml_routes"] = json!({
+        "inspect_input":"POST /inspect-idml",
+        "open":"POST /import-idml[?allow_loss=true]",
+        "place":"POST [PROJECT_PREFIX]/place-idml?revision=N[&allow_loss=true]",
+        "inspect_export":"GET [PROJECT_PREFIX]/idml-info?revision=N",
+        "export":"GET [PROJECT_PREFIX]/export.idml?revision=N[&allow_loss=true]",
+        "upload_media": IDML_MEDIA
+    });
     help["publication_routes"] = json!({
         "overlay":"GET [PROJECT_PREFIX]/publication-overlay.svg?revision=N&board=ID",
         "proof":"GET [PROJECT_PREFIX]/publication-proof.pdf?revision=N[&layout=pages|spreads&scale=1|2|3&allow_overset=true]",
@@ -783,6 +798,11 @@ impl Studio {
                 | "setup"
                 | "mixer"
                 | "video-lanes"
+                | "symbols"
+                | "compositions"
+                | "composition"
+                | "symbol"
+                | "symbols.svg"
                 | "captions"
                 | "caption-overlay"
                 | "export.srt"
@@ -833,6 +853,84 @@ impl Studio {
                 let mut mixer = snapshot.document.read_mixer().map_err(render_error)?;
                 mixer["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, mixer))
+            }
+            "compositions" | "composition" => {
+                let (revision, mut fields) = revision_query_fields(query, "Composition request")?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut result = if endpoint == "composition" {
+                    let id = fields
+                        .remove("id")
+                        .ok_or_else(|| ApiError::invalid("Provide a composition ID"))?;
+                    snapshot
+                        .document
+                        .read_composition(&id)
+                        .map_err(render_error)?
+                } else {
+                    snapshot.document.read_compositions()
+                };
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected composition query arguments"));
+                }
+                result["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            "symbols" | "symbol" | "symbols.svg" => {
+                let (revision, mut fields) = revision_query_fields(query, "Symbol request")?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if endpoint == "symbols.svg" {
+                    let symbol = fields.remove("symbol");
+                    let board = fields.remove("board");
+                    let frame = fields
+                        .remove("frame")
+                        .map(|value| crate::video::frame_number(&value).map_err(ApiError::invalid))
+                        .transpose()?;
+                    if !fields.is_empty() || symbol.is_some() && board.is_some() {
+                        return Err(ApiError::invalid("Unexpected symbol preview arguments"));
+                    }
+                    let svg = if let Some(symbol) = symbol {
+                        snapshot.document.symbol_svg(&symbol, frame.unwrap_or(0))
+                    } else {
+                        let document = match frame {
+                            Some(frame) => {
+                                snapshot.document.at_frame(frame).map_err(render_error)?
+                            }
+                            None => snapshot.document,
+                        };
+                        match board {
+                            Some(board) => document.svg_for_board(&board),
+                            None => document.svg(),
+                        }
+                    }
+                    .map_err(render_error)?;
+                    return Ok(response(StatusCode::OK, SVG, svg));
+                }
+                let mut result = if endpoint == "symbol" {
+                    let id = fields
+                        .remove("id")
+                        .ok_or_else(|| ApiError::invalid("Provide a symbol ID"))?;
+                    snapshot.document.read_symbol(&id).map_err(render_error)?
+                } else {
+                    snapshot.document.read_symbols()
+                };
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected symbol read arguments"));
+                }
+                result["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, result))
             }
             "captions" | "caption-overlay" | "export.srt" | "export.vtt" => {
                 let (revision, mut fields) = revision_query_fields(query, "Caption request")?;
@@ -1392,6 +1490,44 @@ impl Studio {
             .map_err(render_error)?;
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(media, body, &export_filename(&info.filename, None, suffix))
+    }
+
+    fn idml_export(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        allow_loss: Option<bool>,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let Some(allow_loss) = allow_loss else {
+            let report = snapshot
+                .document
+                .idml_export_report()
+                .map_err(render_error)?;
+            return Ok(json_reply(
+                StatusCode::OK,
+                json!({"revision": revision, "report": report}),
+            ));
+        };
+        let (bytes, _) = snapshot
+            .document
+            .export_idml(allow_loss)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            IDML_MEDIA,
+            body,
+            &export_filename(&info.filename, None, ".idml"),
+        )
     }
 
     fn publication_export(
@@ -2051,6 +2187,38 @@ impl Studio {
                     self.library.create(name, document)?,
                 ))
             }
+            Post::InspectIdml => {
+                let prepared = liris::PreparedIdml::read(&body).map_err(render_error)?;
+                prepared.validate().map_err(render_error)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"report": prepared.report()}),
+                ))
+            }
+            Post::ImportIdml(allow_loss) => {
+                let prepared = liris::PreparedIdml::read(&body).map_err(render_error)?;
+                let report = prepared.report();
+                let document = prepared.document(allow_loss).map_err(render_error)?;
+                let project = self
+                    .library
+                    .create(imported_title(filename, ".idml"), document)?;
+                Ok(json_reply(
+                    StatusCode::CREATED,
+                    json!({"project": project, "report": report}),
+                ))
+            }
+            Post::PlaceIdml(project, revision, allow_loss) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let prepared = liris::PreparedIdml::read(&body).map_err(render_error)?;
+                let report = prepared.report();
+                let saved = ProjectFile::new(path)
+                    .update(Some(revision), ProjectEdit::PlaceIdml(prepared, allow_loss))
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision": saved.revision, "report": report}),
+                ))
+            }
             Post::ImportSvg => {
                 let svg = std::str::from_utf8(&body).map_err(ApiError::invalid)?;
                 let document = Document::from_svg(svg)
@@ -2265,6 +2433,13 @@ impl Studio {
                 }
                 Ok(json_reply(StatusCode::OK, report))
             }
+            Post::MaterialSbs {
+                project,
+                revision,
+                preview,
+                loss,
+            } => self.import_sbs(project.as_deref(), revision, preview, loss, &body),
+            Post::ApplyMaterial(project) => self.material_apply(project.as_deref(), &body),
             Post::ImportMesh(format) => {
                 let document = format.open(&body).map_err(render_error)?;
                 let info = self
@@ -2891,6 +3066,9 @@ enum Post {
         axes: liris::FontAxes,
     },
     ImportSvg,
+    InspectIdml,
+    ImportIdml(bool),
+    PlaceIdml(Option<String>, u64, bool),
     ImportLayeredPhoto(LayeredFormat),
     ImportRaster(RasterInput),
     PlaceRaster(RasterInput, Option<String>, PlaceOptions),
@@ -2934,6 +3112,13 @@ enum Post {
     ImportDelimited(Delimiter),
     ImportSheet(Delimiter, Option<String>, SheetImport),
     ImportMesh(MeshInput),
+    ApplyMaterial(Option<String>),
+    MaterialSbs {
+        project: Option<String>,
+        revision: u64,
+        preview: bool,
+        loss: bool,
+    },
     SketchDxf {
         project: Option<String>,
         revision: u64,
@@ -2966,6 +3151,9 @@ impl Post {
                 "Font endpoints take headers and no query options",
             )),
             "/import" => Ok(Self::ImportSvg),
+            "/inspect-idml" if query.is_none() => Ok(Self::InspectIdml),
+            "/inspect-idml" => Err(ApiError::invalid("IDML preflight takes no query options")),
+            "/import-idml" => Ok(Self::ImportIdml(idml_loss_option(query)?)),
             "/import-ora" | "/import-psd" | "/import-psb" => {
                 let format = LayeredFormat::parse(&path["/import-".len()..])
                     .expect("known layered image format");
@@ -3040,6 +3228,14 @@ impl Post {
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
+                if operation == "place-idml" {
+                    let (revision, fields) = revision_query_fields(query, "IDML placement")?;
+                    return Ok(Self::PlaceIdml(
+                        id.map(str::to_owned),
+                        revision,
+                        idml_loss_fields(fields)?,
+                    ));
+                }
                 if matches!(
                     operation,
                     "record-pcm" | "record-midi" | "preview-record-midi"
@@ -3058,6 +3254,22 @@ impl Post {
                         preview,
                         allow_loss,
                     });
+                }
+                if matches!(operation, "preview-material.sbs" | "import-material.sbs") {
+                    let preview = operation == "preview-material.sbs";
+                    let (revision, loss) = sbs::query(query, !preview)?;
+                    return Ok(Self::MaterialSbs {
+                        project: id.map(str::to_owned),
+                        revision,
+                        preview,
+                        loss,
+                    });
+                }
+                if operation == "apply-material" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Material application takes JSON options"));
+                    }
+                    return Ok(Self::ApplyMaterial(id.map(str::to_owned)));
                 }
                 if operation == "set-mesh-map" {
                     return Ok(Self::SetMeshMap(
@@ -3411,6 +3623,30 @@ fn revision_query_fields(
         .and_then(|raw| raw.parse().ok())
         .ok_or_else(invalid)?;
     Ok((revision, fields))
+}
+
+const IDML_MEDIA: &str = crate::canvas::idml::MEDIA;
+
+fn idml_loss_option(query: Option<&str>) -> ApiResult<bool> {
+    match query {
+        None | Some("allow_loss=false") => Ok(false),
+        Some("allow_loss=true") => Ok(true),
+        _ => Err(ApiError::invalid(
+            "IDML exchange accepts a single allow_loss=true or allow_loss=false option",
+        )),
+    }
+}
+
+fn idml_loss_fields(mut fields: BTreeMap<String, String>) -> ApiResult<bool> {
+    let allow = fields.remove("allow_loss");
+    if !fields.is_empty() {
+        return Err(ApiError::invalid("Unrecognized IDML query option"));
+    }
+    match allow.as_deref() {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        _ => Err(ApiError::invalid("IDML allow_loss must be true or false")),
+    }
 }
 
 fn smart_query(query: Option<&str>) -> ApiResult<(u64, String)> {
@@ -4661,6 +4897,14 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/audio-capture-worklet.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/compositions.js" => (
+            include_bytes!("../studio/compositions.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/symbols.js" => (
+            include_bytes!("../studio/symbols.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-captions.js" => (
             include_bytes!("../studio/video-captions.js"),
             "text/javascript; charset=utf-8",
@@ -4668,6 +4912,18 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         "/cad.js" => (
             include_bytes!("../studio/cad.js"),
             "text/javascript; charset=utf-8",
+        ),
+        "/material-sbs.js" => (
+            include_bytes!("../studio/material-sbs.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/material.js" => (
+            include_bytes!("../studio/material.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/material.css" => (
+            include_bytes!("../studio/material.css"),
+            "text/css; charset=utf-8",
         ),
         "/cad_dxf.js" => (
             include_bytes!("../studio/cad_dxf.js"),
@@ -4799,12 +5055,23 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
     ));
     let (media, limit, error) = match action {
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
+        Post::MaterialSbs { .. } => (
+            sbs::MEDIA,
+            liris::MAX_SBS_BYTES,
+            "Choose a standalone XML .sbs file of at most 4 MiB",
+        ),
+        Post::ApplyMaterial(..) => (JSON, 4096, "Expected material application JSON"),
         Post::Font { .. } => (
             "application/octet-stream",
             liris::FONT_MAX_BYTES,
             "Choose a font file of at most 4 MiB as application/octet-stream",
         ),
         Post::ImportSvg => (SVG, IMPORT_LIMIT, "Choose an SVG file of at most 4 MiB"),
+        Post::InspectIdml | Post::ImportIdml(_) | Post::PlaceIdml(..) => (
+            IDML_MEDIA,
+            liris::IDML_MAX_BYTES,
+            "Choose an IDML package of at most 16 MiB",
+        ),
         Post::ImportTxt => (
             TXT,
             TXT_IMPORT_MAX_BYTES,
@@ -4999,6 +5266,37 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return Ok(response(StatusCode::OK, media, bytes));
             }
             let (project, endpoint) = project_route(path);
+            if matches!(endpoint, "material.sbs" | "material-sbs.json") {
+                let preview = endpoint == "material-sbs.json";
+                let (revision, loss) = sbs::query(parts.uri.query(), !preview)?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.read_sbs(project.as_deref(), revision, preview, loss)
+                })
+                .await;
+            }
+            if matches!(
+                endpoint,
+                "material-graph.json" | "material-map.png" | "material-preview.png"
+            ) {
+                let (revision, format) = material::Read::parse(endpoint, parts.uri.query())?;
+                let slot = timeout(
+                    TEXTURE_READ_WAIT,
+                    Arc::clone(&studio.mesh_reads).acquire_owned(),
+                )
+                .await
+                .map_err(|_| {
+                    ApiError::unavailable(
+                        "Studio is evaluating another material or mesh. Try again.",
+                    )
+                })?
+                .map_err(ApiError::unavailable)?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.material_read(project.as_deref(), revision, format, slot)
+                })
+                .await;
+            }
             if endpoint == "mesh-map.png" {
                 let request = parse_mesh_map_request(parts.uri.query())?;
                 let slot = timeout(
@@ -5093,6 +5391,29 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 let project = project.map(str::to_owned);
                 return blocking(move || {
                     studio.render_slide(project.as_deref(), options, format, slot)
+                })
+                .await;
+            }
+            if matches!(endpoint, "idml-info" | "export.idml") {
+                let (revision, fields) = revision_query_fields(parts.uri.query(), "IDML export")?;
+                let allow_loss = if endpoint == "export.idml" {
+                    Some(idml_loss_fields(fields)?)
+                } else {
+                    if !fields.is_empty() {
+                        return Err(ApiError::invalid(
+                            "IDML export preflight takes only revision",
+                        ));
+                    }
+                    None
+                };
+                let slot = Arc::clone(&studio.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another document. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.idml_export(project.as_deref(), revision, allow_loss, slot)
                 })
                 .await;
             }

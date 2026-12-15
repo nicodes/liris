@@ -1,0 +1,352 @@
+function symbolLibraryMarkup() {
+  return `<dialog id="symbol-library" aria-labelledby="symbols-heading">
+    <h2 id="symbols-heading">Symbols</h2>
+    <p id="symbols-status" role="status"></p>
+    <div class="symbol-actions">
+      <label>Definition<select id="symbols-select"></select></label>
+      <button id="symbols-new" type="button">New symbol</button>
+      <button id="symbols-delete" type="button">Delete unused symbol</button>
+    </div>
+    <form id="symbols-definition">
+      <div class="symbol-fields">
+        <label>Name<input name="name" required maxlength="80"></label>
+        <label>Frames<input name="frames" type="number" min="1" max="10000" step="1" required></label>
+        <label data-symbol-new>Width (px)<input name="width" type="number" min="1" step="any" required></label>
+        <label data-symbol-new>Height (px)<input name="height" type="number" min="1" step="any" required></label>
+      </div>
+      <label class="symbol-check" data-symbol-new><input name="copy" type="checkbox">Copy selected stage vector</label>
+      <button id="symbols-save" type="submit">Save definition</button>
+    </form>
+    <section id="symbols-scope" aria-label="Symbol timeline" hidden>
+      <img id="symbols-preview" alt="Sampled symbol artwork">
+      <label class="symbol-time">Symbol frame<input id="symbols-frame" type="range" min="0" max="0" step="1" value="0"><output id="symbols-frame-value">0</output></label>
+      <details open>
+        <summary>Artwork and keyframes</summary>
+        <form id="symbols-artwork">
+          <div class="symbol-fields">
+            <label>Layer<select id="symbols-layer"></select></label>
+            <label>Shape<select name="kind"><option value="rectangle">Rectangle</option><option value="ellipse">Ellipse</option></select></label>
+            <label>X (px)<input name="x" type="number" step="any" required></label>
+            <label>Y (px)<input name="y" type="number" step="any" required></label>
+            <label>Width (px)<input name="width" type="number" min="0.001" step="any" required></label>
+            <label>Height (px)<input name="height" type="number" min="0.001" step="any" required></label>
+            <label>Fill<input name="fill" pattern="#[0-9A-Fa-f]{6}|none" required></label>
+            <label>Opacity (%)<input name="opacity" type="number" min="0" max="100" step="any" required></label>
+          </div>
+          <details>
+            <summary>Layer timing</summary>
+            <div class="symbol-fields">
+              <label>Start frame<input name="start" type="number" min="0" step="1"></label>
+              <label>End frame (exclusive)<input name="end" type="number" min="1" step="1"></label>
+              <label>Motion easing<select name="ease"><option value="linear">Linear</option><option value="hold">Hold</option><option value="ease-in">Ease in</option><option value="ease-out">Ease out</option><option value="ease-in-out">Ease in and out</option></select></label>
+            </div>
+          </details>
+          <div class="symbol-actions">
+            <button id="symbols-artwork-save" type="submit" class="cta">Save layer</button>
+            <button id="symbols-key" type="button">Set motion key here</button>
+            <button id="symbols-layer-delete" type="button">Delete layer</button>
+          </div>
+        </form>
+      </details>
+    </section>
+    <details id="symbols-placement-details">
+      <summary>Place or edit an instance</summary>
+      <form id="symbols-placement">
+        <div class="symbol-fields">
+          <label>Symbol<select id="symbols-target" name="symbol"></select></label>
+          <label>Playback<select name="playback"><option value="loop">Loop</option><option value="once">Play once</option><option value="hold">Hold a frame</option></select></label>
+          <label>X (px)<input name="x" type="number" step="any" required></label>
+          <label>Y (px)<input name="y" type="number" step="any" required></label>
+          <label>Frame offset<input name="offset" type="number" min="0" max="9999" step="1" required></label>
+          <label>Start frame<input name="start" type="number" min="0" step="1"></label>
+          <label>End frame (exclusive)<input name="end" type="number" min="1" step="1"></label>
+          <label id="symbols-destination-field">Destination<select name="destination"><option value="stage">Stage</option><option value="definition">Current symbol</option></select></label>
+        </div>
+        <div class="symbol-actions">
+          <button id="symbols-place" type="submit" class="cta">Place instance</button>
+          <button id="symbols-instance-save" type="button" hidden>Update selected instance</button>
+        </div>
+      </form>
+      <form id="symbols-stage-preview">
+        <label>Stage frame<input name="frame" type="number" min="0" step="1" value="0" required></label>
+        <button type="submit">Preview stage frame</button>
+      </form>
+    </details>
+    <div class="symbol-actions symbol-footer">
+      <button id="symbols-reload" type="button" hidden>Load latest values</button>
+      <button id="symbols-close" type="button">Close</button>
+    </div>
+  </dialog>`
+}
+
+function createSymbolStudio(hooks) {
+  const node=key=>document.getElementById('symbols-'+key)
+  const dialog=document.getElementById('symbol-library')
+  const definition=node('definition'), artwork=node('artwork'), placement=node('placement'), stage=node('stage-preview')
+  const picker=node('select'), layerPicker=node('layer'), target=node('target')
+  let id='', layerId='', scope=null, revision, project, busy=false, loading=false, readFailed=false, creating=false, stageFrame=0, loadTicket=0
+  const model=()=>Object.fromEntries(Object.entries(hooks.state().symbols?.definitions||{}).filter(([,definition])=>!definition.composition))
+  const picked=()=>scope?.layers.find(layer=>layer.id===layerId)
+  const report=message=>{node('status').textContent=message}
+  const nextId=(prefix, ids)=>{
+    let n=1
+    while (ids.includes(prefix+n)) n++
+    return prefix+n
+  }
+  function set(form, fields) {
+    for (const [name,value] of Object.entries(fields)) {
+      const field=form.elements[name]
+      if (field.type==='checkbox') field.checked=value
+      else field.value=value
+    }
+  }
+  function read(form, keys) {
+    return Object.fromEntries(keys.map(key=>{
+      const field=form.elements[key]
+      return [key,field.type==='number'?field.valueAsNumber:field.type==='checkbox'?field.checked:field.value]
+    }))
+  }
+  function spanFor(form, timeline) {
+    if (!form.elements.start.value && !form.elements.end.value) return {}
+    const {start,end}=read(form,['start','end'])
+    if (timeline && Number.isInteger(start) && Number.isInteger(end) && start>=0 && start<end && end<=timeline.frames) return {start,end}
+    report('Enter both start and exclusive end within the destination timeline.')
+    return null
+  }
+  function paintFrame() {
+    const frame=node('frame').valueAsNumber
+    node('frame-value').value=frame
+    if (scope) node('preview').src=hooks.url({revision,frame,symbol:id})
+  }
+  function paintLayer() {
+    const layer=picked()
+    const defaults={kind:'rectangle',x:0,y:0,width:Math.max(1,Math.round((scope?.width||100)*0.5)),
+      height:Math.max(1,Math.round((scope?.height||100)*0.5)),fill:'#eea641',opacity:100,start:'',end:'',ease:'linear'}
+    set(artwork,layer?{...defaults,x:layer.x,y:layer.y,width:layer.width,height:layer.height,
+      fill:layer.fill,opacity:layer.opacity*100,kind:layer.kind==='ellipse'?'ellipse':'rectangle',
+      start:layer.span?.start??'',end:layer.span?.end??''}:defaults)
+    layerPicker.value=layer?.id || ''
+    sync()
+  }
+  function paintPlacement() {
+    const selected=hooks.selected()
+    const layer=selected?.instance?.source_origin!=null ? null : selected, instance=layer?.instance
+    set(placement,{symbol:instance?.symbol || id || Object.keys(model())[0] || '',
+      x:layer?.x ?? 12,y:layer?.y ?? 12,offset:instance?.offset||0,playback:instance?.playback||'loop',destination:'stage',
+      start:layer?.span?.start??'',end:layer?.span?.end??''})
+    node('instance-save').hidden=!instance
+  }
+  function paint() {
+    picker.replaceChildren(new Option('Select a definition',''),...Object.entries(model()).map(([id,def])=>new Option(def.name,id)))
+    picker.value=id
+    target.replaceChildren(...Object.entries(model()).map(([id,def])=>new Option(def.name,id)))
+    definition.hidden=!creating&&!scope
+    for (const element of definition.querySelectorAll('[data-symbol-new]')) element.hidden=!creating
+    set(definition,scope && !creating ? {name:scope.name,frames:scope.timeline.frames,width:scope.width,height:scope.height,copy:false}
+      : {name:'',frames:1,width:Math.min(256,hooks.board().width),height:Math.min(256,hooks.board().height),copy:false})
+    const frames=scope?.timeline.frames||1
+    node('scope').hidden=creating||!scope
+    node('frame').max=frames-1
+    if (node('frame').valueAsNumber>=frames) node('frame').value=frames-1
+    layerPicker.replaceChildren(new Option('New vector layer',''),...(scope?.layers||[]).map(layer=>new Option(layer.name||layer.id,layer.id)))
+    paintLayer()
+    paintPlacement()
+    paintFrame()
+    sync()
+  }
+  async function load(preferred=id) {
+    const ticket=++loadTicket, expected=hooks.state().revision, source=hooks.project()
+    const next=Object.hasOwn(model(),preferred)?preferred:Object.keys(model())[0]||''
+    loading=true
+    report('')
+    readFailed=false
+    sync()
+    let result
+    if (next) {
+      try {result=await hooks.read(next,expected)}
+      catch(error){if (ticket===loadTicket){readFailed=true;report(error.message)}}
+    }
+    if (!dialog.open||ticket!==loadTicket||source!==hooks.project()) return
+    loading=false
+    project=source
+    revision=expected
+    id=next
+    creating=!id
+    scope=result
+    paint()
+  }
+  function sync() {
+    const available=hooks.active()
+    node('open').hidden=!available
+    if (dialog.open && (!available || project!==hooks.project())) dialog.close()
+    if (!dialog.open) return
+    const stale=!loading && revision!==hooks.state().revision
+    const disabled=busy||stale||loading||readFailed
+    dialog.setAttribute('aria-busy',String(loading||busy))
+    if (stale && !busy) report('The project changed. Load the latest values before editing.')
+    node('reload').hidden=loading||(!stale&&!readFailed)
+    for (const key of ['new','save','place','instance-save','artwork-save','layer-delete','key','delete'])	node(key).disabled=disabled
+    picker.disabled=disabled
+    const layer=picked()
+    node('delete').disabled ||= !scope || creating
+    node('artwork-save').disabled ||= Boolean(layer?.locked)
+    node('layer-delete').disabled ||= !layer || layer.locked
+    node('key').disabled ||= !layer || layer.locked
+    node('place').disabled ||= !target.value
+    node('instance-save').disabled ||= !target.value || Boolean(hooks.selected()?.locked || hooks.selected()?.track_locked)
+    artwork.elements.kind.disabled=Boolean(layer)
+    artwork.elements.fill.disabled=Boolean(layer?.instance)
+    const before=hooks.selected()
+    definition.elements.copy.disabled=!creating||!before||Boolean(before.instance||before.raster||before.typography)
+    for (const field of [definition.elements.width,definition.elements.height]) field.disabled=!creating
+    stage.hidden=!hooks.state().timeline
+    stage.elements.frame.max=Math.max(0,(hooks.state().timeline?.frames||1)-1)
+  }
+  async function apply(changes, next=id) {
+    if (busy||loading||readFailed || project!==hooks.project() || hooks.state().revision!==revision) {sync();return}
+    busy=true
+    sync()
+    try {
+      let problem
+      const saved=await hooks.apply(changes,revision,error=>{problem=error})
+      if (saved) {await load(next);if(!readFailed)report('Saved.')}
+      else report(problem||'The symbol edit could not be saved.')
+    } finally {busy=false;sync()}
+  }
+  const scoped = change=>({op:'edit_symbol',id,changes:Array.isArray(change)?change:[change]})
+  node('open').addEventListener('click',()=>{
+    project=hooks.project()
+    dialog.showModal()
+    report('')
+    load(hooks.selected()?.instance?.symbol || id)
+  })
+  node('close').addEventListener('click',()=>dialog.close())
+  node('reload').addEventListener('click',()=>{report('');load()})
+  picker.addEventListener('change',()=>{node('frame').value=0;layerId='';load(picker.value)})
+  layerPicker.addEventListener('change',()=>{layerId=layerPicker.value;paintLayer()})
+  node('frame').addEventListener('input',paintFrame)
+  target.addEventListener('change',sync)
+  node('new').addEventListener('click',()=>{loadTicket++;creating=true;scope=null;id='';paint();definition.elements.name.focus()})
+  node('delete').addEventListener('click',()=>apply([{op:'remove_symbol',id}],''))
+  definition.addEventListener('submit',event=>{
+    event.preventDefault()
+    const {name,frames,width,height,copy}=read(definition,['name','frames','width','height','copy'])
+    if (creating) {
+      const next=nextId('symbol-',Object.keys(hooks.state().symbols?.definitions||{}))
+      apply([{op:'add_symbol',id:next,name,width,height,frames,...(copy&&hooks.selected()?{source:hooks.selected().id}:{})}],next)
+    } else if (scope) apply([{op:'set_symbol',id,name,frames}])
+  })
+  artwork.addEventListener('submit',event=>{
+    event.preventDefault()
+    if (!scope) return
+    const layer=picked(), {kind,x,y,width,height,fill,opacity}=read(artwork,['kind','x','y','width','height','fill','opacity'])
+    layerId=layer?.id || nextId('shape-',[...scope.layers,...(scope.groups||[])].map(layer=>layer.id))
+    const paint={width,height,opacity:opacity/100,...(layer?.instance?{}:{fill})}
+    const span=spanFor(artwork,scope.timeline)
+    if (!span) return
+    const changes=layer?[{op:'move',id:layerId,x,y},{op:'set',id:layerId,...paint}]
+      : [{op:'create',id:layerId,kind,x,y,...paint}]
+    if (span.start!==undefined) changes.push({op:'set_span',id:layerId,...span})
+    else if (layer?.span) changes.push({op:'clear_span',id:layerId})
+    apply([scoped(changes)])
+  })
+  node('layer-delete').addEventListener('click',()=>{if(picked())apply([scoped({op:'delete',id:layerId})])})
+  node('key').addEventListener('click',()=>{
+    const {x,y,opacity,ease}=read(artwork,['x','y','opacity','ease'])
+    if(picked()&&Number.isFinite(x)&&Number.isFinite(y)&&Number.isFinite(opacity))
+      apply([scoped({op:'set_key',id:layerId,frame:node('frame').valueAsNumber,x,y,opacity:opacity/100,easing:{x:ease,y:ease,opacity:ease}})])
+  })
+  placement.addEventListener('submit',event=>{
+    event.preventDefault()
+    const {destination,symbol,x,y,offset,playback}=read(placement,['destination','symbol','x','y','offset','playback'])
+    const local=destination==='definition'
+    if (local&&!scope) {report('Choose the definition before placing a nested instance.');return}
+    const destinationState=local?scope:hooks.state()
+    const id=nextId('instance-',[...destinationState.layers,...(destinationState.groups||[])].map(layer=>layer.id))
+    const span=spanFor(placement,local?scope.timeline:hooks.state().timeline)
+    if (!span) return
+    const change={op:'place_symbol',id,symbol,x,y,offset,playback,...span}
+    apply([local?scoped(change):change])
+  })
+  node('instance-save').addEventListener('click',()=>{
+    const layer=hooks.selected()
+    if (!layer?.instance || layer.instance.source_origin!=null || !placement.reportValidity()) return
+    const {symbol,x,y,offset,playback}=read(placement,['symbol','x','y','offset','playback'])
+    const span=spanFor(placement,hooks.state().timeline)
+    if (!span) return
+    const changes=[{op:'set_symbol_instance',id:layer.id,symbol,offset,playback},{op:'move',id:layer.id,x,y}]
+    if (span.start!==undefined) changes.push({op:'set_span',id:layer.id,...span})
+    else if (layer.span) changes.push({op:'clear_span',id:layer.id})
+    apply(changes)
+  })
+  stage.addEventListener('submit',event=>{
+    event.preventDefault()
+    stageFrame=stage.elements.frame.valueAsNumber
+    hooks.seek(stageFrame)
+    dialog.close()
+    hooks.redraw()
+  })
+
+  let pending, wanted, shown, stageKey
+  const overlay=document.createElementNS('http://www.w3.org/2000/svg','image')
+  overlay.id='symbols-stage-overlay'
+  overlay.setAttribute('pointer-events','none')
+  overlay.setAttribute('aria-hidden','true')
+  overlay.setAttribute('visibility','hidden')
+  function pull() {
+    if (pending || !wanted || shown===wanted) return
+    const url=wanted, image=new Image()
+    pending=image
+    image.onload=()=>{
+      pending=null
+      if (wanted) {
+        shown=url
+        overlay.setAttribute('href',url)
+        overlay.removeAttribute('visibility')
+        document.getElementById('sheet').toggleAttribute('data-symbol-overlay',true)
+      }
+      pull()
+    }
+    image.onerror=()=>{
+      pending=null
+      if (wanted===url) clear()
+      else pull()
+    }
+    image.src=url
+  }
+  function clear() {
+    if (pending) {
+      pending.onload=pending.onerror=null
+      pending.removeAttribute('src')
+      pending=null
+    }
+    overlay.removeAttribute('href')
+    wanted=shown=stageKey=null
+    overlay.setAttribute('visibility','hidden')
+    document.getElementById('sheet').toggleAttribute('data-symbol-overlay',false)
+  }
+  function draw(art,board) {
+    const state=hooks.state()
+    if (!hooks.active()||hooks.dragging()||!state?.layers.some(layer=>layer.instance&&layer.visible)) {clear();return}
+    const key=JSON.stringify([hooks.project(),state.revision,board.id])
+    if (key!==stageKey) {
+      clear()
+      stageKey=key
+    }
+    const frame=state.timeline ? Math.min(state.timeline.frames-1,hooks.frame()??stageFrame) : undefined
+    for (const name of ['x','y','width','height']) overlay.setAttribute(name,board[name])
+    for (const child of art.children) {
+      if (child.tagName.toLowerCase()!=='defs') child.setAttribute('data-symbol-base','')
+    }
+    art.append(overlay)
+    const fields={revision:state.revision,...(frame===undefined?{}:{frame}),...(state.artboards?{board:board.id}:{})}
+    const raster=state.layers.some(layer=>layer.raster?.smart)
+    const url=hooks.url(fields,raster)
+    if (wanted!==url) {
+      wanted=url
+      pull()
+    }
+  }
+
+  return {sync,draw,clear}
+}

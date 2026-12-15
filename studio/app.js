@@ -26,7 +26,7 @@ function title(layer) {
 }
 const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
 let project, importing = false
-let doc, busy = false, drag, preview, pen, toastTimer, polling = false
+let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolStudio, compositionEditor
 let stateTag = null, stateReadEpoch = 0
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
 let mode = 'draw', boardId = '', drawTool = 'select'
@@ -89,6 +89,8 @@ function changeView(nextMode, nextId, method) {
     prototypeDownloadMessage = null
   }
   if (mode==='canvas' && nextMode!=='canvas') {
+    const idmlDialog = $('#idml-dialog')
+    if (idmlDialog?.open && !idmlSession?.mutating) idmlDialog.close()
     colorExportRequest?.abort()
     colorExportRequest=undefined
     colorExportStatus=''
@@ -357,6 +359,8 @@ function mount() {
       <div class="project-actions">
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
+        <button type="button" data-action="idml-open" aria-haspopup="dialog" hidden>${icon('book-open')}Open IDML as project…</button>
+        <button type="button" data-action="idml-place" aria-haspopup="dialog" hidden>${icon('plus')}Add IDML publication…</button>
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
         <button type="button" data-action="open-png" title="JPEG, PNG, OpenRaster, PSD or PSB">${icon('image')}Open image as project…</button>
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
@@ -482,6 +486,7 @@ function mount() {
           </div>
         </form>
       </section>
+      <button type="button" id="symbols-open" aria-haspopup="dialog" hidden>Symbols</button>
       <a class="cta" aria-label="Export SVG" title="Download SVG" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Export SVG</a>
       <button class="cta png-settings" id="png-settings" popovertarget="png-export" type="button"
         aria-haspopup="dialog" aria-label="Image export settings" title="Export PNG or JPEG">${icon('chevron-down')}</button>
@@ -653,16 +658,17 @@ function mount() {
     ${docsStage()}
     ${sculptStage()}
     ${Drafting.markup()}
+    ${SculptMaterials.markup()}
     <aside id="inspector" aria-label="Inspector" tabindex="-1"></aside>
   </div>
-  ${videoTransport()}
+  ${videoTransport()}${symbolLibraryMarkup()}${videoCompositionDialog()}
   <footer class="foot"><div class="cluster">${icon('hard-drive')}<span id="rev"></span></div>${separator}
     <span class="cluster location">${icon('layers')}<span id="count"></span></span>
     <label id="board-switcher" class="cluster" hidden>${icon('frame')}<select aria-label="Active artboard" id="active-board"></select></label>
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -699,6 +705,7 @@ function mount() {
   })
   setupArrange()
   setupPublication()
+  setupIdml()
   setupStoryEditor()
   setupPrototypePreview()
   setupPaletteImport()
@@ -743,6 +750,16 @@ function mount() {
     isCurrent: revision => downloadIsCurrent(revision, () => mode === 'sculpt' && Drafting.active(doc)),
     notify: say,
   })
+  SculptMaterials.mount({
+    snapshot: () => doc,
+    visible: () => mode === 'sculpt',
+    commit: (edit, revision, report) => apply([{op:'edit_material',edit}],revision,report),
+    history: (verb, revision) => edit(verb,undefined,revision),
+    reload: reloadState,
+    prefix: () => projectPrefix,
+    download: saveDownload,
+    isCurrent: revision => downloadIsCurrent(revision, () => mode === 'sculpt'),
+  })
   setupSculptBake()
   setupSculptMeshMaps()
   setupCanvasFrames()
@@ -776,6 +793,8 @@ function mount() {
   setupMoviePlacement()
   setupVideoLanes()
   setupVideoCaptions()
+  setupSymbolStudio()
+  setupCompositionEditor()
   setupOnionPreview()
   setupVideoSequence()
   setupVideoWav()
@@ -4010,6 +4029,7 @@ function syncWorkspace() {
   $('.export-actions > [data-board-export]').hidden = photo || video || audio || docs || sculpt
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   $('#project-menu [data-action="place-smart"]').hidden = !photo
+  $('[data-action="idml-open"]').hidden = mode !== 'canvas'
   document.title = `Liris ${name} · ${project.name}`
   $('#sheet').dataset.tool = tool
   $('.tools').innerHTML = toolbar()
@@ -4421,6 +4441,7 @@ function publicationNavigator(board) {
     <div class="publication-nav-actions">
       <button type="button" data-action="publication-add-page" aria-haspopup="dialog">${icon('plus')}Add page</button>
       <button type="button" data-action="publication-preview" aria-haspopup="dialog">${icon('monitor')}Proof…</button>
+      <button type="button" data-action="idml-export" aria-haspopup="dialog">${icon('download')}Export IDML…</button>
       <button type="button" data-action="publication-story-edit" aria-haspopup="dialog">Manuscripts…</button>
     </div>
     <div class="panelhead"><h3>Parents</h3>${button('publication-add-parent', 'plus', 'Add parent')}</div>
@@ -4472,6 +4493,230 @@ function publicationInspector(board) {
     ${storyPagePanel(page)}
     <button type="button" data-action="publication-remove-page" aria-haspopup="dialog" ${publication.pages.length < 2 || (publicationText()?.frames?.some(frame=>frame.page===page.id)) ? 'disabled' : ''}>Remove page…</button>
   </section>`
+}
+
+const idmlMedia = 'application/vnd.adobe.indesign-idml-package'
+const idmlLimit = 16 * 1024 * 1024
+let idmlSession
+
+function idmlDialog() {
+  return `<dialog id="idml-dialog" aria-labelledby="idml-title">
+    <form>
+      <h2 id="idml-title">IDML exchange</h2>
+      <p id="idml-scope"></p>
+      <label id="idml-file-label">IDML file<input id="idml-file" type="file" accept=".idml,${idmlMedia}"></label>
+      <section id="idml-report" aria-labelledby="idml-report-title" hidden>
+        <h3 id="idml-report-title">Preflight</h3>
+        <p id="idml-counts"></p>
+        <ul id="idml-warnings" hidden></ul>
+        <label id="idml-consent-label" hidden><input id="idml-consent" type="checkbox">I accept the listed changes.</label>
+      </section>
+      <p id="idml-status" role="status" aria-live="polite" tabindex="-1"></p>
+      <p id="idml-error" role="alert" hidden></p>
+      <footer>
+        <button type="button" id="idml-close">Close</button>
+        <button type="button" id="idml-preflight" hidden>Review current revision</button>
+        <button type="submit" id="idml-commit" class="cta" disabled></button>
+      </footer>
+    </form>
+  </dialog>`
+}
+
+function syncIdmlDialog() {
+  const session = idmlSession
+  if (!session) return
+  const stale = session.action !== 'open' && session.revision !== doc.revision
+  const placementBlocked = session.action === 'place' && Boolean(doc.publication)
+  const needsConsent = Boolean(session.report?.warnings.length)
+  $('#idml-commit').disabled = !session.report || session.working || stale || placementBlocked ||
+    (needsConsent && !$('#idml-consent').checked)
+  $('#idml-consent').disabled = session.working || stale || placementBlocked
+  $('#idml-file').disabled = session.mutating
+  $('#idml-close').disabled = session.mutating
+  $('#idml-preflight').hidden = session.action === 'open' || !stale || placementBlocked ||
+    (session.action === 'place' && !session.file)
+  $('#idml-preflight').disabled = session.working
+  const error = $('#idml-error')
+  error.textContent = placementBlocked ? 'This project already has a publication.' :
+    stale ? 'The project changed. Review the current revision before continuing.' : session.error || ''
+  error.hidden = !error.textContent
+}
+
+function showIdmlReport(report) {
+  const session = idmlSession
+  session.report = report
+  $('#idml-report').hidden = !report
+  $('#idml-consent').checked = false
+  if (!report) return
+  const size = value => new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(value)
+  const count = (value, singular, plural = singular + 's') => `${value} ${value === 1 ? singular : plural}`
+  $('#idml-counts').textContent = [
+    `${size(report.width_mm)} × ${size(report.height_mm)} mm`,
+    report.facing ? 'Facing pages' : 'Single pages',
+    count(report.pages,'page'),count(report.parents,'parent'),count(report.stories,'story','stories'),
+    count(report.frames,'text frame'),count(report.styles,'style'),count(report.artwork,'artwork item'),
+  ].join(' · ')
+  const warnings = $('#idml-warnings')
+  warnings.replaceChildren(...report.warnings.map(message => {
+    const item = document.createElement('li')
+    item.textContent = message
+    return item
+  }))
+  warnings.hidden = $('#idml-consent-label').hidden = !report.warnings.length
+}
+
+function openIdmlDialog(action, control) {
+  const dialog = $('#idml-dialog')
+  if (dialog.open || mode !== 'canvas' || busy || importing || drag) return
+  if ((action === 'place' && doc.publication) || (action === 'export' && !doc.publication)) return
+  const menu = $('#project-menu')
+  if (menu.matches(':popover-open')) menu.hidePopover()
+  idmlSession = {action, opener:control, revision:doc.revision}
+  const exportLayout = action === 'export'
+  $('#idml-title').textContent = {open:'Open IDML',place:'Add IDML publication',export:'Export IDML'}[action]
+  $('#idml-scope').textContent = {
+    open:'Review an IDML package before opening it as a new editable Canvas project. Up to 16 MiB.',
+    place:'Review an IDML package before adding its publication here. Existing artwork stays on its original boards.',
+    export:'Review the current publication before exporting pages, parent artwork and editable text stories.',
+  }[action]
+  $('#idml-file').value = ''
+  $('#idml-file-label').hidden = exportLayout
+  $('#idml-commit').textContent = {open:'Open project',place:'Add publication',export:'Download IDML'}[action]
+  $('#idml-status').textContent = ''
+  showIdmlReport(null)
+  syncIdmlDialog()
+  dialog.showModal()
+  focusControl(exportLayout ? $('#idml-close') : $('#idml-file'))
+  if (exportLayout) preflightIdml()
+}
+
+function idmlUpload(file, signal) {
+  return {method:'POST', signal, body:file,
+    headers:{'Content-Type':idmlMedia,'X-Liris-Filename':encodeURIComponent(file.name)}}
+}
+
+async function preflightIdml() {
+  const session = idmlSession
+  if (!session || session.mutating) return
+  session.controller?.abort()
+  session.revision = doc.revision
+  session.error = ''
+  showIdmlReport(null)
+  $('#idml-status').textContent = ''
+  const exporting = session.action === 'export', file = session.file
+  if (!exporting && (!file || !/\.idml$/i.test(file.name) || !file.size || file.size > idmlLimit)) {
+    session.working = false
+    if (file) session.error = 'Choose a nonempty IDML file of at most 16 MiB.'
+    syncIdmlDialog()
+    return
+  }
+  const controller = new AbortController()
+  session.controller = controller
+  session.working = true
+  $('#idml-status').textContent = 'Checking IDML…'
+  syncIdmlDialog()
+  try {
+    const result = exporting ? await request(`${projectPrefix}/idml-info?revision=${session.revision}`,{signal:controller.signal}) :
+      await request('/inspect-idml',idmlUpload(file,controller.signal))
+    if (idmlSession !== session || controller.signal.aborted) return
+    showIdmlReport(result.report)
+    $('#idml-status').textContent = 'Preflight complete.'
+  } catch (error) {
+    if (!controller.signal.aborted && idmlSession === session) session.error = error.message
+  } finally {
+    if (idmlSession === session && session.controller === controller && !controller.signal.aborted) {
+      session.working = false
+      if (!session.report) $('#idml-status').textContent = ''
+      syncIdmlDialog()
+    }
+  }
+}
+
+async function commitIdml(event) {
+  event.preventDefault()
+  const session = idmlSession
+  syncIdmlDialog()
+  if (!session || $('#idml-commit').disabled || busy || importing || drag) return
+  if (hasMediaImportDrafts() && session.action !== 'export') {
+    session.error = 'Save or discard your active edits before importing.'
+    syncIdmlDialog()
+    return
+  }
+  const {action,revision,file} = session
+  const allow_loss = $('#idml-consent').checked
+  const query = new URLSearchParams({revision,allow_loss})
+  const controller = new AbortController()
+  const exporting = action === 'export'
+  session.controller = controller
+  session.working = true
+  session.mutating = !exporting
+  session.error = ''
+  $('#idml-status').textContent = exporting ? 'Preparing IDML…' : 'Creating editable publication…'
+  if (!exporting) importing = true
+  syncIdmlDialog()
+  try {
+    if (exporting) {
+      const response = await fetch(`${projectPrefix}/export.idml?${query}`,{signal:controller.signal})
+      if (!response.ok) await jsonReply(response)
+      if (response.headers.get('Content-Type')?.split(';')[0] !== idmlMedia) throw Error('Studio did not return an IDML package.')
+      const blob = await response.blob()
+      if (await blob.slice(0,4).text() !== 'PK\x03\x04') throw Error('The IDML package was incomplete.')
+      if (!await downloadIsCurrent(revision,()=>idmlSession===session&&!controller.signal.aborted&&mode==='canvas')) return
+      saveDownload(blob,project.filename.replace(/\.[^.]+$/,'')+'.idml')
+      $('#idml-status').textContent = 'IDML downloaded.'
+    } else if (action === 'open') {
+      const created = await request('/import-idml?' + new URLSearchParams({allow_loss}),idmlUpload(file,controller.signal))
+      const url = created.project?.url
+      if (!/^\/projects\/[a-f0-9]{32}\/$/.test(url)) throw Error('Studio did not return a valid project.')
+      location.assign(url + boardHash('canvas','page-1'))
+    } else {
+      await request(`${projectPrefix}/place-idml?${query}`,idmlUpload(file,controller.signal))
+      await reloadState()
+      changeView('canvas',doc.publication.pages[0].id,'pushState')
+      $('#idml-dialog').close()
+      say('IDML publication added.')
+    }
+  } catch (error) {
+    if (!controller.signal.aborted && idmlSession === session) {
+      session.error = error.message
+      $('#idml-status').textContent = ''
+    }
+  } finally {
+    if (!exporting) importing = false
+    if (idmlSession === session && !controller.signal.aborted) {
+      session.working = session.mutating = false
+      syncIdmlDialog()
+      if (!focusControl($('#idml-commit'))) focusControl($('#idml-close'))
+    }
+  }
+}
+
+function setupIdml() {
+  const dialog = $('#idml-dialog')
+  dialog.querySelector('form').addEventListener('submit',commitIdml)
+  $('#idml-file').addEventListener('change',event => {
+    if (!idmlSession) return
+    idmlSession.file = event.currentTarget.files[0]
+    preflightIdml()
+  })
+  $('#idml-consent').addEventListener('change',syncIdmlDialog)
+  $('#idml-preflight').addEventListener('click',async()=>{
+    const session = idmlSession
+    const pending = preflightIdml()
+    focusControl($('#idml-status')) || focusControl($('#idml-close'))
+    await pending
+    if (idmlSession !== session || document.activeElement !== $('#idml-status')) return
+    focusControl($('#idml-consent')) || focusControl($('#idml-commit')) || focusControl($('#idml-close'))
+  })
+  $('#idml-close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('cancel',event=>{if (idmlSession?.mutating) event.preventDefault()})
+  dialog.addEventListener('close',()=>{
+    const {controller,opener,action} = idmlSession || {}
+    idmlSession = undefined
+    controller?.abort()
+    if (!focusControl(opener)) focusControl(action === 'export' ? $('[data-action=idml-export]') : $('.project-name')) ||
+      focusControl($('#stage'))
+  })
 }
 
 function publicationDialogs() {
@@ -6538,6 +6783,7 @@ function videoTransport() {
       <div id="video-span-track" role="img"><span></span></div>
     </div>
     ${videoLanesPanel()}
+    <div class="video-composition-tools"><button type="button" id="composition-open" aria-haspopup="dialog" hidden>Compositions</button></div>
     ${videoCaptionControls()}
     <div class="video-rail">
       ${onionMarkerTrack()}
@@ -8585,6 +8831,35 @@ function adjacentVideoKeys(keys = selectedVideoKeys()) {
     else high = middle
   }
   return [keys[low - 1]?.frame, keys[keys[low]?.frame === videoFrame ? low + 1 : low]?.frame]
+}
+
+function setupSymbolStudio() {
+  symbolStudio=createSymbolStudio({
+    state:()=>doc,
+    selected:()=>layers.get(doc.selection),
+    active:()=>mode==='draw'||mode==='video',
+    project:()=>projectPrefix,
+    dragging:()=>mode==='draw' && Boolean(drag),
+    board:activeBoard,
+    frame:()=>mode==='video'?videoFrame:undefined,
+    seek:frame=>{if(mode==='video')seekVideo(frame)},
+    redraw:draw,
+    apply,
+    url:(fields,raster)=>projectPrefix+(raster?'/export.png?':'/symbols.svg?')+new URLSearchParams(fields),
+    read:(id,revision)=>request(projectPrefix+'/symbol?'+new URLSearchParams({id,revision})),
+  })
+}
+
+function setupCompositionEditor() {
+  compositionEditor=createCompositionEditor({
+    state:()=>doc,
+    active:()=>mode==='video',
+    frame:()=>videoFrame,
+    label:title,
+    apply,
+    read:(id,revision)=>request(projectPrefix+'/composition?'+new URLSearchParams({id,revision})),
+    preview:(symbol,revision,frame)=>projectPrefix+'/symbols.svg?'+new URLSearchParams({symbol,revision,frame}),
+  })
 }
 
 function setupVideoCaptions() {
@@ -20316,12 +20591,14 @@ function syncDraftingDisplay() {
   $('#cad-stage').hidden = !drafting
   $('#sculpt-stage').hidden = $('#sculpt-exports').hidden = !sculpt || drafting
   if (sculpt) $('#layers').setAttribute('aria-label', drafting ? 'Sketch layers' : 'Mesh geometry')
+  SculptMaterials.refresh()
 }
 
 function sculptStage() {
   return `<section id="sculpt-stage" aria-label="Sculpt workspace" tabindex="-1" hidden>
     <header class="sculpt-bar">
       <button type="button" id="sculpt-open-drafting" data-action="sculpt-drafting">Drafting</button>
+      <button type="button" id="sculpt-open-material" data-open-material-graph>Material graph</button>
       <div class="sculpt-modes" role="group" aria-label="Viewport display">
         <button type="button" data-action="sculpt-view:shaded" aria-pressed="true">Shaded</button>
         <button type="button" data-action="sculpt-view:color" aria-pressed="false">Color</button>
@@ -23386,6 +23663,9 @@ function setupStudioKeyboard() {
 }
 
 function panels() {
+  symbolStudio?.sync()
+  compositionEditor?.sync()
+  $('[data-action="idml-place"]').hidden = mode !== 'canvas' || Boolean(doc.publication)
   syncPaletteImport()
   rememberVideoDetails()
   const left = $('#layers'), right = $('#inspector')
@@ -23628,6 +23908,18 @@ function artwork(layer, attributes = {}, dashBudget) {
     return node
   }
   const common = {fill: layer.fill, opacity: layer.opacity, 'data-layer': layer.id}
+  if (layer.instance) {
+    common['pointer-events']='all'
+    if (mode==='canvas' || mode==='photo' || (mode==='draw' && drag)) {
+      const {symbol,offset,source_origin}=layer.instance
+      const frame=source_origin==null ? offset : Math.max(0,-source_origin)
+      const href=projectPrefix+'/symbols.svg?'+new URLSearchParams({revision:doc.revision,symbol,frame})
+      const node=svgEl('image',{...common,...attributes,x,y,width,height,href,preserveAspectRatio:'none'})
+      if (itemLocked(layer)) node.setAttribute('data-locked','')
+      if (layer.span?.start>0) node.setAttribute('visibility','hidden')
+      return node
+    }
+  }
   if (itemLocked(layer)) common['data-locked'] = ''
   if (layer.stroke && layer.stroke !== 'none') {
     common.stroke = layer.stroke
@@ -24154,6 +24446,7 @@ function draw() {
   const layer = drag?.creating ? preview : item && {...item, ...preview,
     ...(pointPath ? {d: pathString(pointPath)} : {})}
   const targets = scene(art, layer)
+  symbolStudio?.draw(art,board)
   drawPublication(art, board)
   if (mode === 'video') videoCaptions?.draw(art,board)
   if (mode === 'canvas') canvasFrameTargets = {revision:doc.revision,nodes:targets}
@@ -25145,6 +25438,7 @@ function update(next) {
   }
   panels()
   draw()
+  syncIdmlDialog()
 }
 
 function connection(label, offline = false) {
@@ -25994,6 +26288,7 @@ document.addEventListener('click', async event => {
   else if (action === 'video-open-mov') chooseMov()
   else if (action === 'video-open-timeline') chooseTimelineZip(control)
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
+  else if (['idml-open','idml-place','idml-export'].includes(action)) openIdmlDialog(action.slice(5),control)
   else if (action === 'place-smart') chooseSmartSource(control)
   else if (action === 'photo-smart-open') openSmartContents(control)
   else if (action === 'type-on-path') openTypeEditor(null, displayedLayer(), control, true)

@@ -1,10 +1,12 @@
 pub(crate) mod captions;
+pub(crate) mod compositions;
 pub(crate) mod lottie;
 pub(crate) mod movie_import;
 pub(crate) mod onion;
 pub(crate) mod quicktime;
 pub(crate) mod sequence;
 pub(crate) mod sprite_sheet;
+pub(crate) mod symbols;
 pub(crate) mod tracks;
 
 use liris::Snapshot;
@@ -13,6 +15,25 @@ use serde_json::{Value, json};
 use crate::{Result, audio};
 
 pub(super) const VERBS: &[&str] = &[
+    "read-compositions",
+    "read-composition",
+    "render-composition",
+    "precompose",
+    "add-composition",
+    "set-composition",
+    "remove-composition",
+    "edit-composition",
+    "place-composition",
+    "set-composition-instance",
+    "read-symbols",
+    "read-symbol",
+    "render-symbol",
+    "add-symbol",
+    "set-symbol",
+    "remove-symbol",
+    "place-symbol",
+    "set-symbol-instance",
+    "edit-symbol",
     "new",
     "import",
     "create",

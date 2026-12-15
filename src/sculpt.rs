@@ -23,6 +23,7 @@ pub use mesh_map::{
 };
 mod obj;
 pub use glb::{GLB_MAX_BYTES, GlbPlacement};
+pub(crate) mod procedural;
 mod render;
 mod usdz;
 pub use usdz::USDZ_MAX_BYTES;

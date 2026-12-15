@@ -172,12 +172,15 @@ impl Document {
                 end: edit.after.end,
             });
             if let Some(origin) = edit.origin {
-                layer
+                if let Some(sequence) = layer
                     .raster
                     .as_mut()
                     .and_then(|raster| raster.sequence.as_mut())
-                    .expect("planned image sequence layer")
-                    .start = origin;
+                {
+                    sequence.start = origin;
+                } else if let Some(instance) = &mut layer.instance {
+                    instance.source_origin = Some(origin);
+                }
             }
             if edit.key_shift != 0 {
                 for key in &mut layer.keyframes {

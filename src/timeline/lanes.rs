@@ -77,6 +77,8 @@ impl Document {
                     )
                 })?;
                 (Some(source_in as u32), Some(source_last as u32 + 1))
+            } else if let Some((start, end)) = self.composition_source_span(layer)? {
+                (Some(start), Some(end))
             } else {
                 (None, None)
             };

@@ -45,8 +45,10 @@ mod png_render;
 mod presentation;
 mod project;
 mod publication;
+pub use publication::{
+    IDML_MAX_BYTES, IdmlReport, PreparedIdml, PublicationProof, PublicationProofOptions,
+};
 use publication::{Publication, PublicationEdit, StoryEdit};
-pub use publication::{PublicationProof, PublicationProofOptions};
 mod prototype;
 use prototype::Interaction;
 pub use prototype::{
@@ -58,6 +60,9 @@ pub use raster::{MASK_FEATHER_MAX, PHOTO_REPAIR_METHODS};
 pub use raster::{PreparedSmart, SMART_SOURCE_MAX_BYTES};
 mod sculpt;
 mod sketch;
+pub use sculpt::procedural::sbs::{MAX_SBS_BYTES, MaterialSbsImport};
+pub use sculpt::procedural::{MaterialApply, MaterialOutput, MaterialPreview, PreviewMesh};
+use sculpt::procedural::{MaterialEdit, MaterialGraph};
 use sketch::{Sketch, SketchEdit};
 pub use sketch::{
     SketchUnit,
@@ -144,6 +149,10 @@ pub use timeline::captions::{
     CaptionFormat, MAX_CAPTION_BYTES, MAX_CAPTION_CUES, MAX_CAPTION_TEXT, MAX_CAPTION_TRACKS,
 };
 use timeline::saved_tracks::{AddTrack, SavedTracks, SetTrack};
+use timeline::symbols::{Instance, SymbolLibrary};
+pub use timeline::symbols::{
+    MAX_COMPOSITION_PIXELS, MAX_SYMBOL_DEPTH, MAX_SYMBOL_FRAMES, MAX_SYMBOL_NODES, MAX_SYMBOLS,
+};
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
 pub use timeline::{VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS, VideoAudioRange};
 use typography::{
@@ -171,6 +180,8 @@ pub struct Document {
     active_color_mode: Option<String>,
     openraster: Option<OpenRasterInfo>,
     timeline: Option<Timeline>,
+    symbols: Option<Arc<SymbolLibrary>>,
+    symbol_frame: Option<u32>,
     tracks: Option<Arc<SavedTracks>>,
     captions: Option<Arc<CaptionTracks>>,
     selection: Option<String>,
@@ -181,6 +192,7 @@ pub struct Document {
     sculpt: Option<Sculpt>,
     sketch: Option<Arc<Sketch>>,
     publication: Option<Publication>,
+    material_graph: Option<Arc<MaterialGraph>>,
     mesh_assets: MeshPool,
     font_assets: FontPool,
     raw_assets: raster::RawPool,
@@ -212,6 +224,8 @@ struct DocumentData {
     #[serde(default, deserialize_with = "present")]
     timeline: Option<Timeline>,
     #[serde(default, deserialize_with = "present")]
+    symbols: Option<SymbolLibrary>,
+    #[serde(default, deserialize_with = "present")]
     tracks: Option<SavedTracks>,
     #[serde(default, deserialize_with = "present")]
     captions: Option<CaptionTracks>,
@@ -230,6 +244,8 @@ struct DocumentData {
     sketch: Option<Sketch>,
     #[serde(default, deserialize_with = "present")]
     publication: Option<Publication>,
+    #[serde(default, deserialize_with = "present")]
+    material_graph: Option<MaterialGraph>,
     #[serde(default)]
     mesh_assets: Vec<MeshRecord>,
     #[serde(default)]
@@ -300,10 +316,13 @@ impl DocumentData {
             return Err("project snapshots must use the shared asset stores".into());
         }
         let mut data = self;
-        let assets =
-            stores
-                .assets
-                .referenced_by(&data.layers, data.sculpt.as_ref(), &data.photo_library)?;
+        let assets = stores.assets.referenced_by(
+            data.layers
+                .iter()
+                .chain(data.symbols.iter().flat_map(SymbolLibrary::layers)),
+            data.sculpt.as_ref(),
+            &data.photo_library,
+        )?;
         let audio_assets = stores.audio_assets.referenced_by(data.audio.as_ref())?;
         let mesh_assets = stores.mesh_assets.referenced_by(data.sculpt.as_ref())?;
         mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
@@ -331,6 +350,8 @@ impl DocumentData {
             active_color_mode: data.active_color_mode.filter(|id| id != "base"),
             openraster: data.openraster,
             timeline: data.timeline,
+            symbols: data.symbols.map(Arc::new),
+            symbol_frame: None,
             tracks: data.tracks.map(Arc::new),
             captions: data.captions.map(Arc::new),
             selection: data.selection,
@@ -341,6 +362,7 @@ impl DocumentData {
             sculpt: data.sculpt,
             sketch: data.sketch.map(Arc::new),
             publication: data.publication,
+            material_graph: data.material_graph.map(Arc::new),
             mesh_assets,
             font_assets,
             raw_assets,
@@ -380,6 +402,8 @@ struct DocumentView<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     timeline: Option<Timeline>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    symbols: Option<&'a SymbolLibrary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     tracks: Option<&'a SavedTracks>,
     #[serde(skip_serializing_if = "Option::is_none")]
     captions: Option<&'a CaptionTracks>,
@@ -398,6 +422,8 @@ struct DocumentView<'a> {
     sketch: Option<&'a Sketch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     publication: Option<&'a Publication>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    material_graph: Option<&'a MaterialGraph>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mesh_assets: Option<&'a MeshPool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -513,6 +539,12 @@ struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     span: Option<timeline::LayerSpan>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    instance: Option<Instance>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -544,6 +576,9 @@ enum Change {
     EditSketch {
         edit: SketchEdit,
     },
+    EditMaterial {
+        edit: MaterialEdit,
+    },
     AddFontCollection(AddFontCollection),
     SetFontCollection(SetFontCollection),
     RemoveFontCollection {
@@ -556,6 +591,23 @@ enum Change {
     },
     AddText(AddText),
     AddTitle(typography::AddTitle),
+    AddSymbol(timeline::symbols::AddSymbol),
+    AddComposition(timeline::symbols::AddSymbol),
+    SetComposition(timeline::symbols::SetSymbol),
+    RemoveComposition {
+        id: String,
+    },
+    SetSymbol(timeline::symbols::SetSymbol),
+    RemoveSymbol {
+        id: String,
+    },
+    PlaceSymbol(timeline::symbols::PlaceSymbol),
+    SetSymbolInstance(timeline::symbols::SetSymbolInstance),
+    EditSymbol(timeline::symbols::EditSymbol),
+    Precompose(timeline::symbols::compositions::Precompose),
+    PlaceComposition(timeline::symbols::compositions::PlaceComposition),
+    SetCompositionInstance(timeline::symbols::compositions::SetCompositionInstance),
+    EditComposition(timeline::symbols::EditSymbol),
     AddCaptionTrack(timeline::captions::AddCaptionTrack),
     SetCaptionTrack(timeline::captions::SetCaptionTrack),
     RemoveCaptionTrack {
@@ -1274,7 +1326,11 @@ impl Change {
             | Self::SetInteraction(Interaction { id, .. })
             | Self::ClearInteraction { id, .. }
             | Self::BindColor { id, .. }
-            | Self::UnbindColor { id, .. } => Some(id),
+            | Self::UnbindColor { id, .. }
+            | Self::SetSymbolInstance(timeline::symbols::SetSymbolInstance { id, .. })
+            | Self::SetCompositionInstance(
+                timeline::symbols::compositions::SetCompositionInstance { id, .. },
+            ) => Some(id),
             Self::AddFontCollection(_)
             | Self::SetFontCollection(_)
             | Self::RemoveFontCollection { .. }
@@ -1282,6 +1338,17 @@ impl Change {
             | Self::RemoveFont { .. }
             | Self::AddText(_)
             | Self::AddTitle(_)
+            | Self::AddSymbol(_)
+            | Self::AddComposition(_)
+            | Self::SetComposition(_)
+            | Self::RemoveComposition { .. }
+            | Self::SetSymbol(_)
+            | Self::RemoveSymbol { .. }
+            | Self::PlaceSymbol(_)
+            | Self::EditSymbol(_)
+            | Self::Precompose(_)
+            | Self::PlaceComposition(_)
+            | Self::EditComposition(_)
             | Self::AddCaptionTrack(_)
             | Self::SetCaptionTrack(_)
             | Self::RemoveCaptionTrack { .. }
@@ -1394,7 +1461,8 @@ impl Change {
             | Self::UseColorMode { .. }
             | Self::Publication { .. }
             | Self::Story { .. }
-            | Self::EditSketch { .. } => None,
+            | Self::EditSketch { .. }
+            | Self::EditMaterial { .. } => None,
         }
     }
 }
@@ -1448,6 +1516,7 @@ impl Document {
             active_color_mode: None,
             openraster: None,
             timeline: None,
+            symbols: None,
             tracks: None,
             captions: None,
             selection: None,
@@ -1458,6 +1527,7 @@ impl Document {
             sculpt: None,
             sketch: None,
             publication: None,
+            material_graph: None,
             mesh_assets: Vec::new(),
             font_assets: Vec::new(),
             raw_assets: Vec::new(),
@@ -1562,6 +1632,10 @@ impl Document {
                         | Change::RemoveClip { .. }
                         | Change::SetTimeline { .. }
                         | Change::AddTitle(_)
+                        | Change::PlaceSymbol(_)
+                        | Change::Precompose(_)
+                        | Change::PlaceComposition(_)
+                        | Change::SetCompositionInstance(_)
                         | Change::MoveToTrack { .. }
                         | Change::Slip { .. }
                         | Change::Roll { .. }
@@ -1603,7 +1677,16 @@ impl Document {
         }
         candidate.validate_timeline()?;
         candidate.validate_captions()?;
+        candidate.validate_symbols()?;
         self.validate_sketch_edit(&candidate)?;
+        if let Some(graph) = &candidate.material_graph
+            && !self
+                .material_graph
+                .as_ref()
+                .is_some_and(|before| Arc::ptr_eq(before, graph))
+        {
+            graph.validate()?;
+        }
         candidate.validate_saved_tracks()?;
         candidate.validate_dash_work()?;
         if let Some(docs) = &mut candidate.docs {
@@ -1611,7 +1694,7 @@ impl Document {
             docs.calculate_grid()?;
         }
         candidate.assets = candidate.assets.referenced_by(
-            &candidate.layers,
+            candidate.picture_layers(),
             candidate.sculpt.as_ref(),
             &candidate.photo_library,
         )?;
@@ -1664,6 +1747,7 @@ impl Document {
             active_color_mode: self.active_color_mode.as_deref(),
             openraster: self.openraster.as_ref(),
             timeline: self.timeline,
+            symbols: self.symbols.as_deref(),
             tracks: self.tracks.as_deref(),
             captions: self.captions.as_deref(),
             selection: self.selection.as_deref(),
@@ -1675,6 +1759,7 @@ impl Document {
             sculpt: self.sculpt.as_ref(),
             sketch: self.sketch.as_deref(),
             publication: self.publication.as_ref(),
+            material_graph: self.material_graph.as_deref(),
             mesh_assets: (include_assets && !self.mesh_assets.is_empty())
                 .then_some(&self.mesh_assets),
             font_assets: (include_assets && !self.font_assets.is_empty())
@@ -1695,6 +1780,11 @@ impl Document {
         }
         if let Ok(layout) = self.publication_info() {
             state["publication"] = layout;
+        }
+        if self.material_graph.is_some() {
+            state["material_graph"] = self
+                .material_graph_state()
+                .expect("material graph is validated");
         }
         if !self.font_collections.is_empty() {
             state["font_collections"] = self.font_collections();
@@ -1786,6 +1876,9 @@ impl Document {
         id: Option<&str>,
         native: Option<png_render::NativeSvg<'_>>,
     ) -> Result<String, String> {
+        if self.has_symbol_instances() {
+            return self.expanded_symbols()?.svg_viewport(id, native);
+        }
         self.validate()?;
         let boards = self.artboards();
         let board = match id {
@@ -1841,6 +1934,7 @@ impl Document {
             Change::Publication { edit } => self.edit_publication(edit)?,
             Change::Story { edit } => self.edit_publication_story(edit)?,
             Change::EditSketch { edit } => self.edit_sketch(edit)?,
+            Change::EditMaterial { edit } => self.edit_material(edit)?,
             Change::AddFontCollection(args) => self.add_font_collection(args)?,
             Change::SetFontCollection(args) => self.set_font_collection(args)?,
             Change::RemoveFontCollection { id } => self.remove_font_collection(&id)?,
@@ -1850,6 +1944,19 @@ impl Document {
             }
             Change::AddText(args) => self.add_text(args, text_work)?,
             Change::AddTitle(args) => self.add_title(args, text_work)?,
+            Change::AddSymbol(args) => self.add_symbol(args, false)?,
+            Change::AddComposition(args) => self.add_symbol(args, true)?,
+            Change::SetComposition(args) => self.set_composition(args)?,
+            Change::RemoveComposition { id } => self.remove_composition(&id)?,
+            Change::SetSymbol(args) => self.set_symbol(args)?,
+            Change::RemoveSymbol { id } => self.remove_symbol(&id)?,
+            Change::PlaceSymbol(args) => self.place_symbol(args)?,
+            Change::SetSymbolInstance(args) => self.set_symbol_instance(args)?,
+            Change::EditSymbol(args) => self.edit_symbol(args)?,
+            Change::Precompose(args) => self.precompose(args)?,
+            Change::PlaceComposition(args) => self.place_composition(args)?,
+            Change::SetCompositionInstance(args) => self.set_composition_instance(args)?,
+            Change::EditComposition(args) => self.edit_composition(args)?,
             Change::AddCaptionTrack(input) => self.add_caption_track(input)?,
             Change::SetCaptionTrack(input) => self.set_caption_track(input)?,
             Change::RemoveCaptionTrack { id } => self.remove_caption_track(&id)?,
@@ -1921,6 +2028,7 @@ impl Document {
                     raster: None,
                     typography: None,
                     shape_cache: Default::default(),
+                    instance: None,
                     keyframes: Vec::new(),
                     span: None,
                     opacity,
@@ -2552,12 +2660,16 @@ impl Document {
             self.validate_saved_tracks()?;
             self.validate_mix_membership()?;
             self.validate_captions()?;
+            self.validate_symbols()?;
         }
         if let Some(docs) = &self.docs {
             docs.validate()?;
         }
         if let Some(sketch) = &self.sketch {
             sketch.validate()?;
+        }
+        if let Some(graph) = &self.material_graph {
+            graph.validate()?;
         }
         self.audio_assets.referenced_by(self.audio.as_ref())?;
         self.mesh_assets.referenced_by(self.sculpt.as_ref())?;
@@ -2567,8 +2679,11 @@ impl Document {
             &self.font_collections,
             self.captions.as_deref(),
         )?;
-        self.assets
-            .referenced_by(&self.layers, self.sculpt.as_ref(), &self.photo_library)?;
+        self.assets.referenced_by(
+            self.picture_layers(),
+            self.sculpt.as_ref(),
+            &self.photo_library,
+        )?;
         self.raw_assets.referenced_by(&self.photo_library)?;
         self.smart_assets.referenced_by(&self.layers)?;
         if !self.assets.within_limits() {
@@ -2619,6 +2734,20 @@ impl Layer {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if self.instance.is_some()
+            && (!matches!(self.kind, Shape::Rectangle)
+                || self.fill != "none"
+                || self.stroke != "none"
+                || self.gradient.is_some()
+                || self.fill_token.is_some()
+                || self.stroke_token.is_some()
+                || self.keyframes.iter().any(|key| key.shape.is_some()))
+        {
+            return Err(
+                "symbol instances support transforms, opacity and timing, without painted geometry"
+                    .into(),
+            );
+        }
         // These character sets make IDs and paint safe to embed in SVG attributes.
         if !valid_layer_id(&self.id) {
             return Err(format!("invalid layer ID {:?}", self.id));

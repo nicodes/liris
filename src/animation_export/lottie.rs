@@ -62,6 +62,11 @@ impl Document {
         write!(output, "{},\"assets\":[", header.trim_end_matches('}')).map_err(write_error)?;
         match mode {
             LottieMode::Vector => {
+                if self.has_symbol_instances() {
+                    return Err(
+                        "Editable Lottie does not support symbol instances; use frames mode".into(),
+                    );
+                }
                 self.require_flattenable_export()?;
                 vector::write_scene(self, options, summary, &mut output, &mut cancelled)?;
             }

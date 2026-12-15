@@ -396,3 +396,6 @@ pub fn tiny_linear_dng() -> Vec<u8> {
     bytes.extend(words(&[1900; 12]));
     bytes
 }
+
+#[allow(dead_code)]
+pub mod idml;

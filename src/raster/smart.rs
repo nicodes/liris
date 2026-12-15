@@ -119,6 +119,7 @@ fn validate_source(document: &Document) -> Result<(), String> {
         || document.audio.is_some()
         || document.docs.is_some()
         || document.sculpt.is_some()
+        || document.material_graph.is_some()
         || document.sketch.is_some()
         || document.publication.is_some()
         || document.captions.is_some()
@@ -465,9 +466,11 @@ impl Document {
         }
         source.install(self);
         self.smart_assets = self.smart_assets.referenced_by(&self.layers)?;
-        self.assets =
-            self.assets
-                .referenced_by(&self.layers, self.sculpt.as_ref(), &self.photo_library)?;
+        self.assets = self.assets.referenced_by(
+            self.picture_layers(),
+            self.sculpt.as_ref(),
+            &self.photo_library,
+        )?;
         Ok(())
     }
 

@@ -415,7 +415,7 @@ impl Geometry {
                         )?
                     }
                 };
-                TexturePlacement::from_pbr(color, planes, name.clone())
+                TexturePlacement::from_pbr(color, planes, name.clone(), 1001)
             } else {
                 let image = base.ok_or("missing GLB base color image")?;
                 TexturePlacement::from_image(apply_base_factor(image, factor)?, name.clone(), 1001)

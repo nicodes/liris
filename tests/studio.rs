@@ -11479,3 +11479,286 @@ fn studio_canvas_story_publication_preview_renders_smart_objects_without_unblock
             .contains("Smart Objects")
     );
 }
+
+#[test]
+fn studio_symbols_revisioned_preview_matches_native_cli_and_undo() {
+    let ws = Workspace::new();
+    ws.new_project("main.json");
+    let studio = ws.serve(&["main.json"]);
+    studio.get("/symbols.js").assert_status(200);
+    studio.get("/symbols").assert_status(400);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"set_timeline","fps":12,"frames":6},
+        {"op":"add_symbol","id":"flag","name":"Flag","width":20,"height":20,"frames":3},
+        {"op":"edit_symbol","id":"flag","changes":[
+            {"op":"create","kind":"rectangle","id":"front","x":1,"y":2,"width":8,"height":10,"fill":"#bb3322"},
+            {"op":"set_key","id":"front","frame":0,"x":1},
+            {"op":"set_key","id":"front","frame":2,"x":12}
+        ]},
+        {"op":"place_symbol","id":"left","symbol":"flag","x":8,"y":3,"offset":2,"playback":"hold"}
+    ]})).assert_status(200);
+    studio.get("/symbols?revision=0").assert_status(409);
+    assert_eq!(
+        studio.get("/symbols?revision=1").json()["symbols"][0]["uses"],
+        1
+    );
+    assert_eq!(
+        studio.get("/symbol?id=flag&revision=1").json()["timeline"]["frames"],
+        3
+    );
+    studio
+        .get("/symbols.svg?revision=0&frame=1")
+        .assert_status(409);
+    let preview = studio.get("/symbols.svg?revision=1&frame=1");
+    preview.assert_status(200);
+    assert!(String::from_utf8_lossy(&preview.body).contains("#bb3322"));
+    let pose = studio.get("/symbols.svg?revision=1&symbol=flag&frame=2");
+    pose.assert_status(200);
+    let cli = ws
+        .liris()
+        .args([
+            "draw",
+            "render-symbol",
+            "main.json",
+            "flag",
+            "-",
+            "--frame",
+            "2",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(pose.body, cli.stdout);
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/symbols?revision=2").json()["symbols"],
+        json!([])
+    );
+    studio
+        .post("/redo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/symbols.svg?revision=3&frame=1").body,
+        preview.body
+    );
+}
+
+#[test]
+fn material_graph_previews_are_read_only_and_optimistic() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--port", "0"]);
+    studio.post("/apply", json!({
+        "revision":0,
+        "changes":[{"op":"edit_material","edit":{"action":"new","name":"Surface sample","preset":"slate","seed":18}}]
+    })).assert_status(200);
+    let state = studio.get("/material-graph.json?revision=1");
+    state.assert_status(200);
+    assert_eq!(state.json()["seed"], 18);
+    assert_eq!(state.json()["ports"]["normal"]["output"], "normal");
+    studio.get("/material-preview.png").assert_status(400);
+    studio
+        .get("/material-preview.png?revision=0")
+        .assert_status(409);
+    studio
+        .get("/material-map.png?revision=1&channel=height&node=grain")
+        .assert_status(400);
+    let height =
+        studio.get("/material-map.png?revision=1&channel=height&width=48&height=32&depth=16");
+    height.assert_status(200);
+    assert_eq!(&height.body[16..26], &[0, 0, 0, 48, 0, 0, 0, 32, 16, 0]);
+    studio
+        .get("/material-preview.png?revision=1&width=128&height=96&size=48")
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+    studio.post("/apply", json!({
+        "revision":1,
+        "changes":[{"op":"edit_material","edit":{"action":"connect","node":"normal","port":"source","source":"color"}}]
+    })).assert_status(422);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    assert!(studio.get("/state").json().get("material_graph").is_none());
+}
+
+#[test]
+fn studio_compositions_expose_pinned_timing_scope_preview_and_history() {
+    let ws = Workspace::new();
+    ws.new_project("main.json");
+    let studio = ws.serve(&["main.json"]);
+    studio.get("/compositions.js").assert_status(200);
+    studio.get("/compositions").assert_status(400);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"set_timeline","fps":12,"frames":8},
+        {"op":"create","kind":"rectangle","id":"shape","x":4,"y":4,"width":20,"height":10,"fill":"#ef6119"},
+        {"op":"set_span","id":"shape","start":2,"end":6},
+        {"op":"precompose","id":"composite","instance":"clip","name":"Cutaway","layers":["shape"]}
+    ]})).assert_status(200);
+    studio.get("/compositions?revision=0").assert_status(409);
+    let listing = studio.get("/compositions?revision=1").json();
+    assert_eq!(listing["compositions"][0]["frames"], 4);
+    assert_eq!(listing["instances"][0]["span"], json!({"start":2,"end":6}));
+    let scope = studio.get("/composition?id=composite&revision=1").json();
+    assert_eq!(scope["layers"][0]["span"], json!({"start":0,"end":4}));
+    let view = studio.get("/symbols.svg?revision=1&symbol=composite&frame=1");
+    view.assert_status(200);
+    let cli = ws
+        .liris()
+        .args([
+            "video",
+            "render-composition",
+            "main.json",
+            "composite",
+            "-",
+            "--frame",
+            "1",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(view.body, cli.stdout);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_composition_instance","id":"clip","source_in":1,"end":5}
+            ]}),
+        )
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/compositions?revision=2").json()["instances"][0]["source_in"],
+        1
+    );
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    let restored = studio.get("/compositions?revision=3").json();
+    assert_eq!(restored["instances"], listing["instances"]);
+}
+
+#[test]
+fn studio_canvas_idml_requires_preflight_review_and_projects_retain_editable_threads() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let source = support::idml::fixture(false, false);
+    let post = |path: &str, bytes: &[u8], media: &str| {
+        studio.raw(&format!(
+            "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nX-Liris-Filename: Leaf.idml\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority,bytes.len(),
+        ),bytes)
+    };
+    let mime = support::idml::MEDIA;
+    post("/inspect-idml", &source, "application/zip").assert_status(400);
+    let inspected = post("/inspect-idml", &source, mime);
+    inspected.assert_status(200);
+    assert_eq!(inspected.json()["report"]["frames"], 2);
+    post("/place-idml?revision=2", &source, mime).assert_status(409);
+    assert!(studio.get("/state").json()["publication"].is_null());
+    post("/place-idml?revision=0", &source, mime).assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["publication"]["story"]["stories"][0]["text"],
+        support::idml::TEXT
+    );
+    studio.get("/idml-info?revision=0").assert_status(409);
+    studio
+        .get("/idml-info?revision=1&allow_loss=true")
+        .assert_status(400);
+    let info = studio.get("/idml-info?revision=1");
+    info.assert_status(200);
+    assert_eq!(info.json()["report"]["pages"], 3);
+    studio.get("/export.idml?revision=0").assert_status(409);
+    let download = studio.get("/export.idml?revision=1");
+    download.assert_status(200);
+    assert!(download.headers.contains(mime));
+    assert!(download.body.starts_with(b"PK\x03\x04"));
+    let reopened = post("/import-idml", &download.body, mime);
+    reopened.assert_status(201);
+    let prefix = reopened.json()["project"]["url"]
+        .as_str()
+        .unwrap()
+        .trim_end_matches('/')
+        .to_owned();
+    let state = studio.get(&format!("{prefix}/state")).json();
+    assert_eq!(
+        state["publication"]["story"]["stories"][0]["text"],
+        support::idml::TEXT
+    );
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    assert!(studio.get("/state").json()["publication"].is_null());
+    studio
+        .post("/redo", json!({"revision":2}))
+        .assert_status(200);
+    studio.post("/apply",json!({"revision":3,"changes":[{"op":"publication","edit":{"action":"set_page","id":"page-1","folio":{"number":42}}}]})).assert_status(200);
+    let info = studio.get("/idml-info?revision=4").json();
+    assert!(!info["report"]["warnings"].as_array().unwrap().is_empty());
+    studio.get("/export.idml?revision=4").assert_status(422);
+    studio
+        .get("/export.idml?revision=4&allow_loss=true")
+        .assert_status(200);
+}
+
+#[test]
+fn studio_sbs_preview_and_edit_are_revision_guarded() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let mut donor = liris::Document::new(64, 32).unwrap();
+    donor.edit(&[json!({"op":"edit_material","edit":{"action":"new","preset":"sbs","name":"Original glaze","seed":42}})]).unwrap();
+    let bytes = donor.material_sbs(false).unwrap();
+    let studio = workspace.serve(&["main.json", "--port", "0"]);
+    let upload = |path: &str| {
+        studio.raw(
+        &format!("POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/xml\r\nContent-Length: {1}\r\n\r\n",studio.authority,bytes.len()),
+        &bytes,
+    )
+    };
+    upload("/preview-material.sbs").assert_status(400);
+    upload("/preview-material.sbs?revision=1").assert_status(409);
+    let checked = upload("/preview-material.sbs?revision=0");
+    checked.assert_status(200);
+    assert_eq!(checked.json()["nodes"], 4);
+    assert!(studio.get("/state").json().get("material_graph").is_none());
+    upload("/import-material.sbs?revision=0").assert_status(200);
+    upload("/import-material.sbs?revision=0").assert_status(409);
+    upload("/import-material.sbs?revision=1").assert_status(422);
+    studio
+        .get("/material-sbs.json?revision=1")
+        .assert_status(200);
+    studio.get("/material.sbs?revision=0").assert_status(409);
+    let exchange = studio.get("/material.sbs?revision=1");
+    exchange.assert_status(200);
+    assert!(
+        exchange
+            .headers
+            .to_ascii_lowercase()
+            .contains("content-type: application/xml")
+    );
+    assert_eq!(
+        liris::MaterialSbsImport::read(&exchange.body)
+            .unwrap()
+            .report()["seed"],
+        42
+    );
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    assert!(studio.get("/state").json().get("material_graph").is_none());
+}

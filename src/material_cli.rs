@@ -1,0 +1,447 @@
+use std::path::Path;
+
+use liris::{
+    Document, EditBatch, MaterialApply, MaterialOutput, MaterialPreview, ProjectEdit, ProjectError,
+    ProjectFile,
+};
+use serde_json::{Value, json};
+
+use crate::{Result, argument, option, write_binary_stdout};
+
+pub(super) const VERBS: &[&str] = &[
+    "new-material",
+    "init-material",
+    "read-material",
+    "set-material",
+    "arrange-material",
+    "add-material-node",
+    "set-material-node",
+    "remove-material-node",
+    "connect-material",
+    "assign-material-output",
+    "material-node-png",
+    "export-material-map",
+    "render-material",
+    "apply-material",
+];
+
+struct Command {
+    positions: &'static [&'static str],
+    options: &'static [(&'static str, &'static str)],
+    action: Option<&'static str>,
+    summary: &'static str,
+}
+
+const GRAPH_OPTIONS: &[(&str, &str)] = &[("name", "text"), ("seed", "integer")];
+const NEW_OPTIONS: &[(&str, &str)] = &[
+    ("name", "text"),
+    ("seed", "integer"),
+    ("preset", "empty|slate|sbs"),
+];
+const NODE_OPTIONS: &[(&str, &str)] = &[
+    ("label", "text"),
+    ("x", "signed-integer"),
+    ("y", "signed-integer"),
+    ("spec", "json"),
+];
+const PNG_OPTIONS: &[(&str, &str)] = &[
+    ("width", "integer"),
+    ("height", "integer"),
+    ("depth", "8|16"),
+];
+
+fn command(verb: &str) -> Option<Command> {
+    let (positions, options, action, summary): (&[_], &[_], _, _) = match verb {
+        "new-material" => (
+            &[],
+            NEW_OPTIONS,
+            None,
+            "Create a fresh project with an empty procedural graph, Slate preset or SBS preset.",
+        ),
+        "init-material" => (
+            &[],
+            NEW_OPTIONS,
+            Some("new"),
+            "Attach one undoable procedural graph to an existing project.",
+        ),
+        "read-material" => (
+            &[],
+            &[],
+            None,
+            "Read the saved graph, typed ports and assigned outputs.",
+        ),
+        "arrange-material" => (
+            &[],
+            &[],
+            Some("arrange"),
+            "Arrange graph nodes from sources to outputs without changing the rendered maps.",
+        ),
+        "set-material" => (
+            &[],
+            GRAPH_OPTIONS,
+            Some("set_graph"),
+            "Edit the graph name or its deterministic global seed.",
+        ),
+        "add-material-node" => (
+            &["node"],
+            NODE_OPTIONS,
+            Some("add_node"),
+            "Add a typed node from a JSON spec. Provide --x and --y or let the graph find a free position.",
+        ),
+        "set-material-node" => (
+            &["node"],
+            NODE_OPTIONS,
+            Some("set_node"),
+            "Edit a node's parameters, label or card position.",
+        ),
+        "remove-material-node" => (
+            &["node"],
+            &[],
+            Some("remove_node"),
+            "Remove a node and all of its incident links and output assignments.",
+        ),
+        "connect-material" => (
+            &["node", "port", "source"],
+            &[],
+            Some("connect"),
+            "Connect a source node to a typed input port. Use - to disconnect.",
+        ),
+        "assign-material-output" => (
+            &["channel", "source"],
+            &[],
+            Some("assign"),
+            "Assign a node to a typed material channel. Use - to clear its assignment.",
+        ),
+        "material-node-png" => (
+            &["node", "output"],
+            PNG_OPTIONS,
+            None,
+            "Bake a selected node as an 8- or 16-bit PNG. Use - for PNG bytes.",
+        ),
+        "export-material-map" => (
+            &["channel", "output"],
+            PNG_OPTIONS,
+            None,
+            "Bake one assigned map as an 8- or 16-bit PNG. Use - for PNG bytes.",
+        ),
+        "render-material" => (
+            &["output"],
+            &[
+                ("width", "integer"),
+                ("height", "integer"),
+                ("size", "integer"),
+                ("yaw", "number"),
+                ("pitch", "number"),
+                ("mesh", "sphere|plane"),
+            ],
+            None,
+            "Render on a UV sphere or plane. Set PNG dimensions with --width and --height (64 to 1024). Use --size for the square input maps (32 to 512).",
+        ),
+        "apply-material" => (
+            &["material", "tile"],
+            &[("size", "integer"), ("replace", "boolean")],
+            None,
+            "Bake the graph into a UV slot in one revision-guarded edit. With --replace true, replace all texture layers, masks and the normal map in that slot.",
+        ),
+        _ => return None,
+    };
+    Some(Command {
+        positions,
+        options,
+        action,
+        summary,
+    })
+}
+
+pub(super) fn help() -> Value {
+    json!({
+        "scope":"One editable procedural graph per project. Map evaluation follows only upstream nodes of the chosen output. Unconnected cards are allowed while drafting.",
+        "outputs":{"base-color":"color","height":"scalar","normal":"normal","roughness":"scalar","metallic":"scalar"},
+        "graph_edit":{"op":"edit_material","edit":{"action":"connect","node":"bump","port":"source","source":"grain"}},
+        "node_specs":[
+            {"kind":"value","value":0.5},
+            {"kind":"color","color":"#336b73"},
+            {"kind":"gradient","axis":"horizontal"},
+            {"kind":"random","limit":1.0},
+            {"kind":"noise","scale":8,"octaves":3,"persistence":0.5,"salt":0},
+            {"kind":"checker","cells":6,"low":0.1,"high":0.9},
+            {"kind":"levels","input_low":0.1,"input_high":0.9,"output_low":0.0,"output_high":1.0,"gamma":1.0},
+            {"kind":"invert"},{"kind":"multiply"},
+            {"kind":"mix","space":"scalar","amount":0.5},
+            {"kind":"ramp","low":"#21343f","high":"#8bacb1","method":"linear"},
+            {"kind":"normal","strength":0.1,"method":"central"}
+        ],
+        "ports":{
+            "levels":["source"],"invert":["source"],"multiply":["a","b"],"mix":["a","b","mask (optional)"],"ramp":["source"],"normal":["source"]
+        },
+        "limits":{"nodes":64,"links":128,"dependency_depth":32,"maximum_map_side":1024,"minimum_preview_size":32,"maximum_preview_size":512},
+        "random":"The graph seed controls independent random pixels between zero and the chosen limit. Random sequences can differ between applications.",
+        "map_encoding":"Base color is sRGB RGB. Surface normals are RGB in tangent-space OpenGL orientation (+Y up). Height, roughness and metallic are linear grayscale. Map export supports 8 or 16 bits per channel.",
+        "preview":"Use read-only PNG requests. An assigned height map can shade the built-in preview if no normal is assigned. The preview uses surface normals and does not displace the mesh.",
+        "application":"Bake base color and linear roughness/metallic into editable texture layers. The normal output uses the Sculpt normal-map slot. For an occupied slot use --replace true to replace all texture layers, masks and the normal map on this tile in one undoable edit. Height is exported separately."
+    })
+}
+
+pub(super) fn describe(verb: &str) -> Option<Value> {
+    let command = command(verb)?;
+    let mut args = vec![argument("project", "project-file", true)];
+    for &name in command.positions {
+        let kind = match name {
+            "output" => "png-file-or-stdout",
+            "channel" => "material-output",
+            "tile" => "integer-udim",
+            "source" => "node-id-or-disconnect",
+            _ => "text",
+        };
+        args.push(argument(name, kind, true));
+    }
+    let mut options = command
+        .options
+        .iter()
+        .map(|&(name, kind)| option(name, kind, verb == "add-material-node" && name == "spec"))
+        .collect::<Vec<_>>();
+    if verb != "new-material" {
+        options.push(option(
+            "if-revision",
+            "nonnegative-integer",
+            verb == "apply-material",
+        ));
+    }
+    let mut syntax = String::from("PROJECT");
+    for name in command.positions {
+        syntax.push(' ');
+        syntax.push_str(&name.to_uppercase());
+    }
+    for flag in &options {
+        let name = flag["name"].as_str().expect("named material option");
+        let kind = flag["type"].as_str().expect("typed material option");
+        if flag["required"] == true {
+            syntax.push_str(&format!(" {name} {kind}"));
+        } else {
+            syntax.push_str(&format!(" [{name} {kind}]"));
+        }
+    }
+    let arguments = match verb {
+        "new-material" => "basalt.json --preset slate --seed 27",
+        "init-material" => "mesh.json --preset slate --seed 27 --if-revision 0",
+        "read-material" => "basalt.json",
+        "set-material" => "basalt.json --seed 71",
+        "arrange-material" => "basalt.json --if-revision 3",
+        "add-material-node" => {
+            "basalt.json tint --spec '{\"kind\":\"color\",\"color\":\"#286981\"}'"
+        }
+        "set-material-node" => "basalt.json grain --label 'River stone'",
+        "remove-material-node" => "basalt.json rough",
+        "connect-material" => "basalt.json normal source grain",
+        "assign-material-output" => "basalt.json roughness grain",
+        "material-node-png" => "basalt.json grain grain.png --width 256 --height 128",
+        "export-material-map" => {
+            "basalt.json roughness basalt-roughness.png --width 512 --height 512 --depth 16"
+        }
+        "render-material" => "basalt.json slate.png --mesh sphere --size 256",
+        "apply-material" => "mesh.json plate 1001 --size 128 --if-revision 1",
+        _ => return None,
+    };
+    let example = format!("liris sculpt {verb} {arguments}");
+    Some(
+        json!({"verb":verb,"syntax":syntax,"behavior":command.summary,"arguments":args,"options":options,"examples":[example],"material":help()}),
+    )
+}
+
+pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<Option<Value>> {
+    let command = command(verb).ok_or("unknown material command")?;
+    if args.len() < command.positions.len() {
+        return Err(format!(
+            "Missing arguments. Run liris sculpt describe {verb}"
+        ));
+    }
+    let (positionals, flags) = args.split_at(command.positions.len());
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected one value for each material option".into());
+    }
+    let mut values = json!({});
+    let mut revision = None;
+    for pair in flags.chunks_exact(2) {
+        let name = pair[0]
+            .strip_prefix("--")
+            .ok_or("expected a named material option")?;
+        let input = &pair[1];
+        if verb != "new-material" && name == "if-revision" && revision.is_none() {
+            revision = Some(input.parse::<u64>().map_err(|_| "invalid revision")?);
+            continue;
+        }
+        if values.get(name).is_some() {
+            return Err(format!("repeated option --{name}"));
+        }
+        let kind = command
+            .options
+            .iter()
+            .find(|&&(option, _)| option == name)
+            .map(|&(_, kind)| kind)
+            .ok_or_else(|| format!("unknown option --{name}"))?;
+        values[name] = match kind {
+            "integer" => json!(
+                input
+                    .parse::<u32>()
+                    .map_err(|_| format!("--{name} expects a nonnegative integer"))?
+            ),
+            "signed-integer" => json!(
+                input
+                    .parse::<i32>()
+                    .map_err(|_| format!("--{name} expects an integer"))?
+            ),
+            "number" => json!(crate::finite_number(input, name)?),
+            "boolean" => json!(
+                input
+                    .parse::<bool>()
+                    .map_err(|_| format!("--{name} expects true or false"))?
+            ),
+            "json" => serde_json::from_str(input)
+                .map_err(|error| format!("invalid node spec: {error}"))?,
+            _ => json!(input),
+        };
+    }
+
+    if verb == "new-material" {
+        let mut doc = Document::new(960, 540)?;
+        doc.edit(&[mutation("new", positionals, values)?])?;
+        let saved = project.create(doc).map_err(|error| error.to_string())?;
+        return Ok(Some(json!({"revision":saved.revision,"action":verb})));
+    }
+    if let Some(action) = command.action {
+        let batch = EditBatch::try_from(vec![mutation(action, positionals, values)?])
+            .map_err(|error| error.to_string())?;
+        let saved = project
+            .update(revision, ProjectEdit::Batch(batch))
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(json!({"revision":saved.revision,"action":verb})));
+    }
+    if verb == "apply-material" {
+        let revision = revision.ok_or("apply-material requires --if-revision N")?;
+        values["material"] = json!(positionals[0]);
+        values["tile"] = json!(
+            positionals[1]
+                .parse::<u32>()
+                .map_err(|_| "expected a numeric UDIM tile")?
+        );
+        if values.get("size").is_none() {
+            values["size"] = json!(256);
+        }
+        let options: MaterialApply =
+            serde_json::from_value(values).map_err(|error| error.to_string())?;
+        let saved = project
+            .update(Some(revision), ProjectEdit::ApplyMaterial(options))
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(json!({"revision":saved.revision,"action":verb})));
+    }
+
+    let snapshot = project.read().map_err(|error| error.to_string())?;
+    if revision.is_some_and(|required| required != snapshot.revision) {
+        return Err(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    if verb == "read-material" {
+        let mut state = snapshot.document.material_graph_state()?;
+        state["revision"] = json!(snapshot.revision);
+        return Ok(Some(state));
+    }
+    let target = positionals.last().expect("image command has a target");
+    if target != "-"
+        && !Path::new(target)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    {
+        return Err("material image output requires a .png destination or - for stdout".into());
+    }
+    let dimension = |key: &str| values[key].as_u64().unwrap_or(256) as u32;
+    let depth = || {
+        let value = values["depth"].as_str().unwrap_or("8");
+        if value == "8" {
+            Ok(8)
+        } else if value == "16" {
+            Ok(16)
+        } else {
+            Err("material PNG depth must be 8 or 16 bits")
+        }
+    };
+    let bytes = match verb {
+        "render-material" => snapshot.document.material_preview_png(
+            &serde_json::from_value::<MaterialPreview>(values)
+                .map_err(|error| error.to_string())?,
+        )?,
+        "export-material-map" => snapshot.document.material_map_png(
+            MaterialOutput::parse(&positionals[0])?,
+            dimension("width"),
+            dimension("height"),
+            depth()?,
+        )?,
+        "material-node-png" => snapshot.document.material_node_png(
+            &positionals[0],
+            dimension("width"),
+            dimension("height"),
+            depth()?,
+        )?,
+        _ => unreachable!("registered image command"),
+    };
+    if target == "-" {
+        return write_binary_stdout(&bytes);
+    }
+    snapshot
+        .write_material_png(Path::new(target), &bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":target,"bytes":bytes.len()}),
+    ))
+}
+
+fn mutation(action: &str, args: &[String], mut options: Value) -> Result<Value> {
+    if matches!(action, "set_graph" | "set_node")
+        && options.as_object().is_some_and(|fields| fields.is_empty())
+    {
+        return Err("give at least one field to edit".into());
+    }
+    options["action"] = json!(action);
+    match action {
+        "new" => {
+            if options.get("name").is_none() {
+                options["name"] = json!(match options["preset"].as_str() {
+                    Some("slate") => "Weathered slate",
+                    Some("sbs") => "Mineral glaze",
+                    _ => "Untitled material",
+                });
+            }
+        }
+        "add_node" | "set_node" => {
+            options["id"] = json!(args[0]);
+            let [x, y] = ["x", "y"].map(|name| options.as_object_mut().unwrap().remove(name));
+            match (x, y) {
+                (Some(x), Some(y)) => options["at"] = json!([x, y]),
+                (None, None) => {}
+                _ => return Err("give both --x and --y to position a material node".into()),
+            }
+            if action == "add_node" {
+                if options.get("spec").is_none() {
+                    return Err("add-material-node requires --spec JSON".into());
+                }
+                if options.get("label").is_none() {
+                    options["label"] = json!(args[0]);
+                }
+            }
+        }
+        "remove_node" => options["id"] = json!(args[0]),
+        "connect" => {
+            options["node"] = json!(args[0]);
+            options["port"] = json!(args[1]);
+            options["source"] = json!((args[2] != "-").then_some(&args[2]));
+        }
+        "assign" => {
+            options["output"] = json!(MaterialOutput::parse(&args[0])?);
+            options["source"] = json!((args[1] != "-").then_some(&args[1]));
+        }
+        _ => {}
+    }
+    Ok(json!({"op":"edit_material","edit":options}))
+}

@@ -2847,3 +2847,55 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #story-review-box{border:1px solid var(--line);border-radius:6px;padding:8px;justify-items:start}
 #publication-proof-form .story-proof-check{display:flex;flex:1 0 100%;align-items:center;gap:5px}
 #story-proof-warning{flex:1 0 100%}
+#sheet[data-symbol-overlay] #art > [data-symbol-base] { opacity: 0 }
+#symbols-stage-overlay { pointer-events: none }
+#symbol-library { width: min(44rem, calc(100vw - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto }
+#symbol-library form { display: grid; gap: .65rem; margin-block: .65rem }
+#symbol-library form[hidden] { display: none }
+#symbol-library label { display: grid; min-width: 0; gap: .3rem }
+#symbol-library input:not([type="checkbox"]), #symbol-library select {
+  min-width: 0; width: 100%; box-sizing: border-box;
+  padding: .3rem .45rem; border: 1px solid #383846; border-radius: .35rem; background: #161720
+}
+#symbol-library :is(input,select,button):focus-visible { outline: 2px solid #a58ae8; outline-offset: 1px }
+#symbol-library #symbols-preview { display: block; width: 100%; height: min(23vh, 12rem); object-fit: contain; background: #f3eff7; border-radius: .4rem }
+#symbol-library .symbol-check, #symbol-library .symbol-time { display: flex; align-items: center; gap: .5rem }
+#symbol-library .symbol-time { margin-block: .5rem }
+#symbol-library input[type="range"] { flex: 1; min-width: 2rem }
+#symbol-library details { padding: .35rem 0; border-top: 1px solid #383846 }
+.symbol-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem }
+.symbol-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .45rem }
+.symbol-actions label { flex: 1 1 9rem }
+.symbol-footer { justify-content: end; margin-top: .75rem }
+
+#composition-dialog { width: min(44rem, calc(100vw - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto }
+#composition-dialog form { display: grid; gap: .65rem; margin-block: .65rem }
+#composition-dialog form[hidden], #composition-dialog .symbol-actions[hidden] { display: none }
+#composition-dialog label { display: grid; min-width: 0; gap: .3rem }
+#composition-dialog input:not([type="checkbox"]), #composition-dialog select {
+  min-width: 0; width: 100%; box-sizing: border-box; padding: .3rem .45rem;
+  border: 1px solid #383846; border-radius: .35rem; background: #161720
+}
+#composition-dialog :is(input,select,button):focus-visible { outline: 2px solid #a58ae8; outline-offset: 1px }
+#composition-dialog legend { padding-inline: .3rem }
+#composition-stage-layers { display: grid; gap: .3rem; max-height: 10.5rem; overflow: auto }
+#composition-stage-layers label, #composition-dialog .symbol-time { display: flex; align-items: center; gap: .45rem }
+#composition-dialog .symbol-time { margin-block: .5rem }
+#composition-dialog input[type="range"] { flex: 1; min-width: 2rem }
+#composition-preview { display: block; width: 100%; height: min(23vh, 12rem); object-fit: contain; background: #f3eff7; border-radius: .4rem }
+#composition-dialog details { padding: .35rem 0; border-top: 1px solid #383846 }
+#composition-source-range { margin: 0; color: var(--muted) }
+
+#idml-dialog{width:min(490px,calc(100% - 20px));max-height:calc(100dvh - 20px);overflow:auto;padding:clamp(12px,4vw,24px)}
+#idml-dialog form{display:grid;gap:12px}
+#idml-dialog h2,#idml-dialog h3,#idml-dialog p{margin:0;overflow-wrap:anywhere}
+#idml-dialog label:not([hidden]){display:flex;gap:8px;align-items:baseline}
+#idml-dialog input[type=file]{display:block;width:100%;min-width:0;margin-top:5px}
+#idml-dialog #idml-file-label:not([hidden]){display:block}
+#idml-report:not([hidden]){display:grid;gap:9px;padding:12px;border:1px solid var(--line);border-radius:8px}
+#idml-warnings{margin:0;padding-inline-start:20px;overflow-wrap:anywhere}
+#idml-warnings li+li{margin-top:6px}
+#idml-error{color:#ffc1cd}
+#idml-status:empty{display:none}
+#idml-dialog footer{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+#idml-dialog footer button{min-height:35px;padding-inline:9px}
