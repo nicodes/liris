@@ -2,6 +2,7 @@ mod aaf_cli;
 mod arrange_cli;
 mod audio_cli;
 mod canvas;
+mod compound_cli;
 mod docs_cli;
 mod fonts_cli;
 mod jpeg_cli;
@@ -9,6 +10,7 @@ mod material_cli;
 mod material_sbs_cli;
 mod pdf_cli;
 mod photo;
+mod report_cli;
 mod sculpt_cli;
 mod sketch_cli;
 mod sketch_dxf_cli;
@@ -234,10 +236,16 @@ fn stroke_style_help() -> Value {
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Docs
-        && let Some(value) = pdf_cli::describe(verb)
+        && let Some(value) = pdf_cli::describe(verb).or_else(|| report_cli::describe(verb))
     {
         return Ok(value);
     }
+    if workspace == Workspace::Draw
+        && let Some(description) = compound_cli::describe(verb)
+    {
+        return Ok(description);
+    }
+
     if workspace == Workspace::Canvas
         && let Some(description) = canvas::publication::describe(verb)
     {
@@ -253,6 +261,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if matches!(workspace, Workspace::Audio | Workspace::Video)
         && let Some(description) = aaf_cli::describe(workspace.name(), verb)
+    {
+        return Ok(description);
+    }
+    if workspace == Workspace::Video
+        && let Some(description) = video::multicam::describe(verb)
     {
         return Ok(description);
     }
@@ -3165,6 +3178,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "split_placement",
                 "remove_placement",
                 "add_paragraph",
+                "edit_report",
                 "set_paragraph",
                 "format_text",
                 "move_paragraph",
@@ -3224,6 +3238,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             }
             description["batch_example"] =
                 serde_json::from_str::<Value>(batch_example(workspace)).unwrap();
+            if workspace == Workspace::Docs {
+                description["report"] = report_cli::help();
+            }
         }
         _ => {}
     }
@@ -3332,6 +3349,7 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
         .iter()
         .copied()
         .chain(canvas::publication::verbs().filter(|_| workspace == Workspace::Canvas))
+        .chain(compound_cli::verbs().filter(|_| workspace == Workspace::Draw))
         .map(|verb| {
             (
                 verb.into(),
@@ -3424,6 +3442,7 @@ fn help(workspace: Workspace) -> Value {
         help["group_options"] = json!(
             "Use liris draw inspect for layer or group data and liris draw bounds for document-space geometry. A clip mask is a direct child layer of the group. Selection remains on layers."
         );
+        help["compounds"] = compound_cli::help();
         help["combine_options"] = json!(
             "Use liris draw combine to apply a Boolean operation to two top-level layers. Use liris draw describe combine for modes and a batch example."
         );
@@ -3467,6 +3486,7 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Docs {
         help["slides"] = docs_cli::slide_help();
         help["pdf"] = pdf_cli::help();
+        help["report"] = report_cli::help();
         help["slide_export"] = docs_cli::slide_export_help();
         help["slide_render"] = docs_cli::slide_render_help();
         help["slide_import"] = docs_cli::slide_import_help();
@@ -4420,6 +4440,8 @@ fn run() -> Result<Option<Value>> {
         }
         [verb, ..]
             if !(workspace.verbs().contains(&verb.as_str())
+                || workspace == Workspace::Draw
+                    && compound_cli::verbs().any(|value| value == verb)
                 || workspace == Workspace::Canvas
                     && canvas::publication::verbs().any(|value| value == verb)) =>
         {
@@ -4435,6 +4457,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Canvas && fonts_cli::VERBS.contains(&input[0].as_str()) {
         return fonts_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Docs && report_cli::VERBS.contains(&input[0].as_str()) {
+        return report_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Docs && pdf_cli::VERBS.contains(&input[0].as_str()) {
         return pdf_cli::run(&input[0], &input[1..]);
@@ -4467,11 +4492,17 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Audio && audio::instruments::VERBS.contains(&op.as_str()) {
         return audio::instruments::run(&op, &project, &input);
     }
+    if workspace == Workspace::Video && video::multicam::VERBS.contains(&op.as_str()) {
+        return video::multicam::run(&op, &project, &input);
+    }
     if workspace == Workspace::Sculpt && material_cli::VERBS.contains(&op.as_str()) {
         return material_cli::run(&op, &project, &input);
     }
     if workspace == Workspace::Sculpt && sketch_cli::handles(&op) {
         return sketch_cli::run(&op, &project, &input);
+    }
+    if workspace == Workspace::Draw && compound_cli::verbs().any(|verb| verb == op) {
+        return compound_cli::run(&op, &project, &input);
     }
     if workspace == Workspace::Canvas && canvas::publication::verbs().any(|verb| verb == op) {
         return canvas::publication::run(&project, &op, &input);

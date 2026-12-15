@@ -15,7 +15,7 @@ use crate::{bounded_output::LimitedOutput, pdf_file::File};
 
 mod search;
 
-use search::Search;
+pub(in crate::docs) use search::Search;
 
 pub const PDF_MAX_BYTES: usize = 32 * 1024 * 1024;
 
@@ -379,7 +379,7 @@ fn rgb(out: &mut impl Write, color: Color) -> io::Result<()> {
     )
 }
 
-fn draw_path(out: &mut impl Write, path: &Path) -> io::Result<()> {
+pub(in crate::docs) fn draw_path(out: &mut impl Write, path: &Path) -> io::Result<()> {
     let mut previous = Point::default();
     let mut first = Point::default();
     for segment in path.segments() {

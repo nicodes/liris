@@ -315,6 +315,7 @@ impl Document {
         format: MergeFormat,
     ) -> Result<Vec<u8>, String> {
         let docs = self.docs()?;
+        docs.require_legacy_doc()?;
         let records = Records::read(docs, sheet)?;
         let rows = merge_rows(
             &records,

@@ -1,0 +1,198 @@
+use serde_json::json;
+
+use super::*;
+
+fn report(changes: &[serde_json::Value]) -> Document {
+    let mut doc = Document::new_docs().unwrap();
+    doc.edit(changes).unwrap();
+    doc
+}
+
+fn edit(kind: &str, data: serde_json::Value) -> serde_json::Value {
+    let mut data = data.as_object().unwrap().clone();
+    data.insert("kind".into(), json!(kind));
+    json!({"op":"edit_report","edit":data})
+}
+
+fn locate(doc: &Document, reference: &str) -> (String, usize) {
+    let read = doc.read_report(None).unwrap();
+    let resolved = &read.references[reference];
+    (resolved.text.clone(), resolved.physical)
+}
+
+fn table(rows: usize) -> serde_json::Value {
+    let mut data = vec![vec!["Station".to_owned(), "Snow depth".to_owned()]];
+    data.extend((1..=rows).map(|index| vec![format!("Station {index}"), "80 cm".into()]));
+    edit(
+        "set-table",
+        json!({"id":"samples","table":{
+            "after":"intro","caption":"Sampling locations","row_height":24,"header":true,"rows":data,
+        }}),
+    )
+}
+
+#[test]
+fn report_reflows_rows_and_dynamic_cross_references() {
+    let mut doc = report(&[
+        json!({"op":"add_paragraph","id":"intro","text":"Field notes from Méribel."}),
+        json!({"op":"add_paragraph","id":"method","text":"Survey methods","style":"heading-2","after":"intro"}),
+        edit(
+            "set-paper",
+            json!({"paper":{"width":360,"height":300,"margin":30}}),
+        ),
+        edit(
+            "set-section",
+            json!({"id":"main","section":{"header":"Winter field notes","footer":"Series · {page}"}}),
+        ),
+        edit(
+            "set-section",
+            json!({"id":"appendix","section":{"start":"method","header":"Appendix","numbering":"upper-roman"}}),
+        ),
+        edit(
+            "set-reference",
+            json!({"id":"method-page","reference":{"paragraph":"intro","target":"method","format":"page","prefix":" See page ","suffix":"."}}),
+        ),
+        edit(
+            "set-reference",
+            json!({"id":"method-title","reference":{"paragraph":"intro","target":"method","format":"text","prefix":" Title: ","suffix":"."}}),
+        ),
+        edit(
+            "set-reference",
+            json!({"id":"samples-number","reference":{"paragraph":"intro","target":"samples","table":true,"format":"number","prefix":" Table "}}),
+        ),
+        table(6),
+    ]);
+    assert_eq!(locate(&doc, "method-page"), (" See page II.".into(), 2));
+    assert_eq!(
+        locate(&doc, "method-title"),
+        (" Title: Survey methods.".into(), 2)
+    );
+    doc.edit(&[
+        table(17),
+        json!({"op":"set_paragraph","id":"method","text":"Collection methods"}),
+        json!({"op":"format_text","id":"intro","start":17,"end":24,"italic":true,"bold":true}),
+    ])
+    .unwrap();
+    assert_eq!(
+        locate(&doc, "method-title").0,
+        " Title: Collection methods."
+    );
+    let read = doc.read_report(None).unwrap();
+    let target = read.references["method-page"].physical;
+    assert!(target > 2);
+    assert_eq!(
+        locate(&doc, "method-page").0,
+        format!(" See page {}.", read.pages[target - 1].label)
+    );
+    let mut seen = Vec::new();
+    for (index, page) in read.pages.iter().enumerate().take(target - 1) {
+        assert_eq!(page.header, "Winter field notes");
+        let page = doc.read_report(Some(index + 1)).unwrap().page.unwrap();
+        let rows = page
+            .blocks
+            .iter()
+            .filter(|block| block.kind == "table-row")
+            .collect::<Vec<_>>();
+        assert_eq!(rows[0].row, Some(1));
+        assert_eq!(rows[0].repeated, index > 0);
+        assert!(rows.len() > 1);
+        for row in rows.iter().skip(1) {
+            assert!(row.y + row.height <= 270.001);
+            seen.push(row.row.unwrap());
+        }
+    }
+    assert_eq!(seen, (2..=18).collect::<Vec<_>>());
+    assert_eq!(read.pages[target - 1].header, "Appendix");
+    doc.edit(&[edit(
+        "set-section",
+        json!({"id":"appendix","section":{"start":"method","header":"Appendix","start_number":7}}),
+    )])
+    .unwrap();
+    assert_eq!(locate(&doc, "method-page"), (" See page 7.".into(), target));
+    assert!(
+        doc.edit(&[json!({"op":"remove_paragraph","id":"method"})])
+            .is_err()
+    );
+    assert_eq!(locate(&doc, "method-page"), (" See page 7.".into(), target));
+    assert!(doc.render_report_page(1).unwrap().contains("Méribel"));
+    assert!(doc.export_report_pdf().unwrap().starts_with(b"%PDF-1.7"));
+    assert!(doc.export_docx().unwrap_err().contains("export-report"));
+    assert!(doc.export_md().unwrap_err().contains("export-report"));
+    assert!(doc.export_txt().unwrap_err().contains("export-report"));
+}
+
+#[test]
+fn report_validates_layout_limits_and_tracks_section_movement() {
+    let mut doc = report(&[
+        json!({"op":"add_paragraph","id":"intro","text":"Entry"}),
+        json!({"op":"add_paragraph","id":"first","text":"First","after":"intro"}),
+        json!({"op":"add_paragraph","id":"second","text":"Second","after":"first"}),
+        edit(
+            "set-paper",
+            json!({"paper":{"width":240,"height":200,"margin":30}}),
+        ),
+        edit(
+            "set-section",
+            json!({"id":"one","section":{"start":"first","header":"First section"}}),
+        ),
+        edit(
+            "set-section",
+            json!({"id":"two","section":{"start":"second","header":"Second section"}}),
+        ),
+    ]);
+    let read = || doc.read_report(None).unwrap();
+    assert_eq!(
+        read()
+            .pages
+            .iter()
+            .map(|page| page.section.as_str())
+            .collect::<Vec<_>>(),
+        ["main", "one", "two"]
+    );
+    doc.edit(&[json!({"op":"move_paragraph","id":"second","index":1})])
+        .unwrap();
+    assert_eq!(
+        doc.read_report(None)
+            .unwrap()
+            .pages
+            .iter()
+            .map(|page| page.section.as_str())
+            .collect::<Vec<_>>(),
+        ["main", "two", "one"]
+    );
+    assert!(
+        doc.edit(&[edit(
+            "set-section",
+            json!({"id":"overlap","section":{"start":"second"}})
+        )])
+        .is_err()
+    );
+    assert!(
+        doc.edit(&[edit(
+            "set-style",
+            json!({"id":"invalid","style":{"name":"Bad","color":"#broken"}})
+        )])
+        .is_err()
+    );
+    doc.edit(&[edit("set-table", json!({"id":"wide","table":{"after":"intro","header":true,"row_height":120,"rows":[["Station"],["Large row"]]}}))]).unwrap();
+    assert!(doc.read_report(None).unwrap_err().contains("taller than"));
+    assert!(doc.export_report_pdf().unwrap_err().contains("taller than"));
+    doc.edit(&[edit("remove-table", json!({"id":"wide"}))])
+        .unwrap();
+    assert!(doc.render_report_page(0).is_err());
+    assert!(doc.render_report_page(3).is_ok());
+}
+
+#[test]
+fn legacy_docs_preserve_existing_plain_text_export() {
+    let doc = report(&[json!({"op":"add_paragraph","id":"safety","text":"Before reports."})]);
+    assert_eq!(doc.export_txt().unwrap(), "Before reports.");
+    assert!(doc.export_docx().is_ok());
+    assert!(doc.read_report(None).is_err());
+    assert!(
+        !doc.inspect()["docs"]
+            .as_object()
+            .unwrap()
+            .contains_key("report")
+    );
+}

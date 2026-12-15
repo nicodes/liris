@@ -62,6 +62,7 @@ impl Document {
         write!(output, "{},\"assets\":[", header.trim_end_matches('}')).map_err(write_error)?;
         match mode {
             LottieMode::Vector => {
+                self.require_no_multicam_exchange()?;
                 if self.has_symbol_instances() {
                     return Err(
                         "Editable Lottie does not support symbol instances; use frames mode".into(),

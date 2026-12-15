@@ -420,6 +420,13 @@ pub(super) fn help() -> Value {
         "scope":crate::video::link_help()
     });
     help["timeline_edits"]["shape_key"] = crate::video::shape_key_help();
+    help["report_routes"] = json!({
+        "edit":"POST [PROJECT_PREFIX]/apply",
+        "inspection":"GET [PROJECT_PREFIX]/report?revision=N[&page=N]",
+        "preview":"GET [PROJECT_PREFIX]/report-page.svg?revision=N&page=N",
+        "export":"GET [PROJECT_PREFIX]/report.pdf?revision=N",
+        "scope":crate::report_cli::help()
+    });
     help["pdf_routes"] = json!({
         "edit":"POST [PROJECT_PREFIX]/apply",
         "preview":"GET [PROJECT_PREFIX]/pdf-page.svg?revision=N&page=ID",
@@ -503,6 +510,12 @@ pub(super) fn help() -> Value {
         "envelope":"4-byte little-endian JSON length, UTF-8 JSON {options,aaf_bytes,media:[{id,bytes}]}, AAF bytes, then media bytes in manifest order",
         "maximum_aaf_bytes":liris::AAF_MAX_BYTES,
         "maximum_media_bytes":liris::AAF_MAX_MEDIA_BYTES
+    });
+    help["multicam"] = json!({
+        "read":"GET [PROJECT_PREFIX]/state",
+        "preview":"GET [PROJECT_PREFIX]/multicam.png?revision=N&frame=N[&angle=SOURCE_LAYER_ID]",
+        "edits":"POST [PROJECT_PREFIX]/apply with edit_multicam",
+        "supports":crate::video::multicam::describe("create-multicam"),
     });
     help["photo_development"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-development",
@@ -668,6 +681,7 @@ pub(super) fn help() -> Value {
     help["publication"] = crate::canvas::publication::help();
     help["publication_stories"] = crate::canvas::stories::help();
     help["publication_tables"] = crate::canvas::tables::help();
+    help["draw_compounds"] = crate::compound_cli::help();
     help["canvas_components"] = crate::canvas::component_cli::help();
     help["publication_idml"] = crate::canvas::idml::help();
     help["publication_idml_routes"] = json!({
@@ -885,6 +899,9 @@ impl Studio {
                 | "export.txt"
                 | "export.md"
                 | "export.docx"
+                | "report"
+                | "report-page.svg"
+                | "report.pdf"
                 | "pdf-pages"
                 | "pdf-form"
                 | "pdf-search"
@@ -951,6 +968,48 @@ impl Studio {
                     data,
                     &export_filename(&info.filename, None, "-redacted.pdf"),
                 )
+            }
+            "report" | "report-page.svg" | "report.pdf" => {
+                let (revision, mut fields) = revision_query_fields(query, "Report request")?;
+                let page = fields
+                    .remove("page")
+                    .map(|value| value.parse::<usize>())
+                    .transpose()
+                    .map_err(|_| ApiError::invalid("Expected a one-based report page"))?;
+                if !fields.is_empty() || (endpoint == "report.pdf" && page.is_some()) {
+                    return Err(ApiError::invalid("Unexpected report query fields"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let document = &snapshot.document;
+                match endpoint {
+                    "report" => {
+                        let report = document.read_report(page).map_err(render_error)?;
+                        let mut data = serde_json::to_value(report).expect("validated report data");
+                        data["revision"] = json!(revision);
+                        Ok(json_reply(StatusCode::OK, data))
+                    }
+                    "report-page.svg" => {
+                        let page = page
+                            .ok_or_else(|| ApiError::invalid("Expected a one-based report page"))?;
+                        let svg = document.render_report_page(page).map_err(render_error)?;
+                        Ok(response(StatusCode::OK, SVG, svg))
+                    }
+                    _ => {
+                        let bytes = document.export_report_pdf().map_err(render_error)?;
+                        attachment(
+                            "application/pdf",
+                            bytes,
+                            &export_filename(&info.filename, None, "-report.pdf"),
+                        )
+                    }
+                }
             }
             "pdf-pages" | "pdf-form" | "pdf-search" | "pdf-page.svg" | "pdf-export.pdf" => {
                 let (revision, mut fields) = revision_query_fields(query, "PDF request")?;
@@ -1385,10 +1444,15 @@ impl Studio {
                 )
             }
             "export.svg" => {
-                let board = requested_board(query)?;
+                let (board, revision) = svg_export_options(query)?;
                 let snapshot = ProjectFile::new(path)
                     .read()
                     .map_err(ApiError::unavailable)?;
+                if revision.is_some_and(|revision| revision != snapshot.revision) {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
                 let document = &snapshot.document;
                 let (svg, filename) = if let Some(board) = board {
                     require_export_board(document, &board)?;
@@ -1399,7 +1463,14 @@ impl Studio {
                 } else {
                     (document.svg(), info.filename)
                 };
-                attachment(SVG, svg.map_err(ApiError::unavailable)?, &filename)
+                let mut reply = attachment(SVG, svg.map_err(ApiError::unavailable)?, &filename)?;
+                if document.has_draw_compounds() {
+                    reply.headers_mut().insert(
+                        "x-liris-export-note",
+                        HeaderValue::from_static("live-compounds-flattened"),
+                    );
+                }
+                Ok(reply)
             }
             _ => unreachable!(),
         }
@@ -2343,6 +2414,34 @@ impl Studio {
             _slot: slot,
         });
         Ok(response(StatusCode::OK, media, body))
+    }
+
+    fn multicam_preview(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        frame: u32,
+        angle: Option<&str>,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (_, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = snapshot
+            .document
+            .multicam_png(frame, angle)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody {
+            bytes: bytes.as_ref().clone(),
+            _slot: slot,
+        });
+        Ok(response(StatusCode::OK, PNG, body))
     }
 
     fn export_beat(
@@ -4745,6 +4844,20 @@ fn delimited_query(query: Option<&str>) -> ApiResult<(u64, Option<String>)> {
     Ok((revision.ok_or_else(invalid)?, sheet))
 }
 
+fn svg_export_options(query: Option<&str>) -> ApiResult<(Option<Cow<'_, str>>, Option<u64>)> {
+    if !query.is_some_and(|value| value.split('&').any(|term| term.starts_with("revision="))) {
+        return Ok((requested_board(query)?, None));
+    }
+    let (revision, mut fields) = revision_query_fields(query, "SVG export")?;
+    let board = fields.remove("board");
+    if !fields.is_empty() || board.as_ref().is_some_and(|id| !Artboard::is_valid_id(id)) {
+        return Err(ApiError::invalid(
+            "SVG export accepts revision and a valid board ID",
+        ));
+    }
+    Ok((board.map(Cow::Owned), Some(revision)))
+}
+
 fn requested_board(query: Option<&str>) -> ApiResult<Option<Cow<'_, str>>> {
     let Some(query) = query else { return Ok(None) };
     let value = query
@@ -5372,6 +5485,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/penpot.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/compounds.js" => (
+            include_bytes!("../studio/compounds.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/components.js" => (
             include_bytes!("../studio/components.js"),
             "text/javascript; charset=utf-8",
@@ -5396,8 +5513,16 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/stencil.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/docs-report.js" => (
+            include_bytes!("../studio/docs-report.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/pdf-editor.js" => (
             include_bytes!("../studio/pdf-editor.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/multicam.js" => (
+            include_bytes!("../studio/multicam.js"),
             "text/javascript; charset=utf-8",
         ),
         "/cad.js" => (
@@ -6258,6 +6383,39 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 };
                 return blocking(move || studio.bounce_audio(project.as_deref(), bounce, slot))
                     .await;
+            }
+            if endpoint == "multicam.png" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Multicam preview")?;
+                let frame = fields
+                    .remove("frame")
+                    .ok_or_else(|| ApiError::invalid("Provide a multicam frame"))?;
+                let frame = crate::video::frame_number(&frame).map_err(ApiError::invalid)?;
+                let angle = fields.remove("angle");
+                if !fields.is_empty()
+                    || angle
+                        .as_deref()
+                        .is_some_and(|value| !Artboard::is_valid_id(value))
+                {
+                    return Err(ApiError::invalid("Unexpected multicam preview arguments"));
+                }
+                let project = project.map(str::to_owned);
+                let slot = timeout(IO_TIMEOUT, Arc::clone(&studio.asset_reads).acquire_owned())
+                    .await
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is serving other assets. Try again.")
+                    })?
+                    .map_err(ApiError::unavailable)?;
+                return blocking(move || {
+                    studio.multicam_preview(
+                        project.as_deref(),
+                        revision,
+                        frame,
+                        angle.as_deref(),
+                        slot,
+                    )
+                })
+                .await;
             }
             if matches!(endpoint, "smart.json" | "smart-project.json") {
                 let (revision, id) = smart_query(parts.uri.query())?;

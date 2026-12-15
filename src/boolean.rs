@@ -2,7 +2,7 @@ use serde::Deserialize;
 
 use super::{Document, Layer, Matrix, PathData, Shape, valid_layer_id};
 
-mod geometry;
+pub(super) mod geometry;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]

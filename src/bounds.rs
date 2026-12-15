@@ -77,6 +77,12 @@ pub(super) fn node_extent(
         Node::Group(index) => {
             let group = &document.groups[index];
             let world = parent.compose(group.transform)?;
+            if let Some(result) = document.compound_result(&group.id)
+                && let Node::Layer(index) = hierarchy.nodes[result]
+                && document.layers[index].visible
+            {
+                return layer_extent(&document.layers[index], world);
+            }
             if let Some(frame) = &group.frame {
                 return frame.extent(world);
             }

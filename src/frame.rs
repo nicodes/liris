@@ -159,6 +159,7 @@ impl Change {
         matches!(
             self,
             Self::Component { .. }
+                | Self::Compound { .. }
                 | Self::SetFrame(_)
                 | Self::ClearFrame { .. }
                 | Self::SetFrameItem(_)

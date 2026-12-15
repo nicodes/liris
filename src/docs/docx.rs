@@ -38,6 +38,7 @@ impl Document {
     /// Writes a standalone DOCX package containing text and paragraph styles.
     pub fn export_docx(&self) -> Result<Vec<u8>, String> {
         let docs = self.docs()?;
+        docs.require_legacy_doc()?;
         if docs.review.changes.is_empty()
             && docs
                 .review

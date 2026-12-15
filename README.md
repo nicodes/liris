@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8e8e0e7258b997a41de8942aeafad20f35a0cfaf0c6dd1ffe95a50c91af91892 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6f344fe4800d6ed79567710c494cdb6e34ed823738209261fdff266b09f521ae -->
 
 # Liris
 
@@ -360,6 +360,30 @@ liris draw export badge.json badge.svg
 The command replaces two unlocked, visible top-level layers with a selected, editable path. Undo restores both inputs. Paint order determines which layer is in front regardless of argument order. Use `union`, `intersect` or `exclude` to keep front paint. Use `subtract` to cut the front shape from the back and keep back paint. Use `reverse-subtract` to cut the back shape from the front and keep front paint.
 
 Each path input can have up to 128 commands and 64 KiB of path data. A combination can have up to 16,384 edges after splitting at intersections. The resulting path can have up to 4,096 commands and 512 KiB of data. Unfilled paths must close their contours. Empty results, unsupported stroke transforms and geometry too small at the working precision return an error without saving the change.
+
+## Keep a compound editable in Draw
+
+Select **Layers**, choose several shapes and use **Compound or split**. Their layer order determines the operation. You can also open **Projects → Compounds and Pathfinder** to edit the mode of an individual member. Select **Edit member** for geometry and path points.
+
+Here the circular cutout stays editable while you move it. The exported SVG contains the visible path. The last two commands turn the compound into a path and undo that change.
+
+```sh
+liris draw new guild.json --width 288 --height 160
+liris draw create guild.json rectangle back --x 24 --y 24 --width 124 --height 96 --fill '#18465c'
+liris draw create guild.json ellipse cut --x 80 --y 18 --width 68 --height 68 --fill '#ef9456'
+liris draw create guild.json rectangle front --x 134 --y 48 --width 130 --height 86 --fill '#ac5138'
+liris draw make-compound guild.json emblem back cut front --mode add
+liris draw set-compound-mode guild.json emblem cut --mode subtract
+liris draw move guild.json cut --x 72 --y 29
+liris draw read-compounds guild.json
+liris draw export guild.json emblem.svg
+liris draw expand-compound guild.json emblem --if-revision 6
+liris draw undo guild.json --if-revision 7
+```
+
+Choose `add`, `subtract`, `intersect` or `exclude`. Use `move-compound-member` to change the stacking order or `release-compound` to restore the individual shapes. The project retains the live members. SVG and bitmap exports show their current result.
+
+For independent pieces, start with ordinary overlapping shapes. Use `divide-shapes` to split at intersections and keep strokes, `trim-shapes` to keep the visible fill of each shape or `crop-shapes` to cut the lower shapes with the top shape. Each takes a project, a new result ID and the source IDs. Undo reverses the whole operation.
 
 ## Frame artwork in Canvas
 
@@ -1705,6 +1729,30 @@ liris video preview-edit review.json '{"op":"set_span","id":"reprise","start":2,
 
 Each preview reports the saved revision, the before and after ranges, the signed frame shift for keys in `layers[].key_shift` and any linked sound changes. The requested range must fit the timeline and available footage. A trim keeps at least one frame. If a key would move outside the timeline or a linked clip is locked, the edit fails.
 
+### Switch cameras without cutting the recorder
+
+Choose **Multicam** in Video. Set a frame range, choose timed picture layers and enter the source frame that lines up with the program start for each angle. Select a continuous recorder clip already in the mix. Choose a frame and click a camera to insert or replace a cut. The sources stay in the project. Removing the program restores them.
+
+This example uses the earlier silent movie twice with different offsets to demonstrate synchronization. The second angle starts four source frames ahead. One grade applies only from frame 6 through frame 14.
+
+```sh
+liris video new switch.json --width 144 --height 96
+liris video set-timeline switch.json --fps 12 --frames 24
+liris video place-mov switch.json day silent.mov --silent
+liris video place-mov switch.json night silent.mov --silent
+liris audio place switch.json recorder scene.wav --start 0
+liris video create-multicam switch.json program --start 0 --end 20 --angle day:0 --angle night:4 --audio recorder
+liris video switch-angle switch.json 6 night --if-revision 5
+liris video switch-angle switch.json 15 day --if-revision 6
+liris video set-multicam-grade switch.json --frame 6 --exposure -0.6 --contrast 10 --saturation 70
+liris video read-multicam switch.json
+liris video render switch.json program.mov --from 0 --to 19 --audio auto
+```
+
+The program end is exclusive. A movie export includes its last requested frame. Use `set-multicam-angle` to correct sync and `set-multicam-grade --angle` or `--frame` to grade a whole camera or one cut. Offsets must cover every active frame of the angle. When the project changes, review the new revision before saving.
+
+A centered mono recording starts at −3 dB per channel. For a unity-gain dual-mono copy of a recording at its original level, use `liris audio set-clip switch.json recorder --gain-db 3`. Check the combined level if other clips play at the same time. Export a rendered movie to carry the cuts and grades. Editable OTIO, FCPXML and vector Lottie exchange do not carry a live multicamera program.
+
 ### Bring in selected AAF tracks
 
 Choose **Projects → Import AAF** in Video or Audio. Pick a composition, select the tracks you need and provide the indicated files for linked media. The inspector lists unsupported cuts by track. Choose a new project or place the tracks in the current timeline. After a concurrent edit, review the updated revision before placing.
@@ -2395,6 +2443,34 @@ liris docs export notice.json accepted.txt
 A paragraph can have one pending proposal for its text, style or inline formatting. Use `accept-change` or `reject-change` with the proposal ID or `--all`. The accepted text supplies plain text, Markdown and mail merge. DOCX keeps supported changes by one author per paragraph and anchored comments with replies and resolution. Import assigns new IDs. Comment ranges count Unicode scalar values from zero and exclude the end. When an edit overlaps a range, the thread can detach. Detached threads keep their quotes in the local project and are omitted from DOCX.
 
 The export filename selects TXT, Markdown (`.md`), DOCX, CSV, TSV or XLSX. Use `--format` for standard output.
+
+### Lay out a report for print
+
+In Docs, open **Report** on a saved text document. Set the page dimensions and margin in points. Define a text style and assign it to one or more paragraphs. A named section starts on a new page. A header or footer can contain `{page}` to show the current logical label.
+
+This example puts the route notes on the second physical page and restarts numbering there at 7. The body reference updates as edits move its target.
+
+```sh
+liris docs new trip.json
+liris docs add-paragraph trip.json title --text 'Along the river'
+liris docs add-paragraph trip.json entry --text 'Distances in miles.' --after title
+liris docs add-paragraph trip.json notes --text 'Route notes' --after entry
+liris docs start-report trip.json --width 360 --height 300 --margin 36
+liris docs set-report-style trip.json lead --name 'Field heading' --font serif --size 23 --leading 29 --color '#204752'
+liris docs apply-report-style trip.json title --style lead
+liris docs apply-report-style trip.json notes --style lead
+liris docs set-report-section trip.json main --header 'RIVER WALK' --footer 'Field notes    /    {page}'
+liris docs set-report-section trip.json end --start notes --header 'APPENDIX' --footer 'Routes    /    {page}' --start-number 7
+liris docs set-report-table trip.json walks --after entry --rows '[["Stop","Miles"],["Marsh","2.8"],["Cove","4.1"]]' --header true
+liris docs set-report-reference trip.json guide --paragraph entry --target notes --format page --prefix ' Routes on page ' --suffix '.'
+liris docs read-report trip.json --page 2
+liris docs render-report-page trip.json river.svg --page 1
+liris docs export-report trip.json river.pdf
+```
+
+`read-report --page` takes a one-based physical page. Check `references` for the resolved text, physical target and logical label. You can reference paragraph text, a table caption, a table number or a page. The table header can repeat on later pages. The row height is a minimum, and a whole row must fit on a page.
+
+The report uses left-to-right text and bundled fonts. Check the preview for supported glyphs. Use the PDF for the complete paginated result or `render-report-page` for an SVG of one page. The native project keeps the editable styles, paragraph anchors, sections and references.
 
 ### Exchange a DOCX file
 

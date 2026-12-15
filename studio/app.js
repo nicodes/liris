@@ -26,7 +26,7 @@ function title(layer) {
 }
 const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
 let project, importing = false
-let canvasComponentsPanel, canvasPenpotPanel
+let canvasComponentsPanel, canvasPenpotPanel, drawCompoundPanel
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolStudio, compositionEditor
 let stateTag = null, stateReadEpoch = 0
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
@@ -89,6 +89,7 @@ function changeView(nextMode, nextId, method) {
     prototypeDownload = null
     prototypeDownloadMessage = null
   }
+  if (mode==='draw' && nextMode!=='draw') drawCompoundPanel?.leave()
   if (mode==='canvas' && nextMode!=='canvas') {
     canvasComponentsPanel?.leave()
     canvasPenpotPanel?.leave()
@@ -237,6 +238,7 @@ function indexScene() {
   lockedNodes = new Set()
   function visit(id, parentMatrix) {
     const group = groups.get(id), node = group || layers.get(id)
+
     const world = parentMatrix.multiply(new DOMMatrix(node.transform || undefined))
     worldMatrices.set(id, world)
     let locked = itemLocked(node)
@@ -366,6 +368,7 @@ function mount() {
       <div class="project-actions">
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
+        <button type="button" data-action="draw-compounds-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Compounds and Pathfinder…</button>
         <button type="button" data-action="canvas-components-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Components…</button>
         <button type="button" data-action="penpot-open" aria-haspopup="dialog" hidden>${icon('folder-open')}Open Penpot as project…</button>
         <button type="button" data-action="penpot-place" aria-haspopup="dialog" hidden>${icon('plus')}Add Penpot design or library…</button>
@@ -674,6 +677,7 @@ function mount() {
     ${audioStage()}
     ${docsStage()}
     ${PdfEditor.markup()}
+    ${DocsReport.markup()}
     ${sculptStage()}
     ${Drafting.markup()}
     ${SculptMaterials.markup()}
@@ -687,7 +691,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${canvasPenpotMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${canvasPenpotMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -726,6 +730,37 @@ function mount() {
   setupPublication()
   setupTextWrap()
   setupPublicationTables()
+  drawCompoundPanel=setupDrawCompounds({
+    ready:()=>mode==='draw'&&!busy&&!drag&&!pen,
+    revision:()=>doc?.revision,
+    picks:()=>[...groupPicks],
+    validate:validateCompoundPicks,
+    records:drawCompoundRecords,
+    current:()=>drawCompoundEntry(focusedGroup || doc.selection)?.[0],
+    member:()=>drawCompoundSource(doc.selection) ? doc.selection : '',
+    apply:(change,revision,error)=>apply([{op:'compound',edit:change}],revision,error),
+    uniqueId:uniqueLayerId,
+    focus:focusControl,
+    beforeOpen:()=>{const menu=$('#project-menu'); if(menu.matches(':popover-open'))menu.hidePopover()},
+    restoreFocus:()=>focusControl($('[data-action="draw-compounds-open"]'))||focusControl($('.project-name')),
+    editMember:id=>{
+      tab='design'
+      setInspectorOpen(true)
+      focusLeaf(id)
+    },
+    created:id=>{
+      grouping=false
+      groupPicks.clear()
+      focusGroup(id)
+    },
+    focusSelection:()=>{
+      focusedGroup=null
+      tab='design'
+      panels()
+      draw()
+      focusInspector()
+    },
+  })
   canvasComponentsPanel=setupCanvasComponents({
     data:()=>doc?.components,
     revision:()=>doc?.revision,
@@ -800,6 +835,16 @@ function mount() {
     download: saveDownload,
     isCurrent: (revision, active) => downloadIsCurrent(revision, () => active() && mode === 'docs'),
   })
+  DocsReport.mount({
+    snapshot: () => doc,
+    prefix: () => projectPrefix,
+    request, commit: apply,
+    history: (action, revision, report) => edit(action, undefined, revision, report),
+    reload: reloadState,
+    download: saveDownload,
+    filename: () => (project.filename || 'document').replace(/\.[^.]+$/u, '') + '-report.pdf',
+    isCurrent: (revision, active) => downloadIsCurrent(revision, () => active() && mode === 'docs'),
+  })
   setupDocsReview()
   setupSheetAttachment()
   setupSheetExport()
@@ -871,6 +916,7 @@ function mount() {
   setupMoviePlacement()
   setupVideoLanes()
   setupVideoCaptions()
+  MulticamStudio.bind()
   setupSymbolStudio()
   setupCompositionEditor()
   setupOnionPreview()
@@ -934,6 +980,49 @@ function closedPath(d) {
   return closed()
 }
 
+function drawCompoundEntry(id) {
+  return Object.entries(doc?.compounds || {}).find(([key, entry]) =>
+    key === id || entry.result === id || entry.sources === id || Object.hasOwn(entry.modes,id))
+}
+
+function drawCompoundSource(id) {
+  const entry = drawCompoundEntry(id)?.[1]
+  return Boolean(entry && Object.hasOwn(entry.modes,id))
+}
+
+function drawCompoundRecords() {
+  return Object.entries(doc?.compounds || {}).map(([id, entry]) => ({
+    id, name:nodeTitle(groups.get(id)), empty:!layers.get(entry.result)?.visible,
+    members:(groups.get(entry.sources)?.members || []).map(member=>{
+      const layer=layers.get(member)
+      return {id:member,name:title(layer),mode:entry.modes[member],visible:layer.visible,locked:itemLocked(layer)}
+    })
+  }))
+}
+
+function validateCompoundPicks(ids) {
+  const picked = new Set(ids)
+  const parent = parents.get(ids[0])
+  const family = (parent ? groups.get(parent)?.members : roots) || []
+  const ordered = family.filter(id=>picked.has(id)).map(id=>layers.get(id)).filter(Boolean)
+  const rows = ordered.map(layer=>({id:layer.id,name:title(layer)}))
+  if (ids.length < 2 || ids.length > 8) return {rows,problem:'Select two to eight sibling vector layers.'}
+  if (ordered.length !== ids.length) return {rows,problem:'Choose layers that share the same parent.'}
+  if (parent && (groups.get(parent)?.clip || groups.get(parent)?.frame)) return {rows,problem:'Choose layers outside clipping groups and auto-layout frames.'}
+  if (ordered.some(layer=>drawCompoundEntry(layer.id)||layer.kind==='raster'||layer.typography||layer.gradient
+      ||layer.instance||layer.span||layer.keyframes?.length||!layer.visible||!layer.opacity||itemLocked(layer))) {
+    return {rows,problem:'Choose visible, unlocked static vector layers with solid paint outside other compounds.'}
+  }
+  return {rows}
+}
+
+function activeDrawGroup() {
+  if (focusedGroup) return focusedGroup
+  if (mode!=='draw') return undefined
+  const target = drawCompoundEntry(doc.selection)
+  return target && target[1].result === doc.selection ? target[0] : undefined
+}
+
 function booleanOperands() {
   if (groupPicks.size !== 2) return {problem: 'Select exactly two shapes to combine them.'}
   const members = doc.layers.filter(layer => groupPicks.has(layer.id))
@@ -972,6 +1061,9 @@ const supportsArrange = () => mode === 'draw' || mode === 'canvas'
 function groupTools() {
   const problem = groupingProblem()
   const canGroup = mode !== 'canvas'
+  const drawTools = mode==='draw' && grouping && groupPicks.size>1
+    ? `<button type="button" data-action="draw-compounds-open" aria-haspopup="dialog">Compound or split…</button>` : ''
+
   const operands = mode === 'draw' && grouping && groupPicks.size === 2 ? booleanOperands() : null
   const count = groupPicks.size
   const hint = !count ? 'Choose layers or groups from the list.'
@@ -981,7 +1073,7 @@ function groupTools() {
     <button type="button" data-action="group-mode" aria-pressed="${grouping}">${icon('layers-3')}${grouping ? 'Done' : 'Select multiple'}</button>
     ${grouping ? `${canGroup ? `<button type="button" data-action="group-create" title="${escape(problem || 'Group selected items')}" ${problem ? 'disabled' : ''}>Group</button>` : ''}
       ${mode === 'canvas' ? `<button type="button" id="canvas-frame-create" data-action="canvas-frame-create" title="${escape(problem || 'Arrange selected items in a frame')}" ${problem ? 'disabled' : ''}>Create frame</button>` : ''}
-      ${supportsArrange() ? `<button type="button" data-action="arrange-open" aria-haspopup="dialog" ${count ? '' : 'disabled'}>Arrange…</button>` : ''}
+      ${supportsArrange() ? `<button type="button" data-action="arrange-open" aria-haspopup="dialog" ${count ? '' : 'disabled'}>Arrange…</button>` : ''}${drawTools}
       <p class="muted" role="status">${escape(hint)}</p>` : ''}
   </div>${operands ? booleanTools(operands) : ''}`
 }
@@ -1143,9 +1235,11 @@ function list() {
   if (!layerRoots.length) return '<p class="empty-layers">No layers yet. Draw a shape or a path to get started.</p>'
   function row(id, depth = 0) {
     const group = groups.get(id), node = group || layers.get(id)
+    const compound = mode==='draw' ? drawCompoundEntry(id)?.[1] : undefined
+    const compoundRoot = group && compound?.sources === group.members[0]
     const label = escape(nodeTitle(node)), tooltip = `${label} · ID ${escape(id)}`
     const layer = !group && node
-    const active = id === (focusedGroup || selected()?.id)
+    const active = id === (activeDrawGroup() || selected()?.id)
     const mask = groups.get(parents.get(id))?.clip === id
     const on = groupPicks.has(id)
     const primary = grouping
@@ -1156,10 +1250,10 @@ function list() {
       ${group ? button('collapse-group:' + id, expanded ? 'chevron-down' : 'chevron-right', `${expanded ? 'Collapse' : 'Expand'} ${label}`)
         .replace('<button ', `<button aria-expanded="${expanded}" `) : ''}
       <button type="button" class="pick" ${primary} ${mode === 'video' && group ? 'disabled' : ''} title="${tooltip}">${icon(grouping ? (on ? 'check' : 'square') : group ? 'folder-open' : mask ? 'scan' : glyph(node))}
-        <span>${label}</span>${mask ? '<small class="mask-badge">Mask</small>' : node.typography ? '<small class="mask-badge">Text</small>' : ''}</button>
+        <span>${label}</span>${compoundRoot ? '<small class="mask-badge">Compound</small>' : mask ? '<small class="mask-badge">Mask</small>' : node.typography ? '<small class="mask-badge">Text</small>' : ''}</button>
       ${layer && mode !== 'video' ? toggle(layer, 'locked') + toggle(layer, 'visible') : ''}
       ${layer && mode === 'video' && doc.timeline && onionEnabled ? onionLayerButton(layer) : ''}
-    </div>${expanded ? group.members.slice().reverse().map(child => row(child, depth + 1)).join('') : ''}`
+    </div>${expanded ? ((compoundRoot ? groups.get(compound.sources)?.members : group.members) || []).slice().reverse().map(child => row(child, depth + 1)).join('') : ''}`
   }
   return `<div class="layerlist">${layerRoots.slice().reverse().map(id => row(id)).join('')}</div>`
 }
@@ -1940,6 +2034,13 @@ function showCanvasFrameSizing() {
 }
 
 function groupProperties(group) {
+  const compound = mode==='draw' && Object.hasOwn(doc.compounds || {},group.id) ? doc.compounds[group.id] : null
+  if (compound) return `<div class="block group-inspector">
+    <h3 tabindex="-1">${escape(nodeTitle(group))}</h3>
+    <p class="muted">${Object.keys(compound.modes).length} editable source layers.${layers.get(compound.result)?.visible ? '' : ' The result is empty.'}</p>
+    <button type="button" data-action="draw-compounds-open:${group.id}" aria-haspopup="dialog">Edit compound…</button>
+  </div>${nodeAppearance(group)}${affineEditor(group,true)}`
+
   const locked = lockedNodes.has(group.id)
   const masks = group.members.filter(id => layers.has(id) && layers.get(id).kind !== 'raster')
   return `<div class="block group-inspector"><h3 tabindex="-1" title="${escape(nodeTitle(group))}">${escape(nodeTitle(group))}</h3>
@@ -4107,6 +4208,7 @@ function syncWorkspace() {
   $('.export-actions > [data-board-export]').hidden = photo || video || audio || docs || sculpt
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   $('#project-menu [data-action="place-smart"]').hidden = !photo
+  $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
   for (const action of ['penpot-open','penpot-place','penpot-export']) {
     $(`[data-action="${action}"]`).hidden = mode !== 'canvas'
   }
@@ -7016,6 +7118,13 @@ function boardInspector(board) {
     </section>`
 }
 
+function svgExportURL(board) {
+  const options = new URLSearchParams()
+  if (doc.artboards) options.set('board', board.id)
+  options.set('revision', doc.revision)
+  return projectPrefix + '/export.svg?' + options
+}
+
 function syncBoard() {
   const board = activeBoard()
   const select = $('#active-board')
@@ -7027,12 +7136,13 @@ function syncBoard() {
   select.value = board.id
   $('#board-switcher').hidden = mode === 'sculpt' || mode === 'docs' || mode === 'audio' || mode === 'draw' && !doc.artboards
   $('#editor').classList.toggle('board-scoped', Boolean(doc.artboards))
-  const suffix = doc.artboards ? '?board=' + encodeURIComponent(board.id) : ''
+  const exportURL = svgExportURL(board)
   const filename = doc.artboards ? project.filename.replace(/\.svg$/i, '') + '-' + board.id + '.svg' : project.filename
   for (const link of document.querySelectorAll('[data-board-export]')) {
-    link.href = projectPrefix + '/export.svg' + suffix
+    link.href = exportURL
     link.download = filename
-    link.title = doc.artboards ? `Download ${board.name} as SVG` : 'Download SVG'
+    link.title = doc.compounds ? 'Download the visible compound paths as SVG'
+      : doc.artboards ? `Download ${board.name} as SVG` : 'Download SVG'
   }
   syncLayeredPhotoButtons()
   const label = doc.artboards || mode === 'canvas' ? board.name : project.name
@@ -7567,7 +7677,10 @@ function videoTransport() {
       <div id="video-span-track" role="img"><span></span></div>
     </div>
     ${videoLanesPanel()}
-    <div class="video-composition-tools"><button type="button" id="composition-open" aria-haspopup="dialog" hidden>Compositions</button></div>
+    <div class="video-composition-tools">
+      <button type="button" id="composition-open" aria-haspopup="dialog" hidden>Compositions</button>
+      <button type="button" id="multicam-open" aria-haspopup="dialog" hidden>Multicam</button>
+    </div>
     ${videoCaptionControls()}
     <div class="video-rail">
       ${onionMarkerTrack()}
@@ -8984,8 +9097,12 @@ function makeRoomForSequenceFrame(size) {
   return false
 }
 
+function videoFrameAssetPath(asset) {
+  return asset?.startsWith(projectPrefix + '/multicam.png?') ? asset : pngAssetPath(asset)
+}
+
 function prefetchSequenceAsset(asset) {
-  const path = pngAssetPath(asset)
+  const path = videoFrameAssetPath(asset)
   if (!path || sequencePending.size >= 4 || sequenceCache.has(asset) || sequencePending.has(asset)
     || sequenceAttempts.get(asset) === videoFrame) return
   if (sequenceAttempts.size >= 256) sequenceAttempts.delete(sequenceAttempts.keys().next().value)
@@ -9022,6 +9139,15 @@ function prefetchSequenceAsset(asset) {
 }
 
 function sequenceRasterFrame(layer) {
+  if (layer.id === doc.multicam?.id && layer.visible) {
+    const asset = MulticamStudio.frameAsset(videoFrame)
+    if (!asset) return {...layer, visible:false}
+    sequenceWanted.add(asset)
+    prefetchSequenceAsset(asset)
+    prefetchSequenceAsset(MulticamStudio.frameAsset(videoFrame + 1))
+    prefetchSequenceAsset(MulticamStudio.frameAsset(videoFrame + 2))
+    return {...layer, sequenceAsset:asset}
+  }
   const sequence = layer.raster?.sequence
   if (!sequence || !layer.visible) return layer
   const index = videoFrame - sequence.start
@@ -9683,6 +9809,7 @@ function setupVideoCaptions() {
 }
 
 function updateVideoTransport() {
+  MulticamStudio.sync()
   const timeline = doc.timeline
   const end = (timeline?.frames || 1) - 1
   for (const id of ['video-frame', 'video-scrub']) {
@@ -21331,6 +21458,7 @@ function docsStage() {
       <button type="button" data-action="docs-view:document" aria-pressed="true">${icon('file-text')}Document</button>
       <button type="button" data-action="docs-view:sheets" aria-pressed="false">${icon('grid-2x2')}Sheets</button>
       <button type="button" data-action="docs-view:slides" aria-pressed="false">${icon('monitor')}Slides</button>
+      <button type="button" id="report-open" aria-haspopup="dialog">${icon('file-text')}Report</button>
       <button type="button" id="pdf-open" aria-haspopup="dialog">${icon('file-text')}PDF pages</button>
       <span class="spacer"></span>
       <div id="sheet-file-tools" hidden>
@@ -24490,6 +24618,7 @@ function setupStudioKeyboard() {
 
 function panels() {
   AafStudio.sync()
+  MulticamStudio.sync()
   symbolStudio?.sync()
   compositionEditor?.sync()
   $('[data-action="idml-place"]').hidden = mode !== 'canvas' || Boolean(doc.publication)
@@ -24600,7 +24729,7 @@ function panels() {
     <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Layers</button>
   </div>` + (tab === 'layers' ? layerControls() + (mode === 'photo' ? photoTools() : '') + groupTools() + list()
     : (mode === 'photo' ? `<div class="mobile photo-mobile">${photoTools()}</div>` : '')
-      + (focusedGroup ? groupProperties(groups.get(focusedGroup)) : properties(displayedLayer())))
+      + (activeDrawGroup() ? groupProperties(groups.get(activeDrawGroup())) : properties(displayedLayer())))
   }
   const nextFill = right.querySelector('[data-gradient-form]')
   if (nextFill && nextFill.dataset.gradientForm === previousFill?.dataset.gradientForm) {
@@ -24712,7 +24841,7 @@ function artwork(layer, attributes = {}, dashBudget) {
       && cached?.sequenced && cached.node.isConnected
     if (hold) sequenceAwaiting.add(requested)
     const asset = hold ? cached.asset : requested
-    const nativeHref = pngAssetPath(asset)
+    const nativeHref = videoFrameAssetPath(asset)
     const reuse = cached?.asset === asset && (cached.href === nativeHref || cached.href === prefetched?.url)
     const href = hold || reuse ? cached.href : prefetched?.url || nativeHref
     if (!cached || cached.asset !== asset || cached.href !== href) {
@@ -25161,7 +25290,7 @@ function drawPathOverlay() {
   }
   const selectedLayer = displayedLayer()
   const pointEditing = tool === 'direct' && selectedLayer?.kind === 'path' && !selectedLayer.typography
-    && (selectedLayer.visible || groups.get(parents.get(selectedLayer.id))?.clip === selectedLayer.id)
+    && (selectedLayer.visible || drawCompoundSource(selectedLayer.id) || groups.get(parents.get(selectedLayer.id))?.clip === selectedLayer.id)
   hints.hidden = tool !== 'pen' && tool !== 'direct'
   if (!hints.hidden) hints.textContent = tool === 'pen'
     ? 'Click to add anchors · Drag to curve · Enter to finish · Esc to cancel'
@@ -25303,7 +25432,18 @@ function draw() {
     }
   }
   const mask = layer && groups.get(parents.get(layer.id))?.clip === layer.id
-  const target = targets.get(focusedGroup || layer?.id)
+  const compoundMember = mode==='draw' && layer && drawCompoundSource(layer.id)
+  const selectionGroup = activeDrawGroup()
+  if (compoundMember && !selectionGroup) {
+    const guide = artwork(layer,{fill:'none',stroke:'#ab8bff',opacity:1,'stroke-width':1.5,
+      'stroke-dasharray':'4 3','vector-effect':'non-scaling-stroke','pointer-events':'stroke'})
+    const transform = activeWorldMatrix(layer.id)
+    const reveal = svgEl('g',{transform:svgMatrix(matrixValues(transform)),'aria-hidden':'true','data-compound-source-outline':''})
+    reveal.append(guide)
+    art.append(reveal)
+    targets.set(layer.id,guide)
+  }
+  const target = targets.get(selectionGroup || layer?.id)
   if (mask && target) {
     const outline = artwork(layer, {fill: 'none', stroke: '#ab8bff', opacity: 1,
       'stroke-width': 1.5, 'stroke-dasharray': '4 3', 'vector-effect': 'non-scaling-stroke'})
@@ -25313,24 +25453,24 @@ function draw() {
     reveal.append(outline)
     art.append(reveal)
   }
-  box.hidden = mode === 'canvas' || mode === 'video' || grouping && supportsArrange() || !bounds || (!focusedGroup && !layer?.visible && !mask) || tool === 'pen'
+  box.hidden = mode === 'canvas' || mode === 'video' || grouping && supportsArrange() || !bounds || (!selectionGroup && !layer?.visible && !mask && !compoundMember) || tool === 'pen'
     || tool === 'text' || (tool === 'direct' && layer?.kind === 'path' && !layer.typography) || (!target && !drag?.creating)
   selectionFrame = null
   if (!box.hidden) {
     let geometry = layer ? [layer.x, layer.y, layer.width, layer.height] : [0, 0, 0, 0]
     const world = layer && activeWorldMatrix(layer.id)
-    if (focusedGroup) {
-      const groupBounds = selectionBounds(focusedGroup, targets, art)
+    if (selectionGroup) {
+      const groupBounds = selectionBounds(selectionGroup, targets, art)
       if (groupBounds) geometry = groupBounds
       else box.hidden = true
-    } else if (target && (mask || world && !world.isIdentity || !project.demo && layer?.kind === 'path')) {
+    } else if (target && (mask || compoundMember || world && !world.isIdentity || !project.demo && layer?.kind === 'path')) {
       geometry = geometryBounds(layer, target, art)
     }
     const [x, y, boxWidth, boxHeight] = geometry
     if (x + boxWidth < board.x || x > board.x + width || y + boxHeight < board.y || y > board.y + height) box.hidden = true
     Object.assign(box.style, {left: (x - board.x) / width * 100 + '%', top: (y - board.y) / height * 100 + '%',
       width: boxWidth / width * 100 + '%', height: boxHeight / height * 100 + '%'})
-    const id = focusedGroup || layer?.id
+    const id = selectionGroup || layer?.id
     const locked = lockedNodes.has(id)
     box.classList.toggle('locked', locked)
     const showHandles = id && !box.hidden && !locked && tool === 'select' && !grouping
@@ -26052,8 +26192,7 @@ function syncLayeredPhotoButtons() {
   for (const link of document.querySelectorAll('[data-board-export]')) {
     link.toggleAttribute('data-smart-export-blocked', smart)
     if (smart) link.removeAttribute('href')
-    else if (!link.hasAttribute('href')) link.href = projectPrefix + '/export.svg'
-      + (doc.artboards ? '?board=' + encodeURIComponent(activeBoard().id) : '')
+    else if (!link.hasAttribute('href')) link.href = svgExportURL(activeBoard())
   }
   for (const {key, projectOnly} of photoFormats) {
     if (projectOnly) $('#photo-export-' + key).disabled = smart || Boolean(layeredPhotoDownload) || key === 'ora' && masked
@@ -26273,6 +26412,7 @@ function update(next) {
   syncPublicationTable()
   canvasComponentsPanel?.sync()
   canvasPenpotPanel?.sync()
+  drawCompoundPanel?.sync()
 }
 
 function connection(label, offline = false) {
@@ -27080,6 +27220,20 @@ function changeZoom(factor) {
 }
 
 document.addEventListener('click', async event => {
+  const svgLink = event.target.closest('a[data-board-export][href]')
+  if (svgLink && doc?.compounds) {
+    event.preventDefault()
+    const revision = doc.revision, board = activeBoard().id, workspace = mode
+    try {
+      const response = await fetch(svgLink.href)
+      if (!response.ok) await jsonReply(response)
+      const svg = await response.blob()
+      if (!await downloadIsCurrent(revision,()=>activeBoard().id===board&&mode===workspace)) return
+      saveDownload(svg,svgLink.download)
+      say('SVG downloaded with the current compound paths. The project retains editable members.')
+    } catch (error) { say(error.message,true) }
+    return
+  }
   const control = event.target.closest('[data-action]')
   if (!control || !doc) return
   const [action, value] = control.dataset.action.split(':')
@@ -27229,6 +27383,7 @@ document.addEventListener('click', async event => {
   else if (action.startsWith('canvas-frame-item-')) canvasFrameItemAction(action)
   else if (['canvas-frame-clear','canvas-frame-discard','canvas-frame-review'].includes(action)) canvasFrameAction(action)
   else if (action === 'group-create') createGroup()
+  else if (action === 'draw-compounds-open') drawCompoundPanel?.open(control,value)
   else if (action === 'boolean') combineShapes(value, control.closest('aside'))
   else if (action === 'collapse-group') {
     if (collapsed.has(value)) collapsed.delete(value)
@@ -27602,10 +27757,17 @@ document.addEventListener('pointerdown', event => {
   const shape = event.target.closest('[data-layer], [data-mask-stroke]')
   const id = hit ? doc.selection : shape?.dataset.layer || shape?.dataset.maskStroke
   const layer = doc.layers.find(layer => layer.id === id)
+  const compound = mode==='draw' && layer && !hit ? drawCompoundEntry(layer.id) : null
+  const compoundRoot = compound && compound[1].result === id ? compound[0] : null
+  if (compoundRoot && !grouping && (tool==='select' || tool==='direct')) {
+    focusGroup(compoundRoot)
+    return
+  }
   if (grouping && supportsArrange() && tool === 'select') {
     if (layer) {
-      if (groupPicks.has(layer.id)) groupPicks.delete(layer.id)
-      else groupPicks.add(layer.id)
+      const pick = compoundRoot || layer.id
+      if (groupPicks.has(pick)) groupPicks.delete(pick)
+      else groupPicks.add(pick)
       booleanError = ''
       panels()
       draw()

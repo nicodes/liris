@@ -8,7 +8,7 @@ use crate::docs::slides::render::TextLine;
 use crate::pdf_file::File;
 
 #[derive(Default)]
-pub(super) struct Search {
+pub(in crate::docs) struct Search {
     codes: HashMap<char, (usize, u8)>,
     fonts: Vec<Font>,
 }
@@ -19,7 +19,7 @@ struct Font {
 }
 
 impl Search {
-    pub(super) fn line(
+    pub(in crate::docs) fn line(
         &mut self,
         file: &mut File,
         out: &mut impl Write,
@@ -70,7 +70,7 @@ impl Search {
         out.write_all(b"> Tj ET EMC\n")
     }
 
-    pub(super) fn finish(self, file: &mut File) -> io::Result<()> {
+    pub(in crate::docs) fn finish(self, file: &mut File) -> io::Result<()> {
         if self.fonts.is_empty() {
             return Ok(());
         }

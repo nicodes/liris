@@ -23569,3 +23569,568 @@ fn aaf_cli_selects_one_track_and_reopens_with_exact_clip_ranges() {
     assert_eq!(restored["audio"], state["audio"]);
     assert_eq!(restored["tracks"], state["tracks"]);
 }
+
+#[test]
+fn docs_report_cli_describes_guards_persists_and_exports_pdf() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    let help = docs(&["help"]);
+    for verb in [
+        "start-report",
+        "read-report",
+        "render-report-page",
+        "export-report",
+        "set-report-style",
+        "apply-report-style",
+        "remove-report-style",
+        "set-report-section",
+        "remove-report-section",
+        "set-report-table",
+        "remove-report-table",
+        "set-report-reference",
+        "remove-report-reference",
+    ] {
+        let description = docs(&["describe", verb]);
+        assert_eq!(description, docs(&[verb, "--help"]));
+        assert_eq!(description["syntax"], help["commands"][verb]);
+        assert!(
+            description["examples"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("liris docs {verb} ")))
+        );
+    }
+    docs(&["new", PROJECT]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "opening",
+        "--text",
+        "Café observations",
+    ]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "methods",
+        "--text",
+        "Methods",
+        "--after",
+        "opening",
+    ]);
+    docs(&[
+        "start-report",
+        PROJECT,
+        "--width",
+        "360",
+        "--height",
+        "300",
+        "--margin",
+        "30",
+        "--if-revision",
+        "2",
+    ]);
+    docs(&[
+        "set-report-style",
+        PROJECT,
+        "lead",
+        "--name",
+        "Field lead",
+        "--size",
+        "16",
+    ]);
+    docs(&["apply-report-style", PROJECT, "opening", "--style", "lead"]);
+    docs(&[
+        "set-report-section",
+        PROJECT,
+        "appendix",
+        "--start",
+        "methods",
+        "--start-number",
+        "7",
+        "--header",
+        "Appendix",
+    ]);
+    docs(&[
+        "set-report-table",
+        PROJECT,
+        "readings",
+        "--after",
+        "opening",
+        "--rows",
+        r#"[["Station","Depth"],["Ridge","80 cm"]]"#,
+        "--header",
+        "true",
+    ]);
+    docs(&[
+        "set-report-reference",
+        PROJECT,
+        "method-ref",
+        "--paragraph",
+        "opening",
+        "--target",
+        "methods",
+        "--format",
+        "page",
+        "--prefix",
+        " See page ",
+        "--suffix",
+        ".",
+    ]);
+    let read = docs(&["read-report", PROJECT, "--page", "1", "--if-revision", "8"]);
+    assert_eq!(read["report"]["assignments"]["opening"], "lead");
+    assert_eq!(read["references"]["method-ref"]["text"], " See page 7.");
+    assert_eq!(read["references"]["method-ref"]["physical"], 2);
+    assert_eq!(
+        read["page"]["blocks"][0]["lines"][0],
+        "Café observations See page 7."
+    );
+    reject(&["read-report", PROJECT, "--if-revision", "7"]);
+    reject(&[
+        "set-report-section",
+        PROJECT,
+        "appendix",
+        "--start",
+        "methods",
+        "--if-revision",
+        "7",
+    ]);
+    docs(&["render-report-page", PROJECT, "proof.svg", "--page", "2"]);
+    assert!(
+        fs::read_to_string(workspace.0.join("proof.svg"))
+            .unwrap()
+            .contains("Appendix")
+    );
+    docs(&["export-report", PROJECT, "proof.pdf", "--if-revision", "8"]);
+    let bytes = fs::read(workspace.0.join("proof.pdf")).unwrap();
+    let output = workspace
+        .workspace_command(
+            "docs",
+            &["export-report", PROJECT, "-", "--if-revision", "8"],
+        )
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, bytes);
+    reject(&["export-report", PROJECT, "proof.pdf"]);
+    reject(&["export", PROJECT, "report.docx"]);
+    docs(&["undo", PROJECT, "--if-revision", "8"]);
+    assert_eq!(docs(&["read-report", PROJECT])["references"], json!({}));
+    docs(&["redo", PROJECT, "--if-revision", "9"]);
+    assert_eq!(
+        docs(&["read-report", PROJECT])["references"],
+        read["references"]
+    );
+}
+
+#[test]
+fn live_compound_retains_members_repairs_result_and_preserves_nested_undo() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.ok(args);
+    let read = || draw(&["read-compounds", PROJECT, "banner"])["compounds"][0].clone();
+    workspace.ok(&["new", PROJECT, "--width", "240", "--height", "160"]);
+    let seed = json!([
+        {"op":"create","id":"back","kind":"rectangle","x":12,"y":16,"width":68,"height":52,"fill":"#c06a42","stroke":"#512c2c","stroke_width":2},
+        {"op":"create","id":"marker","kind":"rectangle","x":2,"y":3,"width":5,"height":8,"fill":"#459a65"},
+        {"op":"create","id":"middle","kind":"rectangle","x":44,"y":26,"width":76,"height":52,"fill":"#45899e","stroke":"#224568","stroke_width":3},
+        {"op":"create","id":"front","kind":"rectangle","x":62,"y":44,"width":71,"height":57,"fill":"#8b6db4","stroke":"#52345a","stroke_width":4}
+    ]);
+    draw(&["apply", PROJECT, &seed.to_string()]);
+    for verb in [
+        "read-compounds",
+        "make-compound",
+        "set-compound-mode",
+        "move-compound-member",
+        "release-compound",
+        "expand-compound",
+        "divide-shapes",
+        "trim-shapes",
+        "crop-shapes",
+    ] {
+        assert_eq!(draw(&["describe", verb]), draw(&[verb, "--help"]));
+        assert!(
+            !draw(&["describe", verb])["examples"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    draw(&[
+        "make-compound",
+        PROJECT,
+        "banner",
+        "front",
+        "back",
+        "middle",
+        "--name",
+        "Harbor banner",
+        "--if-revision",
+        "1",
+    ]);
+    let initial = read();
+    assert_eq!(initial["result"], "banner-result");
+    assert_eq!(initial["bounds"]["width"], 121.0);
+    assert_eq!(initial["bounds"]["height"], 85.0);
+    let order = |status: &Value| {
+        status["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|member| member["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&initial), ["back", "middle", "front"]);
+    let result = |state: &Value| {
+        state["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|layer| layer["id"] == "banner-result")
+            .unwrap()
+            .clone()
+    };
+    let before = result(&workspace.inspect());
+    draw(&[
+        "set-compound-mode",
+        PROJECT,
+        "banner",
+        "middle",
+        "--mode",
+        "subtract",
+        "--if-revision",
+        "2",
+    ]);
+    let mixed = result(&workspace.inspect());
+    assert_ne!(before["d"], mixed["d"]);
+    draw(&[
+        "move",
+        PROJECT,
+        "middle",
+        "--x",
+        "58",
+        "--y",
+        "26",
+        "--if-revision",
+        "3",
+    ]);
+    assert_ne!(mixed["d"], result(&workspace.inspect())["d"]);
+    draw(&["set", PROJECT, "front", "--visible", "false"]);
+    let hidden = result(&workspace.inspect());
+    assert_eq!(hidden["fill"], "#8b6db4");
+    assert_eq!(read()["bounds"]["width"], 68.0);
+    let path = workspace.0.join(PROJECT);
+    let prior = fs::read(&path).unwrap();
+    let illegal = json!([
+        {"op":"move","id":"middle","x":60,"y":31},
+        {"op":"set","id":"banner-result","fill":"#aa3377"},
+        {"op":"compound","edit":{"action":"set_mode","id":"banner","member":"middle","mode":"add"}}
+    ]);
+    workspace.fails(&["apply", PROJECT, &illegal.to_string()]);
+    workspace.fails(&["delete", PROJECT, "middle"]);
+    workspace.fails(&["duplicate", PROJECT, "banner", "copy"]);
+    workspace.fails(&[
+        "set-compound-mode",
+        PROJECT,
+        "banner",
+        "--mode",
+        "exclude",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(fs::read(&path).unwrap(), prior);
+    draw(&["set", PROJECT, "middle", "--locked", "true"]);
+    workspace.fails(&["move", PROJECT, "middle", "--x", "65", "--y", "25"]);
+    workspace.fails(&["expand-compound", PROJECT, "banner"]);
+    draw(&["set", PROJECT, "middle", "--locked", "false"]);
+    draw(&["set", PROJECT, "front", "--visible", "true"]);
+    draw(&["move-compound-member", PROJECT, "banner", "front", "2"]);
+    assert_eq!(order(&read()), ["back", "front", "middle"]);
+    draw(&["move-compound-member", PROJECT, "banner", "front", "3"]);
+    draw(&["group", PROJECT, "layout", "marker", "banner"]);
+    draw(&["transform", PROJECT, "layout", "--translate", "13,9"]);
+    draw(&["transform", PROJECT, "banner", "--translate", "4,7"]);
+    workspace.fails(&["duplicate", PROJECT, "layout", "layout-copy"]);
+    let nested = read();
+    assert_eq!(nested["bounds"]["x"], 29.0);
+    assert_eq!(nested["bounds"]["y"], 32.0);
+    draw(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"set_interaction","board":"main","id":"middle","trigger":"click","action":"back"}]"#,
+    ]);
+    let nested_revision = workspace.inspect()["revision"].as_u64().unwrap();
+    let nested_geometry = result(&workspace.inspect());
+
+    let mut damaged: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let projection = damaged["document"]["layers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|layer| layer["id"] == "banner-result")
+        .unwrap();
+    projection["d"] = json!("M0 0 L3 0 L3 3 Z");
+    projection["width"] = json!(91);
+    fs::write(workspace.0.join("recover.json"), damaged.to_string()).unwrap();
+    let clean = draw(&["inspect", "recover.json"]);
+    assert_eq!(result(&clean)["d"], nested_geometry["d"]);
+    assert_eq!(result(&clean)["width"], nested_geometry["width"]);
+
+    draw(&[
+        "release-compound",
+        PROJECT,
+        "banner",
+        "--if-revision",
+        &nested_revision.to_string(),
+    ]);
+    let released = workspace.inspect();
+    assert!(released.get("compounds").is_none());
+    assert_eq!(draw(&["bounds", PROJECT, "middle"])["x"], 75.0);
+    assert_eq!(draw(&["bounds", PROJECT, "middle"])["y"], 42.0);
+    assert_eq!(released["selection"], "front");
+    assert_eq!(released["interactions"][0]["id"], "middle");
+    draw(&["undo", PROJECT]);
+    assert_eq!(read(), nested);
+    draw(&["expand-compound", PROJECT, "banner"]);
+    let expanded = workspace.inspect();
+    let path = expanded["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["id"] == "banner")
+        .unwrap();
+    assert_eq!(path["d"], nested_geometry["d"]);
+    assert_eq!(path["name"], "Harbor banner");
+    assert_eq!(draw(&["bounds", PROJECT, "banner"])["x"], 29.0);
+    assert!(expanded.get("compounds").is_none());
+    assert!(expanded.get("interactions").is_none());
+    draw(&["undo", PROJECT]);
+    assert_eq!(read(), nested);
+    draw(&["ungroup", PROJECT, "layout"]);
+    assert_eq!(read()["bounds"], nested["bounds"]);
+    draw(&[
+        "set-compound-mode",
+        PROJECT,
+        "banner",
+        "--mode",
+        "intersect",
+    ]);
+    draw(&["move", PROJECT, "middle", "--x", "200", "--y", "110"]);
+    assert_eq!(read()["empty"], true);
+    assert!(read()["bounds"].is_null());
+    workspace.fails(&["expand-compound", PROJECT, "banner"]);
+    draw(&["release-compound", PROJECT, "banner"]);
+    assert_eq!(draw(&["read-compounds", PROJECT])["compounds"], json!([]));
+}
+
+#[test]
+fn pathfinder_divide_trim_and_crop_make_independent_editable_regions() {
+    let workspace = Workspace::new();
+    for (verb, expected, keep_stroke) in [
+        ("divide-shapes", 7, true),
+        ("trim-shapes", 3, false),
+        ("crop-shapes", 1, false),
+    ] {
+        let project = format!("{verb}.json");
+        workspace.ok(&["new", &project, "--width", "160", "--height", "120"]);
+        let seed = json!([
+            {"op":"create","id":"back","kind":"rectangle","x":12,"y":16,"width":68,"height":52,"fill":"#c06a42","stroke":"#512c2c","stroke_width":2},
+            {"op":"create","id":"middle","kind":"rectangle","x":44,"y":26,"width":76,"height":52,"fill":"#45899e","stroke":"#224568","stroke_width":3},
+            {"op":"create","id":"front","kind":"rectangle","x":62,"y":44,"width":71,"height":57,"fill":"#8b6db4","stroke":"#52345a","stroke_width":4}
+        ]);
+        workspace.ok(&["apply", &project, &seed.to_string()]);
+        workspace.fails(&[
+            verb,
+            &project,
+            "stale",
+            "back",
+            "middle",
+            "front",
+            "--if-revision",
+            "0",
+        ]);
+        workspace.ok(&[
+            verb,
+            &project,
+            "pieces",
+            "back",
+            "middle",
+            "front",
+            "--if-revision",
+            "1",
+        ]);
+        let state = workspace.ok(&["inspect", &project]);
+        let layers = state["layers"].as_array().unwrap();
+        assert_eq!(layers.len(), expected);
+        assert!(
+            layers
+                .iter()
+                .all(|layer| layer["kind"] == "path" && (layer["stroke"] != "none") == keep_stroke)
+        );
+        assert_eq!(
+            state["groups"][0]["members"].as_array().unwrap().len(),
+            expected
+        );
+        if verb == "crop-shapes" {
+            assert_eq!(layers[0]["fill"], "#45899e");
+            assert_eq!(layers[0]["width"], 58.0);
+            assert_eq!(layers[0]["height"].as_f64().unwrap().round(), 34.0);
+        }
+        workspace.ok(&[
+            "move-point",
+            &project,
+            "pieces-1",
+            "--segment",
+            "0",
+            "--point",
+            "0",
+            "--x",
+            "4",
+            "--y",
+            "12",
+        ]);
+        workspace.ok(&["undo", &project]);
+        workspace.ok(&["undo", &project]);
+        let back = workspace.ok(&["inspect", &project]);
+        assert_eq!(back["layers"][0]["id"], "back");
+        assert_eq!(back["layers"][2]["id"], "front");
+        assert!(back.get("groups").is_none());
+    }
+    let project = "nested-division.json";
+    workspace.ok(&["new", project, "--width", "200", "--height", "140"]);
+    let nested = json!([
+        {"op":"create","kind":"path","id":"ring","x":0,"y":0,"width":100,"height":100,
+            "fill":"#286372","fill_rule":"evenodd",
+            "d":"M0 0 L100 0 L100 100 L0 100 Z M20 20 L80 20 L80 80 L20 80 Z M40 40 L60 40 L60 60 L40 60 Z"},
+        {"op":"create","kind":"rectangle","id":"tile","x":130,"y":12,"width":18,"height":20,"fill":"#cc6622"}
+    ]);
+    workspace.ok(&["apply", project, &nested.to_string()]);
+    workspace.ok(&["divide-shapes", project, "pieces", "ring", "tile"]);
+    let split = workspace.ok(&["inspect", project]);
+    let shapes = split["layers"].as_array().unwrap();
+    assert_eq!(shapes.len(), 3);
+    let ring_parts = shapes
+        .iter()
+        .filter(|shape| shape["fill"] == "#286372")
+        .map(|shape| shape["d"].as_str().unwrap().matches('M').count())
+        .collect::<Vec<_>>();
+    assert_eq!(ring_parts, [2, 1]);
+}
+
+#[test]
+fn video_multicam_cli_discovers_guarded_edits_and_reopens_graded_cuts() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "6"]);
+    for (name, color) in [("west", [120, 50, 30, 255]), ("east", [35, 70, 185, 255])] {
+        let directory = workspace.0.join(name);
+        fs::create_dir_all(&directory).unwrap();
+        for index in 0..6 {
+            let color = [color[0] + index, color[1], color[2], color[3]];
+            fs::write(
+                directory.join(format!("take_{index:03}.png")),
+                support::photo_png(color),
+            )
+            .unwrap();
+        }
+        video(&["place-sequence", PROJECT, name, name]);
+    }
+    let verbs = [
+        "read-multicam",
+        "create-multicam",
+        "switch-angle",
+        "remove-multicam-cut",
+        "set-multicam-angle",
+        "set-multicam-grade",
+        "set-multicam-audio",
+        "set-multicam-range",
+        "remove-multicam",
+    ];
+    let help = video(&["help"]);
+    for verb in verbs {
+        let discovery = video(&["describe", verb]);
+        assert_eq!(discovery["syntax"], help["commands"][verb]);
+        assert!(
+            discovery["examples"][0]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("liris video {verb} "))
+        );
+    }
+    let created = video(&[
+        "create-multicam",
+        PROJECT,
+        "program",
+        "--start",
+        "0",
+        "--end",
+        "5",
+        "--angle",
+        "west:1",
+        "--angle",
+        "east:0",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(created["revision"], 4);
+    workspace.workspace_fails(
+        "video",
+        &["switch-angle", PROJECT, "2", "east", "--if-revision", "3"],
+    );
+    assert_eq!(
+        video(&["switch-angle", PROJECT, "2", "east", "--if-revision", "4"])["revision"],
+        5
+    );
+    let graded = video(&[
+        "set-multicam-grade",
+        PROJECT,
+        "--frame",
+        "2",
+        "--saturation",
+        "0",
+        "--if-revision",
+        "5",
+    ]);
+    assert_eq!(graded["revision"], 6);
+    let read = video(&["read-multicam", PROJECT, "--if-revision", "6"]);
+    assert_eq!(read["multicam"]["cuts"][1]["grade"]["saturation"], 0.0);
+    let output = workspace
+        .workspace_command("video", &["render", PROJECT, "-", "--frame", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (_, _, rgba) = decode_rgba_png(&output.stdout);
+    assert_eq!(rgba[0], rgba[1]);
+    assert_eq!(rgba[1], rgba[2]);
+    video(&["undo", PROJECT, "--if-revision", "6"]);
+    let restored = video(&["read-multicam", PROJECT]);
+    assert_eq!(restored["revision"], 7);
+    assert_eq!(
+        restored["multicam"]["cuts"][1]["grade"]["saturation"],
+        100.0
+    );
+    video(&["remove-multicam", PROJECT, "--if-revision", "7"]);
+    let removed = video(&["inspect", PROJECT]);
+    assert!(removed["multicam"].is_null());
+    assert_eq!(removed["layers"].as_array().unwrap().len(), 2);
+    assert!(
+        removed["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|layer| layer["visible"] == true)
+    );
+    video(&["undo", PROJECT, "--if-revision", "8"]);
+    let reopened = video(&["inspect", PROJECT]);
+    assert_eq!(reopened["multicam"]["cuts"][1]["angle"], "east");
+    assert_eq!(reopened["layers"][0]["visible"], false);
+    assert_eq!(reopened["layers"][1]["visible"], false);
+}

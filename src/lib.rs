@@ -18,7 +18,9 @@ mod boolean;
 mod bounded_output;
 mod bounds;
 mod components;
+mod compound;
 use components::{ComponentEdit, ComponentLibrary};
+use compound::{Compound, CompoundEdit};
 mod color_tokens;
 mod pdf_file;
 pub use color_tokens::{
@@ -33,6 +35,11 @@ pub use docs::pdf::{
     PDF_MAX_REDACTIONS, PDF_REDACTION_DEFAULT_DPI, PdfFieldValue, PdfInput, PdfKind,
 };
 use docs::pdf::{Pdf, PdfEdit, PdfPool, PdfRecord};
+pub use docs::report::{
+    Report, ReportAlign, ReportBlock, ReportFont, ReportLocations, ReportNumbering, ReportPage,
+    ReportPageInfo, ReportPaper, ReportRead, ReportReference, ReportReferenceFormat,
+    ReportResolution, ReportSection, ReportStyle, ReportTable,
+};
 mod gradient;
 mod groups;
 pub use gradient::MAX_GRADIENT_STOPS;
@@ -175,6 +182,7 @@ use timeline::captions::CaptionTracks;
 pub use timeline::captions::{
     CaptionFormat, MAX_CAPTION_BYTES, MAX_CAPTION_CUES, MAX_CAPTION_TEXT, MAX_CAPTION_TRACKS,
 };
+pub use timeline::multicam::{MULTICAM_MAX_ANGLES, MULTICAM_MAX_CUTS, MULTICAM_MAX_PIXELS};
 use timeline::saved_tracks::{AddTrack, SavedTracks, SetTrack};
 use timeline::symbols::{Instance, SymbolLibrary};
 pub use timeline::symbols::{
@@ -201,6 +209,7 @@ pub struct Document {
     layers: Vec<Layer>,
     groups: Vec<Group>,
     components: ComponentLibrary,
+    compounds: std::collections::BTreeMap<String, Compound>,
     artboards: Option<Vec<Artboard>>,
     interactions: Vec<Interaction>,
     color_tokens: Vec<ColorToken>,
@@ -212,6 +221,8 @@ pub struct Document {
     symbol_frame: Option<u32>,
     tracks: Option<Arc<SavedTracks>>,
     captions: Option<Arc<CaptionTracks>>,
+    multicam: Option<Arc<timeline::multicam::Multicam>>,
+    multicam_frame: Option<timeline::multicam::RenderedFrame>,
     selection: Option<String>,
     assets: Assets,
     audio: Option<Audio>,
@@ -243,6 +254,8 @@ struct DocumentData {
     groups: Vec<Group>,
     #[serde(default)]
     components: ComponentLibrary,
+    #[serde(default)]
+    compounds: std::collections::BTreeMap<String, Compound>,
     #[serde(default, deserialize_with = "present")]
     artboards: Option<Vec<Artboard>>,
     #[serde(default)]
@@ -263,6 +276,8 @@ struct DocumentData {
     tracks: Option<SavedTracks>,
     #[serde(default, deserialize_with = "present")]
     captions: Option<CaptionTracks>,
+    #[serde(default, deserialize_with = "present")]
+    multicam: Option<timeline::multicam::Multicam>,
     selection: Option<String>,
     #[serde(default)]
     assets: Vec<AssetRecord>,
@@ -399,6 +414,7 @@ impl DocumentData {
             layers: data.layers,
             groups: data.groups,
             components: data.components,
+            compounds: data.compounds,
             artboards: data.artboards,
             interactions: data.interactions,
             color_tokens: data.color_tokens,
@@ -410,6 +426,8 @@ impl DocumentData {
             symbol_frame: None,
             tracks: data.tracks.map(Arc::new),
             captions: data.captions.map(Arc::new),
+            multicam: data.multicam.map(Arc::new),
+            multicam_frame: None,
             selection: data.selection,
             assets,
             audio: data.audio,
@@ -430,6 +448,7 @@ impl DocumentData {
             font_collections: data.font_collections,
             photo_library: data.photo_library,
         };
+        document.refresh_loaded_compounds()?;
         document.normalize_loaded_audio_links()?;
         document.refresh_track_locks();
         document.validate()?;
@@ -449,6 +468,8 @@ struct DocumentView<'a> {
     groups: &'a [Group],
     #[serde(skip_serializing_if = "ComponentLibrary::is_empty")]
     components: &'a ComponentLibrary,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    compounds: &'a std::collections::BTreeMap<String, Compound>,
     #[serde(skip_serializing_if = "Option::is_none")]
     artboards: Option<&'a [Artboard]>,
     #[serde(skip_serializing_if = "<[Interaction]>::is_empty")]
@@ -469,6 +490,8 @@ struct DocumentView<'a> {
     tracks: Option<&'a SavedTracks>,
     #[serde(skip_serializing_if = "Option::is_none")]
     captions: Option<&'a CaptionTracks>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    multicam: Option<&'a timeline::multicam::Multicam>,
     selection: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<&'a Assets>,
@@ -637,6 +660,9 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    Compound {
+        edit: CompoundEdit,
+    },
     Component {
         edit: ComponentEdit,
     },
@@ -668,6 +694,9 @@ enum Change {
         #[serde(default)]
         replace: bool,
     },
+    EditReport {
+        edit: docs::report::ReportEdit,
+    },
     EditPdf {
         edit: PdfEdit,
     },
@@ -679,6 +708,9 @@ enum Change {
     },
     EditDepthPhoto {
         edit: DepthEdit,
+    },
+    EditMulticam {
+        edit: timeline::multicam::MulticamEdit,
     },
     AddFontCollection(AddFontCollection),
     SetFontCollection(SetFontCollection),
@@ -1550,6 +1582,7 @@ impl Change {
             | Self::RemoveTrack { .. }
             | Self::MoveToTrack { .. }
             | Self::SetTimeline { .. }
+            | Self::Compound { .. }
             | Self::Boolean { .. }
             | Self::AddBoard { .. }
             | Self::SetBoard { .. }
@@ -1571,8 +1604,10 @@ impl Change {
             | Self::TraceStencil { .. }
             | Self::EditStencil { .. }
             | Self::EditSketch { .. }
+            | Self::EditReport { .. }
             | Self::EditPdf { .. }
             | Self::ImportPdf { .. }
+            | Self::EditMulticam { .. }
             | Self::EditMaterial { .. }
             | Self::EditDepthPhoto { .. } => None,
         }
@@ -1622,6 +1657,7 @@ impl Document {
             layers: Vec::new(),
             groups: Vec::new(),
             components: ComponentLibrary::default(),
+            compounds: Default::default(),
             artboards: None,
             interactions: Vec::new(),
             color_tokens: Vec::new(),
@@ -1632,6 +1668,7 @@ impl Document {
             symbols: None,
             tracks: None,
             captions: None,
+            multicam: None,
             selection: None,
             assets: Vec::new(),
             audio: None,
@@ -1678,6 +1715,8 @@ impl Document {
         let mut frame_work = 0;
         let mut smart_work = 0;
         let mut component_guard = candidate.component_guard()?;
+        let mut compound_guard = candidate.compound_guard()?;
+        let mut compound_work = 0;
         for (index, change) in changes.into_iter().enumerate() {
             let result = change.and_then(|mut change| {
                 if let Some(id) = change.layer_or_group_id_mut()
@@ -1708,6 +1747,7 @@ impl Document {
                         }
                     }
                     Change::Group { members, .. } => self.resolve_member_selections(members)?,
+                    Change::Compound { edit } => edit.resolve_initial(self)?,
                     Change::Boolean { members, .. } => self.resolve_member_selections(members)?,
                     Change::FitBoard {
                         target: Some(target),
@@ -1742,8 +1782,30 @@ impl Document {
                 {
                     candidate.reflow_frames(&mut frame_work)?;
                 }
+                let compound_edit = if let Change::Compound { edit } = &change {
+                    compound_work += edit.work();
+                    if compound_work > compound::MAX_MEMBER_CHANGES {
+                        return Err("batch exceeds the Draw compound operation budget".into());
+                    }
+                    true
+                } else {
+                    false
+                };
+                let compound_paint = compound::affects_compound_paint(&change);
+                let compound_boundary = compound_edit
+                    || compound_paint
+                    || matches!(
+                        &change,
+                        Change::Align(_) | Change::Distribute(_) | Change::FitBoard { .. }
+                    );
+                if compound_boundary
+                    && candidate.settle_compounds(&compound_guard, false, &mut compound_work)?
+                {
+                    compound_guard = candidate.compound_guard()?;
+                }
                 if let Change::Duplicate { id, .. } = &change {
                     candidate.guard_component_duplicate(id)?;
+                    candidate.guard_compound_duplicate(id)?;
                 }
                 let affects_tracks = matches!(
                     &change,
@@ -1755,6 +1817,7 @@ impl Document {
                         | Change::Clip { .. }
                         | Change::Unclip { .. }
                         | Change::Boolean { .. }
+                        | Change::Compound { .. }
                         | Change::SetSpan { .. }
                         | Change::MoveSpan { .. }
                         | Change::ClearSpan { .. }
@@ -1767,6 +1830,7 @@ impl Document {
                         | Change::RemoveClip { .. }
                         | Change::SetTimeline { .. }
                         | Change::AddTitle(_)
+                        | Change::EditMulticam { .. }
                         | Change::PlaceSymbol(_)
                         | Change::Precompose(_)
                         | Change::PlaceComposition(_)
@@ -1791,6 +1855,13 @@ impl Document {
                     &mut grid_recalculations,
                 )?;
                 candidate.validate_hierarchy()?;
+                candidate.validate_compound_structure()?;
+                if compound_paint {
+                    candidate.settle_compounds(&compound_guard, true, &mut compound_work)?;
+                }
+                if compound_edit || compound_paint {
+                    compound_guard = candidate.compound_guard()?;
+                }
                 if affects_tracks {
                     candidate.reconcile_saved_tracks()?;
                 }
@@ -1814,12 +1885,18 @@ impl Document {
             candidate.reflow_frames(&mut frame_work)?;
             candidate.validate_hierarchy()?;
         }
+        if candidate.settle_compounds(&compound_guard, false, &mut compound_work)? {
+            candidate.reflow_frames(&mut frame_work)?;
+            candidate.validate_hierarchy()?;
+        }
         candidate.retain_publication_wraps();
         if let Some(layout) = &candidate.publication {
             layout.validate(&candidate)?;
         }
         candidate.validate_timeline()?;
         candidate.validate_captions()?;
+        candidate.validate_multicam()?;
+        candidate.refresh_multicam_base()?;
         candidate.validate_symbols()?;
         self.validate_sketch_edit(&candidate)?;
         if let Some(graph) = &candidate.material_graph
@@ -1890,6 +1967,7 @@ impl Document {
             layers: &self.layers,
             groups: &self.groups,
             components: &self.components,
+            compounds: &self.compounds,
             artboards: self.artboards.as_deref(),
             interactions: &self.interactions,
             color_tokens: &self.color_tokens,
@@ -1900,6 +1978,7 @@ impl Document {
             symbols: self.symbols.as_deref(),
             tracks: self.tracks.as_deref(),
             captions: self.captions.as_deref(),
+            multicam: self.multicam.as_deref(),
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
             audio: self.audio.as_ref(),
@@ -1939,6 +2018,9 @@ impl Document {
         }
         if let Ok(layout) = self.publication_info() {
             state["publication"] = layout;
+        }
+        if self.multicam.is_some() {
+            state["multicam"] = self.inspect_multicam();
         }
         if self.material_graph.is_some() {
             state["material_graph"] = self
@@ -1991,11 +2073,11 @@ impl Document {
             }
             state["layers"][index]["onion"] = Value::Bool(layer.onion);
             state["layers"][index]["keep_area"] = Value::Bool(layer.keep_area);
-            if let Some(raster) = &layer.raster
-                && raster.sampled_frame.is_some()
-            {
-                state["layers"][index]["raster"]["frame_asset"] =
-                    Value::String(raster.display_asset().to_owned());
+            if let Some(asset) = self.multicam_display_asset(&layer.id).or_else(|| {
+                let raster = layer.raster.as_ref()?;
+                raster.sampled_frame.map(|_| raster.display_asset())
+            }) {
+                state["layers"][index]["raster"]["frame_asset"] = Value::String(asset.to_owned());
             }
             if let Some(axes) = layer.available_font_axes(&self.font_assets) {
                 state["layers"][index]["typography"]["available_axes"] = axes;
@@ -2094,11 +2176,13 @@ impl Document {
     ) -> Result<(), String> {
         match change {
             Change::Publication { edit } => self.edit_publication(edit)?,
+            Change::Compound { edit } => self.edit_compound(edit)?,
             Change::Component { edit } => self.edit_component(edit, text_work)?,
             Change::Story { edit } => self.edit_publication_story(edit)?,
             Change::ImportPdf { data, replace } => {
                 self.attach_pdf(PdfInput::from_base64(&data)?, replace)?
             }
+            Change::EditReport { edit } => self.edit_report(edit)?,
             Change::EditPdf { edit } => self.edit_pdf(edit)?,
             Change::EditSketch { edit } => self.edit_sketch(edit)?,
             Change::EditMaterial { edit } => self.edit_material(edit)?,
@@ -2111,6 +2195,7 @@ impl Document {
                 replace,
             } => self.trace_stencil_base64(&image_data, threshold, dpi, replace)?,
             Change::EditStencil { edit } => self.edit_stencil(edit)?,
+            Change::EditMulticam { edit } => self.edit_multicam(edit)?,
             Change::AddFontCollection(args) => self.add_font_collection(args)?,
             Change::SetFontCollection(args) => self.set_font_collection(args)?,
             Change::RemoveFontCollection { id } => self.remove_font_collection(&id)?,
@@ -2360,16 +2445,7 @@ impl Document {
                 layer.validate()?;
             }
             Change::Delete { id } => {
-                self.require_root_layer(&id, "delete")?;
-                if self.has_linked_audio(&id) {
-                    return Err(format!("layer {id:?} has linked audio; unlink it first"));
-                }
-                let index = self.unlocked_index(&id)?;
-                self.layers.remove(index);
-                self.interactions.retain(|interaction| interaction.id != id);
-                if self.selection.as_deref() == Some(&id) {
-                    self.selection = None;
-                }
+                self.delete_layer(&id)?;
             }
             Change::Select { id } => {
                 self.layer_index(&id)?;
@@ -2784,6 +2860,20 @@ impl Document {
         Ok(index)
     }
 
+    fn delete_layer(&mut self, id: &str) -> Result<(), String> {
+        self.require_root_layer(id, "delete")?;
+        if self.has_linked_audio(id) {
+            return Err(format!("layer {id:?} has linked audio; unlink it first"));
+        }
+        let index = self.unlocked_index(id)?;
+        self.layers.remove(index);
+        self.interactions.retain(|interaction| interaction.id != id);
+        if self.selection.as_deref() == Some(id) {
+            self.selection = None;
+        }
+        Ok(())
+    }
+
     fn append(&mut self, layer: Layer) -> Result<(), String> {
         layer.validate()?;
         if self.layers.iter().any(|existing| existing.id == layer.id)
@@ -2820,6 +2910,7 @@ impl Document {
         }
         self.validate_dash_work()?;
         self.components.validate(self)?;
+        self.validate_compound_structure()?;
         self.validate_artboards()?;
         if let Some(layout) = &self.publication {
             layout.validate(self)?;
@@ -2837,6 +2928,7 @@ impl Document {
             self.validate_saved_tracks()?;
             self.validate_mix_membership()?;
             self.validate_captions()?;
+            self.validate_multicam()?;
             self.validate_symbols()?;
         }
         if let Some(docs) = &self.docs {

@@ -73,7 +73,7 @@ pub(super) const RENDER_ASSET_PREFIX: &str = "liris-raster:";
 pub(super) struct RasterIds {
     images: BTreeMap<String, String>,
     masks: BTreeMap<String, String>,
-    native_layers: BTreeMap<String, String>,
+    layer_images: BTreeMap<String, String>,
 }
 
 /// PNGs composed in source space for a single native render plan.
@@ -937,23 +937,31 @@ impl Document {
     }
 
     pub(super) fn raster_png(&self, asset: &str) -> Option<Arc<Vec<u8>>> {
-        self.assets.0.get(asset).map(|image| Arc::clone(&image.png))
+        self.assets
+            .0
+            .get(asset)
+            .or_else(|| self.multicam_frame_image(asset))
+            .map(|image| Arc::clone(&image.png))
     }
 
     fn raster_image(&self, asset: &str) -> Option<&Image> {
-        self.assets.0.get(asset).or_else(|| {
-            if !valid_digest(asset) {
-                return None;
-            }
-            self.layers
-                .iter()
-                .filter_map(|layer| layer.raster.as_ref()?.mask.as_ref())
-                .find_map(|mask| {
-                    let source = self.assets.0.get(&mask.asset)?;
-                    let feathered = mask.feathered(source).ok()??;
-                    (feathered.asset == asset).then_some(&feathered.image)
-                })
-        })
+        self.assets
+            .0
+            .get(asset)
+            .or_else(|| self.multicam_frame_image(asset))
+            .or_else(|| {
+                if !valid_digest(asset) {
+                    return None;
+                }
+                self.layers
+                    .iter()
+                    .filter_map(|layer| layer.raster.as_ref()?.mask.as_ref())
+                    .find_map(|mask| {
+                        let source = self.assets.0.get(&mask.asset)?;
+                        let feathered = mask.feathered(source).ok()??;
+                        (feathered.asset == asset).then_some(&feathered.image)
+                    })
+            })
     }
 
     pub(super) fn inspected_feather_asset<'a>(&'a self, mask: &'a RasterMask) -> Option<&'a str> {
@@ -1038,12 +1046,23 @@ impl Document {
                     }
                     images.entry(asset.to_owned()).or_insert(id);
                 };
+            if let Some(asset) = self.multicam_display_asset(&layer.id) {
+                bind_image(
+                    &mut bindings.images,
+                    asset,
+                    format!("_liris_raster_{index}"),
+                );
+                bindings
+                    .layer_images
+                    .insert(layer.id.clone(), asset.to_owned());
+                continue;
+            }
             if let Some(native) = native_assets.as_deref_mut()
                 && let Some(mask) = raster.mask.as_ref().filter(|mask| mask.active())
             {
                 let key = native.masked_asset(self, raster, mask)?;
                 bind_image(&mut bindings.images, &key, format!("_liris_raster_{index}"));
-                bindings.native_layers.insert(layer.id.clone(), key);
+                bindings.layer_images.insert(layer.id.clone(), key);
                 continue;
             }
             bind_image(
@@ -1086,6 +1105,7 @@ impl Document {
                 .and_then(|native| native.images.get(digest))
                 .or_else(|| derivatives.get(digest.as_str()).copied())
                 .or_else(|| self.assets.0.get(digest))
+                .or_else(|| self.multicam_frame_image(digest))
                 .ok_or("missing raster SVG asset")?;
             write!(
                 output,
@@ -1124,7 +1144,7 @@ impl Layer {
     pub(super) fn write_raster_svg(&self, output: &mut String, ids: &RasterIds) {
         let raster = self.raster.as_ref().expect("validated raster layer");
         let asset = ids
-            .native_layers
+            .layer_images
             .get(&self.id)
             .map_or(raster.display_asset(), String::as_str);
         let image_id = &ids.images[asset];

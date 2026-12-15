@@ -50,6 +50,9 @@ pub(super) fn prepare(document: &Document) -> Result<(Output, PenpotReport), Str
         pages: 1,
         ..Default::default()
     };
+    if document.has_draw_compounds() {
+        report.warn("Draw compounds export their current outlines without native member links or live modes");
+    }
     if document.publication.is_some() {
         report.warn(
             "Publication pages, parents, tables and stories are outside the Penpot design exchange",
@@ -627,7 +630,7 @@ impl<'a> Export<'a> {
             }
         }
         for child in &group.members {
-            if group.clip.as_ref() == Some(child) {
+            if group.clip.as_ref() == Some(child) || self.document.is_compound_source_group(child) {
                 continue;
             }
             if let Some(shape) = self.node(child, &inner, depth + 1)? {

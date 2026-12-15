@@ -1,0 +1,229 @@
+use std::{
+    collections::BTreeSet,
+    io::{self, Write},
+};
+
+use resvg::tiny_skia::{Path, PathSegment};
+
+use super::{
+    MAX_OUTPUT_BYTES, Report,
+    layout::{Page, Pagination},
+};
+use crate::{
+    bounded_output::LimitedOutput,
+    docs::slides::{
+        pdf::{Search, draw_path},
+        render::TextLine,
+    },
+    pdf_file::File,
+};
+
+const CELL_BACKGROUND: [u8; 3] = [239, 246, 247];
+const CELL_LINE: [u8; 3] = [144, 163, 170];
+
+pub(super) fn svg(report: &Report, page: &Page) -> Result<String, String> {
+    let render = || -> io::Result<String> {
+        let mut out = LimitedOutput::new(MAX_OUTPUT_BYTES as u64, "report page SVG");
+        let (width, height) = (report.paper.width, report.paper.height);
+        writeln!(
+            out,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}pt" height="{height}pt" viewBox="0 0 {width} {height}" role="img">"#
+        )?;
+        writeln!(
+            out,
+            r##"<rect width="{width}" height="{height}" fill="#fff"/>"##
+        )?;
+        for cell in &page.cells {
+            let fill = if cell.header { "#eff6f7" } else { "none" };
+            writeln!(
+                out,
+                r##"<rect x="{:.3}" y="{:.3}" width="{:.3}" height="{:.3}" fill="{fill}" stroke="#90a3aa" stroke-width=".5"/>"##,
+                cell.x, cell.y, cell.width, cell.height
+            )?;
+        }
+        for line in &page.lines {
+            write!(out, "<g><title>")?;
+            for ch in line.text.chars() {
+                match ch {
+                    '<' => out.write_all(b"&lt;")?,
+                    '>' => out.write_all(b"&gt;")?,
+                    '&' => out.write_all(b"&amp;")?,
+                    _ => write!(out, "{ch}")?,
+                }
+            }
+            writeln!(out, "</title>")?;
+            for span in &line.spans {
+                let x = line.x + span.x;
+                let y = line.y + line.baseline;
+                let color = hex(span.color);
+                let stroke = span.size * 0.025;
+                if let Some(path) = &span.path {
+                    write!(
+                        out,
+                        r#"<path transform="translate({x:.3} {y:.3})" fill="{color}""#
+                    )?;
+                    if span.marks.bold == Some(true) {
+                        write!(
+                            out,
+                            r#" stroke="{color}" stroke-width="{stroke:.3}" stroke-linejoin="round""#
+                        )?;
+                    }
+                    write!(out, r#" d=""#)?;
+                    svg_path(&mut out, path)?;
+                    writeln!(out, "\"/>")?;
+                }
+                for (mark, offset) in [
+                    (span.marks.underline, span.size * 0.1),
+                    (span.marks.strike, -span.size * 0.29),
+                ] {
+                    if mark == Some(true) {
+                        writeln!(
+                            out,
+                            r#"<rect x="{x:.3}" y="{:.3}" width="{:.3}" height="{:.3}" fill="{color}"/>"#,
+                            y + offset,
+                            span.width,
+                            (span.size * 0.045).max(0.5)
+                        )?;
+                    }
+                }
+            }
+            writeln!(out, "</g>")?;
+        }
+        writeln!(out, "</svg>")?;
+        String::from_utf8(out.bytes).map_err(io::Error::other)
+    };
+    render().map_err(|error| error.to_string())
+}
+
+pub(super) fn pdf(report: &Report, pagination: &Pagination) -> Result<Vec<u8>, String> {
+    let render = || -> io::Result<Vec<u8>> {
+        let mut file = File::new(MAX_OUTPUT_BYTES as u64, "report PDF")?;
+        let pages = file.reserve();
+        let root = file.reserve();
+        let (width, height) = (report.paper.width, report.paper.height);
+        let mut page_ids = Vec::new();
+        let mut search = Search::default();
+        for page in &pagination.pages {
+            let id = file.reserve();
+            let content = file.reserve();
+            let mut fonts = BTreeSet::new();
+            let mut out = LimitedOutput::new(MAX_OUTPUT_BYTES as u64, "report PDF page");
+            writeln!(out, "1 0 0 -1 0 {height:.4} cm")?;
+            for cell in &page.cells {
+                let area = format!(
+                    "{:.3} {:.3} {:.3} {:.3} re",
+                    cell.x, cell.y, cell.width, cell.height
+                );
+                if cell.header {
+                    rgb(&mut out, CELL_BACKGROUND, "rg")?;
+                    writeln!(out, "{area} f")?;
+                }
+                rgb(&mut out, CELL_LINE, "RG")?;
+                writeln!(out, ".5 w {area} S")?;
+            }
+            for line in &page.lines {
+                let y = line.y + line.baseline;
+                for span in &line.spans {
+                    let x = line.x + span.x;
+                    rgb(&mut out, span.color, "rg")?;
+                    if let Some(path) = &span.path {
+                        writeln!(out, "q 1 0 0 1 {x:.3} {y:.3} cm")?;
+                        let bold = span.marks.bold == Some(true);
+                        if bold {
+                            rgb(&mut out, span.color, "RG")?;
+                            writeln!(out, "{:.3} w 1 j", span.size * 0.025)?;
+                        }
+                        draw_path(&mut out, path)?;
+                        writeln!(out, "{} Q", if bold { "B" } else { "f" })?;
+                    }
+                    for (mark, offset) in [
+                        (span.marks.underline, span.size * 0.1),
+                        (span.marks.strike, -span.size * 0.29),
+                    ] {
+                        if mark == Some(true) {
+                            writeln!(
+                                out,
+                                "{x:.3} {:.3} {:.3} {:.3} re f",
+                                y + offset,
+                                span.width,
+                                (span.size * 0.045).max(0.5)
+                            )?;
+                        }
+                    }
+                }
+                search.line(
+                    &mut file,
+                    &mut out,
+                    &mut fonts,
+                    &TextLine {
+                        source: line.text.clone(),
+                        width: f64::from(line.width),
+                        baseline: 0.0,
+                    },
+                    [f64::from(line.x), f64::from(y)],
+                    f64::from(line.size),
+                )?;
+            }
+            file.stream(content, &out.bytes)?;
+            let font_resources = fonts
+                .into_iter()
+                .map(|font| format!("/F{font} {font} 0 R"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            file.object(id, format_args!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 {width:.4} {height:.4}] /Contents {content} 0 R /Resources << /Font << {font_resources} >> >> >>"))?;
+            page_ids.push(format!("{id} 0 R"));
+        }
+        search.finish(&mut file)?;
+        file.object(
+            pages,
+            format_args!(
+                "<< /Type /Pages /Count {} /Kids [{}] >>",
+                page_ids.len(),
+                page_ids.join(" ")
+            ),
+        )?;
+        let labels = pagination
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(index, page)| format!("{index} << /P ({}) >>", page.info.label))
+            .collect::<Vec<_>>()
+            .join(" ");
+        file.object(
+            root,
+            format_args!(
+                "<< /Type /Catalog /Pages {pages} 0 R /PageLabels << /Nums [{labels}] >> >>"
+            ),
+        )?;
+        file.finish(root)
+    };
+    render().map_err(|error| error.to_string())
+}
+
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn rgb(out: &mut impl Write, channels: [u8; 3], command: &str) -> io::Result<()> {
+    let [r, g, b] = channels.map(|value| f64::from(value) / 255.0);
+    writeln!(out, "{r:.5} {g:.5} {b:.5} {command}")
+}
+
+fn svg_path(out: &mut impl Write, path: &Path) -> io::Result<()> {
+    for segment in path.segments() {
+        match segment {
+            PathSegment::MoveTo(p) => write!(out, "M{:.3} {:.3}", p.x, p.y)?,
+            PathSegment::LineTo(p) => write!(out, "L{:.3} {:.3}", p.x, p.y)?,
+            PathSegment::QuadTo(a, p) => {
+                write!(out, "Q{:.3} {:.3} {:.3} {:.3}", a.x, a.y, p.x, p.y)?
+            }
+            PathSegment::CubicTo(a, b, p) => write!(
+                out,
+                "C{:.3} {:.3} {:.3} {:.3} {:.3} {:.3}",
+                a.x, a.y, b.x, b.y, p.x, p.y
+            )?,
+            PathSegment::Close => out.write_all(b"Z")?,
+        }
+    }
+    Ok(())
+}

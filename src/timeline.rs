@@ -9,6 +9,7 @@ pub(crate) mod captions;
 mod cuts;
 mod keep_area;
 mod lanes;
+pub(crate) mod multicam;
 pub(crate) mod saved_tracks;
 pub(crate) mod symbols;
 pub use saved_tracks::{VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS};
@@ -912,6 +913,7 @@ impl Document {
                 }
             }
         }
+        evaluated.evaluate_multicam(frame)?;
         // Evaluation adjusts only presentation and cannot change track assignments or timing.
         evaluated.validate_document(false)?;
         Ok((evaluated, motions))

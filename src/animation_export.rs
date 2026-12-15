@@ -223,6 +223,11 @@ struct ApngHold {
 fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) -> Vec<ApngHold> {
     let frames = (to - from + 1) as usize;
     let mut changes = vec![false; frames];
+    // Evaluated controls can change even when ordinary layer keys hold.
+    if document.multicam.is_some() {
+        changes.fill(true);
+    }
+
     // A channel may be sparse. Only pairs of keys on the same channel
     // determine its slope. Mark each frame reached along a changing pair.
     let hidden = document.nonrendering_group_members();

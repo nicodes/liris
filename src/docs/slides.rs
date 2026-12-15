@@ -16,10 +16,10 @@ pub use gif::{
 mod images;
 pub use images::{SLIDE_IMAGES_MAX_BYTES, SLIDE_IMAGES_MAX_PIXELS, SlideImagesOptions};
 mod outline;
-mod pdf;
+pub(super) mod pdf;
 mod pptx;
 pub use pdf::{PDF_MAX_BYTES, SlidePaper, SlidePdfInfo, SlidePdfLayout, SlidePdfOptions};
-mod render;
+pub(super) mod render;
 pub use outline::OUTLINE_MAX_BYTES;
 pub(crate) use outline::OutlineImport;
 pub use pptx::{PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES, PhotoSlideLayout, PhotoSlidesOptions};

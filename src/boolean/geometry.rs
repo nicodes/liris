@@ -5,6 +5,7 @@ use linesweeper::topology::{BinaryWindingNumber, Contours, Topology};
 
 use super::{BooleanMode, Layer, Shape};
 use crate::{FillRule, Matrix, PathData};
+pub(crate) mod multipath;
 
 const MAX_OPERAND_COMMANDS: usize = 128;
 const MAX_OPERAND_BYTES: usize = 64 * 1024;
@@ -14,12 +15,12 @@ const MAX_RESULT_BYTES: usize = 512 * 1024;
 // Distances in the sweep are relative to the larger joint control-box axis.
 const PRECISION: f64 = 1e-8;
 
-pub(super) struct Geometry {
-    pub(super) data: String,
-    pub(super) x: f64,
-    pub(super) y: f64,
-    pub(super) width: f64,
-    pub(super) height: f64,
+pub(crate) struct Geometry {
+    pub(crate) data: String,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
 }
 
 fn matrix(layer: &Layer) -> Result<Matrix, String> {
@@ -37,7 +38,7 @@ fn matrix(layer: &Layer) -> Result<Matrix, String> {
     }
 }
 
-pub(super) fn baked_stroke_width(layer: &Layer) -> Result<f64, String> {
+pub(crate) fn baked_stroke_width(layer: &Layer) -> Result<f64, String> {
     if layer.stroke == "none" {
         return Ok(layer.stroke_width);
     }
@@ -283,13 +284,24 @@ fn control_bounds(path: &BezPath) -> Result<Rect, String> {
 }
 
 fn geometry(contours: Contours, origin: Point, span: f64) -> Result<Geometry, String> {
-    let mut elements = Vec::new();
-    for contour in contours.into_contours() {
-        let next = contour.path.elements();
-        if elements.len() + next.len() > MAX_RESULT_COMMANDS {
-            return Err("boolean result exceeds the geometry complexity limit".into());
-        }
-        elements.extend_from_slice(next);
+    let contours = contours.into_contours().collect::<Vec<_>>();
+    let elements = contours
+        .iter()
+        .flat_map(|contour| contour.path.elements().iter().copied());
+    geometry_elements(elements, origin, span)
+}
+
+fn geometry_elements(
+    paths: impl IntoIterator<Item = PathEl>,
+    origin: Point,
+    span: f64,
+) -> Result<Geometry, String> {
+    let elements = paths
+        .into_iter()
+        .take(MAX_RESULT_COMMANDS + 1)
+        .collect::<Vec<_>>();
+    if elements.len() > MAX_RESULT_COMMANDS {
+        return Err("boolean result exceeds the geometry complexity limit".into());
     }
     enclosing_bounds(elements.iter().copied())?;
     let path = BezPath::from_vec(elements);

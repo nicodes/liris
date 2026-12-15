@@ -28,6 +28,7 @@ impl Document {
         &self,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<u8>, String> {
+        self.require_no_multicam_exchange()?;
         check_cancelled("OTIO", &mut cancelled)?;
         let timeline = self.require_timeline()?;
         let layout = Layout::new(self, timeline)?;

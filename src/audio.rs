@@ -503,6 +503,25 @@ impl Document {
         ))
     }
 
+    pub(crate) fn require_multicam_audio(
+        &self,
+        id: &str,
+        start: u32,
+        end: u32,
+    ) -> Result<(), String> {
+        let clip = self
+            .audio
+            .as_ref()
+            .and_then(|audio| audio.clips.iter().find(|clip| clip.id == id))
+            .ok_or_else(|| format!("unknown multicam audio clip {id:?}"))?;
+        if clip.linked_layer.is_some() || clip.start > start || clip.start + clip.length < end {
+            return Err(format!(
+                "multicam audio {id:?} must be unlinked and cover the entire program"
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn current_audio_rate(&self) -> Option<u32> {
         self.audio.as_ref().map(|audio| audio.sample_rate)
     }

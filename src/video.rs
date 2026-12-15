@@ -2,6 +2,7 @@ pub(crate) mod captions;
 pub(crate) mod compositions;
 pub(crate) mod lottie;
 pub(crate) mod movie_import;
+pub(crate) mod multicam;
 pub(crate) mod onion;
 pub(crate) mod quicktime;
 pub(crate) mod sequence;
@@ -18,6 +19,15 @@ pub(super) const VERBS: &[&str] = &[
     "read-aaf",
     "import-aaf",
     "place-aaf",
+    "read-multicam",
+    "create-multicam",
+    "switch-angle",
+    "remove-multicam-cut",
+    "set-multicam-angle",
+    "set-multicam-grade",
+    "set-multicam-audio",
+    "set-multicam-range",
+    "remove-multicam",
     "read-compositions",
     "read-composition",
     "render-composition",

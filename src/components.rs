@@ -456,6 +456,11 @@ fn walk(
     let mut pending = vec![(root, None)];
     let mut sources = Vec::new();
     while let Some((id, parent)) = pending.pop() {
+        if document.component_incompatible_compound_node(id) {
+            return Err(
+                "expand Draw compounds before using them in Canvas component sources".into(),
+            );
+        }
         if sources.len() == MAX_ROLES {
             return Err(format!(
                 "a component variant supports at most {MAX_ROLES} artwork roles"

@@ -199,6 +199,26 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a paginated report PDF without replacing an existing file.
+    pub fn write_report_pdf(&self, path: &Path) -> Result<usize, ProjectError> {
+        let data = self
+            .document
+            .export_report_pdf()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &data, false)?;
+        Ok(data.len())
+    }
+
+    /// Writes the specified one-based report page as a new SVG file.
+    pub fn write_report_page(&self, path: &Path, page: usize) -> Result<usize, ProjectError> {
+        let data = self
+            .document
+            .render_report_page(page)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, data.as_bytes(), false)?;
+        Ok(data.len())
+    }
+
     /// Writes a flattened redacted PDF to a new file.
     pub fn write_redacted_pdf(&self, path: &Path, dpi: u32) -> Result<usize, ProjectError> {
         let data = self

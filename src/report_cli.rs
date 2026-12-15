@@ -1,0 +1,309 @@
+use std::{collections::BTreeMap, path::Path};
+
+use liris::{EditBatch, ProjectEdit, ProjectError, ProjectFile};
+use serde_json::{Value, json};
+
+use crate::{Result, argument, option, write_binary_stdout};
+
+pub(super) const VERBS: &[&str] = &[
+    "start-report",
+    "read-report",
+    "render-report-page",
+    "export-report",
+    "set-report-style",
+    "apply-report-style",
+    "remove-report-style",
+    "set-report-section",
+    "remove-report-section",
+    "set-report-table",
+    "remove-report-table",
+    "set-report-reference",
+    "remove-report-reference",
+];
+
+const NUMBERING: &str = "decimal|lower-roman|upper-roman|lower-letter|upper-letter|none";
+
+pub(super) fn help() -> Value {
+    json!({
+        "model":"Start a report on an existing Docs project. Native saves preserve editable prose, styles, sections, tables and references. Plain text, Markdown, legacy DOCX and mail merge exports reject a report to prevent loss.",
+        "layout":"Paper and all coordinates are in points. Physical pages and table rows are one-based. Set section starts by stable paragraph ID. The main section needs no anchor. Other sections start on a new page. Numbering continues unless restarted. Headers and footers accept {page}. A footer without the token appends the label. When numbering is none, page references use the section's numeric counter.",
+        "styles":"Styles have stable IDs and names. An existing custom style may be applied to any paragraph. Removing an assigned style requires clearing those assignments in the same batch or first in separate edits. The report uses the bundled sans and bold serif fonts with direct inline marks.",
+        "tables":"Tables appear after stable paragraph anchors in insertion order at the same anchor. Cells accept UTF-8 text with optional U+2028 soft breaks. Row height is a minimum in points. Rows stay intact across page boundaries. Header rows repeat when requested. A row or group too tall for the page is reported.",
+        "references":"References append text to a paragraph in insertion order. Set a stable paragraph or table target. Choose text for target prose or the table caption. Choose page for the live logical label or number for the table ordinal. The target paragraph’s own references stay out of its text label. Prefix and suffix are literal and include any desired spaces. Read-report gives the resolved value and its physical destination. Studio can jump to the destination. References print as text.",
+        "scope":"Preview and PDF share one paginator. The report uses left-to-right flow with the bundled fonts. Pagination reports unsupported glyphs. Use docs inspect to read saved settings independently of pagination. The PDF has vector typography and a selectable text layer. Review overlays remain in the native project.",
+        "limits":{"pages":256,"styles_sections_tables_references_each":128,"table_cells":8192,"table_utf8_bytes":524288,"table_columns":16,"paper_points":[144,2000]},
+        "batch_example":[{"op":"edit_report","edit":{"kind":"set-paper","paper":{"width":360,"height":300,"margin":30}}},{"op":"edit_report","edit":{"kind":"set-section","id":"main","section":{"header":"Winter field notes","footer":"Page {page}"}}}]
+    })
+}
+
+pub(super) fn describe(verb: &str) -> Option<Value> {
+    let file = argument("file", "project-file", true);
+    let id = || argument("id", "stable-id", true);
+    let out = || argument("output", "new-output-file-or-stdout", true);
+    let opts = |list: &[(&str, &str, bool)]| {
+        list.iter()
+            .map(|&(key, representation, required)| option(key, representation, required))
+            .collect::<Vec<_>>()
+    };
+    let page = ("page", "one-based-physical-page", false);
+    let (arguments, mut options, syntax, example) = match verb {
+        "start-report" => (
+            vec![file],
+            opts(&[
+                ("width", "points", false),
+                ("height", "points", false),
+                ("margin", "points", false),
+            ]),
+            "FILE [--width PT] [--height PT] [--margin PT]",
+            "field.json --width 360 --height 300 --margin 30",
+        ),
+        "read-report" => (
+            vec![file],
+            opts(&[page]),
+            "FILE [--page N]",
+            "field.json --page 2",
+        ),
+        "render-report-page" => (
+            vec![file, out()],
+            opts(&[("page", page.1, true)]),
+            "FILE OUTPUT.svg|- --page N",
+            "field.json proof.svg --page 2",
+        ),
+        "export-report" => (
+            vec![file, out()],
+            vec![],
+            "FILE OUTPUT.pdf|-",
+            "field.json field-report.pdf",
+        ),
+        "set-report-style" => (
+            vec![file, id()],
+            opts(&[
+                ("name", "text", true),
+                ("font", "sans|serif", false),
+                ("size", "points", false),
+                ("leading", "points", false),
+                ("after", "points", false),
+                ("color", "#RRGGBB", false),
+                ("align", "left|center|right", false),
+            ]),
+            "FILE ID --name TEXT [--font FONT] [--size PT] [--leading PT] [--after PT] [--color HEX] [--align ALIGN]",
+            "field.json field-lead --name 'Field Lead' --font serif --size 24 --leading 29",
+        ),
+        "apply-report-style" => (
+            vec![file, argument("paragraph", "stable-paragraph-id", true)],
+            opts(&[("style", "stable-style-id", false)]),
+            "FILE PARAGRAPH [--style ID]",
+            "field.json opening --style field-lead",
+        ),
+        "remove-report-style" => (vec![file, id()], vec![], "FILE ID", "field.json field-lead"),
+        "set-report-section" => (
+            vec![file, id()],
+            opts(&[
+                ("start", "stable-paragraph-id", false),
+                ("header", "text", false),
+                ("footer", "text", false),
+                ("numbering", NUMBERING, false),
+                ("start-number", "positive-integer", false),
+            ]),
+            "FILE ID [--start PARAGRAPH] [--header TEXT] [--footer TEXT] [--numbering FORMAT] [--start-number N]",
+            "field.json appendix --start method --header 'Methods' --footer 'Appendix {page}' --start-number 7",
+        ),
+        "remove-report-section" => (vec![file, id()], vec![], "FILE ID", "field.json appendix"),
+        "set-report-table" => (
+            vec![file, id()],
+            opts(&[
+                ("after", "stable-paragraph-id", true),
+                ("rows", "json-array-of-text-arrays", true),
+                ("caption", "text", false),
+                ("header", "true|false", false),
+                ("row-height", "points", false),
+            ]),
+            "FILE ID --after PARAGRAPH --rows JSON [--caption TEXT] [--header BOOL] [--row-height PT]",
+            "field.json samples --after opening --rows '[[\"Site\",\"Depth\"],[\"Moraine\",\"80 cm\"]]' --header true",
+        ),
+        "remove-report-table" => (vec![file, id()], vec![], "FILE ID", "field.json samples"),
+        "set-report-reference" => (
+            vec![file, id()],
+            opts(&[
+                ("paragraph", "stable-paragraph-id", true),
+                ("target", "stable-paragraph-or-table-id", true),
+                ("table", "true|false", false),
+                ("format", "text|page|number", true),
+                ("prefix", "text", false),
+                ("suffix", "text", false),
+            ]),
+            "FILE ID --paragraph ID --target ID --format FORMAT [--table BOOL] [--prefix TEXT] [--suffix TEXT]",
+            "field.json method-page --paragraph opening --target method --format page --prefix ' See page ' --suffix '.'",
+        ),
+        "remove-report-reference" => (
+            vec![file, id()],
+            vec![],
+            "FILE ID",
+            "field.json method-page",
+        ),
+        _ => return None,
+    };
+    options.push(option("if-revision", "nonnegative-integer", false));
+    Some(json!({
+        "verb":verb, "syntax":format!("liris docs {verb} {syntax} [--if-revision N]"),
+        "arguments":arguments, "options":options, "examples":[format!("liris docs {verb} {example}")],
+        "report":help()
+    }))
+}
+
+type Flags<'a> = BTreeMap<&'a str, &'a str>;
+
+pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    let positional = if matches!(verb, "start-report" | "read-report") {
+        1
+    } else {
+        2
+    };
+    if args.len() < positional || !(args.len() - positional).is_multiple_of(2) {
+        return Err(format!(
+            "Incomplete report command. Run liris docs describe {verb}"
+        ));
+    }
+    let mut flags = Flags::new();
+    for pair in args[positional..].chunks_exact(2) {
+        if flags.insert(pair[0].as_str(), pair[1].as_str()).is_some() {
+            return Err(format!("Repeated report option {}", pair[0]));
+        }
+    }
+    let expected = parse::<u64>(&mut flags, "--if-revision")?;
+    let project = ProjectFile::new(&args[0]);
+    let snapshot = project.read().map_err(|error| error.to_string())?;
+    if expected.is_some_and(|revision| revision != snapshot.revision) {
+        return Err(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    match verb {
+        "read-report" => {
+            let page = parse(&mut flags, "--page")?;
+            check(&flags)?;
+            let mut value = serde_json::to_value(snapshot.document.read_report(page)?)
+                .map_err(|error| error.to_string())?;
+            value["revision"] = json!(snapshot.revision);
+            Ok(Some(value))
+        }
+        "render-report-page" | "export-report" => {
+            let svg = verb == "render-report-page";
+            let page = if svg {
+                Some(parse(&mut flags, "--page")?.ok_or("--page is required")?)
+            } else {
+                None
+            };
+            check(&flags)?;
+            let path = &args[1];
+            if path == "-" {
+                return match page {
+                    Some(page) => {
+                        write_binary_stdout(snapshot.document.render_report_page(page)?.as_bytes())
+                    }
+                    None => write_binary_stdout(&snapshot.document.export_report_pdf()?),
+                };
+            }
+            let extension = if svg { "svg" } else { "pdf" };
+            let target = Path::new(path);
+            if !target
+                .extension()
+                .is_some_and(|value| value.eq_ignore_ascii_case(extension))
+            {
+                return Err(format!("report output requires .{extension} or -"));
+            }
+            let count = match page {
+                Some(page) => snapshot.write_report_page(target, page),
+                None => snapshot.write_report_pdf(target),
+            }
+            .map_err(|error| error.to_string())?;
+            Ok(Some(
+                json!({"revision":snapshot.revision,"format":extension,"output":path,"bytes":count}),
+            ))
+        }
+        _ => {
+            let edit = edit(verb, args.get(1).map_or("", String::as_str), &mut flags)?;
+            check(&flags)?;
+            let batch = EditBatch::try_from(vec![json!({"op":"edit_report","edit":edit})])
+                .map_err(|error| error.to_string())?;
+            let saved = project
+                .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
+                .map_err(|error| error.to_string())?;
+            Ok(Some(json!({"action":verb,"revision":saved.revision})))
+        }
+    }
+}
+
+fn edit(verb: &str, id: &str, flags: &mut Flags<'_>) -> Result<Value> {
+    let value = match verb {
+        "start-report" => {
+            let mut paper = liris::ReportPaper::default();
+            paper.width = parse(flags, "--width")?.unwrap_or(paper.width);
+            paper.height = parse(flags, "--height")?.unwrap_or(paper.height);
+            paper.margin = parse(flags, "--margin")?.unwrap_or(paper.margin);
+            json!({"kind":"set-paper","paper":paper})
+        }
+        "set-report-style" => {
+            let size = parse::<f32>(flags, "--size")?.unwrap_or(11.0);
+            let leading = parse::<f32>(flags, "--leading")?.unwrap_or((size * 1.35).max(15.0));
+            json!({"kind":"set-style","id":id,"style":{
+                "name":required(flags,"--name")?, "size":size, "leading":leading,
+                "after":parse::<f32>(flags,"--after")?.unwrap_or(7.0),
+                "font":flags.remove("--font").unwrap_or("sans"),"color":flags.remove("--color").unwrap_or("#20262c"),
+                "align":flags.remove("--align").unwrap_or("left")
+            }})
+        }
+        "apply-report-style" => {
+            json!({"kind":"apply-style","paragraph":id,"style":flags.remove("--style")})
+        }
+        "remove-report-style" => json!({"kind":"remove-style","id":id}),
+        "set-report-section" => json!({"kind":"set-section","id":id,"section":{
+            "start":flags.remove("--start"),"header":flags.remove("--header").unwrap_or(""),"footer":flags.remove("--footer").unwrap_or(""),
+            "numbering":flags.remove("--numbering").unwrap_or("decimal"),"start_number":parse::<usize>(flags,"--start-number")?
+        }}),
+        "remove-report-section" => json!({"kind":"remove-section","id":id}),
+        "set-report-table" => {
+            let rows = required(flags, "--rows")?;
+            if rows.len() > 2 * 1024 * 1024 {
+                return Err("--rows exceeds the table input size limit".into());
+            }
+            let rows = serde_json::from_str::<Vec<Vec<String>>>(rows)
+                .map_err(|error| format!("Invalid --rows: {error}"))?;
+            json!({"kind":"set-table","id":id,"table":{
+                "after":required(flags,"--after")?,"rows":rows,"caption":flags.remove("--caption").unwrap_or(""),
+                "header":parse::<bool>(flags,"--header")?.unwrap_or(false),"row_height":parse::<f32>(flags,"--row-height")?.unwrap_or(22.0)
+            }})
+        }
+        "remove-report-table" => json!({"kind":"remove-table","id":id}),
+        "set-report-reference" => json!({"kind":"set-reference","id":id,"reference":{
+            "paragraph":required(flags,"--paragraph")?,"target":required(flags,"--target")?,
+            "table":parse::<bool>(flags,"--table")?.unwrap_or(false),"format":required(flags,"--format")?,
+            "prefix":flags.remove("--prefix").unwrap_or(""),"suffix":flags.remove("--suffix").unwrap_or("")
+        }}),
+        "remove-report-reference" => json!({"kind":"remove-reference","id":id}),
+        _ => return Err(format!("Unknown report verb {verb}")),
+    };
+    Ok(value)
+}
+
+fn required<'a>(flags: &mut Flags<'a>, flag: &str) -> Result<&'a str> {
+    flags
+        .remove(flag)
+        .ok_or_else(|| format!("{flag} is required"))
+}
+
+fn parse<T: std::str::FromStr>(flags: &mut Flags<'_>, flag: &str) -> Result<Option<T>> {
+    flags
+        .remove(flag)
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| format!("Invalid {flag}"))
+}
+
+fn check(flags: &Flags<'_>) -> Result<()> {
+    match flags.keys().next() {
+        Some(flag) => Err(format!("Unknown report option {flag}")),
+        None => Ok(()),
+    }
+}

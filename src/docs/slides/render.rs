@@ -10,7 +10,8 @@ use crate::{
 };
 
 mod text;
-pub(super) use text::{Text, TextLine, Typeface};
+pub(super) use text::Text;
+pub(in crate::docs) use text::{TextLine, Typeface};
 
 pub const SLIDE_IMAGE_MAX_SCALE: u32 = 4;
 

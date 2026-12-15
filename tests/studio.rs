@@ -12604,3 +12604,251 @@ fn aaf_studio_places_selected_audio_on_active_video_with_revision_guards() {
     assert_eq!(studio.post("/undo", json!({"revision":3})).status, 200);
     assert!(studio.get("/state").json()["audio"].is_null());
 }
+
+#[test]
+fn studio_docs_report_shares_pagination_guards_and_history() {
+    let workspace = Workspace::new();
+    assert!(
+        workspace
+            .liris()
+            .args(["docs", "new", "main.json"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/docs-report.js").assert_status(200);
+    studio.get("/report?revision=0").assert_status(422);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"add_paragraph","id":"opening","text":"North Cirque study"},
+        {"op":"add_paragraph","id":"method","text":"Traverse","after":"opening"},
+        {"op":"edit_report","edit":{"kind":"set-paper","paper":{"width":360,"height":300,"margin":30}}},
+        {"op":"edit_report","edit":{"kind":"set-section","id":"methods","section":{"start":"method","header":"Methods","start_number":7}}},
+        {"op":"edit_report","edit":{"kind":"set-reference","id":"where","reference":{"paragraph":"opening","target":"method","format":"page","prefix":" See page ","suffix":"."}}},
+    ]})).assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["docs"]["report"]["sections"]["methods"]["header"],
+        "Methods"
+    );
+    let read = studio.get("/report?revision=1&page=1").json();
+    assert_eq!(read["references"]["where"]["text"], " See page 7.");
+    assert_eq!(read["references"]["where"]["physical"], 2);
+    let preview = studio.get("/report-page.svg?revision=1&page=2");
+    preview.assert_status(200);
+    assert!(String::from_utf8(preview.body).unwrap().contains("Methods"));
+    studio.get("/report-page.svg?revision=1").assert_status(400);
+    studio
+        .get("/report.pdf?revision=1&page=1")
+        .assert_status(400);
+    studio.get("/report?revision=0").assert_status(409);
+    let output = workspace
+        .liris()
+        .args([
+            "docs",
+            "export-report",
+            "main.json",
+            "-",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(studio.get("/report.pdf?revision=1").body, output.stdout);
+    studio.post("/apply",json!({"revision":1,"changes":[
+        {"op":"edit_report","edit":{"kind":"set-section","id":"methods","section":{"start":"method","header":"Changed","start_number":9}}}
+    ]})).assert_status(200);
+    studio.get("/report.pdf?revision=1").assert_status(409);
+    assert_eq!(
+        studio.get("/report?revision=2").json()["references"]["where"]["text"],
+        " See page 9."
+    );
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/report?revision=3").json()["references"]["where"]["text"],
+        " See page 7."
+    );
+}
+
+#[test]
+fn studio_live_compound_uses_shared_member_edit_guards_and_undo() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    assert_eq!(studio.get("/compounds.js").status, 200);
+    let compound = |edit| json!({"op":"compound","edit":edit});
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"base","kind":"rectangle","x":1,"y":2,"width":24,"height":12,"fill":"#a67942"},
+        {"op":"create","id":"mid","kind":"ellipse","x":9,"y":4,"width":18,"height":12,"fill":"#378092"},
+        {"op":"create","id":"fin","kind":"path","x":14,"y":10,"width":26,"height":16,"fill":"#8b6db4",
+            "d":"M0 2 L12 0 Q28 3 22 12 L0 16 Z"},
+        compound(json!({"action":"create","id":"mark","members":["fin","base","mid"],"name":"Ferry mark"}))
+    ]})).assert_status(200);
+    let initial = studio.get("/state").json();
+    assert_eq!(initial["compounds"]["mark"]["modes"]["fin"], "add");
+    let select = |state: &Value| {
+        state["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|layer| layer["id"] == "mark-result")
+            .unwrap()
+            .clone()
+    };
+    let projected = select(&initial);
+    let svg = studio.get("/export.svg?revision=1");
+    svg.assert_status(200);
+    assert!(
+        svg.headers
+            .to_ascii_lowercase()
+            .contains("x-liris-export-note: live-compounds-flattened")
+    );
+    studio.get("/export.svg?revision=0").assert_status(409);
+    let svg = String::from_utf8(svg.body).unwrap();
+    assert!(svg.contains("id=\"mark-result\""));
+    assert!(!svg.contains("id=\"fin\""));
+    assert!(!svg.contains("id=\"mark-sources\""));
+    workspace.draw(&[
+        "move-point",
+        "main.json",
+        "fin",
+        "--segment",
+        "1",
+        "--point",
+        "0",
+        "--x",
+        "14",
+        "--y",
+        "1",
+        "--if-revision",
+        "1",
+    ]);
+    let moved = studio.get("/state").json();
+    assert_ne!(select(&moved)["d"], projected["d"]);
+    let mode = compound(json!({"action":"set_mode","id":"mark","member":"mid","mode":"subtract"}));
+    studio
+        .post("/apply", json!({"revision":1,"changes":[mode]}))
+        .assert_status(409);
+    studio
+        .post("/apply", json!({"revision":2,"changes":[mode]}))
+        .assert_status(200);
+    let changed = studio.get("/state").json();
+    assert_eq!(changed["compounds"]["mark"]["modes"]["mid"], "subtract");
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[
+                {"op":"set","id":"mark-result","fill":"#cc1155"}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json(), changed);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[
+                compound(json!({"action":"expand","id":"mark"}))
+            ]}),
+        )
+        .assert_status(200);
+    let expanded = studio.get("/state").json();
+    assert!(expanded.get("compounds").is_none());
+    assert_eq!(expanded["layers"][0]["id"], "mark");
+    assert_eq!(expanded["layers"][0]["d"], select(&changed)["d"]);
+    studio.get("/export.svg?revision=3").assert_status(409);
+    let current = studio.get("/export.svg?revision=4");
+    current.assert_status(200);
+    assert!(
+        !current
+            .headers
+            .to_ascii_lowercase()
+            .contains("live-compounds-flattened")
+    );
+    studio
+        .post("/undo", json!({"revision":4}))
+        .assert_status(200);
+    let reopened = studio.get("/state").json();
+    assert_eq!(reopened["compounds"], changed["compounds"]);
+    assert_eq!(select(&reopened), select(&changed));
+}
+
+#[test]
+fn video_multicam_studio_previews_native_frames_and_guards_concurrent_edits() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":24,"frames":4}]}),
+        )
+        .assert_status(200);
+    for (revision, id, color) in [
+        (1, "wide", [42, 86, 120, 255]),
+        (2, "near", [100, 65, 22, 255]),
+    ] {
+        let frames = (0..4).map(|index| {
+            let pixel = [color[0]+index,color[1],color[2],color[3]];
+            json!({"name":format!("index{index:03}.png"),"png":STANDARD.encode(support::photo_png(pixel))})
+        }).collect::<Vec<_>>();
+        studio
+            .post(
+                "/place-sequence",
+                json!({"revision":revision,"id":id,"frames":frames}),
+            )
+            .assert_status(200);
+    }
+    let edit = |change| json!({"op":"edit_multicam","edit":change});
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[
+                edit(json!({"kind":"create","id":"program","start":0,"end":4,
+                    "angles":[{"layer":"wide"},{"layer":"near"}]})),
+                edit(json!({"kind":"switch","frame":2,"angle":"near"})),
+            ]}),
+        )
+        .assert_status(200);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":4,"changes":[{"op":"set_timeline","fps":24,"frames":6}]}),
+        )
+        .assert_status(200);
+    let grade = edit(json!({"kind":"set_grade","frame":2,"grade":{"exposure":1,"saturation":0}}));
+    studio
+        .post("/apply", json!({"revision":4,"changes":[grade]}))
+        .assert_status(409);
+    studio
+        .get("/multicam.png?revision=4&frame=2")
+        .assert_status(409);
+    studio
+        .post("/apply", json!({"revision":5,"changes":[grade]}))
+        .assert_status(200);
+    let camera = studio.get("/multicam.png?revision=6&frame=2&angle=near");
+    let program = studio.get("/multicam.png?revision=6&frame=2");
+    camera.assert_status(200);
+    program.assert_status(200);
+    assert_ne!(camera.body, program.body);
+    let composed = studio.get("/export.png?revision=6&frame=2");
+    composed.assert_status(200);
+    let decode = |data: &[u8]| resvg::tiny_skia::Pixmap::decode_png(data).unwrap();
+    let composed = decode(&composed.body);
+    let sample = decode(&program.body);
+    assert_eq!(&composed.data()[..4], &sample.data()[..4]);
+    let state = studio.get("/state").json();
+    assert_eq!(state["revision"], 6);
+    assert_eq!(state["timeline"]["frames"], 6);
+    studio
+        .post("/undo", json!({"revision":6}))
+        .assert_status(200);
+    let restored = studio.get("/state").json();
+    assert_eq!(restored["revision"], 7);
+    assert_eq!(
+        restored["multicam"]["cuts"][1]["grade"]["saturation"],
+        100.0
+    );
+}

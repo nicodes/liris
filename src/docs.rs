@@ -21,6 +21,7 @@ pub use grid::{
 };
 mod inline;
 pub(crate) mod pdf;
+pub(crate) mod report;
 mod review;
 pub(crate) use review::{AddComment, DecideReview, ProposeParagraph, ReplyComment};
 mod slides;
@@ -63,6 +64,12 @@ pub(super) struct Docs {
         skip_serializing_if = "Option::is_none"
     )]
     deck: Option<slides::Deck>,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    report: Option<report::Report>,
     #[serde(skip)]
     grid_cache: grid::GridCache,
     #[serde(skip)]
@@ -220,6 +227,9 @@ impl Docs {
             }
         }
         self.review.validate(&self.paragraphs)?;
+        if let Some(report) = &self.report {
+            report.validate(&ids)?;
+        }
         if let Some(deck) = &self.deck {
             deck.validate()?;
         }
@@ -273,6 +283,7 @@ impl Document {
 
     /// Exports plain text with CRLF separators and preserves whitespace.
     pub fn export_txt(&self) -> Result<String, String> {
+        self.docs()?.require_legacy_doc()?;
         let mut output = String::new();
         let mut separator = "";
         for paragraph in &self.docs()?.paragraphs {
@@ -294,6 +305,7 @@ impl Document {
 
     /// Exports nonempty paragraphs as Markdown with a final newline.
     pub fn export_md(&self) -> Result<String, String> {
+        self.docs()?.require_legacy_doc()?;
         let mut output = String::new();
         for paragraph in self
             .docs()?

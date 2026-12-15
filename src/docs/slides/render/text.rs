@@ -21,7 +21,7 @@ const MAX_GLYPHS: usize = 16_384;
 const MAX_LINES: usize = 96;
 const MAX_PATH_POINTS: usize = 1_000_000;
 
-pub(in crate::docs::slides) struct Typeface {
+pub(in crate::docs) struct Typeface {
     bytes: &'static [u8],
     shaper: &'static harfrust::Font,
     units: f64,
@@ -38,10 +38,10 @@ pub(in crate::docs::slides) struct Text {
     pub(in crate::docs::slides) size: f64,
 }
 
-pub(in crate::docs::slides) struct TextLine {
-    pub(in crate::docs::slides) source: String,
-    pub(in crate::docs::slides) width: f64,
-    pub(in crate::docs::slides) baseline: f64,
+pub(in crate::docs) struct TextLine {
+    pub(in crate::docs) source: String,
+    pub(in crate::docs) width: f64,
+    pub(in crate::docs) baseline: f64,
 }
 
 struct Line {
@@ -51,7 +51,7 @@ struct Line {
 }
 
 impl Typeface {
-    pub(in crate::docs::slides) fn new(title: bool) -> Result<Self, String> {
+    pub(in crate::docs) fn new(title: bool) -> Result<Self, String> {
         let (bytes, cache) = if title {
             (TITLE_FONT, &TITLE_SHAPER)
         } else {
@@ -109,6 +109,52 @@ impl Typeface {
             shaped: buffer,
             span,
         })
+    }
+
+    pub(in crate::docs) fn glyph_run(
+        &mut self,
+        text: &str,
+        size: f32,
+        italic: bool,
+        points_remaining: &mut usize,
+    ) -> Result<(f32, Option<Path>), String> {
+        let line = self
+            .shape(text)
+            .map_err(|error| error.replace("slide", "report"))?;
+        let ratio = f64::from(size) / self.units;
+        let shear = if italic { 0.19 } else { 0.0 };
+        let mut x = 0.0;
+        let mut y = 0.0;
+        let mut builder = PathBuilder::new();
+        for (glyph, position) in line
+            .shaped
+            .glyph_infos()
+            .iter()
+            .zip(line.shaped.glyph_positions())
+        {
+            if let Some(outline) = self.outline(glyph.glyph_id)? {
+                *points_remaining = points_remaining
+                    .checked_sub(outline.points().len())
+                    .ok_or("report exceeds the glyph geometry budget")?;
+                let dx = x + f64::from(position.x_offset);
+                let dy = y + f64::from(position.y_offset);
+                let path = outline
+                    .clone()
+                    .transform(Transform::from_row(
+                        ratio as f32,
+                        0.0,
+                        (shear * ratio) as f32,
+                        -ratio as f32,
+                        ((dx + shear * dy) * ratio) as f32,
+                        (-dy * ratio) as f32,
+                    ))
+                    .ok_or("invalid report glyph geometry")?;
+                builder.push_path(&path);
+            }
+            x += f64::from(position.x_advance);
+            y += f64::from(position.y_advance);
+        }
+        Ok(((line.span * ratio) as f32, builder.finish()))
     }
 
     pub(in crate::docs::slides) fn fit(

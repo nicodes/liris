@@ -3238,3 +3238,98 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #studio-aaf-tracks details{margin:.25rem .3rem .55rem}
 #studio-aaf-tracks details ul{padding-left:1.2rem;margin:.45rem 0}
 #studio-aaf-tracks details li span{display:block;color:#c6c7d4}
+
+#report-dialog {
+  width: min(1160px, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  padding: clamp(.8rem, 2vw, 1.4rem);
+}
+
+#report-dialog [hidden] { display: none !important; }
+#report-dialog h2 { margin: 0; }
+.report-top, .report-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45rem;
+}
+.report-top { justify-content: space-between; margin-bottom: .75rem; }
+.report-message { margin: .55rem 0; }
+#report-error { color: var(--error, #fa988a); }
+.report-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, .85fr);
+  gap: 1rem;
+  align-items: start;
+}
+.report-layout > * { min-width: 0; }
+.report-settings form { display: grid; gap: .5rem; padding: .6rem .1rem; }
+.report-settings form + form { border-top: 1px solid var(--line, #576069); }
+.report-settings details { margin-bottom: .35rem; }
+.report-settings summary { cursor: pointer; padding: .3rem 0; }
+.report-settings label:not(.report-check) { display: grid; gap: .24rem; min-width: 0; }
+.report-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+#report-dialog input:not([type=checkbox]), #report-dialog select, #report-dialog textarea {
+  min-width: 0;
+  min-height: 2rem;
+  padding: .3rem .45rem;
+  border: 1px solid var(--line, #44454b);
+  border-radius: .35rem;
+  background: var(--input, #191a1f);
+  color: inherit;
+  font: inherit;
+}
+.report-settings input:not([type=checkbox]), .report-settings select, .report-settings textarea { width: 100%; }
+#report-dialog input:read-only:not([type=checkbox]) { color: var(--muted, #a2a3ae); }
+.report-table-scroller { overflow: auto; max-height: 20rem; }
+.report-table-scroller td, .report-table-scroller th { padding: .15rem; }
+.report-table-scroller input { min-width: 7rem !important; }
+#report-paper-preview { background: #3a464a; padding: .65rem; margin: .55rem 0; }
+#report-preview { display: block; width: 100%; max-height: 68vh; object-fit: contain; background: #fff; }
+#report-page-text { padding: .5rem 0; overflow-wrap: anywhere; }
+#report-reference-resolution { margin: .25rem 0; overflow-wrap: anywhere; }
+
+@media (max-width: 730px) {
+  #docs-views:has(#report-open) { flex-wrap: wrap; }
+  .report-layout { grid-template-columns: minmax(0, 1fr); }
+  #report-preview { max-height: 50vh; }
+}
+
+#draw-compound-dialog{width:min(478px,calc(100% - 20px));max-height:calc(100dvh - 20px);overflow:auto;padding:clamp(12px,4vw,24px)}
+#draw-compound-dialog h2,#draw-compound-dialog h3,#draw-compound-dialog p{margin:0;overflow-wrap:anywhere}
+#draw-compound-dialog section:not([hidden]),#draw-compound-dialog form{display:grid;gap:8px}
+#draw-compound-dialog section{margin-top:14px}
+#draw-compound-dialog label:not([hidden]){display:grid;gap:4px}
+#draw-compound-dialog :is(input,select){min-width:0;width:100%}
+#draw-compound-dialog ol{margin:0;padding-inline-start:24px}
+#draw-compound-dialog ol li{overflow-wrap:anywhere}
+#draw-compound-dialog button{min-height:34px;padding-inline:9px}
+#draw-compound-status:not(:empty),#draw-compound-error:not([hidden]),#draw-compound-review:not([hidden]),#draw-compound-empty:not([hidden]){margin-top:10px}
+#draw-compound-error{color:#ffc1cd}
+.compound-action-row{display:flex;flex-wrap:wrap;gap:6px}
+
+#multicam-dialog{--line:#41414c;--input:#191a23;--muted:#a6a6b2;inline-size:min(43rem,calc(100vw - 1.5rem));max-block-size:calc(100dvh - 1.5rem);overflow:auto;padding:clamp(.7rem,3vw,1.2rem)}
+#multicam-dialog>header{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+#multicam-dialog fieldset{margin:0;padding:0;min-inline-size:0;border:0}
+#multicam-dialog form,#multicam-dialog label,#multicam-create-angles{display:grid;gap:.4rem;min-inline-size:0}
+#multicam-dialog form{margin-block:.55rem}
+#multicam-dialog :is(input,select){inline-size:100%;min-inline-size:0;padding:.36rem .5rem;background:var(--input);border:1px solid var(--line);border-radius:.35rem}
+#multicam-dialog details{margin-block:.45rem;border-top:1px solid var(--line);padding-block:.5rem}
+#multicam-dialog summary{font-weight:600;cursor:pointer}
+#multicam-dialog small{display:block;color:var(--muted);font-size:.75rem}
+#multicam-dialog form>button{justify-self:start}
+#multicam-error{color:#ffbd9e;overflow-wrap:anywhere}
+#multicam-error:empty,#multicam-status:empty{display:none}
+.multicam-fields,.multicam-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(7rem,100%),1fr));gap:.5rem}
+.multicam-grid{grid-template-columns:repeat(auto-fit,minmax(min(9rem,100%),1fr))}
+.multicam-actions,.multicam-monitor-tools,#multicam-cut-list li{display:flex;align-items:end;gap:.5rem;flex-wrap:wrap}
+.multicam-monitor-tools label{max-inline-size:9rem}
+.multicam-source{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;align-items:end;gap:.4rem}
+.multicam-camera{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;border:1px solid var(--line);text-align:left;white-space:normal;overflow-wrap:anywhere;min-inline-size:0;padding:.35rem}
+.multicam-camera img{display:block;inline-size:100%;block-size:auto;aspect-ratio:16/9;object-fit:contain;background:#151521;border-radius:.3rem;margin-block-end:.32rem}
+.multicam-camera img[hidden]{display:none}
+.multicam-camera[aria-pressed=true]{border-color:#a68bec;background:#302749}
+#multicam-cut-list{display:grid;gap:.25rem;padding-inline:0;list-style:none}
+#multicam-cut-list li{align-items:center}
+@media(max-width:440px){.multicam-source{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.multicam-source button{grid-column:1 / -1;justify-self:start}}
