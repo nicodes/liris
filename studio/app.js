@@ -408,7 +408,7 @@ function mount() {
         <button type="button" data-action="sheet-export:csv">${icon('download')}Download CSV</button>
         <button type="button" data-action="sheet-export:tsv">${icon('download')}Download TSV</button>
         <button type="button" data-action="sheet-export:xlsx">${icon('download')}Download XLSX workbook</button>
-        <p class="muted">XLSX preserves sheets, supported formulas, cell formatting, and editable column, bar, line, and area charts. Chart positioning and visual styling are omitted.</p>
+        <p class="muted">XLSX preserves sheets, supported formulas, cell formatting, and editable column, bar, line, and area charts. Chart positioning, chart styling, and table definitions are omitted.</p>
         <p id="sheet-export-note" class="muted">CSV and TSV export calculated values from the saved sheet.</p>
         <p id="sheet-export-status" role="status" hidden></p>
         <p id="sheet-export-error" role="alert" hidden></p>
@@ -5299,7 +5299,7 @@ function chooseTimelineZip(opener) {
 function hasMediaImportDrafts() {
   return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
-    || Boolean(sheetChart?.draft || adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft || slideOutline?.text.trim())
+    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft || slideOutline?.text.trim())
 }
 
 function warnTimelineImportDrafts() {
@@ -12307,6 +12307,220 @@ window.addEventListener('beforeunload',event=>{
   event.returnValue=''
 })
 
+const sheetTableStyles = {
+  TableStyleMedium2: ['Blue', 'blue'], TableStyleMedium4: ['Green', 'green'],
+  TableStyleMedium9: ['Teal', 'teal'], TableStyleLight9: ['Light', 'light'],
+}
+const sheetTableFlags = {banded_rows:'Banded rows',banded_columns:'Banded columns',first_column:'Emphasize first column',last_column:'Emphasize last column'}
+let sheetTable
+
+function sheetTableBounds(range) {
+  const parts = range.split(':').map(parseSheetAddress)
+  if (parts.length !== 2 || !parts.every(Boolean)) return null
+  const [a,b]=parts
+  return {left:Math.min(a[0],b[0]),right:Math.max(a[0],b[0]),top:Math.min(a[1],b[1]),bottom:Math.max(a[1],b[1])}
+}
+
+function sheetTableDialog() {
+  return `<dialog id="sheet-table-dialog" aria-labelledby="sheet-table-heading">
+    <header class="sheet-chart-heading"><h2 id="sheet-table-heading">Sheet tables</h2><button type="button" id="sheet-table-close">Close</button></header>
+    <div class="sheet-table-picker"><label>Table<select id="sheet-table-select"></select></label>
+      <button type="button" id="sheet-table-new">New table</button></div>
+    <form id="sheet-table-form">
+      <div class="sheet-table-range"><label>Table range<input id="sheet-table-range" name="range" placeholder="A1:D6" required spellcheck="false" autocapitalize="characters"></label>
+        <button type="button" id="sheet-table-use-selection">Use selection</button></div>
+      <p class="muted">Use an existing header row and at least one data row.</p>
+      <label>Name<input id="sheet-table-name" name="name" maxlength="255" spellcheck="false" placeholder="Automatic name"></label>
+      <label>Style<select id="sheet-table-style" name="style">${Object.entries(sheetTableStyles).map(([id,[label]])=>`<option value="${id}">${label}</option>`).join('')}</select></label>
+      <div class="sheet-table-flags">${Object.entries(sheetTableFlags).map(([key,label])=>`<label><input type="checkbox" name="${key}" id="sheet-table-${key.replaceAll('_','-')}">${label}</label>`).join('')}</div>
+      <div id="sheet-table-sample" aria-hidden="true"></div>
+    </form>
+    <p id="sheet-table-status" role="status" hidden></p>
+    <footer class="sheet-table-actions">
+      <button type="submit" form="sheet-table-form" id="sheet-table-save" class="cta">Create table</button>
+      <button type="button" id="sheet-table-review" hidden>Review latest</button>
+      <button type="button" id="sheet-table-discard" hidden>Discard changes</button>
+      <button type="button" id="sheet-table-convert" hidden>Convert to range</button>
+    </footer>
+  </dialog>`
+}
+
+function tableSessionTables(session) {
+  return workbookSheets().find(sheet=>sheet.id===session.sheet)?.tables ?? []
+}
+
+function syncSheetTable() {
+  const session=sheetTable
+  if (!session) return
+  const tables=tableSessionTables(session), saved=tables.find(item=>item.id===session.id)
+  const same=mode==='docs' && docsView==='sheets' && currentSheet()?.id===session.sheet
+  const missing=!!session.id && !saved
+  const pending=session.draftRevision!==undefined, stale=pending && session.draftRevision!==doc.revision
+  const blocked=!same || session.saving
+  const picker=$('#sheet-table-select'), signature=JSON.stringify(tables.map(item=>[item.id,item.name]))
+  if (signature!==session.signature) {
+    picker.replaceChildren(new Option('New table',''),...tables.map(item=>new Option(item.name,item.id)))
+    session.signature=signature
+  }
+  picker.value=saved?.id ?? ''
+  picker.disabled=$('#sheet-table-new').disabled=pending || blocked
+  const fields={range:session.selection,name:'',style:'TableStyleMedium2',banded_rows:true,banded_columns:false,first_column:false,last_column:false,...saved,...session.fields}
+  const form=$('#sheet-table-form')
+  for (const [key,value] of Object.entries(fields)) {
+    const input=form.elements.namedItem(key)
+    if (!input) continue
+    if (input.type==='checkbox') input.checked=value
+    else if (input.value!==value) input.value=value
+    input.disabled=blocked || missing || stale
+  }
+  $('#sheet-table-use-selection').disabled=blocked || missing || stale
+  $('#sheet-table-save').textContent=saved?'Save table':'Create table'
+  $('#sheet-table-save').disabled=blocked || missing || stale || (!!saved && !pending)
+  $('#sheet-table-convert').hidden=!saved
+  $('#sheet-table-convert').disabled=blocked || pending
+  $('#sheet-table-discard').hidden=!pending
+  $('#sheet-table-discard').disabled=session.saving
+  $('#sheet-table-review').hidden=!stale || missing || !same
+  $('#sheet-table-review').disabled=session.saving
+  const status=$('#sheet-table-status')
+  status.textContent=!same?'This sheet is unavailable.':missing
+    ? (pending?'This table was removed. Discard your edits to continue.':'This table was removed. Choose another table or create a new one.') : stale
+    ? `The workbook changed. ${saved?`Saved table ${saved.name} uses ${saved.range}. `:''}Review before applying your edits.`
+    : session.message
+  status.hidden=!status.textContent
+  const sample=$('#sheet-table-sample')
+  sample.dataset.palette=sheetTableStyles[fields.style]?.[1] ?? 'blue'
+  sample.dataset.flags=Object.keys(sheetTableFlags).filter(key=>fields[key]).join(' ')
+  const labels=saved?.columns?.slice(0,3) ?? ['Column 1','Column 2','Column 3']
+  const preview=Array.from({length:3},(_,row)=>`<div class="sheet-table-sample-row">${labels.map(label=>`<span>${row===0?escape(label):''}</span>`).join('')}</div>`).join('')
+  if (preview!==session.sample) sample.innerHTML=session.sample=preview
+}
+
+function openSheetTables() {
+  const sheet=currentSheet()
+  if (!sheet || sheetTable || busy || mode!=='docs' || docsView!=='sheets') return
+  const selection=selectedSheetRange(), point=sheetTableBounds(selection)
+  const current=(sheet.tables ?? []).find(item=>{
+    const area=sheetTableBounds(item.range)
+    return area && (point ? point.left>=area.left && point.right<=area.right && point.top>=area.top && point.bottom<=area.bottom :
+      sheetActive[0]>=area.left && sheetActive[0]<=area.right && sheetActive[1]>=area.top && sheetActive[1]<=area.bottom)
+  })
+  sheetTable={sheet:sheet.id,selection,id:current?.id ?? '',fields:{},message:''}
+  syncSheetTable()
+  $('#sheet-table-dialog').showModal()
+  $(current?'#sheet-table-select':'#sheet-table-range').focus()
+}
+
+function changeSheetTableField(key,value) {
+  if (!sheetTable || sheetTable.saving) return
+  sheetTable.draftRevision ??= doc.revision
+  sheetTable.fields[key]=value
+  sheetTable.message=''
+  syncSheetTable()
+}
+
+async function saveSheetTable(convert=false) {
+  const session=sheetTable
+  if (!session || currentSheet()?.id!==session.sheet || session.saving || busy ||
+      (session.draftRevision!==undefined && session.draftRevision!==doc.revision)) return
+  const tables=tableSessionTables(session), saved=tables.find(item=>item.id===session.id)
+  if (session.id && !saved || convert && (!saved || session.draftRevision!==undefined)) return
+  if (convert && !window.confirm(`Convert ${saved.name} to a regular range? Cell data and direct formatting will stay.`)) return
+  const fields=saved ? {...session.fields} : {range:session.selection,...session.fields}
+  if (!convert && fields.range!==undefined) {
+    const bounds=sheetTableBounds(fields.range)
+    if (!bounds || bounds.top===bounds.bottom || (bounds.bottom-bounds.top+1)*(bounds.right-bounds.left+1)>sheetRangeLimit) {
+      session.message='Use a range with a header row and at least one data row, up to 16,384 cells.'
+      syncSheetTable()
+      return
+    }
+    fields.range=`${sheetAddress([bounds.left,bounds.top])}:${sheetAddress([bounds.right,bounds.bottom])}`
+  }
+  if (fields.name!==undefined && !saved && !fields.name) delete fields.name
+  const ids=new Set(tables.map(table=>table.id))
+  let index=1
+  while (ids.has('table-'+index)) index++
+  const id=saved?.id ?? 'table-'+index
+  session.saving=true
+  session.message=convert?'Converting table…':'Saving table…'
+  syncSheetTable()
+  const change={op:convert?'remove_table':saved?'set_table':'add_table',sheet:session.sheet,id,...(!convert?fields:{})}
+  const ok=await apply([change],session.draftRevision ?? doc.revision,error=>{session.message=error})
+  if (sheetTable!==session) return
+  session.saving=false
+  if (ok) {
+    session.id=convert?'':id
+    session.fields={}
+    session.draftRevision=undefined
+    session.message=convert?'Converted to a regular range.':'Table saved.'
+  }
+  syncSheetTable()
+}
+
+function setupSheetTables() {
+  const dialog=$('#sheet-table-dialog'), form=$('#sheet-table-form')
+  $('#sheet-tables-open').addEventListener('click',openSheetTables)
+  form.addEventListener('input',event=>{
+    const input=event.target
+    if (input.name) changeSheetTableField(input.name,input.type==='checkbox'?input.checked:input.value)
+  })
+  form.addEventListener('submit',event=>{event.preventDefault(); saveSheetTable()})
+  $('#sheet-table-select').addEventListener('change',event=>{
+    sheetTable.id=event.target.value
+    sheetTable.message=''
+    syncSheetTable()
+  })
+  $('#sheet-table-new').addEventListener('click',()=>{
+    sheetTable.id=''
+    sheetTable.message=''
+    syncSheetTable()
+    $('#sheet-table-range').focus()
+  })
+  $('#sheet-table-use-selection').addEventListener('click',()=>changeSheetTableField('range',sheetTable.selection))
+  $('#sheet-table-convert').addEventListener('click',()=>saveSheetTable(true))
+  $('#sheet-table-review').addEventListener('click',()=>{
+    sheetTable.draftRevision=doc.revision
+    sheetTable.message='Latest revision reviewed. Save to apply your changes.'
+    syncSheetTable()
+    $('#sheet-table-save').focus()
+  })
+  $('#sheet-table-discard').addEventListener('click',()=>{
+    const session=sheetTable
+    if (!tableSessionTables(session).some(item=>item.id===session.id)) session.id=''
+    session.fields={}
+    session.draftRevision=undefined
+    session.message=''
+    syncSheetTable()
+    $('#sheet-table-select').focus()
+  })
+  const close=()=>{
+    if (sheetTable?.saving || sheetTable?.draftRevision!==undefined && !window.confirm('Discard unsaved table changes?')) return
+    dialog.close()
+  }
+  $('#sheet-table-close').addEventListener('click',close)
+  dialog.addEventListener('cancel',event=>{event.preventDefault();close()})
+  dialog.addEventListener('close',()=>{
+    sheetTable=undefined
+    $('#sheet-tables-open')?.focus({preventScroll:true})
+  })
+  window.addEventListener('beforeunload',event=>{
+    if (sheetTable?.draftRevision===undefined) return
+    event.preventDefault()
+    event.returnValue=''
+  })
+}
+
+function sheetTableCellClasses(table,col,row) {
+  if (!table) return ''
+  const {left,right,top,bottom}=table.area
+  const {banded_rows,banded_columns,first_column,last_column,style}=table.definition
+  const shadedRow=banded_rows && (row-top)%2===1, shadedCol=banded_columns && (col-left)%2===1
+  return ' sheet-table-cell sheet-table-'+(sheetTableStyles[style]?.[1] ?? 'blue')
+    +(row===top?' sheet-table-header':(shadedRow&&shadedCol?' sheet-table-banded-both':shadedRow||shadedCol?' sheet-table-banded':''))
+    +(first_column&&col===left || last_column&&col===right?' sheet-table-emphasis':'')
+    +(col===left?' sheet-table-left':'')+(col===right?' sheet-table-right':'')+(row===bottom?' sheet-table-bottom':'')
+}
+
 function sheetChartDialog() {
   return `<dialog id="sheet-chart-dialog" aria-labelledby="sheet-chart-heading">
     <header class="sheet-chart-heading"><h2 id="sheet-chart-heading">Sheet charts</h2><button type="button" id="sheet-chart-close">Close</button></header>
@@ -12611,6 +12825,7 @@ function sheetStage() {
       <button type="button" id="sheet-commit" data-action="sheet-commit" title="Save cell (Enter)" aria-label="Save cell">${icon('check')}<span>Apply</span></button>
       <button type="button" id="sheet-format-open" aria-label="Format selected cells" aria-haspopup="dialog" title="Format selected cells (Ctrl or ⌘ Shift F)">${icon('type')}<span>Format</span></button>
       <button type="button" id="sheet-charts-open" aria-label="Sheet charts" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5"/></svg><span>Charts</span></button>
+      <button type="button" id="sheet-tables-open" aria-label="Sheet tables" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 10h18M9 10v9m6-9v9"/></svg><span>Tables</span></button>
       <button type="button" id="sheet-open-paste" data-action="sheet-paste" title="Paste cells" aria-label="Paste cells">${icon('clipboard')}</button>
     </div>
     <div id="sheet-notice" hidden>
@@ -12734,13 +12949,18 @@ function renderSheetGrid() {
       aria-colindex="${col + 2}" style="left:${sheetRowHead + col * sheetCellWidth}px">${sheetColumnName(col)}</div>`)
   }
   $('#sheet-columns').innerHTML = heading.join('')
+  const tables=(sheet.tables ?? []).map(definition=>({definition,area:sheetTableBounds(definition.range)}))
+    .filter(({area})=>area && area.left<=lastCol && area.right>=firstCol && area.top<=lastRow && area.bottom>=firstRow)
   const rows = [], labels = []
   for (let row = firstRow; row <= lastRow; row++) {
     const y = (row + 1) * sheetCellHeight
     labels.push(`<div class="sheet-row-head ${row >= top && row <= bottom ? 'sheet-head-selected' : ''}" aria-hidden="true"
       style="top:${y}px">${row + 1}</div>`)
+    const rowTables=tables.filter(({area})=>row>=area.top && row<=area.bottom)
     const cells = []
     for (let col = firstCol; col <= lastCol; col++) {
+      const table=rowTables.find(({area})=>col>=area.left && col<=area.right)
+      const tableClass=sheetTableCellClasses(table,col,row)
       const address = sheetAddress([col, row]), cell = sheetCell(sheet, address)
       const selected = col >= left && col <= right && row >= top && row <= bottom
       const active = col === sheetActive[0] && row === sheetActive[1]
@@ -12749,7 +12969,7 @@ function renderSheetGrid() {
       const styled = sheetStyleDisplay(style)
       const display = escape(sheetCellDisplay(cell))
       const title = cell?.spill_from ? `Spilled from ${cell.spill_from}` : cell?.spill_range ? `Spills into ${cell.spill_range}` : ''
-      cells.push(`<div class="sheet-cell${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}${sheetColor.test(style?.fill) ? ' sheet-custom-fill' : ''}
+      cells.push(`<div class="sheet-cell${tableClass}${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}${sheetColor.test(style?.fill) ? ' sheet-custom-fill' : ''}
         ${typeof cell?.value === 'number' ? ' sheet-number' : ''}" id="sheet-cell-${address}" data-cell="${address}"
         role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}"
         ${title ? `title="${escape(title)}"` : ''} style="left:${sheetRowHead + col * sheetCellWidth}px;${styled}">${display}${cell?.spill_from || cell?.spill_range ? '<i class="sheet-spill" aria-hidden="true"></i>' : ''}</div>`)
@@ -12827,6 +13047,7 @@ function renderSheets() {
   }
   grid.dataset.sheetId = sheetId
   syncSheetChart()
+  syncSheetTable()
   $('#sheet-grid').hidden = $('#sheet-toolbar').hidden = $('#sheet-footer').hidden = !sheet
   $('#sheet-empty').hidden = Boolean(sheet)
   $('#sheet-file-tools').hidden = !sheet
@@ -13214,6 +13435,7 @@ function sheetAction(action, value) {
 function setupSheets() {
   setupSheetFormat()
   setupSheetCharts()
+  setupSheetTables()
   setupXlsxChartRetry()
   const grid = $('#sheet-grid'), formula = $('#sheet-formula'), address = $('#sheet-address')
   grid.addEventListener('scroll', queueSheetGrid, {passive: true})
@@ -15000,6 +15222,7 @@ function docsStage() {
     </div>
     ${sheetStage()}
     ${sheetChartDialog()}
+    ${sheetTableDialog()}
     ${xlsxChartRetryDialog()}
     ${slidesStage()}
     ${sheetAttachmentDialog()}
@@ -20015,6 +20238,8 @@ function cliCommands(cli, filePath, shell) {
       commandFor('docs','import','cells-only.json','source.xlsx','--without-charts'),
       ...(sheet ? [
         command('read-range', sheet.id, selectedSheetRange()),
+        ...(sheet.tables?.length ? [command('read-table', sheet.id, sheet.tables[0].id)]
+          : [command('add-table', sheet.id, 'table-1', '--range', 'A1:B3', '--if-revision', String(doc.revision))]),
         command('format-range', sheet.id, selectedSheetRange(), '--bold', 'true', '--number-format', 'currency',
           '--decimals', '2', '--if-revision', String(doc.revision)),
         command('set-cell', sheet.id, sheetAddress(sheetActive), '--input', '=SUM(B1:B3)', '--if-revision', String(doc.revision)),

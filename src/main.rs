@@ -473,6 +473,29 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SHEET RANGE",
             "story.json budget A1:D4".into(),
         ),
+        "add-table" | "set-table" => (
+            vec![argument("sheet", "sheet-id", true), argument("id", "table-id", true)],
+            docs_cli::table::FLAGS.iter().map(|(name, kind)| {
+                if *name == "style" {
+                    json!({"name":"--style","type":"enum","values":liris::GRID_TABLE_STYLES,
+                           "required":false})
+                } else {
+                    option(name, kind, verb == "add-table" && *name == "range")
+                }
+            }).collect(),
+            if verb == "add-table" {
+                "SHEET ID --range RANGE [--name NAME] [--style STYLE] [--banded-rows BOOL] [--banded-columns BOOL] [--first-column BOOL] [--last-column BOOL]"
+            } else {
+                "SHEET ID [--range RANGE] [--name NAME] [--style STYLE] [--banded-rows BOOL] [--banded-columns BOOL] [--first-column BOOL] [--last-column BOOL]"
+            },
+            if verb == "add-table" { "story.json budget expenses --range A1:C5 --name Expenses" } else { "story.json budget expenses --style TableStyleMedium4 --first-column true" }.into(),
+        ),
+        "remove-table" | "read-table" => (
+            vec![argument("sheet", "sheet-id", true), argument("id", "table-id", true)],
+            vec![],
+            "SHEET ID",
+            "story.json budget expenses".into(),
+        ),
         "add-chart" | "set-chart" => (
             vec![argument("sheet", "sheet-id", true), argument("id", "chart-id", true)],
             docs_cli::chart::FLAGS.iter().map(|(name, kind)| option(name, kind, verb == "add-chart" && *name == "range")).collect(),
@@ -2103,6 +2126,32 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 }
             }
         }
+        "add-table" | "set-table" | "remove-table" | "read-table" => {
+            description["table"] = docs_cli::table::help();
+            match verb {
+                "add-table" => {
+                    description["batch_example"] = json!([{
+                        "op":"add_table","sheet":"budget","id":"expenses","range":"A1:C5","name":"Expenses"
+                    }])
+                }
+                "set-table" => {
+                    description["batch_example"] = json!([{
+                        "op":"set_table","sheet":"budget","id":"expenses","banded_rows":false,"first_column":true
+                    }])
+                }
+                "remove-table" => {
+                    description["batch_example"] = json!([{
+                        "op":"remove_table","sheet":"budget","id":"expenses"
+                    }])
+                }
+                _ => {
+                    description["response"] = json!({
+                        "revision":"integer","sheet":"sheet-id","table":"table settings with resolved columns",
+                        "rows":[["calculated cell object or null"]]
+                    })
+                }
+            }
+        }
         "add-chart" | "set-chart" | "remove-chart" | "read-chart" | "export-chart" => {
             description["chart"] = docs_cli::chart::help();
             match verb {
@@ -2685,6 +2734,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "add_chart",
                 "set_chart",
                 "remove_chart",
+                "add_table",
+                "set_table",
+                "remove_table",
                 "set_mesh",
                 "remove_mesh",
                 "create_texture",
@@ -2897,6 +2949,7 @@ fn help(workspace: Workspace) -> Value {
         help["inline_formatting"] = docs_cli::inline_format_help();
         help["spreadsheet"] = docs_cli::spreadsheet_help();
         help["charts"] = docs_cli::chart::help();
+        help["tables"] = docs_cli::table::help();
         help["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
         help["import_sheet"] = json!(docs_cli::IMPORT_SHEET_SCOPE);
         help["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
@@ -3190,7 +3243,12 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             | "clear-range" | "format-range",
             _,
         ) => docs_cli::sheet_change(op, a)?,
-        ("add-chart" | "set-chart" | "remove-chart", _) => docs_cli::chart::change(op, a)?,
+        ("add-chart" | "set-chart" | "remove-chart", _) => {
+            docs_cli::range_object_change(op, a, docs_cli::chart::FLAGS)?
+        }
+        ("add-table" | "set-table" | "remove-table", _) => {
+            docs_cli::range_object_change(op, a, docs_cli::table::FLAGS)?
+        }
         ("add-paragraph" | "set-paragraph", [id, flags @ ..]) => {
             docs_cli::paragraph_fields(id, flags, op == "add-paragraph")?
         }
@@ -3673,6 +3731,10 @@ fn run() -> Result<Option<Value>> {
             | "set-chart"
             | "remove-chart"
             | "read-chart"
+            | "add-table"
+            | "set-table"
+            | "remove-table"
+            | "read-table"
     ) {
         (2..input.len())
             .step_by(2)
@@ -3797,6 +3859,7 @@ fn run() -> Result<Option<Value>> {
                 | "export-slides"
                 | "render-slide"
                 | "read-chart"
+                | "read-table"
                 | "export-chart"
                 | "preview-outline"
                 | "preview"
@@ -3893,6 +3956,7 @@ fn run() -> Result<Option<Value>> {
                 }
                 "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
                 "slides" => docs_cli::slides(&snapshot, args).map(Some),
+                "read-table" => docs_cli::table::read(&snapshot, args).map(Some),
                 "read-chart" => docs_cli::chart::read(&snapshot, args).map(Some),
                 "export-chart" => docs_cli::chart::export(&snapshot, args),
                 "export-slides" => docs_cli::export_slides(&snapshot, args),

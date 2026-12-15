@@ -2233,3 +2233,46 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #xlsx-chart-retry h2{margin:0 0 8px}
 #xlsx-chart-retry p{margin:7px 0;font-size:12px;line-height:1.45;overflow-wrap:anywhere}
 #xlsx-chart-retry .sheet-chart-preview-actions{justify-content:flex-end;margin-top:12px}
+
+#sheet-table-dialog{width:min(460px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:15px;overflow:auto}
+#sheet-table-dialog h2{margin:0}
+#sheet-table-dialog label{display:grid;gap:4px;min-width:0;color:var(--muted);font-size:12px}
+#sheet-table-dialog :is(input:not([type=checkbox]),select){width:100%;min-width:0;min-height:34px;padding:5px 7px;font:inherit;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:5px}
+#sheet-table-dialog button{min-height:34px;padding:4px 9px;font-size:12px}
+#sheet-table-form{display:grid;gap:10px;margin-top:12px}
+#sheet-table-form .muted{font-size:11px;margin:-5px 0 0}
+.sheet-table-picker,.sheet-table-range{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
+.sheet-table-flags{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+#sheet-table-dialog .sheet-table-flags label{display:flex;align-items:center;min-height:26px;color:var(--ink)}
+.sheet-table-flags input{flex:none;margin:0 4px 0 0;accent-color:#75aef0}
+.sheet-table-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+#sheet-table-status{font-size:12px;overflow-wrap:anywhere;margin:10px 0 0}
+.sheet-table-blue,#sheet-table-sample[data-palette=blue]{--table-header:#235d97;--table-band:#dbeaf9;--table-strong:#c4ddf6;--table-line:#92b7dc;--table-header-ink:white}
+.sheet-table-green,#sheet-table-sample[data-palette=green]{--table-header:#306c48;--table-band:#e0f1e3;--table-strong:#cae8d0;--table-line:#96c3a3;--table-header-ink:white}
+.sheet-table-teal,#sheet-table-sample[data-palette=teal]{--table-header:#216d75;--table-band:#dcf0f1;--table-strong:#c4e7e9;--table-line:#8dbfc3;--table-header-ink:white}
+.sheet-table-light,#sheet-table-sample[data-palette=light]{--table-header:#e3eaf1;--table-band:#eff4f8;--table-strong:#e3eaf1;--table-line:#adbccc;--table-header-ink:#263b50}
+#sheet-table-sample{overflow:hidden;border:1px solid var(--table-line);border-radius:5px}
+.sheet-table-sample-row{display:flex;background:white}
+.sheet-table-sample-row span{flex:1;min-width:0;min-height:10px;overflow:hidden;padding:1px 5px;text-overflow:ellipsis;white-space:nowrap;border-right:1px solid var(--table-line)}
+.sheet-table-sample-row span:last-child{border-right:0}
+.sheet-table-sample-row:first-child{background:var(--table-header);color:var(--table-header-ink);font-weight:650;font-size:10px}
+#sheet-table-sample[data-flags~=banded_rows] .sheet-table-sample-row:nth-child(2),
+#sheet-table-sample[data-flags~=banded_columns] .sheet-table-sample-row:not(:first-child) span:nth-child(2){background:var(--table-band)}
+#sheet-table-sample[data-flags~=first_column] .sheet-table-sample-row:not(:first-child) span:first-child,
+#sheet-table-sample[data-flags~=last_column] .sheet-table-sample-row:not(:first-child) span:last-child{box-shadow:inset 0 0 0 1px var(--table-line)}
+.sheet-table-cell{border-color:var(--table-line)}
+.sheet-table-left{border-left:1px solid var(--table-line)}
+.sheet-table-bottom,.sheet-table-right{border-color:var(--table-header)}
+.sheet-table-header,.sheet-table-emphasis{font-weight:650}
+.sheet-table-header:not(.sheet-custom-fill){color:var(--cell-color,var(--table-header-ink))}
+.sheet-table-header:not(.sheet-custom-fill){background:var(--table-header)}
+.sheet-table-banded:not(.sheet-custom-fill){background:var(--table-band)}
+.sheet-table-banded-both:not(.sheet-custom-fill){background:var(--table-strong)}
+.sheet-table-cell.sheet-selected:not(.sheet-active){box-shadow:inset 0 0 0 1px #238971}
+.sheet-table-cell.sheet-active{box-shadow:inset 0 0 0 2px #238971,inset 0 0 0 3px #e0fff4}
+@media(max-width:540px){
+  #sheet-tables-open span{display:none}
+  #sheet-table-dialog{padding:11px}
+}
+#sheet-tables-open{height:28px;min-width:28px;gap:4px;padding:4px 6px;color:#254e40;background:#e0ece4;font-size:11px}
+#sheet-tables-open .i{width:13px;height:13px}

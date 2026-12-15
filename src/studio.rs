@@ -414,6 +414,14 @@ pub(super) fn help() -> Value {
         "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N",
         "scope":crate::audio::sequence_help()
     });
+    help["sheet_tables"] = json!({
+        "edit":"POST [PROJECT_PREFIX]/apply",
+        "state":"GET [PROJECT_PREFIX]/state",
+        "add_example":{"op":"add_table","sheet":"budget","id":"expenses","range":"A1:C5","name":"Expenses"},
+        "set_example":{"op":"set_table","sheet":"budget","id":"expenses","style":"TableStyleMedium4","banded_rows":false},
+        "remove_example":{"op":"remove_table","sheet":"budget","id":"expenses"},
+        "scope":crate::docs_cli::table::help()
+    });
     help["sheet_charts"] = json!({
         "preview":"GET [PROJECT_PREFIX]/chart.svg?revision=N&sheet=ID&chart=ID",
         "media_type":SVG,

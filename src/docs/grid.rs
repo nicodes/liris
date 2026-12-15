@@ -11,10 +11,15 @@ use super::{Docs, Document};
 use crate::valid_layer_id;
 
 mod chart;
+mod table;
 pub(crate) use chart::ChartEdit;
 pub use chart::{
     GRID_MAX_CHART_CATEGORIES, GRID_MAX_CHART_LABEL_CHARS, GRID_MAX_CHART_SERIES,
     GRID_MAX_CHART_TITLE_BYTES, GRID_MAX_CHARTS,
+};
+pub(crate) use table::TableEdit;
+pub use table::{
+    GRID_MAX_TABLE_HEADER_BYTES, GRID_MAX_TABLE_NAME_BYTES, GRID_MAX_TABLES, GRID_TABLE_STYLES,
 };
 mod delimited;
 use delimited::CsvSeparator;
@@ -244,6 +249,12 @@ pub(super) struct Sheet {
         skip_serializing_if = "Vec::is_empty"
     )]
     charts: Vec<chart::Chart>,
+    #[serde(
+        default,
+        deserialize_with = "table::deserialize",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    tables: Vec<table::Table>,
 }
 
 #[derive(Deserialize)]
@@ -314,6 +325,7 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
         ));
     }
     chart::validate(sheets)?;
+    table::validate(sheets)?;
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     let mut input_count = 0;
@@ -406,6 +418,24 @@ impl Docs {
         Ok(())
     }
 
+    fn calculate_grid_intermediate(
+        &mut self,
+        count: &mut usize,
+        reason: &str,
+    ) -> Result<(), String> {
+        const LIMIT: usize = 16;
+        if self.grid_dirty {
+            if *count >= LIMIT {
+                return Err(format!(
+                    "{reason} exceeds {LIMIT} intermediate grid recalculations per batch"
+                ));
+            }
+            *count += 1;
+            self.calculate_grid()?;
+        }
+        Ok(())
+    }
+
     fn calculated_grid(&self) -> Result<&[CalculatedCells], String> {
         self.grid_cache
             .0
@@ -472,6 +502,9 @@ impl Docs {
                     if !sheet.charts.is_empty() {
                         info["charts"] = json!(sheet.charts);
                     }
+                    if !sheet.tables.is_empty() {
+                        info["tables"] = json!(sheet.tables);
+                    }
                     info
                 })
                 .collect(),
@@ -528,6 +561,7 @@ impl Document {
                 styles: BTreeMap::new(),
                 csv_separator: CsvSeparator::default(),
                 charts: Vec::new(),
+                tables: Vec::new(),
             })
     }
 
@@ -567,6 +601,7 @@ impl Document {
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(sheet)?;
         set_input(&mut docs.sheets[index].cells, address, input);
+        docs.sheets[index].sync_table_headers(Range::new(address, address))?;
         docs.grid_dirty = true;
         Ok(())
     }
@@ -598,6 +633,7 @@ impl Document {
             validate_input(&input)?;
             set_input(&mut docs.sheets[index].cells, address, input);
         }
+        docs.sheets[index].sync_table_headers(range)?;
         docs.grid_dirty = true;
         Ok(())
     }
@@ -609,6 +645,7 @@ impl Document {
         docs.sheets[index]
             .cells
             .retain(|&address, _| !range.contains(address));
+        docs.sheets[index].sync_table_headers(range)?;
         docs.grid_dirty = true;
         Ok(())
     }

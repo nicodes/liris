@@ -82,12 +82,13 @@ pub use docs::{
     GRID_MAX_CHART_CATEGORIES, GRID_MAX_CHART_LABEL_CHARS, GRID_MAX_CHART_SERIES,
     GRID_MAX_CHART_TITLE_BYTES, GRID_MAX_CHARTS, GRID_MAX_COLUMNS, GRID_MAX_DECIMALS,
     GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_STYLED_CELLS,
-    GRID_MAX_TOTAL_INPUT_BYTES, MAX_DECK_TEXT_BYTES, MAX_SLIDE_FIELD_BYTES, MAX_SLIDE_TITLE_BYTES,
-    MAX_SLIDES, MergeFormat, OUTLINE_MAX_BYTES, PDF_MAX_BYTES, PPTX_IMPORT_MAX_BYTES,
-    PPTX_MAX_BYTES, SLIDE_GIF_MAX_SECONDS, SLIDE_GIF_MAX_WIDTH, SLIDE_GIF_MIN_SECONDS,
-    SLIDE_GIF_MIN_WIDTH, SLIDE_IMAGE_MAX_SCALE, SlideGifInfo, SlideGifOptions, SlideImageFormat,
-    SlidePaper, SlidePdfInfo, SlidePdfLayout, SlidePdfOptions, TXT_IMPORT_MAX_BYTES,
-    XLSX_IMPORT_MAX_BYTES,
+    GRID_MAX_TABLE_HEADER_BYTES, GRID_MAX_TABLE_NAME_BYTES, GRID_MAX_TABLES,
+    GRID_MAX_TOTAL_INPUT_BYTES, GRID_TABLE_STYLES, MAX_DECK_TEXT_BYTES, MAX_SLIDE_FIELD_BYTES,
+    MAX_SLIDE_TITLE_BYTES, MAX_SLIDES, MergeFormat, OUTLINE_MAX_BYTES, PDF_MAX_BYTES,
+    PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES, SLIDE_GIF_MAX_SECONDS, SLIDE_GIF_MAX_WIDTH,
+    SLIDE_GIF_MIN_SECONDS, SLIDE_GIF_MIN_WIDTH, SLIDE_IMAGE_MAX_SCALE, SlideGifInfo,
+    SlideGifOptions, SlideImageFormat, SlidePaper, SlidePdfInfo, SlidePdfLayout, SlidePdfOptions,
+    TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
 };
 use docs::{Docs, GridInput, Marks, ParagraphStyle, Run};
 use groups::{Group, Matrix};
@@ -589,6 +590,12 @@ enum Change {
         sheet: String,
         id: String,
     },
+    AddTable(docs::TableEdit),
+    SetTable(docs::TableEdit),
+    RemoveTable {
+        sheet: String,
+        id: String,
+    },
     SetCell {
         sheet: String,
         cell: String,
@@ -1061,6 +1068,9 @@ impl Change {
             | Self::AddChart(_)
             | Self::SetChart(_)
             | Self::RemoveChart { .. }
+            | Self::AddTable(_)
+            | Self::SetTable(_)
+            | Self::RemoveTable { .. }
             | Self::SetCell { .. }
             | Self::SetRange { .. }
             | Self::ClearRange { .. }
@@ -1196,7 +1206,7 @@ impl Document {
         let mut processed_pixels = 0;
         let mut text_work = 0;
         let mut format_work = 0;
-        let mut chart_recalculations = 0;
+        let mut grid_recalculations = 0;
         let mut frame_work = 0;
         for (index, change) in changes.into_iter().enumerate() {
             let result = change.and_then(|mut change| {
@@ -1250,7 +1260,7 @@ impl Document {
                     &mut processed_pixels,
                     &mut text_work,
                     &mut format_work,
-                    &mut chart_recalculations,
+                    &mut grid_recalculations,
                 )?;
                 candidate.validate_hierarchy()?;
                 let reflowed = affects_frames && candidate.reflow_frames(&mut frame_work)?;
@@ -1435,7 +1445,7 @@ impl Document {
         processed_pixels: &mut u64,
         text_work: &mut usize,
         format_work: &mut usize,
-        chart_recalculations: &mut usize,
+        grid_recalculations: &mut usize,
     ) -> Result<(), String> {
         match change {
             Change::AddText(args) => self.add_text(args, text_work)?,
@@ -1714,9 +1724,12 @@ impl Document {
             Change::AddSheet { id, name } => self.add_sheet(id, name)?,
             Change::RenameSheet { id, name } => self.rename_sheet(&id, name)?,
             Change::RemoveSheet { id } => self.remove_sheet(&id)?,
-            Change::AddChart(edit) => self.edit_chart(edit, true, chart_recalculations)?,
-            Change::SetChart(edit) => self.edit_chart(edit, false, chart_recalculations)?,
+            Change::AddChart(edit) => self.edit_chart(edit, true, grid_recalculations)?,
+            Change::SetChart(edit) => self.edit_chart(edit, false, grid_recalculations)?,
             Change::RemoveChart { sheet, id } => self.remove_chart(&sheet, &id)?,
+            Change::AddTable(edit) => self.edit_table(edit, true, grid_recalculations)?,
+            Change::SetTable(edit) => self.edit_table(edit, false, grid_recalculations)?,
+            Change::RemoveTable { sheet, id } => self.remove_table(&sheet, &id)?,
             Change::SetCell { sheet, cell, input } => self.set_cell(&sheet, &cell, input)?,
             Change::SetRange {
                 sheet,

@@ -30,47 +30,6 @@ pub(crate) fn help() -> Value {
     })
 }
 
-pub(crate) fn change(verb: &str, args: &[String]) -> Result<Value> {
-    let [sheet, id, flags @ ..] = args else {
-        return Err(format!("Expected liris docs {verb} PROJECT SHEET ID"));
-    };
-    let mut change = json!({"sheet":sheet,"id":id});
-    if verb == "remove-chart" {
-        return if flags.is_empty() {
-            Ok(change)
-        } else {
-            Err("Unexpected options for remove-chart".into())
-        };
-    }
-    if flags.is_empty() || !flags.len().is_multiple_of(2) {
-        return Err(format!("{verb} requires chart options with values"));
-    }
-    for pair in flags.chunks_exact(2) {
-        let flag = pair[0].strip_prefix("--").unwrap_or_default();
-        let (_, kind) = FLAGS
-            .iter()
-            .find(|(name, _)| *name == flag)
-            .ok_or_else(|| format!("Unknown chart option {:?}", pair[0]))?;
-        let key = flag.replace('-', "_");
-        if change.get(&key).is_some() {
-            return Err(format!("Repeated chart option --{flag}"));
-        }
-        change[key] = if *kind == "boolean" {
-            match pair[1].as_str() {
-                "true" => json!(true),
-                "false" => json!(false),
-                _ => return Err(format!("Expected true or false for --{flag}")),
-            }
-        } else {
-            json!(pair[1])
-        };
-    }
-    if verb == "add-chart" && change.get("range").is_none() {
-        return Err("add-chart requires --range".into());
-    }
-    Ok(change)
-}
-
 pub(crate) fn read(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
     let [sheet, id] = args else {
         return Err("Expected liris docs read-chart PROJECT SHEET ID".into());

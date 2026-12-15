@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c7d1edc159045e440ac39cdbdb6cb7314592d4666f3764b8662df52193aa8bc2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d34577c4d46f9d6e833521ec11760e6367c017d82cea428ea2133c3577146104 -->
 
 # Liris
 
@@ -1556,6 +1556,29 @@ Set `--bold`, `--italic`, `--underline` or `--strike` to `true` or `false`. Use 
 
 Use `--clear true` alone to remove all formatting from a range. The separate `clear-range` command removes contents and leaves styles in place. A workbook can hold 16,384 styled cells across all sheets. A batch of `format_range` operations may visit up to 65,536 positions, counting overlapping ranges each time.
 
+### Turn a range into a named table
+
+Open **Docs → Sheets**, select a header row and at least one data row, then open **Tables**. Choose a name, style and banding options and select **Create table**. To resize, select the new range, choose the existing table in **Tables** and apply **Use selection**. The new range must overlap the old one and keep the same header row. **Convert to range** keeps cell contents, formulas and direct formatting.
+
+```sh
+liris docs new shop.json
+liris docs add-sheet shop.json catalog --name Products
+liris docs set-range shop.json catalog A1 --values '[["Item","Units","Price","Value"],["Tea",4,3,"=B2*C2"],["Cocoa",2,5,"=B3*C3"]]'
+liris docs add-table shop.json catalog stock --range A1:D3 --name Inventory
+liris docs read-table shop.json catalog stock
+liris docs set-table shop.json catalog stock --range A1:D4 --style TableStyleMedium9 --first-column true
+liris docs set-range shop.json catalog A4 --values '[["Coffee",3,7,"=B4*C4"]]'
+liris docs read-table shop.json catalog stock
+liris docs remove-table shop.json catalog stock
+liris docs undo shop.json
+```
+
+Use the table ID (`stock`) for edits even after a rename. `read-table` returns the revision, sheet ID, table settings, resolved column names and calculated rows without the header. Inspect `docs.sheets[].tables` to list definitions. Valid styles are `TableStyleMedium2` (default), `TableStyleMedium4`, `TableStyleMedium9` and `TableStyleLight9`. Set `--banded-rows`, `--banded-columns`, `--first-column` and `--last-column` to `true` or `false`.
+
+Headers become literal text. Blank headings get a name such as `Column3`. Duplicates gain a numeric suffix, ignoring case. Prefix a numeric heading with an apostrophe to keep leading zeros. Formula and spill headers are rejected. Table names must be unique across the workbook, ignoring case. Start with an ASCII letter or underscore, then use ASCII letters, digits, underscores and periods. Cell references, `R` and `C` are reserved. Table names and headings each allow up to 255 UTF-8 bytes.
+
+Tables cannot overlap. A workbook accepts up to 32 tables, each covering at most 16,384 positions. Table formulas use ordinary cell addresses. Structured references, total rows, filters and sorting are outside this workflow. Keep the project to preserve tables. XLSX, CSV and TSV omit table definitions.
+
 ### Chart a range
 
 In **Docs → Sheets**, select the cells, including any labels. Open **Charts** and choose **Create chart**. Use **New chart** to add another. Change the data range, chart type, series direction, title, headers or legend and choose **Save chart**. **Actual size** lets you scroll the full chart on smaller screens. **Fit** restores the scaled preview. Choose **Download SVG** for the saved chart.
@@ -1578,7 +1601,7 @@ The March online total changes from 36 to 45 when you edit B3. Charts use saved,
 
 Choose `column`, `bar`, `line` or `area`. Use `--by rows` to plot each row as a series. The default is columns except for a one-row source. Header detection runs when creating a chart or changing the source range. Set `--header-row` and `--header-column` to `true` or `false` to override it. Changing values or switching direction preserves the header choices. Hide the legend with `--legend none`.
 
-An atomic batch can trigger up to 16 intermediate recalculations for header detection after cell edits. Put all cell updates first or set both header flags to avoid repeated recalculation.
+An atomic batch can trigger up to 16 intermediate recalculations for chart header detection and table spill checks after cell edits. Put all cell updates first or set both header flags to avoid repeated recalculation.
 
 A workbook supports 16 charts. Each uses a rectangular range on the same sheet with up to 8 series, 128 categories and a single-line title up to 256 UTF-8 bytes. Labels use up to 128 characters and can appear shorter in the image. Export writes an 800 × 480 SVG. Keep the project to edit the chart again. XLSX includes supported charts as editable workbook objects. CSV and TSV contain only cell values.
 

@@ -9420,3 +9420,73 @@ fn studio_charts_share_guarded_live_svg_with_docs_cli() {
     updated.assert_status(200);
     assert_ne!(updated.body, svg.body);
 }
+
+#[test]
+fn studio_tables_share_cli_state_and_guard_batched_header_changes() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_sheet","id":"data"},
+        {"op":"set_range","sheet":"data","start":"A1","values":[["Product","Sales",""],["Hat",2,"=B2*2"],["Coat",3,"=B3*2"]]},
+        {"op":"add_table","sheet":"data","id":"entries","range":"A1:C3","name":"SalesData"}
+    ]})).assert_status(200);
+    let current = || studio.get("/state").json();
+    let state = current();
+    let table = &state["docs"]["sheets"][0]["tables"][0];
+    assert_eq!(table["columns"], json!(["Product", "Sales", "Column3"]));
+    let cli = workspace
+        .liris()
+        .args([
+            "docs",
+            "read-table",
+            "main.json",
+            "data",
+            "entries",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let read: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(&read["table"], table);
+    assert_eq!(read["rows"][0][2]["value"].as_f64(), Some(4.0));
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"set_table","sheet":"data","id":"entries","banded_columns":true}
+            ]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_table","sheet":"data","id":"entries","banded_columns":true},
+                {"op":"set_cell","sheet":"data","cell":"A1","input":"=1+2"}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(current(), state);
+
+    studio.post("/apply", json!({"revision":1,"changes":[
+        {"op":"set_cell","sheet":"data","cell":"A1","input":"Sales"},
+        {"op":"set_table","sheet":"data","id":"entries","banded_columns":true,"banded_rows":false}
+    ]})).assert_status(200);
+    let changed = current();
+    let table = &changed["docs"]["sheets"][0]["tables"][0];
+    assert_eq!(table["columns"], json!(["Sales2", "Sales", "Column3"]));
+    assert_eq!(table["banded_columns"], true);
+    assert_eq!(table["banded_rows"], false);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(current()["docs"], state["docs"]);
+}

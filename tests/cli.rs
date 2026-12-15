@@ -16740,3 +16740,159 @@ fn docs_live_chart_queries_and_exports_follow_sheet_values() {
     docs(&["undo", PROJECT]);
     assert_eq!(read()["chart"], modified["chart"]);
 }
+
+#[test]
+fn docs_named_tables_discover_settings_and_keep_their_live_cells() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&["add-sheet", PROJECT, "sales"]);
+    docs(&[
+        "set-range",
+        PROJECT,
+        "sales",
+        "A1",
+        "--values",
+        r#"[["Item","Item","","item"],["Hat",3,"=B2*2",true],["Scarf",4,"=B3*2",false]]"#,
+    ]);
+    let help = docs(&["describe", "add-table"]);
+    assert_eq!(help["table"]["limits"]["maximum_tables_per_workbook"], 32);
+    assert_eq!(help["table"]["defaults"]["style"], "TableStyleMedium2");
+    assert_eq!(help["batch_example"][0]["op"], "add_table");
+    let created = docs(&[
+        "add-table",
+        PROJECT,
+        "sales",
+        "stock",
+        "--range",
+        "A1:D3",
+        "--if-revision",
+        "2",
+    ]);
+    let revision = created["revision"].as_u64().unwrap().to_string();
+    let read = || docs(&["read-table", PROJECT, "sales", "stock"]);
+    let first = docs(&[
+        "read-table",
+        PROJECT,
+        "sales",
+        "stock",
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(first["table"]["name"], "Table1");
+    assert_eq!(first["table"]["banded_rows"], true);
+    assert_eq!(
+        first["table"]["columns"],
+        serde_json::json!(["Item", "Item2", "Column3", "item3"])
+    );
+    assert_eq!(first["rows"][0][2]["value"].as_f64(), Some(6.0));
+    assert_eq!(
+        first["rows"],
+        docs(&["read-range", PROJECT, "sales", "A2:D3"])["rows"]
+    );
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "read-table",
+            PROJECT,
+            "sales",
+            "stock",
+            "--if-revision",
+            "0",
+        ],
+    );
+
+    docs(&[
+        "set-table",
+        PROJECT,
+        "sales",
+        "stock",
+        "--name",
+        "Orders",
+        "--style",
+        "TableStyleMedium4",
+        "--banded-rows",
+        "false",
+        "--banded-columns",
+        "true",
+        "--first-column",
+        "true",
+        "--last-column",
+        "true",
+    ]);
+    docs(&["set-cell", PROJECT, "sales", "B2", "--input", "7"]);
+    let edited = read();
+    assert_eq!(edited["table"]["id"], "stock");
+    assert_eq!(edited["table"]["name"], "Orders");
+    assert_eq!(edited["table"]["style"], "TableStyleMedium4");
+    assert_eq!(edited["table"]["banded_rows"], false);
+    for setting in ["banded_columns", "first_column", "last_column"] {
+        assert_eq!(edited["table"][setting], true);
+    }
+    assert_eq!(edited["rows"][0][2]["value"].as_f64(), Some(14.0));
+    docs(&["format-range", PROJECT, "sales", "C2", "--bold", "true"]);
+    docs(&[
+        "add-chart",
+        PROJECT,
+        "sales",
+        "overview",
+        "--range",
+        "A1:D3",
+        "--header-row",
+        "true",
+        "--header-column",
+        "true",
+    ]);
+    let chart = docs(&["read-chart", PROJECT, "sales", "overview"])["chart"].clone();
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for invalid in [
+        &["add-table", PROJECT, "sales", "overlap", "--range", "C1:E3"][..],
+        &[
+            "set-table",
+            PROJECT,
+            "sales",
+            "stock",
+            "--last-column",
+            "yes",
+        ],
+        &[
+            "set-table",
+            PROJECT,
+            "sales",
+            "stock",
+            "--first-column",
+            "false",
+            "--first-column",
+            "true",
+        ],
+        &["set-table", PROJECT, "sales", "stock", "--range", "A2:D4"],
+        &[
+            "remove-table",
+            PROJECT,
+            "sales",
+            "stock",
+            "--if-revision",
+            "0",
+        ],
+    ] {
+        workspace.workspace_fails("docs", invalid);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    docs(&["remove-table", PROJECT, "sales", "stock"]);
+    workspace.workspace_fails("docs", &["read-table", PROJECT, "sales", "stock"]);
+    assert_eq!(
+        docs(&["read-range", PROJECT, "sales", "A2:D3"])["rows"],
+        edited["rows"]
+    );
+    assert_eq!(
+        docs(&["read-range", PROJECT, "sales", "C2"])["styles"]["C2"]["bold"],
+        true
+    );
+    assert_eq!(
+        docs(&["read-chart", PROJECT, "sales", "overview"])["chart"],
+        chart
+    );
+    docs(&["undo", PROJECT]);
+    assert_eq!(read()["table"], edited["table"]);
+}

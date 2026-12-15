@@ -13,7 +13,6 @@ pub const GRID_MAX_CHART_SERIES: usize = 8;
 pub const GRID_MAX_CHART_CATEGORIES: usize = 128;
 pub const GRID_MAX_CHART_TITLE_BYTES: usize = 256;
 pub const GRID_MAX_CHART_LABEL_CHARS: usize = 128;
-const MAX_HEADER_RECALCULATIONS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -395,15 +394,7 @@ impl Document {
                         "chart range exceeds {GRID_MAX_CHART_SERIES} series or {GRID_MAX_CHART_CATEGORIES} categories"
                     ));
                 }
-                if docs.grid_dirty {
-                    if *recalculations >= MAX_HEADER_RECALCULATIONS {
-                        return Err(format!(
-                            "chart header inference exceeds {MAX_HEADER_RECALCULATIONS} intermediate grid recalculations per batch"
-                        ));
-                    }
-                    *recalculations += 1;
-                    docs.calculate_grid()?;
-                }
+                docs.calculate_grid_intermediate(recalculations, "chart header inference")?;
                 infer_headers(range, &docs.calculated_grid()?[index])
             }
         };
