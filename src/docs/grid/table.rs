@@ -403,6 +403,7 @@ impl Document {
         }
         if let Some(target) = edit.range {
             let range = table_range(&target)?;
+            sheet.require_unreserved_pivot_range(range)?;
             let original = existing
                 .map(|i| table_range(&sheet.tables[i].range))
                 .transpose()?;

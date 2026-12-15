@@ -6,17 +6,19 @@ use super::{Document, valid_layer_id};
 
 mod docx;
 mod grid;
-pub(crate) use grid::{ChartEdit, FormatRange, Input as GridInput, SheetImport, TableEdit};
+pub(crate) use grid::{
+    ChartEdit, FormatRange, Input as GridInput, PivotEdit, SheetImport, TableEdit,
+};
 pub use grid::{
     DELIMITED_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS, GRID_MAX_CHART_CATEGORIES,
     GRID_MAX_CHART_LABEL_CHARS, GRID_MAX_CHART_SERIES, GRID_MAX_CHART_TITLE_BYTES, GRID_MAX_CHARTS,
     GRID_MAX_COLUMNS, GRID_MAX_DECIMALS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS,
     GRID_MAX_STYLED_CELLS, GRID_MAX_TOTAL_INPUT_BYTES,
 };
+pub use grid::{GRID_MAX_PIVOTS, MergeFormat, XLSX_IMPORT_MAX_BYTES};
 pub use grid::{
     GRID_MAX_TABLE_HEADER_BYTES, GRID_MAX_TABLE_NAME_BYTES, GRID_MAX_TABLES, GRID_TABLE_STYLES,
 };
-pub use grid::{MergeFormat, XLSX_IMPORT_MAX_BYTES};
 mod inline;
 mod slides;
 pub use docx::DOCX_IMPORT_MAX_BYTES;

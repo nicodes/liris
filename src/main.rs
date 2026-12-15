@@ -474,6 +474,29 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SHEET RANGE",
             "story.json budget A1:D4".into(),
         ),
+        "add-pivot" | "set-pivot" => (
+            vec![argument("sheet", "sheet-id", true), argument("id", "pivot-id", true)],
+            docs_cli::pivot::FLAGS.iter().map(|(name, kind)| {
+                if *name == "function" {
+                    json!({"name":"--function","type":"enum","values":docs_cli::pivot::FUNCTIONS,
+                           "required":false})
+                } else {
+                    option(name, kind, verb == "add-pivot" && matches!(*name, "at" | "rows" | "values"))
+                }
+            }).collect(),
+            if verb == "add-pivot" {
+                "SHEET ID (--range RANGE | --table TABLE_ID) --at CELL --rows FIELD --values FIELD [--columns FIELD] [--function FUNCTION]"
+            } else {
+                "SHEET ID [--range RANGE | --table TABLE_ID] [--at CELL] [--rows FIELD] [--values FIELD] [--columns FIELD] [--function FUNCTION]"
+            },
+            if verb == "add-pivot" { "story.json sales report --range A1:D8 --at F2 --rows Region --values Sales --columns Product" } else { "story.json sales report --function average --columns ''" }.into(),
+        ),
+        "refresh-pivot" | "remove-pivot" | "read-pivot" => (
+            vec![argument("sheet", "sheet-id", true), argument("id", "pivot-id", true)],
+            vec![],
+            "SHEET ID",
+            "story.json sales report".into(),
+        ),
         "add-table" | "set-table" => (
             vec![argument("sheet", "sheet-id", true), argument("id", "table-id", true)],
             docs_cli::table::FLAGS.iter().map(|(name, kind)| {
@@ -2127,6 +2150,33 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 }
             }
         }
+        "add-pivot" | "set-pivot" | "refresh-pivot" | "remove-pivot" | "read-pivot" => {
+            description["pivot"] = docs_cli::pivot::help();
+            match verb {
+                "add-pivot" => {
+                    description["batch_example"] = json!([{
+                        "op":"add_pivot","sheet":"sales","id":"report","range":"A1:D8","at":"F2",
+                        "rows":"Region","columns":"Product","values":"Sales","function":"sum"
+                    }])
+                }
+                "set-pivot" => {
+                    description["batch_example"] = json!([{
+                        "op":"set_pivot","sheet":"sales","id":"report","columns":"","function":"average"
+                    }])
+                }
+                "refresh-pivot" | "remove-pivot" => {
+                    description["batch_example"] = json!([{
+                        "op":verb.replace('-', "_"),"sheet":"sales","id":"report"
+                    }])
+                }
+                _ => {
+                    description["response"] = json!({
+                        "revision":"integer","sheet":"sheet-id","pivot":"saved report settings",
+                        "rows":[["calculated cell object or null"]]
+                    })
+                }
+            }
+        }
         "add-table" | "set-table" | "remove-table" | "read-table" => {
             description["table"] = docs_cli::table::help();
             match verb {
@@ -2738,6 +2788,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "add_table",
                 "set_table",
                 "remove_table",
+                "add_pivot",
+                "set_pivot",
+                "refresh_pivot",
+                "remove_pivot",
                 "set_mesh",
                 "remove_mesh",
                 "create_texture",
@@ -2951,6 +3005,7 @@ fn help(workspace: Workspace) -> Value {
         help["spreadsheet"] = docs_cli::spreadsheet_help();
         help["charts"] = docs_cli::chart::help();
         help["tables"] = docs_cli::table::help();
+        help["pivots"] = docs_cli::pivot::help();
         help["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
         help["import_sheet"] = json!(docs_cli::IMPORT_SHEET_SCOPE);
         help["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
@@ -3736,6 +3791,11 @@ fn run() -> Result<Option<Value>> {
             | "set-table"
             | "remove-table"
             | "read-table"
+            | "add-pivot"
+            | "set-pivot"
+            | "refresh-pivot"
+            | "remove-pivot"
+            | "read-pivot"
     ) {
         (2..input.len())
             .step_by(2)
@@ -3861,6 +3921,7 @@ fn run() -> Result<Option<Value>> {
                 | "render-slide"
                 | "read-chart"
                 | "read-table"
+                | "read-pivot"
                 | "export-chart"
                 | "preview-outline"
                 | "preview"
@@ -3957,6 +4018,7 @@ fn run() -> Result<Option<Value>> {
                 }
                 "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
                 "slides" => docs_cli::slides(&snapshot, args).map(Some),
+                "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),
                 "read-table" => docs_cli::table::read(&snapshot, args).map(Some),
                 "read-chart" => docs_cli::chart::read(&snapshot, args).map(Some),
                 "export-chart" => docs_cli::chart::export(&snapshot, args),
@@ -4107,6 +4169,15 @@ fn run() -> Result<Option<Value>> {
             };
             ProjectEdit::Batch(EditBatch::try_from(changes).map_err(|error| error.to_string())?)
         }
+        ("add-pivot" | "set-pivot" | "refresh-pivot" | "remove-pivot", _) => ProjectEdit::Batch(
+            EditBatch::try_from(vec![docs_cli::pivot::change(
+                &project,
+                &mut expected,
+                &op,
+                args,
+            )?])
+            .map_err(|error| error.to_string())?,
+        ),
         ("place-mov", _) => video::movie_import::place(args)?,
         ("place-midi", _) => audio::midi_import::place(args)?,
         ("place", _) if workspace == Workspace::Sculpt => sculpt_cli::place(args)?,

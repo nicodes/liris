@@ -16995,3 +16995,139 @@ fn docs_named_tables_discover_settings_and_keep_their_live_cells() {
     docs(&["undo", PROJECT]);
     assert_eq!(read()["table"], edited["table"]);
 }
+
+#[test]
+fn docs_pivot_reports_refresh_explicitly_and_keep_source_cells() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&["add-sheet", PROJECT, "sales"]);
+    docs(&[
+        "set-range",
+        PROJECT,
+        "sales",
+        "A1",
+        "--values",
+        r#"[["Region","Product","Sales"],["East","Fig",10],["east","Rose","=C2+1"],["South","Rose",7],["West","Fig",24]]"#,
+    ]);
+    docs(&["add-table", PROJECT, "sales", "orders", "--range", "A1:C5"]);
+    let described = docs(&["describe", "add-pivot"]);
+    assert_eq!(
+        described["pivot"]["limits"]["maximum_pivots_per_workbook"],
+        16
+    );
+    assert_eq!(described["batch_example"][0]["op"], "add_pivot");
+    docs(&[
+        "add-pivot",
+        PROJECT,
+        "sales",
+        "summary",
+        "--table",
+        "orders",
+        "--at",
+        "F2",
+        "--rows",
+        "region",
+        "--columns",
+        "Product",
+        "--values",
+        "Sales",
+        "--if-revision",
+        "3",
+    ]);
+    let read = || docs(&["read-pivot", PROJECT, "sales", "summary"]);
+    let first = docs(&[
+        "read-pivot",
+        PROJECT,
+        "sales",
+        "summary",
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(first["pivot"]["range"], "A1:C5");
+    assert_eq!(first["pivot"]["function"], "sum");
+    let data = |result: &Value| {
+        result["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                row.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|cell| cell["value"].clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let first_data = data(&first);
+    assert_eq!(first_data[2][0], "East");
+    assert_eq!(first_data[2][3].as_f64(), Some(21.0));
+    assert!(first_data[3][1].is_null());
+    assert_eq!(first_data.last().unwrap()[3].as_f64(), Some(52.0));
+
+    docs(&["set-cell", PROJECT, "sales", "C2", "--input", "13"]);
+    assert_eq!(data(&read()), first_data);
+    let path = workspace.0.join(PROJECT);
+    let state = fs::read(&path).unwrap();
+    for invalid in [
+        &[
+            "refresh-pivot",
+            PROJECT,
+            "sales",
+            "summary",
+            "--if-revision",
+            "4",
+        ][..],
+        &["set-cell", PROJECT, "sales", "G5", "--input", "overlap"],
+        &[
+            "set-pivot",
+            PROJECT,
+            "sales",
+            "summary",
+            "--table",
+            "orders",
+            "--range",
+            "A1:C3",
+        ],
+        &["set-pivot", PROJECT, "sales", "summary", "--at", "A1"],
+    ] {
+        workspace.workspace_fails("docs", invalid);
+        assert_eq!(fs::read(&path).unwrap(), state);
+    }
+    docs(&[
+        "refresh-pivot",
+        PROJECT,
+        "sales",
+        "summary",
+        "--if-revision",
+        "5",
+    ]);
+    assert_eq!(data(&read()).last().unwrap()[3].as_f64(), Some(58.0));
+
+    docs(&[
+        "set-pivot",
+        PROJECT,
+        "sales",
+        "summary",
+        "--at",
+        "J2",
+        "--columns",
+        "",
+    ]);
+    let moved = read();
+    assert_eq!(moved["pivot"]["at"], "J2");
+    assert!(moved["pivot"].get("columns").is_none());
+    assert_eq!(data(&moved).last().unwrap()[1].as_f64(), Some(58.0));
+    assert!(docs(&["read-range", PROJECT, "sales", "F2"])["rows"][0][0].is_null());
+    docs(&["remove-pivot", PROJECT, "sales", "summary"]);
+    workspace.workspace_fails("docs", &["read-pivot", PROJECT, "sales", "summary"]);
+    assert_eq!(
+        docs(&["read-range", PROJECT, "sales", "C2"])["rows"][0][0]["value"].as_f64(),
+        Some(13.0)
+    );
+    docs(&["undo", PROJECT]);
+    assert_eq!(read()["pivot"], moved["pivot"]);
+    docs(&["redo", PROJECT]);
+    workspace.workspace_fails("docs", &["read-pivot", PROJECT, "sales", "summary"]);
+}

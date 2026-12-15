@@ -9524,3 +9524,88 @@ fn studio_tables_share_cli_state_and_guard_batched_header_changes() {
         .assert_status(200);
     assert_eq!(current()["docs"], state["docs"]);
 }
+
+#[test]
+fn studio_pivots_share_cli_reports_and_rollback_failed_refreshes() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let state = || studio.get("/state").json();
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"add_sheet","id":"data"},
+        {"op":"set_range","sheet":"data","start":"A1","values":[["Region","Amount"],["East",2],["east","=B2*3"],["West",4]]},
+        {"op":"add_pivot","sheet":"data","id":"totals","range":"A1:B4","at":"D1","rows":"Region","values":"Amount","function":"sum"}
+    ]})).assert_status(200);
+    let created = state();
+    let sheet = &created["docs"]["sheets"][0];
+    assert_eq!(sheet["pivots"][0]["id"], "totals");
+    assert_eq!(sheet["cells"]["E2"]["value"].as_f64(), Some(8.0));
+    let cli = workspace
+        .liris()
+        .args([
+            "docs",
+            "read-pivot",
+            "main.json",
+            "data",
+            "totals",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let read: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(read["pivot"], sheet["pivots"][0]);
+    assert_eq!(read["rows"][1][1], sheet["cells"]["E2"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_cell","sheet":"data","cell":"B2","input":"3"}
+            ]}),
+        )
+        .assert_status(200);
+    let stale = state();
+    assert_eq!(
+        stale["docs"]["sheets"][0]["cells"]["E2"]["value"].as_f64(),
+        Some(8.0)
+    );
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"refresh_pivot","sheet":"data","id":"totals"}
+            ]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"set_cell","sheet":"data","cell":"B1","input":"Missing"},
+                {"op":"refresh_pivot","sheet":"data","id":"totals"}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(state(), stale);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"refresh_pivot","sheet":"data","id":"totals"}
+            ]}),
+        )
+        .assert_status(200);
+    assert_eq!(
+        state()["docs"]["sheets"][0]["cells"]["E2"]["value"].as_f64(),
+        Some(12.0)
+    );
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(state()["docs"], stale["docs"]);
+}

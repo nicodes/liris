@@ -2276,3 +2276,37 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 }
 #sheet-tables-open{height:28px;min-width:28px;gap:4px;padding:4px 6px;color:#254e40;background:#e0ece4;font-size:11px}
 #sheet-tables-open .i{width:13px;height:13px}
+
+.sheet-analysis-tools{display:flex;align-items:center;gap:5px}
+#sheet-pivots-open{height:28px;min-width:28px;gap:4px;padding:4px 6px;color:#254e40;background:#e0ece4;font-size:11px}
+#sheet-pivots-open .i{width:13px;height:13px}
+@media(max-width:560px){
+  #sheet-toolbar{flex-wrap:wrap}
+  #sheet-formula{min-width:calc(100% - 170px)}
+  .sheet-analysis-tools{flex:0 0 100%;justify-content:flex-start}
+  #sheet-toolbar .sheet-analysis-tools button span{display:inline}
+}
+
+#sheet-pivot-dialog{width:min(550px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px;overflow:auto}
+#sheet-pivot-dialog[open]{display:flex;flex-direction:column;overflow:hidden}
+#sheet-pivot-dialog h2{margin:0}
+#sheet-pivot-form{display:grid;gap:8px;margin-top:10px;min-height:0;overflow:auto;scrollbar-width:thin}
+#sheet-pivot-dialog>:not(form){flex-shrink:0}
+.sheet-pivot-section{min-width:0;display:grid;gap:6px;padding:8px 9px;border:1px solid var(--line);border-radius:7px}
+.sheet-pivot-section h3{font-size:12px;margin:0;color:var(--ink)}
+#sheet-pivot-dialog label{display:grid;gap:3px;min-width:0;font-size:11px;color:var(--muted)}
+#sheet-pivot-dialog :is(input,select){width:100%;min-width:0;height:32px;padding:4px 6px;font:inherit;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:5px}
+#sheet-pivot-dialog button{min-height:32px;padding:4px 7px;font-size:11px}
+.sheet-pivot-section .muted{margin:0;font-size:11px;line-height:1.35}
+.sheet-pivot-picker,.sheet-pivot-inline{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;align-items:end}
+.sheet-pivot-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.sheet-pivot-title-row{display:flex;justify-content:space-between;align-items:center}
+#sheet-pivot-dialog #sheet-pivot-goto{min-height:24px;font-family:var(--mono);padding:2px 6px}
+.sheet-pivot-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+#sheet-pivot-status{font-size:12px;overflow-wrap:anywhere;margin:8px 0 0}
+.sheet-pivot-cell{border-color:#c7bbdf}
+.sheet-pivot-cell:not(.sheet-selected,.sheet-custom-fill){background:#f6f1fa}
+.sheet-pivot-cell:is(.sheet-pivot-header,.sheet-pivot-total){font-weight:650}
+.sheet-pivot-cell:is(.sheet-pivot-header,.sheet-pivot-total):not(.sheet-selected,.sheet-custom-fill){background:#eadff4}
+.sheet-pivot-cell.sheet-selected:not(.sheet-active){box-shadow:inset 0 0 0 1px #7963a6}
+.sheet-pivot-cell.sheet-active{box-shadow:inset 0 0 0 2px #7963a6,inset 0 0 0 3px #faf5ff}

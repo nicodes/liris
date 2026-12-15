@@ -414,6 +414,15 @@ pub(super) fn help() -> Value {
         "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N",
         "scope":crate::audio::sequence_help()
     });
+    help["sheet_pivots"] = json!({
+        "edit":"POST [PROJECT_PREFIX]/apply",
+        "state":"GET [PROJECT_PREFIX]/state",
+        "add_example":{"op":"add_pivot","sheet":"sales","id":"report","range":"A1:D8","at":"F2","rows":"Region","columns":"Product","values":"Sales"},
+        "set_example":{"op":"set_pivot","sheet":"sales","id":"report","at":"F12","columns":""},
+        "refresh_example":{"op":"refresh_pivot","sheet":"sales","id":"report"},
+        "remove_example":{"op":"remove_pivot","sheet":"sales","id":"report"},
+        "scope":crate::docs_cli::pivot::help()
+    });
     help["sheet_tables"] = json!({
         "edit":"POST [PROJECT_PREFIX]/apply",
         "state":"GET [PROJECT_PREFIX]/state",

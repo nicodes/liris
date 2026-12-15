@@ -31,6 +31,9 @@ mod formula;
 use format::CellStyle;
 pub(crate) use format::FormatRange;
 pub use format::{GRID_MAX_DECIMALS, GRID_MAX_STYLED_CELLS};
+mod pivot;
+pub use pivot::GRID_MAX_PIVOTS;
+pub(crate) use pivot::PivotEdit;
 mod merge;
 pub use merge::MergeFormat;
 mod xlsx;
@@ -255,6 +258,12 @@ pub(super) struct Sheet {
         skip_serializing_if = "Vec::is_empty"
     )]
     tables: Vec<table::Table>,
+    #[serde(
+        default,
+        deserialize_with = "pivot::deserialize",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pivots: Vec<pivot::Pivot>,
 }
 
 #[derive(Deserialize)]
@@ -326,6 +335,7 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
     }
     chart::validate(sheets)?;
     table::validate(sheets)?;
+    pivot::validate(sheets)?;
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     let mut input_count = 0;
@@ -505,6 +515,15 @@ impl Docs {
                     if !sheet.tables.is_empty() {
                         info["tables"] = json!(sheet.tables);
                     }
+                    if !sheet.pivots.is_empty() {
+                        info["pivots"] = json!(
+                            sheet
+                                .pivots
+                                .iter()
+                                .map(pivot::Pivot::view)
+                                .collect::<Vec<_>>()
+                        );
+                    }
                     info
                 })
                 .collect(),
@@ -562,6 +581,7 @@ impl Document {
                 csv_separator: CsvSeparator::default(),
                 charts: Vec::new(),
                 tables: Vec::new(),
+                pivots: Vec::new(),
             })
     }
 
@@ -600,6 +620,7 @@ impl Document {
         validate_input(&input)?;
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(sheet)?;
+        docs.sheets[index].require_unreserved_pivot_range(Range::new(address, address))?;
         set_input(&mut docs.sheets[index].cells, address, input);
         docs.sheets[index].sync_table_headers(Range::new(address, address))?;
         docs.grid_dirty = true;
@@ -628,6 +649,7 @@ impl Document {
         range.check_size()?;
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(sheet)?;
+        docs.sheets[index].require_unreserved_pivot_range(range)?;
         for (address, value) in range.cells().zip(values.into_iter().flatten()) {
             let input = value.text();
             validate_input(&input)?;
@@ -642,6 +664,7 @@ impl Document {
         let range = Range::parse(range)?;
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(sheet)?;
+        docs.sheets[index].require_unreserved_pivot_range(range)?;
         docs.sheets[index]
             .cells
             .retain(|&address, _| !range.contains(address));

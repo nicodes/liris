@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3011f6a5914d917d753db27ef14251b7e578a978a32ab8488df3e7e0aa1c929b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 987941588981623d2b1e6131b510feb91ed9b6a15df3b450e9921fe72f0d3c63 -->
 
 # Liris
 
@@ -1587,6 +1587,31 @@ liris docs import catalog-cells.json catalog.xlsx --without-tables
 ```
 
 On import, each sheet gets new table IDs starting at `table-1`. Find them with `liris docs inspect catalog-copy.json`. The table above keeps its name `Inventory`.
+
+### Summarize a range with a pivot report
+
+In **Docs → Sheets**, select the source including its header row, then open **Pivot**. Choose a row field, an optional column field, a value field and a calculation. Enter a starting cell for the report or select **Find open space**. Select **Create report**. To recalculate after editing the source, select a cell in the report, open **Pivot** and choose **Refresh**.
+
+```sh
+liris docs new regions.json
+liris docs add-sheet regions.json sales
+liris docs set-range regions.json sales A1 --values '[["Region","Product","Sales"],["East","Fig",10],["West","Rose",12],["West","Fig",24],["East","Rose",11]]'
+liris docs add-pivot regions.json sales revenue --range A1:C5 --at E2 --rows Region --columns Product --values Sales --function sum
+liris docs read-pivot regions.json sales revenue
+liris docs set-cell regions.json sales C2 --input 40
+liris docs refresh-pivot regions.json sales revenue
+liris docs read-range regions.json sales H6
+liris docs set-pivot regions.json sales revenue --columns '' --function average
+liris docs read-pivot regions.json sales revenue
+liris docs remove-pivot regions.json sales revenue
+liris docs undo regions.json
+```
+
+The first report totals 57. After refresh it totals 87. The last report averages sales by region. `read-pivot` returns the revision, sheet ID, settings, output range and saved rows including headings and totals. Inspect `docs.sheets[].pivots` to find report IDs. Supported calculations are `sum`, `count`, `count-numbers`, `distinct-count`, `average`, `min`, `max` and `product`. Each grand total uses the underlying records.
+
+Source and report must share a sheet. Use unique text headings. To capture a named table’s current range, replace `--range A1:C5` with `--table TABLE_ID`. If the table grows, repeat `--table TABLE_ID` with `set-pivot` to include its new rows. Changing report settings also recalculates the report.
+
+Report cells support formatting and can feed formulas and charts. The entire rectangle, including blank intersections, is reserved until you remove or move the report. A refresh that would overwrite other data fails without changing the saved report. A workbook supports up to 16 reports within its existing cell limits. Keep the Liris project for refresh and editing. XLSX, CSV and TSV exports carry the displayed report cells without the pivot definition.
 
 ### Chart a range
 

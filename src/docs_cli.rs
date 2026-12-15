@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::{Result, read_source};
 
 pub(crate) mod chart;
+pub(crate) mod pivot;
 pub(crate) mod table;
 
 pub(super) const VERBS: &[&str] = &[
@@ -50,6 +51,11 @@ pub(super) const VERBS: &[&str] = &[
     "set-table",
     "remove-table",
     "read-table",
+    "add-pivot",
+    "set-pivot",
+    "refresh-pivot",
+    "remove-pivot",
+    "read-pivot",
     "export-chart",
     "preview-merge",
     "merge",
@@ -300,7 +306,7 @@ pub(super) fn new(args: &[String]) -> Result<Document> {
 
 pub(super) const IMPORT_FORMATS: &[&str] = &["txt", "docx", "csv", "tsv", "xlsx", "pptx"];
 pub(super) const EXPORT_FORMATS: &[&str] = &["txt", "md", "docx", "csv", "tsv", "xlsx"];
-pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Macros and external workbook resources are outside XLSX interchange.";
+pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Macros and external workbook resources are outside XLSX interchange.";
 pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
 pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
 pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";
@@ -1093,7 +1099,7 @@ pub(crate) fn range_object_change(
         return Err(format!("Expected liris docs {verb} PROJECT SHEET ID"));
     };
     let mut change = json!({"sheet":sheet,"id":id});
-    if verb.starts_with("remove-") {
+    if verb.starts_with("remove-") || verb == "refresh-pivot" {
         return if flags.is_empty() {
             Ok(change)
         } else {
@@ -1123,8 +1129,13 @@ pub(crate) fn range_object_change(
             json!(pair[1])
         };
     }
-    if verb.starts_with("add-") && change.get("range").is_none() {
-        return Err(format!("{verb} requires --range"));
+    if verb.starts_with("add-") && change.get("range").is_none() && change.get("table").is_none() {
+        let source = if verb == "add-pivot" {
+            "--range or --table"
+        } else {
+            "--range"
+        };
+        return Err(format!("{verb} requires {source}"));
     }
     Ok(change)
 }

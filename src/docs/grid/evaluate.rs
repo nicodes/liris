@@ -78,6 +78,7 @@ enum Cached {
 struct Evaluation<'a> {
     entries: &'a BTreeMap<Site, Entry>,
     spills: &'a Spills,
+    reserved: &'a [Vec<Range>],
     names: &'a HashMap<String, usize>,
     frozen_cycles: &'a mut HashSet<Site>,
     memo: HashMap<Site, Cached>,
@@ -137,9 +138,12 @@ impl Evaluation<'_> {
         }
         let range = sequence.range(addr.1)?;
         self.work.pay(range.area())?;
-        let result = if range
-            .cells()
-            .any(|cell| cell != addr.1 && self.entries.contains_key(&(addr.0, cell)))
+        let result = if self.reserved[addr.0]
+            .iter()
+            .any(|&pivot| super::pivot::overlaps(pivot, range))
+            || range
+                .cells()
+                .any(|cell| cell != addr.1 && self.entries.contains_key(&(addr.0, cell)))
         {
             Err(Error::Spill)
         } else {
@@ -571,12 +575,23 @@ pub(super) fn calculate(sheets: &[Sheet]) -> Result<Vec<BTreeMap<Address, Cell>>
             entries.insert((index, addr), entry);
         }
     }
+    let reserved = sheets
+        .iter()
+        .map(|sheet| {
+            sheet
+                .pivots
+                .iter()
+                .map(super::pivot::Pivot::footprint)
+                .collect()
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let mut spills = Spills::default();
     let mut frozen_cycles = HashSet::new();
     for _ in 0..MAX_SPILL_PASSES {
         let mut evaluation = Evaluation {
             entries: &entries,
             spills: &spills,
+            reserved: &reserved,
             names: &names,
             frozen_cycles: &mut frozen_cycles,
             memo: HashMap::new(),

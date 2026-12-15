@@ -81,7 +81,7 @@ pub use docs::{
     DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS,
     GRID_MAX_CHART_CATEGORIES, GRID_MAX_CHART_LABEL_CHARS, GRID_MAX_CHART_SERIES,
     GRID_MAX_CHART_TITLE_BYTES, GRID_MAX_CHARTS, GRID_MAX_COLUMNS, GRID_MAX_DECIMALS,
-    GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_STYLED_CELLS,
+    GRID_MAX_INPUT_BYTES, GRID_MAX_PIVOTS, GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_STYLED_CELLS,
     GRID_MAX_TABLE_HEADER_BYTES, GRID_MAX_TABLE_NAME_BYTES, GRID_MAX_TABLES,
     GRID_MAX_TOTAL_INPUT_BYTES, GRID_TABLE_STYLES, MAX_DECK_TEXT_BYTES, MAX_SLIDE_FIELD_BYTES,
     MAX_SLIDE_TITLE_BYTES, MAX_SLIDES, MergeFormat, OUTLINE_MAX_BYTES, PDF_MAX_BYTES,
@@ -606,6 +606,16 @@ enum Change {
         start: String,
         values: Vec<Vec<GridInput>>,
     },
+    AddPivot(docs::PivotEdit),
+    SetPivot(docs::PivotEdit),
+    RefreshPivot {
+        sheet: String,
+        id: String,
+    },
+    RemovePivot {
+        sheet: String,
+        id: String,
+    },
     FormatRange(docs::FormatRange),
     ClearRange {
         sheet: String,
@@ -1074,6 +1084,10 @@ impl Change {
             | Self::SetCell { .. }
             | Self::SetRange { .. }
             | Self::ClearRange { .. }
+            | Self::AddPivot(_)
+            | Self::SetPivot(_)
+            | Self::RefreshPivot { .. }
+            | Self::RemovePivot { .. }
             | Self::FormatRange(_)
             | Self::AddParagraph { .. }
             | Self::SetParagraph { .. }
@@ -1736,6 +1750,12 @@ impl Document {
                 start,
                 values,
             } => self.set_range(&sheet, &start, values)?,
+            Change::AddPivot(edit) => self.edit_pivot(edit, true, grid_recalculations)?,
+            Change::SetPivot(edit) => self.edit_pivot(edit, false, grid_recalculations)?,
+            Change::RefreshPivot { sheet, id } => {
+                self.refresh_pivot(&sheet, &id, grid_recalculations)?
+            }
+            Change::RemovePivot { sheet, id } => self.remove_pivot(&sheet, &id)?,
             Change::FormatRange(edit) => self.format_range(edit, format_work)?,
             Change::ClearRange { sheet, range } => self.clear_range(&sheet, &range)?,
             Change::AddParagraph {

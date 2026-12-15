@@ -408,7 +408,7 @@ function mount() {
         <button type="button" data-action="sheet-export:csv">${icon('download')}Download CSV</button>
         <button type="button" data-action="sheet-export:tsv">${icon('download')}Download TSV</button>
         <button type="button" data-action="sheet-export:xlsx">${icon('download')}Download XLSX workbook</button>
-        <p class="muted">XLSX preserves supported formulas, cell formatting, editable charts, and named tables across the workbook. Chart positioning and styling are omitted.</p>
+        <p class="muted">XLSX preserves supported formulas, cell formatting, editable charts, and named tables across the workbook. Pivot reports export as their saved cells. Chart positioning and styling are omitted.</p>
         <p id="sheet-export-note" class="muted">CSV and TSV export calculated values from the saved sheet.</p>
         <p id="sheet-export-status" role="status" hidden></p>
         <p id="sheet-export-error" role="alert" hidden></p>
@@ -5299,7 +5299,7 @@ function chooseTimelineZip(opener) {
 function hasMediaImportDrafts() {
   return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
-    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft || slideOutline?.text.trim())
+    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || sculptDraft || slideOutline?.text.trim())
 }
 
 function warnTimelineImportDrafts() {
@@ -12543,6 +12543,299 @@ function sheetTableCellClasses(table,col,row) {
     +(col===left?' sheet-table-left':'')+(col===right?' sheet-table-right':'')+(row===bottom?' sheet-table-bottom':'')
 }
 
+const sheetPivotFunctions = {sum:'Sum',count:'Count',average:'Average',min:'Minimum',max:'Maximum',product:'Product','count-numbers':'Count numbers','distinct-count':'Distinct count'}
+let sheetPivot
+
+function sheetPivotDialog() {
+  return `<dialog id="sheet-pivot-dialog" aria-labelledby="sheet-pivot-heading">
+    <header class="sheet-chart-heading"><h2 id="sheet-pivot-heading">Pivot reports</h2><button type="button" id="sheet-pivot-close">Close</button></header>
+    <div class="sheet-pivot-picker"><label>Report<select id="sheet-pivot-select"></select></label><button type="button" id="sheet-pivot-new">New report</button></div>
+    <form id="sheet-pivot-form">
+      <section class="sheet-pivot-section" aria-labelledby="sheet-pivot-source-title">
+        <h3 id="sheet-pivot-source-title">Source</h3>
+        <label>Use a range or table<select id="sheet-pivot-source"></select></label>
+        <div class="sheet-pivot-inline"><label>Source range<input id="sheet-pivot-range" name="range" placeholder="A1:D8" required spellcheck="false" autocapitalize="characters"></label>
+          <button type="button" id="sheet-pivot-use-selection">Use selection</button></div>
+        <p id="sheet-pivot-fields-help" class="muted">Include the header row and at least one data row.</p>
+      </section>
+      <section class="sheet-pivot-section" aria-labelledby="sheet-pivot-fields-title">
+        <h3 id="sheet-pivot-fields-title">Summarize by</h3>
+        <div class="sheet-pivot-pair">
+          <label>Rows<select id="sheet-pivot-rows" name="rows" required></select></label>
+          <label>Columns<select id="sheet-pivot-columns" name="columns"></select></label>
+          <label>Values<select id="sheet-pivot-values" name="values" required></select></label>
+          <label>Calculation<select id="sheet-pivot-function" name="function">${Object.entries(sheetPivotFunctions).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
+        </div>
+      </section>
+      <section class="sheet-pivot-section" aria-labelledby="sheet-pivot-output-title">
+        <div class="sheet-pivot-title-row"><h3 id="sheet-pivot-output-title">Output</h3><button type="button" id="sheet-pivot-goto" hidden></button></div>
+        <div class="sheet-pivot-inline"><label>First cell<input id="sheet-pivot-at" name="at" placeholder="F2" required spellcheck="false" autocapitalize="characters"></label>
+          <button type="button" id="sheet-pivot-suggest">Find open space</button></div>
+        <p class="muted">Reports are saved snapshots. Refresh after changing the source. The report needs a clear area.</p>
+      </section>
+    </form>
+    <p id="sheet-pivot-status" role="status" hidden></p>
+    <footer class="sheet-pivot-actions">
+      <button type="submit" form="sheet-pivot-form" class="cta" id="sheet-pivot-save">Create report</button>
+      <button type="button" id="sheet-pivot-refresh" aria-label="Refresh report" hidden>Refresh</button>
+      <button type="button" id="sheet-pivot-review" hidden>Review latest</button>
+      <button type="button" id="sheet-pivot-discard" hidden>Discard changes</button>
+      <button type="button" id="sheet-pivot-remove" aria-label="Remove report" hidden>Remove</button>
+    </footer>
+  </dialog>`
+}
+
+function pivotSessionSheet(session) {
+  return workbookSheets().find(item=>item.id===session.sheet)
+}
+
+function pivotSaved(session) {
+  return pivotSessionSheet(session)?.pivots?.find(item=>item.id===session.id)
+}
+
+function pivotFields(session) {
+  return {range:session.selection,at:session.suggestion,rows:'',columns:'',values:'',function:'sum',...pivotSaved(session),...session.fields}
+}
+
+function pivotSourceHeaders(sheet,range) {
+  const bounds=sheetTableBounds(range)
+  if (!sheet || !bounds || bounds.top===bounds.bottom) return []
+  const byName=new Map()
+  for (let col=bounds.left;col<=bounds.right;col++) {
+    const value=sheetCell(sheet,sheetAddress([col,bounds.top]))?.value
+    if (typeof value!=='string' || !value.trim()) continue
+    const key=value.toLowerCase()
+    byName.set(key,byName.has(key)?null:value)
+  }
+  return [...byName.values()].filter(value=>value!==null)
+}
+
+function suggestPivotOutput(sheet,range,columns) {
+  const source=sheetTableBounds(range)
+  if (!source || !sheet) return ''
+  let lastRow=source.bottom, lastCol=source.right
+  const reserve=(col,row)=>{lastRow=Math.max(lastRow,row);lastCol=Math.max(lastCol,col)}
+  for (const address of Object.keys(sheet.cells ?? {})) {
+    const position=parseSheetAddress(address)
+    if (position) reserve(...position)
+  }
+  for (const area of [...(sheet.tables ?? []).map(table=>table.range),...(sheet.pivots ?? []).map(pivot=>pivot.output_range)]) {
+    const bounds=sheetTableBounds(area)
+    if (bounds) reserve(bounds.right,bounds.bottom)
+  }
+  const groups=source.bottom-source.top
+  const height=groups+(columns?3:2), width=columns?groups+2:2
+  if (lastCol+2+width<=sheetColumns && source.top+height<=sheetRows) return sheetAddress([lastCol+2,source.top])
+  if (lastRow+2+height<=sheetRows && source.left+width<=sheetColumns) return sheetAddress([source.left,lastRow+2])
+  return ''
+}
+
+function syncPivotOptions(select,options,currentValue) {
+  const signature=JSON.stringify(options)
+  if (signature!==select.dataset.options) {
+    select.replaceChildren(...options.map(([value,label])=>new Option(label,value)))
+    select.dataset.options=signature
+  }
+  if (select.value!==currentValue) select.value=currentValue
+}
+
+function syncSheetPivot() {
+  const session=sheetPivot
+  if (!session) return
+  const sheet=pivotSessionSheet(session), saved=pivotSaved(session)
+  const same=sheet && mode==='docs' && docsView==='sheets' && currentSheet()?.id===session.sheet
+  const missing=Boolean(session.id && !saved)
+  const pending=session.revision!==undefined, stale=pending && session.revision!==doc.revision
+  const fields=pivotFields(session), headers=pivotSourceHeaders(sheet,fields.range)
+  const blocked=!same || session.saving
+  syncPivotOptions($('#sheet-pivot-select'),[['','New report'],...(sheet?.pivots ?? []).map(item=>[item.id,`${item.output_range} · ${item.rows}`])],saved?.id ?? '')
+  $('#sheet-pivot-select').disabled=$('#sheet-pivot-new').disabled=blocked || pending
+  const tables=sheet?.tables ?? [], table=tables.find(item=>item.range===fields.range.trim().toUpperCase())
+  syncPivotOptions($('#sheet-pivot-source'),[['','Cell range'],...tables.map(item=>[item.id,`${item.name} · ${item.range}`])],table?.id ?? '')
+  const form=$('#sheet-pivot-form')
+  for (const key of ['rows','columns','values']) {
+    const value=fields[key]
+    const options=[['',key==='columns'?'None':'Choose a field'],...headers.map(name=>[name,name])]
+    const canonical=headers.find(name=>name.toLowerCase()===value.toLowerCase())
+    if (value && !canonical) options.push([value,`${value} (missing)`])
+    syncPivotOptions(form.elements.namedItem(key),options,canonical ?? value)
+  }
+  for (const key of ['range','at','function']) {
+    const input=form.elements.namedItem(key)
+    if (input.value!==fields[key]) input.value=fields[key]
+  }
+  for (const control of form.elements) control.disabled=blocked || missing || stale
+  const jump=$('#sheet-pivot-goto')
+  jump.hidden=!saved
+  jump.disabled=blocked || pending
+  jump.textContent=saved?.output_range ?? ''
+  $('#sheet-pivot-fields-help').textContent=headers.length?`${headers.length} available ${headers.length===1?'field':'fields'} from the header row.`
+    :'Use a header row with unique text labels and at least one data row.'
+  $('#sheet-pivot-save').textContent=saved?'Save':'Create report'
+  $('#sheet-pivot-save').setAttribute('aria-label',saved?'Save report':'Create report')
+  $('#sheet-pivot-save').disabled=blocked || missing || stale || (!!saved && !pending)
+  for (const id of ['refresh','remove']) {
+    const control=$('#sheet-pivot-'+id)
+    control.hidden=!saved
+    control.disabled=blocked || pending
+  }
+  $('#sheet-pivot-discard').hidden=!pending
+  $('#sheet-pivot-discard').disabled=session.saving
+  $('#sheet-pivot-review').hidden=!stale || missing || !same
+  $('#sheet-pivot-review').disabled=session.saving
+  const status=$('#sheet-pivot-status')
+  status.textContent=!same?'This sheet is unavailable.':missing?'This report was removed.':stale
+    ? `The workbook changed. ${saved?`The saved report uses ${saved.range} and starts at ${saved.at}. `:''}Review before saving your changes.`
+    :session.message
+  status.hidden=!status.textContent
+}
+
+function openSheetPivots() {
+  const sheet=currentSheet()
+  if (!sheet || sheetPivot || busy || mode!=='docs' || docsView!=='sheets') return
+  const [col,row]=sheetActive
+  const includesCell=range=>{
+    const area=sheetTableBounds(range)
+    return area && col>=area.left && col<=area.right && row>=area.top && row<=area.bottom
+  }
+  const saved=(sheet.pivots ?? []).find(item=>includesCell(item.output_range))
+  const selection=selectedSheetRange()
+  const matchingTable=(sheet.tables ?? []).find(item=>item.range===selection || !selection.includes(':') && includesCell(item.range))
+  const range=matchingTable?.range ?? selection
+  sheetPivot={sheet:sheet.id,id:saved?.id ?? '',selection:range,suggestion:suggestPivotOutput(sheet,range,false),fields:{},message:''}
+  syncSheetPivot()
+  $('#sheet-pivot-dialog').showModal()
+  $(saved?'#sheet-pivot-select':'#sheet-pivot-range').focus()
+}
+
+function changePivotFields(fields) {
+  if (!sheetPivot || sheetPivot.saving) return
+  sheetPivot.revision ??= doc.revision
+  Object.assign(sheetPivot.fields,fields)
+  if (!sheetPivot.id && !Object.hasOwn(sheetPivot.fields,'at') && ('range' in fields || 'columns' in fields)) {
+    const next=pivotFields(sheetPivot)
+    sheetPivot.suggestion=suggestPivotOutput(pivotSessionSheet(sheetPivot),next.range,next.columns)
+  }
+  sheetPivot.message=''
+  syncSheetPivot()
+}
+
+async function editSheetPivot(action) {
+  const session=sheetPivot
+  if (!session || currentSheet()?.id!==session.sheet || session.saving || busy) return
+  const sheet=pivotSessionSheet(session), saved=pivotSaved(session), pending=session.revision!==undefined
+  if (session.id && !saved || pending && session.revision!==doc.revision || action!=='save' && (!saved || pending)) return
+  const fields=pivotFields(session)
+  if (action!=='remove' && [...sheetDrafts.values()].some(draft=>draft.sheet===session.sheet)) {
+    session.message='Save or discard this sheet’s cell drafts before updating the report.'
+    syncSheetPivot()
+    return
+  }
+  if (action==='remove' && !window.confirm(`Remove the pivot report at ${saved.output_range}? Its source cells will stay.`)) return
+  let change={op:action+'_pivot',sheet:session.sheet,id:saved?.id}
+  if (action==='save') {
+    const range=sheetTableBounds(fields.range), at=parseSheetAddress(fields.at)
+    const headers=pivotSourceHeaders(sheet,fields.range).map(header=>header.toLowerCase())
+    const has=key=>headers.includes(fields[key].toLowerCase())
+    if (!range || range.bottom===range.top || (range.bottom-range.top+1)*(range.right-range.left+1)>sheetRangeLimit || !at ||
+      !has('rows') || !has('values') || (fields.columns && !has('columns'))) {
+      session.message='Choose a valid source, an output cell, and fields from the current header row.'
+      syncSheetPivot()
+      return
+    }
+    const rangeText=`${sheetAddress([range.left,range.top])}:${sheetAddress([range.right,range.bottom])}`
+    const ids=new Set((sheet.pivots ?? []).map(pivot=>pivot.id))
+    let number=1
+    while (ids.has('pivot-'+number)) number++
+    const patch=saved?{...session.fields}:{range:rangeText,at:sheetAddress(at),rows:fields.rows,values:fields.values,function:fields.function,...(fields.columns?{columns:fields.columns}:{})}
+    if (Object.hasOwn(patch,'range')) patch.range=rangeText
+    if (Object.hasOwn(patch,'at')) patch.at=sheetAddress(at)
+    change={op:saved?'set_pivot':'add_pivot',sheet:session.sheet,id:saved?.id ?? 'pivot-'+number,...patch}
+  }
+  session.saving=true
+  session.message=action==='refresh'?'Refreshing report…':'Updating report…'
+  syncSheetPivot()
+  const ok=await apply([change],session.revision ?? doc.revision,error=>{session.message=error})
+  if (sheetPivot!==session) return
+  session.saving=false
+  if (ok) {
+    session.id=action==='remove'?'':change.id
+    session.fields={}
+    session.revision=undefined
+    session.message=action==='remove'?'Report removed.':action==='refresh'?'Report refreshed.':'Report saved.'
+  }
+  syncSheetPivot()
+}
+
+function setupSheetPivots() {
+  const dialog=$('#sheet-pivot-dialog'),form=$('#sheet-pivot-form')
+  $('#sheet-pivots-open').addEventListener('click',openSheetPivots)
+  const selectReport=id=>{
+    sheetPivot.id=id
+    sheetPivot.message=''
+    syncSheetPivot()
+  }
+  $('#sheet-pivot-select').addEventListener('change',event=>selectReport(event.target.value))
+  $('#sheet-pivot-new').addEventListener('click',()=>{selectReport('');$('#sheet-pivot-range').focus()})
+  $('#sheet-pivot-source').addEventListener('change',event=>{
+    const table=pivotSessionSheet(sheetPivot)?.tables?.find(item=>item.id===event.target.value)
+    if (table) changePivotFields({range:table.range})
+    else $('#sheet-pivot-range').focus()
+  })
+  $('#sheet-pivot-use-selection').addEventListener('click',()=>changePivotFields({range:sheetPivot.selection}))
+  $('#sheet-pivot-suggest').addEventListener('click',()=>{
+    const fields=pivotFields(sheetPivot)
+    const at=suggestPivotOutput(pivotSessionSheet(sheetPivot),fields.range,fields.columns)
+    if (at) changePivotFields({at})
+    else {
+      sheetPivot.message='No clear location found. Try a smaller source or enter a free cell.'
+      syncSheetPivot()
+    }
+  })
+  form.addEventListener('input',event=>{
+    const {name,value}=event.target
+    if (name) changePivotFields({[name]:value})
+  })
+  form.addEventListener('submit',event=>{event.preventDefault();editSheetPivot('save')})
+  $('#sheet-pivot-refresh').addEventListener('click',()=>editSheetPivot('refresh'))
+  $('#sheet-pivot-remove').addEventListener('click',()=>editSheetPivot('remove'))
+  $('#sheet-pivot-review').addEventListener('click',()=>{
+    sheetPivot.revision=doc.revision
+    sheetPivot.message='Latest revision reviewed. Save to apply your changes.'
+    syncSheetPivot()
+    $('#sheet-pivot-save').focus()
+  })
+  $('#sheet-pivot-discard').addEventListener('click',()=>{
+    if (!pivotSaved(sheetPivot)) sheetPivot.id=''
+    sheetPivot.fields={}
+    sheetPivot.revision=undefined
+    sheetPivot.message=''
+    syncSheetPivot()
+    $('#sheet-pivot-select').focus()
+  })
+  const close=()=>{
+    if (sheetPivot?.saving || sheetPivot?.revision!==undefined && !window.confirm('Discard unsaved pivot report changes?')) return
+    dialog.close()
+  }
+  $('#sheet-pivot-close').addEventListener('click',close)
+  dialog.addEventListener('cancel',event=>{event.preventDefault();close()})
+  $('#sheet-pivot-goto').addEventListener('click',()=>{
+    const area=sheetTableBounds(pivotSaved(sheetPivot).output_range)
+    if (!area) return
+    dialog.close()
+    chooseSheetCell([area.left,area.top],false,true)
+  })
+  dialog.addEventListener('close',()=>{
+    sheetPivot=undefined
+    if (!$('#sheet-grid').contains(document.activeElement)) $('#sheet-pivots-open').focus({preventScroll:true})
+  })
+  window.addEventListener('beforeunload',event=>{
+    if (sheetPivot?.revision===undefined) return
+    event.preventDefault()
+    event.returnValue=''
+  })
+}
+
 function sheetChartDialog() {
   return `<dialog id="sheet-chart-dialog" aria-labelledby="sheet-chart-heading">
     <header class="sheet-chart-heading"><h2 id="sheet-chart-heading">Sheet charts</h2><button type="button" id="sheet-chart-close">Close</button></header>
@@ -12845,10 +13138,13 @@ function sheetStage() {
       <textarea id="sheet-formula" rows="1" placeholder="Enter a value or formula" title="Enter saves · For other sheets use =Source!A1 or ='Sales-2026'!A1" aria-describedby="sheet-formula-help" spellcheck="false" autocomplete="off"></textarea>
       <span id="sheet-formula-help" class="sheet-sr">Enter saves. Alt+Enter inserts a line break. Reference another sheet with =Source!A1. Underscores can be used directly. Put names with spaces or dashes in single quotes, as in ='Sales-2026'!A1.</span>
       <button type="button" id="sheet-commit" data-action="sheet-commit" title="Save cell (Enter)" aria-label="Save cell">${icon('check')}<span>Apply</span></button>
+      <div class="sheet-analysis-tools">
       <button type="button" id="sheet-format-open" aria-label="Format selected cells" aria-haspopup="dialog" title="Format selected cells (Ctrl or ⌘ Shift F)">${icon('type')}<span>Format</span></button>
       <button type="button" id="sheet-charts-open" aria-label="Sheet charts" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5"/></svg><span>Charts</span></button>
       <button type="button" id="sheet-tables-open" aria-label="Sheet tables" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 10h18M9 10v9m6-9v9"/></svg><span>Tables</span></button>
+      <button type="button" id="sheet-pivots-open" aria-label="Pivot reports" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9h16m-11 0v11m4-7h4m-2-2v4"/></svg><span>Pivot</span></button>
       <button type="button" id="sheet-open-paste" data-action="sheet-paste" title="Paste cells" aria-label="Paste cells">${icon('clipboard')}</button>
+      </div>
     </div>
     <div id="sheet-notice" hidden>
       <p id="sheet-message" role="status"></p>
@@ -12973,16 +13269,20 @@ function renderSheetGrid() {
   $('#sheet-columns').innerHTML = heading.join('')
   const tables=(sheet.tables ?? []).map(definition=>({definition,area:sheetTableBounds(definition.range)}))
     .filter(({area})=>area && area.left<=lastCol && area.right>=firstCol && area.top<=lastRow && area.bottom>=firstRow)
+  const pivots=(sheet.pivots ?? []).map(item=>sheetTableBounds(item.output_range)).filter(Boolean)
   const rows = [], labels = []
   for (let row = firstRow; row <= lastRow; row++) {
     const y = (row + 1) * sheetCellHeight
     labels.push(`<div class="sheet-row-head ${row >= top && row <= bottom ? 'sheet-head-selected' : ''}" aria-hidden="true"
       style="top:${y}px">${row + 1}</div>`)
     const rowTables=tables.filter(({area})=>row>=area.top && row<=area.bottom)
+    const rowPivots=pivots.filter(area=>row>=area.top && row<=area.bottom)
     const cells = []
     for (let col = firstCol; col <= lastCol; col++) {
       const table=rowTables.find(({area})=>col>=area.left && col<=area.right)
       const tableClass=sheetTableCellClasses(table,col,row)
+      const pivot=rowPivots.find(area=>col>=area.left && col<=area.right)
+      const pivotClass=pivot ? ` sheet-pivot-cell${row===pivot.top?' sheet-pivot-header':''}${row===pivot.bottom?' sheet-pivot-total':''}` : ''
       const address = sheetAddress([col, row]), cell = sheetCell(sheet, address)
       const selected = col >= left && col <= right && row >= top && row <= bottom
       const active = col === sheetActive[0] && row === sheetActive[1]
@@ -12991,7 +13291,7 @@ function renderSheetGrid() {
       const styled = sheetStyleDisplay(style)
       const display = escape(sheetCellDisplay(cell))
       const title = cell?.spill_from ? `Spilled from ${cell.spill_from}` : cell?.spill_range ? `Spills into ${cell.spill_range}` : ''
-      cells.push(`<div class="sheet-cell${tableClass}${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}${sheetColor.test(style?.fill) ? ' sheet-custom-fill' : ''}
+      cells.push(`<div class="sheet-cell${tableClass}${pivotClass}${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}${sheetColor.test(style?.fill) ? ' sheet-custom-fill' : ''}
         ${typeof cell?.value === 'number' ? ' sheet-number' : ''}" id="sheet-cell-${address}" data-cell="${address}"
         role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}"
         ${title ? `title="${escape(title)}"` : ''} style="left:${sheetRowHead + col * sheetCellWidth}px;${styled}">${display}${cell?.spill_from || cell?.spill_range ? '<i class="sheet-spill" aria-hidden="true"></i>' : ''}</div>`)
@@ -13019,6 +13319,14 @@ function revealSheetCell() {
   else if (y + sheetCellHeight > grid.scrollTop + grid.clientHeight) grid.scrollTop = y + sheetCellHeight - grid.clientHeight
 }
 
+function sheetCellInPivot(sheet,point) {
+  const [col,row]=point
+  return sheet?.pivots?.some(pivot=>{
+    const area=sheetTableBounds(pivot.output_range)
+    return area && col>=area.left && col<=area.right && row>=area.top && row<=area.bottom
+  })
+}
+
 function syncSheetEditor() {
   const sheet = currentSheet()
   const address = sheetAddress(sheetActive), cell = sheetCell(sheet, address), draft = selectedSheetDraft()
@@ -13027,11 +13335,12 @@ function syncSheetEditor() {
   const raw = draft?.input ?? cell?.input ?? ''
   if (formula.value !== raw) formula.value = raw
   formula.placeholder = cell?.spill_from ? `Spill from ${cell.spill_from}` : 'Enter a value or formula'
-  formula.readOnly = sheetWorking
+  const pivot=sheetCellInPivot(sheet,sheetActive)
+  formula.readOnly = sheetWorking || Boolean(pivot)
   addressBox.readOnly = sheetWorking
   const stale = draft && draft.revision !== doc.revision
   const info = stale ? `Project changed. Saved input: ${cell?.input ?? '(blank)'}`
-    : draft ? 'Unsaved cell edit' : cell?.spill_from ? `Spill from ${cell.spill_from}. Entering a value here can block it.`
+    : draft ? 'Unsaved cell edit' : pivot ? 'Pivot snapshot. Use Pivot to refresh or edit the report.' : cell?.spill_from ? `Spill from ${cell.spill_from}. Entering a value here can block it.`
       : cell?.spill_range ? `Formula spills into ${cell.spill_range}.` : ''
   const message = sheetMessage || info
   $('#sheet-notice').hidden = !message && !draft
@@ -13039,7 +13348,7 @@ function syncSheetEditor() {
   $('#sheet-review').hidden = !stale
   $('#sheet-discard').hidden = !draft
   $('#sheet-review').disabled = $('#sheet-discard').disabled = sheetWorking
-  $('#sheet-commit').disabled = !draft || Boolean(stale) || sheetWorking
+  $('#sheet-commit').disabled = !draft || Boolean(stale) || sheetWorking || Boolean(pivot)
   $('#sheet-open-paste').disabled = $('#sheet-format-open').disabled = sheetWorking
 }
 
@@ -13070,6 +13379,7 @@ function renderSheets() {
   grid.dataset.sheetId = sheetId
   syncSheetChart()
   syncSheetTable()
+  syncSheetPivot()
   $('#sheet-grid').hidden = $('#sheet-toolbar').hidden = $('#sheet-footer').hidden = !sheet
   $('#sheet-empty').hidden = Boolean(sheet)
   $('#sheet-file-tools').hidden = !sheet
@@ -13126,6 +13436,10 @@ function moveSheetCell(dx, dy, extend) {
 }
 
 function writeSheetDraft(input) {
+  if (sheetCellInPivot(currentSheet(),sheetActive)) {
+    syncSheetEditor()
+    return
+  }
   const address = sheetAddress(sheetActive), key = sheetDraftKey(sheetId, address)
   const original = sheetCell(currentSheet(), address)?.input ?? ''
   const draft = sheetDrafts.get(key) ?? {sheet: sheetId, cell: address, revision: doc.revision}
@@ -13151,7 +13465,7 @@ async function sheetEdit(changes, revision) {
 }
 
 async function commitSheetInput(dx = 0, dy = 0) {
-  if (sheetWorking || busy || !currentSheet()) return
+  if (sheetWorking || busy || !currentSheet() || sheetCellInPivot(currentSheet(),sheetActive)) return
   const draft = selectedSheetDraft()
   if (draft) {
     if (draft.revision !== doc.revision) { syncSheetEditor(); return }
@@ -13458,6 +13772,7 @@ function setupSheets() {
   setupSheetFormat()
   setupSheetCharts()
   setupSheetTables()
+  setupSheetPivots()
   setupXlsxChartRetry()
   const grid = $('#sheet-grid'), formula = $('#sheet-formula'), address = $('#sheet-address')
   grid.addEventListener('scroll', queueSheetGrid, {passive: true})
@@ -15245,6 +15560,7 @@ function docsStage() {
     ${sheetStage()}
     ${sheetChartDialog()}
     ${sheetTableDialog()}
+    ${sheetPivotDialog()}
     ${xlsxChartRetryDialog()}
     ${slidesStage()}
     ${sheetAttachmentDialog()}
@@ -20260,6 +20576,8 @@ function cliCommands(cli, filePath, shell) {
       commandFor('docs','import','cells-only.json','source.xlsx','--without-charts','--without-tables'),
       ...(sheet ? [
         command('read-range', sheet.id, selectedSheetRange()),
+        ...(sheet.pivots?.length ? [command('refresh-pivot', sheet.id, sheet.pivots[0].id, '--if-revision', String(doc.revision))]
+          : [command('add-pivot', sheet.id, 'pivot-1', '--range', 'A1:D8', '--at', 'F2', '--rows', 'Region', '--values', 'Sales')]),
         ...(sheet.tables?.length ? [command('read-table', sheet.id, sheet.tables[0].id)]
           : [command('add-table', sheet.id, 'table-1', '--range', 'A1:B3', '--if-revision', String(doc.revision))]),
         command('format-range', sheet.id, selectedSheetRange(), '--bold', 'true', '--number-format', 'currency',
