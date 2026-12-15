@@ -91,6 +91,10 @@ function changeView(nextMode, nextId, method) {
   if (mode==='canvas' && nextMode!=='canvas') {
     const idmlDialog = $('#idml-dialog')
     if (idmlDialog?.open && !idmlSession?.mutating) idmlDialog.close()
+    const wrapDialog = $('#text-wrap-dialog')
+    if (wrapDialog?.open && !textWrapSession?.working) wrapDialog.close()
+    const tableDialog = $('#publication-table-dialog')
+    if (tableDialog?.open && !publicationTableSession?.working) tableDialog.close()
     colorExportRequest?.abort()
     colorExportRequest=undefined
     colorExportStatus=''
@@ -361,7 +365,11 @@ function mount() {
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
         <button type="button" data-action="idml-open" aria-haspopup="dialog" hidden>${icon('book-open')}Open IDML as project…</button>
         <button type="button" data-action="idml-place" aria-haspopup="dialog" hidden>${icon('plus')}Add IDML publication…</button>
+        <button type="button" data-action="publication-wrap-menu" aria-haspopup="dialog" hidden>${icon('art-text')}Publication text wrap…</button>
+        <button type="button" data-action="publication-tables-menu" aria-haspopup="dialog" hidden>${icon('grid-2x2')}Publication tables…</button>
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
+        <button type="button" data-action="open-depth-photo">Open high-depth Photo…</button>
+        <button type="button" id="photo-depth-edit-menu" data-action="photo-depth-edit" hidden>Exposure and crop…</button>
         <button type="button" data-action="open-png" title="JPEG, PNG, OpenRaster, PSD or PSB">${icon('image')}Open image as project…</button>
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
         <button type="button" data-action="place-smart" hidden>${icon('layers-3')}Place Smart Object…</button>
@@ -493,6 +501,7 @@ function mount() {
       <button class="cta" id="video-export" popovertarget="png-export" type="button"
         aria-haspopup="dialog" aria-label="Export video" title="Export a movie, animation, or still image" hidden>${icon('download')}Export video</button>
       <section id="photo-export-menu" role="dialog" popover aria-label="Photo export options">
+        <button type="button" id="photo-depth-export-menu" data-action="photo-depth-export" hidden>Export high-depth Photo…</button>
         <button type="button" id="photo-export-png" data-action="photo-export-png" aria-haspopup="dialog">${icon('image')}Export PNG…</button>
         <button type="button" id="photo-export-jpeg" data-action="photo-export-jpeg" aria-haspopup="dialog">${icon('image')}Export JPEG…</button>
         <button type="button" id="photo-export-ora" data-action="photo-export-ora">${icon('layers')}Download ORA</button>
@@ -659,6 +668,7 @@ function mount() {
     ${sculptStage()}
     ${Drafting.markup()}
     ${SculptMaterials.markup()}
+    ${StencilEditor.markup()}
     <aside id="inspector" aria-label="Inspector" tabindex="-1"></aside>
   </div>
   ${videoTransport()}${symbolLibraryMarkup()}${videoCompositionDialog()}
@@ -668,7 +678,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -705,12 +715,15 @@ function mount() {
   })
   setupArrange()
   setupPublication()
+  setupTextWrap()
+  setupPublicationTables()
   setupIdml()
   setupStoryEditor()
   setupPrototypePreview()
   setupPaletteImport()
   setupPhotoBrush()
   setupPhotoSmartObjects()
+  PhotoDepth.bind()
   setupNewRaster()
   setupType()
   setupSheets()
@@ -759,6 +772,16 @@ function mount() {
     prefix: () => projectPrefix,
     download: saveDownload,
     isCurrent: revision => downloadIsCurrent(revision, () => mode === 'sculpt'),
+  })
+  StencilEditor.mount({
+    snapshot: () => doc,
+    commit: apply,
+    undo: (action, revision, report) => edit(action, undefined, revision, report),
+    reload: reloadState,
+    request,
+    prefix: () => projectPrefix,
+    download: saveDownload,
+    isCurrent: (revision, open) => downloadIsCurrent(revision, () => mode === 'sculpt' && open()),
   })
   setupSculptBake()
   setupSculptMeshMaps()
@@ -4050,6 +4073,14 @@ const storyReasons = {
   capacity:'The thread has no room for the remaining text.',
   word_too_wide:'The next word is wider than the available frame.',
   missing_glyph:'The selected font cannot draw a character in the remaining text.',
+  table_overflow:'A table row group needs more room in its text frame.',
+}
+
+function oversetContent(overset) {
+  if(!overset) return ''
+  const terms=[[overset.characters,'unplaced manuscript character','unplaced manuscript characters'],
+    [overset.table_rows,'unplaced table row','unplaced table rows'],[overset.table_cells,'overset table cell','overset table cells']]
+  return terms.filter(([count])=>count).map(([count,one,many])=>`${count} ${count===1?one:many}`).join(' · ')
 }
 
 function storyPagePanel(page) {
@@ -4064,7 +4095,7 @@ function storyPagePanel(page) {
       <button type="button" data-action="publication-story-new-frame" aria-haspopup="dialog">${icon('plus')}Add text frame</button>
       <button type="button" data-action="publication-story-edit" aria-haspopup="dialog">Manuscripts…</button>
     </div>
-    ${model.overset?.stories ? `<p class="story-warning">${model.overset.characters} overset characters in ${model.overset.stories} ${model.overset.stories===1?'manuscript':'manuscripts'}.</p>` : ''}
+    ${model.overset?.stories ? `<p class="story-warning">${oversetContent(model.overset)}.</p>` : ''}
   </section>`
 }
 
@@ -4111,10 +4142,11 @@ function storyManuscriptFields(story) {
   const model=publicationText()
   const styles=model.styles.map(style=>[style.id,style.name])
   const report=story?.overset
-  const overset=report?.characters ? `<div class="story-overset">
-    <p class="story-warning">${report.characters} unplaced ${report.characters===1?'character':'characters'}. ${storyReasons[report.reason] ?? ''}</p>
-    <details><summary>Read unplaced text</summary><pre tabindex="0" aria-label="Overset text">${escape(report.text)}</pre></details>
-  </div>` : '<p class="muted">All saved text fits in its frames.</p>'
+  const remaining=oversetContent(report)
+  const overset=remaining ? `<div class="story-overset">
+    <p class="story-warning">${remaining}. ${storyReasons[report.reason] ?? ''}</p>
+    ${report.characters?`<details><summary>Read unplaced text</summary><pre tabindex="0" aria-label="Overset text">${escape(report.text)}</pre></details>`:''}
+  </div>` : '<p class="muted">All saved content fits in its frames.</p>'
   const names=story?.frames.map(id=>frameById(id)?.name ?? id).join(' → ')
   return `<div class="story-field-grid">
       ${storyInput('label','Manuscript name',story?.name ?? 'Manuscript','maxlength="150" required')}
@@ -4405,15 +4437,14 @@ function drawPublicationStory(art,page,board) {
 }
 
 function syncStoryProof(reset=false) {
-  const overset=publicationText()?.overset
+  const remaining=oversetContent(publicationText()?.overset)
   const problem=publicationText()?.error
   const warn=$('#story-proof-warning'), check=$('#story-proof-allow')
-  check.closest('label').hidden=!overset?.characters
-  if(reset||!overset?.characters) check.checked=false
-  warn.hidden=!overset?.characters&&!problem
-  warn.textContent=problem || (overset?.characters
-    ? `${overset.characters} characters in ${overset.stories} ${overset.stories===1?'manuscript':'manuscripts'} will be omitted from the proof.` : '')
-  $('#publication-proof-download').disabled=Boolean(problem||publicationProofSession?.controller||overset?.characters&&!check.checked)
+  check.closest('label').hidden=!remaining
+  if(reset||!remaining) check.checked=false
+  warn.hidden=!remaining&&!problem
+  warn.textContent=problem || (remaining ? `Omitted from this proof · ${remaining}` : '')
+  $('#publication-proof-download').disabled=Boolean(problem||publicationProofSession?.controller||remaining&&!check.checked)
 }
 
 const publicationPxPerMm = 96 / 25.4
@@ -4443,6 +4474,8 @@ function publicationNavigator(board) {
       <button type="button" data-action="publication-preview" aria-haspopup="dialog">${icon('monitor')}Proof…</button>
       <button type="button" data-action="idml-export" aria-haspopup="dialog">${icon('download')}Export IDML…</button>
       <button type="button" data-action="publication-story-edit" aria-haspopup="dialog">Manuscripts…</button>
+      <button type="button" data-action="publication-text-wrap" aria-haspopup="dialog">Text wrap…</button>
+      <button type="button" data-action="publication-tables" aria-haspopup="dialog">Tables…</button>
     </div>
     <div class="panelhead"><h3>Parents</h3>${button('publication-add-parent', 'plus', 'Add parent')}</div>
     <div class="publication-parents" role="group" aria-label="Publication parents">
@@ -4719,6 +4752,696 @@ function setupIdml() {
   })
 }
 
+let textWrapSession
+
+function textWrapDialog() {
+  const sides = [['both','Both sides'],['left','Left only'],['right','Right only'],['largest','Widest side'],
+    ['toward_spine','Toward spine'],['away_from_spine','Away from spine']]
+  return `<dialog id="text-wrap-dialog" aria-labelledby="text-wrap-title">
+    <form id="text-wrap-form">
+      <h2 id="text-wrap-title">Publication text wrap</h2>
+      <p class="muted">Wrap threaded text around artwork. Parent rules take effect on local overrides by default.</p>
+      <label>Artboard<select name="board" id="text-wrap-board"></select></label>
+      <label>Artwork<select name="object" id="text-wrap-object"></select></label>
+      <fieldset id="text-wrap-settings">
+        <label>Mode<select name="mode" id="text-wrap-mode">
+          <option value="off">Off</option><option value="bounds">Around bounds</option><option value="jump">Skip past artwork</option>
+        </select></label>
+        <label id="text-wrap-side-label">Text can flow<select name="side" id="text-wrap-side">
+          ${sides.map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}
+        </select></label>
+        <label id="text-wrap-inherited-label"><input id="text-wrap-inherited" name="apply_to_inherited" type="checkbox"> Also wrap on pages using this parent</label>
+        <div id="text-wrap-offsets">
+          ${['Top','Left','Bottom','Right'].map(label=>`<label>${label} (mm)<input name="offset_${label.toLowerCase()}" type="number" min="-100" max="100" step="any" required></label>`).join('')}
+        </div>
+      </fieldset>
+      <section class="publication-recovery" aria-live="polite" hidden></section>
+      <p id="text-wrap-current" class="muted"></p>
+      <p id="text-wrap-status" role="status" hidden></p>
+      <p id="text-wrap-error" role="alert" hidden></p>
+      <footer>
+        <button id="text-wrap-close" type="button">Close</button>
+        <button id="text-wrap-review" type="button" hidden>Review latest revision</button>
+        <button id="text-wrap-clear" type="button">Clear local rule</button>
+        <button id="text-wrap-apply" type="submit" class="cta">Apply wrap</button>
+      </footer>
+    </form>
+  </dialog>`
+}
+
+// Capture just the fields a person changed. A review may refresh the other
+// fields from a different revision or remove the target altogether.
+function publicationFieldValue(field) {
+  return field.type === 'checkbox' ? field.checked : field.value
+}
+
+function rememberPublicationFields(session, selector, target, keepSettings = false) {
+  const old = session.editor
+  const fields = new Map()
+  for (const field of $(selector)?.querySelectorAll('input[name], select[name], textarea[name]') ?? []) {
+    const key = field.form.id + '/' + field.name
+    const previous = keepSettings && old?.fields.get(key)
+    const value = previous?.field === field ? previous.value : publicationFieldValue(field)
+    fields.set(key, {field, value})
+  }
+  const panel = $(selector).closest('dialog').querySelector('.publication-recovery')
+  panel.replaceChildren()
+  panel.hidden = true
+  session.editor = {target:JSON.stringify(target), fields, panel}
+}
+
+function pendingPublicationFields(session) {
+  const {target, fields, draft} = session.editor
+  const changes = new Map(draft?.changes)
+  for (const [key, {field, value}] of fields) {
+    const typed = publicationFieldValue(field)
+    if (typed !== value) changes.set(key, typed)
+  }
+  return {target:draft?.target ?? target, changes}
+}
+
+function reviewPublicationFields(session, draft, sync) {
+  if (!draft.changes.size) return
+  const editor = session.editor
+  const {fields, panel} = editor
+  editor.draft = draft
+  let compatible = draft.target === editor.target
+  const heading = document.createElement('strong')
+  heading.textContent = 'Unsaved changes'
+  const list = document.createElement('dl')
+  for (const [key, value] of draft.changes) {
+    const current = fields.get(key)
+    const field = current?.field
+    const label = document.createElement('dt')
+    label.textContent = key.split('/').pop().replaceAll('_', ' ')
+    const lines = document.createElement('dd')
+    lines.textContent = 'Draft · ' + value + (current && draft.target === editor.target ? '\nCurrent · ' + current.value : '')
+    list.append(label, lines)
+    if (!field || (field.options && !Array.from(field.options).some(option => option.value === value))) compatible = false
+  }
+  const restore = document.createElement('button')
+  restore.type = 'button'
+  restore.textContent = 'Restore draft'
+  restore.hidden = !compatible
+  restore.onclick = () => {
+    if (!compatible || session.editor !== editor || session.revision !== doc.revision || session.working) return
+    let first
+    for (const [key, value] of draft.changes) {
+      const {field} = fields.get(key)
+      if (field.type === 'checkbox') field.checked = value
+      else field.value = value
+      for (let node = field.closest('details'); node; node = node.parentElement.closest('details')) node.open = true
+      first ??= field
+    }
+    editor.draft = undefined
+    panel.hidden = true
+    session.status = 'Draft restored. Check your changes and save when ready.'
+    sync()
+    if (first) focusControl(first)
+  }
+  const message = document.createElement('p')
+  message.textContent = compatible ? 'Restore only the fields you edited, then review before saving.' :
+    'The original selection changed. Copy any draft values you want to keep before leaving this view.'
+  const discard = document.createElement('button')
+  discard.type = 'button'
+  discard.textContent = 'Discard draft'
+  discard.onclick = () => {
+    panel.hidden = true
+    editor.draft = undefined
+    session.status = 'Kept the latest saved values.'
+    sync()
+  }
+  panel.replaceChildren(heading, list, message, restore, discard)
+  panel.hidden = false
+  focusControl(compatible ? restore : discard)
+}
+
+function rememberTableFields(table, keepSettings = false) {
+  const {id, row, column, story} = publicationTableSession
+  const target = table ? [table.id, table.story, row, column, table.rows.length, table.column_widths_mm.length, table.merges] :
+    [id, story, 'new']
+  rememberPublicationFields(publicationTableSession, '#publication-table-body', target, keepSettings)
+}
+
+function wrapBoard(id) {
+  return publicationPage(id) || publicationParent(id)
+}
+
+function wrapSource(board,id) {
+  const source = board?.overrides?.find(item=>item.copy===id)?.source
+  const rules = doc.publication?.text_wrap ?? {}
+  if (Object.hasOwn(rules,id)) return [id,rules[id]]
+  if (source && Object.hasOwn(rules,source)) return [source,rules[source]]
+  return ['',null]
+}
+
+function loadTextWrapForm() {
+  const session = textWrapSession
+  if (!session) return
+  const boardSelector = $('#text-wrap-board')
+  const boards = [...doc.publication.pages,...doc.publication.parents]
+  boardSelector.replaceChildren(...boards.map(board=>{
+    const option = document.createElement('option')
+    option.value = board.id
+    option.textContent = board.name
+    return option
+  }))
+  if (wrapBoard(session.board)) boardSelector.value = session.board
+  session.board = boardSelector.value
+  const board = wrapBoard(session.board)
+  const previous = $('#text-wrap-object').value || doc.selection || ''
+  const selector = $('#text-wrap-object')
+  selector.replaceChildren(...(board?.artwork ?? []).map(id=>{
+    const node = layers.get(id) || groups.get(id)
+    const option = document.createElement('option')
+    option.value = id
+    option.textContent = node ? nodeTitle(node) : id
+    return option
+  }))
+  if (board?.artwork?.includes(previous)) selector.value = previous
+  readTextWrapSelection()
+}
+
+function readTextWrapSelection() {
+  const session = textWrapSession
+  const form = $('#text-wrap-form')
+  const [,rule] = wrapSource(wrapBoard(session.board),form.elements.object.value)
+  form.elements.mode.value = rule?.mode ?? 'off'
+  form.elements.side.value = rule?.side ?? 'both'
+  form.elements.apply_to_inherited.checked = Boolean(rule?.apply_to_inherited)
+  const edges = rule?.offsets_mm ?? [0,0,0,0]
+  for (const [index,side] of ['top','left','bottom','right'].entries()) form.elements['offset_'+side].value=edges[index]
+  session.error = session.status = ''
+  rememberPublicationFields(session, '#text-wrap-settings', [session.board, form.elements.object.value])
+  syncTextWrapDialog()
+}
+
+function syncTextWrapDialog() {
+  const session = textWrapSession
+  if (!session) return
+  const board = wrapBoard(session.board), form = $('#text-wrap-form'), id = form.elements.object.value
+  const stale = doc.revision !== session.revision
+  const missing = !id || !board?.artwork?.includes(id)
+  const guard = session.working || stale || missing
+  const [source,rule] = wrapSource(board,id)
+  $('#text-wrap-settings').disabled = guard
+  form.elements.board.disabled = session.working || stale
+  form.elements.object.disabled = session.working || stale || !board?.artwork?.length
+  $('#text-wrap-side-label').hidden = form.elements.mode.value !== 'bounds'
+  form.elements.side.disabled = form.elements.mode.value !== 'bounds'
+  const off = form.elements.mode.value === 'off'
+  $('#text-wrap-offsets').hidden = off
+  for (const input of $('#text-wrap-offsets').querySelectorAll('input')) input.disabled = off
+  $('#text-wrap-inherited-label').hidden = !publicationParent(session.board) || off
+  $('#text-wrap-close').disabled = session.working
+  for (const button of session.editor.panel.querySelectorAll('button')) button.disabled = stale || session.working
+  $('#text-wrap-apply').disabled = guard
+  $('#text-wrap-clear').disabled = guard || source !== id
+  $('#text-wrap-review').hidden = !stale || !doc.publication
+  $('#text-wrap-review').disabled = session.working
+  const labels = {off:'Off',bounds:'Around bounds',jump:'Skip past artwork'}
+  const description = $('#text-wrap-current')
+  description.textContent = missing ? 'Place artwork on this page or parent board to set wrap.' :
+    rule ? (source===id ? `Saved rule · ${labels[rule.mode]}` : `Parent rule · ${labels[rule.mode]}`) :
+      'No saved wrap rule.'
+  const status = $('#text-wrap-status'), problem = $('#text-wrap-error')
+  status.textContent = session.status || ''
+  status.hidden = !status.textContent
+  problem.textContent = session.error || (stale ? 'The project changed. Review the latest revision before applying.' : '')
+  problem.hidden = !problem.textContent
+}
+
+function openTextWrap(control) {
+  const dialog = $('#text-wrap-dialog'), board = activeBoard()
+  if (dialog.open || !doc.publication || mode!=='canvas' || busy || drag) return
+  const menu = $('#project-menu')
+  if (menu.matches(':popover-open')) menu.hidePopover()
+  textWrapSession = {board:board.id,revision:doc.revision,opener:control}
+  $('#text-wrap-object').value = ''
+  loadTextWrapForm()
+  dialog.showModal()
+  focusControl($('#text-wrap-object')) || focusControl($('#text-wrap-board')) || focusControl($('#text-wrap-close'))
+}
+
+async function saveTextWrap(clear = false) {
+  const session = textWrapSession, form = $('#text-wrap-form')
+  if (!session || busy || drag || (clear ? $('#text-wrap-clear').disabled : $('#text-wrap-apply').disabled)) return
+  const id = form.elements.object.value
+  const edit = {action:clear?'clear_text_wrap':'set_text_wrap',id}
+  if (!clear) {
+    const mode = form.elements.mode.value
+    const side = mode==='bounds' ? form.elements.side.value : 'both'
+    const offsets_mm = mode==='off' ? [0,0,0,0] :
+      ['top','left','bottom','right'].map(edge=>form.elements['offset_'+edge].valueAsNumber)
+    if (offsets_mm.some(amount=>!Number.isFinite(amount)||Math.abs(amount)>100)) {
+      session.error = 'Enter offsets from -100 through 100 mm.'
+      syncTextWrapDialog()
+      return
+    }
+    const apply_to_inherited = !$('#text-wrap-inherited-label').hidden && form.elements.apply_to_inherited.checked
+    edit.rule = {mode,side,offsets_mm,apply_to_inherited}
+  }
+  session.working = true
+  session.error = session.status = ''
+  syncTextWrapDialog()
+  try {
+    const saved = await apply([{op:'publication',edit}],session.revision,message=>{session.error=message})
+    if (saved && textWrapSession===session) {
+      session.revision = doc.revision
+      readTextWrapSelection()
+      session.status = clear ? 'Local wrap rule cleared.' : 'Text wrap saved.'
+    }
+  } finally {
+    if (textWrapSession===session) {
+      session.working = false
+      syncTextWrapDialog()
+      focusControl(clear ? $('#text-wrap-object') : $('#text-wrap-apply')) || focusControl($('#text-wrap-review')) ||
+        focusControl($('#text-wrap-close'))
+    }
+  }
+}
+
+function setupTextWrap() {
+  const dialog = $('#text-wrap-dialog'), form = $('#text-wrap-form')
+  form.addEventListener('submit',event=>{event.preventDefault();saveTextWrap()})
+  $('#text-wrap-board').addEventListener('change',event=>{
+    if (!textWrapSession) return
+    textWrapSession.board = event.currentTarget.value
+    loadTextWrapForm()
+  })
+  $('#text-wrap-object').addEventListener('change',readTextWrapSelection)
+  $('#text-wrap-mode').addEventListener('change',syncTextWrapDialog)
+  $('#text-wrap-clear').addEventListener('click',()=>saveTextWrap(true))
+  $('#text-wrap-close').addEventListener('click',()=>dialog.close())
+  $('#text-wrap-review').addEventListener('click',()=>{
+    if (!textWrapSession || textWrapSession.working) return
+    const draft = pendingPublicationFields(textWrapSession)
+    textWrapSession.revision=doc.revision
+    loadTextWrapForm()
+    focusControl($('#text-wrap-object')) || focusControl($('#text-wrap-close'))
+    reviewPublicationFields(textWrapSession, draft, syncTextWrapDialog)
+  })
+  dialog.addEventListener('cancel',event=>{if (textWrapSession?.working) event.preventDefault()})
+  dialog.addEventListener('close',()=>{
+    const opener = textWrapSession?.opener
+    textWrapSession = undefined
+    if (opener?.closest('#project-menu') && focusControl($('.project-name'))) return
+    focusControl(opener) || focusControl($('[data-action=publication-text-wrap]')) || focusControl($('#stage'))
+  })
+}
+
+let publicationTableSession
+
+const tableById = id => publicationText()?.tables?.find(table=>table.id===id)
+const tableAddress = (row,column) => String.fromCharCode(64+column)+row
+const tableNumber = (name,label,value,min,max) => publicationInput(name,label,value,`type="number" step="any" min="${min}" max="${max}" required`)
+const tableTextFields = [
+  ['header_fill','Header fill'],['header_text','Header text'],['body_fill','Body fill'],
+  ['alternate_fill','Alternate row fill'],['border','Grid color'],
+]
+
+function publicationTableDialog() {
+  return `<dialog id="publication-table-dialog" aria-labelledby="publication-table-title">
+    <header><h2 id="publication-table-title">Publication tables</h2>
+      <button type="button" id="publication-table-close">Close</button></header>
+    <label>Table <select id="publication-table-pick"></select></label>
+    <p id="publication-table-status" role="status" hidden></p>
+    <p id="publication-table-error" role="alert" hidden></p>
+    <button type="button" id="publication-table-review" hidden>Review latest revision</button>
+    <section class="publication-recovery" aria-live="polite" hidden></section>
+    <div id="publication-table-body"></div>
+  </dialog>`
+}
+
+function tableAnchorChoices(story) {
+  const text = Array.from(story?.text ?? '')
+  const anchors = [['0',text.length ? 'Start of manuscript' : 'Start of empty manuscript']]
+  let previous = 0
+  for (const [index,ch] of text.entries()) {
+    if (ch !== '\n' || index === text.length-1) continue
+    const paragraph = text.slice(previous,index).join('').trim().slice(0,58)
+    anchors.push([String(index+1),`After paragraph ${anchors.length}${paragraph ? ' · '+paragraph : ''}`])
+    previous = index+1
+  }
+  if (text.length) anchors.push([String(text.length),'End of manuscript'])
+  return anchors
+}
+
+function tableAnchorSelect(story, anchor) {
+  return publicationSelect('anchor','Manuscript position',String(anchor ?? Array.from(story?.text ?? '').length),tableAnchorChoices(story))
+}
+
+function tableOptions(table) {
+  const source=storyById(table?.story || publicationTableSession.story) || publicationText()?.stories?.[0]
+  if (!source) return '<p>Add a manuscript before creating a table.</p>'
+  const body = table ? `<details><summary>Table formatting</summary>
+    <div class="publication-table-fields">
+      ${tableTextFields.map(([key,label])=>publicationInput(key,label,table.style[key],'required')).join('')}
+      ${tableNumber('border_mm','Grid weight (mm)',table.style.border_mm,0,5)}
+      ${tableNumber('padding_mm','Cell padding (mm)',table.style.padding_mm,0,20)}
+    </div>
+  </details>` : ''
+  const name=table?.name ?? 'Table'
+  const options = table ? `<p class="muted">Manuscript · ${escape(source.name)}</p>` :
+    publicationSelect('story','Manuscript',source.id,publicationText().stories.map(s=>[s.id,s.name]))
+  return `<form id="publication-table-settings">
+    <fieldset>
+      ${options}
+      <div class="publication-table-fields">
+        ${publicationInput('name','Table name',name,'required maxlength="150"')}
+        <div id="publication-table-anchor">${tableAnchorSelect(source,table?.anchor)}</div>
+        ${tableNumber('header_rows','Header rows',table?.header_rows ?? 1,0,127)}
+        ${table ? `<label class="table-check"><input name="repeat_header" type="checkbox" ${table.repeat_header?'checked':''}> Repeat header in continuation frames</label>` :
+          `${tableNumber('rows','Total rows',5,1,128)}
+          ${tableNumber('columns','Columns',3,1,24)}
+          ${tableNumber('width_mm','Width (mm)',Math.min(85,doc.publication.width_mm-8),1,420)}`}
+      </div>
+      ${body}
+      <button type="submit" class="${table?'':'cta'}" id="publication-table-save">${table?'Save table settings':'Create table'}</button>
+    </fieldset>
+  </form>`
+}
+
+function tableRangeAt(table,row,column) {
+  return table.merges?.find(({from,to})=>row>=from[0]&&row<=to[0]&&column>=from[1]&&column<=to[1])
+    ?? {from:[row,column],to:[row,column]}
+}
+
+function tableGrid(table) {
+  const session=publicationTableSession
+  const output=table.rows.map((row,rowIndex)=>{
+    const header=rowIndex<table.header_rows
+    const tag=header?'th':'td'
+    const html=row.cells.map((cell,columnIndex)=>{
+      const r=rowIndex+1,c=columnIndex+1
+      const {from,to}=tableRangeAt(table,r,c)
+      if (from[0]!==r || from[1]!==c) return ''
+      const address=tableAddress(r,c)
+      const current=session.row===r&&session.column===c
+      const fallback=header?table.style.header_fill:
+        (rowIndex-table.header_rows)%2===0?table.style.body_fill:table.style.alternate_fill
+      const fill=cell.fill ?? fallback
+      const color=cell.text_color ?? (header ? table.style.header_text : '#24292e')
+      return `<${tag} rowspan="${to[0]-r+1}" colspan="${to[1]-c+1}" ${header?'scope="col"':''}
+        style="--cell-fill:${escape(fill==='none'?'transparent':fill)};--cell-ink:${escape(color)}">
+        <button type="button" class="publication-table-cell" data-table-row="${r}" data-table-column="${c}" aria-label="${address} ${escape(cell.text || 'Empty cell')}"
+          aria-pressed="${current}" tabindex="${current?0:-1}">${escape(cell.text || address)}</button>
+      </${tag}>`
+    }).join('')
+    return `<tr>${html}</tr>`
+  })
+  return `<div class="publication-table-scroll">
+    <table aria-label="${escape(table.name)} editable cells">
+      <colgroup>${table.column_widths_mm.map(width=>`<col style="width:${Math.max(60,Math.round(width*3))}px">`).join('')}</colgroup>
+      ${table.header_rows?`<thead>${output.slice(0,table.header_rows).join('')}</thead>`:''}
+      <tbody>${output.slice(table.header_rows).join('')}</tbody>
+    </table>
+  </div>`
+}
+
+function tableCellEditor(table) {
+  const {row,column}=publicationTableSession
+  const cell=table.rows[row-1].cells[column-1], address=tableAddress(row,column)
+  const merge=tableRangeAt(table,row,column)
+  const merged=merge.to[0]!==row || merge.to[1]!==column
+  const dimensions=table.rows[row-1]
+  const align=[['inherit','Use manuscript alignment'],['left','Left'],['center','Center'],['right','Right']]
+  const covered=merged?` · through ${tableAddress(...merge.to)}`:''
+  return `<form id="publication-table-cell-form"><fieldset>
+    <h3>Cell ${address}${covered}</h3>
+    <label>Cell text<textarea name="text" id="publication-table-cell-text" rows="2" maxlength="2048">
+${escape(cell.text)}</textarea></label>
+    <div class="publication-table-fields">
+      ${publicationInput('fill','Cell fill',cell.fill ?? 'inherit','required')}
+      ${publicationInput('text_color','Text color',cell.text_color ?? 'inherit','required')}
+      ${publicationSelect('align','Text alignment',cell.align ?? 'inherit',align)}
+    </div>
+    <button type="submit" class="cta" id="publication-table-save-cell">Save cell</button>
+  </fieldset></form>
+  <details id="publication-table-structure"><summary>Row, column and merge options</summary>
+    <form id="publication-table-size-form"><fieldset>
+      <div class="publication-table-fields">
+        ${tableNumber('height_mm',`Row ${row} height (mm)`,dimensions.height_mm,1,420)}
+        ${tableNumber('width_mm',`Column ${String.fromCharCode(64+column)} width (mm)`,table.column_widths_mm[column-1],1,420)}
+        <label class="table-check"><input type="checkbox" name="exact" ${dimensions.exact?'checked':''}> Exact row height</label>
+      </div>
+      <button type="submit" id="publication-table-save-size">Save dimensions</button>
+    </fieldset></form>
+    <fieldset class="publication-table-structure-buttons">
+      <button type="button" data-table-edit="insert_row">Insert row below</button>
+      <button type="button" data-table-edit="insert_column">Insert column right</button>
+      <button type="button" data-table-edit="remove_row">Delete row</button>
+      <button type="button" data-table-edit="remove_column">Delete column</button>
+    </fieldset>
+    <form id="publication-table-merge-form"><fieldset>
+      <div class="publication-table-fields">
+        ${tableNumber('end_row','Merge through row',row,row,table.rows.length)}
+        ${tableNumber('end_column','Merge through column',column,column,table.column_widths_mm.length)}
+      </div>
+      <div class="publication-table-structure-buttons">
+        <button type="submit" id="publication-table-merge" ${merged?'disabled':''}>Merge cells</button>
+        <button type="button" data-table-edit="split" ${merged?'':'disabled'}>Split cell</button>
+      </div>
+    </fieldset></form>
+  </details>`
+}
+
+function tableFlowSummary(table) {
+  const flow=table.flow, segments=flow?.segments ?? []
+  const rows=segments.map(segment=>{
+    const page=publicationPage(segment.page)?.index ?? segment.page
+    const range=segment.first_row===segment.last_row ? segment.first_row : `${segment.first_row}–${segment.last_row}`
+    return `Page ${page} · rows ${range}${segment.repeated_header?' · repeated header':''}`
+  })
+  const overflow=oversetContent({table_rows:flow?.unplaced_rows,table_cells:flow?.cell_overset?.length})
+  const reasons={anchor_unplaced:'The manuscript has not reached this table.',
+    table_too_wide:'The table is wider than its final text frame.',
+    row_group_too_tall:'The next row group is taller than its final text frame.',
+    no_remaining_space:'The final text frame has too little room for the next row group.',
+    artwork_exclusion:'Artwork wrap leaves too little room for the next row group.'}
+  const next=flow?.first_unplaced_row
+  const cause=next ? `First unplaced row ${next}. ${reasons[flow.unplaced_reason] ?? ''}` : ''
+  return `<section aria-label="Table placement" class="publication-table-placement">
+    <p class="muted">${rows.length ? escape(rows.join(' · ')) : 'No rows fit in the assigned text frames.'}</p>
+    ${overflow?`<p class="story-warning">${escape(overflow)}. ${escape(cause)}</p>`:''}
+    ${flow?.cell_overset?.length?`<details><summary>Read unplaced cell text</summary>${flow.cell_overset.map(cell=>
+      `<p><strong>${tableAddress(cell.row,cell.column)}</strong> · ${cell.characters} unplaced</p><pre>${escape(cell.text)}</pre>`).join('')}</details>`:''}
+  </section>`
+}
+
+function setTableCell(table,row,column,focus=false) {
+  const session=publicationTableSession
+  const {from}=tableRangeAt(table,row,column)
+  ;[session.row,session.column]=from
+  for (const cell of $('#publication-table-body').querySelectorAll('.publication-table-cell')) {
+    const active=Number(cell.dataset.tableRow)===session.row&&Number(cell.dataset.tableColumn)===session.column
+    cell.tabIndex=active?0:-1
+    cell.setAttribute('aria-pressed',String(active))
+    if(active&&focus) focusControl(cell)
+  }
+  $('#publication-table-cell-editor').innerHTML=tableCellEditor(table)
+  rememberTableFields(table, true)
+  syncPublicationTable()
+}
+
+function renderPublicationTable(target) {
+  const session=publicationTableSession
+  const model=publicationText()
+  if (!session) return
+  const pick=$('#publication-table-pick')
+  const table=tableById(session.id)
+  pick.replaceChildren(...[['','New table'],...(model?.tables ?? []).map(item=>[item.id,item.name])].map(([value,label])=>{
+    const option=document.createElement('option')
+    option.value=value
+    option.textContent=label
+    return option
+  }))
+  pick.value=table?.id ?? ''
+  if (table) {
+    const {from}=tableRangeAt(table,Math.min(session.row,table.rows.length),Math.min(session.column,table.column_widths_mm.length))
+    ;[session.row,session.column]=from
+  }
+  $('#publication-table-body').innerHTML=table ? `
+    <div class="publication-table-layout">${tableGrid(table)}${tableFlowSummary(table)}</div>
+    <div id="publication-table-cell-editor">${tableCellEditor(table)}</div>
+    <details id="publication-table-format"><summary>Table settings</summary>${tableOptions(table)}</details>
+    <details><summary>Remove table</summary><fieldset><p>Remove this table and its cells from the manuscript. Undo restores it.</p>
+      <button type="button" data-table-edit="remove">Remove table</button></fieldset></details>` : tableOptions()
+  rememberTableFields(table)
+  syncPublicationTable()
+  if (target) {
+    if (target==='#publication-table-save') $('#publication-table-format')?.setAttribute('open','')
+    if (target==='#publication-table-save-size') $('#publication-table-structure')?.setAttribute('open','')
+    focusControl($(target)) || focusControl(pick)
+  }
+}
+
+function syncPublicationTable() {
+  const session=publicationTableSession
+  if (!session) return
+  const stale=doc.revision!==session.revision
+  const locked=stale||session.working
+  for (const fieldset of $('#publication-table-body').querySelectorAll('fieldset')) fieldset.disabled=locked
+  $('#publication-table-pick').disabled=locked
+  for (const button of session.editor.panel.querySelectorAll('button')) button.disabled = locked
+  for (const cell of $('#publication-table-body').querySelectorAll('.publication-table-cell')) cell.disabled=locked
+  $('#publication-table-review').hidden=!stale||!doc.publication
+  $('#publication-table-review').disabled=session.working
+  $('#publication-table-close').disabled=session.working
+  const error=$('#publication-table-error'), status=$('#publication-table-status')
+  error.textContent=session.error || (stale?'The project changed. Review the latest revision before saving.':'')
+  error.hidden=!error.textContent
+  status.textContent=session.status || ''
+  status.hidden=!status.textContent
+}
+
+function openPublicationTable(control) {
+  const dialog=$('#publication-table-dialog'), model=publicationText()
+  if (mode!=='canvas'||!model||dialog.open||busy||drag) return
+  const popover=$('#project-menu')
+  if (popover.matches(':popover-open')) popover.hidePopover()
+  publicationTableSession={id:model.tables?.[0]?.id ?? '',story:model.stories?.[0]?.id,revision:doc.revision,row:1,column:1,opener:control}
+  renderPublicationTable()
+  dialog.showModal()
+  focusControl($('#publication-table-pick'))
+}
+
+async function savePublicationTable(edits,message,target,id) {
+  const session=publicationTableSession
+  if (!session||session.working||session.revision!==doc.revision||busy||drag) return
+  session.working=true
+  session.error=session.status=''
+  syncPublicationTable()
+  try {
+    const changes=edits.map(edit=>({op:'story',edit:{action:'table',edit}}))
+    if (await apply(changes,session.revision,problem=>{session.error=problem})&&publicationTableSession===session) {
+      session.id=id
+      session.revision=doc.revision
+      session.status=message
+      renderPublicationTable(target)
+    }
+  } finally {
+    if (publicationTableSession===session) {
+      session.working=false
+      syncPublicationTable()
+      if (target) focusControl($(target)) || focusControl($('#publication-table-pick'))
+    }
+  }
+}
+
+function tableFormEdit(event) {
+  const form=event.target, data=new FormData(form), session=publicationTableSession
+  const table=tableById(session.id), row=session.row,column=session.column
+  const numeric=name=>Number(data.get(name))
+  let edits=[], message='', target='', id=table?.id
+  if (form.id==='publication-table-settings') {
+    if (table) {
+      const style=Object.fromEntries(tableTextFields.map(([name])=>[name,data.get(name)]))
+      style.border_mm=numeric('border_mm')
+      style.padding_mm=numeric('padding_mm')
+      edits=[{action:'change',id,name:data.get('name'),anchor:numeric('anchor'),header_rows:numeric('header_rows'),repeat_header:data.has('repeat_header'),style}]
+      message='Table settings saved.'
+      target='#publication-table-save'
+    } else {
+      id='table-'+crypto.randomUUID().replaceAll('-','')
+      edits=[{action:'add',id,name:data.get('name'),story:data.get('story'),anchor:numeric('anchor'),rows:numeric('rows'),columns:numeric('columns'),width_mm:numeric('width_mm'),header_rows:numeric('header_rows')}]
+      message='Table created.'
+      target='#publication-table-cell-text'
+    }
+  } else if (form.id==='publication-table-cell-form'&&table) {
+    const align=data.get('align')
+    edits=[{action:'set_cells',id,cells:[{row,column,text:data.get('text'),fill:data.get('fill'),text_color:data.get('text_color'),
+      ...(align==='inherit'?{inherit_align:true}:{align})}]}]
+    message=`Cell ${tableAddress(row,column)} saved.`
+    target='#publication-table-cell-text'
+  } else if (form.id==='publication-table-size-form'&&table) {
+    edits=[{action:'set_row',id,row,height_mm:numeric('height_mm'),exact:data.has('exact')},
+      {action:'set_column',id,column,width_mm:numeric('width_mm')}]
+    message='Table dimensions saved.'
+    target='#publication-table-save-size'
+  } else if (form.id==='publication-table-merge-form'&&table) {
+    edits=[{action:'merge',id,from:[row,column],to:[numeric('end_row'),numeric('end_column')]}]
+    message='Cells merged.'
+    target='#publication-table-cell-text'
+  }
+  if (edits.length) savePublicationTable(edits,message,target,id)
+}
+
+function tableStructuralEdit(action) {
+  const session=publicationTableSession,table=tableById(session.id)
+  if (!table) return
+  const {row,column}=session,id=table.id
+  const changes={
+    insert_row:{at:row+1},remove_row:{row},
+    insert_column:{at:column+1,width_mm:table.column_widths_mm[column-1]},
+    remove_column:{column},split:{row,column},remove:{},
+  }
+  if (!Object.hasOwn(changes,action)) return
+  const message={insert_row:'Row inserted.',remove_row:'Row deleted.',insert_column:'Column inserted.',remove_column:'Column deleted.',split:'Cell split.',remove:'Table removed.'}
+  savePublicationTable([{action,id,...changes[action]}],message[action],
+    action==='remove'?'#publication-table-pick':'#publication-table-cell-text',action==='remove'?'':id)
+}
+
+function setupPublicationTables() {
+  const dialog=$('#publication-table-dialog'),pick=$('#publication-table-pick')
+  pick.addEventListener('change',()=>{
+    const session=publicationTableSession
+    session.id=pick.value
+    session.row=session.column=1
+    session.status=session.error=''
+    renderPublicationTable('#publication-table-pick')
+  })
+  dialog.addEventListener('change',event=>{
+    if(event.target.matches('#publication-table-settings [name=story]')) {
+      const story=storyById(event.target.value)
+      publicationTableSession.story=story.id
+      $('#publication-table-anchor').innerHTML=tableAnchorSelect(story)
+    }
+  })
+  dialog.addEventListener('submit',event=>{event.preventDefault();tableFormEdit(event)})
+  dialog.addEventListener('click',event=>{
+    const cell=event.target.closest('.publication-table-cell')
+    if (cell) {
+      setTableCell(tableById(publicationTableSession.id),Number(cell.dataset.tableRow),Number(cell.dataset.tableColumn))
+      focusControl($('#publication-table-cell-text'))
+    }
+    const edit=event.target.closest('[data-table-edit]')
+    if(edit) tableStructuralEdit(edit.dataset.tableEdit)
+  })
+  dialog.addEventListener('keydown',event=>{
+    if(!event.target.matches('.publication-table-cell')) return
+    const arrows={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1]}
+    const step=arrows[event.key]
+    if(!step) return
+    event.preventDefault()
+    const session=publicationTableSession,table=tableById(session.id)
+    let {row,column}=session
+    while(true) {
+      row+=step[0]
+      column+=step[1]
+      if(row<1||column<1||row>table.rows.length||column>table.column_widths_mm.length) return
+      const {from}=tableRangeAt(table,row,column)
+      if(from[0]!==session.row||from[1]!==session.column) return setTableCell(table,row,column,true)
+    }
+  })
+  $('#publication-table-review').addEventListener('click',()=>{
+    const session=publicationTableSession
+    const draft = pendingPublicationFields(session)
+    session.revision=doc.revision
+    session.error=session.status=''
+    renderPublicationTable('#publication-table-pick')
+    reviewPublicationFields(session, draft, syncPublicationTable)
+  })
+  $('#publication-table-close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('cancel',event=>{if(publicationTableSession?.working)event.preventDefault()})
+  dialog.addEventListener('close',()=>{
+    const opener=publicationTableSession?.opener
+    publicationTableSession=undefined
+    if (opener?.closest('#project-menu')&&focusControl($('.project-name'))) return
+    focusControl(opener)||focusControl($('[data-action=publication-tables]'))||focusControl($('#stage'))
+  })
+}
+
 function publicationDialogs() {
   return `<dialog id="publication-dialog" aria-labelledby="publication-title">
     <h2 id="publication-title" tabindex="-1"></h2>
@@ -4742,7 +5465,7 @@ function publicationDialogs() {
     <form id="publication-proof-form">
       <label>PDF layout <select name="layout"><option value="pages">Pages</option><option value="spreads">Facing spreads</option></select></label>
       <label>Resolution <select name="scale"><option value="1">96 ppi</option><option value="2" selected>192 ppi</option><option value="3">288 ppi</option></select></label>
-      <label class="story-proof-check" hidden><input id="story-proof-allow" name="allow_overset" aria-describedby="story-proof-warning" type="checkbox"> Export visible text even if the manuscript is overset</label>
+      <label class="story-proof-check" hidden><input id="story-proof-allow" name="allow_overset" aria-describedby="story-proof-warning" type="checkbox"> Export only content that fits</label>
       <p id="story-proof-warning" class="story-warning" role="status" hidden></p>
       <button type="submit" class="cta" id="publication-proof-download">${icon('download')}Download PDF</button>
     </form>
@@ -5108,6 +5831,8 @@ async function downloadPublicationProof(event) {
 
 async function publicationAction(action,value,control) {
   const verb = action.slice('publication-'.length)
+  if (verb==='text-wrap' || verb==='wrap-menu') return openTextWrap(control)
+  if (verb==='tables' || verb==='tables-menu') return openPublicationTable(control)
   if(verb==='story-edit') return openStoryEditor('stories',undefined,control)
   if(verb==='story-new-frame') return openStoryEditor('frames','',control)
   if(verb==='story-frame') return openStoryEditor('frames',value,control)
@@ -15794,6 +16519,8 @@ function setupPhotoSmartObjects() {
 
 function photoTools() {
   return `<div class="photo-tools" role="group" aria-label="Photo files">
+    <button type="button" data-action="open-depth-photo">Open high-depth…</button>
+    ${PhotoDepth.active() ? '<button type="button" class="cta" data-action="photo-depth-edit">Exposure and crop…</button>' : ''}
     <button type="button" data-action="open-png" aria-description="Open JPEG, PNG, OpenRaster, PSD or PSB as a new project">${icon('folder-open')}Open image…</button>
     <button type="button" class="cta" data-action="place-png" aria-description="Place JPEG or PNG as a layer">${icon('plus')}Place image…</button>
     <button type="button" data-action="photo-new-layer">${icon('layers-3')}New layer…</button>
@@ -20599,6 +21326,7 @@ function sculptStage() {
     <header class="sculpt-bar">
       <button type="button" id="sculpt-open-drafting" data-action="sculpt-drafting">Drafting</button>
       <button type="button" id="sculpt-open-material" data-open-material-graph>Material graph</button>
+      <button type="button" id="stencil-open" aria-haspopup="dialog">Stencil</button>
       <div class="sculpt-modes" role="group" aria-label="Viewport display">
         <button type="button" data-action="sculpt-view:shaded" aria-pressed="true">Shaded</button>
         <button type="button" data-action="sculpt-view:color" aria-pressed="false">Color</button>
@@ -23666,6 +24394,8 @@ function panels() {
   symbolStudio?.sync()
   compositionEditor?.sync()
   $('[data-action="idml-place"]').hidden = mode !== 'canvas' || Boolean(doc.publication)
+  $('[data-action="publication-wrap-menu"]').hidden = mode !== 'canvas' || !doc.publication
+  $('[data-action="publication-tables-menu"]').hidden = mode !== 'canvas' || !doc.publication
   syncPaletteImport()
   rememberVideoDetails()
   const left = $('#layers'), right = $('#inspector')
@@ -25215,6 +25945,7 @@ async function importPhoto(event) {
 }
 
 function syncLayeredPhotoButtons() {
+  PhotoDepth.sync()
   const masked = doc.layers.some(layer => Boolean(layer.raster?.mask))
   const smart = doc.layers.some(layer => Boolean(layer.raster?.smart))
   $('#photo-mask-export-note').hidden = !masked || smart
@@ -25439,6 +26170,8 @@ function update(next) {
   panels()
   draw()
   syncIdmlDialog()
+  syncTextWrapDialog()
+  syncPublicationTable()
 }
 
 function connection(label, offline = false) {
@@ -26287,6 +27020,13 @@ document.addEventListener('click', async event => {
   else if (action === 'onion-retry') { clearOnionPreview(); syncOnionPreview() }
   else if (action === 'video-open-mov') chooseMov()
   else if (action === 'video-open-timeline') chooseTimelineZip(control)
+  else if (action === 'open-depth-photo') PhotoDepth.pick()
+  else if (action === 'photo-depth-edit' || action === 'photo-depth-export') {
+    const popover = control.closest('[popover]:popover-open')
+    popover?.hidePopover()
+    PhotoDepth.open(popover?.id === 'project-menu' ? $('.project-name') : control,
+      action === 'photo-depth-export')
+  }
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
   else if (['idml-open','idml-place','idml-export'].includes(action)) openIdmlDialog(action.slice(5),control)
   else if (action === 'place-smart') chooseSmartSource(control)

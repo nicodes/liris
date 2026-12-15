@@ -10,6 +10,7 @@ mod photo;
 mod sculpt_cli;
 mod sketch_cli;
 mod sketch_dxf_cli;
+mod stencil_cli;
 mod studio;
 mod typography_cli;
 mod video;
@@ -241,8 +242,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Sculpt
         && let Some(description) = sketch_cli::describe(verb)
             .or_else(|| sketch_dxf_cli::describe(verb))
+            .or_else(|| stencil_cli::describe(verb))
             .or_else(|| material_cli::describe(verb))
             .or_else(|| material_sbs_cli::describe(verb))
+    {
+        return Ok(description);
+    }
+    if workspace == Workspace::Photo
+        && let Some(description) = photo::depth::describe(verb)
     {
         return Ok(description);
     }
@@ -3186,6 +3193,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_texture",
                 "remove_mesh_map",
             ]);
+            if workspace == Workspace::Sculpt {
+                description["operations"].as_array_mut().unwrap().extend([
+                    json!("import_stencil"),
+                    json!("trace_stencil"),
+                    json!("edit_stencil"),
+                ]);
+                description["stencil"] = stencil_cli::help();
+            }
             description["batch_example"] =
                 serde_json::from_str::<Value>(batch_example(workspace)).unwrap();
         }
@@ -3412,6 +3427,7 @@ fn help(workspace: Workspace) -> Value {
         help["dxf"] = sketch_dxf_cli::help();
         help["material"] = material_cli::help();
         help["sbs"] = material_sbs_cli::help();
+        help["stencil"] = stencil_cli::help();
         help["bake"] = sculpt_cli::bake_help();
         help["mesh_maps"] = sculpt_cli::mesh_map_help();
         help["mesh_import"] = sculpt_cli::mesh_import_help();
@@ -3462,6 +3478,7 @@ fn help(workspace: Workspace) -> Value {
     } else {
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
         if workspace == Workspace::Photo {
+            help["depth_photo"] = photo::depth::help();
             help["smart_objects"] = photo::smart_help();
             help["photo_library"] = photo::library::help();
             help["photo_development"] = photo::development::help();
@@ -4397,11 +4414,17 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Audio && input[0] == "midi-info" {
         return audio::midi_import::info(&input[1..]).map(Some);
     }
+    if workspace == Workspace::Sculpt && stencil_cli::VERBS.contains(&input[0].as_str()) {
+        return stencil_cli::run(&input[0], &input[1..]);
+    }
     if workspace == Workspace::Sculpt && sketch_dxf_cli::VERBS.contains(&input[0].as_str()) {
         return sketch_dxf_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Sculpt && material_sbs_cli::VERBS.contains(&input[0].as_str()) {
         return material_sbs_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Photo && photo::depth::VERBS.contains(&input[0].as_str()) {
+        return photo::depth::run(&input[0], &input[1..]);
     }
     if input.len() < 2 {
         return Err("Expected a project file. Run liris help".into());

@@ -1,6 +1,7 @@
 pub(crate) mod idml;
 pub(crate) mod publication;
 pub(crate) mod stories;
+pub(crate) mod tables;
 
 use std::{fs, path::Path};
 

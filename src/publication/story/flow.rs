@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     collections::BTreeMap,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex},
 };
 
 use serde::Serialize;
@@ -11,94 +11,172 @@ use crate::{
     typography::{StoryAlign, StoryFont},
 };
 
-use super::{Frame, Story, StoryBook, StoryStyle};
-use crate::publication::CSS_PX_PER_MM;
+use super::{Frame, StoryBook, StoryStyle, tables::text_anchor};
+use crate::publication::{
+    CSS_PX_PER_MM,
+    wrap::{PlacedObstacle, WrapGeometry, row_intervals},
+};
+
+mod table;
+use table::{CellPaint, RowOverflow, TableFlow, TablePlan};
 
 const MAX_LINE_BYTES: usize = 1024;
 const MAX_LINE_COUNT: usize = 2048;
 
-pub(super) type FlowCache = Arc<OnceLock<Result<Flow, String>>>;
+pub(super) type FlowCache = Arc<Mutex<Option<CachedFlow>>>;
+
+#[derive(Debug)]
+pub(super) struct CachedFlow {
+    pub(super) geometry: WrapGeometry,
+    pub(super) result: Result<Arc<Flow>, String>,
+}
 
 #[derive(Debug)]
 pub(crate) struct Flow {
     pub(super) stories: BTreeMap<String, StoryFlow>,
     pub(super) frames: BTreeMap<String, FrameFlow>,
+    tables: BTreeMap<String, TableFlow>,
     ink: Vec<Ink>,
+    boxes: Vec<CellPaint>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
-pub(crate) struct Overset {
-    pub(crate) stories: usize,
-    pub(crate) characters: usize,
+pub struct PublicationOverset {
+    pub stories: usize,
+    pub characters: usize,
+    pub table_rows: usize,
+    pub table_cells: usize,
+}
+
+impl PublicationOverset {
+    /// Whether content remains outside the composed publication.
+    pub fn any(self) -> bool {
+        self.characters > 0 || self.table_rows > 0 || self.table_cells > 0
+    }
 }
 
 impl Flow {
-    pub(crate) fn overset(&self) -> Overset {
+    pub(crate) fn overset(&self) -> PublicationOverset {
         self.stories
             .values()
-            .filter(|report| report.remaining > 0)
-            .fold(Overset::default(), |mut total, story| {
+            .filter(|report| {
+                report.remaining > 0 || report.table_rows > 0 || report.table_cells > 0
+            })
+            .fold(PublicationOverset::default(), |mut total, story| {
                 total.stories += 1;
                 total.characters += story.remaining;
+                total.table_rows += story.table_rows;
+                total.table_cells += story.table_cells;
                 total
             })
     }
 
+    pub(super) fn table_report(&self, id: &str) -> serde_json::Value {
+        serde_json::to_value(&self.tables[id]).expect("table layout report is serializable")
+    }
+
     pub(crate) fn paint(&self, page: &str, target: &mut Document) -> Result<(), String> {
         let mut ordinal = 0;
+        for cell in self.boxes.iter().filter(|cell| cell.page == page) {
+            append_paint(
+                target,
+                &mut ordinal,
+                "publication-table-cell",
+                cell.rect,
+                &cell.fill,
+                (&cell.border, cell.border_width),
+                None,
+            )?;
+        }
+        ordinal = 0;
         for ink in self.ink.iter().filter(|ink| ink.page == page) {
-            let id = loop {
-                ordinal += 1;
-                let next = format!("publication-story-line-{ordinal}");
-                if !target.layers.iter().any(|layer| layer.id == next)
-                    && !target.groups.iter().any(|group| group.id == next)
-                {
-                    break next;
-                }
-            };
-            target.append(Layer {
-                id,
-                kind: Shape::Path,
-                name: None,
-                blend: Blend::Normal,
-                x: ink.x,
-                y: ink.y,
-                width: ink.width,
-                height: ink.height,
-                fill: ink.fill.clone(),
-                fill_token: None,
-                stroke_token: None,
-                gradient: None,
-                fill_rule: FillRule::Nonzero,
-                stroke: "none".into(),
-                stroke_width: 1.0,
-                stroke_style: StrokeStyle::default(),
-                d: Some(ink.path.clone()),
-                view_width: Some(ink.width),
-                view_height: Some(ink.height),
-                transform: None,
-                raster: None,
-                typography: None,
-                instance: None,
-                shape_cache: Default::default(),
-                keyframes: Vec::new(),
-                span: None,
-                opacity: 1.0,
-                visible: true,
-                onion: true,
-                keep_area: false,
-                locked: false,
-                track_locked: false,
-            })?;
+            append_paint(
+                target,
+                &mut ordinal,
+                "publication-story-line",
+                [ink.x, ink.y, ink.width, ink.height],
+                &ink.fill,
+                ("none", 0.0),
+                Some(ink.path.clone()),
+            )?;
         }
         Ok(())
     }
+}
+
+fn append_paint(
+    target: &mut Document,
+    ordinal: &mut usize,
+    prefix: &str,
+    [x, y, width, height]: [f64; 4],
+    fill: &str,
+    (stroke, stroke_width): (&str, f64),
+    path: Option<PathData>,
+) -> Result<(), String> {
+    let id = loop {
+        *ordinal += 1;
+        let next = format!("{prefix}-{ordinal}");
+        if !target.layers.iter().any(|layer| layer.id == next)
+            && !target.groups.iter().any(|group| group.id == next)
+        {
+            break next;
+        }
+    };
+    let has_path = path.is_some();
+    target.append(Layer {
+        id,
+        kind: if has_path {
+            Shape::Path
+        } else {
+            Shape::Rectangle
+        },
+        name: None,
+        blend: Blend::Normal,
+        x,
+        y,
+        width,
+        height,
+        fill: fill.into(),
+        fill_token: None,
+        stroke_token: None,
+        gradient: None,
+        fill_rule: FillRule::Nonzero,
+        stroke: if stroke_width > 0.0 {
+            stroke.into()
+        } else {
+            "none".into()
+        },
+        stroke_width: if stroke_width > 0.0 {
+            stroke_width
+        } else {
+            1.0
+        },
+        stroke_style: StrokeStyle::default(),
+        d: path,
+        view_width: has_path.then_some(width),
+        view_height: has_path.then_some(height),
+        transform: None,
+        raster: None,
+        typography: None,
+        instance: None,
+        shape_cache: Default::default(),
+        keyframes: Vec::new(),
+        span: None,
+        opacity: 1.0,
+        visible: true,
+        onion: true,
+        keep_area: false,
+        locked: false,
+        track_locked: false,
+    })
 }
 
 #[derive(Debug)]
 pub(super) struct StoryFlow {
     pub(super) consumed: usize,
     pub(super) remaining: usize,
+    pub(super) table_rows: usize,
+    pub(super) table_cells: usize,
     pub(super) reason: Option<Reason>,
 }
 
@@ -109,6 +187,7 @@ pub(super) enum Reason {
     Capacity,
     WordTooWide,
     MissingGlyph,
+    TableOverflow,
 }
 
 #[derive(Debug)]
@@ -116,6 +195,8 @@ pub(super) struct FrameFlow {
     pub(super) start: usize,
     pub(super) end: usize,
     pub(super) lines: usize,
+    pub(super) fragments: usize,
+    pub(super) blocked_rows: usize,
 }
 
 #[derive(Debug)]
@@ -129,50 +210,76 @@ struct Ink {
     height: f64,
 }
 
-pub(super) fn compose(book: &StoryBook, fonts: &FontPool) -> Result<Flow, String> {
+pub(super) fn compose(
+    book: &StoryBook,
+    fonts: &FontPool,
+    geometry: &WrapGeometry,
+) -> Result<Flow, String> {
     let mut result = Flow {
         stories: BTreeMap::new(),
         frames: BTreeMap::new(),
+        tables: BTreeMap::new(),
         ink: Vec::new(),
+        boxes: Vec::new(),
     };
     let mut work = 0;
     let mut line_count = 0;
     for story in &book.stories {
         let style = book.style(&story.style)?;
         let font = StoryFont::new(fonts, style.font.as_deref(), style.size)?;
-        let mut consumed = 0;
-        let mut reason = if story.frames.is_empty() {
-            Reason::NoFrames
-        } else {
-            Reason::Capacity
-        };
         let mut writer = FrameWriter {
             font: &font,
             style,
             work: &mut work,
             line_count: &mut line_count,
             ink: &mut result.ink,
+            boxes: &mut result.boxes,
+        };
+        let mut tables = book
+            .tables
+            .iter()
+            .filter(|table| table.story == story.id)
+            .map(|table| {
+                let anchor =
+                    text_anchor(&story.text, table.anchor).ok_or("invalid saved table anchor")?;
+                writer.plan_table(table, anchor)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        tables.sort_by_key(|plan| plan.anchor);
+        let mut cursor = StoryCursor {
+            text: &story.text,
+            offset: 0,
+            next_table: 0,
+            tables,
+            reason: if story.frames.is_empty() {
+                Reason::NoFrames
+            } else {
+                Reason::Capacity
+            },
         };
         for id in &story.frames {
             let frame = book.frame(id)?;
-            let start = consumed;
-            let lines = writer.fill(story, frame, &mut consumed, &mut reason)?;
-            result.frames.insert(
-                id.clone(),
-                FrameFlow {
-                    start,
-                    end: consumed,
-                    lines,
-                },
-            );
+            let report = writer.fill(frame, geometry.for_page(&frame.page), &mut cursor)?;
+            result.frames.insert(id.clone(), report);
         }
-        let remaining = story.text[consumed..].chars().count();
+        let remaining = story.text[cursor.offset..].chars().count();
+        let mut table_rows = 0;
+        let mut table_cells = 0;
+        for plan in cursor.tables {
+            let id = plan.definition.id.clone();
+            let report = plan.finish();
+            table_rows += report.unplaced_rows;
+            table_cells += report.cell_overset.len();
+            result.tables.insert(id, report);
+        }
         result.stories.insert(
             story.id.clone(),
             StoryFlow {
-                consumed,
+                consumed: cursor.offset,
                 remaining,
-                reason: (remaining > 0).then_some(reason),
+                table_rows,
+                table_cells,
+                reason: (remaining > 0).then_some(cursor.reason),
             },
         );
     }
@@ -185,60 +292,158 @@ struct FrameWriter<'a, 'b> {
     work: &'a mut usize,
     line_count: &'a mut usize,
     ink: &'a mut Vec<Ink>,
+    boxes: &'a mut Vec<CellPaint>,
+}
+
+struct StoryCursor<'a> {
+    text: &'a str,
+    offset: usize,
+    next_table: usize,
+    tables: Vec<TablePlan<'a>>,
+    reason: Reason,
 }
 
 impl FrameWriter<'_, '_> {
+    fn line_step(&self) -> f64 {
+        (self.style.size * self.style.leading).max(self.font.height)
+    }
+
+    fn count_fragment(&mut self) -> Result<(), String> {
+        *self.line_count += 1;
+        if *self.line_count > MAX_LINE_COUNT {
+            return Err("publication exceeds the composed line fragment limit".into());
+        }
+        Ok(())
+    }
+
     fn fill(
         &mut self,
-        story: &Story,
         frame: &Frame,
-        cursor: &mut usize,
-        reason: &mut Reason,
-    ) -> Result<usize, String> {
+        obstacles: &[PlacedObstacle],
+        cursor: &mut StoryCursor<'_>,
+    ) -> Result<FrameFlow, String> {
         let rect = frame.rect;
-        let width = (rect.width_mm - 2.0 * rect.padding_mm) * CSS_PX_PER_MM;
-        let height = (rect.height_mm - 2.0 * rect.padding_mm) * CSS_PX_PER_MM;
+        let horizontal = [
+            (rect.x_mm + rect.padding_mm) * CSS_PX_PER_MM,
+            (rect.x_mm + rect.width_mm - rect.padding_mm) * CSS_PX_PER_MM,
+        ];
+        let top = (rect.y_mm + rect.padding_mm) * CSS_PX_PER_MM;
+        let bottom = (rect.y_mm + rect.height_mm - rect.padding_mm) * CSS_PX_PER_MM;
         let line_height = self.font.height;
-        let step = (self.style.size * self.style.leading).max(line_height);
-        let mut y = 0.0;
-        let mut lines = 0;
-        while *cursor < story.text.len() && y + line_height <= height + 1e-7 {
-            let remaining = &story.text[*cursor..];
-            let line = match fit_line(remaining, width, self.font, self.work)? {
-                Ok(line) => line,
-                Err(error) => {
-                    *reason = error;
-                    return Ok(lines);
+        let step = self.line_step();
+        let mut y = top;
+        let mut report = FrameFlow {
+            start: cursor.offset,
+            end: cursor.offset,
+            lines: 0,
+            fragments: 0,
+            blocked_rows: 0,
+        };
+        let mut available = Vec::new();
+        let mut blocked = Vec::new();
+        while cursor.offset < cursor.text.len() || cursor.next_table < cursor.tables.len() {
+            let limit = cursor
+                .tables
+                .get(cursor.next_table)
+                .map_or(cursor.text.len(), |table| table.anchor);
+            if let Some(table) = cursor.tables.get_mut(cursor.next_table)
+                && table.anchor == cursor.offset
+            {
+                let placement = table.next(&frame.id);
+                let height = placement.height;
+                if table.width > horizontal[1] - horizontal[0] + 1e-7 {
+                    table.overflow = RowOverflow::TableTooWide;
+                    cursor.reason = Reason::TableOverflow;
+                    break;
                 }
-            };
-            let drawn = tab_display(line.visible);
-            if let Some(ink) = self.font.outline(&drawn, self.work)? {
-                let delta = (width - ink.width).max(0.0)
-                    * match self.style.align {
-                        StoryAlign::Left => 0.0,
-                        StoryAlign::Center => 0.5,
-                        StoryAlign::Right => 1.0,
+                if y + height > bottom + 1e-7 {
+                    table.overflow = if height > bottom - top + 1e-7 {
+                        RowOverflow::RowGroupTooTall
+                    } else {
+                        RowOverflow::NoRemainingSpace
                     };
-                self.ink.push(Ink {
-                    page: frame.page.clone(),
-                    path: ink.path,
-                    fill: self.style.fill.clone(),
-                    x: (rect.x_mm + rect.padding_mm) * CSS_PX_PER_MM + delta,
-                    y: (rect.y_mm + rect.padding_mm) * CSS_PX_PER_MM + y,
-                    width: ink.width.max(1.0),
-                    height: line_height.max(1.0),
-                });
+                    cursor.reason = Reason::TableOverflow;
+                    break;
+                }
+                row_intervals(
+                    obstacles,
+                    horizontal,
+                    [y, y + height],
+                    &mut blocked,
+                    &mut available,
+                );
+                if let Some(&[left, _]) = available
+                    .iter()
+                    .find(|[left, right]| right - left + 1e-7 >= table.width)
+                {
+                    self.place_table(table, placement, frame, [left, y])?;
+                    cursor.next_table += usize::from(table.done());
+                    cursor.reason = Reason::Capacity;
+                    y += height;
+                } else {
+                    report.blocked_rows += 1;
+                    table.overflow = RowOverflow::ArtworkExclusion;
+                    cursor.reason = Reason::TableOverflow;
+                    y += step;
+                }
+                continue;
             }
-            *cursor += line.consumed;
-            *self.line_count += 1;
-            if *self.line_count > MAX_LINE_COUNT {
-                return Err("publication exceeds the composed line count limit".into());
+            if y + line_height > bottom + 1e-7 {
+                break;
             }
-            lines += 1;
+            row_intervals(
+                obstacles,
+                horizontal,
+                [y, y + line_height],
+                &mut blocked,
+                &mut available,
+            );
+            let fragments_before = report.fragments;
+            if available.is_empty() {
+                report.blocked_rows += 1;
+            }
+            for &[left, right] in &available {
+                let remaining = &cursor.text[cursor.offset..limit];
+                let width = right - left;
+                let line = match fit_line(remaining, width, self.font, self.work)? {
+                    Ok(line) => line,
+                    Err(Reason::WordTooWide) if !blocked.is_empty() => continue,
+                    Err(error) => {
+                        cursor.reason = error;
+                        report.lines += usize::from(report.fragments != fragments_before);
+                        return Ok(report);
+                    }
+                };
+                if let Some(ink) = self.font.outline(&tab_display(line.visible), self.work)? {
+                    let delta = (width - ink.width).max(0.0)
+                        * match self.style.align {
+                            StoryAlign::Left => 0.0,
+                            StoryAlign::Center => 0.5,
+                            StoryAlign::Right => 1.0,
+                        };
+                    self.ink.push(Ink {
+                        page: frame.page.clone(),
+                        path: ink.path,
+                        fill: self.style.fill.clone(),
+                        x: left + delta,
+                        y,
+                        width: ink.width.max(1.0),
+                        height: line_height.max(1.0),
+                    });
+                }
+                cursor.offset += line.consumed;
+                report.end = cursor.offset;
+                self.count_fragment()?;
+                report.fragments += 1;
+                cursor.reason = Reason::Capacity;
+                if cursor.offset == limit || remaining[..line.consumed].ends_with('\n') {
+                    break;
+                }
+            }
+            report.lines += usize::from(report.fragments != fragments_before);
             y += step;
-            *reason = Reason::Capacity;
         }
-        Ok(lines)
+        Ok(report)
     }
 }
 

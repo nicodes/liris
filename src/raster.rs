@@ -50,6 +50,7 @@ pub(crate) use brush::{
     MaskDeposit, Stroke, TextureChannelStroke, TextureMaskStroke, TextureStroke,
 };
 pub(crate) use clone_stamp::{CloneStroke, SampleMode};
+pub(crate) mod depth;
 mod dng;
 mod raw_pool;
 pub(crate) use raw_pool::{RawPool, RawRecord, deserialize_raw_records};

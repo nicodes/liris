@@ -64,6 +64,12 @@ impl Snapshot {
         Ok((data.len(), report))
     }
 
+    /// Atomically writes a high-depth Photo export to a new file.
+    pub fn write_depth_photo(&self, path: &Path, bytes: &[u8]) -> Result<usize, ProjectError> {
+        store(path, bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes this Smart Object's editable contents to a new native project file.
     pub fn write_smart_object(&self, id: &str, path: &Path) -> Result<usize, ProjectError> {
         let bytes = self
@@ -123,6 +129,31 @@ impl Snapshot {
             .map_err(ProjectError::InvalidDocument)?;
         store(path, svg.as_bytes(), false)?;
         Ok(svg.len())
+    }
+
+    /// Writes the saved stencil as a physical-size SVG without replacing an existing file.
+    pub fn write_stencil_svg(&self, path: &Path) -> Result<usize, ProjectError> {
+        let svg = self
+            .document
+            .stencil_svg()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, svg.as_bytes(), false)?;
+        Ok(svg.len())
+    }
+
+    /// Writes a saved stencil production sheet to a new SVG or DXF file.
+    pub fn write_stencil_sheet(
+        &self,
+        path: &Path,
+        sheet: usize,
+        dxf: bool,
+    ) -> Result<usize, ProjectError> {
+        let exchange = self
+            .document
+            .export_stencil_sheet(sheet, dxf)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, exchange.as_bytes(), false)?;
+        Ok(exchange.len())
     }
 
     /// Writes an OpenRaster export without replacing an existing file.

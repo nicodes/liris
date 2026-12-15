@@ -11762,3 +11762,347 @@ fn studio_sbs_preview_and_edit_are_revision_guarded() {
         .assert_status(200);
     assert!(studio.get("/state").json().get("material_graph").is_none());
 }
+
+#[test]
+fn studio_canvas_publication_wrap_recomposes_the_guarded_story_overlay() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"publication","edit":{
+                "action":"start","width_mm":100,"height_mm":120
+            }}]}),
+        )
+        .assert_status(200);
+    let board = studio.get("/state").json()["publication"]["pages"][0]["board"].clone();
+    let x = board["x"].as_f64().unwrap();
+    let y = board["y"].as_f64().unwrap();
+    let story = "The ferry arrives after sunset. Shore lights line the headland.";
+    studio.post("/apply", json!({"revision":1,"changes":[
+        {"op":"create","id":"lantern","kind":"rectangle","x":x+25.0,"y":y+25.0,"width":275,"height":200,"fill":"#d85b33"},
+        {"op":"story","edit":{"action":"add_story","id":"log","name":"Night log","text":story}},
+        {"op":"story","edit":{"action":"add_frame","id":"opening","name":"Opening","page":"page-1","story":"log",
+            "rect":{"x_mm":12,"y_mm":12,"width_mm":60,"height_mm":28}}},
+    ]})).assert_status(200);
+    let overlay = |revision: u64| {
+        studio.get(&format!(
+            "/publication-story.svg?revision={revision}&board=page-1"
+        ))
+    };
+    assert!(
+        String::from_utf8(overlay(2).body)
+            .unwrap()
+            .contains("publication-story-line")
+    );
+    let changes = json!([{"op":"publication","edit":{"action":"set_text_wrap","id":"lantern","rule":{"mode":"jump","offsets_mm":[2,2,2,2]}}}]);
+    studio
+        .post("/apply", json!({"revision":1,"changes":changes}))
+        .assert_status(409);
+    studio
+        .post("/apply", json!({"revision":2,"changes":changes}))
+        .assert_status(200);
+    let blocked = studio.get("/state").json();
+    assert_eq!(
+        blocked["publication"]["story"]["stories"][0]["overset"]["text"],
+        story
+    );
+    assert!(
+        blocked["publication"]["story"]["frames"][0]["blocked_rows"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        blocked["publication"]["text_wrap"]["lantern"]["mode"],
+        "jump"
+    );
+    assert_eq!(
+        blocked["publication"]["pages"][0]["artwork"],
+        json!(["lantern"])
+    );
+    overlay(2).assert_status(409);
+    let wrapped = overlay(3);
+    wrapped.assert_status(200);
+    assert!(
+        !String::from_utf8(wrapped.body)
+            .unwrap()
+            .contains("publication-story-line")
+    );
+    let page = studio.get("/publication-page.png?revision=3&board=page-1");
+    page.assert_status(200);
+    let page = resvg::tiny_skia::Pixmap::decode_png(&page.body).unwrap();
+    let artwork = page.pixel(28, 28).unwrap();
+    assert_eq!(
+        [
+            artwork.red(),
+            artwork.green(),
+            artwork.blue(),
+            artwork.alpha()
+        ],
+        [216, 91, 51, 255]
+    );
+    studio
+        .get("/publication-proof.pdf?revision=3&scale=1")
+        .assert_status(422);
+    studio
+        .get("/publication-proof.pdf?revision=3&scale=1&allow_overset=true")
+        .assert_status(200);
+    studio.get("/export.idml?revision=3").assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[{"op":"move","id":"lantern","x":x+25.0,"y":y+320.0}]}),
+        )
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["publication"]["story"]["stories"][0]["overset"]["characters"],
+        0
+    );
+    assert!(
+        String::from_utf8(overlay(4).body)
+            .unwrap()
+            .contains("publication-story-line")
+    );
+    studio
+        .post("/undo", json!({"revision":4}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["publication"]["story"]["stories"][0]["overset"]["text"],
+        story
+    );
+}
+
+#[test]
+fn studio_photo_depth_has_revision_guarded_reads_edits_and_exports() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--port", "0"]);
+    let mut hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n".to_vec();
+    hdr.extend([128, 64, 32, 132, 128, 32, 16, 128]);
+    let imported = studio.raw(
+        &format!("POST /import-depth-photo HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/octet-stream\r\nContent-Length: {1}\r\nX-Liris-Filename: Highlight.hdr\r\n\r\n", studio.authority, hdr.len()),
+        &hdr,
+    );
+    assert_eq!(imported.status, 201, "{}", imported.json());
+    let info = imported.json();
+    let base = info["url"].as_str().unwrap();
+    let first = studio.get(&format!("{base}state")).json();
+    let revision = first["revision"].as_u64().unwrap();
+    let guarded = format!("revision={revision}");
+    assert_eq!(studio.get(&format!("{base}photo-depth.json")).status, 400);
+    let current = studio
+        .get(&format!("{base}photo-depth.json?{guarded}"))
+        .json();
+    assert_eq!(current["linear_range"][1], 8.0);
+    let report = studio.get(&format!("{base}depth-export.json?{guarded}&format=png"));
+    assert_eq!(report.json()["requires_allow_loss"], true);
+    let denied = studio.get(&format!("{base}depth-image?{guarded}&format=png"));
+    assert!(denied.status >= 400);
+    let save = studio.post(&format!("{base}apply"), json!({
+        "revision":revision,"changes":[{"op":"edit_depth_photo","edit":{"action":"adjust","exposure":-1,"crop":[0,0,1,1]}}]
+    }));
+    assert_eq!(save.status, 200, "{}", save.json());
+    assert_eq!(
+        studio
+            .get(&format!("{base}depth-image?{guarded}&format=tiff&depth=32"))
+            .status,
+        409
+    );
+    let artifact = studio.get(&format!(
+        "{base}depth-image?revision={}&format=tiff&depth=32",
+        revision + 1
+    ));
+    assert_eq!(artifact.status, 200);
+    assert!(artifact.headers.contains("image/tiff"));
+    let read_back = liris::Document::inspect_depth_source(&artifact.body, None).unwrap();
+    assert_eq!(read_back["linear_range"][1], 4.0);
+    assert_eq!(read_back["width"], 1);
+    assert_eq!(
+        studio.get(&format!("{base}state")).json()["revision"],
+        revision + 1
+    );
+    assert_eq!(
+        studio
+            .post(&format!("{base}undo"), json!({"revision":revision+1}))
+            .status,
+        200
+    );
+    let restored = studio
+        .get(&format!("{base}photo-depth.json?revision={}", revision + 2))
+        .json();
+    assert_eq!(restored["linear_range"][1], 8.0);
+    assert_eq!(restored["crop"], json!([0, 0, 2, 1]));
+}
+
+#[test]
+fn studio_sculpt_stencil_edits_share_guarded_file_and_history() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/stencil.js").assert_status(200);
+    studio.get("/stencil?revision=0").assert_status(422);
+    let source = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50.8mm" height="25.4mm" viewBox="0 0 48 24">
+       <path fill-rule="evenodd" d="M2 2H24V22H2Z M8 8H16V16H8Z"/></svg>"#;
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"import_stencil","svg":source}
+            ]}),
+        )
+        .assert_status(200);
+    studio.get("/stencil?revision=0").assert_status(409);
+    studio.get("/stencil.svg").assert_status(400);
+    let before = studio.get("/stencil?revision=1").json();
+    assert_eq!(before["contour_count"], 2);
+    let action = json!({"op":"edit_stencil","edit":{
+        "kind":"move_contour","id":"contour-2","dx":1.0,"dy":1.0
+    }});
+    studio
+        .post("/apply", json!({"revision":0,"changes":[action]}))
+        .assert_status(409);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[action]}))
+        .assert_status(200);
+    let after = studio.get("/stencil?revision=2").json();
+    assert_ne!(before["shapes"], after["shapes"]);
+    let svg = studio.get("/stencil.svg?revision=2");
+    svg.assert_status(200);
+    assert!(svg.headers.contains("filename=\"main-stencil.svg\""));
+    assert!(svg.text().contains("fill-rule=\"evenodd\""));
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/stencil?revision=3").json()["shapes"],
+        before["shapes"]
+    );
+    studio
+        .post("/redo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/stencil?revision=4").json()["shapes"],
+        after["shapes"]
+    );
+}
+
+#[test]
+fn studio_sculpt_stencil_production_guards_sheet_preview_and_exchange() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/stencil-production.js").assert_status(200);
+    let source = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="52mm" viewBox="0 0 80 52">
+        <path fill-rule="evenodd" d="M5 6H52V39H5Z M15 14H30V28H15Z"/></svg>"#;
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"import_stencil","svg":source}]}),
+        )
+        .assert_status(200);
+    let action = json!({"op":"edit_stencil","edit":{"kind":"set_production","production":{
+        "kerf":0.8,"tiles":{"width":36,"height":30,"overlap":5},"registration":true
+    }}});
+    studio
+        .post("/apply", json!({"revision":0,"changes":[action]}))
+        .assert_status(409);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[action]}))
+        .assert_status(200);
+    studio
+        .get("/stencil-production?revision=1&sheet=1")
+        .assert_status(409);
+    studio.get("/stencil-production?sheet=1").assert_status(400);
+    studio
+        .get("/stencil-production?revision=2&sheet=0")
+        .assert_status(400);
+    studio.get("/stencil-dry-run?revision=2").assert_status(400);
+    for path in [
+        "/stencil-sheet.svg",
+        "/stencil-sheet.dxf",
+        "/stencil-dry-run",
+    ] {
+        studio
+            .get(&format!("{path}?revision=1&sheet=1"))
+            .assert_status(409);
+    }
+    let plan = studio.get("/stencil-production?revision=2&sheet=2").json();
+    assert_eq!(plan["selected"]["origin"], json!([31.0, 0.0]));
+    assert_eq!(plan["selected"]["registration_marks"], 3);
+    let dry = studio.get("/stencil-dry-run?revision=2&sheet=2").json();
+    assert_eq!(dry["paths"][0]["cut"], plan["selected"]["cut"][0]);
+    let svg = studio.get("/stencil-sheet.svg?revision=2&sheet=2");
+    svg.assert_status(200);
+    assert!(svg.headers.contains("filename=\"main-sheet-2.svg\""));
+    let dxf = studio.get("/stencil-sheet.dxf?revision=2&sheet=2");
+    dxf.assert_status(200);
+    assert!(dxf.text().contains("$INSUNITS\n70\n4"));
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/stencil-production?revision=3").json()["sheets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    studio
+        .post("/redo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/stencil-production?revision=4&sheet=2").json()["selected"],
+        plan["selected"]
+    );
+}
+
+#[test]
+fn studio_canvas_table_only_overflow_guards_the_print_proof() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"publication","edit":{"action":"start","width_mm":100,"height_mm":120}},
+        {"op":"story","edit":{"action":"add_story","id":"empty","name":"Only table"}},
+        {"op":"story","edit":{"action":"add_frame","id":"first","name":"Table frame","page":"page-1","story":"empty",
+            "rect":{"x_mm":10,"y_mm":10,"width_mm":80,"height_mm":22}}},
+        {"op":"story","edit":{"action":"table","edit":{"action":"add","id":"grid","story":"empty","name":"Piers","rows":5,"columns":2,
+            "header_rows":1,"width_mm":74}}},
+    ]})).assert_status(200);
+    let first = studio.get("/state").json();
+    let placed = &first["publication"]["story"];
+    assert_eq!(placed["stories"][0]["text"], "");
+    assert_eq!(placed["overset"]["characters"], 0);
+    assert_eq!(placed["overset"]["table_rows"], 3);
+    assert_eq!(placed["tables"][0]["flow"]["segments"][0]["last_row"], 2);
+    studio
+        .get("/publication-proof.pdf?revision=1&scale=1")
+        .assert_status(422);
+    studio
+        .get("/publication-proof.pdf?revision=1&scale=1&allow_overset=true")
+        .assert_status(200);
+    studio.get("/idml-info?revision=1").assert_status(422);
+    let cells = json!([{"op":"story","edit":{"action":"table","edit":{"action":"set_cells","id":"grid","cells":[{"row":1,"column":1,"text":"Harbor","fill":"#ab482e"}]}}}]);
+    studio
+        .post("/apply", json!({"revision":0,"changes":cells}))
+        .assert_status(409);
+    studio
+        .post("/apply", json!({"revision":1,"changes":cells}))
+        .assert_status(200);
+    let overlay = studio.get("/publication-story.svg?board=page-1&revision=2");
+    overlay.assert_status(200);
+    let svg = String::from_utf8(overlay.body).unwrap();
+    assert!(svg.contains("publication-table-cell") && svg.contains("#ab482e"));
+    studio
+        .get("/publication-story.svg?board=page-1&revision=1")
+        .assert_status(409);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["publication"]["story"]["tables"][0]["rows"][0]["cells"][0]["text"],
+        ""
+    );
+}

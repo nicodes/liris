@@ -230,9 +230,11 @@ pub(super) fn run(
 }
 
 pub(crate) fn warn_overset(document: &liris::Document, board: &str) -> Result<()> {
-    if let Some((stories, characters)) = document.publication_page_overset(board)? {
+    if let Some(overflow) = document.publication_overflow(board)? {
         crate::diagnostic(
-            json!({"warning":"page output omits overset text","overset_stories":stories,"overset_characters":characters}),
+            json!({"warning":"page output omits overset content","overset_stories":overflow.stories,
+                "overset_characters":overflow.characters,"overset_table_rows":overflow.table_rows,
+                "overset_table_cells":overflow.table_cells}),
         );
     }
     Ok(())

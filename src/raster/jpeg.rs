@@ -25,6 +25,16 @@ pub(super) fn normalized_jpeg_checked(
     normalize(jpeg)
 }
 
+pub(super) fn depth_jpeg(
+    bytes: &[u8],
+    check: impl FnOnce(u32, u32) -> Result<(), String>,
+) -> Result<(Image, Option<Vec<u8>>), String> {
+    let mut jpeg = Jpeg::parse_with_icc(bytes, true)?;
+    check(jpeg.width as u32, jpeg.height as u32)?;
+    let profile = jpeg.icc.take();
+    Ok((normalize(jpeg)?, profile))
+}
+
 pub(super) fn normalized_mov_jpeg(bytes: &[u8], dimensions: (u32, u32)) -> Result<Image, String> {
     let jpeg = Jpeg::parse(bytes)?;
     if (jpeg.width as u32, jpeg.height as u32) != dimensions {
@@ -79,10 +89,15 @@ struct Jpeg {
     channels: usize,
     orientation: u16,
     scans: usize,
+    icc: Option<Vec<u8>>,
 }
 
 impl Jpeg {
     fn parse(bytes: &[u8]) -> Result<Self, String> {
+        Self::parse_with_icc(bytes, false)
+    }
+
+    fn parse_with_icc(bytes: &[u8], allow_icc: bool) -> Result<Self, String> {
         if bytes.len() > JPEG_IMPORT_MAX_BYTES {
             return Err("JPEG exceeds the 16 MiB import limit".into());
         }
@@ -99,6 +114,9 @@ impl Jpeg {
         let mut orientation = None;
         let mut frame = None;
         let mut saw_adobe = false;
+        let mut profile = Vec::new();
+        let mut profile_parts = 0_u8;
+        let mut profile_next = 1_u8;
         for _ in 0..MAX_SEGMENTS {
             let start = cursor;
             if bytes.get(cursor) != Some(&0xff) {
@@ -115,6 +133,9 @@ impl Jpeg {
                 }
                 filtered.extend_from_slice(&bytes[start..cursor]);
                 let (width, height, channels) = frame.ok_or("JPEG has no frame")?;
+                if profile_parts != 0 && profile_next != profile_parts + 1 {
+                    return Err("incomplete JPEG ICC profile".into());
+                }
                 return Ok(Self {
                     bytes: filtered,
                     width,
@@ -122,6 +143,7 @@ impl Jpeg {
                     channels,
                     orientation: orientation.unwrap_or(1),
                     scans,
+                    icc: (profile_parts > 0).then_some(profile),
                 });
             }
             if matches!(marker, 0x00 | 0x01 | 0xd0..=0xd8) {
@@ -152,7 +174,26 @@ impl Jpeg {
                     orientation = segment.strip_prefix(b"Exif\0\0").and_then(exif_orientation);
                 }
                 0xe2 if segment.starts_with(b"ICC_PROFILE\0") => {
-                    return Err("JPEG color profile is unsupported; supply sRGB JPEG".into());
+                    if !allow_icc {
+                        return Err("JPEG color profile is unsupported; supply sRGB JPEG".into());
+                    }
+                    let &[index, total, ref body @ ..] = &segment[12..] else {
+                        return Err("truncated JPEG ICC profile segment".into());
+                    };
+                    if scans != 0
+                        || !(1..=16).contains(&total)
+                        || index != profile_next
+                        || index > total
+                        || profile_parts != 0 && total != profile_parts
+                        || profile.len() + body.len() > 65_536
+                    {
+                        return Err(
+                            "invalid, duplicate, or oversized JPEG ICC profile segments".into()
+                        );
+                    }
+                    profile_parts = total;
+                    profile_next += 1;
+                    profile.extend_from_slice(body);
                 }
                 0xee if segment.starts_with(b"Adobe") => {
                     if saw_adobe || scans != 0 || segment.len() != 12 || segment[11] > 2 {

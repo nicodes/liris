@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -13,13 +13,18 @@ use crate::{
     typography::AddText,
 };
 
-use super::{CSS_PX_PER_MM, MAX_COPIED_NODES, Override, Publication, Side};
+use super::{
+    CSS_PX_PER_MM, MAX_COPIED_NODES, Override, Page, Publication, Side,
+    story::Flow,
+    wrap::{Obstacle, WrapGeometry},
+};
 
 pub(super) struct PublicationScene<'a> {
     document: &'a Document,
     hierarchy: Hierarchy<'a>,
     boards: BTreeMap<String, Artboard>,
     by_board: BTreeMap<String, Vec<&'a str>>,
+    story_flow: OnceLock<Result<Arc<Flow>, String>>,
 }
 
 impl<'a> PublicationScene<'a> {
@@ -65,6 +70,7 @@ impl<'a> PublicationScene<'a> {
             hierarchy,
             boards,
             by_board,
+            story_flow: OnceLock::new(),
         })
     }
 
@@ -79,6 +85,90 @@ impl<'a> PublicationScene<'a> {
         self.boards
             .get(id)
             .ok_or_else(|| format!("unknown publication board {id:?}"))
+    }
+
+    pub(super) fn has_publication_root(&self, id: &str) -> bool {
+        self.by_board.values().any(|roots| roots.contains(&id))
+    }
+
+    fn inherited_roots<'scene>(
+        &'scene self,
+        page: &'scene Page,
+    ) -> impl Iterator<Item = (&'a str, &'scene Artboard)> {
+        page.parent
+            .as_deref()
+            .filter(|_| !page.detached)
+            .into_iter()
+            .flat_map(move |id| {
+                self.roots(id)
+                    .iter()
+                    .copied()
+                    .map(move |root| (root, &self.boards[id]))
+            })
+            .filter(move |(id, _)| !page.overrides.iter().any(|item| item.source == *id))
+    }
+
+    pub(super) fn text_wrap(&self, layout: &Publication) -> Result<WrapGeometry, String> {
+        let mut geometry = WrapGeometry::default();
+        if layout.text_wrap.is_empty() {
+            return Ok(geometry);
+        }
+        for (index, page) in layout.pages.iter().enumerate() {
+            let board = self.board(&page.id)?;
+            let side = layout.side(index);
+            let overrides: BTreeMap<_, _> = page
+                .overrides
+                .iter()
+                .map(|item| (item.copy.as_str(), item.source.as_str()))
+                .collect();
+            let roots = self.inherited_roots(page).chain(
+                self.roots(&page.id)
+                    .iter()
+                    .copied()
+                    .map(|root| (root, board)),
+            );
+            for (id, origin) in roots {
+                let source = if layout.text_wrap.contains_key(id) {
+                    id
+                } else {
+                    overrides.get(id).copied().unwrap_or(id)
+                };
+                let Some(&rule) = layout.text_wrap.get(source) else {
+                    continue;
+                };
+                if origin.id != page.id && !rule.apply_to_inherited {
+                    continue;
+                }
+                let node = self.hierarchy.nodes[id];
+                let visible = match node {
+                    Node::Layer(index) => {
+                        let layer = &self.document.layers[index];
+                        layer.visible && layer.opacity > 0.0
+                    }
+                    Node::Group(index) => {
+                        let group = &self.document.groups[index];
+                        group.visible && group.opacity > 0.0
+                    }
+                };
+                if !visible {
+                    continue;
+                }
+                let extent = node_extent(self.document, &self.hierarchy, node, Matrix::IDENTITY)?;
+                if let Some(obstacle) = Obstacle::new(rule, side, [origin.x, origin.y], extent) {
+                    geometry.add(&page.id, id, source, obstacle);
+                }
+            }
+        }
+        Ok(geometry)
+    }
+
+    pub(super) fn story_flow(&self, layout: &Publication) -> Result<Arc<Flow>, String> {
+        self.story_flow
+            .get_or_init(|| {
+                let geometry = self.text_wrap(layout)?;
+                layout.stories.layout(&self.document.font_assets, geometry)
+            })
+            .clone()
     }
 
     fn collect(&self, id: &'a str, nodes: &mut BTreeSet<&'a str>) -> Result<(), String> {
@@ -189,12 +279,7 @@ impl<'a> PublicationScene<'a> {
                 && let Some(id) = &page.parent
             {
                 let parent = self.board(id)?;
-                let inherited: Vec<_> = self
-                    .roots(id)
-                    .iter()
-                    .copied()
-                    .filter(|id| !page.overrides.iter().any(|item| item.source == *id))
-                    .collect();
+                let inherited: Vec<_> = self.inherited_roots(page).map(|(id, _)| id).collect();
                 self.copy_roots(&inherited, [-parent.x, -parent.y], &names, &mut result)?;
             }
             if let Some(number) = layout.folio(index) {
@@ -215,10 +300,7 @@ impl<'a> PublicationScene<'a> {
                     &names,
                     &mut result,
                 )?;
-                layout
-                    .stories
-                    .layout(&self.document.font_assets)?
-                    .paint(board_id, &mut result)?;
+                self.story_flow(layout)?.paint(board_id, &mut result)?;
             }
         } else {
             self.copy_roots(
@@ -244,10 +326,7 @@ impl<'a> PublicationScene<'a> {
         result.smart_assets = Default::default();
         result.photo_library = Default::default();
         result.assets = Default::default();
-        layout
-            .stories
-            .layout(&self.document.font_assets)?
-            .paint(board, &mut result)?;
+        self.story_flow(layout)?.paint(board, &mut result)?;
         Ok(result)
     }
 

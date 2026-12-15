@@ -37,6 +37,8 @@ pub struct PublicationProof {
     pub scale: u32,
     pub overset_stories: usize,
     pub overset_characters: usize,
+    pub overset_table_rows: usize,
+    pub overset_table_cells: usize,
 }
 
 impl Document {
@@ -55,14 +57,14 @@ impl Document {
                 "publication PDF scale must be from 1 to {MAX_PROOF_SCALE}"
             ));
         }
-        let overset = layout.stories.layout(&self.font_assets)?.overset();
-        if overset.characters > 0 && !options.allow_overset {
+        let scene = PublicationScene::new(self, layout)?;
+        let overset = scene.story_flow(layout)?.overset();
+        if overset.any() && !options.allow_overset {
             return Err(format!(
-                "publication has {} overset characters in {} stories; fit the text or explicitly allow overset in the proof",
-                overset.characters, overset.stories
+                "publication has {} overset characters, {} unplaced table rows, and {} overset table cells in {} stories; fit the content or explicitly allow overset in the proof",
+                overset.characters, overset.table_rows, overset.table_cells, overset.stories
             ));
         }
-        let scene = PublicationScene::new(self, layout)?;
         let sheets: Vec<&[Page]> = if options.spreads {
             layout.spreads()
         } else {
@@ -76,6 +78,8 @@ impl Document {
             scale: options.scale,
             overset_stories: overset.stories,
             overset_characters: overset.characters,
+            overset_table_rows: overset.table_rows,
+            overset_table_cells: overset.table_cells,
         };
         let mut pdf = file::File::new(PDF_MAX_BYTES as u64, "publication PDF")
             .map_err(|error| error.to_string())?;

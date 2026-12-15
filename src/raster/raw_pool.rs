@@ -9,13 +9,15 @@ use super::{PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_PHOTOS, digest, dng, valid_d
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawRecord {
     asset: String,
-    dng: String,
+    dng: Option<String>,
+    depth: Option<String>,
 }
 
 #[derive(Clone)]
 struct RawImage {
     bytes: Arc<Vec<u8>>,
     dimensions: (u32, u32),
+    depth: bool,
 }
 
 #[derive(Clone, Default)]
@@ -63,11 +65,12 @@ impl RawPool {
     pub(crate) fn from_records(records: Vec<RawRecord>) -> Result<Self, String> {
         let mut result = Self::default();
         let mut total = 0;
-        for RawRecord {
-            asset,
-            dng: encoded,
-        } in records
-        {
+        for RawRecord { asset, dng, depth } in records {
+            let (encoded, is_depth) = match (dng, depth) {
+                (Some(encoded), None) => (encoded, false),
+                (None, Some(encoded)) => (encoded, true),
+                _ => return Err("raw asset must have exactly one DNG or high-depth payload".into()),
+            };
             let max =
                 base64::encoded_len(PHOTO_IMPORT_MAX_BATCH_BYTES, true).expect("bounded DNG size");
             if encoded.len() > max || !valid_digest(&asset) || result.0.contains_key(&asset) {
@@ -83,32 +86,59 @@ impl RawPool {
             {
                 return Err("DNG source digest or size is invalid".into());
             }
-            let dimensions = dng::inspect(&bytes)?;
-            result.insert(asset, bytes, dimensions);
+            let dimensions = if is_depth {
+                super::depth::inspect_native(&bytes)?
+            } else {
+                dng::inspect(&bytes)?
+            };
+            result.insert_image(asset, bytes, dimensions, is_depth);
         }
         Ok(result)
     }
 
     pub(super) fn insert(&mut self, asset: String, bytes: Vec<u8>, dimensions: (u32, u32)) {
+        self.insert_image(asset, bytes, dimensions, false);
+    }
+
+    pub(super) fn insert_depth(&mut self, asset: String, bytes: Vec<u8>, dimensions: (u32, u32)) {
+        self.insert_image(asset, bytes, dimensions, true);
+    }
+
+    fn insert_image(&mut self, asset: String, bytes: Vec<u8>, dimensions: (u32, u32), depth: bool) {
         self.0.entry(asset).or_insert_with(|| RawImage {
             bytes: Arc::new(bytes),
             dimensions,
+            depth,
         });
     }
 
     pub(super) fn bytes(&self, id: &str) -> Result<&[u8], String> {
         self.0
             .get(id)
+            .filter(|image| !image.depth)
             .map(|image| image.bytes.as_slice())
             .ok_or_else(|| format!("missing DNG source {id:?}"))
     }
 
-    pub(crate) fn referenced_by(&self, photos: &super::PhotoLibrary) -> Result<Self, String> {
+    pub(super) fn depth_bytes(&self, id: &str) -> Result<&[u8], String> {
+        self.0
+            .get(id)
+            .filter(|image| image.depth)
+            .map(|image| image.bytes.as_slice())
+            .ok_or_else(|| format!("missing high-depth Photo source {id:?}"))
+    }
+
+    pub(crate) fn referenced_by(
+        &self,
+        photos: &super::PhotoLibrary,
+        depth: Option<&str>,
+    ) -> Result<Self, String> {
         let mut result = Self::default();
         for (asset, width, height) in photos.raw_assets() {
             let image = self
                 .0
                 .get(asset)
+                .filter(|image| !image.depth)
                 .ok_or_else(|| format!("missing DNG source {asset:?}"))?;
             if (width, height) != image.dimensions {
                 return Err(format!(
@@ -120,8 +150,18 @@ impl RawPool {
                 .entry(asset.to_owned())
                 .or_insert_with(|| image.clone());
         }
+        if let Some(asset) = depth {
+            let image = self
+                .0
+                .get(asset)
+                .filter(|image| image.depth)
+                .ok_or("missing high-depth Photo source")?;
+            result.0.insert(asset.to_owned(), image.clone());
+        }
         if !result.within_limits() {
-            return Err("embedded DNG sources exceed the project asset limit".into());
+            return Err(
+                "embedded RAW and high-depth sources exceed the project asset limit".into(),
+            );
         }
         Ok(result)
     }
@@ -159,8 +199,11 @@ impl RawPool {
                 .0
                 .iter()
                 .map(|(asset, image)| {
-                    b"{\"asset\":\"\",\"dng\":\"\"}".len()
-                        + asset.len()
+                    (if image.depth {
+                        b"{\"asset\":\"\",\"depth\":\"\"}".len()
+                    } else {
+                        b"{\"asset\":\"\",\"dng\":\"\"}".len()
+                    }) + asset.len()
                         + base64::encoded_len(image.bytes.len(), true).expect("bounded DNG size")
                 })
                 .sum::<usize>()
@@ -180,13 +223,17 @@ impl Serialize for RawPool {
         #[derive(Serialize)]
         struct Record<'a> {
             asset: &'a str,
-            dng: EncodedRaw<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            dng: Option<EncodedRaw<'a>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            depth: Option<EncodedRaw<'a>>,
         }
         let mut records = serializer.serialize_seq(Some(self.0.len()))?;
         for (asset, image) in &self.0 {
             records.serialize_element(&Record {
                 asset,
-                dng: EncodedRaw(&image.bytes),
+                dng: (!image.depth).then_some(EncodedRaw(&image.bytes)),
+                depth: image.depth.then_some(EncodedRaw(&image.bytes)),
             })?;
         }
         records.end()

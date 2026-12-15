@@ -23,6 +23,14 @@ const MAX_DEPTH: usize = 64;
 impl Document {
     /// Imports supported SVG geometry as editable layers in SVG paint order.
     pub fn from_svg(source: &str) -> Result<Self, String> {
+        Self::from_svg_profile(source, false).map(|(document, _)| document)
+    }
+
+    pub(crate) fn from_stencil_svg(source: &str) -> Result<(Self, [f64; 2]), String> {
+        Self::from_svg_profile(source, true)
+    }
+
+    fn from_svg_profile(source: &str, physical: bool) -> Result<(Self, [f64; 2]), String> {
         if source.len() > MAX_BYTES {
             return Err(format!("SVG exceeds the {MAX_BYTES} byte input limit"));
         }
@@ -46,10 +54,13 @@ impl Document {
             return Err("expected an <svg> root element".into());
         }
         let view_box = root.attribute("viewBox").map(parse_view_box).transpose()?;
-        let width = dimension(root, "width", view_box.map(|view| view[2]))?;
-        let height = dimension(root, "height", view_box.map(|view| view[3]))?;
-        let (transform, origin) = viewport_transform(root, view_box, width, height)?;
-        let mut document = Self::new_sized(width, height)?;
+        let width = dimension(root, "width", view_box.map(|view| view[2]), physical)?;
+        let height = dimension(root, "height", view_box.map(|view| view[3]), physical)?;
+        let (transform, origin) = viewport_transform(root, view_box, width, height, physical)?;
+        // Physical artwork can be smaller than one CSS pixel. The temporary
+        // Draw document uses its usual one-pixel minimum while the transform
+        // and the returned viewport retain the exact physical size.
+        let mut document = Self::new_sized(width.max(1.0), height.max(1.0))?;
         if let Some([x, y]) = origin {
             document.set_board(
                 "main",
@@ -91,7 +102,7 @@ impl Document {
             importer.finish(child, transform)?;
         }
         document.validate()?;
-        Ok(document)
+        Ok((document, [width, height]))
     }
 }
 
@@ -472,11 +483,50 @@ fn parse_view_box(value: &str) -> Result<[f64; 4], String> {
     Ok(view)
 }
 
-fn dimension(node: Node<'_, '_>, key: &str, fallback: Option<f64>) -> Result<f64, String> {
-    let value = node.attribute(key).map(length).transpose()?.or(fallback);
+fn dimension(
+    node: Node<'_, '_>,
+    key: &str,
+    fallback: Option<f64>,
+    physical: bool,
+) -> Result<f64, String> {
+    let parse = if physical { physical_length } else { length };
+    let value = node.attribute(key).map(parse).transpose()?.or(fallback);
     value
-        .filter(|&value| valid_dimension(value))
-        .ok_or_else(|| format!("SVG {key} must be between 1 and {} pixels", u32::MAX))
+        .filter(|&value| {
+            if physical {
+                value > 0.0 && value <= f64::from(u32::MAX)
+            } else {
+                valid_dimension(value)
+            }
+        })
+        .ok_or_else(|| {
+            if physical {
+                format!(
+                    "SVG {key} must be positive and at most {} CSS pixels",
+                    u32::MAX
+                )
+            } else {
+                format!("SVG {key} must be between 1 and {} pixels", u32::MAX)
+            }
+        })
+}
+
+fn physical_length(value: &str) -> Result<f64, String> {
+    let value = value.trim();
+    for (unit, scale) in [
+        ("mm", 96.0 / 25.4),
+        ("cm", 96.0 / 2.54),
+        ("in", 96.0),
+        ("pt", 96.0 / 72.0),
+        ("pc", 16.0),
+        ("Q", 96.0 / 101.6),
+        ("q", 96.0 / 101.6),
+    ] {
+        if let Some(number) = value.strip_suffix(unit) {
+            return finite_number(number).map(|number| number * scale);
+        }
+    }
+    length(value)
 }
 
 fn viewport_transform(
@@ -484,8 +534,13 @@ fn viewport_transform(
     view_box: Option<[f64; 4]>,
     width: f64,
     height: f64,
+    physical: bool,
 ) -> Result<(Transform, Option<[f64; 2]>), String> {
     let aspect = node.attribute("preserveAspectRatio").map(str::trim);
+    if physical {
+        return physical_viewport_transform(aspect, view_box, width, height)
+            .map(|transform| (transform, None));
+    }
     if !matches!(aspect, None | Some("none" | "xMidYMid" | "xMidYMid meet")) {
         return Err("unsupported SVG preserveAspectRatio value".into());
     }
@@ -513,6 +568,56 @@ fn viewport_transform(
         false,
     )
     .map(|transform| (transform, None))
+}
+
+fn physical_viewport_transform(
+    aspect: Option<&str>,
+    view_box: Option<[f64; 4]>,
+    width: f64,
+    height: f64,
+) -> Result<Transform, String> {
+    let mut tokens = aspect.unwrap_or("xMidYMid meet").split_ascii_whitespace();
+    let align = tokens.next().ok_or("empty SVG preserveAspectRatio")?;
+    let method = tokens.next().unwrap_or("meet");
+    if tokens.next().is_some() || !matches!(method, "meet" | "slice") {
+        return Err("unsupported SVG preserveAspectRatio value".into());
+    }
+    let factors = match align {
+        "none" => None,
+        "xMinYMin" => Some((0.0, 0.0)),
+        "xMidYMin" => Some((0.5, 0.0)),
+        "xMaxYMin" => Some((1.0, 0.0)),
+        "xMinYMid" => Some((0.0, 0.5)),
+        "xMidYMid" => Some((0.5, 0.5)),
+        "xMaxYMid" => Some((1.0, 0.5)),
+        "xMinYMax" => Some((0.0, 1.0)),
+        "xMidYMax" => Some((0.5, 1.0)),
+        "xMaxYMax" => Some((1.0, 1.0)),
+        _ => return Err("unsupported SVG preserveAspectRatio alignment".into()),
+    };
+    let Some([x, y, w, h]) = view_box else {
+        return Ok(Transform::IDENTITY);
+    };
+    let (sx, sy) = (width / w, height / h);
+    let (sx, sy, inset_x, inset_y) = if let Some((ax, ay)) = factors {
+        let scale = if method == "slice" {
+            sx.max(sy)
+        } else {
+            sx.min(sy)
+        };
+        (
+            scale,
+            scale,
+            (width - w * scale) * ax,
+            (height - h * scale) * ay,
+        )
+    } else {
+        (sx, sy, 0.0, 0.0)
+    };
+    Transform::new(
+        [sx, 0.0, 0.0, sy, inset_x - x * sx, inset_y - y * sy],
+        false,
+    )
 }
 
 const PRESENTATION: [&str; 15] = [

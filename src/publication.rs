@@ -10,10 +10,13 @@ mod proof;
 pub use idml::{IDML_MAX_BYTES, IdmlReport, PreparedIdml};
 mod scene;
 mod story;
+mod wrap;
 use story::StoryBook;
 pub(super) use story::StoryEdit;
+use wrap::WrapRule;
 
 pub use proof::{PublicationProof, PublicationProofOptions};
+pub use story::PublicationOverset;
 
 const CSS_PX_PER_MM: f64 = 96.0 / 25.4;
 const MAX_PAGES: usize = 64;
@@ -139,6 +142,8 @@ pub(super) struct Publication {
     pages: Vec<Page>,
     #[serde(default, skip_serializing_if = "StoryBook::is_empty")]
     stories: StoryBook,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    text_wrap: BTreeMap<String, WrapRule>,
 }
 
 #[derive(Deserialize)]
@@ -222,6 +227,13 @@ pub(super) enum PublicationEdit {
     RevertPage {
         id: String,
     },
+    SetTextWrap {
+        id: String,
+        rule: WrapRule,
+    },
+    ClearTextWrap {
+        id: String,
+    },
 }
 
 fn facing_default() -> bool {
@@ -302,8 +314,35 @@ impl Publication {
         self.stories.fonts()
     }
 
+    fn retain_wraps(&mut self, document: &Document) {
+        if !self.text_wrap.is_empty() {
+            let nodes: BTreeSet<_> = document
+                .layers
+                .iter()
+                .map(|layer| layer.id.as_str())
+                .chain(document.groups.iter().map(|group| group.id.as_str()))
+                .collect();
+            self.text_wrap.retain(|id, _| nodes.contains(id.as_str()));
+        }
+    }
+
     pub(super) fn validate(&self, document: &Document) -> Result<(), String> {
         self.stories.validate(self, &document.font_assets)?;
+        if self.text_wrap.len() > wrap::MAX_RULES {
+            return Err(format!(
+                "publication supports up to {} text wrap rules",
+                wrap::MAX_RULES
+            ));
+        }
+        for (id, rule) in &self.text_wrap {
+            if !crate::valid_layer_id(id)
+                || !document.layers.iter().any(|layer| &layer.id == id)
+                    && !document.groups.iter().any(|group| &group.id == id)
+            {
+                return Err(format!("unknown publication text wrap object {id:?}"));
+            }
+            rule.validate()?;
+        }
         if !(25.0..=420.0).contains(&self.width_mm) || !(25.0..=420.0).contains(&self.height_mm) {
             return Err("publication dimensions must be between 25 and 420 mm".into());
         }
@@ -478,6 +517,7 @@ impl Document {
                 json!("single")
             };
             view["index"] = json!(index + 1);
+            view["artwork"] = json!(scene.roots(&page.id));
             view["number"] = json!(layout.folio(index));
             view["resolved_margins"] = page.margins.unwrap_or(layout.margins).resolved(side);
             view["inherited"] = json!(inherited);
@@ -490,9 +530,21 @@ impl Document {
             "width_mm":layout.width_mm, "height_mm":layout.height_mm,
             "facing":layout.facing, "start_side":layout.start_side, "start_number":layout.start_number,
             "margins":layout.margins, "parents":parents, "pages":pages,
-            "story":layout.stories.inspect(&self.font_assets)?,
+            "text_wrap":layout.text_wrap,
+            "story":layout.stories.inspect(scene.story_flow(layout)?.as_ref()),
             "spreads":layout.spreads().iter().map(|pages| pages.iter().map(|page| &page.id).collect::<Vec<_>>()).collect::<Vec<_>>()
         }))
+    }
+
+    /// Returns explicit wrap rules and the effective page-local text exclusion bounds.
+    pub fn publication_wrap_info(&self) -> Result<Value, String> {
+        let layout = self
+            .publication
+            .as_ref()
+            .ok_or("project has no publication")?;
+        let scene = scene::PublicationScene::new(self, layout)?;
+        let geometry = scene.text_wrap(layout)?;
+        Ok(json!({"rules":layout.text_wrap,"pages":geometry.report()}))
     }
 
     pub(super) fn edit_publication(&mut self, edit: PublicationEdit) -> Result<(), String> {
@@ -521,6 +573,7 @@ impl Document {
                     folios: true,
                 }],
                 stories: StoryBook::default(),
+                text_wrap: BTreeMap::new(),
                 pages: vec![Page {
                     id: "page-1".into(),
                     name: "Page 1".into(),
@@ -674,11 +727,42 @@ impl Document {
             PublicationEdit::RevertPage { id } => {
                 self.revert_publication_item(&mut layout, &id, None)?
             }
+            PublicationEdit::SetTextWrap { id, rule } => {
+                let id = self.resolve_selection(&id)?.to_owned();
+                let scene = scene::PublicationScene::new(self, &layout)?;
+                if !scene.has_publication_root(&id) {
+                    return Err("text wrap requires top-level artwork on a publication page or parent board".into());
+                }
+                layout.text_wrap.insert(id, rule);
+            }
+            PublicationEdit::ClearTextWrap { id } => {
+                let id = self.resolve_selection(&id)?;
+                if layout.text_wrap.remove(id).is_none() {
+                    return Err(format!("no explicit text wrap rule for {id:?}"));
+                }
+            }
             PublicationEdit::Start { .. } => unreachable!(),
         }
+        layout.retain_wraps(self);
         layout.validate(self)?;
         self.publication = Some(layout);
         Ok(())
+    }
+
+    pub(super) fn validate_publication_wrap_flow(&self) -> Result<(), String> {
+        if let Some(layout) = &self.publication
+            && !layout.text_wrap.is_empty()
+        {
+            scene::PublicationScene::new(self, layout)?.story_flow(layout)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn retain_publication_wraps(&mut self) {
+        if let Some(mut layout) = self.publication.take() {
+            layout.retain_wraps(self);
+            self.publication = Some(layout);
+        }
     }
 
     fn rename_publication_board(&mut self, id: &str, name: &str) -> Result<(), String> {

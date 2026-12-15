@@ -33,6 +33,7 @@ const Drafting = (() => {
       <header class="cad-toolbar">
         <div class="cad-mode">
           <button type="button" data-action="sculpt-mesh-view">3D model</button>
+          <button type="button" data-stencil-open aria-haspopup="dialog">Stencil</button>
           <strong>Drafting</strong>
           <button type="button" data-open-material-graph>Material graph</button>
         </div>

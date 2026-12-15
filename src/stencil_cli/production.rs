@@ -1,0 +1,226 @@
+use std::{collections::BTreeMap, path::Path};
+
+use liris::{
+    MAX_STENCIL_KERF_MM, MAX_STENCIL_KERF_VERTICES, MAX_STENCIL_SHEETS, ProjectFile,
+    STENCIL_FLATTEN_MM, StencilKerfMode, StencilProduction, StencilTiles,
+};
+use serde_json::{Value, json};
+
+use crate::{Result, argument, finite_number, option, write_binary_stdout};
+
+use super::{apply, pinned};
+
+pub(super) const VERBS: &[&str] = &[
+    "set-stencil-production",
+    "read-stencil-production",
+    "export-stencil-sheet",
+    "dry-run-stencil",
+];
+
+pub(crate) fn help() -> Value {
+    json!({
+        "units":"Millimetres. Sheet-local coordinates have their origin at the upper left; DXF uses lower-left origin with Y increasing up. Sheets are numbered from 1 in row-major order.",
+        "kerf":"A nonnegative full cut width. A positive value expands material outward by half that width, shrinks holes and merges overlapping material regions. Acute corners have a miter limit of four. Artwork stays editable; paths beyond the original design sheet fail with a bounds diagnostic.",
+        "kerf_mode":"Merge expands the union of filled regions and removes collapsed holes. Separate offsets each filled component independently and retains collapsed holes at their original geometry for comparison. Preview and dry-run reports list affected hole bounds and combined material regions. Both modes keep the source editable.",
+        "tiling":"The pitch is stock size minus overlap. Last sheets shrink to the design page edge. Crossing cut paths are clipped open, with no added boundary cuts. Neighboring sheets share geometry within their overlap.",
+        "registration":"Optional brackets and overlap centerlines are separate visual SVG groups and DXF layers. The overlap centerline aligns at the same page coordinate on both sheets.",
+        "dry_run":"Deterministic sheet-local paths with travel, cut lengths and geometric order. Closed contours include their closing edge. The motion geometry includes only the CUT layer. It has no operations for device setup or execution.",
+        "exchange":"SVG and DXF use the same flattened design geometry, with separate cut, registration and overlap groups or layers. DXF is a millimetre LWPOLYLINE drawing.",
+        "limits":{"sheet_count":MAX_STENCIL_SHEETS,"kerf_mm":[0, MAX_STENCIL_KERF_MM],
+            "max_kerf_input_vertices":MAX_STENCIL_KERF_VERTICES,"flatten_tolerance_mm":STENCIL_FLATTEN_MM},
+        "batch_example":[{"op":"edit_stencil","edit":{"kind":"set_production","production":{
+            "kerf":0.8,"tiles":{"width":36,"height":30,"overlap":5},"registration":true
+        }}}]
+    })
+}
+
+pub(super) fn describe(verb: &str) -> Option<Value> {
+    let file = argument("file", "project-file", true);
+    let sheet = || option("sheet", "one-based-sheet-number", false);
+    let (arguments, mut options, syntax, example) = match verb {
+        "set-stencil-production" => (
+            vec![file],
+            vec![
+                option("kerf", "millimetres", false),
+                option("kerf-mode", "merge|separate", false),
+                option("tiling", "single|tiles", false),
+                option("tile-width", "millimetres", false),
+                option("tile-height", "millimetres", false),
+                option("overlap", "millimetres", false),
+                option("registration", "true|false", false),
+            ],
+            "FILE [--kerf MM] [--kerf-mode merge|separate] [--tiling single|tiles] [--tile-width MM --tile-height MM] [--overlap MM] [--registration BOOL]",
+            "paper.json --kerf 0.8 --tile-width 36 --tile-height 30 --overlap 5 --registration true",
+        ),
+        "read-stencil-production" => (
+            vec![file],
+            vec![sheet()],
+            "FILE [--sheet N]",
+            "paper.json --sheet 2",
+        ),
+        "export-stencil-sheet" => (
+            vec![
+                file,
+                argument("output", "new-svg-or-dxf-file-or-stdout", true),
+            ],
+            vec![sheet(), option("format", "svg|dxf", false)],
+            "FILE OUTPUT.svg|OUTPUT.dxf|- [--sheet N] [--format svg|dxf]",
+            "paper.json sheet-2.dxf --sheet 2",
+        ),
+        "dry-run-stencil" => (
+            vec![file],
+            vec![sheet()],
+            "FILE [--sheet N]",
+            "paper.json --sheet 2",
+        ),
+        _ => return None,
+    };
+    options.push(option("if-revision", "nonnegative-integer", false));
+    Some(json!({
+        "verb":verb,"syntax":format!("liris sculpt {verb} {syntax} [--if-revision N]"),
+        "arguments":arguments,"options":options,"examples":[format!("liris sculpt {verb} {example}")],
+        "production":help()
+    }))
+}
+
+pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    let count = if verb == "export-stencil-sheet" { 2 } else { 1 };
+    if args.len() < count || !(args.len() - count).is_multiple_of(2) {
+        return Err(format!(
+            "Missing stencil arguments or option values. Run liris sculpt describe {verb}"
+        ));
+    }
+    let mut flags = BTreeMap::new();
+    for pair in args[count..].chunks_exact(2) {
+        if flags.insert(pair[0].as_str(), pair[1].as_str()).is_some() {
+            return Err(format!("Repeated option {}", pair[0]));
+        }
+    }
+    let revision = flags
+        .remove("--if-revision")
+        .map(str::parse::<u64>)
+        .transpose()
+        .map_err(|_| "Invalid revision")?;
+    let project = ProjectFile::new(&args[0]);
+    let snapshot = pinned(&project, revision)?;
+    if verb == "set-stencil-production" {
+        let mut settings = snapshot.document.stencil_production_settings()?;
+        edit_settings(&mut settings, flags)?;
+        let changes = vec![json!({"op":"edit_stencil","edit":{
+            "kind":"set_production","production":settings
+        }})];
+        let saved = apply(&project, Some(snapshot.revision), changes)?;
+        let report = saved.document.read_stencil_production(None)?;
+        return Ok(Some(json!({
+            "revision":saved.revision,"settings":settings,"topology":report["topology"]
+        })));
+    }
+
+    let sheet = flags
+        .remove("--sheet")
+        .map(str::parse::<usize>)
+        .transpose()
+        .map_err(|_| "--sheet must be a positive integer")?;
+    let mut result = match verb {
+        "read-stencil-production" => {
+            unknown(&flags)?;
+            snapshot.document.read_stencil_production(sheet)?
+        }
+        "dry-run-stencil" => {
+            unknown(&flags)?;
+            snapshot.document.dry_run_stencil(sheet.unwrap_or(1))?
+        }
+        "export-stencil-sheet" => {
+            let output = &args[1];
+            let path = Path::new(output);
+            let format = flags.remove("--format");
+            unknown(&flags)?;
+            let extension = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(str::to_ascii_lowercase);
+            let kind = format.or(extension.as_deref()).unwrap_or("svg");
+            if !matches!(kind, "svg" | "dxf") {
+                return Err("stencil sheet export requires SVG or DXF".into());
+            }
+            let dxf = kind == "dxf";
+            let sheet = sheet.unwrap_or(1);
+            if output == "-" {
+                let data = snapshot.document.export_stencil_sheet(sheet, dxf)?;
+                return write_binary_stdout(data.as_bytes());
+            }
+            if extension.as_deref() != Some(kind) {
+                return Err("stencil sheet export format must match the filename extension".into());
+            }
+            let bytes = snapshot
+                .write_stencil_sheet(path, sheet, dxf)
+                .map_err(|error| error.to_string())?;
+            json!({"sheet":sheet,"output":output,"bytes":bytes,"format":kind,"unit":"mm"})
+        }
+        _ => unreachable!("validated stencil production verb"),
+    };
+    result["revision"] = json!(snapshot.revision);
+    Ok(Some(result))
+}
+
+fn edit_settings(settings: &mut StencilProduction, mut flags: BTreeMap<&str, &str>) -> Result<()> {
+    if flags.is_empty() {
+        return Err("provide at least one stencil production setting".into());
+    }
+    if let Some(kerf) = number(&mut flags, "--kerf")? {
+        settings.kerf = kerf;
+    }
+    if let Some(mode) = flags.remove("--kerf-mode") {
+        settings.kerf_mode = match mode {
+            "merge" => StencilKerfMode::Merge,
+            "separate" => StencilKerfMode::Separate,
+            _ => return Err("--kerf-mode expects merge or separate".into()),
+        };
+    }
+    if let Some(value) = flags.remove("--registration") {
+        settings.registration = value
+            .parse::<bool>()
+            .map_err(|_| "--registration expects true or false")?;
+    }
+    let width = number(&mut flags, "--tile-width")?;
+    let height = number(&mut flags, "--tile-height")?;
+    let overlap = number(&mut flags, "--overlap")?;
+    let tiling = flags.remove("--tiling");
+    unknown(&flags)?;
+    if tiling == Some("single") {
+        if width.is_some() || height.is_some() || overlap.is_some() {
+            return Err("single-sheet layout does not accept stock dimensions or overlap".into());
+        }
+        settings.tiles = None;
+    } else if tiling == Some("tiles") || tiling.is_none() {
+        let saved = settings.tiles;
+        if tiling.is_some() || width.is_some() || height.is_some() || overlap.is_some() {
+            settings.tiles = Some(StencilTiles {
+                width: width
+                    .or(saved.map(|tile| tile.width))
+                    .ok_or("tiling requires --tile-width")?,
+                height: height
+                    .or(saved.map(|tile| tile.height))
+                    .ok_or("tiling requires --tile-height")?,
+                overlap: overlap.or(saved.map(|tile| tile.overlap)).unwrap_or(0.0),
+            });
+        }
+    } else {
+        return Err("--tiling expects single or tiles".into());
+    }
+    Ok(())
+}
+
+fn number(flags: &mut BTreeMap<&str, &str>, key: &str) -> Result<Option<f64>> {
+    flags
+        .remove(key)
+        .map(|raw| finite_number(raw, key))
+        .transpose()
+}
+
+fn unknown(flags: &BTreeMap<&str, &str>) -> Result<()> {
+    if let Some((flag, _)) = flags.first_key_value() {
+        return Err(format!("Unknown stencil option {flag}"));
+    }
+    Ok(())
+}

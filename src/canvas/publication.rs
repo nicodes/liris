@@ -139,6 +139,49 @@ const COMMANDS: &[Command] = &[
         example: "document.json page-1",
     },
     Command {
+        verb: "read-text-wrap",
+        action: "inspect-wrap",
+        arguments: &[],
+        flags: &[],
+        example: "document.json --if-revision 8",
+    },
+    Command {
+        verb: "set-text-wrap",
+        action: "set-text-wrap",
+        arguments: &[ROOT],
+        flags: &[
+            ("mode", "enum", true, &["off", "bounds", "jump"]),
+            (
+                "side",
+                "enum",
+                false,
+                &[
+                    "both",
+                    "left",
+                    "right",
+                    "largest",
+                    "toward_spine",
+                    "away_from_spine",
+                ],
+            ),
+            (
+                "offset-mm",
+                "uniform-or-top-left-bottom-right-mm",
+                false,
+                &[],
+            ),
+            ("apply-to-inherited", "boolean", false, &["true", "false"]),
+        ],
+        example: "document.json photo --mode bounds --side both --offset-mm 4,3,4,3 --if-revision 8",
+    },
+    Command {
+        verb: "clear-text-wrap",
+        action: "clear-text-wrap",
+        arguments: &[ROOT],
+        flags: &[],
+        example: "document.json photo --if-revision 9",
+    },
+    Command {
         verb: "export-proof",
         action: "proof",
         arguments: &[("output", "pdf-file-or-stdout")],
@@ -156,6 +199,7 @@ pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
         .iter()
         .chain(super::stories::COMMANDS)
         .chain(super::idml::COMMANDS)
+        .chain(super::tables::COMMANDS)
         .map(|command| command.verb)
 }
 
@@ -164,6 +208,7 @@ fn command(verb: &str) -> Option<&'static Command> {
         .iter()
         .chain(super::stories::COMMANDS)
         .chain(super::idml::COMMANDS)
+        .chain(super::tables::COMMANDS)
         .find(|command| command.verb == verb)
 }
 
@@ -214,7 +259,8 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "examples":[format!("liris canvas {verb} {}",command.example)],
         "publication":help(),
         "stories":super::stories::help(),
-        "idml":super::idml::help()
+        "idml":super::idml::help(),
+        "tables":super::tables::help()
     }))
 }
 
@@ -224,6 +270,7 @@ pub(crate) fn help() -> Value {
         "commands":COMMANDS.iter().map(|command| (command.verb,syntax(command))).collect::<BTreeMap<_,_>>(),
         "units":"Publication dimensions and margins use millimeters. Page and parent artboards in inspection use CSS pixels at 96 pixels per inch. Position is one-based.",
         "behavior":"Parent artwork on a parent board appears below page artwork. Override a top-level inherited item to edit a local copy while inheriting siblings. Detach a page to copy all parent artwork. Revert removes only generated copies. The default parent has automatic outside-edge folios.",
+        "text_wrap":"Set live wrap on top-level publication artwork. Parent rules affect local overrides by default. Use --apply-to-inherited true to wrap on all pages that inherit a parent item. Bounds wrap keeps available line segments; jump skips intersecting rows. Off disables the parent rule on a local override. Clear restores the inherited rule or removes the explicit rule. Signed offsets use millimeters and apply in top, left, bottom and right order. IDML export requires consent to omit wrap rules.",
         "proof":"PDF proof exports single trim pages or facing spreads at actual size with lossless RGB artwork. Scale controls raster resolution at 96, 192 or 288 pixels per inch. Proofs refuse overset stories unless --allow-overset true is given. Native SVG and PNG render artwork by explicit page board ID.",
         "batch":{"op":"publication","edit":{"action":"add_page","id":"page-2","name":"Page 2","parent":"parent-a"}}
     })
@@ -256,6 +303,9 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
         }
         return super::idml::run(project, command, positionals, options, revision);
     }
+    if super::tables::COMMANDS.iter().any(|item| item.verb == verb) {
+        return super::tables::run(project, command, positionals, options, revision);
+    }
     if super::stories::COMMANDS
         .iter()
         .any(|item| item.verb == verb)
@@ -275,7 +325,7 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
         }
         return super::stories::run(project, command, positionals, options, revision);
     }
-    if matches!(action, "inspect" | "proof") {
+    if matches!(action, "inspect" | "inspect-wrap" | "proof") {
         let snapshot = project.read().map_err(|error| error.to_string())?;
         if revision.is_some_and(|revision| revision != snapshot.revision) {
             return Err(liris::ProjectError::Conflict {
@@ -283,9 +333,13 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
             }
             .to_string());
         }
-        if action == "inspect" {
+        if matches!(action, "inspect" | "inspect-wrap") {
             no_extra_options(&options)?;
-            let mut output = snapshot.document.publication_info()?;
+            let mut output = if action == "inspect" {
+                snapshot.document.publication_info()?
+            } else {
+                snapshot.document.publication_wrap_info()?
+            };
             output["revision"] = json!(snapshot.revision);
             return Ok(Some(output));
         }
@@ -308,9 +362,12 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
             let (pdf, summary) = snapshot
                 .document
                 .publication_proof(proof_options, || false)?;
-            if summary.overset_characters > 0 {
+            if summary.overset_characters > 0
+                || summary.overset_table_rows > 0
+                || summary.overset_table_cells > 0
+            {
                 crate::diagnostic(
-                    json!({"warning":"proof omits overset text","overset_characters":summary.overset_characters,"overset_stories":summary.overset_stories}),
+                    json!({"warning":"proof omits overset content","overset_characters":summary.overset_characters,"overset_stories":summary.overset_stories,"overset_table_rows":summary.overset_table_rows,"overset_table_cells":summary.overset_table_cells}),
                 );
             }
             return crate::write_binary_stdout(&pdf);
@@ -391,6 +448,24 @@ fn edit(action: &str, args: &[String], options: &mut Options<'_>) -> Result<Valu
                 }
             }
             "move-page" => edit["at"] = json!(number::<usize>(&args[1], "page position")?),
+            "set-text-wrap" => {
+                let mode = options
+                    .remove("--mode")
+                    .ok_or("text wrap requires --mode")?;
+                let side = options.remove("--side").unwrap_or("both");
+                let offsets = options
+                    .remove("--offset-mm")
+                    .map(wrap_offsets)
+                    .transpose()?
+                    .unwrap_or_default();
+                let propagate = options
+                    .remove("--apply-to-inherited")
+                    .map(boolean)
+                    .transpose()?
+                    .unwrap_or(false);
+                edit["rule"] = json!({"mode":mode,"side":side,"offsets_mm":offsets,"apply_to_inherited":propagate});
+            }
+
             _ => {}
         }
     }
@@ -411,6 +486,21 @@ fn edit(action: &str, args: &[String], options: &mut Options<'_>) -> Result<Valu
         }
     }
     Ok(edit)
+}
+
+fn wrap_offsets(value: &str) -> Result<[f64; 4]> {
+    let parsed = value
+        .split(',')
+        .map(|part| number::<f64>(part.trim(), "--offset-mm"))
+        .collect::<Result<Vec<_>>>()?;
+    if parsed.iter().any(|number| !number.is_finite()) {
+        return Err("wrap offsets must be finite".into());
+    }
+    match parsed.as_slice() {
+        [all] => Ok([*all; 4]),
+        [top, left, bottom, right] => Ok([*top, *left, *bottom, *right]),
+        _ => Err("wrap offsets require one value or top,left,bottom,right".into()),
+    }
 }
 
 fn facing(value: &str) -> Result<bool> {

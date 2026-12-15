@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 58c891ecefffd4886fbd956b70efb7b2eb61e53f0ed682ce681195a2e287a1fb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 412d84f254ec1154a2525397559bdd8509aaec8356129f24db34b96b967113e2 -->
 
 # Liris
 
@@ -421,6 +421,47 @@ The first report shows exactly which text has yet to fit. The second shows the v
 
 Choose **Proof** to preview spreads. PDF output uses lossless RGB page images with the physical dimensions of the page or spread. Use `--scale 1`, `2` or `3` for 96, 192 or 288 pixels per inch. Proofs stop if text is overset. Increase the frame size, link another frame or explicitly pass `--allow-overset true` to print the visible portion. The proof is a raster preview and does not contain selectable text or press color separations.
 
+### Flow a table across pages and wrap text around art
+
+In a publication, choose **Tables** to add a table at a paragraph boundary. Use the arrow keys to move between cells. Set the header fill and repetition in **Table settings**. Use **Row, column and merge options** to group cells. Splitting a merge brings back the covered values. A group of vertically merged cells moves as a unit.
+
+In this timetable, the first and last stops span two pages. The illustration on the second page pushes the text to its right.
+
+```sh
+liris canvas new rail.json --width 420 --height 640
+liris canvas start-publication rail.json --width-mm 105 --height-mm 148 --start-side left
+liris canvas set-parent rail.json parent-a --folios false
+liris canvas add-page rail.json last --name 'Last train' --parent parent-a
+liris canvas add-story-style rail.json marine --name Marine --size 18 --leading 1.3 --fill '#163c54'
+liris canvas add-story rail.json service --name 'Coast line' --style marine --text 'Take the late train for a view of the evening tide. From the last stop a short path leads to the sea. Bring a coat for the walk back to the platform. The wind picks up just after sunset.'
+liris canvas add-story-frame rail.json first --name 'First stops' --page page-1 --story service --rect-mm 10,12,85,56,1
+liris canvas add-story-frame rail.json final --name 'Last stops' --page last --rect-mm 10,12,85,119,1
+liris canvas link-story-frame rail.json first final
+liris canvas add-story-table rail.json service times --name 'Coast line' --anchor 0 --rows 8 --columns 3 --width-mm 82 --header-rows 1
+liris canvas set-story-table rail.json times --header-fill '#163c54' --header-text '#fff8dc' --alternate-fill '#a9ddce' --body-fill '#fff8dc' --padding-mm 1.8 --border none
+liris canvas set-table-cell rail.json times A1 --text Station
+liris canvas set-table-cell rail.json times B1 --text Day
+liris canvas set-table-cell rail.json times C1 --text Night
+liris canvas set-table-cell rail.json times A2 --text Cliff
+liris canvas set-table-cell rail.json times B2 --text '07:10'
+liris canvas set-table-cell rail.json times A8 --text Headland
+liris canvas set-table-cell rail.json times C8 --text '19:42'
+liris draw create rail.json rectangle sea --x 0 --y 4597 --width 396 --height 58 --fill '#197e83'
+liris draw create rail.json rectangle shore --x 0 --y 4622 --width 396 --height 33 --fill '#163c54'
+liris draw create rail.json ellipse dusk --x 3160 --y 4412 --width 214 --height 214 --fill '#ee7141'
+liris draw create rail.json ellipse beacon --x 6195 --y 4310 --width 105 --height 105 --fill '#ee7141'
+liris canvas set-text-wrap rail.json beacon --mode bounds --side right --offset-mm 2
+liris canvas merge-table-cells rail.json times B3:C3
+liris canvas set-table-cell rail.json times B3 --text Express --align center
+liris canvas read-story-tables rail.json
+liris canvas read-stories rail.json
+liris canvas export-proof rail.json timetable.pdf --layout spreads --scale 2
+```
+
+Open **Text wrap** to choose an object and allow text beside its bounding box or skip the entire occupied band. Offsets use millimetres in top, left, bottom, right order. A rule on parent artwork normally affects local overrides. Set `--apply-to-inherited true` to include pages still using the parent copy. Use `clear-text-wrap` to return to an inherited rule. Contours and transparent pixels do not affect these bounds.
+
+Inspect `read-story-tables` for the row range and repeated header on each page. Check unplaced rows and clipped cell text before exporting. A fixed row height can leave text out of the proof. Use a minimum height or increase available space. IDML export refuses editable tables and warns before omitting wrap rules.
+
 ### Exchange an editable publication
 
 In Canvas, open the project menu and choose **Open IDML as project** or **Add IDML publication**. Adding a publication requires a project without one and can be undone. Choose **Export IDML** on the publication to inspect the editable contents and any conversion warnings.
@@ -590,6 +631,34 @@ liris draw render lake.json preview.jpg --format jpeg --quality 75
 The CLI recognizes `.jpg` and `.jpeg` regardless of case. Use `--format jpeg` with `-` for binary output on standard output. Set `--quality` to an integer from 1 through 100. Higher values generally preserve more detail and increase file size. The default is 90. The default background is white.
 
 JPEG uses lossy compression and flattens visible layers onto the background. Keep the project file for editing or choose PNG for transparency. The same scale and pixel limits apply to PNG and JPEG. JPEG output is limited to 32 MiB. For images you plan to reopen in Photo, the separate 16 MiB import and normalized asset limits also apply.
+
+## Keep highlight detail in Photo
+
+Choose **Open high-depth** to keep a single source as linear floating-point RGBA. **Exposure and crop** edits that source. The 8-bit layer shown in Studio is a preview. **Convert to 8-bit** keeps the visible result for ordinary layer editing. Undo can recover the source.
+
+The example brightens an illustration by two stops. Inspect the PNG warning, save a floating-point TIFF to keep values above white, then reopen it and lower the exposure before making a 16-bit print image.
+
+```sh
+liris draw new dunes.json --width 640 --height 360
+liris draw create dunes.json rectangle sky --x 0 --y 0 --width 640 --height 360 --fill '#902f56'
+liris draw set dunes.json sky --gradient '{"kind":"linear","x1":0,"y1":0,"x2":0,"y2":1,"stops":[{"offset":0,"color":"#291b49"},{"offset":0.54,"color":"#b4485a"},{"offset":1,"color":"#ec994e"}]}'
+liris draw create dunes.json ellipse sunset --x 348 --y 60 --width 178 --height 178 --fill '#f9cc80'
+liris draw create dunes.json path valley --x 0 --y 0 --width 640 --height 360 --fill '#3b2146' --d 'M0 327 Q221 294 394 231 Q567 168 640 221 L640 360 L0 360 Z'
+liris draw render dunes.json sunset.png
+liris photo read-depth-source sunset.png
+liris photo import-depth dusk.json sunset.png
+liris photo set-depth dusk.json --exposure 2 --if-revision 0
+liris photo preview-depth-export dusk.json --format png --depth 16
+liris photo export-depth dusk.json sunlight.tiff --format tiff --depth 32 --if-revision 1
+liris photo import-depth evening.json sunlight.tiff
+liris photo set-depth evening.json --exposure -2.125 --crop 32,18,576,324 --if-revision 0
+liris photo preview-depth-export evening.json --format png --depth 16
+liris photo export-depth evening.json dunes-print.png --depth 16 --allow-loss true --if-revision 1
+```
+
+**Inspect export** reports clipping, quantization, transparency loss and lossy compression for the saved revision. Review the report before allowing a lossy conversion. A 16-bit file can still round edited floating-point values. Use `--full true` to undo a crop without changing exposure.
+
+This workflow supports PNG and uncompressed single-image classic TIFF at 8 or 16 bits, linear float32 TIFF, 8-bit JPEG and Radiance RGBE. JPEG and RGBE composite transparency over white. Use sRGB or linear sRGB sources. Other gamuts and unsupported profiles are rejected. Images must fit within 4,096 pixels per side and 750,000 total pixels.
 
 ## Work with image layers in Photo
 
@@ -1628,6 +1697,28 @@ liris video import streamed-story.json - --format fcpxml < edit.fcpxml.zip
 Use a ZIP with one `timeline.fcpxml` at the root and only the referenced MOV and WAV files in `media/`. Liris identifies the format of a ZIP file by the timeline inside. To bring an edit from another editor, change any absolute media references to relative paths such as `media/take.mov` before packing. Liris never opens files outside the ZIP to locate media.
 
 Use one FCPXML 1.10 sequence starting at zero with straight cuts, gaps and clips connected to the primary storyline. A movie with sound imports as a linked pair by default. Video-only cuts stay silent. Separate WAV clips keep their own timing. Picture must match the sequence dimensions and rate. The same media and size limits apply as for OpenTimelineIO. Nested edits, transitions, nontrivial transforms and effects are unsupported.
+
+## Prepare a paper stencil in Sculpt
+
+Open **Stencil** to import closed SVG outlines. For a high-contrast image, use **Trace image** or `liris sculpt trace-stencil paper.json silhouette.png --threshold 128 --dpi 96`. Check the size in millimetres before moving contours or editing points. Importing a replacement requires explicit consent.
+
+This compass uses six sheets. **Prepare sheets** shows the stock layout and the geometry on each sheet. Select sheet 2 and turn on **Show dry-run travel** to inspect movement between paths.
+
+```sh
+printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="52mm" viewBox="0 0 80 52"><path fill-rule="evenodd" d="M40 3 L44 16 L55 11 L50 22 L63 26 L50 30 L55 41 L44 36 L40 49 L36 36 L25 41 L30 30 L17 26 L30 22 L25 11 L36 16 Z M40 20 L46 26 L40 32 L34 26 Z"/><path d="M10 17 L12 24 L15 26 L12 28 L10 35 L8 28 L4 26 L8 24 Z M70 17 L72 24 L76 26 L72 28 L70 35 L68 28 L65 26 L68 24 Z"/></svg>' > compass-source.svg
+liris sculpt import-stencil compass.json compass-source.svg
+liris sculpt read-stencil compass.json
+liris sculpt export-stencil compass.json compass.svg
+liris sculpt set-stencil-production compass.json --kerf 0.4 --tile-width 36 --tile-height 30 --overlap 5 --registration true --if-revision 0
+liris sculpt read-stencil-production compass.json --sheet 2
+liris sculpt export-stencil-sheet compass.json compass-2.svg --sheet 2 --if-revision 1
+liris sculpt export-stencil-sheet compass.json compass-2.dxf --sheet 2 --if-revision 1
+liris sculpt dry-run-stencil compass.json --sheet 2 --if-revision 1 > route.json
+```
+
+Kerf is the full width of material removed, from 0 to 5 mm. Positive offsets can join nearby regions and close narrow holes. Inspect the topology report. To preserve regions and very small openings separately, use `--kerf-mode separate`. Check each sheet for open paths at the edges. The overlap must be smaller than both stock dimensions. Plans are limited to 128 sheets.
+
+The JSON dry run lists travel and cut lengths in millimetres. Coordinates start at the top left of each sheet, with positive Y down. DXF uses positive Y up. These commands produce local files only.
 
 ## Draft a dimensioned shape in Sculpt
 

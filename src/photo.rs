@@ -1,3 +1,4 @@
+pub(crate) mod depth;
 pub(crate) mod development;
 pub(crate) mod library;
 pub(crate) mod sidecar;
@@ -19,6 +20,13 @@ use serde_json::{Value, json};
 use crate::{Result, finite_number, numbers, props};
 
 pub(super) const VERBS: &[&str] = &[
+    "read-depth-source",
+    "import-depth",
+    "read-depth",
+    "set-depth",
+    "convert-depth-to-eight",
+    "preview-depth-export",
+    "export-depth",
     "new",
     "import",
     "place",

@@ -18,11 +18,17 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
         .publication
         .as_ref()
         .ok_or("start a publication before exporting IDML")?;
+    if layout.stories.has_tables() {
+        return Err("IDML exchange cannot preserve editable publication tables".into());
+    }
     if document.has_smart_objects() {
         return Err("IDML cannot preserve embedded Smart Object editability".into());
     }
     let scene = PublicationScene::new(document, layout)?;
     let mut warnings = BTreeSet::new();
+    if !layout.text_wrap.is_empty() {
+        warnings.insert("Publication text wrap rules are omitted. Text will reflow around the unchanged frame rectangles without artwork exclusions.".into());
+    }
     if layout
         .pages
         .iter()

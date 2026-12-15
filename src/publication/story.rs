@@ -5,10 +5,14 @@ use serde_json::{Value, json};
 
 use crate::{Document, FontPool, typography::StoryAlign};
 
-use super::{Publication, label};
+use super::{Publication, label, scene::PublicationScene, wrap::WrapGeometry};
 
 mod flow;
-use flow::{Flow, FlowCache};
+mod tables;
+pub(super) use flow::Flow;
+use flow::FlowCache;
+pub use flow::PublicationOverset;
+use tables::{Table, TableEdit};
 
 const MAX_STORIES: usize = 32;
 const MAX_FRAMES: usize = 96;
@@ -78,6 +82,8 @@ pub(super) struct StoryBook {
     styles: Vec<StoryStyle>,
     stories: Vec<Story>,
     frames: Vec<Frame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tables: Vec<Table>,
     #[serde(skip)]
     flow: FlowCache,
 }
@@ -88,6 +94,7 @@ impl Default for StoryBook {
             styles: vec![StoryStyle::body()],
             stories: Vec::new(),
             frames: Vec::new(),
+            tables: Vec::new(),
             flow: FlowCache::default(),
         }
     }
@@ -96,6 +103,9 @@ impl Default for StoryBook {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum StoryEdit {
+    Table {
+        edit: TableEdit,
+    },
     AddStyle {
         id: String,
         name: String,
@@ -258,6 +268,7 @@ impl StoryBook {
             ));
         }
         self.style("body")?;
+        tables::validate(self)?;
         let mut ids = BTreeSet::new();
         for style in &self.styles {
             key(&style.id)?;
@@ -333,6 +344,7 @@ impl StoryBook {
 
     fn apply(&mut self, edit: StoryEdit) -> Result<(), String> {
         match edit {
+            StoryEdit::Table { edit } => tables::edit(self, edit)?,
             StoryEdit::AddStyle {
                 id,
                 name,
@@ -420,6 +432,7 @@ impl StoryBook {
                     story.name = name;
                 }
                 if let Some(text) = text {
+                    tables::remap_anchors(&mut self.tables, &story.id, &story.text, &text)?;
                     story.text = text;
                 }
                 if let Some(style) = style {
@@ -428,6 +441,11 @@ impl StoryBook {
             }
             StoryEdit::RemoveStory { id } => {
                 let pos = self.story_index(&id)?;
+                if self.tables.iter().any(|table| table.story == id) {
+                    return Err(
+                        "remove the manuscript's tables before deleting the manuscript".into(),
+                    );
+                }
                 self.stories.remove(pos);
             }
             StoryEdit::AddFrame {
@@ -515,15 +533,30 @@ impl StoryBook {
         Ok(())
     }
 
-    pub(super) fn layout(&self, fonts: &FontPool) -> Result<&Flow, String> {
-        self.flow
-            .get_or_init(|| flow::compose(self, fonts))
-            .as_ref()
-            .map_err(Clone::clone)
+    pub(super) fn has_tables(&self) -> bool {
+        !self.tables.is_empty()
     }
 
-    pub(super) fn inspect(&self, fonts: &FontPool) -> Result<Value, String> {
-        let flow = self.layout(fonts)?;
+    pub(super) fn layout(
+        &self,
+        fonts: &FontPool,
+        geometry: WrapGeometry,
+    ) -> Result<std::sync::Arc<Flow>, String> {
+        let cache_error = || "publication text cache is unavailable".to_owned();
+        if let Some(hit) = self.flow.lock().map_err(|_| cache_error())?.as_ref()
+            && hit.geometry == geometry
+        {
+            return hit.result.clone();
+        }
+        let result = flow::compose(self, fonts, &geometry).map(std::sync::Arc::new);
+        *self.flow.lock().map_err(|_| cache_error())? = Some(flow::CachedFlow {
+            geometry,
+            result: result.clone(),
+        });
+        result
+    }
+
+    pub(super) fn inspect(&self, flow: &Flow) -> Value {
         let mut stories = Vec::new();
         for story in &self.stories {
             let report = &flow.stories[&story.id];
@@ -534,6 +567,8 @@ impl StoryBook {
                 "start":story.text[..start].chars().count(),
                 "text":&story.text[start..],
                 "reason":report.reason,
+                "table_rows":report.table_rows,
+                "table_cells":report.table_cells,
             });
             stories.push(view);
         }
@@ -552,11 +587,22 @@ impl StoryBook {
                     });
                     view["visible_text"] = json!(&story.text[composed.start..composed.end]);
                     view["lines"] = json!(composed.lines);
+                    view["fragments"] = json!(composed.fragments);
+                    view["blocked_rows"] = json!(composed.blocked_rows);
                 }
                 view
             })
             .collect::<Vec<_>>();
-        Ok(json!({"styles":self.styles,"stories":stories,"frames":frames,"overset":flow.overset()}))
+        let tables = self
+            .tables
+            .iter()
+            .map(|table| {
+                let mut view = serde_json::to_value(table).expect("table is serializable");
+                view["flow"] = flow.table_report(&table.id);
+                view
+            })
+            .collect::<Vec<_>>();
+        json!({"styles":self.styles,"stories":stories,"frames":frames,"tables":tables,"overset":flow.overset()})
     }
 }
 
@@ -577,7 +623,11 @@ impl Document {
             layout.stories.apply(edit)?;
         }
         layout.stories.validate(layout, &self.font_assets)?;
-        layout.stories.layout(&self.font_assets)?;
+        let layout = self
+            .publication
+            .as_ref()
+            .expect("publication is being edited");
+        PublicationScene::new(self, layout)?.story_flow(layout)?;
         Ok(())
     }
 
@@ -589,8 +639,30 @@ impl Document {
         if layout.page_index(page).is_err() {
             return Ok(None);
         }
-        let stat = layout.stories.layout(&self.font_assets)?.overset();
-        Ok((stat.characters > 0).then_some((stat.stories, stat.characters)))
+        let flow = PublicationScene::new(self, layout)?.story_flow(layout)?;
+        let (stories, characters) = flow
+            .stories
+            .values()
+            .filter(|report| report.remaining > 0)
+            .fold((0, 0), |(stories, characters), report| {
+                (stories + 1, characters + report.remaining)
+            });
+        Ok((characters > 0).then_some((stories, characters)))
+    }
+
+    /// Returns manuscript and table overflow for a managed publication page.
+    pub fn publication_overflow(&self, page: &str) -> Result<Option<PublicationOverset>, String> {
+        let Some(layout) = self
+            .publication
+            .as_ref()
+            .filter(|layout| layout.page_index(page).is_ok())
+        else {
+            return Ok(None);
+        };
+        let overflow = PublicationScene::new(self, layout)?
+            .story_flow(layout)?
+            .overset();
+        Ok(overflow.any().then_some(overflow))
     }
 
     /// Returns saved manuscripts, styles, frame order, and exact overset text.
@@ -599,6 +671,7 @@ impl Document {
             .publication
             .as_ref()
             .ok_or("project has no publication")?;
-        layout.stories.inspect(&self.font_assets)
+        let flow = PublicationScene::new(self, layout)?.story_flow(layout)?;
+        Ok(layout.stories.inspect(&flow))
     }
 }

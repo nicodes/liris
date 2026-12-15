@@ -4,6 +4,7 @@ use crate::sculpt_cli::MeshInput;
 mod audio_recording;
 mod library;
 mod material;
+mod photo_depth;
 mod sbs;
 
 use std::{
@@ -434,6 +435,19 @@ pub(super) fn help() -> Value {
         "plot_pdf":"GET [PROJECT_PREFIX]/sketch-plot.pdf?revision=N",
         "scope":crate::sketch_cli::help()
     });
+    help["sculpt_routes"]["stencil"] = json!({
+        "edit":"POST [PROJECT_PREFIX]/apply",
+        "inspection":"GET [PROJECT_PREFIX]/stencil?revision=N",
+        "svg":"GET [PROJECT_PREFIX]/stencil.svg?revision=N",
+        "scope":crate::stencil_cli::help(),
+        "production":{
+            "inspection":"GET [PROJECT_PREFIX]/stencil-production?revision=N[&sheet=N]",
+            "svg":"GET [PROJECT_PREFIX]/stencil-sheet.svg?revision=N&sheet=N",
+            "dxf":"GET [PROJECT_PREFIX]/stencil-sheet.dxf?revision=N&sheet=N",
+            "dry_run":"GET [PROJECT_PREFIX]/stencil-dry-run?revision=N&sheet=N",
+            "scope":crate::stencil_cli::production_help()
+        }
+    });
     help["sculpt_routes"]["bake"] = crate::sculpt_cli::bake_help();
     help["sculpt_routes"]["material_preview"] = crate::sculpt_cli::material_preview_help();
     help["sculpt_routes"]["texture_edits"] = json!({
@@ -458,6 +472,13 @@ pub(super) fn help() -> Value {
     let mut mask_preview = development["batch_examples"]["masks"].clone();
     mask_preview.as_object_mut().unwrap().remove("op");
     mask_preview["revision"] = json!(3);
+    help["photo_depth"] = json!({
+        "import":"POST /import-depth-photo with the image bytes and application/octet-stream",
+        "read":"GET [PROJECT_PREFIX]/photo-depth.json?revision=N",
+        "inspect_export":"GET [PROJECT_PREFIX]/depth-export.json?revision=N&format=tiff&depth=32",
+        "export":"GET [PROJECT_PREFIX]/depth-image?revision=N&format=tiff&depth=32",
+        "edit":"POST [PROJECT_PREFIX]/apply with an edit_depth_photo change"
+    });
     help["photo_development"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-development",
         "export":"POST [PROJECT_PREFIX]/export-photo",
@@ -621,6 +642,7 @@ pub(super) fn help() -> Value {
     });
     help["publication"] = crate::canvas::publication::help();
     help["publication_stories"] = crate::canvas::stories::help();
+    help["publication_tables"] = crate::canvas::tables::help();
     help["publication_idml"] = crate::canvas::idml::help();
     help["publication_idml_routes"] = json!({
         "inspect_input":"POST /inspect-idml",
@@ -792,6 +814,10 @@ impl Studio {
             return Ok(json_reply(StatusCode::OK, self.library.list(&self.info)?));
         }
         let (id, endpoint) = project_route(path);
+        if photo_depth::matches(endpoint) {
+            let (info, path) = self.map_project(id)?;
+            return photo_depth::get(self, endpoint, query, &info, path);
+        }
         if !matches!(
             endpoint,
             "" | "state"
@@ -809,6 +835,12 @@ impl Studio {
                 | "export.vtt"
                 | "export.svg"
                 | "sketch.svg"
+                | "stencil"
+                | "stencil.svg"
+                | "stencil-production"
+                | "stencil-sheet.svg"
+                | "stencil-sheet.dxf"
+                | "stencil-dry-run"
                 | "sketch.dxf"
                 | "sketch-dxf.json"
                 | "sketch-plot.json"
@@ -840,6 +872,77 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, out))
             }
             "state" => self.state(&path, if_none_match),
+            "stencil-production" | "stencil-sheet.svg" | "stencil-sheet.dxf"
+            | "stencil-dry-run" => {
+                let (revision, mut fields) = revision_query_fields(query, "Stencil production")?;
+                let sheet = fields
+                    .remove("sheet")
+                    .map(|value| value.parse::<usize>())
+                    .transpose()
+                    .map_err(|_| ApiError::invalid("Sheet must be a positive integer"))?;
+                if sheet == Some(0)
+                    || !fields.is_empty()
+                    || (sheet.is_none() && endpoint != "stencil-production")
+                {
+                    return Err(ApiError::invalid(
+                        "Expected a positive sheet number for stencil output",
+                    ));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if endpoint == "stencil-production" || endpoint == "stencil-dry-run" {
+                    let mut data = if endpoint == "stencil-production" {
+                        snapshot.document.read_stencil_production(sheet)
+                    } else {
+                        snapshot
+                            .document
+                            .dry_run_stencil(sheet.expect("checked output sheet"))
+                    }
+                    .map_err(render_error)?;
+                    data["revision"] = json!(revision);
+                    return Ok(json_reply(StatusCode::OK, data));
+                }
+                let sheet = sheet.expect("checked output sheet");
+                let dxf = endpoint == "stencil-sheet.dxf";
+                let suffix = if dxf { "dxf" } else { "svg" };
+                let media = if dxf { "application/dxf" } else { SVG };
+                let data = snapshot
+                    .document
+                    .export_stencil_sheet(sheet, dxf)
+                    .map_err(render_error)?;
+                attachment(
+                    media,
+                    data,
+                    &export_filename(&info.filename, None, &format!("-sheet-{sheet}.{suffix}")),
+                )
+            }
+            "stencil" | "stencil.svg" => {
+                let revision = required_revision(query, "Stencil")?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if endpoint == "stencil" {
+                    let mut stencil = snapshot.document.read_stencil().map_err(render_error)?;
+                    stencil["revision"] = json!(revision);
+                    return Ok(json_reply(StatusCode::OK, stencil));
+                }
+                attachment(
+                    SVG,
+                    snapshot.document.stencil_svg().map_err(render_error)?,
+                    &export_filename(&info.filename, None, "-stencil.svg"),
+                )
+            }
             "mixer" => {
                 let revision = required_revision(query, "Audio mixer")?;
                 let snapshot = ProjectFile::new(path)
@@ -2236,6 +2339,17 @@ impl Studio {
                     .create(imported_title(filename, format.extension()), document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
+            Post::ImportDepthPhoto => {
+                let document = Document::from_depth_photo(&body, None).map_err(render_error)?;
+                let title = imported_title_with_extensions(
+                    filename,
+                    &[".png", ".jpg", ".jpeg", ".tif", ".tiff", ".hdr", ".rgbe"],
+                );
+                Ok(json_reply(
+                    StatusCode::CREATED,
+                    self.library.create(title, document)?,
+                ))
+            }
             Post::ImportRaster(format) => {
                 let document = format
                     .document(&body, crate::photo::DEFAULT_ID)
@@ -3071,6 +3185,7 @@ enum Post {
     PlaceIdml(Option<String>, u64, bool),
     ImportLayeredPhoto(LayeredFormat),
     ImportRaster(RasterInput),
+    ImportDepthPhoto,
     PlaceRaster(RasterInput, Option<String>, PlaceOptions),
     SmartObject {
         project: Option<String>,
@@ -3165,6 +3280,7 @@ impl Post {
                 }
                 Ok(Self::ImportLayeredPhoto(format))
             }
+            "/import-depth-photo" if query.is_none() => Ok(Self::ImportDepthPhoto),
             "/import-png" if query.is_none() => Ok(Self::ImportRaster(RasterInput::Png)),
             "/import-jpeg" if query.is_none() => Ok(Self::ImportRaster(RasterInput::Jpeg)),
             "/import-jpeg" => Err(ApiError::invalid("JPEG import does not take query options")),
@@ -4909,6 +5025,18 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-captions.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-depth.js" => (
+            include_bytes!("../studio/photo-depth.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/stencil-production.js" => (
+            include_bytes!("../studio/stencil-production.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/stencil.js" => (
+            include_bytes!("../studio/stencil.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/cad.js" => (
             include_bytes!("../studio/cad.js"),
             "text/javascript; charset=utf-8",
@@ -5121,6 +5249,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             PHOTOSHOP_MEDIA,
             liris::PHOTOSHOP_MAX_BYTES,
             "Choose a PSD or PSB file of at most 32 MiB",
+        ),
+        Post::ImportDepthPhoto => (
+            "application/octet-stream",
+            liris::PHOTO_DEPTH_MAX_BYTES,
+            "Choose a PNG, TIFF, JPEG or RGBE file of at most 16 MiB",
         ),
         Post::ImportRaster(RasterInput::Jpeg) | Post::PlaceRaster(RasterInput::Jpeg, ..) => (
             JPEG,

@@ -21271,3 +21271,863 @@ fn sculpt_sbs_cli_installs_an_editable_graph_and_preserves_output_files() {
             .is_none()
     );
 }
+
+#[test]
+fn canvas_publication_wrap_reflows_overrides_and_keeps_proofs_guarded() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let rejects = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    let read = || canvas(&["read-stories", PROJECT]);
+    let wrap = || canvas(&["read-text-wrap", PROJECT]);
+    let publication = || canvas(&["read-publication", PROJECT]);
+    workspace.create_project();
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "100",
+        "--height-mm",
+        "120",
+    ]);
+    canvas(&[
+        "add-page",
+        PROJECT,
+        "page-2",
+        "--name",
+        "Continuation",
+        "--parent",
+        "parent-a",
+    ]);
+    let manuscript =
+        "Harbor lamps shine over salt water. The afternoon ferry rises on the tide.\n".repeat(8);
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "tide",
+        "--name",
+        "Tide note",
+        "--text",
+        &manuscript,
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "first",
+        "--page",
+        "page-1",
+        "--name",
+        "First",
+        "--rect-mm",
+        "10,10,80,48",
+        "--story",
+        "tide",
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "last",
+        "--page",
+        "page-2",
+        "--name",
+        "Last",
+        "--rect-mm",
+        "10,9,80,102",
+        "--story",
+        "tide",
+    ]);
+    let before = read();
+    let origin = publication();
+    let board = &origin["parents"][0]["board"];
+    let px = 96.0 / 25.4;
+    let x = board["x"].as_f64().unwrap();
+    let y = board["y"].as_f64().unwrap();
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "beacon",
+        "--x",
+        &(x + 36.0 * px).to_string(),
+        "--y",
+        &(y + 14.0 * px).to_string(),
+        "--width",
+        &(23.0 * px).to_string(),
+        "--height",
+        &(21.0 * px).to_string(),
+        "--fill",
+        "#ce4925",
+    ]);
+    for verb in ["read-text-wrap", "set-text-wrap", "clear-text-wrap"] {
+        let description = canvas(&["describe", verb]);
+        assert_eq!(description, canvas(&[verb, "--help"]));
+        assert_eq!(canvas(&["help"])["commands"][verb], description["syntax"]);
+    }
+    rejects(&[
+        "set-text-wrap",
+        PROJECT,
+        "beacon",
+        "--mode",
+        "jump",
+        "--side",
+        "left",
+    ]);
+    rejects(&[
+        "set-text-wrap",
+        PROJECT,
+        "beacon",
+        "--mode",
+        "bounds",
+        "--offset-mm",
+        "NaN",
+    ]);
+    canvas(&[
+        "set-text-wrap",
+        PROJECT,
+        "beacon",
+        "--mode",
+        "bounds",
+        "--offset-mm",
+        "2,1,3,4",
+    ]);
+    assert_eq!(wrap()["pages"], json!({}));
+    assert_eq!(read()["frames"][0]["range"], before["frames"][0]["range"]);
+    canvas(&["override-item", PROJECT, "page-1", "beacon"]);
+    let local = wrap();
+    assert_eq!(local["pages"]["page-1"][0]["rule_source"], "beacon");
+    assert!(local["pages"]["page-2"].is_null());
+    assert!(
+        read()["frames"][0]["range"]["end"].as_u64().unwrap()
+            < before["frames"][0]["range"]["end"].as_u64().unwrap()
+    );
+    canvas(&["revert-item", PROJECT, "page-1", "beacon"]);
+    assert_eq!(read()["frames"][0]["range"], before["frames"][0]["range"]);
+    canvas(&[
+        "set-text-wrap",
+        PROJECT,
+        "beacon",
+        "--mode",
+        "bounds",
+        "--offset-mm",
+        "2,1,3,4",
+        "--apply-to-inherited",
+        "true",
+    ]);
+    let resolved = wrap();
+    assert_eq!(
+        resolved["rules"]["beacon"]["offsets_mm"],
+        json!([2.0, 1.0, 3.0, 4.0])
+    );
+    for id in ["page-1", "page-2"] {
+        let rect = resolved["pages"][id][0]["rect_mm"].as_array().unwrap();
+        assert!(
+            rect.iter()
+                .zip([35.0, 12.0, 28.0, 26.0])
+                .all(|(actual, expected)| (actual.as_f64().unwrap() - expected).abs() < 1e-8)
+        );
+    }
+    let wrapped = read();
+    assert!(
+        wrapped["frames"][0]["fragments"].as_u64().unwrap()
+            > wrapped["frames"][0]["lines"].as_u64().unwrap()
+    );
+    assert!(
+        wrapped["frames"][0]["range"]["end"].as_u64().unwrap()
+            < before["frames"][0]["range"]["end"].as_u64().unwrap()
+    );
+    assert_eq!(wrapped["stories"][0]["text"], manuscript);
+    assert_eq!(
+        wrapped["frames"][0]["range"]["end"],
+        wrapped["frames"][1]["range"]["start"]
+    );
+    canvas(&["override-item", PROJECT, "page-1", "beacon"]);
+    let overridden = publication();
+    let copy = overridden["pages"][0]["overrides"][0]["copy"]
+        .as_str()
+        .unwrap();
+    assert_eq!(wrap()["pages"]["page-1"][0]["object"], copy);
+    assert_eq!(wrap()["pages"]["page-1"][0]["rule_source"], "beacon");
+    assert_eq!(wrap()["pages"]["page-2"][0]["object"], "beacon");
+    canvas(&["set-text-wrap", PROJECT, copy, "--mode", "off"]);
+    assert!(wrap()["pages"]["page-1"].is_null());
+    assert_eq!(read()["frames"][0]["range"], before["frames"][0]["range"]);
+    canvas(&["clear-text-wrap", PROJECT, copy]);
+    let page_board = &overridden["pages"][0]["board"];
+    let page_y = page_board["y"].as_f64().unwrap();
+    workspace.ok(&[
+        "move",
+        PROJECT,
+        copy,
+        "--x",
+        &(page_board["x"].as_f64().unwrap() + 36.0 * px).to_string(),
+        "--y",
+        &(page_y + 78.0 * px).to_string(),
+    ]);
+    let moved = read();
+    assert_eq!(moved["frames"][0]["range"], before["frames"][0]["range"]);
+    canvas(&["undo", PROJECT]);
+    assert_eq!(read()["frames"][0]["range"], wrapped["frames"][0]["range"]);
+    canvas(&["redo", PROJECT]);
+    assert_eq!(read()["frames"][0]["range"], moved["frames"][0]["range"]);
+    canvas(&["revert-item", PROJECT, "page-1", "beacon"]);
+    assert_eq!(read()["frames"][0]["range"], wrapped["frames"][0]["range"]);
+
+    workspace.ok(&[
+        "set",
+        PROJECT,
+        "beacon",
+        "--width",
+        &(86.0 * px).to_string(),
+        "--height",
+        &(100.0 * px).to_string(),
+    ]);
+    workspace.ok(&[
+        "move",
+        PROJECT,
+        "beacon",
+        "--x",
+        &(x + 8.0 * px).to_string(),
+        "--y",
+        &(y + 9.0 * px).to_string(),
+    ]);
+    canvas(&[
+        "set-text-wrap",
+        PROJECT,
+        "beacon",
+        "--mode",
+        "jump",
+        "--offset-mm",
+        "1",
+        "--apply-to-inherited",
+        "true",
+    ]);
+    let blocked = read();
+    assert_eq!(blocked["frames"][0]["visible_text"], "");
+    assert!(blocked["frames"][0]["blocked_rows"].as_u64().unwrap() > 0);
+    assert_eq!(blocked["stories"][0]["text"], manuscript);
+    assert!(
+        blocked["stories"][0]["overset"]["characters"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    rejects(&["export-proof", PROJECT, "blocked.pdf", "--scale", "1"]);
+    assert!(!workspace.0.join("blocked.pdf").exists());
+    let proof = canvas(&[
+        "export-proof",
+        PROJECT,
+        "allowed.pdf",
+        "--scale",
+        "1",
+        "--allow-overset",
+        "true",
+    ]);
+    assert_eq!(
+        proof["proof"]["overset_characters"],
+        blocked["stories"][0]["overset"]["characters"]
+    );
+    assert!(
+        fs::read(workspace.0.join("allowed.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF")
+    );
+    let idml_report = canvas(&["inspect-idml-export", PROJECT]);
+    assert!(
+        idml_report["report"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning.as_str().unwrap().contains("text wrap"))
+    );
+    rejects(&["export-idml", PROJECT, "book.idml"]);
+    assert!(!workspace.0.join("book.idml").exists());
+    canvas(&["export-idml", PROJECT, "book.idml", "--allow-loss", "true"]);
+    workspace.ok(&["delete", PROJECT, "beacon"]);
+    assert_eq!(wrap()["rules"], json!({}));
+    assert_eq!(read()["frames"][0]["range"], before["frames"][0]["range"]);
+    canvas(&["undo", PROJECT]);
+    assert_eq!(read()["frames"][0]["range"], blocked["frames"][0]["range"]);
+}
+
+#[test]
+fn photo_depth_cli_preserves_hdr_and_requires_loss_acceptance() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("photo", args);
+    let mut hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n".to_vec();
+    hdr.extend([128, 64, 32, 132, 128, 32, 16, 128]);
+    fs::write(workspace.0.join("source.hdr"), hdr).unwrap();
+    for verb in [
+        "read-depth-source",
+        "import-depth",
+        "read-depth",
+        "set-depth",
+        "convert-depth-to-eight",
+        "preview-depth-export",
+        "export-depth",
+    ] {
+        let help = photo(&["describe", verb]);
+        assert!(help["syntax"].as_str().unwrap().contains(verb));
+        assert!(help["examples"][0].as_str().unwrap().contains(verb));
+    }
+    let imported = photo(&["import-depth", PROJECT, "source.hdr"]);
+    let revision = imported["revision"].as_u64().unwrap().to_string();
+    assert_eq!(imported["linear_range"][1], 8.0);
+    let changed = photo(&[
+        "set-depth",
+        PROJECT,
+        "--if-revision",
+        &revision,
+        "--exposure",
+        "-1",
+        "--crop",
+        "0,0,1,1",
+    ]);
+    assert_eq!(changed["linear_range"][1], 4.0);
+    let changed_revision = changed["revision"].as_u64().unwrap().to_string();
+    fail(&[
+        "set-depth",
+        PROJECT,
+        "--if-revision",
+        &revision,
+        "--exposure",
+        "0",
+    ]);
+    fail(&["set-depth", PROJECT, "--exposure", "NaN"]);
+    fail(&["export-depth", PROJECT, "unapproved.png"]);
+    assert!(!workspace.0.join("unapproved.png").exists());
+    let tiff = photo(&[
+        "export-depth",
+        PROJECT,
+        "cropped.tiff",
+        "--depth",
+        "32",
+        "--if-revision",
+        &changed_revision,
+    ]);
+    assert_eq!(tiff["encoding"], "float32");
+    let recovered = photo(&["read-depth-source", "cropped.tiff"]);
+    assert_eq!(recovered["input_depth"], 32);
+    assert_eq!(recovered["width"], 1);
+    assert_eq!(recovered["linear_range"][1], 4.0);
+    photo(&["undo", PROJECT, "--if-revision", &changed_revision]);
+    assert_eq!(photo(&["read-depth", PROJECT])["linear_range"][1], 8.0);
+}
+
+#[test]
+fn sculpt_stencil_cli_reopens_outline_edits_and_exports_physical_svg() {
+    let workspace = Workspace::new();
+    let cut = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    for verb in [
+        "import-stencil",
+        "trace-stencil",
+        "read-stencil",
+        "move-stencil-contour",
+        "set-stencil-point",
+        "remove-stencil-contour",
+        "set-stencil-sheet",
+        "export-stencil",
+    ] {
+        let explanation = cut(&["describe", verb]);
+        assert_eq!(explanation, cut(&[verb, "--help"]));
+        assert!(explanation["syntax"].as_str().unwrap().contains(verb));
+        assert!(!explanation["examples"].as_array().unwrap().is_empty());
+    }
+    fs::write(
+        workspace.0.join("paper.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg"
+        width="50.8mm" height="25.4mm" viewBox="0 0 48 24">
+        <path fill-rule="evenodd" d="M2 2 H23 V22 H2 Z M8 8 H16 V16 H8 Z"/>
+        <rect x="30" y="4" width="10" height="10"/></svg>"#,
+    )
+    .unwrap();
+    assert_eq!(
+        cut(&["import-stencil", PROJECT, "paper.svg"])["revision"],
+        0
+    );
+    let original = cut(&["read-stencil", PROJECT, "--if-revision", "0"]);
+    assert_eq!(original["contour_count"], 3);
+    assert_eq!(original["unit"], "mm");
+    reject(&["import-stencil", PROJECT, "paper.svg"]);
+    reject(&[
+        "set-stencil-sheet",
+        PROJECT,
+        "--width",
+        "5",
+        "--height",
+        "25",
+    ]);
+    cut(&[
+        "move-stencil-contour",
+        PROJECT,
+        "contour-3",
+        "--dx",
+        "1",
+        "--dy",
+        "2",
+        "--if-revision",
+        "0",
+    ]);
+    reject(&["read-stencil", PROJECT, "--if-revision", "0"]);
+    reject(&[
+        "move-stencil-contour",
+        PROJECT,
+        "contour-3",
+        "--dx",
+        "0",
+        "--dy",
+        "1",
+        "--if-revision",
+        "0",
+    ]);
+    cut(&[
+        "set-stencil-point",
+        PROJECT,
+        "contour-3",
+        "--segment",
+        "0",
+        "--point",
+        "0",
+        "--x",
+        "34",
+        "--y",
+        "7",
+        "--if-revision",
+        "1",
+    ]);
+    let edited = cut(&["read-stencil", PROJECT]);
+    let contour = &edited["shapes"][1]["contours"][0];
+    assert_eq!(contour["points"][0]["x"], 34.0);
+    assert_eq!(contour["points"][0]["y"], 7.0);
+    cut(&["undo", PROJECT, "--if-revision", "2"]);
+    cut(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(
+        cut(&["read-stencil", PROJECT])["shapes"],
+        original["shapes"]
+    );
+    cut(&["redo", PROJECT, "--if-revision", "4"]);
+    cut(&["redo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(cut(&["read-stencil", PROJECT])["shapes"], edited["shapes"]);
+    cut(&[
+        "export-stencil",
+        PROJECT,
+        "paper-cuts.svg",
+        "--if-revision",
+        "6",
+    ]);
+    let exported = fs::read_to_string(workspace.0.join("paper-cuts.svg")).unwrap();
+    assert!(exported.contains("width=\"50.8mm\" height=\"25.4mm\""));
+    assert_eq!(exported.matches("Z").count(), 3);
+    reject(&["export-stencil", PROJECT, "paper-cuts.svg"]);
+    cut(&[
+        "remove-stencil-contour",
+        PROJECT,
+        "contour-3",
+        "--if-revision",
+        "6",
+    ]);
+    assert_eq!(cut(&["read-stencil", PROJECT])["contour_count"], 2);
+}
+
+#[test]
+fn sculpt_stencil_production_exports_repeatable_sheets_and_dry_run() {
+    let workspace = Workspace::new();
+    let cut = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    for verb in [
+        "set-stencil-production",
+        "read-stencil-production",
+        "export-stencil-sheet",
+        "dry-run-stencil",
+    ] {
+        let describe = cut(&["describe", verb]);
+        assert_eq!(describe, cut(&[verb, "--help"]));
+        assert!(!describe["examples"].as_array().unwrap().is_empty());
+    }
+    fs::write(
+        workspace.0.join("vinyl.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg"
+      width="80mm" height="52mm" viewBox="0 0 80 52">
+      <path fill-rule="evenodd" d="M5 6H52V39H5Z M15 14H30V28H15Z"/>
+      <rect x="58" y="26" width="16" height="16"/></svg>"#,
+    )
+    .unwrap();
+    cut(&["import-stencil", PROJECT, "vinyl.svg"]);
+    cut(&[
+        "set-stencil-production",
+        PROJECT,
+        "--kerf",
+        "0.8",
+        "--tile-width",
+        "36",
+        "--tile-height",
+        "30",
+        "--overlap",
+        "5",
+        "--registration",
+        "true",
+        "--if-revision",
+        "0",
+    ]);
+    let read = cut(&[
+        "read-stencil-production",
+        PROJECT,
+        "--sheet",
+        "6",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(read["sheets"].as_array().unwrap().len(), 6);
+    assert_eq!(read["selected"]["origin"], json!([62.0, 25.0]));
+    assert!((read["selected"]["width"].as_f64().unwrap() - 18.0).abs() < 1e-10);
+    reject(&[
+        "set-stencil-production",
+        PROJECT,
+        "--kerf",
+        "0.6",
+        "--if-revision",
+        "0",
+    ]);
+    reject(&["set-stencil-production", PROJECT, "--overlap", "36"]);
+    reject(&[
+        "export-stencil-sheet",
+        PROJECT,
+        "wrong.svg",
+        "--format",
+        "dxf",
+    ]);
+    reject(&["dry-run-stencil", PROJECT, "--sheet", "0"]);
+    let dry = cut(&["dry-run-stencil", PROJECT, "--sheet", "6"]);
+    assert_eq!(dry["axis"], "x-right_y-down");
+    assert_eq!(
+        dry["paths"].as_array().unwrap().len(),
+        read["selected"]["paths"].as_u64().unwrap() as usize
+    );
+    assert!(dry.get("registration").is_none());
+    for (format, ext) in [("svg", "sheet.svg"), ("dxf", "sheet.dxf")] {
+        cut(&[
+            "export-stencil-sheet",
+            PROJECT,
+            ext,
+            "--sheet",
+            "6",
+            "--if-revision",
+            "1",
+        ]);
+        let expected = fs::read(workspace.0.join(ext)).unwrap();
+        let again = workspace
+            .workspace_command(
+                "sculpt",
+                &[
+                    "export-stencil-sheet",
+                    PROJECT,
+                    "-",
+                    "--sheet",
+                    "6",
+                    "--format",
+                    format,
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(again.status.success());
+        assert_eq!(again.stdout, expected);
+        reject(&["export-stencil-sheet", PROJECT, ext, "--sheet", "6"]);
+    }
+    cut(&["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(
+        cut(&["read-stencil-production", PROJECT])["sheets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    cut(&["redo", PROJECT, "--if-revision", "2"]);
+    let reopened = cut(&["read-stencil-production", PROJECT, "--sheet", "6"]);
+    assert_eq!(reopened["selected"], read["selected"]);
+}
+
+#[test]
+fn canvas_publication_tables_preserve_cells_anchors_and_threaded_pagination() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let rejects = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    let read = || canvas(&["read-story-tables", PROJECT]);
+    workspace.create_project();
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "100",
+        "--height-mm",
+        "120",
+    ]);
+    for (page, name) in [("page-2", "Middle"), ("page-3", "End")] {
+        canvas(&["add-page", PROJECT, page, "--name", name]);
+    }
+    let original = "Coast watch distances\nSigned at the harbor.";
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "report",
+        "--name",
+        "Coast watch",
+        "--text",
+        original,
+    ]);
+    for (id, page, rect) in [
+        ("first", "page-1", "7,8,85,34"),
+        ("second", "page-2", "7,8,85,50"),
+        ("third", "page-3", "7,8,85,91"),
+    ] {
+        canvas(&[
+            "add-story-frame",
+            PROJECT,
+            id,
+            "--page",
+            page,
+            "--name",
+            id,
+            "--rect-mm",
+            rect,
+            "--story",
+            "report",
+        ]);
+    }
+    for command in [
+        "read-story-tables",
+        "add-story-table",
+        "set-story-table",
+        "set-table-cell",
+        "set-table-row",
+        "set-table-column",
+        "merge-table-cells",
+        "split-table-cell",
+        "insert-table-row",
+        "insert-table-column",
+        "remove-table-row",
+        "remove-table-column",
+        "remove-story-table",
+    ] {
+        let described = canvas(&["describe", command]);
+        assert_eq!(described, canvas(&[command, "--help"]));
+        assert_eq!(described["syntax"], canvas(&["help"])["commands"][command]);
+    }
+    rejects(&[
+        "add-story-table",
+        PROJECT,
+        "report",
+        "bad",
+        "--width-mm",
+        "77",
+        "--anchor",
+        "3",
+    ]);
+    canvas(&[
+        "add-story-table",
+        PROJECT,
+        "report",
+        "tide",
+        "--name",
+        "Coast distances",
+        "--width-mm",
+        "77",
+        "--rows",
+        "11",
+        "--columns",
+        "3",
+        "--header-rows",
+        "1",
+        "--anchor",
+        "22",
+    ]);
+    let values = [
+        ["Station", "Distance", "Tide"],
+        ["North quay", "4 nm", "Low"],
+        ["Glass Cove", "11 nm", "Flood"],
+        ["Herring Point", "17 nm", "Slack"],
+        ["Fen River", "23 nm", "Ebb"],
+        ["Long Shoal", "28 nm", "Low"],
+        ["Pine Jetty", "34 nm", "Flood"],
+        ["Wick Harbor", "38 nm", "Slack"],
+        ["Dell Ferry", "45 nm", "Ebb"],
+        ["Grey Tower", "52 nm", "Low"],
+        ["Moor Keep", "60 nm", "Flood"],
+    ];
+    let cells: Vec<_> = values
+        .iter()
+        .enumerate()
+        .flat_map(|(row, record)| {
+            record
+                .iter()
+                .enumerate()
+                .map(move |(column, text)| json!({"row":row+1,"column":column+1,"text":text}))
+        })
+        .collect();
+    workspace.ok(&["apply",PROJECT,&json!([{"op":"story","edit":{"action":"table","edit":{"action":"set_cells","id":"tide","cells":cells}}}]).to_string()]);
+    canvas(&[
+        "set-story-table",
+        PROJECT,
+        "tide",
+        "--header-fill",
+        "#193852",
+        "--repeat-header",
+        "true",
+    ]);
+    canvas(&["set-table-column", PROJECT, "tide", "2", "--width-mm", "21"]);
+    canvas(&["set-table-row", PROJECT, "tide", "3", "--height-mm", "9"]);
+    canvas(&["merge-table-cells", PROJECT, "tide", "B4:C5"]);
+    rejects(&[
+        "set-table-cell",
+        PROJECT,
+        "tide",
+        "C5",
+        "--text",
+        "Won't overwrite",
+    ]);
+    rejects(&["insert-table-row", PROJECT, "tide", "5"]);
+    let merged = read();
+    let table = &merged["tables"][0];
+    assert_eq!(table["style"]["header_fill"], "#193852");
+    assert_eq!(table["rows"][4]["cells"][2]["text"], "Ebb");
+    assert_eq!(table["flow"]["unplaced_rows"], 0);
+    assert_eq!(table["flow"]["cell_overset"], json!([]));
+    let segments = table["flow"]["segments"].as_array().unwrap();
+    assert_eq!(segments[0]["first_row"], 1);
+    assert_eq!(segments.last().unwrap()["last_row"], 11);
+    assert!(
+        segments
+            .iter()
+            .any(|segment| segment["page"] == "page-2" && segment["repeated_header"] == true)
+    );
+    assert!(segments.iter().any(|segment| {
+        segment["first_row"].as_u64().unwrap() <= 4 && segment["last_row"].as_u64().unwrap() >= 5
+    }));
+    canvas(&["split-table-cell", PROJECT, "tide", "C5"]);
+    assert!(read()["tables"][0].get("merges").is_none());
+    assert_eq!(read()["tables"][0]["rows"][4]["cells"][2]["text"], "Ebb");
+    canvas(&[
+        "insert-table-column",
+        PROJECT,
+        "tide",
+        "2",
+        "--width-mm",
+        "10",
+    ]);
+    assert_eq!(read()["tables"][0]["rows"][4]["cells"][3]["text"], "Ebb");
+    canvas(&["remove-table-column", PROJECT, "tide", "2"]);
+    canvas(&["insert-table-row", PROJECT, "tide", "2"]);
+    canvas(&["remove-table-row", PROJECT, "tide", "2"]);
+    let wrapped_source = "Éditorial\nCoast watch distances\nSigned at the harbor.";
+    canvas(&["set-story", PROJECT, "report", "--text", wrapped_source]);
+    assert_eq!(read()["tables"][0]["anchor"], 32);
+    let after_anchor = read();
+    rejects(&[
+        "set-story",
+        PROJECT,
+        "report",
+        "--text",
+        "One rewritten paragraph.",
+    ]);
+    assert_eq!(read(), after_anchor);
+    rejects(&["remove-story", PROJECT, "report"]);
+    assert_eq!(
+        canvas(&["read-stories", PROJECT])["stories"][0]["text"],
+        wrapped_source
+    );
+
+    canvas(&[
+        "set-table-cell",
+        PROJECT,
+        "tide",
+        "A3",
+        "--text",
+        "Harbor forms require more than one line of detailed text. The next cells remain editable.",
+    ]);
+    canvas(&[
+        "set-table-row",
+        PROJECT,
+        "tide",
+        "3",
+        "--height-mm",
+        "7.5",
+        "--exact",
+        "true",
+    ]);
+    let overflow = read();
+    assert_eq!(overflow["overset"]["characters"], 0);
+    assert_eq!(overflow["overset"]["table_rows"], 0);
+    assert_eq!(overflow["overset"]["table_cells"], 1);
+    assert_eq!(overflow["tables"][0]["flow"]["cell_overset"][0]["row"], 3);
+    rejects(&[
+        "export-proof",
+        PROJECT,
+        "with-cell-overflow.pdf",
+        "--scale",
+        "1",
+    ]);
+    assert!(!workspace.0.join("with-cell-overflow.pdf").exists());
+    canvas(&["undo", PROJECT]);
+    let before_tall = read();
+    assert_eq!(before_tall["overset"]["table_cells"], 0);
+    canvas(&[
+        "set-table-row",
+        PROJECT,
+        "tide",
+        "3",
+        "--height-mm",
+        "110",
+        "--exact",
+        "true",
+    ]);
+    let tall = read();
+    assert!(tall["overset"]["table_rows"].as_u64().unwrap() > 0);
+    assert_eq!(tall["tables"][0]["flow"]["first_unplaced_row"], 3);
+    assert_eq!(
+        tall["tables"][0]["flow"]["unplaced_reason"],
+        "row_group_too_tall"
+    );
+    let proof = canvas(&[
+        "export-proof",
+        PROJECT,
+        "accepted.pdf",
+        "--scale",
+        "1",
+        "--allow-overset",
+        "true",
+    ]);
+    assert!(proof["proof"]["overset_table_rows"].as_u64().unwrap() > 0);
+    assert!(
+        fs::read(workspace.0.join("accepted.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF")
+    );
+    rejects(&[
+        "export-idml",
+        PROJECT,
+        "blocked.idml",
+        "--allow-loss",
+        "true",
+    ]);
+    assert!(!workspace.0.join("blocked.idml").exists());
+    canvas(&["undo", PROJECT]);
+    assert_eq!(read()["tables"], before_tall["tables"]);
+    assert_eq!(read()["overset"], before_tall["overset"]);
+    canvas(&[
+        "set-table-cell",
+        PROJECT,
+        "tide",
+        "A3",
+        "--text",
+        "Glass Cove",
+    ]);
+    assert_eq!(read()["overset"]["table_rows"], 0);
+    let image = workspace
+        .workspace_command("canvas", &["export", PROJECT, "-", "--board", "page-1"])
+        .output()
+        .unwrap();
+    assert!(image.status.success());
+    let svg = String::from_utf8(image.stdout).unwrap();
+    assert!(svg.contains("publication-table-cell"));
+    assert!(svg.contains("#193852"));
+}

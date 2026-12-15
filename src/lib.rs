@@ -46,7 +46,8 @@ mod presentation;
 mod project;
 mod publication;
 pub use publication::{
-    IDML_MAX_BYTES, IdmlReport, PreparedIdml, PublicationProof, PublicationProofOptions,
+    IDML_MAX_BYTES, IdmlReport, PreparedIdml, PublicationOverset, PublicationProof,
+    PublicationProofOptions,
 };
 use publication::{Publication, PublicationEdit, StoryEdit};
 mod prototype;
@@ -55,11 +56,14 @@ pub use prototype::{
     PROTOTYPE_HTML_MAX_BOARDS, PROTOTYPE_HTML_MAX_BYTES, PROTOTYPE_HTML_MAX_PIXELS,
     PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_INTERACTIONS,
 };
+use raster::depth::{DepthEdit, DepthPhoto};
+pub use raster::depth::{DepthExport, DepthFormat, PHOTO_DEPTH_MAX_BYTES};
 mod raster;
 pub use raster::{MASK_FEATHER_MAX, PHOTO_REPAIR_METHODS};
 pub use raster::{PreparedSmart, SMART_SOURCE_MAX_BYTES};
 mod sculpt;
 mod sketch;
+mod stencil;
 pub use sculpt::procedural::sbs::{MAX_SBS_BYTES, MaterialSbsImport};
 pub use sculpt::procedural::{MaterialApply, MaterialOutput, MaterialPreview, PreviewMesh};
 use sculpt::procedural::{MaterialEdit, MaterialGraph};
@@ -68,6 +72,13 @@ pub use sketch::{
     SketchUnit,
     dxf::{MAX_DXF_BYTES, SketchDxfImport},
 };
+pub use stencil::{
+    MAX_STENCIL_COMMANDS, MAX_STENCIL_CONTOURS, MAX_STENCIL_INPUT_BYTES, MAX_STENCIL_KERF_MM,
+    MAX_STENCIL_KERF_VERTICES, MAX_STENCIL_PIXELS, MAX_STENCIL_SHEETS, MAX_STENCIL_SVG_BYTES,
+    STENCIL_DEFAULT_DPI, STENCIL_DEFAULT_THRESHOLD, STENCIL_FLATTEN_MM, StencilKerfMode,
+    StencilProduction, StencilTiles,
+};
+use stencil::{Stencil, StencilEdit};
 mod stroke_style;
 mod svg_import;
 pub use stroke_style::MAX_STROKE_DASHES;
@@ -191,11 +202,13 @@ pub struct Document {
     docs: Option<Docs>,
     sculpt: Option<Sculpt>,
     sketch: Option<Arc<Sketch>>,
+    stencil: Option<Arc<Stencil>>,
     publication: Option<Publication>,
     material_graph: Option<Arc<MaterialGraph>>,
     mesh_assets: MeshPool,
     font_assets: FontPool,
     raw_assets: raster::RawPool,
+    depth_photo: Option<DepthPhoto>,
     smart_assets: raster::SmartPool,
     font_collections: Vec<FontCollection>,
     photo_library: raster::PhotoLibrary,
@@ -243,6 +256,8 @@ struct DocumentData {
     #[serde(default, deserialize_with = "present")]
     sketch: Option<Sketch>,
     #[serde(default, deserialize_with = "present")]
+    stencil: Option<Stencil>,
+    #[serde(default, deserialize_with = "present")]
     publication: Option<Publication>,
     #[serde(default, deserialize_with = "present")]
     material_graph: Option<MaterialGraph>,
@@ -252,6 +267,8 @@ struct DocumentData {
     font_assets: Vec<FontRecord>,
     #[serde(default, deserialize_with = "raster::deserialize_raw_records")]
     raw_assets: Vec<raster::RawRecord>,
+    #[serde(default, deserialize_with = "present")]
+    depth_photo: Option<DepthPhoto>,
     #[serde(default)]
     smart_assets: Vec<raster::SmartRecord>,
     #[serde(default, deserialize_with = "typography::deserialize_collections")]
@@ -336,7 +353,12 @@ impl DocumentData {
             font_assets.retain_required(stores.font_assets, layout.story_fonts())?;
         }
         typography.validate(&mut data.layers, &font_assets)?;
-        let raw_assets = stores.raw_assets.referenced_by(&data.photo_library)?;
+        let raw_assets = stores.raw_assets.referenced_by(
+            &data.photo_library,
+            data.depth_photo
+                .as_ref()
+                .map(|source| source.source.as_str()),
+        )?;
         let smart_assets = stores.smart_assets.referenced_by(&data.layers)?;
         let mut document = Document {
             width: data.width,
@@ -361,11 +383,13 @@ impl DocumentData {
             docs: data.docs,
             sculpt: data.sculpt,
             sketch: data.sketch.map(Arc::new),
+            stencil: data.stencil.map(Arc::new),
             publication: data.publication,
             material_graph: data.material_graph.map(Arc::new),
             mesh_assets,
             font_assets,
             raw_assets,
+            depth_photo: data.depth_photo,
             smart_assets,
             font_collections: data.font_collections,
             photo_library: data.photo_library,
@@ -421,6 +445,8 @@ struct DocumentView<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     sketch: Option<&'a Sketch>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    stencil: Option<&'a Stencil>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     publication: Option<&'a Publication>,
     #[serde(skip_serializing_if = "Option::is_none")]
     material_graph: Option<&'a MaterialGraph>,
@@ -430,6 +456,8 @@ struct DocumentView<'a> {
     font_assets: Option<&'a FontPool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     raw_assets: Option<&'a raster::RawPool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth_photo: Option<&'a DepthPhoto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     smart_assets: Option<&'a raster::SmartPool>,
     #[serde(skip_serializing_if = "<[FontCollection]>::is_empty")]
@@ -573,11 +601,31 @@ enum Change {
     Story {
         edit: StoryEdit,
     },
+    ImportStencil {
+        svg: String,
+        #[serde(default)]
+        replace: bool,
+    },
+    TraceStencil {
+        image_data: String,
+        #[serde(default = "stencil::default_dpi")]
+        dpi: f64,
+        #[serde(default = "stencil::default_threshold")]
+        threshold: u8,
+        #[serde(default)]
+        replace: bool,
+    },
+    EditStencil {
+        edit: StencilEdit,
+    },
     EditSketch {
         edit: SketchEdit,
     },
     EditMaterial {
         edit: MaterialEdit,
+    },
+    EditDepthPhoto {
+        edit: DepthEdit,
     },
     AddFontCollection(AddFontCollection),
     SetFontCollection(SetFontCollection),
@@ -1461,8 +1509,12 @@ impl Change {
             | Self::UseColorMode { .. }
             | Self::Publication { .. }
             | Self::Story { .. }
+            | Self::ImportStencil { .. }
+            | Self::TraceStencil { .. }
+            | Self::EditStencil { .. }
             | Self::EditSketch { .. }
-            | Self::EditMaterial { .. } => None,
+            | Self::EditMaterial { .. }
+            | Self::EditDepthPhoto { .. } => None,
         }
     }
 }
@@ -1526,11 +1578,13 @@ impl Document {
             docs: None,
             sculpt: None,
             sketch: None,
+            stencil: None,
             publication: None,
             material_graph: None,
             mesh_assets: Vec::new(),
             font_assets: Vec::new(),
             raw_assets: Vec::new(),
+            depth_photo: None,
             smart_assets: Vec::new(),
             font_collections: Vec::new(),
             photo_library: raster::PhotoLibrary::default(),
@@ -1672,6 +1726,7 @@ impl Document {
             });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
         }
+        candidate.retain_publication_wraps();
         if let Some(layout) = &candidate.publication {
             layout.validate(&candidate)?;
         }
@@ -1687,6 +1742,7 @@ impl Document {
         {
             graph.validate()?;
         }
+        candidate.validate_depth_photo()?;
         candidate.validate_saved_tracks()?;
         candidate.validate_dash_work()?;
         if let Some(docs) = &mut candidate.docs {
@@ -1699,9 +1755,13 @@ impl Document {
             &candidate.photo_library,
         )?;
         candidate.smart_assets = candidate.smart_assets.referenced_by(&candidate.layers)?;
-        candidate.raw_assets = candidate
-            .raw_assets
-            .referenced_by(&candidate.photo_library)?;
+        candidate.raw_assets = candidate.raw_assets.referenced_by(
+            &candidate.photo_library,
+            candidate
+                .depth_photo
+                .as_ref()
+                .map(|source| source.source.as_str()),
+        )?;
         candidate.audio_assets = candidate
             .audio_assets
             .referenced_by(candidate.audio.as_ref())?;
@@ -1718,6 +1778,7 @@ impl Document {
             font_assets.retain_required(&candidate.font_assets, layout.story_fonts())?;
         }
         candidate.font_assets = font_assets;
+        candidate.validate_publication_wrap_flow()?;
         if !candidate.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }
@@ -1758,6 +1819,7 @@ impl Document {
             docs: self.docs.as_ref(),
             sculpt: self.sculpt.as_ref(),
             sketch: self.sketch.as_deref(),
+            stencil: self.stencil.as_deref(),
             publication: self.publication.as_ref(),
             material_graph: self.material_graph.as_deref(),
             mesh_assets: (include_assets && !self.mesh_assets.is_empty())
@@ -1767,6 +1829,7 @@ impl Document {
             smart_assets: (include_assets && !self.smart_assets.is_empty())
                 .then_some(&self.smart_assets),
             raw_assets: (include_assets && !self.raw_assets.is_empty()).then_some(&self.raw_assets),
+            depth_photo: self.depth_photo.as_ref(),
             font_collections: &self.font_collections,
             photo_library: &self.photo_library,
         }
@@ -1935,6 +1998,15 @@ impl Document {
             Change::Story { edit } => self.edit_publication_story(edit)?,
             Change::EditSketch { edit } => self.edit_sketch(edit)?,
             Change::EditMaterial { edit } => self.edit_material(edit)?,
+            Change::EditDepthPhoto { edit } => self.edit_depth_photo(edit, processed_pixels)?,
+            Change::ImportStencil { svg, replace } => self.import_stencil(&svg, replace)?,
+            Change::TraceStencil {
+                image_data,
+                dpi,
+                threshold,
+                replace,
+            } => self.trace_stencil_base64(&image_data, threshold, dpi, replace)?,
+            Change::EditStencil { edit } => self.edit_stencil(edit)?,
             Change::AddFontCollection(args) => self.add_font_collection(args)?,
             Change::SetFontCollection(args) => self.set_font_collection(args)?,
             Change::RemoveFontCollection { id } => self.remove_font_collection(&id)?,
@@ -2671,6 +2743,9 @@ impl Document {
         if let Some(graph) = &self.material_graph {
             graph.validate()?;
         }
+        if check_tracks && let Some(stencil) = &self.stencil {
+            stencil.validate()?;
+        }
         self.audio_assets.referenced_by(self.audio.as_ref())?;
         self.mesh_assets.referenced_by(self.sculpt.as_ref())?;
         self.validate_typography_budget()?;
@@ -2684,7 +2759,13 @@ impl Document {
             self.sculpt.as_ref(),
             &self.photo_library,
         )?;
-        self.raw_assets.referenced_by(&self.photo_library)?;
+        self.raw_assets.referenced_by(
+            &self.photo_library,
+            self.depth_photo
+                .as_ref()
+                .map(|source| source.source.as_str()),
+        )?;
+        self.validate_depth_photo()?;
         self.smart_assets.referenced_by(&self.layers)?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
