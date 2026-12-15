@@ -17,7 +17,14 @@ use super::{
 mod baseline;
 use baseline::{Baseline, BaselinePatch, BaselinePlan};
 mod browser;
+mod collections;
 mod glyf_limits;
+pub(crate) use collections::{
+    AddFont, AddFontCollection, FontCollection, SetFontCollection, deserialize_collections,
+};
+pub use collections::{
+    FONT_COLLECTION_DEFAULT_COLOR, FONT_COLLECTION_MAX_NAME_CHARS, FONT_MAX_COLLECTIONS,
+};
 mod variations;
 pub use browser::{
     FONT_DEFAULT_SAMPLE, FONT_MAX_BYTES, FONT_SAMPLE_MAX_CHARS, inspect_font, preview_font,
@@ -25,6 +32,7 @@ pub use browser::{
 };
 pub use variations::{FONT_MAX_VARIATION_AXES, FontAxes};
 mod pool;
+pub use pool::{FONT_MAX_PROJECT_BYTES, FONT_MAX_PROJECT_FACES};
 pub(crate) use pool::{FontPool, FontRecord};
 
 /// Maximum size of an embedded TrueType outline font.

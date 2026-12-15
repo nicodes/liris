@@ -17406,3 +17406,154 @@ fn variable_font_cli_axes_change_and_restore_editable_outlines() {
     assert!(changed["typography"].get("axes").is_none());
     assert_ne!(changed["typography"]["font"], metadata["id"]);
 }
+
+#[test]
+fn canvas_font_collections_embed_once_and_share_fonts_with_draw() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    canvas(&["new", PROJECT, "--width", "100", "--height", "100"]);
+    let collections = || canvas(&["font-collections", PROJECT]);
+    assert_eq!(
+        collections(),
+        serde_json::json!({"revision":0,"font_collections":[]})
+    );
+    let help = canvas(&["describe", "add-font"]);
+    assert_eq!(
+        help["exactly_one_of"],
+        serde_json::json!(["--font-file", "--font"])
+    );
+    assert_eq!(
+        help["font_collections"]["limits"]["maximum_collections"],
+        32
+    );
+    canvas(&[
+        "add-font-collection",
+        PROJECT,
+        "posters",
+        "--name",
+        "--if-revision",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(
+        collections()["font_collections"][0]["name"],
+        "--if-revision"
+    );
+    assert_eq!(collections()["font_collections"][0]["color"], "#4776cf");
+    canvas(&[
+        "set-font-collection",
+        PROJECT,
+        "posters",
+        "--name",
+        "Posters",
+        "--color",
+        "#314159",
+    ]);
+
+    let font = support::synthetic_font::synthetic_variable_ttf();
+    let mut add = workspace
+        .workspace_command(
+            "canvas",
+            &[
+                "add-font",
+                PROJECT,
+                "posters",
+                "--font-file",
+                "-",
+                "--if-revision",
+                "2",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    add.stdin.take().unwrap().write_all(&font).unwrap();
+    let reports = add.wait_with_output().unwrap();
+    assert!(
+        reports.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reports.stderr)
+    );
+    let listed = collections();
+    let face = &listed["font_collections"][0]["fonts"][0];
+    let id = face["font"].as_str().unwrap();
+    assert_eq!(id.len(), 64);
+    assert_eq!(face["family"], "Liris Fixture");
+    assert_eq!(face["available_axes"][0]["tag"], "wdth");
+    assert_eq!(listed["font_collections"][0]["color"], "#314159");
+    assert_eq!(
+        draw(&["inspect", PROJECT])["font_collections"],
+        listed["font_collections"]
+    );
+    workspace.workspace_fails(
+        "canvas",
+        &["font-collections", PROJECT, "--if-revision", "0"],
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    fs::write(
+        workspace.0.join("restricted.ttf"),
+        support::synthetic_font::synthetic_ttf_with_permissions(Some(0x0002)),
+    )
+    .unwrap();
+    for invalid in [
+        &["add-font", PROJECT, "posters", "--font", id][..],
+        &[
+            "add-font",
+            PROJECT,
+            "posters",
+            "--font-file",
+            "restricted.ttf",
+        ],
+        &[
+            "add-font",
+            PROJECT,
+            "posters",
+            "--font",
+            id,
+            "--font-file",
+            "restricted.ttf",
+        ],
+        &["remove-font", PROJECT, "posters", id, "--if-revision", "1"],
+    ] {
+        workspace.workspace_fails("canvas", invalid);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    canvas(&["add-font-collection", PROJECT, "body", "--name", "Body"]);
+    canvas(&["add-font", PROJECT, "body", "--font", id]);
+    draw(&[
+        "add-text",
+        PROJECT,
+        "heading",
+        "--text",
+        "AB",
+        "--font",
+        id,
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--axes",
+        r#"{"wdth":150}"#,
+    ]);
+    let text = draw(&["inspect", PROJECT, "heading"]);
+    canvas(&["remove-font", PROJECT, "posters", id]);
+    assert_eq!(collections()["font_collections"][1]["fonts"][0]["font"], id);
+    canvas(&["remove-font-collection", PROJECT, "body"]);
+    assert_eq!(draw(&["inspect", PROJECT, "heading"])["d"], text["d"]);
+    canvas(&["add-font", PROJECT, "posters", "--font", id]);
+    canvas(&["undo", PROJECT]);
+    assert_eq!(
+        collections()["font_collections"][0]["fonts"],
+        serde_json::json!([])
+    );
+    canvas(&["redo", PROJECT]);
+    assert_eq!(collections()["font_collections"][0]["fonts"][0]["font"], id);
+    canvas(&["remove-font", PROJECT, "posters", id]);
+    draw(&["outline-text", PROJECT, "heading"]);
+    workspace.workspace_fails("canvas", &["add-font", PROJECT, "posters", "--font", id]);
+}

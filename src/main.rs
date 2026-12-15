@@ -715,6 +715,41 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "FONT|- OUTPUT.svg|- [--sample TEXT] [--axes JSON]",
             "typefaces/regular.ttf comparison.svg --sample 'Liris 123'".into(),
         ),
+        "font-collections" => (
+            vec![],
+            vec![],
+            "",
+            "drawing.json".into(),
+        ),
+        "add-font-collection" | "set-font-collection" => (
+            vec![argument("id", "font-collection-id", true)],
+            vec![
+                json!({"name":"--name","type":"string","required":verb=="add-font-collection",
+                    "maximum_characters":liris::FONT_COLLECTION_MAX_NAME_CHARS}),
+                json!({"name":"--color","type":"six-digit-rgb-hex","required":false}),
+            ],
+            if verb == "add-font-collection" { "ID --name NAME [--color COLOR]" } else { "ID [--name NAME] [--color COLOR]" },
+            if verb == "add-font-collection" { "drawing.json posters --name Posters" } else { "drawing.json posters --name 'Display type' --color '#13579b'" }.into(),
+        ),
+        "remove-font-collection" => (
+            vec![argument("id", "font-collection-id", true)],
+            vec![],
+            "ID",
+            "drawing.json posters".into(),
+        ),
+        "add-font" => (
+            vec![argument("collection", "font-collection-id", true)],
+            vec![json!({"name":"--font-file","type":"truetype-file-or-stdin","required":false,
+                "maximum_bytes":liris::FONT_IMPORT_MAX_BYTES}), option("font", "embedded-font-sha256", false)],
+            "COLLECTION (--font-file PATH|- | --font SHA256)",
+            "drawing.json posters --font-file lettering.ttf".into(),
+        ),
+        "remove-font" => (
+            vec![argument("collection", "font-collection-id", true), argument("font", "embedded-font-sha256", true)],
+            vec![],
+            "COLLECTION SHA256",
+            "drawing.json posters FONT_SHA256".into(),
+        ),
         "midi-info" => (
             vec![argument("source", "midi-file-or-stdin", true)],
             vec![option("split", "track|channel|single", false)],
@@ -2725,6 +2760,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "text_on_path",
                 "set_text",
                 "outline_text",
+                "add_font_collection",
+                "set_font_collection",
+                "remove_font_collection",
+                "add_font",
+                "remove_font",
                 "add_board",
                 "set_board",
                 "remove_board",
@@ -2872,6 +2912,25 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         description["sequencer"] = audio::sequence_help();
     }
+    if matches!(
+        verb,
+        "font-collections"
+            | "add-font-collection"
+            | "set-font-collection"
+            | "remove-font-collection"
+            | "add-font"
+            | "remove-font"
+    ) || (matches!(workspace, Workspace::Draw | Workspace::Canvas) && verb == "inspect")
+    {
+        let collections = fonts_cli::collection_help();
+        if let Some(example) = collections["batch_examples"].get(verb) {
+            description["batch_example"] = json!([example]);
+        }
+        if verb == "add-font" {
+            description["exactly_one_of"] = json!(["--font-file", "--font"]);
+        }
+        description["font_collections"] = collections;
+    }
     if standalone_font {
         description["fonts"] = fonts_cli::help();
     }
@@ -2994,6 +3053,7 @@ fn help(workspace: Workspace) -> Value {
             json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
     } else if workspace == Workspace::Canvas {
         help["fonts"] = fonts_cli::help();
+        help["font_collections"] = fonts_cli::collection_help();
         help["frames"] = canvas::frame_help();
         help["frame_items"] = canvas::frame_item_help();
         help["prototype"] = canvas::prototype_help();
@@ -3282,6 +3342,14 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("group", _) => return Err("Expected a group ID and at least two members".into()),
         ("transform", [id, flags @ ..]) => json!({"id":id,"matrix":transform_matrix(flags)?}),
         ("clip", [id, mask]) => json!({"id":id,"mask":mask}),
+        (
+            "add-font-collection"
+            | "set-font-collection"
+            | "remove-font-collection"
+            | "add-font"
+            | "remove-font",
+            _,
+        ) => fonts_cli::collection_change(op, a)?,
         ("add-text" | "text-on-path" | "set-text", [id, flags @ ..]) => {
             typography_cli::edit(op, id, flags)?
         }
@@ -3801,6 +3869,10 @@ fn run() -> Result<Option<Value>> {
         (arrange_cli::option_start(&input)..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
+    } else if op == "remove-font" {
+        (2..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
     } else if op == "export-chart" {
         (3..input.len())
             .step_by(2)
@@ -3864,6 +3936,10 @@ fn run() -> Result<Option<Value>> {
             | "add-text"
             | "text-on-path"
             | "set-text"
+            | "add-font"
+            | "add-font-collection"
+            | "set-font-collection"
+            | "remove-font-collection"
             | "set-motion-path"
             | "clear-motion-path"
             | "set-texture"
@@ -3951,6 +4027,7 @@ fn run() -> Result<Option<Value>> {
                 | "read-chart"
                 | "read-table"
                 | "read-pivot"
+                | "font-collections"
                 | "export-chart"
                 | "preview-outline"
                 | "preview"
@@ -4047,6 +4124,7 @@ fn run() -> Result<Option<Value>> {
                 }
                 "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
                 "slides" => docs_cli::slides(&snapshot, args).map(Some),
+                "font-collections" => fonts_cli::collections(&snapshot, args).map(Some),
                 "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),
                 "read-table" => docs_cli::table::read(&snapshot, args).map(Some),
                 "read-chart" => docs_cli::chart::read(&snapshot, args).map(Some),

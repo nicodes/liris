@@ -9809,3 +9809,88 @@ fn studio_variable_font_preview_and_edits_match_the_cli() {
         .assert_status(200);
     assert_eq!(state()["layers"][0]["typography"], layer["typography"]);
 }
+
+#[test]
+fn studio_font_collections_use_shared_apply_for_project_fonts_and_history() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let font = STANDARD.encode(support::synthetic_font::synthetic_variable_ttf());
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_font_collection","id":"posters","name":"Posters"},
+                {"op":"add_font","collection":"posters","font_data":font}
+            ]}),
+        )
+        .assert_status(200);
+    let state = || studio.get("/state").json();
+    let saved = state();
+    let collection = &saved["font_collections"][0];
+    let face = &collection["fonts"][0];
+    let id = face["font"].as_str().unwrap();
+    assert_eq!(collection["color"], "#4776cf");
+    assert_eq!(face["available_axes"][0]["tag"], "wdth");
+    assert!(!saved.to_string().contains(&font));
+    let cli = workspace
+        .liris()
+        .args([
+            "canvas",
+            "font-collections",
+            "main.json",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let listed: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(listed["font_collections"], saved["font_collections"]);
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"set_font_collection","id":"posters","name":"stale"}
+            ]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_font_collection","id":"posters","name":"rolled back"},
+                {"op":"add_font","collection":"posters","font":id,"font_data":font}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(state(), saved);
+    studio.post("/apply",json!({"revision":1,"changes":[
+        {"op":"add_text","id":"heading","font":id,"text":"AB","x":4,"y":3,"axes":{"wdth":150}},
+        {"op":"remove_font_collection","id":"posters"}
+    ]})).assert_status(200);
+    let changed = state();
+    assert_eq!(changed["layers"][0]["typography"]["font"], id);
+    assert_eq!(
+        changed["layers"][0]["typography"]["axes"]["wdth"].as_f64(),
+        Some(150.0)
+    );
+    assert!(
+        changed
+            .get("font_collections")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+    );
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    let restored = state();
+    assert_eq!(restored["font_collections"], saved["font_collections"]);
+    assert!(restored["layers"].as_array().unwrap().is_empty());
+}

@@ -308,3 +308,80 @@ fn read_bounded(file: File, limit: usize) -> io::Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+
+pub(crate) fn collection_help() -> Value {
+    json!({
+        "scope":"Collections share embedded project fonts across Draw and Canvas. They work before a project has text. Variable axes remain per layer. Choose fonts you have permission to embed.",
+        "limits":{
+            "maximum_collections":liris::FONT_MAX_COLLECTIONS,
+            "maximum_name_characters":liris::FONT_COLLECTION_MAX_NAME_CHARS,
+            "maximum_font_bytes":liris::FONT_IMPORT_MAX_BYTES,
+            "maximum_project_faces":liris::FONT_MAX_PROJECT_FACES,
+            "maximum_project_font_bytes":liris::FONT_MAX_PROJECT_BYTES
+        },
+        "default_color":liris::FONT_COLLECTION_DEFAULT_COLOR,
+        "color":"Six-digit RGB hex",
+        "font_sources":{
+            "font_data":"standard padded base64 for a new font; CLI --font-file PATH|-",
+            "font":"lowercase SHA-256 identity for an existing embedded font; CLI --font SHA256"
+        },
+        "removal":"Removing membership or a collection preserves fonts that remain in use by a layer or another collection.",
+        "batch_examples":{
+            "add-font-collection":{"op":"add_font_collection","id":"posters","name":"Posters","color":"#4776cf"},
+            "set-font-collection":{"op":"set_font_collection","id":"posters","name":"Display type"},
+            "remove-font-collection":{"op":"remove_font_collection","id":"posters"},
+            "add-font":{"op":"add_font","collection":"posters","font":"EXISTING_FONT_SHA256"},
+            "remove-font":{"op":"remove_font","collection":"posters","font":"EXISTING_FONT_SHA256"}
+        },
+        "listing":{"revision":"integer","font_collections":[
+            {"id":"collection-id","name":"display name","color":"#rrggbb","fonts":[
+                {"font":"sha256","family":"name","style":"name","available_axes":[{"tag":"axis","min":0,"default":0,"max":1}]}
+            ]}
+        ]}
+    })
+}
+
+pub(crate) fn collection_change(verb: &str, args: &[String]) -> Result<Value> {
+    match (verb, args) {
+        ("remove-font-collection", [id]) => Ok(json!({"id":id})),
+        ("remove-font", [collection, font]) => Ok(json!({"collection":collection,"font":font})),
+        ("add-font", [collection, flag, value]) => match flag.as_str() {
+            "--font" => Ok(json!({"collection":collection,"font":value})),
+            "--font-file" => Ok(json!({
+                "collection":collection,
+                "font_data":crate::typography_cli::embedded_font_data(value)?
+            })),
+            _ => Err("Choose exactly one of --font-file or --font".into()),
+        },
+        ("add-font-collection" | "set-font-collection", [id, flags @ ..])
+            if !flags.is_empty() && flags.len().is_multiple_of(2) =>
+        {
+            let mut fields = json!({"id":id});
+            for pair in flags.chunks_exact(2) {
+                let field = match pair[0].as_str() {
+                    "--name" => "name",
+                    "--color" => "color",
+                    flag => return Err(format!("Unknown font collection option {flag}")),
+                };
+                if fields.get(field).is_some() {
+                    return Err(format!("Repeated option {}", pair[0]));
+                }
+                fields[field] = json!(pair[1]);
+            }
+            if verb == "add-font-collection" && fields.get("name").is_none() {
+                return Err("add-font-collection requires --name".into());
+            }
+            Ok(fields)
+        }
+        _ => Err(format!("Invalid arguments. Run liris canvas {verb} --help")),
+    }
+}
+
+pub(crate) fn collections(snapshot: &liris::Snapshot, args: &[String]) -> Result<Value> {
+    if !args.is_empty() {
+        return Err("Expected liris canvas font-collections PROJECT".into());
+    }
+    Ok(
+        json!({"revision":snapshot.revision,"font_collections":snapshot.document.font_collections()}),
+    )
+}

@@ -120,12 +120,14 @@ use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use timeline::VideoAudioRange;
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
 use typography::{
-    AddText, FontPool, FontRecord, LayoutValidation, SetText, TextOnPath, Typography,
+    AddFont, AddFontCollection, AddText, FontCollection, FontPool, FontRecord, LayoutValidation,
+    SetFontCollection, SetText, TextOnPath, Typography,
 };
 pub use typography::{
-    FONT_DEFAULT_SAMPLE, FONT_IMPORT_MAX_BYTES, FONT_MAX_BYTES, FONT_MAX_VARIATION_AXES,
-    FONT_SAMPLE_MAX_CHARS, FontAxes, inspect_font, preview_font, preview_font_with_axes,
-    validate_font_sample,
+    FONT_COLLECTION_DEFAULT_COLOR, FONT_COLLECTION_MAX_NAME_CHARS, FONT_DEFAULT_SAMPLE,
+    FONT_IMPORT_MAX_BYTES, FONT_MAX_BYTES, FONT_MAX_COLLECTIONS, FONT_MAX_PROJECT_BYTES,
+    FONT_MAX_PROJECT_FACES, FONT_MAX_VARIATION_AXES, FONT_SAMPLE_MAX_CHARS, FontAxes, inspect_font,
+    preview_font, preview_font_with_axes, validate_font_sample,
 };
 
 #[derive(Clone, Debug, Deserialize)]
@@ -150,6 +152,7 @@ pub struct Document {
     sculpt: Option<Sculpt>,
     mesh_assets: MeshPool,
     font_assets: FontPool,
+    font_collections: Vec<FontCollection>,
 }
 
 #[derive(Deserialize)]
@@ -189,6 +192,8 @@ struct DocumentData {
     mesh_assets: Vec<MeshRecord>,
     #[serde(default)]
     font_assets: Vec<FontRecord>,
+    #[serde(default, deserialize_with = "typography::deserialize_collections")]
+    font_collections: Vec<FontCollection>,
 }
 
 impl TryFrom<DocumentData> for Document {
@@ -231,7 +236,7 @@ impl DocumentData {
         let mesh_assets = mesh_assets.referenced_by(data.sculpt.as_ref())?;
         mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
         sculpt::texture::validate_composites(data.sculpt.as_ref(), &assets)?;
-        let font_assets = font_assets.referenced_by(&data.layers)?;
+        let font_assets = font_assets.referenced_by(&data.layers, &data.font_collections)?;
         typography.validate(&mut data.layers, &font_assets)?;
         let mut document = Document {
             width: data.width,
@@ -253,6 +258,7 @@ impl DocumentData {
             sculpt: data.sculpt,
             mesh_assets,
             font_assets,
+            font_collections: data.font_collections,
         };
         document.normalize_loaded_audio_links()?;
         document.validate()?;
@@ -299,6 +305,8 @@ struct DocumentView<'a> {
     mesh_assets: Option<&'a MeshPool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     font_assets: Option<&'a FontPool>,
+    #[serde(skip_serializing_if = "<[FontCollection]>::is_empty")]
+    font_collections: &'a [FontCollection],
 }
 
 impl Serialize for Document {
@@ -422,6 +430,16 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    AddFontCollection(AddFontCollection),
+    SetFontCollection(SetFontCollection),
+    RemoveFontCollection {
+        id: String,
+    },
+    AddFont(AddFont),
+    RemoveFont {
+        collection: String,
+        font: String,
+    },
     AddText(AddText),
     SetText(SetText),
     TextOnPath(TextOnPath),
@@ -1063,7 +1081,12 @@ impl Change {
             | Self::ClearInteraction { id, .. }
             | Self::BindColor { id, .. }
             | Self::UnbindColor { id, .. } => Some(id),
-            Self::AddText(_)
+            Self::AddFontCollection(_)
+            | Self::SetFontCollection(_)
+            | Self::RemoveFontCollection { .. }
+            | Self::AddFont(_)
+            | Self::RemoveFont { .. }
+            | Self::AddText(_)
             | Self::AddRaster(_)
             | Self::SetFrame(_)
             | Self::ClearFrame { .. }
@@ -1202,6 +1225,7 @@ impl Document {
             sculpt: None,
             mesh_assets: Vec::new(),
             font_assets: Vec::new(),
+            font_collections: Vec::new(),
         })
     }
 
@@ -1310,7 +1334,9 @@ impl Document {
             .mesh_assets
             .referenced_by(candidate.sculpt.as_ref())?;
         candidate.validate_typography_budget()?;
-        candidate.font_assets = candidate.font_assets.referenced_by(&candidate.layers)?;
+        candidate.font_assets = candidate
+            .font_assets
+            .referenced_by(&candidate.layers, &candidate.font_collections)?;
         if !candidate.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }
@@ -1351,12 +1377,16 @@ impl Document {
                 .then_some(&self.mesh_assets),
             font_assets: (include_assets && !self.font_assets.is_empty())
                 .then_some(&self.font_assets),
+            font_collections: &self.font_collections,
         }
     }
 
     pub fn inspect(&self) -> Value {
         let mut state =
             serde_json::to_value(self.view(false)).expect("valid documents are JSON serializable");
+        if !self.font_collections.is_empty() {
+            state["font_collections"] = self.font_collections();
+        }
         if let Some(tiles) = self.sculpt.as_ref().and_then(Sculpt::material_tiles) {
             state["sculpt"]["material_tiles"] =
                 serde_json::to_value(tiles).expect("Sculpt tiles are JSON serializable");
@@ -1469,6 +1499,13 @@ impl Document {
         grid_recalculations: &mut usize,
     ) -> Result<(), String> {
         match change {
+            Change::AddFontCollection(args) => self.add_font_collection(args)?,
+            Change::SetFontCollection(args) => self.set_font_collection(args)?,
+            Change::RemoveFontCollection { id } => self.remove_font_collection(&id)?,
+            Change::AddFont(args) => self.add_collection_font(args)?,
+            Change::RemoveFont { collection, font } => {
+                self.remove_collection_font(&collection, &font)?
+            }
             Change::AddText(args) => self.add_text(args, text_work)?,
             Change::SetText(args) => self.set_text(args, text_work)?,
             Change::TextOnPath(args) => self.text_on_path(args, text_work)?,
@@ -2122,7 +2159,8 @@ impl Document {
         self.audio_assets.referenced_by(self.audio.as_ref())?;
         self.mesh_assets.referenced_by(self.sculpt.as_ref())?;
         self.validate_typography_budget()?;
-        self.font_assets.referenced_by(&self.layers)?;
+        self.font_assets
+            .referenced_by(&self.layers, &self.font_collections)?;
         self.assets
             .referenced_by(&self.layers, self.sculpt.as_ref())?;
         if !self.assets.within_limits() {

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d0c25a5cb9be04df76b1d0345a85f5023fe862165c9042da79ab8e50932aa23e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3b2948e902f1ae87555f63375636d469ced9514f78fe26f31a0e23a6922a27ac -->
 
 # Liris
 
@@ -76,13 +76,13 @@ The position is the top-left of the logical text box. Size is in pixels (0.1 to 
 
 Keep the Liris project for editable text. The layer uses vector outlines in `d` and stores the text and settings in `typography`. Use `set-text` to revise the lettering and `set` to change its fill, stroke or dimensions. **Outline text** converts it to an ordinary path for node editing. Undo restores the text layer. SVG exports the shapes of the letters. Opening the exported SVG gives you paths.
 
-Text can contain up to 1,024 Unicode characters and 64 lines with at least one visible glyph. Each font file may use up to 4 MiB. Up to 32 fonts can use a combined 16 MiB including history, subject to the project size limit. Complex outlines may reach the layout limit sooner. Font collections and CFF or CFF2 outlines are unsupported.
+Text can contain up to 1,024 Unicode characters and 64 lines with at least one visible glyph. Each font file may use up to 4 MiB. Up to 32 fonts can use a combined 16 MiB including history, subject to the project size limit. Complex outlines may reach the layout limit sooner. TrueType collection files (.ttc) and CFF or CFF2 outlines are unsupported.
 
 ### Compare local fonts
 
 Choose **Browse local fonts** in the Canvas or Draw text editor. Pick files or, if your browser supports it, a folder. Filter by family or style and select up to two faces. Enter comparison text and open **Sample glyphs** to check individual characters. **Use font** fills the text draft. Save the draft to embed the chosen font. Browsing leaves the project unchanged. The catalog lasts until you reload or leave the page.
 
-The Canvas font commands work without a project. Try them in a folder containing `lettering.ttf`.
+You can scan, inspect and preview local fonts without a project. Try them in a folder containing `lettering.ttf`.
 
 ```sh
 liris canvas scan-fonts . --sample 'Liris 123'
@@ -94,7 +94,23 @@ liris canvas preview-font lettering.ttf comparison.svg --sample 'Liris 123'
 
 `inspect-font` reports the SHA-256 ID, names, weight, width class, italic flag, units per em, glyph count and variable axes. The `usable` and `reason` fields describe editable text support. Each distinct sample character has a nominal glyph ID or `null` if unavailable. Actual text shaping can combine characters. The sample defaults to `Liris 123` and accepts 1–128 Unicode characters without control characters.
 
-`preview-font` writes a new SVG with outlined text. Supply a supported font and a sample with visible glyphs. Use `-` for font input on either single-file command or for SVG output on `preview-font`. To embed a font for the first time, pass `--font-file` to `add-text` or `set-text`. After embedding you can reuse its ID with `--font` in the same project.
+`preview-font` writes a new SVG with outlined text. Supply a supported font and a sample with visible glyphs. Use `-` for font input on either single-file command or for SVG output on `preview-font`. To embed a font for the first time, pass `--font-file` to `add-font`, `add-text`, `set-text` or `text-on-path`. After embedding you can reuse its ID with `--font` in the same project.
+
+### Save fonts with a project
+
+In Canvas or Draw, click the project name and choose **Project fonts**. Give a collection a name and color, save it, then add a supported font file or choose a font already in the project. The font is available in both text editors even before you create a text layer. You can reopen the project without access to the original font file. Only add fonts you have permission to embed.
+
+```sh
+liris canvas new posters.json --width 960 --height 540
+liris canvas add-font-collection posters.json posters --name Posters --color '#376350'
+liris canvas add-font posters.json posters --font-file lettering.ttf
+liris canvas set-font-collection posters.json posters --name 'Poster titles'
+liris canvas font-collections posters.json
+```
+
+Each entry in `font_collections` lists its `id`, `name`, `color` and `fonts`. Copy a face’s `font` ID to use it with `--font` on a text command or to add it to another collection. You can also pass `--font-file -` to read a file from standard input. Variable font settings belong to each text layer.
+
+A project can have up to 32 collections. Each name can contain up to 80 characters. A face shared by several collections and layers uses one copy of the file. Use `liris canvas remove-font PROJECT COLLECTION FONT_ID` to remove one membership or `liris canvas remove-font-collection PROJECT COLLECTION` to remove a collection. Text layers and other collections keep their fonts. Undo history can still contain an embedded font after the last use is removed.
 
 ### Adjust a variable font
 

@@ -147,9 +147,13 @@ pub(super) fn edit(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
         }
     }
     if let Some(path) = font_path {
-        fields["font_data"] = json!(STANDARD.encode(read_font(path)?));
+        fields["font_data"] = json!(embedded_font_data(path)?);
     }
     Ok(fields)
+}
+
+pub(crate) fn embedded_font_data(path: &str) -> Result<String> {
+    Ok(STANDARD.encode(read_font(path)?))
 }
 
 fn read_font(path: &str) -> Result<Vec<u8>> {

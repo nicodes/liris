@@ -2385,3 +2385,31 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   .font-browser-axes .font-axis-row{grid-template-columns:minmax(0,1fr);gap:1px}
   .font-browser-axes .font-axis-row input[type=number]{width:48%;max-width:55px}
 }
+
+#font-collections-dialog{width:min(490px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:15px}
+#font-collections-dialog[open]{display:flex;flex-direction:column;gap:9px;overflow:hidden}
+.font-collection-header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.font-collection-header h2{display:flex;align-items:center;gap:7px;font-size:18px;margin:0}
+.font-collection-header h2:before{content:"";width:9px;height:9px;border-radius:50%;background:var(--collection-tint,#4776cf);box-shadow:0 0 0 1px #fff5}
+#font-collections-dialog p{font-size:12px;line-height:1.4;margin:0;overflow-wrap:anywhere}
+#font-collections-dialog button{min-height:33px;padding:4px 8px;font-size:12px}
+#font-collections-dialog label{display:grid;gap:4px;min-width:0;font-size:12px;color:var(--muted)}
+#font-collections-dialog :is(input:not([type=file]),select){width:100%;min-width:0;height:34px;padding:5px 7px;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:6px;font:inherit}
+#font-collections-dialog input[type=color]{padding:3px;cursor:pointer}
+.font-collection-picker,.font-collection-existing,.font-collection-settings{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
+.font-collection-settings{grid-template-columns:minmax(0,1fr) 58px}
+.font-collection-body{min-height:0;overflow:auto;scrollbar-width:thin}
+.font-collection-actions,.font-collection-add{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+#font-collection-form .font-collection-actions{margin-top:8px}
+#font-collection-faces{margin-top:13px;padding-top:10px;border-top:1px solid var(--line)}
+#font-collection-faces h3{font-size:13px;margin:0}
+#font-collection-members{display:grid;gap:4px;list-style:none;margin:6px 0 9px;padding:0}
+#font-collection-members li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 7px;border-radius:6px;background:#25242f;min-width:0;font-size:12px}
+#font-collection-members li span{min-width:0;overflow-wrap:anywhere}
+#font-collection-members li small{display:block;margin-top:2px;color:var(--muted);font-size:11px}
+#font-collection-faces p{margin:6px 0}
+#font-collection-filename{font-size:11px;overflow-wrap:anywhere;min-width:0}
+@media(max-width:360px){
+  #font-collections-dialog{padding:11px}
+  .font-collection-picker,.font-collection-existing{gap:5px}
+}

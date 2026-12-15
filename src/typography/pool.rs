@@ -12,8 +12,10 @@ use super::{
     variations::{self, Axis},
 };
 
-const MAX_FONTS: usize = 32;
-const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum distinct fonts in the shared project asset store.
+pub const FONT_MAX_PROJECT_FACES: usize = 32;
+/// Maximum decoded font bytes in the shared project asset store.
+pub const FONT_MAX_PROJECT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct EmbeddedFont {
@@ -213,7 +215,7 @@ impl FontPool {
     }
 
     pub(crate) fn from_records(records: Vec<FontRecord>) -> Result<Self, String> {
-        if records.len() > MAX_FONTS {
+        if records.len() > FONT_MAX_PROJECT_FACES {
             return Err("embedded font count exceeds the project limit".into());
         }
         let mut pool = Self::default();
@@ -221,7 +223,9 @@ impl FontPool {
         for FontRecord { asset, font } in records {
             let bytes = decode(&font)?;
             total += bytes.len();
-            if total > MAX_FONT_BYTES || asset != fingerprint(&bytes) || pool.0.contains_key(&asset)
+            if total > FONT_MAX_PROJECT_BYTES
+                || asset != fingerprint(&bytes)
+                || pool.0.contains_key(&asset)
             {
                 return Err("invalid, duplicate or excessive embedded font asset".into());
             }
@@ -236,7 +240,12 @@ impl FontPool {
             .ok_or_else(|| format!("unknown embedded font {asset:?}"))
     }
 
-    pub(crate) fn referenced_by(&self, layers: &[Layer]) -> Result<Self, String> {
+    pub(crate) fn referenced_by(
+        &self,
+        layers: &[Layer],
+        collections: &[super::FontCollection],
+    ) -> Result<Self, String> {
+        super::collections::validate(collections)?;
         let mut pool = Self::default();
         for typography in layers.iter().filter_map(|layer| layer.typography.as_ref()) {
             let font = self.get(&typography.font)?;
@@ -245,6 +254,11 @@ impl FontPool {
             }
             if !pool.0.contains_key(&typography.font) {
                 pool.0.insert(typography.font.clone(), font.clone());
+            }
+        }
+        for asset in collections.iter().flat_map(|collection| &collection.fonts) {
+            if !pool.0.contains_key(asset) {
+                pool.0.insert(asset.clone(), self.get(asset)?.clone());
             }
         }
         if !pool.within_limits() {
@@ -260,8 +274,8 @@ impl FontPool {
     }
 
     pub(crate) fn within_limits(&self) -> bool {
-        self.0.len() <= MAX_FONTS
-            && self.0.values().map(|font| font.bytes.len()).sum::<usize>() <= MAX_FONT_BYTES
+        self.0.len() <= FONT_MAX_PROJECT_FACES
+            && self.0.values().map(|font| font.bytes.len()).sum::<usize>() <= FONT_MAX_PROJECT_BYTES
     }
 
     pub(crate) fn is_empty(&self) -> bool {

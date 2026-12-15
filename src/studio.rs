@@ -414,6 +414,11 @@ pub(super) fn help() -> Value {
         "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N",
         "scope":crate::audio::sequence_help()
     });
+    help["font_collections"] = json!({
+        "edit":"POST [PROJECT_PREFIX]/apply",
+        "state":"GET [PROJECT_PREFIX]/state",
+        "scope":crate::fonts_cli::collection_help()
+    });
     help["font_tools"] = json!({
         "inspect":"POST /inspect-font",
         "preview":"POST /preview-font.svg",
