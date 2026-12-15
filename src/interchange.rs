@@ -147,7 +147,9 @@ impl Document {
         let mut full = Self::new(raster.width, raster.height)?;
         full.set_timeline(Timeline { frames, ..timeline })?;
         full.append(layer)?;
-        full.assets = self.assets.referenced_by(&full.layers, None)?;
+        full.assets = self
+            .assets
+            .referenced_by(&full.layers, None, &full.photo_library)?;
         Ok(full)
     }
 }

@@ -10079,3 +10079,111 @@ fn studio_track_lock_flags_guard_preview_and_shared_edits() {
     assert_eq!(state()["tracks"], locked["tracks"]);
     assert_eq!(state()["layers"][0]["track_locked"], true);
 }
+
+#[test]
+fn studio_photo_queries_share_native_filters_and_asset_placement() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let first = STANDARD.encode(support::photo_png([200, 60, 100, 255]));
+    let second = STANDARD.encode(support::photo_png([25, 40, 180, 255]));
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"add_photo","id":"first","name":"Été.png","image_data":first},
+        {"op":"add_photo","id":"second","name":"Snow.png","image_data":second},
+        {"op":"set_photo","id":"first","rating":4,"flag":"pick","label":"red"},
+        {"op":"add_album","id":"shoot","name":"Shoot"},
+        {"op":"include_photo","album":"shoot","id":"first"},
+        {"op":"save_filter","id":"best","name":"Best","query":{"album":"shoot","rating":4,"flag":"pick","search":"ÉTÉ"}}
+    ]})).assert_status(200);
+    let state = || studio.get("/state").json();
+    let initial = state();
+    assert!(initial["layers"].as_array().unwrap().is_empty());
+    let catalog = &initial["photo_library"];
+    assert_eq!(catalog["photos"].as_array().unwrap().len(), 2);
+    assert!(!initial.to_string().contains(&first));
+    let filtered = studio.post("/photos", json!({"revision":1,"filter":"best"}));
+    filtered.assert_status(200);
+    let filtered = filtered.json();
+    assert_eq!(filtered["photos"], json!([catalog["photos"][0]]));
+    let equivalent = studio.post(
+        "/photos",
+        json!({"revision":1,"query":{"search":"été","album":"shoot","rating":4,"flag":"pick"}}),
+    );
+    equivalent.assert_status(200);
+    assert_eq!(equivalent.json(), filtered);
+
+    let cli = workspace
+        .liris()
+        .args([
+            "photo",
+            "photos",
+            "main.json",
+            "--filter",
+            "best",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap(),
+        filtered
+    );
+    let asset = catalog["photos"][0]["asset"].as_str().unwrap();
+    let original = studio.get(&format!("/assets/{asset}.png"));
+    original.assert_status(200);
+    assert!(original.body.starts_with(b"\x89PNG"));
+
+    for malformed in [
+        json!({"revision":1,"query":null}),
+        json!({"revision":1,"filter":null}),
+        json!({"revision":1,"query":{},"filter":"best"}),
+        json!({"revision":1,"query":{"search":"x","unknown":true}}),
+        json!({"revision":1,"query":{"rating_op":"invalid"}}),
+    ] {
+        studio.post("/photos", malformed).assert_status(400);
+    }
+    studio
+        .post("/photos", json!({"revision":0,"query":{}}))
+        .assert_status(409);
+    studio
+        .post("/photos", json!({"revision":1,"filter":"unknown"}))
+        .assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"place_photo","id":"first","layer":"copy"},
+                {"op":"remove_album","id":"shoot"}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(state(), initial);
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"place_photo","id":"first","layer":"copy"},
+                {"op":"remove_photo","id":"first"}
+            ]}),
+        )
+        .assert_status(200);
+    let changed = state();
+    assert_eq!(changed["layers"][0]["raster"]["asset"], asset);
+    assert_eq!(changed["photo_library"]["albums"][0]["photos"], json!([]));
+    assert_eq!(
+        studio.get(&format!("/assets/{asset}.png")).body,
+        original.body
+    );
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(state()["photo_library"], initial["photo_library"]);
+}

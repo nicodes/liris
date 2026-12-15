@@ -103,8 +103,9 @@ use raster::{
     SampleMode, Stroke,
 };
 pub use raster::{
-    JPEG_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES,
-    SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
+    JPEG_IMPORT_MAX_BYTES, PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS, PHOTO_MAX_FILTERS,
+    PHOTO_MAX_NAME_CHARS, PHOTO_MAX_PHOTOS, PNG_IMPORT_MAX_BYTES, PhotoQuery, SEQUENCE_MAX_BYTES,
+    SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
 };
 pub use sculpt::{
     GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
@@ -155,6 +156,7 @@ pub struct Document {
     mesh_assets: MeshPool,
     font_assets: FontPool,
     font_collections: Vec<FontCollection>,
+    photo_library: raster::PhotoLibrary,
 }
 
 #[derive(Deserialize)]
@@ -198,6 +200,8 @@ struct DocumentData {
     font_assets: Vec<FontRecord>,
     #[serde(default, deserialize_with = "typography::deserialize_collections")]
     font_collections: Vec<FontCollection>,
+    #[serde(default)]
+    photo_library: raster::PhotoLibrary,
 }
 
 impl TryFrom<DocumentData> for Document {
@@ -235,7 +239,8 @@ impl DocumentData {
             return Err("project snapshots must use the shared asset stores".into());
         }
         let mut data = self;
-        let assets = assets.referenced_by(&data.layers, data.sculpt.as_ref())?;
+        let assets =
+            assets.referenced_by(&data.layers, data.sculpt.as_ref(), &data.photo_library)?;
         let audio_assets = audio_assets.referenced_by(data.audio.as_ref())?;
         let mesh_assets = mesh_assets.referenced_by(data.sculpt.as_ref())?;
         mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
@@ -264,6 +269,7 @@ impl DocumentData {
             mesh_assets,
             font_assets,
             font_collections: data.font_collections,
+            photo_library: data.photo_library,
         };
         document.normalize_loaded_audio_links()?;
         document.refresh_track_locks();
@@ -315,6 +321,8 @@ struct DocumentView<'a> {
     font_assets: Option<&'a FontPool>,
     #[serde(skip_serializing_if = "<[FontCollection]>::is_empty")]
     font_collections: &'a [FontCollection],
+    #[serde(skip_serializing_if = "raster::PhotoLibrary::is_empty")]
+    photo_library: &'a raster::PhotoLibrary,
 }
 
 impl Serialize for Document {
@@ -905,6 +913,35 @@ enum Change {
     Clone(CloneStroke),
     Heal(CloneStroke),
     Repair(RepairStroke),
+    AddPhoto(raster::AddPhoto),
+    SetPhoto(raster::SetPhoto),
+    RemovePhoto {
+        id: String,
+    },
+    PlacePhoto(raster::PlacePhoto),
+    AddAlbum {
+        id: String,
+        name: String,
+    },
+    SetAlbum {
+        id: String,
+        name: String,
+    },
+    RemoveAlbum {
+        id: String,
+    },
+    IncludePhoto {
+        album: String,
+        id: String,
+    },
+    ExcludePhoto {
+        album: String,
+        id: String,
+    },
+    SaveFilter(raster::SavePhotoFilter),
+    RemoveFilter {
+        id: String,
+    },
     AddRaster(BlankRaster),
     AddMask {
         id: String,
@@ -1107,6 +1144,17 @@ impl Change {
             | Self::AddFont(_)
             | Self::RemoveFont { .. }
             | Self::AddText(_)
+            | Self::AddPhoto(_)
+            | Self::SetPhoto(_)
+            | Self::RemovePhoto { .. }
+            | Self::PlacePhoto(_)
+            | Self::AddAlbum { .. }
+            | Self::SetAlbum { .. }
+            | Self::RemoveAlbum { .. }
+            | Self::IncludePhoto { .. }
+            | Self::ExcludePhoto { .. }
+            | Self::SaveFilter(_)
+            | Self::RemoveFilter { .. }
             | Self::AddRaster(_)
             | Self::SetFrame(_)
             | Self::ClearFrame { .. }
@@ -1252,6 +1300,7 @@ impl Document {
             mesh_assets: Vec::new(),
             font_assets: Vec::new(),
             font_collections: Vec::new(),
+            photo_library: raster::PhotoLibrary::default(),
         })
     }
 
@@ -1272,6 +1321,7 @@ impl Document {
     ) -> Result<Self, String> {
         let mut candidate = self.clone();
         let mut processed_pixels = 0;
+        let mut photo_work = raster::PhotoImportWork::default();
         let mut text_work = 0;
         let mut format_work = 0;
         let mut grid_recalculations = 0;
@@ -1353,6 +1403,7 @@ impl Document {
                 candidate.apply(
                     change,
                     &mut processed_pixels,
+                    &mut photo_work,
                     &mut text_work,
                     &mut format_work,
                     &mut grid_recalculations,
@@ -1381,9 +1432,11 @@ impl Document {
             docs.validate()?;
             docs.calculate_grid()?;
         }
-        candidate.assets = candidate
-            .assets
-            .referenced_by(&candidate.layers, candidate.sculpt.as_ref())?;
+        candidate.assets = candidate.assets.referenced_by(
+            &candidate.layers,
+            candidate.sculpt.as_ref(),
+            &candidate.photo_library,
+        )?;
         candidate.audio_assets = candidate
             .audio_assets
             .referenced_by(candidate.audio.as_ref())?;
@@ -1436,6 +1489,7 @@ impl Document {
             font_assets: (include_assets && !self.font_assets.is_empty())
                 .then_some(&self.font_assets),
             font_collections: &self.font_collections,
+            photo_library: &self.photo_library,
         }
     }
 
@@ -1561,6 +1615,7 @@ impl Document {
         &mut self,
         change: Change,
         processed_pixels: &mut u64,
+        photo_work: &mut raster::PhotoImportWork,
         text_work: &mut usize,
         format_work: &mut usize,
         grid_recalculations: &mut usize,
@@ -2076,6 +2131,17 @@ impl Document {
             } => self.set_raster_mask(&id, enabled, density, feather)?,
             Change::RemoveMask { id } => self.remove_raster_mask(&id)?,
             Change::ApplyMask { id } => self.apply_raster_mask(&id, processed_pixels)?,
+            Change::AddPhoto(args) => self.add_photo(args, photo_work, processed_pixels)?,
+            Change::SetPhoto(args) => self.set_photo(args)?,
+            Change::RemovePhoto { id } => self.remove_photo(&id)?,
+            Change::PlacePhoto(args) => self.place_photo(args)?,
+            Change::AddAlbum { id, name } => self.add_photo_album(id, name)?,
+            Change::SetAlbum { id, name } => self.set_photo_album(&id, name)?,
+            Change::RemoveAlbum { id } => self.remove_photo_album(&id)?,
+            Change::IncludePhoto { album, id } => self.set_photo_membership(&album, &id, true)?,
+            Change::ExcludePhoto { album, id } => self.set_photo_membership(&album, &id, false)?,
+            Change::SaveFilter(args) => self.save_photo_filter(args)?,
+            Change::RemoveFilter { id } => self.remove_photo_filter(&id)?,
             Change::AddRaster(options) => self.add_blank_raster(options, processed_pixels)?,
             Change::Adjust { id, adjustment } => {
                 self.adjust_raster(&id, adjustment, processed_pixels)?
@@ -2242,7 +2308,7 @@ impl Document {
         self.font_assets
             .referenced_by(&self.layers, &self.font_collections)?;
         self.assets
-            .referenced_by(&self.layers, self.sculpt.as_ref())?;
+            .referenced_by(&self.layers, self.sculpt.as_ref(), &self.photo_library)?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }

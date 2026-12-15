@@ -1,3 +1,5 @@
+pub(crate) mod library;
+
 use std::{
     fs::File,
     io::{self, Read},
@@ -16,6 +18,19 @@ pub(super) const VERBS: &[&str] = &[
     "new",
     "import",
     "place",
+    "photos",
+    "add-photo",
+    "add-photos",
+    "set-photo",
+    "remove-photo",
+    "place-photo",
+    "add-album",
+    "set-album",
+    "remove-album",
+    "include-photo",
+    "exclude-photo",
+    "save-filter",
+    "remove-filter",
     "add-layer",
     "add-mask",
     "set-mask",

@@ -1,0 +1,989 @@
+use std::collections::HashSet;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::{Value, json};
+
+use crate::{Document, present, valid_layer_id};
+
+use super::{
+    MAX_RASTER_EDIT_PIXELS, Raster, digest, jpeg, normalized_png_checked, valid_digest,
+    validate_dimensions,
+};
+
+pub const PHOTO_MAX_PHOTOS: usize = 128;
+pub const PHOTO_MAX_ALBUMS: usize = 64;
+pub const PHOTO_MAX_FILTERS: usize = 64;
+pub const PHOTO_MAX_NAME_CHARS: usize = 160;
+pub const PHOTO_IMPORT_MAX_BATCH_BYTES: usize = 16 * 1024 * 1024;
+
+const MAX_SEARCH_CHARS: usize = 512;
+
+#[derive(Default)]
+pub(crate) struct PhotoImportWork {
+    source_bytes: usize,
+    jpeg_scan_pixels: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Flag {
+    #[default]
+    None,
+    Pick,
+    Reject,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Label {
+    #[default]
+    None,
+    Red,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum RatingOp {
+    #[default]
+    AtLeast,
+    Exactly,
+    AtMost,
+}
+
+/// A strict conjunction of photo library predicates.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhotoQuery {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    search: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    album: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    rating: Option<u8>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    rating_op: Option<RatingOp>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    flag: Option<Flag>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    label: Option<Label>,
+}
+
+impl PhotoQuery {
+    fn is_empty(&self) -> bool {
+        self.search.is_none()
+            && self.album.is_none()
+            && self.rating.is_none()
+            && self.rating_op.is_none()
+            && self.flag.is_none()
+            && self.label.is_none()
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if let Some(search) = &self.search
+            && (search.len() > MAX_SEARCH_CHARS * 4
+                || search.chars().count() > MAX_SEARCH_CHARS
+                || search.chars().any(char::is_control))
+        {
+            return Err(format!(
+                "photo search must contain at most {MAX_SEARCH_CHARS} characters without controls"
+            ));
+        }
+        if let Some(rating) = self.rating {
+            check_rating(rating)?;
+        }
+        Ok(())
+    }
+
+    fn matches_metadata(&self, photo: &Photo) -> bool {
+        self.flag.is_none_or(|flag| photo.flag == flag)
+            && self.label.is_none_or(|label| photo.label == label)
+            && match self.rating {
+                None | Some(0) => true,
+                Some(rating) => match self.rating_op.unwrap_or_default() {
+                    RatingOp::AtLeast => photo.rating >= rating,
+                    RatingOp::Exactly => photo.rating == rating,
+                    RatingOp::AtMost => photo.rating <= rating,
+                },
+            }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Photo {
+    id: String,
+    name: String,
+    asset: String,
+    width: u32,
+    height: u32,
+    rating: u8,
+    flag: Flag,
+    label: Label,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Album {
+    id: String,
+    name: String,
+    #[serde(deserialize_with = "members")]
+    photos: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedFilter {
+    id: String,
+    name: String,
+    query: PhotoQuery,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PhotoLibrary {
+    #[serde(deserialize_with = "photos")]
+    photos: Vec<Photo>,
+    #[serde(deserialize_with = "albums")]
+    albums: Vec<Album>,
+    #[serde(deserialize_with = "filters")]
+    filters: Vec<SavedFilter>,
+}
+
+fn photos<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Photo>, D::Error> {
+    bounded_list::<D, Photo, PHOTO_MAX_PHOTOS>(d)
+}
+
+fn albums<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Album>, D::Error> {
+    bounded_list::<D, Album, PHOTO_MAX_ALBUMS>(d)
+}
+
+fn filters<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<SavedFilter>, D::Error> {
+    bounded_list::<D, SavedFilter, PHOTO_MAX_FILTERS>(d)
+}
+
+fn members<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    bounded_list::<D, String, PHOTO_MAX_PHOTOS>(d)
+}
+
+fn bounded_list<'de, D: Deserializer<'de>, T: Deserialize<'de>, const MAX: usize>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    struct Bounded<T, const MAX: usize>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>, const MAX: usize> de::Visitor<'de> for Bounded<T, MAX> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "a photo library list with at most {MAX} entries")
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut list = Vec::new();
+            while list.len() < MAX {
+                match seq.next_element()? {
+                    Some(item) => list.push(item),
+                    None => return Ok(list),
+                }
+            }
+            if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                return Err(de::Error::custom("photo library list exceeds its limit"));
+            }
+            Ok(list)
+        }
+    }
+    d.deserialize_seq(Bounded::<T, MAX>(std::marker::PhantomData))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddPhoto {
+    id: String,
+    name: String,
+    image_data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetPhoto {
+    id: String,
+    #[serde(default, deserialize_with = "present")]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    rating: Option<u8>,
+    #[serde(default, deserialize_with = "present")]
+    flag: Option<Flag>,
+    #[serde(default, deserialize_with = "present")]
+    label: Option<Label>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlacePhoto {
+    id: String,
+    layer: String,
+    #[serde(default)]
+    x: f64,
+    #[serde(default)]
+    y: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SavePhotoFilter {
+    id: String,
+    name: String,
+    query: PhotoQuery,
+}
+
+fn check_id(id: &str) -> Result<(), String> {
+    if id.len() > 255 || !valid_layer_id(id) {
+        return Err(format!("invalid photo library ID {id:?}"));
+    }
+    Ok(())
+}
+
+fn check_name(name: &str, photo: bool) -> Result<(), String> {
+    if name.trim().is_empty()
+        || name.len() > PHOTO_MAX_NAME_CHARS * 4
+        || name.chars().count() > PHOTO_MAX_NAME_CHARS
+        || name
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(format!(
+            "photo library display names must contain 1 to {PHOTO_MAX_NAME_CHARS} printable characters"
+        ));
+    }
+    if photo && name.contains(['/', '\\']) {
+        return Err("photo display name cannot contain a path separator".into());
+    }
+    Ok(())
+}
+
+fn check_rating(rating: u8) -> Result<(), String> {
+    if rating > 5 {
+        return Err("photo rating must be between 0 and 5".into());
+    }
+    Ok(())
+}
+
+fn check_new<T>(
+    list: &[T],
+    kind: &str,
+    id: &str,
+    name: &str,
+    limit: usize,
+    identify: impl Fn(&T) -> &str,
+) -> Result<(), String> {
+    check_id(id)?;
+    check_name(name, kind == "photo")?;
+    if list.len() >= limit {
+        return Err(format!("photo library exceeds the {limit} {kind} limit"));
+    }
+    if list.iter().any(|record| identify(record) == id) {
+        return Err(format!("duplicate {kind} ID {id:?}"));
+    }
+    Ok(())
+}
+
+fn check_records<'a>(
+    records: impl Iterator<Item = (&'a str, &'a str)>,
+    kind: &str,
+) -> Result<HashSet<&'a str>, String> {
+    let mut ids = HashSet::new();
+    for (id, name) in records {
+        check_id(id)?;
+        check_name(name, kind == "photo")?;
+        if !ids.insert(id) {
+            return Err(format!("duplicate {kind} ID {id:?}"));
+        }
+    }
+    Ok(ids)
+}
+
+impl PhotoLibrary {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.photos.is_empty() && self.albums.is_empty() && self.filters.is_empty()
+    }
+
+    pub(super) fn validate(&self) -> Result<(), String> {
+        let photo_ids = check_records(
+            self.photos.iter().map(|p| (p.id.as_str(), p.name.as_str())),
+            "photo",
+        )?;
+        let album_ids = check_records(
+            self.albums.iter().map(|a| (a.id.as_str(), a.name.as_str())),
+            "album",
+        )?;
+        check_records(
+            self.filters
+                .iter()
+                .map(|f| (f.id.as_str(), f.name.as_str())),
+            "filter",
+        )?;
+        for photo in &self.photos {
+            validate_dimensions(photo.width, photo.height)?;
+            check_rating(photo.rating)?;
+            if !valid_digest(&photo.asset) {
+                return Err("invalid photo asset digest".into());
+            }
+        }
+        for album in &self.albums {
+            let mut unique = HashSet::new();
+            if album
+                .photos
+                .iter()
+                .any(|id| !photo_ids.contains(id.as_str()) || !unique.insert(id))
+            {
+                return Err(format!(
+                    "album {:?} has a missing or duplicate photo",
+                    album.id
+                ));
+            }
+        }
+        for filter in &self.filters {
+            filter.query.validate()?;
+            if let Some(album) = &filter.query.album
+                && !album_ids.contains(album.as_str())
+            {
+                return Err(format!(
+                    "saved filter {:?} references missing album {album:?}",
+                    filter.id
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn assets(&self) -> impl Iterator<Item = (&str, u32, u32)> {
+        self.photos
+            .iter()
+            .map(|photo| (photo.asset.as_str(), photo.width, photo.height))
+    }
+
+    fn photo_index(&self, id: &str) -> Result<usize, String> {
+        self.photos
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or_else(|| format!("unknown photo {id:?}"))
+    }
+
+    fn album_index(&self, id: &str) -> Result<usize, String> {
+        self.albums
+            .iter()
+            .position(|a| a.id == id)
+            .ok_or_else(|| format!("unknown photo album {id:?}"))
+    }
+}
+
+impl PhotoImportWork {
+    fn decode(&mut self, image_data: &str) -> Result<Vec<u8>, String> {
+        if image_data.len()
+            > base64::encoded_len(PHOTO_IMPORT_MAX_BATCH_BYTES, true).expect("bounded photo input")
+            || !image_data.len().is_multiple_of(4)
+        {
+            return Err("photo data must be padded base64 within the import byte limit".into());
+        }
+        let padding = image_data
+            .bytes()
+            .rev()
+            .take(2)
+            .take_while(|&b| b == b'=')
+            .count();
+        let bytes = (image_data.len() / 4 * 3)
+            .checked_sub(padding)
+            .ok_or("invalid photo input length")?;
+        let total = self.source_bytes + bytes;
+        if total > PHOTO_IMPORT_MAX_BATCH_BYTES {
+            return Err("photo import batch exceeds 16 MiB of input images".into());
+        }
+        let data = STANDARD
+            .decode(image_data)
+            .map_err(|error| format!("invalid base64 photo input: {error}"))?;
+        self.source_bytes = total;
+        Ok(data)
+    }
+}
+
+impl Document {
+    /// Queries the current photo library with an ad hoc or saved predicate.
+    pub fn photos(&self, query: &PhotoQuery, filter: Option<&str>) -> Result<Value, String> {
+        let library = &self.photo_library;
+        let query = if let Some(id) = filter {
+            if !query.is_empty() {
+                return Err("select a saved photo filter or an ad hoc query".into());
+            }
+            &library
+                .filters
+                .iter()
+                .find(|filter| filter.id == id)
+                .ok_or_else(|| format!("unknown saved photo filter {id:?}"))?
+                .query
+        } else {
+            query
+        };
+        query.validate()?;
+        let members = query
+            .album
+            .as_ref()
+            .map(|id| {
+                library
+                    .album_index(id)
+                    .map(|i| library.albums[i].photos.iter().collect::<HashSet<_>>())
+            })
+            .transpose()?;
+        let search = query.search.as_ref().map(|search| search.to_lowercase());
+        let photos = library
+            .photos
+            .iter()
+            .filter(|photo| {
+                query.matches_metadata(photo)
+                    && members.as_ref().is_none_or(|ids| ids.contains(&photo.id))
+                    && search
+                        .as_ref()
+                        .is_none_or(|search| photo.name.to_lowercase().contains(search))
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({"photos":photos,"albums":library.albums,"filters":library.filters}))
+    }
+
+    pub(crate) fn add_photo(
+        &mut self,
+        args: AddPhoto,
+        work: &mut PhotoImportWork,
+        processed_pixels: &mut u64,
+    ) -> Result<(), String> {
+        let library = &mut self.photo_library;
+        check_new(
+            &library.photos,
+            "photo",
+            &args.id,
+            &args.name,
+            PHOTO_MAX_PHOTOS,
+            |photo| &photo.id,
+        )?;
+        let bytes = work.decode(&args.image_data)?;
+        let mut account = |width, height| {
+            let total = *processed_pixels + u64::from(width) * u64::from(height);
+            if total > MAX_RASTER_EDIT_PIXELS {
+                return Err(format!(
+                    "photo import exceeds the {MAX_RASTER_EDIT_PIXELS} pixel batch limit"
+                ));
+            }
+            *processed_pixels = total;
+            Ok(())
+        };
+        let image = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            normalized_png_checked(&bytes, account)?
+        } else if bytes.starts_with(b"\xff\xd8") {
+            jpeg::normalized_jpeg_checked(&bytes, |width, height, scan_pixels| {
+                let total = work.jpeg_scan_pixels + scan_pixels;
+                if total > jpeg::MAX_SCAN_PIXELS {
+                    return Err("photo import batch exceeds the JPEG scan work limit".into());
+                }
+                work.jpeg_scan_pixels = total;
+                account(width, height)
+            })?
+        } else {
+            return Err("photo library imports require PNG or JPEG image bytes".into());
+        };
+        let asset = digest(&image.png);
+        library.photos.push(Photo {
+            id: args.id,
+            name: args.name,
+            asset: asset.clone(),
+            width: image.width,
+            height: image.height,
+            rating: 0,
+            flag: Flag::None,
+            label: Label::None,
+        });
+        self.assets.insert(asset, image);
+        Ok(())
+    }
+
+    pub(crate) fn set_photo(&mut self, args: SetPhoto) -> Result<(), String> {
+        let library = &mut self.photo_library;
+        let index = library.photo_index(&args.id)?;
+        if args.name.is_none()
+            && args.rating.is_none()
+            && args.flag.is_none()
+            && args.label.is_none()
+        {
+            return Err("set_photo requires a name, rating, flag or label".into());
+        }
+        if let Some(name) = &args.name {
+            check_name(name, true)?;
+        }
+        if let Some(rating) = args.rating {
+            check_rating(rating)?;
+        }
+        let photo = &mut library.photos[index];
+        if let Some(name) = args.name {
+            photo.name = name;
+        }
+        if let Some(rating) = args.rating {
+            photo.rating = rating;
+        }
+        if let Some(flag) = args.flag {
+            photo.flag = flag;
+        }
+        if let Some(label) = args.label {
+            photo.label = label;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_photo(&mut self, id: &str) -> Result<(), String> {
+        let library = &mut self.photo_library;
+        let index = library.photo_index(id)?;
+        library.photos.remove(index);
+        for album in &mut library.albums {
+            album.photos.retain(|member| member != id);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn place_photo(&mut self, args: PlacePhoto) -> Result<(), String> {
+        let photo = &self.photo_library.photos[self.photo_library.photo_index(&args.id)?];
+        let raster = Raster {
+            asset: photo.asset.clone(),
+            width: photo.width,
+            height: photo.height,
+            original: None,
+            mask: None,
+            sequence: None,
+            sampled_frame: None,
+        };
+        if !args.x.is_finite()
+            || !args.y.is_finite()
+            || args.x + f64::from(photo.width) <= args.x
+            || args.y + f64::from(photo.height) <= args.y
+        {
+            return Err("photo placement origin exceeds the coordinate limits".into());
+        }
+        self.append(raster.into_layer(args.layer.clone(), args.x, args.y))?;
+        self.selection = Some(args.layer);
+        Ok(())
+    }
+
+    pub(crate) fn add_photo_album(&mut self, id: String, name: String) -> Result<(), String> {
+        let albums = &mut self.photo_library.albums;
+        check_new(albums, "album", &id, &name, PHOTO_MAX_ALBUMS, |album| {
+            &album.id
+        })?;
+        albums.push(Album {
+            id,
+            name,
+            photos: Vec::new(),
+        });
+        Ok(())
+    }
+
+    pub(crate) fn set_photo_album(&mut self, id: &str, name: String) -> Result<(), String> {
+        check_name(&name, false)?;
+        let index = self.photo_library.album_index(id)?;
+        self.photo_library.albums[index].name = name;
+        Ok(())
+    }
+
+    pub(crate) fn remove_photo_album(&mut self, id: &str) -> Result<(), String> {
+        let library = &mut self.photo_library;
+        let index = library.album_index(id)?;
+        if let Some(filter) = library
+            .filters
+            .iter()
+            .find(|filter| filter.query.album.as_deref() == Some(id))
+        {
+            return Err(format!(
+                "album {id:?} is used by saved filter {:?}; remove the filter first",
+                filter.id
+            ));
+        }
+        library.albums.remove(index);
+        Ok(())
+    }
+
+    pub(crate) fn set_photo_membership(
+        &mut self,
+        album: &str,
+        id: &str,
+        include: bool,
+    ) -> Result<(), String> {
+        let library = &mut self.photo_library;
+        library.photo_index(id)?;
+        let index = library.album_index(album)?;
+        let members = &mut library.albums[index].photos;
+        let existing = members.iter().position(|member| member == id);
+        match (include, existing) {
+            (true, None) => members.push(id.to_owned()),
+            (false, Some(index)) => {
+                members.remove(index);
+            }
+            (true, Some(_)) => {
+                return Err(format!("photo {id:?} already belongs to album {album:?}"));
+            }
+            (false, None) => return Err(format!("photo {id:?} is not in album {album:?}")),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn save_photo_filter(&mut self, args: SavePhotoFilter) -> Result<(), String> {
+        let library = &mut self.photo_library;
+        check_new(
+            &library.filters,
+            "filter",
+            &args.id,
+            &args.name,
+            PHOTO_MAX_FILTERS,
+            |filter| &filter.id,
+        )?;
+        args.query.validate()?;
+        if let Some(album) = &args.query.album {
+            library.album_index(album)?;
+        }
+        library.filters.push(SavedFilter {
+            id: args.id,
+            name: args.name,
+            query: args.query,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn remove_photo_filter(&mut self, id: &str) -> Result<(), String> {
+        let filters = &mut self.photo_library.filters;
+        let index = filters
+            .iter()
+            .position(|filter| filter.id == id)
+            .ok_or_else(|| format!("unknown saved photo filter {id:?}"))?;
+        filters.remove(index);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EditBatch, ProjectEdit, ProjectFile, png_render::encode_png};
+
+    fn png() -> Vec<u8> {
+        encode_png(12, 7, [100, 55, 17, 255].repeat(84)).unwrap()
+    }
+
+    fn add(id: &str, name: &str, bytes: &[u8]) -> Value {
+        json!({"op":"add_photo","id":id,"name":name,"image_data":STANDARD.encode(bytes)})
+    }
+
+    fn query(value: Value) -> PhotoQuery {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn ids(view: &Value) -> Vec<&str> {
+        view["photos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|photo| photo["id"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn catalog_pins_normalized_png_and_jpeg_and_placed_pixels_edit_independently() {
+        let mut doc = Document::new(20, 16).unwrap();
+        let png = png();
+        let jpeg = Document::from_png(&png, "shot")
+            .unwrap()
+            .render_jpeg(None, 1, None, 85)
+            .unwrap();
+        doc.edit(&[
+            add("original", "Cliffs.png", &png),
+            add("second", "Cliffs copy.png", &png),
+            add("jpeg", "Evening.jpeg", &jpeg),
+        ])
+        .unwrap();
+        let state = doc.inspect();
+        assert!(state["layers"].as_array().unwrap().is_empty());
+        assert!(state.get("assets").is_none());
+        let original = state["photo_library"]["photos"][0]["asset"]
+            .as_str()
+            .unwrap();
+        let jpeg_asset = state["photo_library"]["photos"][2]["asset"]
+            .as_str()
+            .unwrap();
+        assert_eq!(state["photo_library"]["photos"][1]["asset"], original);
+        assert_eq!(state["photo_library"]["photos"][0]["width"], 12);
+        assert_eq!(state["photo_library"]["photos"][0]["height"], 7);
+        assert_eq!(state["photo_library"]["photos"][0]["flag"], "none");
+        let reopened_jpeg = Document::from_jpeg(&jpeg, "standalone").unwrap();
+        assert_eq!(
+            reopened_jpeg.inspect()["layers"][0]["raster"]["asset"],
+            jpeg_asset
+        );
+        assert_eq!(
+            serde_json::to_value(&doc).unwrap()["assets"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        doc.edit(&[json!({"op":"place_photo","id":"original","layer":"instance","x":2.25})])
+            .unwrap();
+        let placed = doc.inspect();
+        assert_eq!(placed["selection"], "instance");
+        assert_eq!(placed["layers"][0]["raster"]["asset"], original);
+        assert_eq!(placed["layers"][0]["x"], 2.25);
+        assert_eq!(placed["layers"][0]["y"], 0.0);
+        let before = doc.asset_png(original).unwrap().to_vec();
+        doc.edit(&[
+            json!({"op":"paint","id":"instance","points":[[4,4]],"size":5,"color":"#ff0000"}),
+        ])
+        .unwrap();
+        let modified = doc.inspect();
+        assert_ne!(modified["layers"][0]["raster"]["asset"], original);
+        assert_eq!(doc.asset_png(original).unwrap(), before);
+        assert_eq!(modified["photo_library"], state["photo_library"]);
+        doc.edit(&[
+            json!({"op":"remove_photo","id":"original"}),
+            json!({"op":"remove_photo","id":"second"}),
+        ])
+        .unwrap();
+        assert!(
+            doc.asset_png(original).is_some(),
+            "the raster layer retains its original for reset"
+        );
+    }
+
+    #[test]
+    fn filters_intersect_metadata_and_update_saved_results() {
+        let mut doc = Document::new(16, 12).unwrap();
+        let png = png();
+        let query_value =
+            json!({"search":"ÉTÉ","album":"shoot","rating":3,"flag":"pick","label":"green"});
+        doc.edit(&[
+            add("day", "Été Day.png", &png),
+            add("night", "Été Night.png", &png),
+            add("other", "Winter.png", &png),
+            add("spare", "Été Spare.png", &png),
+            json!({"op":"add_album","id":"shoot","name":"Shoot"}),
+            json!({"op":"include_photo","id":"day","album":"shoot"}),
+            json!({"op":"include_photo","id":"night","album":"shoot"}),
+            json!({"op":"include_photo","id":"other","album":"shoot"}),
+            json!({"op":"set_photo","id":"day","rating":4,"flag":"pick","label":"green"}),
+            json!({"op":"set_photo","id":"night","rating":2,"flag":"pick","label":"green"}),
+            json!({"op":"set_photo","id":"other","rating":5,"flag":"pick","label":"green"}),
+            json!({"op":"save_filter","id":"usable","name":"Usable","query":query_value}),
+        ])
+        .unwrap();
+        let adhoc = query(query_value.clone());
+        let saved = doc.photos(&PhotoQuery::default(), Some("usable")).unwrap();
+        assert_eq!(ids(&saved), ["day"]);
+        assert_eq!(saved, doc.photos(&adhoc, None).unwrap());
+        assert_eq!(saved["filters"][0]["query"], query_value);
+        assert_eq!(
+            ids(&doc
+                .photos(&query(json!({"rating":0,"rating_op":"exactly"})), None)
+                .unwrap()),
+            ["day", "night", "other", "spare"]
+        );
+        assert_eq!(
+            ids(&doc
+                .photos(
+                    &query(json!({"rating":2,"rating_op":"at-most","flag":"pick"})),
+                    None
+                )
+                .unwrap()),
+            ["night"]
+        );
+        assert_eq!(
+            ids(&doc
+                .photos(&query(json!({"rating":4,"rating_op":"exactly"})), None)
+                .unwrap()),
+            ["day"]
+        );
+
+        doc.edit(&[json!({"op":"set_photo","id":"night","rating":3})])
+            .unwrap();
+        assert_eq!(
+            ids(&doc.photos(&PhotoQuery::default(), Some("usable")).unwrap()),
+            ["day", "night"]
+        );
+        assert!(doc.photos(&adhoc, Some("usable")).is_err());
+        assert!(
+            doc.edit(&[json!({"op":"remove_album","id":"shoot"})])
+                .unwrap_err()
+                .contains("remove the filter first")
+        );
+        doc.edit(&[json!({"op":"remove_photo","id":"day"})])
+            .unwrap();
+        assert_eq!(
+            doc.inspect()["photo_library"]["albums"][0]["photos"],
+            json!(["night", "other"])
+        );
+        doc.edit(&[
+            json!({"op":"remove_filter","id":"usable"}),
+            json!({"op":"remove_album","id":"shoot"}),
+        ])
+        .unwrap();
+        assert!(doc.photos(&PhotoQuery::default(), Some("usable")).is_err());
+        assert_eq!(
+            doc.photos(&PhotoQuery::default(), None).unwrap()["albums"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn malformed_library_and_edits_do_not_change_or_reopen_a_project() {
+        let mut doc = Document::new(12, 7).unwrap();
+        assert!(
+            serde_json::to_value(&doc)
+                .unwrap()
+                .get("photo_library")
+                .is_none()
+        );
+        let png = png();
+        doc.edit(&[
+            add("shot", "Shot.png", &png),
+            json!({"op":"add_album","id":"gallery","name":"Gallery"}),
+            json!({"op":"include_photo","album":"gallery","id":"shot"}),
+        ])
+        .unwrap();
+        let before = doc.inspect();
+        for bad in [
+            add("other", "../secret.png", &png),
+            add("other", "directory\\name.png", &png),
+            add("other", "Broken.png", b"not an image"),
+            add("shot", "duplicate", &png),
+            json!({"op":"set_photo","id":"shot","rating":6}),
+            json!({"op":"set_photo","id":"shot","rating":null}),
+            json!({"op":"place_photo","id":"shot","layer":"copy","x":1e200}),
+            json!({"op":"include_photo","album":"gallery","id":"shot"}),
+            json!({"op":"save_filter","id":"bad","name":"bad","query":{"album":"absent"}}),
+            json!({"op":"save_filter","id":"bad","name":"bad","query":{"rating_op":"anything"}}),
+        ] {
+            assert!(
+                doc.edit(&[json!({"op":"set_photo","id":"shot","label":"yellow"}), bad])
+                    .is_err()
+            );
+            assert_eq!(doc.inspect(), before);
+        }
+        let wire = serde_json::to_value(&doc).unwrap();
+        let reopened: Document = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(reopened.inspect(), before);
+        for (pointer, bad) in [
+            ("/photo_library/photos/0/width", json!(1)),
+            ("/photo_library/photos/0/rating", json!(6)),
+            ("/photo_library/photos/0/asset", json!("0".repeat(64))),
+            ("/photo_library/albums/0/photos", json!(["shot", "shot"])),
+            (
+                "/photo_library/filters",
+                json!([{"id":"f","name":"F","query":{"album":"gone"}}]),
+            ),
+            ("/assets", json!([])),
+        ] {
+            let mut invalid = wire.clone();
+            *invalid.pointer_mut(pointer).unwrap() = bad;
+            assert!(
+                serde_json::from_value::<Document>(invalid).is_err(),
+                "{pointer}"
+            );
+        }
+    }
+
+    #[test]
+    fn input_and_decode_budget_apply_before_normalization() {
+        let mut work = PhotoImportWork {
+            source_bytes: PHOTO_IMPORT_MAX_BATCH_BYTES - 1,
+            ..Default::default()
+        };
+        assert!(work.decode("AAE=").unwrap_err().contains("batch"));
+        assert_eq!(work.decode("AA==").unwrap(), vec![0]);
+        assert!(work.decode("AQ").is_err());
+
+        let mut doc = Document::new(16, 12).unwrap();
+        let mut work = PhotoImportWork::default();
+        let mut pixels = MAX_RASTER_EDIT_PIXELS - 50;
+        let operation = AddPhoto {
+            id: "shot".into(),
+            name: "Shot.png".into(),
+            image_data: STANDARD.encode(png()),
+        };
+        assert!(
+            doc.add_photo(operation, &mut work, &mut pixels)
+                .unwrap_err()
+                .contains("pixel batch limit")
+        );
+        assert!(doc.inspect().get("photo_library").is_none());
+    }
+
+    #[test]
+    fn photo_only_assets_survive_history_without_leaking_into_current_snapshot() {
+        let mut doc = Document::new(16, 12).unwrap();
+        doc.edit(&[add("shot", "Shot.png", &png())]).unwrap();
+        let asset = doc.inspect()["photo_library"]["photos"][0]["asset"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "liris-photo-history-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("photo.json");
+        let file = ProjectFile::new(&path);
+        file.create(doc).unwrap();
+        let batch = |value| ProjectEdit::Batch(EditBatch::try_from(vec![value]).unwrap());
+        let removed = file
+            .update(Some(0), batch(json!({"op":"remove_photo","id":"shot"})))
+            .unwrap();
+        assert!(removed.document.asset_png(&asset).is_none());
+        assert!(removed.document.inspect().get("photo_library").is_none());
+        let undone = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert!(undone.document.asset_png(&asset).is_some());
+        assert_eq!(
+            ids(&undone
+                .document
+                .photos(&PhotoQuery::default(), None)
+                .unwrap()),
+            ["shot"]
+        );
+        assert!(file.update(Some(1), ProjectEdit::Redo).is_err());
+        let redone = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert!(redone.document.asset_png(&asset).is_none());
+        let raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["assets"].as_array().unwrap().len(), 1);
+        assert_eq!(raw["past"][0]["photo_library"]["photos"][0]["asset"], asset);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

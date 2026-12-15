@@ -26,6 +26,14 @@ use crate::{
 
 mod adjust;
 mod brush;
+mod catalog;
+pub(crate) use catalog::{
+    AddPhoto, PhotoImportWork, PhotoLibrary, PlacePhoto, SavePhotoFilter, SetPhoto,
+};
+pub use catalog::{
+    PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS, PHOTO_MAX_FILTERS, PHOTO_MAX_NAME_CHARS,
+    PHOTO_MAX_PHOTOS, PhotoQuery,
+};
 mod clone_stamp;
 pub(crate) use brush::{
     MaskDeposit, Stroke, TextureChannelStroke, TextureMaskStroke, TextureStroke,
@@ -226,6 +234,7 @@ impl Assets {
         &self,
         layers: &[Layer],
         sculpt: Option<&Sculpt>,
+        photos: &PhotoLibrary,
     ) -> Result<Self, String> {
         let mut referenced = BTreeMap::new();
         let (mut feather_masks, mut feather_pixels) = (0, 0);
@@ -265,6 +274,19 @@ impl Assets {
                 return Err(format!(
                     "Sculpt texture dimensions do not match asset {asset:?}"
                 ));
+            }
+            referenced
+                .entry(asset.to_owned())
+                .or_insert_with(|| image.clone());
+        }
+        photos.validate()?;
+        for (asset, width, height) in photos.assets() {
+            let image = self
+                .0
+                .get(asset)
+                .ok_or_else(|| format!("missing photo library asset {asset:?}"))?;
+            if (width, height) != (image.width, image.height) {
+                return Err(format!("photo dimensions do not match asset {asset:?}"));
             }
             referenced
                 .entry(asset.to_owned())
@@ -633,7 +655,18 @@ pub(super) fn decode_texture_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn normalized_png(bytes: &[u8]) -> Result<Image, String> {
-    let (width, height, rgba) = decode_rgba(bytes, false)?;
+    normalized_png_checked(bytes, |_, _| Ok(()))
+}
+
+fn normalized_png_checked(
+    bytes: &[u8],
+    check: impl FnOnce(u32, u32) -> Result<(), String>,
+) -> Result<Image, String> {
+    let reader = open_png_limited(bytes, false, |width, height| {
+        validate_dimensions(width, height)?;
+        check(width, height)
+    })?;
+    let (width, height, rgba) = decode_pixels(reader)?;
     encode_image(width, height, rgba)
 }
 

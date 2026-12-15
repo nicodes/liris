@@ -17908,3 +17908,170 @@ fn video_track_locks_protect_members_and_ripple_keeps_stationary_tracks() {
     audio(&["set-clip", PROJECT, "cue", "--locked", "false"]);
     audio(&["set-clip", PROJECT, "cue", "--muted", "true"]);
 }
+
+#[test]
+fn photo_library_cli_imports_filters_and_places_originals_atomically() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    photo(&["new", PROJECT, "--width", "32", "--height", "24"]);
+    fs::create_dir(workspace.0.join("shoot")).unwrap();
+    fs::write(
+        workspace.0.join("shoot/Été.PNG"),
+        support::photo_png([120, 40, 20, 255]),
+    )
+    .unwrap();
+    let reserve = liris::Document::from_png(&support::photo_png([25, 70, 180, 255]), "reserve")
+        .unwrap()
+        .render_jpeg(None, 1, None, 90)
+        .unwrap();
+    fs::write(workspace.0.join("shoot/Reserve.png"), reserve).unwrap();
+    fs::write(workspace.0.join("shoot/bad.png"), b"bad").unwrap();
+    let path = workspace.0.join(PROJECT);
+    let original = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "add-photos",
+            PROJECT,
+            "frame",
+            "shoot/Été.PNG",
+            "invalid",
+            "shoot/bad.png",
+        ],
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    photo(&[
+        "add-photos",
+        PROJECT,
+        "frame",
+        "shoot/Été.PNG",
+        "reserve",
+        "shoot/Reserve.png",
+        "--if-revision",
+        "0",
+    ]);
+    let list = || photo(&["photos", PROJECT]);
+    let records = list();
+    assert_eq!(records["photos"][0]["name"], "Été.PNG");
+    assert_eq!(records["photos"][1]["name"], "Reserve.png");
+    assert!(
+        photo(&["inspect", PROJECT])["layers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let asset = records["photos"][0]["asset"].as_str().unwrap();
+    photo(&[
+        "set-photo",
+        PROJECT,
+        "frame",
+        "--rating",
+        "4",
+        "--flag",
+        "pick",
+        "--label",
+        "green",
+    ]);
+    photo(&["add-album", PROJECT, "prints", "--name", "Prints"]);
+    photo(&["include-photo", PROJECT, "prints", "frame"]);
+    photo(&["set-album", PROJECT, "prints", "--name", "--if-revision"]);
+    photo(&[
+        "save-filter",
+        PROJECT,
+        "best",
+        "--name",
+        "Best",
+        "--album",
+        "prints",
+        "--rating",
+        "4",
+        "--rating-op",
+        "exactly",
+        "--flag",
+        "pick",
+        "--label",
+        "green",
+        "--search",
+        "été.png",
+    ]);
+    let filtered = photo(&["photos", PROJECT, "--filter", "best"]);
+    assert_eq!(filtered["photos"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["photos"][0]["id"], "frame");
+    assert_eq!(filtered["albums"][0]["name"], "--if-revision");
+    assert_eq!(
+        photo(&["photos", PROJECT, "--rating", "0", "--rating-op", "exactly"])["photos"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    workspace.workspace_fails(
+        "photo",
+        &["photos", PROJECT, "--filter", "best", "--rating", "0"],
+    );
+    workspace.workspace_fails("photo", &["photos", PROJECT, "--if-revision", "0"]);
+    workspace.workspace_fails("photo", &["remove-album", PROJECT, "prints"]);
+    photo(&["set-photo", PROJECT, "frame", "--rating", "5"]);
+    assert_eq!(
+        photo(&["photos", PROJECT, "--filter", "best"])["photos"],
+        serde_json::json!([])
+    );
+    photo(&["undo", PROJECT]);
+    assert_eq!(
+        photo(&["photos", PROJECT, "--filter", "best"])["photos"],
+        filtered["photos"]
+    );
+
+    photo(&[
+        "place-photo",
+        PROJECT,
+        "frame",
+        "print-layer",
+        "--x",
+        "3",
+        "--y",
+        "4",
+    ]);
+    let placed = photo(&["inspect", PROJECT, "print-layer"]);
+    assert_eq!(placed["raster"]["asset"], asset);
+    assert_eq!(placed["x"], 3.0);
+    photo(&["adjust", PROJECT, "print-layer", "--invert"]);
+    assert_ne!(
+        photo(&["inspect", PROJECT, "print-layer"])["raster"]["asset"],
+        asset
+    );
+    assert_eq!(list()["photos"][0]["asset"], asset);
+    photo(&["remove-photo", PROJECT, "frame"]);
+    assert_eq!(list()["albums"][0]["photos"], serde_json::json!([]));
+    assert_eq!(
+        photo(&["inspect", PROJECT, "print-layer"])["kind"],
+        "raster"
+    );
+    photo(&["undo", PROJECT]);
+    assert_eq!(list()["photos"][0]["asset"], asset);
+    photo(&["remove-filter", PROJECT, "best"]);
+    photo(&["exclude-photo", PROJECT, "prints", "frame"]);
+    photo(&["remove-album", PROJECT, "prints"]);
+    assert_eq!(list()["albums"], serde_json::json!([]));
+
+    let mut input = workspace
+        .workspace_command("photo", &["add-photo", PROJECT, "stdin-frame", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    input
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&support::photo_png([2, 3, 4, 255]))
+        .unwrap();
+    let report = input.wait_with_output().unwrap();
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert_eq!(list()["photos"][2]["name"], "stdin-frame");
+}

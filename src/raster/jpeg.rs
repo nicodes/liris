@@ -6,11 +6,23 @@ use super::{Image, PNG_MAX_DIMENSION, encode_image, validate_dimensions};
 /// Maximum compressed size for a JPEG accepted by Photo.
 pub const JPEG_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SCANS: usize = 64;
-const MAX_SCAN_PIXELS: u64 = 240_000_000;
+pub(super) const MAX_SCAN_PIXELS: u64 = 240_000_000;
 const MAX_SEGMENTS: usize = 16_384;
 
 pub(super) fn normalized_jpeg(bytes: &[u8]) -> Result<Image, String> {
-    normalize(Jpeg::parse(bytes)?)
+    normalized_jpeg_checked(bytes, |_, _, _| Ok(()))
+}
+
+pub(super) fn normalized_jpeg_checked(
+    bytes: &[u8],
+    check: impl FnOnce(u32, u32, u64) -> Result<(), String>,
+) -> Result<Image, String> {
+    let jpeg = Jpeg::parse(bytes)?;
+    let width = jpeg.width as u32;
+    let height = jpeg.height as u32;
+    let scan_pixels = u64::from(width) * u64::from(height) * jpeg.scans as u64;
+    check(width, height, scan_pixels)?;
+    normalize(jpeg)
 }
 
 pub(super) fn normalized_mov_jpeg(bytes: &[u8], dimensions: (u32, u32)) -> Result<Image, String> {

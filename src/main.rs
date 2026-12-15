@@ -860,6 +860,67 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SOURCE.svg or - for stdin",
             "drawing.json drawing.svg".into(),
         ),
+        "photos" => (
+            vec![],
+            {
+                let mut options = photo::library::query_options();
+                options.push(option("filter","saved-filter-id",false));
+                options
+            },
+            "[--filter ID | [--search TEXT] [--album ID] [--rating N] [--rating-op OP] [--flag FLAG] [--label LABEL]]",
+            "shoot.json --search sunset --rating 4 --flag pick".into(),
+        ),
+        "add-photo" | "add-photos" => (
+            vec![argument("id","photo-id",true),argument("source",if verb=="add-photo" {"png-jpeg-file-or-stdin"} else {"png-jpeg-file"},true)],
+            if verb=="add-photo" { vec![option("name","string",false)] } else { vec![] },
+            if verb=="add-photo" {"ID FILE|- [--name NAME]"} else {"ID FILE [ID FILE ...]"},
+            if verb=="add-photo" {"shoot.json frame Sunset.jpg"} else {"shoot.json first Sunset.jpg second Dusk.png"}.into(),
+        ),
+        "set-photo" => (
+            vec![argument("id","photo-id",true)],
+            {
+                let mut options = photo::library::query_options();
+                options.retain(|field| matches!(field["name"].as_str(),Some("--rating" | "--flag" | "--label")));
+                options.insert(0,option("name","string",false));
+                options
+            },
+            "ID [--name NAME] [--rating N] [--flag FLAG] [--label LABEL]",
+            "shoot.json frame --rating 5 --flag pick".into(),
+        ),
+        "place-photo" => (
+            vec![argument("id","photo-id",true),argument("layer","new-layer-id",true)],
+            vec![option("x","number",false),option("y","number",false)],
+            "ID LAYER [--x X] [--y Y]",
+            "shoot.json frame print-layer --x 12 --y 8".into(),
+        ),
+        "add-album" | "set-album" => (
+            vec![argument("id","album-id",true)],
+            vec![option("name","string",true)],
+            "ID --name NAME",
+            "shoot.json prints --name Prints".into(),
+        ),
+        "include-photo" | "exclude-photo" => (
+            vec![argument("album","album-id",true),argument("id","photo-id",true)],
+            vec![],
+            "ALBUM PHOTO",
+            "shoot.json prints frame".into(),
+        ),
+        "save-filter" => (
+            vec![argument("id","new-filter-id",true)],
+            {
+                let mut options = photo::library::query_options();
+                options.insert(0,option("name","string",true));
+                options
+            },
+            "ID --name NAME [--search TEXT] [--album ID] [--rating N] [--rating-op OP] [--flag FLAG] [--label LABEL]",
+            "shoot.json best --name Best --rating 4 --flag pick".into(),
+        ),
+        "remove-photo" | "remove-album" | "remove-filter" => (
+            vec![argument("id",match verb {"remove-photo"=>"photo-id","remove-album"=>"album-id",_=>"saved-filter-id"},true)],
+            vec![],
+            "ID",
+            format!("shoot.json {}",match verb {"remove-photo"=>"frame","remove-album"=>"prints",_=>"best"}),
+        ),
         "add-layer" => (
             vec![argument("id", "new-layer-id", true)],
             vec![
@@ -1918,6 +1979,22 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ]);
             }
         }
+        "photos" | "add-photo" | "add-photos" | "set-photo" | "remove-photo" | "place-photo"
+        | "add-album" | "set-album" | "remove-album" | "include-photo" | "exclude-photo"
+        | "save-filter" | "remove-filter" => {
+            let library = photo::library::help();
+            if let Some(example) = library["batch_examples"].get(verb) {
+                description["batch_example"] = json!([example]);
+            }
+            if verb == "add-photos" {
+                description["batch_example"] = json!([
+                    library["batch_examples"]["add-photo"],
+                    {"op":"add_photo","id":"dusk","name":"Dusk.png","image_data":"STANDARD_PADDED_BASE64"}
+                ]);
+                description["repeatable"] = json!(["id", "source"]);
+            }
+            description["photo_library"] = library;
+        }
         "add-layer" => {
             description["behavior"] = json!(photo::RASTER_LAYER_DEFAULTS);
             description["batch_example"] = json!([{"op":"add_raster","id":"retouch","board":"main","background":"transparent"}]);
@@ -2801,6 +2878,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_track",
                 "move_to_track",
                 "outline_text",
+                "add_photo",
+                "set_photo",
+                "remove_photo",
+                "place_photo",
+                "add_album",
+                "set_album",
+                "remove_album",
+                "include_photo",
+                "exclude_photo",
+                "save_filter",
+                "remove_filter",
                 "add_font_collection",
                 "set_font_collection",
                 "remove_font_collection",
@@ -3154,6 +3242,7 @@ fn help(workspace: Workspace) -> Value {
     } else {
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
         if workspace == Workspace::Photo {
+            help["photo_library"] = photo::library::help();
             help["image_options"] = json!(
                 "Import opens a new project from PNG, JPEG or OpenRaster. Place adds an embedded PNG or JPEG. Export writes SVG or layered OpenRaster. Use describe import and describe export for formats and scope."
             );
@@ -3396,6 +3485,12 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             typography_cli::edit(op, id, flags)?
         }
         ("outline-text", [id]) => json!({"id":id}),
+        (
+            "add-photo" | "add-photos" | "set-photo" | "remove-photo" | "place-photo" | "add-album"
+            | "set-album" | "remove-album" | "include-photo" | "exclude-photo" | "save-filter"
+            | "remove-filter",
+            _,
+        ) => return photo::library::steps(op, a),
         ("add-layer", [id, flags @ ..]) => return Ok(vec![photo::add_layer(id, flags)?]),
         ("add-mask" | "set-mask" | "remove-mask" | "apply-mask", [id, flags @ ..]) => {
             photo::mask_edit(op, id, flags)?
@@ -3914,7 +4009,19 @@ fn run() -> Result<Option<Value>> {
         (arrange_cli::option_start(&input)..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
-    } else if matches!(op.as_str(), "remove-font" | "move-to-track") {
+    } else if matches!(op.as_str(), "photos" | "add-photos") {
+        (0..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else if matches!(
+        op.as_str(),
+        "remove-font"
+            | "move-to-track"
+            | "add-photo"
+            | "place-photo"
+            | "include-photo"
+            | "exclude-photo"
+    ) {
         (2..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
@@ -3974,6 +4081,13 @@ fn run() -> Result<Option<Value>> {
             | "heal"
             | "repair"
             | "add-layer"
+            | "set-photo"
+            | "remove-photo"
+            | "add-album"
+            | "set-album"
+            | "remove-album"
+            | "save-filter"
+            | "remove-filter"
             | "add-mask"
             | "set-mask"
             | "remove-mask"
@@ -4076,6 +4190,7 @@ fn run() -> Result<Option<Value>> {
                 | "read-table"
                 | "read-pivot"
                 | "font-collections"
+                | "photos"
                 | "export-chart"
                 | "preview-outline"
                 | "preview"
@@ -4172,6 +4287,7 @@ fn run() -> Result<Option<Value>> {
                 }
                 "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
                 "slides" => docs_cli::slides(&snapshot, args).map(Some),
+                "photos" => photo::library::read(&snapshot, args).map(Some),
                 "font-collections" => fonts_cli::collections(&snapshot, args).map(Some),
                 "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),
                 "read-table" => docs_cli::table::read(&snapshot, args).map(Some),

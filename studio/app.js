@@ -615,6 +615,7 @@ function mount() {
     <div id="clone-tools" hidden><button type="button" id="clone-set-source" data-action="clone-source" aria-pressed="false">Set source</button>
       <button type="button" id="photo-mask-pixels" data-action="photo-mask-target:pixels" hidden>Edit pixels</button>
       <span id="clone-status" role="status"></span></div>
+    <button type="button" id="photo-library-open" aria-haspopup="dialog" hidden>${icon('image')}Photo library</button>
     <button type="button" id="draw-open-onion" data-action="onion-toggle" hidden
       title="Open this artboard in Video with onion skin (Alt+Shift+O)">${icon('onion-skin')}Onion skin in Video</button>
     <div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
@@ -630,7 +631,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}
+  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -664,6 +665,7 @@ function mount() {
   $('#import-svg').addEventListener('click', () => $('#svg-file').click())
   $('#svg-file').addEventListener('change', importSvg)
   $('#open-png-file').addEventListener('change', importPhoto)
+  setupPhotoLibrary()
   $('#place-png-file').addEventListener('change', placePhoto)
   $('#open-mov-file').addEventListener('change', importMov)
   setupTimelineImport()
@@ -3231,7 +3233,7 @@ async function editFontCollections(action,value) {
   session.message='Saving project fonts…'
   syncFontCollections()
   try {
-    if (action==='add-file') change.font_data=await embeddedFontData(session.file)
+    if (action==='add-file') change.font_data=await fileBase64(session.file)
     if (doc.revision!==revision) {
       session.message='The project changed before the font could be added.'
       return
@@ -3614,7 +3616,7 @@ function reviewTypeDraft() {
   $('#type-save').focus()
 }
 
-async function embeddedFontData(file) {
+async function fileBase64(file) {
   const bytes = new Uint8Array(await file.arrayBuffer())
   const chunks = []
   for (let start = 0; start < bytes.length; start += 8192) chunks.push(String.fromCharCode(...bytes.subarray(start, start + 8192)))
@@ -3688,7 +3690,7 @@ async function saveTypography(event) {
   showTypeError('')
   try {
     if (font) values.font = font
-    else values.font_data = await embeddedFontData(file)
+    else values.font_data = await fileBase64(file)
     const axes=fontAxisSettings(typeFontAxes(font,draft),draft.axisValues)
     if (font && font===draft.base.font ? draft.axisTouched.size && !sameFontAxes(axes,draft.base.axes) : Object.keys(axes).length)
       values.axes=axes
@@ -3840,6 +3842,7 @@ function syncWorkspace() {
   $('#video-transport').hidden = !video
   $('#video-export').hidden = !video
   const photo = mode === 'photo', imageExport = $('#png-settings')
+  $('#photo-library-open').hidden=!photo
   imageExport.hidden = video || audio || docs || sculpt
   imageExport.setAttribute('popovertarget', photo ? 'photo-export-menu' : 'png-export')
   imageExport.setAttribute('aria-label', photo ? 'Export image' : 'Image export settings')
@@ -6441,7 +6444,7 @@ function chooseTimelineZip(opener) {
 function hasMediaImportDrafts() {
   return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
-    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || videoTrackSession?.revision!==undefined || fontCollectionSession?.revision!==undefined || sculptDraft || slideOutline?.text.trim())
+    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || photoLibrarySession?.draft || videoTrackSession?.revision!==undefined || fontCollectionSession?.revision!==undefined || sculptDraft || slideOutline?.text.trim())
 }
 
 function warnTimelineImportDrafts() {
@@ -12316,6 +12319,467 @@ function setupNewRaster() {
       panels()
       draw()
     }
+  })
+}
+
+const libraryFlags={none:'Unflagged',pick:'Pick',reject:'Reject'}
+const libraryLabels={none:'No label',red:'Red',yellow:'Yellow',green:'Green',blue:'Blue',purple:'Purple'}
+const libraryRatings=Array.from({length:6},(_,value)=>[String(value),value?`${value} ${value===1?'star':'stars'}`:'Unrated'])
+const libraryBatchBytes=16*1024*1024
+let photoLibrarySession
+
+const photoLibraryState=()=>doc?.photo_library ?? {photos:[],albums:[],filters:[]}
+const libraryPhoto=id=>photoLibraryState().photos.find(photo=>photo.id===id)
+const libraryAlbum=id=>photoLibraryState().albums.find(album=>album.id===id)
+const libraryFilter=id=>photoLibraryState().filters.find(filter=>filter.id===id)
+const libraryAsset=asset=>/^[a-f0-9]{64}$/.test(asset)?`${projectPrefix}/assets/${asset}.png`:''
+const libraryOptionMarkup=items=>items.map(([id,label])=>`<option value="${escape(id)}">${escape(label)}</option>`).join('')
+
+function photoLibraryDialog() {
+  return `<dialog id="photo-library-dialog" aria-labelledby="photo-library-heading">
+    <header class="photo-library-heading">
+      <div><h2 id="photo-library-heading">Photo library</h2><p id="photo-library-count" class="muted"></p></div>
+      <div class="photo-library-actions"><button type="button" id="photo-library-choose" class="cta">Add photos…</button>
+        <button type="button" id="photo-library-close">Close</button></div>
+      <input type="file" id="photo-library-files" accept=".png,.jpg,.jpeg,image/png,image/jpeg" multiple hidden>
+    </header>
+    <div id="photo-library-upload" hidden>
+      <p id="photo-library-upload-count"></p><button type="button" id="photo-library-import" class="cta">Import photos</button>
+    </div>
+    <div class="photo-library-query">
+      <label>Search photos<input id="photo-library-search" type="search" maxlength="320" placeholder="Name or extension"></label>
+      <label>Album<select id="photo-library-album"></select></label>
+      <label>Saved filter<select id="photo-library-filter"></select></label>
+    </div>
+    <details id="photo-library-criteria">
+      <summary>More filters</summary>
+      <div class="photo-library-query">
+        <label>Rating<select id="photo-library-rating">${libraryOptionMarkup([['0','Any rating'],...libraryRatings.slice(1)])}</select></label>
+        <label>Match<select id="photo-library-rating-op"><option value="at-least">At least</option><option value="at-most">At most</option><option value="exactly">Exactly</option></select></label>
+        <label>Flag<select id="photo-library-flag">${libraryOptionMarkup([['','Any flag'],...Object.entries(libraryFlags)])}</select></label>
+        <label>Label<select id="photo-library-label">${libraryOptionMarkup([['','Any label'],...Object.entries(libraryLabels)])}</select></label>
+      </div>
+    </details>
+    <div class="photo-library-body">
+      <section class="photo-library-gallery" aria-label="Photos">
+        <div id="photo-library-gallery"></div>
+        <button type="button" id="photo-library-more" hidden>Show more photos</button>
+      </section>
+      <aside class="photo-library-inspector" aria-label="Selected photo">
+        <form id="photo-library-meta" hidden>
+          <h3>Selected photo</h3>
+          <label>Name<input id="photo-library-name" name="name" type="text" maxlength="320" required></label>
+          <div class="photo-library-query">
+            <label>Rating<select id="photo-library-photo-rating" name="rating">${libraryOptionMarkup(libraryRatings)}</select></label>
+            <label>Flag<select id="photo-library-photo-flag" name="flag">${libraryOptionMarkup(Object.entries(libraryFlags))}</select></label>
+            <label>Color label<select id="photo-library-photo-label" name="label">${libraryOptionMarkup(Object.entries(libraryLabels))}</select></label>
+          </div>
+          <div class="photo-library-actions"><button type="submit" id="photo-library-save" class="cta">Save photo</button>
+            <button type="button" id="photo-library-place">Place on canvas</button><button type="button" id="photo-library-remove">Remove</button></div>
+          <p class="muted">Placing makes an editable copy and keeps the library original.</p>
+        </form>
+        <details id="photo-library-albums">
+          <summary>Manage albums</summary>
+          <label>Album<select id="photo-library-album-target"></select></label>
+          <label>Album name<input id="photo-library-album-name" type="text" maxlength="320"></label>
+          <div class="photo-library-actions">
+            <button type="button" id="photo-library-album-save">Create album</button>
+            <button type="button" id="photo-library-album-membership" hidden>Add selected photo</button>
+            <button type="button" id="photo-library-album-remove" hidden>Remove album</button>
+          </div>
+        </details>
+        <details id="photo-library-filters">
+          <summary>Manage saved filters</summary>
+          <label>Filter name<input id="photo-library-filter-name" type="text" maxlength="320" placeholder="Save the current filters"></label>
+          <div class="photo-library-actions"><button type="button" id="photo-library-filter-save">Save current filters</button>
+            <button type="button" id="photo-library-filter-remove" hidden>Remove selected filter</button></div>
+          <p class="muted">Saved filters update as photo ratings, flags, and labels change.</p>
+        </details>
+      </aside>
+    </div>
+    <footer class="photo-library-footer">
+      <p id="photo-library-status" role="status" hidden></p>
+      <div class="photo-library-actions">
+        <button type="button" id="photo-library-review" hidden>Review latest</button>
+        <button type="button" id="photo-library-discard" hidden>Discard changes</button>
+      </div>
+    </footer>
+  </dialog>`
+}
+
+function libraryOptions(control,items,value) {
+  const key=JSON.stringify(items)
+  if (control.dataset.options!==key) {
+    control.replaceChildren(...items.map(([value,label])=>new Option(label,value)))
+    control.dataset.options=key
+  }
+  if (control.value!==value) control.value=value
+}
+
+function libraryRequestTarget(session) {
+  return session.filter?{filter:session.filter}:{query:session.query}
+}
+
+function libraryResult(session) {
+  return !session.filter && !Object.keys(session.query).length ? photoLibraryState().photos
+    : session.result?.revision===doc.revision && session.result.key===JSON.stringify(libraryRequestTarget(session))
+      ? session.result.photos : []
+}
+
+function libraryPhotoCard(photo,selected,disabled) {
+  const asset=libraryAsset(photo.asset)
+  return `<button type="button" class="photo-library-card" data-library-photo="${escape(photo.id)}" aria-pressed="${selected}"
+    aria-label="${escape(photo.name + ' · ' + libraryRatings[photo.rating][1] + ' · ' + libraryFlags[photo.flag] + ' · ' + libraryLabels[photo.label])}"
+    ${disabled&&!selected?'disabled':''}>
+    <span class="photo-library-thumb">${asset?`<img src="${asset}" alt="" loading="lazy" decoding="async">`:''}
+      ${photo.flag!=='none'?`<small>${libraryFlags[photo.flag]}</small>`:''}</span>
+    <strong title="${escape(photo.name)}">${escape(photo.name)}</strong>
+    <span class="photo-library-card-meta"><span aria-hidden="true">${'★'.repeat(photo.rating)}${'☆'.repeat(5-photo.rating)}</span>
+      ${photo.label!=='none'?`<i data-library-color="${escape(photo.label)}" aria-hidden="true"></i>`:''}</span>
+  </button>`
+}
+
+function syncPhotoLibrary() {
+  const session=photoLibrarySession
+  if (!session) return
+  const {photos,albums,filters}=photoLibraryState(), {draft}=session
+  const shown=libraryResult(session), stale=draft && draft.revision!==doc.revision
+  const allBlocked=session.saving || mode!=='photo'
+  const pendingPhoto=draft?.kind==='photo', pendingAlbum=draft?.kind==='album', pendingFilter=draft?.kind==='filter'
+  const blocked=allBlocked || Boolean(stale)
+  const missing=Boolean((pendingPhoto&&!libraryPhoto(draft.id)) || (pendingAlbum&&draft.id&&!libraryAlbum(draft.id))
+    || (pendingFilter&&draft.query.album&&!libraryAlbum(draft.query.album)))
+  if (!draft && !shown.some(photo=>photo.id===session.photo)) session.photo=shown[0]?.id ?? ''
+  const photo=libraryPhoto(session.photo), album=libraryAlbum(session.albumTarget)
+  const gallery=$('#photo-library-gallery'), cardId=document.activeElement?.dataset.libraryPhoto
+  const visible=shown.slice(0,session.limit)
+  const cards=visible.map(item=>libraryPhotoCard(item,item.id===session.photo,Boolean(draft)||allBlocked)).join('')
+  const markup=cards || `<p class="photo-library-empty">${session.read?'Filtering photos…':photos.length?'No photos match these filters.':'Add JPEG or PNG files to start this library.'}</p>`
+  if (session.markup!==markup) {
+    session.markup=gallery.innerHTML=markup
+    if (cardId) gallery.querySelector(`[data-library-photo="${CSS.escape(cardId)}"]`)?.focus({preventScroll:true})
+  }
+  $('#photo-library-count').textContent=shown.length===photos.length?`${photos.length} ${photos.length===1?'photo':'photos'}`:`${shown.length} of ${photos.length} photos`
+  $('#photo-library-more').hidden=visible.length===shown.length
+  $('#photo-library-choose').disabled=allBlocked || Boolean(draft && draft.kind!=='files') || photos.length>=128
+  $('#photo-library-upload').hidden=draft?.kind!=='files'
+  const additionalFiles=draft?.kind==='files'?draft.files.length-1:0
+  $('#photo-library-upload-count').textContent=draft?.kind==='files'
+    ? `${draft.files[0].name}${additionalFiles?` and ${additionalFiles} more`:''} ready to import` : ''
+  $('#photo-library-import').disabled=blocked
+  libraryOptions($('#photo-library-album'),[['','All albums'],...albums.map(item=>[item.id,item.name])],session.query.album ?? '')
+  libraryOptions($('#photo-library-filter'),[['','Custom filters'],...filters.map(item=>[item.id,item.name])],session.filter)
+  for (const control of $('#photo-library-dialog').querySelectorAll('.photo-library-query:not(#photo-library-meta .photo-library-query) :is(input,select)'))
+    control.disabled=allBlocked || Boolean(draft)
+  const form=$('#photo-library-meta')
+  form.hidden=!photo && !pendingPhoto
+  const values={name:photo?.name ?? '',rating:photo?.rating ?? 0,flag:photo?.flag ?? 'none',label:photo?.label ?? 'none',...(pendingPhoto?draft.fields:{})}
+  for (const [key,value] of Object.entries(values)) {
+    const input=form.elements.namedItem(key)
+    if (input.value!==String(value)) input.value=value
+    input.disabled=blocked || !photo || Boolean(draft&&!pendingPhoto)
+  }
+  $('#photo-library-save').disabled=blocked || !photo || !pendingPhoto
+  $('#photo-library-place').disabled=$('#photo-library-remove').disabled=allBlocked || !photo || Boolean(draft)
+  libraryOptions($('#photo-library-album-target'),[['','New album'],...albums.map(item=>[item.id,`${item.name} · ${item.photos.length}`])],album?.id ?? '')
+  $('#photo-library-album-target').disabled=allBlocked || Boolean(draft)
+  const albumName=$('#photo-library-album-name')
+  const name=pendingAlbum?draft.name:album?.name ?? ''
+  if (albumName.value!==name) albumName.value=name
+  albumName.disabled=blocked || Boolean(draft&&!pendingAlbum)
+  $('#photo-library-album-save').textContent=album?'Rename album':'Create album'
+  $('#photo-library-album-save').disabled=blocked || !pendingAlbum || missing || (!album && albums.length>=64)
+  const hasMembership=album?.photos.includes(photo?.id)
+  const membership=$('#photo-library-album-membership')
+  membership.textContent=hasMembership?'Remove selected photo':'Add selected photo'
+  membership.hidden=!album || !photo
+  membership.disabled=allBlocked || Boolean(draft)
+  $('#photo-library-album-remove').hidden=!album
+  $('#photo-library-album-remove').disabled=allBlocked || Boolean(draft)
+  const filterName=$('#photo-library-filter-name'), filterValue=pendingFilter?draft.name:''
+  if (filterName.value!==filterValue) filterName.value=filterValue
+  filterName.disabled=blocked || Boolean(draft&&!pendingFilter) || Boolean(session.filter)
+  $('#photo-library-filter-save').disabled=blocked || !pendingFilter || missing || filters.length>=64
+  $('#photo-library-filter-remove').hidden=!session.filter
+  $('#photo-library-filter-remove').disabled=allBlocked || Boolean(draft)
+  $('#photo-library-review').hidden=!stale || missing
+  $('#photo-library-review').disabled=allBlocked
+  $('#photo-library-discard').hidden=!draft
+  $('#photo-library-discard').disabled=allBlocked
+  const status=$('#photo-library-status')
+  status.textContent=missing?'A saved item used by this draft was removed. Discard the pending changes to continue.'
+    : stale?`The project changed. ${pendingPhoto&&photo?`Saved ${photo.name} has ${libraryRatings[photo.rating][1]}, ${libraryFlags[photo.flag]}, and ${libraryLabels[photo.label]}. `:''}Review before applying your changes.`
+      : session.message
+  status.hidden=!status.textContent
+}
+
+function clearPhotoLibraryRead(session) {
+  clearTimeout(session.timer)
+  session.read?.abort()
+  session.read=undefined
+}
+
+function schedulePhotoLibraryQuery(session,delay=220) {
+  if (!session.filter && !Object.keys(session.query).length) {
+    clearPhotoLibraryRead(session)
+    session.result=undefined
+    syncPhotoLibrary()
+    return
+  }
+  const data=libraryRequestTarget(session), key=JSON.stringify(data), revision=doc.revision
+  if (session.read && session.readKey===key && session.readRevision===revision) {syncPhotoLibrary();return}
+  clearPhotoLibraryRead(session)
+  if (session.result?.key===key && session.result.revision===revision) {syncPhotoLibrary();return}
+  const read=session.read=new AbortController()
+  session.readKey=key
+  session.readRevision=revision
+  syncPhotoLibrary()
+  session.timer=setTimeout(async()=>{
+    try {
+      const result=await request(projectPrefix+'/photos',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,...data}),signal:read.signal
+      })
+      if (photoLibrarySession===session && session.read===read && result.revision===doc.revision) session.result={...result,key}
+    } catch(error) {
+      if (!read.signal.aborted && photoLibrarySession===session && revision===doc.revision) session.message=error.message || 'Could not filter photos.'
+    } finally {
+      if (photoLibrarySession===session && session.read===read) {
+        session.read=undefined
+        syncPhotoLibrary()
+      }
+    }
+  },delay)
+}
+
+function clearLibraryQueryControls() {
+  for (const [key,value] of [['search',''],['album',''],['rating','0'],['rating-op','at-least'],['flag',''],['label','']])
+    $('#photo-library-'+key).value=value
+}
+
+function changeLibraryQuery() {
+  const session=photoLibrarySession
+  if (!session || session.draft || session.saving) return
+  const query={}
+  for (const key of ['search','album','flag','label']) {
+    const value=$('#photo-library-'+key).value.trim()
+    if (value) query[key]=value
+  }
+  const rating=Number($('#photo-library-rating').value)
+  if (rating) {query.rating=rating;query.rating_op=$('#photo-library-rating-op').value}
+  session.query=query
+  session.filter=''
+  session.limit=24
+  session.message=''
+  schedulePhotoLibraryQuery(session)
+}
+
+function openPhotoLibrary() {
+  if (mode!=='photo' || !doc || busy || drag || photoLibrarySession) return
+  photoLibrarySession={query:{},filter:'',photo:'',albumTarget:'',limit:24,message:''}
+  clearLibraryQueryControls()
+  syncPhotoLibrary()
+  $('#photo-library-dialog').showModal()
+  $(photoLibraryState().photos.length?'#photo-library-search':'#photo-library-choose').focus()
+}
+
+function photoLibraryChanged() {
+  const session=photoLibrarySession
+  if (!session) return
+  if (session.filter && !libraryFilter(session.filter)) {
+    session.filter=''
+    session.message='The selected saved filter was removed.'
+  }
+  if (session.query.album && !libraryAlbum(session.query.album)) {
+    delete session.query.album
+    session.message='The selected album was removed.'
+  }
+  if (session.albumTarget && !libraryAlbum(session.albumTarget) && session.draft?.kind!=='album') session.albumTarget=''
+  schedulePhotoLibraryQuery(session,0)
+}
+
+function makeLibraryId(prefix,items) {
+  const ids=new Set(items.map(item=>item.id))
+  let next=1
+  return ()=>{while (ids.has(prefix+next)) next++;return prefix+next++}
+}
+
+function validLibraryName(name,photo=false) {
+  return Boolean(name) && [...name].length<=160 && !/[\u0000-\u001f\u007f-\u009f]/u.test(name) && (!photo || !/[/\\]/.test(name))
+}
+
+async function commitPhotoLibrary(action) {
+  const session=photoLibrarySession, draft=session?.draft
+  if (!session || mode!=='photo' || busy || session.saving || draft && draft.revision!==doc.revision) return
+  const {photos,albums,filters}=photoLibraryState()
+  const photo=libraryPhoto(session.photo), album=libraryAlbum(session.albumTarget), filter=libraryFilter(session.filter)
+  const revision=draft?.revision ?? doc.revision
+  let change
+  const collectionAction=['save-album','save-filter'].includes(action)
+  if (action==='import') {
+    if (draft?.kind!=='files' || photos.length+draft.files.length>128) return
+  } else if (action==='save-photo' && draft?.kind==='photo' && libraryPhoto(draft.id)) {
+    if (draft.fields.name!==undefined && !validLibraryName(draft.fields.name.trim(),true)) {
+      session.message='Use a photo name of 1–160 printable characters, without slashes.'
+      syncPhotoLibrary()
+      return
+    }
+    change={op:'set_photo',id:draft.id,...draft.fields}
+    if (change.name!==undefined) change.name=change.name.trim()
+  } else if (collectionAction && draft?.kind===(action==='save-album'?'album':'filter')) {
+    const name=draft.name.trim()
+    if (!validLibraryName(name)) {
+      session.message='Use a name of 1–160 printable characters.'
+      syncPhotoLibrary()
+      return
+    }
+    if (action==='save-album') {
+      if (draft.id ? !libraryAlbum(draft.id) : albums.length>=64) return
+      change={op:draft.id?'set_album':'add_album',id:draft.id || makeLibraryId('album-',albums)(),name}
+    } else {
+      if (filters.length>=64 || draft.query.album && !libraryAlbum(draft.query.album)) return
+      change={op:'save_filter',id:makeLibraryId('filter-',filters)(),name,query:draft.query}
+    }
+  } else if (!draft) {
+    if (action==='place' && photo) {
+      const board=activeBoard()
+      change={op:'place_photo',id:photo.id,layer:uniqueLayerId('image'),x:board.x,y:board.y}
+    } else if (action==='remove-photo' && photo && window.confirm(`Remove ${photo.name} from the library? Placed copies stay on the canvas.`))
+      change={op:'remove_photo',id:photo.id}
+    else if (action==='membership' && album && photo)
+      change={op:album.photos.includes(photo.id)?'exclude_photo':'include_photo',album:album.id,id:photo.id}
+    else if (action==='remove-album' && album && window.confirm(`Remove ${album.name}? Its photos stay in the library.`))
+      change={op:'remove_album',id:album.id}
+    else if (action==='remove-filter' && filter && window.confirm(`Remove saved filter ${filter.name}?`))
+      change={op:'remove_filter',id:filter.id}
+  }
+  if (!change && action!=='import') return
+  session.saving=true
+  session.message=action==='import'?'Preparing photos…':'Saving library…'
+  syncPhotoLibrary()
+  try {
+    let changes
+    if (action==='import') {
+      const next=makeLibraryId('photo-',photos)
+      changes=[]
+      for (const file of draft.files) changes.push({op:'add_photo',id:next(),name:file.name,image_data:await fileBase64(file)})
+    } else changes=[change]
+    if (doc.revision!==revision || photoLibrarySession!==session || mode!=='photo') return
+    if (!await apply(changes,revision,error=>{session.message=error})) return
+    session.draft=undefined
+    if (['add_album','set_album'].includes(change?.op)) session.albumTarget=change.id
+    if (change?.op==='remove_album') session.albumTarget=''
+    if (change?.op==='save_filter') {
+      session.filter=change.id
+      session.query={}
+      clearLibraryQueryControls()
+    }
+    session.message=action==='import'?`Imported ${changes.length} ${changes.length===1?'photo':'photos'}.`
+      :action==='save-photo'?'Photo saved.':action==='membership'?'Album updated.':'Library updated.'
+    if (action==='place') {
+      $('#photo-library-dialog').close()
+      say('Photo placed on canvas.')
+    } else photoLibraryChanged()
+  } catch(error) {
+    session.message=error.message || 'Could not save the library.'
+  } finally {
+    session.saving=false
+    syncPhotoLibrary()
+  }
+}
+
+function setupPhotoLibrary() {
+  const dialog=$('#photo-library-dialog'), files=$('#photo-library-files')
+  $('#photo-library-open').addEventListener('click',openPhotoLibrary)
+  $('#photo-library-choose').addEventListener('click',()=>{
+    photoLibrarySession.chooserRevision=doc.revision
+    files.value=''
+    files.click()
+  })
+  files.addEventListener('change',()=>{
+    const session=photoLibrarySession, selected=[...files.files]
+    if (!session || !selected.length) return
+    const revision=session.chooserRevision ?? doc.revision
+    session.chooserRevision=undefined
+    if (session.draft?.kind==='files') session.draft=undefined
+    if (selected.length+photoLibraryState().photos.length>128 || selected.reduce((sum,file)=>sum+file.size,0)>libraryBatchBytes) {
+      session.message='Choose at most 16 MiB per batch and keep the library within 128 photos.'
+    } else if (selected.some(file=>!file.size || !/\.(png|jpe?g)$/i.test(file.name) || !validLibraryName(file.name,true))) {
+      session.message='Choose nonempty PNG or JPEG files with printable names of at most 160 characters.'
+    } else {
+      session.draft={kind:'files',files:selected,revision}
+      session.message=''
+    }
+    files.value=''
+    syncPhotoLibrary()
+  })
+  $('#photo-library-gallery').addEventListener('click',event=>{
+    const card=event.target.closest('[data-library-photo]')
+    const session=photoLibrarySession
+    if (!card || session.draft || session.saving) return
+    session.photo=card.dataset.libraryPhoto
+    syncPhotoLibrary()
+  })
+  $('#photo-library-more').addEventListener('click',()=>{photoLibrarySession.limit+=24;syncPhotoLibrary()})
+  for (const key of ['search','album','rating','rating-op','flag','label']) $('#photo-library-'+key).addEventListener('input',changeLibraryQuery)
+  $('#photo-library-filter').addEventListener('change',event=>{
+    const session=photoLibrarySession
+    session.filter=event.target.value
+    session.query={}
+    session.limit=24
+    session.message=''
+    clearLibraryQueryControls()
+    schedulePhotoLibraryQuery(session,0)
+  })
+  $('#photo-library-meta').addEventListener('input',event=>{
+    const session=photoLibrarySession
+    const {name,value}=event.target
+    if (!name || !session.photo || session.draft && session.draft.kind!=='photo') return
+    session.draft ??= {kind:'photo',id:session.photo,revision:doc.revision,fields:{}}
+    session.draft.fields[name]=name==='rating'?Number(value):value
+    session.message=''
+    syncPhotoLibrary()
+  })
+  $('#photo-library-meta').addEventListener('submit',event=>{event.preventDefault();commitPhotoLibrary('save-photo')})
+  $('#photo-library-album-target').addEventListener('change',event=>{
+    photoLibrarySession.albumTarget=event.target.value
+    syncPhotoLibrary()
+  })
+  for (const kind of ['album','filter']) $('#photo-library-'+kind+'-name').addEventListener('input',event=>{
+    const session=photoLibrarySession
+    session.draft ??= kind==='album' ? {kind,id:session.albumTarget,revision:doc.revision}
+      : {kind,query:{...session.query},revision:doc.revision}
+    session.draft.name=event.target.value
+    session.message=''
+    syncPhotoLibrary()
+  })
+  const actions={import:'import',place:'place',remove:'remove-photo','album-save':'save-album','album-remove':'remove-album',
+    'album-membership':'membership','filter-save':'save-filter','filter-remove':'remove-filter'}
+  for (const [id,action] of Object.entries(actions)) $('#photo-library-'+id).addEventListener('click',()=>commitPhotoLibrary(action))
+  $('#photo-library-review').addEventListener('click',()=>{
+    photoLibrarySession.draft.revision=doc.revision
+    photoLibrarySession.message='Latest revision reviewed. Apply to save your changes.'
+    syncPhotoLibrary()
+  })
+  $('#photo-library-discard').addEventListener('click',()=>{
+    photoLibrarySession.draft=undefined
+    photoLibrarySession.message=''
+    syncPhotoLibrary()
+  })
+  const close=()=>{
+    if (photoLibrarySession?.saving || photoLibrarySession?.draft && !window.confirm('Discard pending library changes?')) return
+    dialog.close()
+  }
+  $('#photo-library-close').addEventListener('click',close)
+  dialog.addEventListener('cancel',event=>{event.preventDefault();close()})
+  dialog.addEventListener('close',()=>{
+    if (photoLibrarySession) clearPhotoLibraryRead(photoLibrarySession)
+    photoLibrarySession=undefined
+    if (mode==='photo') $('#photo-library-open').focus({preventScroll:true})
+  })
+  window.addEventListener('beforeunload',event=>{
+    if (!photoLibrarySession?.draft) return
+    event.preventDefault()
+    event.returnValue=''
   })
 }
 
@@ -21189,6 +21653,7 @@ function update(next) {
     audioMix = null
   }
   doc = next
+  photoLibraryChanged()
   syncVideoTracks()
   syncPrototypePreview()
   if (midiImport) syncMidiImport()
@@ -21924,6 +22389,10 @@ function cliCommands(cli, filePath, shell) {
     return [
       commandFor('photo', 'new', 'new-photo.json', '--width', '1080', '--height', '1080', '--background', 'transparent'),
       commandFor('photo', 'import', 'new-import.json', 'source.jpg'),
+      command('photos','--rating','3','--rating-op','at-least','--if-revision',String(doc.revision)),
+      command('add-photo',makeLibraryId('photo-',photoLibraryState().photos)(),'source.jpg','--if-revision',String(doc.revision)),
+      ...(photoLibraryState().photos[0] ? [command('place-photo',photoLibraryState().photos[0].id,uniqueLayerId('image'),
+        '--x',String(x),'--y',String(y),'--if-revision',String(doc.revision))] : []),
       command('add-layer', uniqueLayerId('image'), '--board', activeBoard().id, '--background', 'transparent'),
       commandFor('photo', 'import', 'new-layered-photo.json', 'source.ora'),
       command('place', uniqueLayerId('image'), 'source.jpg', '--x', String(x), '--y', String(y),

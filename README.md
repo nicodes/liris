@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e39a268ae641d10bb3a38f0d8f1d96f7d96b74685e5e323e8baa269b49c5dfc1 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c3b8a5f613831340ce939fb1a7ebd7e2f1ab5c551de3ad398f451c0c4ca4d381 -->
 
 # Liris
 
@@ -557,6 +557,30 @@ Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It a
 Use static 8-bit RGB or RGBA PNGs in sRGB. Liris treats untagged images as sRGB and rejects embedded ICC profiles, cICP tags and animation. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. Visible images together can use up to 36 million source pixels per render, counting each placement.
 
 Liris embeds each distinct normalized PNG once across the project and its history. The asset pool holds up to 128 images and 72 million source pixels within the project size limit. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
+
+## Organize photos before placing them
+
+Open **Photo library** in Photo to add PNG or JPEG images to a project. Choose a thumbnail to rate it, flag it as a pick or a reject, or assign a color label. Albums hold the images you choose. Saved filters find matching images each time you use them.
+
+```sh
+liris photo new shoot.json --width 960 --height 540
+liris photo add-photos shoot.json wide lake.jpg detail badge.png
+liris photo set-photo shoot.json wide --rating 5 --flag pick --label blue
+liris photo set-photo shoot.json detail --rating 3 --label yellow
+liris photo add-album shoot.json water --name Water
+liris photo include-photo shoot.json water wide
+liris photo photos shoot.json --album water
+liris photo save-filter shoot.json best --name Favorites --rating 4 --flag pick
+liris photo photos shoot.json --filter best
+liris photo place-photo shoot.json wide landscape --x 0 --y 0
+liris photo render shoot.json landscape.png
+```
+
+`add-photos` takes pairs of IDs and files in one undoable change. Use `add-photo PROJECT ID FILE` for one image. Pass `-` to read from standard input and `--name` for a custom display name. Only the image pixels and library details travel with the project. Keep the source files for the original encoding and metadata. Adding a photo leaves the canvas untouched. Placing it adds an editable image layer. Changes to that layer leave the library image intact.
+
+Combine `--search`, `--album`, `--rating`, `--flag` and `--label` on `photos` or `save-filter`. Search matches part of a name regardless of case. Choose `--rating-op at-least`, `at-most` or `exactly`. Ratings run from 1 to 5. A rating of 0 clears a photo’s rating and disables the rating constraint in a query. Flags are `pick`, `reject` and `none`. Labels are `red`, `yellow`, `green`, `blue`, `purple` and `none`. To reuse a saved query, pass `--filter ID` alone.
+
+`exclude-photo` removes one membership. `remove-photo` takes the photo out of the library and its albums without changing existing layers. To remove an album referenced by a saved filter, use `remove-filter` first. Projects support up to 128 library photos, 64 albums and 64 saved filters, subject to the shared image limits and 32 MiB project size including undo history.
 
 ## Exchange layered images with OpenRaster
 

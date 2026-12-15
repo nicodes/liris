@@ -56,6 +56,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const TEXTURE_READ_WAIT: Duration = Duration::from_secs(2);
 const MAX_CONNECTIONS: usize = 64;
 const IMPORT_LIMIT: usize = 4 * 1024 * 1024;
+const PHOTO_LIST_LIMIT: usize = 8 * 1024;
 const EDIT_LIMIT: usize = MAX_FILE_BYTES as usize;
 const NEW_LIMIT: usize = 4096;
 const MAX_FILENAME_BYTES: usize = 255;
@@ -413,6 +414,14 @@ pub(super) fn help() -> Value {
         "state":"GET [PROJECT_PREFIX]/state",
         "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N",
         "scope":crate::audio::sequence_help()
+    });
+    help["photo_library"] = json!({
+        "query":"POST [PROJECT_PREFIX]/photos",
+        "edit":"POST [PROJECT_PREFIX]/apply",
+        "state":"GET [PROJECT_PREFIX]/state",
+        "maximum_query_json_bytes":PHOTO_LIST_LIMIT,
+        "query_examples":[{"revision":3,"query":{"rating":4,"flag":"pick"}},{"revision":3,"filter":"best"}],
+        "scope":crate::photo::library::help()
     });
     help["font_collections"] = json!({
         "edit":"POST [PROJECT_PREFIX]/apply",
@@ -1928,6 +1937,31 @@ impl Studio {
                 .map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, preview))
             }
+            Post::Photos(project) => {
+                let request: PhotoList =
+                    decode(&body, "Expected revision and one of query or filter")?;
+                let (query, filter) = match (request.query, request.filter.as_deref()) {
+                    (Some(query), None) => (query, None),
+                    (None, Some(filter)) => (liris::PhotoQuery::default(), Some(filter)),
+                    _ => {
+                        return Err(ApiError::invalid(
+                            "Provide exactly one photo query or saved filter",
+                        ));
+                    }
+                };
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let photos = crate::photo::library::query(&snapshot, &query, filter)
+                    .map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, photos))
+            }
             Post::PreviewColors(project) => {
                 let request: PreviewColors = decode(&body, "Invalid color import preview")?;
                 let (_, path) = self.map_project(project.as_deref())?;
@@ -2056,6 +2090,22 @@ struct PrototypeRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PhotoList {
+    revision: u64,
+    #[serde(default, deserialize_with = "present_photo_query")]
+    query: Option<liris::PhotoQuery>,
+    #[serde(default, deserialize_with = "present_string")]
+    filter: Option<String>,
+}
+
+fn present_photo_query<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<liris::PhotoQuery>, D::Error> {
+    liris::PhotoQuery::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PreviewColors {
     revision: u64,
     json: String,
@@ -2091,6 +2141,7 @@ enum Post {
     PlaceMov(Option<String>, MovPlacement),
     PreviewEdit(Option<String>),
     Prototype(Option<String>),
+    Photos(Option<String>),
     PreviewColors(Option<String>),
     PreviewOutline(Option<String>),
     ImportAudio(AudioFormat),
@@ -2255,6 +2306,12 @@ impl Post {
                         ));
                     }
                     return Ok(Self::PreviewOutline(id.map(str::to_owned)));
+                }
+                if operation == "photos" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Photo queries take JSON options"));
+                    }
+                    return Ok(Self::Photos(id.map(str::to_owned)));
                 }
                 if operation == "preview-colors" {
                     if query.is_some() {
@@ -3806,6 +3863,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             JSON,
             crate::video::sequence::UPLOAD_MAX_BYTES,
             "Expected PNG sequence JSON of at most 24 MiB",
+        ),
+        Post::Photos(..) => (
+            JSON,
+            PHOTO_LIST_LIMIT,
+            "Expected photo query JSON of at most 8 KiB",
         ),
         Post::PreviewOutline(..)
         | Post::PreviewColors(..)

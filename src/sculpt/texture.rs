@@ -249,9 +249,9 @@ impl Document {
     }
 
     pub(super) fn refresh_texture_assets(&mut self) -> Result<(), String> {
-        self.assets = self
-            .assets
-            .referenced_by(&self.layers, self.sculpt.as_ref())?;
+        self.assets =
+            self.assets
+                .referenced_by(&self.layers, self.sculpt.as_ref(), &self.photo_library)?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }
