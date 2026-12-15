@@ -17,6 +17,8 @@ pub(crate) struct VideoLane<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) source_out: Option<u32>,
     pub(crate) locked: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) track_locked: bool,
     pub(crate) visible: bool,
 }
 
@@ -86,6 +88,7 @@ impl Document {
                 source_in,
                 source_out,
                 locked: layer.locked,
+                track_locked: layer.track_locked,
                 visible: layer.visible,
             });
         }

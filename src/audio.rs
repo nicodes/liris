@@ -80,6 +80,8 @@ struct Clip {
     gain_db: f64,
     muted: bool,
     locked: bool,
+    #[serde(skip)]
+    track_locked: bool,
     #[serde(
         default,
         deserialize_with = "super::present",
@@ -174,7 +176,9 @@ impl Clip {
     }
 
     fn require_unlocked(&self) -> Result<(), String> {
-        if self.locked {
+        if self.track_locked {
+            Err(format!("audio clip {:?} is on a locked track", self.id))
+        } else if self.locked {
             Err(format!("audio clip {:?} is locked", self.id))
         } else {
             Ok(())
@@ -191,6 +195,23 @@ fn validate_id(id: &str) -> Result<(), String> {
 }
 
 impl Audio {
+    pub(crate) fn set_track_locks(&mut self, locked: &HashSet<&str>) {
+        for clip in &mut self.clips {
+            clip.track_locked = locked.contains(clip.id.as_str());
+        }
+    }
+
+    pub(crate) fn inspect_track_locks(&self, state: &mut serde_json::Value) {
+        for (index, clip) in self
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, clip)| clip.track_locked)
+        {
+            state["clips"][index]["track_locked"] = serde_json::Value::Bool(clip.track_locked);
+        }
+    }
+
     fn new(sample_rate: u32) -> Self {
         Self {
             sample_rate,
@@ -329,6 +350,7 @@ impl WavPlacement {
             gain_db: 0.0,
             muted: false,
             locked: false,
+            track_locked: false,
             linked_layer: None,
             bwf,
             fade_in: None,
@@ -538,7 +560,7 @@ impl Document {
         locked: Option<bool>,
     ) -> Result<(), String> {
         let clip = self.clip_mut(id)?;
-        if gain_db.is_some() || muted.is_some() || locked != Some(false) {
+        if gain_db.is_some() || muted.is_some() || (locked == Some(true) && clip.locked) {
             clip.require_unlocked()?;
         }
         if gain_db.is_none() && muted.is_none() && locked.is_none() {
@@ -590,6 +612,7 @@ impl Document {
                 gain_db: 0.0,
                 muted: false,
                 locked: false,
+                track_locked: false,
                 linked_layer: None,
                 bwf: None,
                 fade_in: None,

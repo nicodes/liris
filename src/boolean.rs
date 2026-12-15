@@ -115,6 +115,7 @@ impl Document {
             onion: paint.onion,
             keep_area: false,
             locked: false,
+            track_locked: false,
         };
         layer.validate()?;
         self.interactions.retain(|interaction| {

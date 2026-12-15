@@ -1342,13 +1342,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 let mut options = vec![
                     json!({"name":"--name","type":"string","required":verb=="add-track","maximum_characters":liris::VIDEO_TRACK_MAX_NAME_CHARS}),
                     json!({"name":"--position","type":"integer","minimum":1,"maximum":liris::VIDEO_MAX_TRACKS_PER_KIND,"required":false}),
+                    json!({"name":"--locked","type":"boolean","required":false,"default_for_add":false}),
+                    json!({"name":"--sync-lock","type":"boolean","required":false,"default_for_add":true}),
                 ];
                 if verb == "add-track" {
                     options.insert(0,json!({"name":"--kind","type":"enum","values":["video","audio"],"required":true}));
                 }
                 options
             },
-            if verb == "add-track" { "ID --kind video|audio --name NAME [--position N]" } else { "ID [--name NAME] [--position N]" },
+            if verb == "add-track" { "ID --kind video|audio --name NAME [--position N] [--locked BOOL] [--sync-lock BOOL]" } else { "ID [--name NAME] [--position N] [--locked BOOL] [--sync-lock BOOL]" },
             if verb == "add-track" { "scene.json titles --kind video --name Titles" } else { "scene.json titles --name 'On-screen text' --position 1" }.into(),
         ),
         "remove-track" => (
@@ -2566,7 +2568,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             } else {
                 let behavior = match verb {
                     "ripple" => {
-                        "Trims or extends one sequence edge and shifts later timed layers and audio by the duration change."
+                        "Trims or extends one sequence edge and shifts eligible later timed layers and audio by the duration change."
                     }
                     "slip" => {
                         "Shifts the source in and out frames together while the layer's timeline span and keys stay fixed."

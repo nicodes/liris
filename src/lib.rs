@@ -266,6 +266,7 @@ impl DocumentData {
             font_collections: data.font_collections,
         };
         document.normalize_loaded_audio_links()?;
+        document.refresh_track_locks();
         document.validate()?;
         document.validate_frame_layout()?;
         Ok(document)
@@ -405,6 +406,8 @@ struct Layer {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     keep_area: bool,
     locked: bool,
+    #[serde(skip)]
+    track_locked: bool,
     #[serde(skip)]
     shape_cache: timeline::ShapeCache,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1452,7 +1455,13 @@ impl Document {
         if let Some(sheets) = self.docs.as_ref().and_then(Docs::grid_inspection) {
             state["docs"]["sheets"] = sheets;
         }
+        if let Some(audio) = &self.audio {
+            audio.inspect_track_locks(&mut state["audio"]);
+        }
         for (index, layer) in self.layers.iter().enumerate() {
+            if layer.track_locked {
+                state["layers"][index]["track_locked"] = Value::Bool(true);
+            }
             let segments = layer.shape_segments();
             if !segments.is_empty() {
                 state["layers"][index]["shape_segments"] = serde_json::to_value(segments)
@@ -1630,6 +1639,7 @@ impl Document {
                     onion: true,
                     keep_area: false,
                     locked,
+                    track_locked: false,
                 })?;
             }
             Change::Move { id, x, y } => {
@@ -2271,6 +2281,9 @@ fn valid_layer_id(id: &str) -> bool {
 
 impl Layer {
     fn require_unlocked(&self) -> Result<(), String> {
+        if self.track_locked {
+            return Err(format!("layer {:?} is on a locked track", self.id));
+        }
         if self.locked {
             return Err(format!("layer {:?} is locked", self.id));
         }

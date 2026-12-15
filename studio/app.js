@@ -225,7 +225,7 @@ function indexScene() {
     const group = groups.get(id), node = group || layers.get(id)
     const world = parentMatrix.multiply(new DOMMatrix(node.transform || undefined))
     worldMatrices.set(id, world)
-    let locked = Boolean(node.locked)
+    let locked = itemLocked(node)
     if (group) {
       for (const child of group.members) {
         visit(child, world)
@@ -728,16 +728,17 @@ function mount() {
 function toggle(layer, key) {
   const locked = key === 'locked'
   const [action, symbol] = locked
-    ? (layer.locked ? ['Unlock', 'lock'] : ['Lock', 'lock-open'])
+    ? (layer.locked || layer.track_locked ? ['Unlock', 'lock'] : ['Lock', 'lock-open'])
     : (layer.visible ? ['Hide', 'eye'] : ['Show', 'eye-off'])
-  return button(`${key}:${layer.id}`, symbol, `${action} ${escape(title(layer))}`,
-    (locked ? layer.locked : !layer.visible) ? 'on' : '').replace('<button ',
-    !locked && layer.locked ? '<button disabled ' : '<button ')
+  const label=layer.track_locked ? 'Locked by video track' : `${action} ${escape(title(layer))}`
+  return button(`${key}:${layer.id}`, symbol, label,
+    (locked ? itemLocked(layer) : !layer.visible) ? 'on' : '').replace('<button ',
+    layer.track_locked || !locked && layer.locked ? '<button disabled ' : '<button ')
 }
 
 function layerControls() {
   const layer = displayedLayer(), index = layerIndex(layer)
-  const unavailable = !layer || layer.locked || parents.has(layer.id)
+  const unavailable = !layer || itemLocked(layer) || parents.has(layer.id)
   const controls = [
     ['duplicate', 'copy', 'Duplicate layer', 'Control+d Meta+d', unavailable],
     ['forward', 'chevron-up', 'Bring layer forward', 'Alt+ArrowUp', unavailable || index === doc.layers.length - 1],
@@ -777,7 +778,7 @@ function booleanOperands() {
   }
   if (members.some(layer => layer.typography)) return {problem: 'Outline editable text before combining it with shapes.'}
   if (members.some(layer => layer.kind === 'raster')) return {problem: 'Choose vector shapes or paths to combine them.'}
-  if (members.some(layer => layer.locked)) return {problem: 'Unlock both layers before combining them.'}
+  if (members.some(layer => itemLocked(layer))) return {problem: 'Unlock both layers before combining them.'}
   if (members.some(layer => !layer.visible || !layer.opacity)) return {problem: 'Both layers must be visible to combine them.'}
   if (members.some(layer => layer.gradient)) return {problem: 'Both shapes need a solid fill or no fill before combining.'}
   if (members.some(layer => layer.kind === 'path' && layer.fill === 'none' && !closedPath(layer.d))) {
@@ -1792,14 +1793,14 @@ function groupProperties(group) {
 }
 
 function field(layer, key, label, attributes = '') {
-  return `<label class="field">${label}<input data-key="${key}" aria-label="${label}" type="number" step="any" ${attributes} value="${layer[key]}" ${layer.locked ? 'disabled' : ''}></label>`
+  return `<label class="field">${label}<input data-key="${key}" aria-label="${label}" type="number" step="any" ${attributes} value="${layer[key]}" ${itemLocked(layer) ? 'disabled' : ''}></label>`
 }
 
 function paint(layer, key, label) {
   const value = layer[key] || 'none'
   const color = value === 'none' ? '#000000' : value.length === 4
     ? '#' + [...value.slice(1)].map(char => char.repeat(2)).join('') : value
-  return `<label class="field"><input type="color" aria-label="Pick ${label.toLowerCase()} color" value="${color}" data-key="${key}" ${layer.locked ? 'disabled' : ''}><input type="text" aria-label="${label} color" maxlength="7" value="${value}" data-key="${key}" ${layer.locked ? 'disabled' : ''}></label>`
+  return `<label class="field"><input type="color" aria-label="Pick ${label.toLowerCase()} color" value="${color}" data-key="${key}" ${itemLocked(layer) ? 'disabled' : ''}><input type="text" aria-label="${label} color" maxlength="7" value="${value}" data-key="${key}" ${itemLocked(layer) ? 'disabled' : ''}></label>`
 }
 
 const adjustmentOptions = [
@@ -1825,7 +1826,7 @@ function rasterAdjustments(layer) {
   return `<section class="block raster-adjustments" aria-label="Image adjustments">
     <h3>Adjustments</h3>
     <form data-raster-adjust="${layer.id}" data-revision="${revision}">
-      <fieldset ${layer.locked ? 'disabled' : ''}>
+      <fieldset ${itemLocked(layer) ? 'disabled' : ''}>
         <div class="adjustment-field">
           <label for="adjustment-kind">Effect</label>
           <select id="adjustment-kind" name="kind">${adjustmentOptions.map(([key, label]) =>
@@ -1848,7 +1849,7 @@ function rasterAdjustments(layer) {
       <p role="status">The project changed while you were editing. Review the image before applying.</p>
       <button type="button" data-action="review-adjust:${layer.id}">Use latest pixels</button>
     </div>` : ''}
-    <p class="muted">${layer.locked ? 'Unlock this layer to adjust it.' : 'Undo reverses the last edit. Reset restores the original pixels and clears strokes and adjustments.'}</p>
+    <p class="muted">${itemLocked(layer) ? 'Unlock this layer to adjust it.' : 'Undo reverses the last edit. Reset restores the original pixels and clears strokes and adjustments.'}</p>
   </section>`
 }
 
@@ -2115,7 +2116,7 @@ function fillEditor(layer) {
   const validation = gradientStatus(draft)
   return `<section class="block fill-editor" aria-label="Fill"><h3>Fill</h3>${paintTokenTag(layer,'fill')}
     <form data-gradient-form="${layer.id}" data-revision="${draft?.revision ?? doc.revision}">
-      <fieldset ${layer.locked ? 'disabled' : ''}>
+      <fieldset ${itemLocked(layer) ? 'disabled' : ''}>
         <label class="gradient-field" for="fill-kind">Type<select id="fill-kind" name="kind">
           ${Object.entries(gradientKinds).map(([value, label]) =>
             `<option value="${value}" ${value === kind ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
@@ -2124,19 +2125,19 @@ function fillEditor(layer) {
             ? `<label class="gradient-field">Color<input type="text" name="solid" value="${escape(draft.solid)}" maxlength="7" autocomplete="off" spellcheck="false"></label>`
             : `${paint(layer, 'fill', 'Fill')}
               <div class="swatches">${colors.map(color => `<button type="button" data-action="fill:${color}" title="${color}"
-                aria-label="Set fill ${color}" class="${layer.fill.toUpperCase() === color ? 'on' : ''}" style="--col:${color}" ${layer.locked ? 'disabled' : ''}></button>`).join('')}</div>`
+                aria-label="Set fill ${color}" class="${layer.fill.toUpperCase() === color ? 'on' : ''}" style="--col:${color}" ${itemLocked(layer) ? 'disabled' : ''}></button>`).join('')}</div>`
           : gradientStops(gradient, layer.id) + gradientGeometryFields(gradient)}
       </fieldset>
       ${stale ? `<div class="gradient-conflict" role="status">The saved fill may have changed. Current fill: ${layer.gradient ? gradientKinds[layer.gradient.kind] : escape(layer.fill)}.
-        <button type="button" data-action="gradient-review" ${layer.locked ? 'disabled' : ''}>Review latest</button></div>` : ''}
+        <button type="button" data-action="gradient-review" ${itemLocked(layer) ? 'disabled' : ''}>Review latest</button></div>` : ''}
       <p class="gradient-validation" data-gradient-error role="alert" ${validation ? '' : 'hidden'}>${escape(validation)}</p>
       <div class="gradient-actions gradient-commit" ${draft ? '' : 'hidden'}>
-        <button type="submit" class="cta" ${!draft || validation || layer.locked ? 'disabled' : ''}>Apply fill</button>
+        <button type="submit" class="cta" ${!draft || validation || itemLocked(layer) ? 'disabled' : ''}>Apply fill</button>
         <button type="button" data-action="gradient-discard">Discard</button>
       </div>
     </form>
     ${layer.kind === 'path' ? `<label class="field fill-rule">Fill rule
-      <select data-key="fill_rule" ${layer.locked ? 'disabled' : ''}>
+      <select data-key="fill_rule" ${itemLocked(layer) ? 'disabled' : ''}>
         <option value="nonzero" ${layer.fill_rule === 'evenodd' ? '' : 'selected'}>Nonzero</option>
         <option value="evenodd" ${layer.fill_rule === 'evenodd' ? 'selected' : ''}>Even–odd</option>
       </select></label>` : ''}
@@ -2181,7 +2182,7 @@ function changeGradientKind(draft, kind) {
 function gradientFormLayer(form) {
   if (mode !== 'draw' || busy || drag || pen) return null
   const layer = displayedLayer()
-  return layer?.id === form?.dataset.gradientForm && !layer.locked ? layer : null
+  return layer?.id === form?.dataset.gradientForm && !itemLocked(layer) ? layer : null
 }
 
 function refreshGradientForm(form, draft, layer) {
@@ -5216,7 +5217,7 @@ function onionControls() {
 }
 
 function onionLayerEligible(layer) {
-  if (!layer || layer.locked) return false
+  if (!layer || itemLocked(layer)) return false
   for (let parent = parents.get(layer.id); parent; parent = parents.get(parent)) {
     if (groups.get(parent)?.locked) return false
   }
@@ -5482,6 +5483,7 @@ function videoTransport() {
 const videoLanes = {projection: null, read: null, failed: null, items: new Map(), selection: null, frame: null, initialized: false}
 
 let videoTrackSession
+function itemLocked(item) {return Boolean(item?.locked || item?.track_locked)}
 const trackKindName=kind=>kind==='video'?'Video':'Audio'
 const videoTrackRows=()=>doc?.tracks ?? null
 
@@ -5498,6 +5500,12 @@ function videoTracksDialog() {
         <label id="video-track-kind-label">Kind<select id="video-track-kind" name="kind"><option value="video">Video</option><option value="audio">Audio</option></select></label>
         <label>Track name<input id="video-track-name" name="name" maxlength="160" required></label>
         <label>Position<select id="video-track-position" name="position"></select></label>
+        <fieldset class="video-track-flags">
+          <legend>Track behavior</legend>
+          <label><input type="checkbox" id="video-track-locked" name="locked">Lock track</label>
+          <label><input type="checkbox" id="video-track-sync-lock" name="sync_lock" checked>Follow ripple edits</label>
+          <p id="video-track-behavior" class="muted"></p>
+        </fieldset>
         <div class="video-track-actions">
           <button type="submit" class="cta" id="video-track-save">Save track</button>
           <button type="button" id="video-track-remove" hidden>Remove empty track</button>
@@ -5550,12 +5558,14 @@ function videoTrackOptions(select,options,value) {
 }
 
 function videoTrackLabel(track) {
-  return `${track.kind==='video'?'V':'A'}${track.position} · ${track.name}`
+  return `${track.kind==='video'?'V':'A'}${track.position} · ${track.name}${track.locked?' · Locked':track.sync_lock===false?' · Holds position':''}`
 }
 
-function trackMoveProblem(track,clip) {
+function trackMoveProblem(track,clip,destination) {
   if (!track || !clip) return ''
-  if (clip.locked) return 'Unlock this clip before moving it to a different track.'
+  if (track.locked || clip.track_locked) return 'Unlock this track before moving any clips.'
+  if (destination?.locked) return 'Unlock the destination track or choose another track.'
+  if (itemLocked(clip)) return 'Unlock this clip before moving it to a different track.'
   if (track.kind==='video') {
     const layer=layers.get(clip.id)
     if (!layer || lockedNodes.has(clip.id)) return 'Unlock this picture layer before moving it.'
@@ -5587,7 +5597,8 @@ function syncVideoTracks() {
     const availableTracks=['video','audio'].flatMap(kind=>tracks[kind].map((item,index)=>({...item,kind,position:index+1})))
     videoTrackOptions($('#video-track-select'),[['','New track'],...availableTracks.map(item=>[item.id,videoTrackLabel(item)])],track?.id ?? '')
     $('#video-track-select').disabled=$('#video-track-add').disabled=session.saving || pending
-    const form=$('#video-track-form'), fields={kind:track?.kind ?? session.kind,name:track?.name ?? '',position:track?.position ?? '',...session.fields}
+    const form=$('#video-track-form'), fields={kind:track?.kind ?? session.kind,name:track?.name ?? '',
+      position:track?.position ?? '',locked:Boolean(track?.locked),sync_lock:track?.sync_lock!==false,...session.fields}
     $('#video-track-kind-label').hidden=Boolean(track)
     const last=tracks[fields.kind].length+(track?0:1)
     videoTrackOptions(form.elements.position,[...(!track?[['','Append']]:[]),
@@ -5595,13 +5606,21 @@ function syncVideoTracks() {
     for (const key of ['name','kind']) {
       if (form.elements[key].value!==fields[key]) form.elements[key].value=fields[key]
     }
+    for (const key of ['locked','sync_lock']) form.elements[key].checked=fields[key]
     for (const input of form.querySelectorAll('input,select')) input.disabled=blocked || moving
+    form.elements.position.disabled ||= Boolean(track?.locked)
+    const pendingPosition=Boolean(track?.locked && Object.hasOwn(session.fields,'position') && Number(fields.position)!==track.position)
+    $('#video-track-behavior').textContent=fields.locked
+      ? 'Clips stay fixed, including during a ripple. Unlock the track before moving or removing it.'
+      : fields.sync_lock
+        ? 'Later clips shift with a ripple edit. The edited track and its paired sound track always follow when unlocked.'
+        : 'Clips stay fixed unless this is the edited track or its paired sound track.'
     $('#video-track-save').textContent=track?'Save track':'Create track'
-    $('#video-track-save').disabled=blocked || moving || !fields.name.trim() || (track?!editingTrack:last>128)
+    $('#video-track-save').disabled=blocked || moving || pendingPosition || !fields.name.trim() || (track?!editingTrack:last>128)
     const clips=track?videoTrackClips(track):[]
     $('#video-track-remove').hidden=!track
-    $('#video-track-remove').disabled=blocked || pending || !projection || clips.length>0
-    $('#video-track-remove').title=clips.length?'Move all clips to another track before removing this track.':''
+    $('#video-track-remove').disabled=blocked || pending || Boolean(track?.locked) || !projection || clips.length>0
+    $('#video-track-remove').title=track?.locked?'Unlock this track before removing it.':clips.length?'Move all clips to another track before removing this track.':''
     $('#video-track-assignment').hidden=!track
     const destinations=track?tracks[track.kind].filter(item=>item.id!==track.id):[]
     const clip=clips.find(item=>item.id===session.clip)
@@ -5612,14 +5631,15 @@ function syncVideoTracks() {
     if (session.destination && !destination) destinationOptions.push([session.destination,'Previous track unavailable'])
     videoTrackOptions($('#video-track-clip'),clipOptions,session.clip ?? '')
     videoTrackOptions($('#video-track-destination'),destinationOptions,session.destination ?? '')
-    $('#video-track-clip').disabled=blocked || editingTrack || !projection || (!clips.length && !session.clip)
-    $('#video-track-destination').disabled=blocked || editingTrack || !projection || (!destinations.length && !session.destination)
-    issue=trackMoveProblem(track,clip)
+    $('#video-track-clip').disabled=blocked || editingTrack || Boolean(track?.locked) || !projection || (!clips.length && !session.clip)
+    $('#video-track-destination').disabled=blocked || editingTrack || Boolean(track?.locked) || !projection || (!destinations.length && !session.destination)
+    issue=pendingPosition?'The saved track is locked. Discard the position change before unlocking it.'
+      :trackMoveProblem(track,clip,destination)
     $('#video-track-move').disabled=blocked || editingTrack || !clip || !destination || Boolean(issue)
   }
   const status=$('#video-track-status')
   status.textContent=!available?'The timeline is unavailable.':missing?'This track was removed. Discard changes or choose another track.':stale
-    ? `The timeline changed. ${track?`Saved track ${track.name} is at position ${track.position}. `:''}Review the latest tracks before applying.`
+    ? `The timeline changed. ${track?`Saved track ${track.name} at position ${track.position} is ${track.locked?'locked':'unlocked'}. Ripple ${track.sync_lock===false?'holds its position':'follows edits when unlocked'}. `:''}Review the latest tracks before applying.`
     : issue || session.message || (tracks && !projection ? 'Waiting for the saved clip layout.' : '')
   status.hidden=!status.textContent
 }
@@ -5659,13 +5679,13 @@ async function saveVideoTrack(action) {
     if (videoTrackRows()) return
     change={op:'save_tracks'}
   } else if (action==='remove') {
-    if (!track || !videoTrackProjection() || videoTrackClips(track).length || session.revision!==undefined) return
+    if (!track || track.locked || !videoTrackProjection() || videoTrackClips(track).length || session.revision!==undefined) return
     if (!window.confirm(`Remove empty track ${track.name}?`)) return
     change={op:'remove_track',id:track.id}
   } else if (action==='move') {
     const clip=track&&videoTrackClips(track).find(item=>item.id===session.clip)
     const destination=videoTrackForId(session.destination)
-    const issue=trackMoveProblem(track,clip)
+    const issue=trackMoveProblem(track,clip,destination)
     if (!clip || !destination || destination.id===track.id || destination.kind!==track.kind || issue) return
     change={op:'move_to_track',id:clip.id,track:destination.id}
   } else {
@@ -5683,6 +5703,7 @@ async function saveVideoTrack(action) {
     if (Object.hasOwn(fields,'name')) fields.name=trimmed
     if (position) fields.position=Number(position)
     else delete fields.position
+    if (track?.locked && fields.position!==undefined && fields.position!==track.position) return
     if (track) {
       if (!Object.keys(fields).length) return
       change={op:'set_track',id:track.id,...fields}
@@ -5728,7 +5749,7 @@ function setupVideoTracks() {
     const session=videoTrackSession,{name,value}=event.target
     if (!session || !name || session.saving) return
     session.revision ??=doc.revision
-    session.fields[name]=value
+    session.fields[name]=event.target.type==='checkbox'?event.target.checked:value
     if (name==='kind') delete session.fields.position
     session.message=''
     syncVideoTracks()
@@ -5855,10 +5876,12 @@ function renderVideoLanes(projection) {
     }
     return [...rows].sort(([a], [b]) => kind === 'video' ? b - a : a - b).map(([lane, clips]) => {
       const label = prefix + lane, track=tracks?.[kind]?.[lane-1]
-      const caption=track?`${label} · ${track.name}`:label
+      const state=track?.locked?'Locked':track?.sync_lock===false?'Holds position':''
+      const caption=track?[label,track.name,state].filter(Boolean).join(' · '):label
+      const badge=state?`<i class="video-track-badge" aria-hidden="true">${icon(track.locked?'lock':'pause')}</i>`:''
       const heading=track?`<button type="button" class="video-lane-name" data-track-id="${escape(track.id)}"
         aria-haspopup="dialog" title="${escape(caption)}" aria-label="Manage ${escape(caption)}">
-        <strong>${label}</strong><span>${escape(track.name)}</span></button>`
+        <strong>${label}</strong><span>${escape(track.name)}</span>${badge}</button>`
         :`<span class="video-lane-name" aria-hidden="true">${label}</span>`
       return `<div class="video-lane-row video-lane-row-${kind}" data-video-lane="${label}" role="group" aria-label="${escape(caption)}">
         ${heading}
@@ -5866,15 +5889,16 @@ function renderVideoLanes(projection) {
           ${track && !clips.length ? `<span class="video-empty-track">${offscreen.has(lane)?'Outside range':'Empty'}</span>` : ''}
           ${clips.map(item => {
             const {id, start, end, linked_layer, locked, muted, visible} = item
+            const trackLocked=Boolean(track?.locked || item.track_locked)
             const name = videoLaneClipName(kind, id)
             const linked = linked_layer ? `Linked to ${videoLaneClipName('video', linked_layer)}` : ''
             const range = videoSpanLabel({start, end})
             const source = Number.isInteger(item.source_in) && Number.isInteger(item.source_out)
               ? `Source ${videoSpanLabel({start:item.source_in, end:item.source_out}).toLowerCase()}` : ''
-            const description = [name, caption, range, source, linked, locked ? 'Locked' : '',
+            const description = [name, caption, range, source, linked, trackLocked?'Track locked':locked?'Clip locked':'',
               muted ? 'Muted' : '', visible === false ? 'Hidden' : ''].filter(Boolean).join(' · ')
             videoLanes.items.set(`${kind}:${id}`, item)
-            const canEdit = kind === 'video' && !locked && !linkedAudioForLayer(id)?.locked
+            const canEdit = kind === 'video' && !locked && !trackLocked && !itemLocked(linkedAudioForLayer(id))
             return `<button type="button" class="video-lane-clip${linked_layer ? ' linked' : ''}${muted || visible === false ? ' subdued' : ''}"
               data-video-lane-kind="${kind}" data-video-lane-id="${escape(id)}"
               ${canEdit ? 'data-video-span-editable aria-description="Drag the clip to move it, or an edge to trim. Use Layer timing for keyboard edits."' : ''}
@@ -6042,8 +6066,10 @@ function videoSpanGestureStatus(message = '', error = false) {
 function videoSpanGestureProblem(id) {
   const layer = layers.get(id)
   const audio = linkedAudioForLayer(id)
+  if (layer?.track_locked) return 'Unlock this video track to edit its timing.'
   if (!layer || lockedNodes.has(id)) return 'Unlock this picture layer to edit its timing.'
-  if (audio?.locked) return 'Unlock the linked audio clip to edit this layer’s timing.'
+  if (audio?.track_locked) return 'Unlock the linked audio track to edit this layer’s timing.'
+  if (itemLocked(audio)) return 'Unlock the linked audio clip to edit this layer’s timing.'
   if (videoSpanDrafts.has(id) || videoSpanHasKeyDraft(layer)) {
     return 'Save or discard this layer’s timing or keyframe draft first.'
   }
@@ -6921,7 +6947,7 @@ const videoCutModes = {
   slip: 'Choose a different part of the source. The clip stays in place.',
   roll: 'Move one cut between the selected clip and its neighbor. The outer edges stay fixed.',
   slide: 'Move the selected clip and its keys. Both neighboring clips adjust to meet it.',
-  ripple: 'Change the clip’s duration. Media starting at or after the original edge shifts with it.',
+  ripple: 'Change the clip’s duration. Later media on participating tracks shifts with it. Locked tracks stay fixed. Unlocked picture and sound tracks for the edited clip always follow.',
 }
 let videoCut
 
@@ -7240,7 +7266,7 @@ async function previewVideoCut(target, change) {
 
 function openVideoCut() {
   const layer = videoLayer()
-  if (!layer?.raster?.sequence || busy || drag || lockedNodes.has(layer.id)) return
+  if (!layer?.raster?.sequence || busy || drag || lockedNodes.has(layer.id) || itemLocked(linkedAudioForLayer(layer.id))) return
   stopVideo()
   videoCut = {id: layer.id, mode: 'slip', revision: doc.revision, replacements: new Set()}
   $('#video-cut-frames').value = 0
@@ -7385,7 +7411,7 @@ function videoAreaPreviewText(layer) {
 
 async function toggleVideoKeepArea(control) {
   const layer = mode === 'video' && doc.timeline && videoLayer()
-  if (!layer || busy || drag || videoPathDrag || playback || layer.locked ||
+  if (!layer || busy || drag || videoPathDrag || playback || itemLocked(layer) ||
     control.dataset.layerId !== layer.id || Number(control.dataset.revision) !== doc.revision) return
   await apply([{op: 'set_keep_area', id: layer.id, enabled: !layer.keep_area}], Number(control.dataset.revision))
   if (mode === 'video' && videoLayer()?.id === layer.id) $('#video-keep-area')?.focus({preventScroll: true})
@@ -7924,9 +7950,9 @@ function videoLinkInspector(layer) {
   const linked = linkedAudioForLayer(layer.id)
   const clips = audioClips().filter(clip => !clip.linked_layer)
   const choice = videoLinkChoices.get(layer.id)
-  const available = clips.some(clip => clip.id === choice?.clip && !clip.locked)
+  const available = clips.some(clip => clip.id === choice?.clip && !itemLocked(clip))
   const stale = choice && choice.revision !== doc.revision
-  const locked = lockedNodes.has(layer.id) || linked?.locked
+  const locked = lockedNodes.has(layer.id) || itemLocked(linked)
   const error = videoLinkErrors.get(layer.id)
   const select = !linked && clips.length ? `<select id="video-link-clip"
       aria-label="Audio clip to link" aria-describedby="video-link-status video-link-hint">
@@ -7934,7 +7960,7 @@ function videoLinkInspector(layer) {
       ${choice && !clips.some(clip => clip.id === choice.clip)
         ? `<option value="${escape(choice.clip)}" selected disabled>Unavailable · ${escape(choice.clip)}</option>` : ''}
       ${clips.map(clip => `<option value="${escape(clip.id)}" ${choice?.clip === clip.id ? 'selected' : ''}
-        ${clip.locked ? 'disabled' : ''}>${escape(audioName(clip))} · ${audioTime(clip.start)}${clip.locked ? ' (locked)' : ''}</option>`).join('')}
+        ${itemLocked(clip) ? 'disabled' : ''}>${escape(audioName(clip))} · ${audioTime(clip.start)}${itemLocked(clip) ? ' (locked)' : ''}</option>`).join('')}
     </select>` : ''
   return `<section id="video-link" class="video-link-panel" aria-label="Linked audio"
     data-layer-id="${escape(layer.id)}" data-linked-clip="${escape(linked?.id || '')}" data-revision="${doc.revision}">
@@ -7958,10 +7984,10 @@ function syncVideoLink(layer) {
   const panel = $('#video-link')
   if (!panel || panel.dataset.layerId !== layer.id) return
   const linked = linkedAudioForLayer(layer.id)
-  const locked = Boolean(lockedNodes.has(layer.id) || linked?.locked)
+  const locked = Boolean(lockedNodes.has(layer.id) || itemLocked(linked))
   const inactive = Boolean(busy || playback || drag)
   const selected = videoLinkChoices.get(layer.id)
-  const available = audioClips().some(clip => clip.id === selected?.clip && !clip.linked_layer && !clip.locked)
+  const available = audioClips().some(clip => clip.id === selected?.clip && !clip.linked_layer && !itemLocked(clip))
   const select = $('#video-link-clip')
   if (select) select.disabled = locked || inactive
   const link = panel.querySelector('[data-action="video-link-apply"]')
@@ -7988,7 +8014,7 @@ async function videoLinkAction(action) {
   if (!layer?.raster?.sequence || !panel || panel.dataset.layerId !== layer.id
       || busy || playback || drag || lockedNodes.has(layer.id)) return
   const id = layer.id, linked = linkedAudioForLayer(id), choice = videoLinkChoices.get(id)
-  const available = audioClips().some(clip => clip.id === choice?.clip && !clip.linked_layer && !clip.locked)
+  const available = audioClips().some(clip => clip.id === choice?.clip && !clip.linked_layer && !itemLocked(clip))
   if (action === 'video-link-review') {
     if (!linked && available && choice.revision !== doc.revision) {
       choice.revision = doc.revision
@@ -7999,7 +8025,7 @@ async function videoLinkAction(action) {
     return
   }
   const unlink = action === 'video-link-remove'
-  if (unlink ? !linked || linked.locked || linked.id !== panel.dataset.linkedClip
+  if (unlink ? !linked || itemLocked(linked) || linked.id !== panel.dataset.linkedClip
     : Boolean(linked) || !available) return
   const revision = unlink ? Number(panel.dataset.revision) : choice.revision
   if (revision !== doc.revision) return
@@ -8024,7 +8050,8 @@ function videoSpanInspector() {
   const source = layer.raster?.sequence, limit = sequencePlacementRange(layer)
   return `<section class="block video-span-panel" id="video-span-panel" aria-label="Layer timing">
     <div class="video-span-heading"><h3>Layer timing</h3>
-      ${source ? '<button type="button" data-action="video-cut-open" title="Slip, roll, slide, or ripple">Footage edits…</button>' : ''}
+      ${source ? `<button type="button" data-action="video-cut-open" title="Slip, roll, slide, or ripple"
+        ${lockedNodes.has(layer.id)||itemLocked(linkedAudioForLayer(layer.id))?'disabled':''}>Footage edits…</button>` : ''}
     </div>
     ${source ? `<p id="video-sequence-info" class="muted">Image sequence · ${source.frames.length} source frames · ${layer.raster.width} × ${layer.raster.height} px</p>` : ''}
     <p id="video-span-summary" class="muted"></p>
@@ -8089,7 +8116,7 @@ function syncVideoSpan(layer, span) {
   const draft = videoSpanDrafts.get(layer.id), fields = draft?.fields ?? {}
   const stale = Boolean(draft && draft.revision !== doc.revision)
   const linked = linkedAudioForLayer(layer.id)
-  const disabled = Boolean(lockedNodes.has(layer.id) || linked?.locked || playback || busy || drag)
+  const disabled = Boolean(lockedNodes.has(layer.id) || itemLocked(linked) || playback || busy || drag)
   syncVideoLink(layer)
   const cut = form.closest('section').querySelector('[data-action="video-cut-open"]')
   if (cut) cut.disabled = disabled
@@ -8112,8 +8139,10 @@ function syncVideoSpan(layer, span) {
   const review = $('#video-span-review')
   review.hidden = !stale
   if (stale) review.textContent = `Project changed. Saved range is ${span.start} to ${span.end} (exclusive).`
-  const hint = lockedNodes.has(layer.id) ? 'Unlock this layer to edit its timing.'
-    : linked?.locked ? 'Unlock the paired clip in Audio to edit timing.'
+  const hint = layer.track_locked ? 'Unlock this video track to edit its timing.'
+    : linked?.track_locked ? 'Unlock the paired audio track to edit timing.'
+      : lockedNodes.has(layer.id) ? 'Unlock this layer to edit its timing.'
+        : itemLocked(linked) ? 'Unlock the paired clip in Audio to edit timing.'
     : keyDraft ? 'Save or discard keyframe and easing drafts before moving or splitting.'
       : grouped ? 'Only top-level layers can be split.' : ''
   $('#video-span-hint').textContent = hint
@@ -8153,7 +8182,7 @@ async function editVideoSpan(action) {
     $('#video-span-start')?.focus({preventScroll: true})
     return
   }
-  if (lockedNodes.has(id) || linkedAudioForLayer(id)?.locked) return
+  if (lockedNodes.has(id) || itemLocked(linkedAudioForLayer(id))) return
   const revision = draft?.revision ?? Number(form.dataset.revision)
   if (revision !== doc.revision || (draft && !['apply', 'move'].includes(action))) return
   const set = (start, end) => ({op: 'set_span', id, start, end})
@@ -8382,7 +8411,7 @@ function videoShapePathExample(width, height) {
 function videoShapeInspector(layer, keyframe) {
   if (!canVideoShape(layer)) return ''
   const draft = currentVideoShapeDraft(layer), shape = videoShapeDraftValues(layer, draft)
-  const saving = playback || layer.locked
+  const saving = playback || itemLocked(layer)
   const stale = draft && draft.revision !== doc.revision
   const valid = videoShapePayload(shape)
   const compared = keyframe?.shape ?? (sampleVideoShape(layer) || videoShapeBase(layer))
@@ -8428,7 +8457,7 @@ function videoShapeInspector(layer, keyframe) {
 
 function videoShapeFormLayer(form) {
   const layer = doc && videoLayer()
-  if (mode !== 'video' || !doc.timeline || !canVideoShape(layer) || layer.locked || playback || busy || drag ||
+  if (mode !== 'video' || !doc.timeline || !canVideoShape(layer) || itemLocked(layer) || playback || busy || drag ||
     form?.dataset.videoShape !== layer.id || Number(form.dataset.frame) !== videoFrame) return null
   return layer
 }
@@ -8602,7 +8631,7 @@ function videoHintsInspector(layer) {
   const active = hints.filter(hint => hint.start && hint.end).length
   const draft = videoHintDrafts.get(span.id)
   const choice = draft ? {index: draft.index, side: draft.side} : videoHintChoice(span)
-  const disabled = Boolean(layer.locked || playback)
+  const disabled = Boolean(itemLocked(layer) || playback)
   const stale = draft && draft.revision !== doc.revision
   const canReview = stale && draft.fingerprint === hintFingerprint(span)
   const selected = hints[choice.index]
@@ -8661,7 +8690,7 @@ function videoHintsInspector(layer) {
 function videoHintFormTarget(form) {
   const layer = mode === 'video' && doc.timeline ? videoLayer() : null
   const span = layer && videoHintSpan(layer)
-  if (!span || layer.locked || playback || busy || drag || layer.id !== form?.dataset.videoHints ||
+  if (!span || itemLocked(layer) || playback || busy || drag || layer.id !== form?.dataset.videoHints ||
     span.from.frame !== Number(form.dataset.from) || span.to.frame !== Number(form.dataset.to)) return null
   return {layer, span}
 }
@@ -8935,7 +8964,7 @@ function videoEasingInspector(layer) {
     <form data-video-easing="${layer.id}" data-property="${property}" data-from="${segment.from}" data-to="${segment.to}"
       data-revision="${draft?.revision ?? doc.revision}" novalidate>
       <p class="muted" id="video-easing-segment">Frame ${segment.from} → ${segment.to}</p>
-      <fieldset ${playback || layer.locked ? 'disabled' : ''}>
+      <fieldset ${playback || itemLocked(layer) ? 'disabled' : ''}>
         <label class="video-easing-field" for="video-easing-preset">Curve<select id="video-easing-preset" name="preset">
           ${Object.entries(videoEasePresets).map(([value, [label]]) =>
             `<option value="${value}" ${mode === value ? 'selected' : ''}>${label}</option>`).join('')}
@@ -8953,7 +8982,7 @@ function videoEasingInspector(layer) {
       ${stale ? `<div class="video-ease-conflict" role="status">
         <p>${changedEnd ? 'The destination key changed. Review the new segment before applying.'
           : 'The project changed. Review the saved curve before applying your draft.'}</p>
-        <button type="button" data-action="video-ease-review" ${layer.locked || playback ? 'disabled' : ''}>Review latest</button>
+        <button type="button" data-action="video-ease-review" ${itemLocked(layer) || playback ? 'disabled' : ''}>Review latest</button>
       </div>` : ''}
     </form>
   </details>`
@@ -8962,7 +8991,7 @@ function videoEasingInspector(layer) {
 function videoEaseFormTarget(form) {
   if (mode !== 'video' || playback || busy || drag) return null
   const layer = videoLayer()
-  if (!layer || layer.locked || layer.id !== form?.dataset.videoEasing) return null
+  if (!layer || itemLocked(layer) || layer.id !== form?.dataset.videoEasing) return null
   const segment = videoEaseSegment(layer, form.dataset.property)
   if (!segment || segment.from !== Number(form.dataset.from) || segment.to !== Number(form.dataset.to)) return null
   return segment
@@ -9175,7 +9204,7 @@ function videoPathInspector(layer) {
     <summary>Motion path ${paths.length ? `<span>${paths.length} saved</span>` : ''}</summary>
     <form data-video-path="${escape(layer.id)}" data-revision="${draft?.revision ?? doc.revision}">
       <p class="muted">Move the layer’s pivot along a path. X and Y keys still apply outside the span.</p>
-      <fieldset ${layer.locked || playback ? 'disabled' : ''}>
+      <fieldset ${itemLocked(layer) || playback ? 'disabled' : ''}>
         <label class="field">Span<select id="video-path-span" name="choice" ${draft ? 'disabled' : ''}>
           <option value="new" ${choice === 'new' ? 'selected' : ''}>New motion path</option>
           ${paths.map(({frame, motion_path: path}) => `<option value="${frame}" ${choice === frame ? 'selected' : ''}>Frames ${frame}–${frame + path.duration}</option>`).join('')}
@@ -9184,7 +9213,7 @@ function videoPathInspector(layer) {
           <label class="field">Start frame<input id="video-path-from" name="from" type="number" min="0" max="${frames - 1}" step="1" required value="${escape(values.from)}" ${key ? 'readonly' : ''}></label>
           <label class="field">End frame <span class="muted">(inclusive)</span><input id="video-path-to" name="to" type="number" min="0" max="${frames - 1}" step="1" required value="${escape(values.to)}"></label>
         </div>
-        <div class="video-path-preview" id="video-path-preview">${motionPathPreview(values.d, videoPathPointSelection.get(layer.id), values.pins, !layer.locked && !playback,
+        <div class="video-path-preview" id="video-path-preview">${motionPathPreview(values.d, videoPathPointSelection.get(layer.id), values.pins, !itemLocked(layer) && !playback,
           !draft && key && layer.motion_paths?.find(path => path.from === key.frame)?.samples?.[videoFrame - key.frame])}</div>
         <div class="video-path-buttons">
           <button type="button" id="video-path-line" data-action="video-path-line">Line preset</button>
@@ -9223,7 +9252,7 @@ function videoPathInspector(layer) {
 
 function videoPathFormLayer(form) {
   const layer = mode === 'video' && doc.timeline && videoLayer()
-  return layer && !layer.locked && !busy && !drag && !playback && form?.dataset.videoPath === layer.id ? layer : null
+  return layer && !itemLocked(layer) && !busy && !drag && !playback && form?.dataset.videoPath === layer.id ? layer : null
 }
 
 function writeVideoPathDraft(form, layer) {
@@ -9463,12 +9492,12 @@ function videoKeyInspector() {
   return `<section class="block video-keys" aria-label="Layer keyframes">
     <h3>${escape(title(layer))}</h3>
     <p class="muted">Frame ${videoFrame} · ${keyframe ? 'Keyframe' : 'No key on this frame'}</p>
-    ${layer.locked ? '<p class="muted">Unlock this layer in Draw or Photo to edit keys.</p>' : ''}
+    ${layer.track_locked ? '<p class="muted">Unlock this video track to edit keys.</p>' : layer.locked ? '<p class="muted">Unlock this layer in Draw or Photo to edit keys.</p>' : ''}
     ${videoShapeInspector(layer, keyframe)}
     ${videoHintsInspector(layer)}
     ${videoPathInspector(layer)}
     <form data-video-key="${layer.id}" data-frame="${videoFrame}" data-revision="${revision}" novalidate>
-      <fieldset ${playback || layer.locked ? 'disabled' : ''}>
+      <fieldset ${playback || itemLocked(layer) ? 'disabled' : ''}>
         ${videoProperties.slice(0, 3).map(channel).join('')}
         <details class="video-motion" ${videoMotionOpen ? 'open' : ''}>
           <summary>Transform${videoMotionProperties.some(keyed) ? '<span>Keyed</span>' : ''}</summary>
@@ -9558,7 +9587,7 @@ async function applyVideoSettings(form) {
 async function applyVideoKey(form) {
   const layer = videoLayer()
   const revision = Number(form.dataset.revision)
-  if (mode !== 'video' || playback || busy || drag || !layer || layer.locked
+  if (mode !== 'video' || playback || busy || drag || !layer || itemLocked(layer)
     || layer.id !== form.dataset.videoKey || Number(form.dataset.frame) !== videoFrame) return
   if (revision !== doc.revision) { say('Review the latest frame before applying'); return }
   const change = {op: 'set_key', id: layer.id, frame: videoFrame}
@@ -9587,7 +9616,7 @@ async function applyVideoKey(form) {
 
 async function removeVideoKey() {
   const form = $('[data-video-key]'), layer = videoLayer()
-  if (!form || !layer || layer.locked || playback || busy || drag) return
+  if (!form || !layer || itemLocked(layer) || playback || busy || drag) return
   const revision = Number(form.dataset.revision)
   if (revision !== doc.revision) { say('Review the latest frame before removing a key'); return }
   const property = form.elements.remove.value, frame = videoFrame
@@ -10360,7 +10389,7 @@ function audioList() {
       title="${escape(audioName(clip))}">
       ${icon('waves')}<span><strong>${escape(audioName(clip))}</strong>
       <small>${audioTime(clip.start)} · ${clip.channels === 1 ? 'Mono' : 'Stereo'}</small></span>
-      ${clip.locked ? icon('lock') : ''}</button>`).join('')}</div>`
+      ${itemLocked(clip) ? icon('lock') : ''}</button>`).join('')}</div>`
 }
 
 const audioFields = {
@@ -10375,7 +10404,7 @@ const fadeShapes = {
 }
 const fadeSides = ['in', 'out']
 const clipHasDraft = clip => Object.keys(audioFields).some(key => audioDrafts.has(clip.id + ':' + key))
-const canSplitClip = (clip, at) => clip && !clip.locked && !clip.linked_layer && at > clip.start
+const canSplitClip = (clip, at) => clip && !itemLocked(clip) && !clip.linked_layer && at > clip.start
   && at < clip.start + clip.length && !clipHasDraft(clip)
 
 function fadeControls(clip) {
@@ -10386,7 +10415,7 @@ function fadeControls(clip) {
   return `<section class="block audio-fades" aria-label="Clip fades">
     <h3>Fades</h3>
     <form data-audio-edit="fade" data-id="${id}" data-revision="${revision}">
-      <fieldset ${clip.locked ? 'disabled' : ''}>
+      <fieldset ${itemLocked(clip) ? 'disabled' : ''}>
         ${fadeSides.map(side => {
           const saved = clip['fade_' + side]
           const label = 'Fade ' + side
@@ -10440,7 +10469,7 @@ function audioInspector() {
     const pairedTiming = clip.linked_layer && action !== 'gain'
     return `<div class="block audio-edit"><h3>${title}</h3>
       <form data-audio-edit="${action}" data-id="${id}" data-revision="${draft?.revision ?? doc.revision}">
-        <fieldset ${clip.locked || pairedTiming ? 'disabled' : ''}>
+        <fieldset ${itemLocked(clip) || pairedTiming ? 'disabled' : ''}>
           <div class="pair">${fields.map(([key, label, initial]) => {
             const gain = key === 'gain_db'
             return `<label class="field">${label}<input name="${key}" type="number" ${gain
@@ -10456,13 +10485,15 @@ function audioInspector() {
   }
   return `<section class="block audio-clip-heading">
     <div class="line"><span class="audio-track-icon">${icon('waves')}</span><strong>${escape(audioName(clip))}</strong>
-      <span class="spacer"></span>${button('audio-lock', clip.locked ? 'lock' : 'lock-open', clip.locked ? 'Unlock clip' : 'Lock clip')}</div>
+      <span class="spacer"></span>${button('audio-lock', itemLocked(clip) ? 'lock' : 'lock-open', clip.track_locked?'Locked by audio track':clip.locked?'Unlock clip':'Lock clip')
+        .replace('<button ',clip.track_locked?'<button disabled ':'<button ')}</div>
     <p class="muted">${audioRate().toLocaleString()} Hz · ${clip.channels === 1 ? 'Mono' : 'Stereo'} · ${wavDepthLabels[clip.bit_depth ?? '16']}</p>
     <div class="audio-clip-actions">
-      <button type="button" data-action="audio-mute" ${clip.locked ? 'disabled' : ''}>${clip.muted ? 'Unmute' : 'Mute'}</button>
-      <button type="button" data-action="audio-delete" ${clip.locked || clip.linked_layer ? 'disabled' : ''}>${icon('trash-2')}Delete clip</button>
+      <button type="button" data-action="audio-mute" ${itemLocked(clip) ? 'disabled' : ''}>${clip.muted ? 'Unmute' : 'Mute'}</button>
+      <button type="button" data-action="audio-delete" ${itemLocked(clip) || clip.linked_layer ? 'disabled' : ''}>${icon('trash-2')}Delete clip</button>
     </div>
-    ${clip.locked ? '<p class="muted">Unlock the clip to edit it.</p>' : ''}
+    ${clip.track_locked ? '<p class="muted">Unlock this audio track in Video to edit its clips.</p>'
+      :clip.locked ? '<p class="muted">Unlock the clip to edit it.</p>' : ''}
     ${clip.linked_layer ? `<aside id="audio-linked-status" class="audio-linked-status">
       <strong>Linked to ${escape(layers.has(clip.linked_layer) ? title(layers.get(clip.linked_layer)) : clip.linked_layer)}</strong>
       <p class="muted">Timing follows the picture. Unlink in Video to move, trim, split, or delete this clip separately.</p>
@@ -10670,7 +10701,7 @@ function syncAudioTransport() {
   $('#audio-stage [data-action="audio-start"]').disabled = !end
   const split = $('#audio-stage [data-action="audio-split"]'), clip = currentAudioClip()
   split.disabled = busy || !canSplitClip(clip, position)
-  split.title = clip?.locked ? 'Unlock this clip to split' : clip && clipHasDraft(clip)
+  split.title = itemLocked(clip) ? 'Unlock this clip to split' : clip && clipHasDraft(clip)
     ? 'Apply or discard clip edits before splitting' : split.disabled ? 'Move the playhead inside the selected clip' : 'Split clip at playhead'
   $('#audio-zoom').disabled = !end
   syncBeatsPlayhead()
@@ -11128,7 +11159,7 @@ async function splitAudioClip() {
 }
 
 function clearAudioFade(side, clip) {
-  if (busy || clip.locked || !fadeSides.includes(side) || !clip['fade_' + side]
+  if (busy || itemLocked(clip) || !fadeSides.includes(side) || !clip['fade_' + side]
     || audioDrafts.has(clip.id + ':fade')) return
   apply([{op: 'fade_clip', id: clip.id, side, length: 0}], doc.revision)
 }
@@ -11166,9 +11197,9 @@ async function audioAction(action, value, control) {
     panels()
   } else if (clip && !busy) {
     const id = clip.id
-    if (action === 'audio-lock') apply([{op: 'set_clip', id, locked: !clip.locked}])
-    else if (!clip.locked && action === 'audio-mute') apply([{op: 'set_clip', id, muted: !clip.muted}])
-    else if (!clip.locked && !clip.linked_layer && action === 'audio-delete') apply([{op: 'remove_clip', id}])
+    if (action === 'audio-lock' && !clip.track_locked) apply([{op: 'set_clip', id, locked: !clip.locked}])
+    else if (!itemLocked(clip) && action === 'audio-mute') apply([{op: 'set_clip', id, muted: !clip.muted}])
+    else if (!itemLocked(clip) && !clip.linked_layer && action === 'audio-delete') apply([{op: 'remove_clip', id}])
   }
 }
 
@@ -11189,7 +11220,7 @@ function rememberAudioEdit(input) {
 
 async function editAudioClip(form) {
   const clip = currentAudioClip(), id = form.dataset.id, action = form.dataset.audioEdit
-  if (mode !== 'audio' || busy || !clip || id !== clip.id || clip.locked) return
+  if (mode !== 'audio' || busy || !clip || id !== clip.id || itemLocked(clip)) return
   if (clip.linked_layer && (action === 'move' || action === 'trim')) {
     say('Unlink the clip in Video to edit its timing separately.')
     return
@@ -19788,13 +19819,13 @@ function artwork(layer, attributes = {}, dashBudget) {
     for (const [key, value] of Object.entries({x, y, width, height, opacity: layer.opacity, 'data-layer': layer.id})) {
       node.setAttribute(key, value)
     }
-    node.toggleAttribute('data-locked', layer.locked)
+    node.toggleAttribute('data-locked', itemLocked(layer))
     if (layer.sequenceAsset) node.dataset.sequenceAsset = asset
     else delete node.dataset.sequenceAsset
     return node
   }
   const common = {fill: layer.fill, opacity: layer.opacity, 'data-layer': layer.id}
-  if (layer.locked) common['data-locked'] = ''
+  if (itemLocked(layer)) common['data-locked'] = ''
   if (layer.stroke && layer.stroke !== 'none') {
     common.stroke = layer.stroke
     common['stroke-width'] = layer.stroke_width
@@ -20230,7 +20261,7 @@ function drawPathOverlay() {
       const point = world.transformPoint({x: layer.x + x * sx, y: layer.y + y * sy})
       return [point.x, point.y]
     },
-      unit, drag?.pointEdit, !layer.locked))
+      unit, drag?.pointEdit, !itemLocked(layer)))
   }
 }
 
@@ -21258,7 +21289,7 @@ async function edit(action, changes, revision = doc.revision, reportError = say)
   return saved
 }
 const apply = (changes, revision, reportError) => edit('apply', changes, revision, reportError)
-const set = (id, key, value) => apply([{op: 'set', id, [key]: value}])
+const set = (id, key, value) => layers.get(id)?.track_locked ? false : apply([{op: 'set', id, [key]: value}])
 
 const layerIndex = layer => doc.layers.findIndex(item => item.id === layer?.id)
 
@@ -21314,7 +21345,7 @@ async function boardAction(action) {
 
 function layerChange(action) {
   const layer = displayedLayer()
-  if (!layer || layer.locked || parents.has(layer.id) || busy || drag || pen) return false
+  if (!layer || itemLocked(layer) || parents.has(layer.id) || busy || drag || pen) return false
   const id = layer.id
   if (action === 'duplicate') {
     const newId = uniqueLayerId(id + '-copy')
@@ -21399,7 +21430,7 @@ function chooseAdjustment(form, kind) {
 
 async function applyRasterAdjustment(form, reset) {
   const id = form.dataset.rasterAdjust, layer = displayedLayer()
-  if (mode !== 'photo' || busy || drag || layer?.id !== id || layer.kind !== 'raster' || layer.raster.sequence || layer.locked) return
+  if (mode !== 'photo' || busy || drag || layer?.id !== id || layer.kind !== 'raster' || layer.raster.sequence || itemLocked(layer)) return
   if (reset && !layer.raster.original) return
   const revision = Number(form.dataset.revision)
   if (revision !== doc.revision) {
@@ -21779,7 +21810,7 @@ function cliCommands(cli, filePath, shell) {
         ] : []),
       ] : []),
       command('place', nextAudioId(), 'source.wav', '--start', String(audioHead), '--if-revision', revision),
-      ...(clip && !clip.locked ? [
+      ...(clip && !itemLocked(clip) ? [
         ...(clip.linked_layer ? [commandFor('video', 'unlink', filePath, clip.linked_layer, '--if-revision', revision)]
           : [command('move-clip', clip.id, '--start', String(audioHead), '--if-revision', revision)]),
         command('set-clip', clip.id, '--gain-db', '-6', '--if-revision', revision),
@@ -21814,7 +21845,7 @@ function cliCommands(cli, filePath, shell) {
     const board = doc.artboards ? ['--board', activeBoard().id] : []
     const span = layer && videoLayerSpan(layer)
     const linkedAudio = linkedAudioForLayer(layer?.id)
-    const candidate = audioClips().find(clip => !clip.linked_layer && !clip.locked)
+    const candidate = audioClips().find(clip => !clip.linked_layer && !itemLocked(clip))
     const movie = movieSettings()
     const movieRange = timedExportOptions(0)
     const movieFrames = movieRange.frames && movieRange.frames <= ANIMATION_MAX_FRAMES
@@ -21833,7 +21864,7 @@ function cliCommands(cli, filePath, shell) {
         '--from', '0', '--to', String(Math.min(doc.timeline.frames - 1, 12)), '--d', 'M 20 20 Q 70 0 120 20',
         '--orient', 'true', '--if-revision', revision)] : []),
       command('lanes', '--if-revision', revision),
-      ...(doc.tracks?[command('add-track', 'new-track', '--kind', 'video', '--name', 'Cutaways', '--if-revision', revision)]
+      ...(doc.tracks?[command('add-track', 'new-track', '--kind', 'video', '--name', 'Cutaways', '--locked', 'false', '--sync-lock', 'true', '--if-revision', revision)]
         : [command('save-tracks', '--if-revision', revision)]),
       command('export-otio', timelinePackageFilename('otio'), '--if-revision', revision),
       command('export-fcpxml', timelinePackageFilename('fcpxml'), '--if-revision', revision),
@@ -22123,7 +22154,7 @@ document.addEventListener('click', async event => {
   else if (action === 'select') focusLeaf(value)
   else if (action === 'locked' || action === 'visible') {
     const layer = doc.layers.find(layer => layer.id === value)
-    set(value, action, !layer[action])
+    if (layer && !layer.track_locked) set(value, action, !layer[action])
   } else if (action === 'fill' && selected()) set(doc.selection, 'fill', value)
   else if (action === 'tool') {
     const focused = document.activeElement === control
@@ -22464,7 +22495,7 @@ document.addEventListener('pointerdown', event => {
     if (layer) focusLeaf(layer.id)
     return
   }
-  if ((tool === 'pen' && !sheet) || (hit && layer?.locked)) return
+  if ((tool === 'pen' && !sheet) || (hit && itemLocked(layer))) return
   const creating = sheet && (tool === 'rectangle' || tool === 'ellipse')
   if (tool !== 'hand' && tool !== 'pen' && !creating && !layer) return
   const inverse = layer && worldMatrices.get(layer.id).inverse()
@@ -22527,7 +22558,7 @@ document.addEventListener('pointermove', event => {
   if (drag.creating) {
     preview = {id: '', kind: tool, visible: true, fill: '#AB86CA', opacity: 1,
       ...boxBetween(drag.x, drag.y, drag.x + drag.pixel * dx, drag.y + drag.pixel * dy)}
-  } else if (!drag.layer.locked) {
+  } else if (!itemLocked(drag.layer)) {
     preview = {x: Math.round((drag.layer.x + vector.x) * 100) / 100,
       y: Math.round((drag.layer.y + vector.y) * 100) / 100}
   }

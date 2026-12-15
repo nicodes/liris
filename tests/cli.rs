@@ -17620,12 +17620,12 @@ fn video_saved_tracks_preserve_timings_and_control_picture_stacking() {
     assert_eq!(
         saved["tracks"]["video"],
         serde_json::json!([
-            {"id":"video-1","name":"Video 1"},{"id":"video-2","name":"Video 2"}
+            {"id":"video-1","name":"Video 1","locked":false,"sync_lock":true},{"id":"video-2","name":"Video 2","locked":false,"sync_lock":true}
         ])
     );
     assert_eq!(
         saved["tracks"]["audio"],
-        serde_json::json!([{"id":"audio-1","name":"Audio 1"}])
+        serde_json::json!([{"id":"audio-1","name":"Audio 1","locked":false,"sync_lock":true}])
     );
     assert_eq!(saved["video"], automatic["video"]);
     assert_eq!(saved["audio"], automatic["audio"]);
@@ -17758,4 +17758,153 @@ fn video_saved_tracks_preserve_timings_and_control_picture_stacking() {
             .iter()
             .all(|entry| entry["id"] != "tail")
     );
+}
+
+#[test]
+fn video_track_locks_protect_members_and_ripple_keeps_stationary_tracks() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let frames = workspace.0.join("frames");
+    fs::create_dir(&frames).unwrap();
+    for index in 0..4 {
+        fs::write(
+            frames.join(format!("shot{index}.png")),
+            support::photo_png([index * 40, 20, 90, 255]),
+        )
+        .unwrap();
+    }
+    video(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "10"]);
+    video(&[
+        "place-sequence",
+        PROJECT,
+        "middle",
+        "frames",
+        "--start",
+        "2",
+    ]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"create","kind":"rectangle","id":"next","x":1,"y":1,"width":4,"height":4,"fill":"#227799"},
+        {"op":"set_span","id":"next","start":6,"end":8},
+        {"op":"create","kind":"rectangle","id":"stationary","x":1,"y":1,"width":4,"height":4,"fill":"#772299"},
+        {"op":"set_span","id":"stationary","start":5,"end":10}
+    ]"##,
+    ]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    audio(&["place", PROJECT, "cue", "tone.wav", "--start", "28001"]);
+    audio(&["set-clip", PROJECT, "cue", "--locked", "true"]);
+    video(&["save-tracks", PROJECT]);
+    let lanes = || video(&["lanes", PROJECT]);
+    let describe = video(&["describe", "set-track"]);
+    assert!(
+        describe["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["name"] == "--sync-lock")
+    );
+    video(&["set-track", PROJECT, "video-1", "--sync-lock", "false"]);
+    video(&["set-track", PROJECT, "video-2", "--locked", "true"]);
+    video(&["set-track", PROJECT, "video-2", "--name", "Fixed overlay"]);
+    video(&[
+        "set-track",
+        PROJECT,
+        "audio-1",
+        "--locked",
+        "true",
+        "--sync-lock",
+        "false",
+    ]);
+    audio(&["set-clip", PROJECT, "cue", "--locked", "false"]);
+    let cue = audio(&["inspect", PROJECT, "cue"]);
+    assert_eq!(cue["locked"], false);
+    assert_eq!(cue["track_locked"], true);
+    workspace.workspace_fails("audio", &["set-clip", PROJECT, "cue", "--muted", "true"]);
+    audio(&["set-clip", PROJECT, "cue", "--locked", "true"]);
+    let original = lanes();
+    assert_eq!(original["tracks"]["video"][1]["name"], "Fixed overlay");
+    let stationary = original["video"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "stationary")
+        .unwrap();
+    assert_eq!(stationary["locked"], false);
+    assert_eq!(stationary["track_locked"], true);
+    assert_eq!(original["audio"][0]["locked"], true);
+    assert_eq!(original["audio"][0]["track_locked"], true);
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for invalid in [
+        &["set-track", PROJECT, "video-2", "--position", "1"][..],
+        &["set-track", PROJECT, "video-1", "--position", "2"],
+        &[
+            "set-track",
+            PROJECT,
+            "video-2",
+            "--sync-lock",
+            "false",
+            "--sync-lock",
+            "true",
+        ],
+        &["set-track", PROJECT, "video-2", "--locked", "yes"],
+        &["move-to-track", PROJECT, "middle", "video-2"],
+    ] {
+        workspace.workspace_fails("video", invalid);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    workspace.fails(&["delete", PROJECT, "stationary"]);
+    workspace.workspace_fails(
+        "audio",
+        &[
+            "set-clip", PROJECT, "cue", "--locked", "false", "--muted", "true",
+        ],
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let cut = r#"{"op":"ripple","id":"middle","edge":"out","frames":-1}"#;
+    let revision = original["revision"].as_u64().unwrap().to_string();
+    let planned = video(&["preview-edit", PROJECT, cut, "--if-revision", &revision]);
+    assert_eq!(planned["applied_frames"], -1);
+    assert_eq!(
+        planned["timeline"],
+        serde_json::json!({"before":10,"after":10})
+    );
+    assert_eq!(planned["layers"][1]["id"], "next");
+    assert_eq!(planned["layers"][1]["after"]["start"], 5);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    video(&[
+        "ripple",
+        PROJECT,
+        "middle",
+        "--edge",
+        "out",
+        "--frames",
+        "-1",
+        "--if-revision",
+        &revision,
+    ]);
+    let changed = lanes();
+    assert_eq!(changed["frames"], 10);
+    assert_eq!(changed["audio"], original["audio"]);
+    assert!(
+        changed["video"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry == stationary)
+    );
+    video(&["undo", PROJECT]);
+    assert_eq!(lanes()["video"], original["video"]);
+    video(&["set-track", PROJECT, "audio-1", "--locked", "false"]);
+    let unlocked = lanes();
+    assert_eq!(unlocked["audio"][0]["locked"], true);
+    assert!(unlocked["audio"][0].get("track_locked").is_none());
+    workspace.workspace_fails("audio", &["set-clip", PROJECT, "cue", "--muted", "true"]);
+    audio(&["set-clip", PROJECT, "cue", "--locked", "false"]);
+    audio(&["set-clip", PROJECT, "cue", "--muted", "true"]);
 }

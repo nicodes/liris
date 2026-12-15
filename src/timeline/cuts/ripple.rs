@@ -1,7 +1,9 @@
+use std::collections::HashMap;
+
 use super::{CutPlan, Delta, LayerCut, TimelineEdit, Track};
 use crate::{
     Document, Layer,
-    timeline::{LayerSpan, RippleEdge, Timeline, layer_sequence},
+    timeline::{LayerSpan, RippleEdge, Timeline, layer_sequence, saved_tracks::TrackKind},
 };
 
 impl Document {
@@ -13,7 +15,50 @@ impl Document {
     ) -> Result<CutPlan, String> {
         let before = self.require_timeline()?;
         let primary = self.cut_track(id, before)?;
-        let plan = Ripple::new(&primary, edge, requested, before)?;
+        let mut plan = Ripple::new(&primary, edge, requested, before)?;
+        let audio = if self.tracks.is_some() {
+            self.audio_lane_items(&self.video_lane_items()?, before.fps)?
+        } else {
+            Vec::new()
+        };
+        let pairs = audio
+            .iter()
+            .filter_map(|clip| Some((clip.linked_layer?, clip.id)))
+            .collect::<HashMap<_, _>>();
+        let primary_sound = pairs.get(primary.id).copied();
+        if let Some(id) = primary_sound {
+            self.require_track_audio_unlocked(id)?;
+        }
+        let tracks = self.ripple_tracks(primary.id, primary_sound)?;
+        let follows = |kind, id: &str| {
+            tracks
+                .as_ref()
+                .is_none_or(|tracks| tracks.participates(kind, id))
+        };
+        if tracks.is_some() && plan.shift < 0 {
+            for (index, layer) in self.layers.iter().enumerate() {
+                if index == primary.index
+                    || layer.span.is_some_and(|span| {
+                        span.start >= plan.boundary && follows(TrackKind::Video, &layer.id)
+                    })
+                {
+                    continue;
+                }
+                if let Some(span) = layer.span {
+                    plan.timeline.frames = plan.timeline.frames.max(span.end);
+                }
+                if let Some((_, last)) = layer.keyframe_extent() {
+                    plan.timeline.frames = plan.timeline.frames.max(last + 1);
+                }
+            }
+            for clip in audio.iter().filter(|clip| {
+                clip.linked_layer.is_none()
+                    && clip.start < before.frames
+                    && !follows(TrackKind::Audio, clip.id)
+            }) {
+                plan.timeline.frames = plan.timeline.frames.max(clip.end.min(before.frames));
+            }
+        }
         let first = primary.edit(
             primary.start,
             primary.end + plan.shift,
@@ -27,18 +72,39 @@ impl Document {
                 continue;
             }
             if let Some(span) = layer.span {
+                let picture_follows = follows(TrackKind::Video, &layer.id);
+                let pair = pairs.get(layer.id.as_str()).copied();
                 if plan
                     .deleted
                     .is_some_and(|deleted| span.start < deleted.end && span.end > deleted.start)
                 {
-                    return Err(format!(
-                        "layer {:?} overlaps the deleted ripple interval",
-                        layer.id
-                    ));
+                    if picture_follows {
+                        return Err(format!(
+                            "layer {:?} overlaps the deleted ripple interval",
+                            layer.id
+                        ));
+                    }
+                    if let Some(id) = pair
+                        && follows(TrackKind::Audio, id)
+                    {
+                        return Err(format!(
+                            "linked audio clip {id:?} overlaps the deleted ripple interval"
+                        ));
+                    }
                 }
                 if plan.shift != 0 && span.start >= plan.boundary {
-                    later.push(shift_layer(index, layer, span, plan.shift, plan.timeline)?);
-                    continue;
+                    if let Some(id) = pair
+                        && picture_follows != follows(TrackKind::Audio, id)
+                    {
+                        return Err(format!(
+                            "ripple would move only one half of linked picture {:?} and audio {id:?}",
+                            layer.id
+                        ));
+                    }
+                    if picture_follows {
+                        later.push(shift_layer(index, layer, span, plan.shift, plan.timeline)?);
+                        continue;
+                    }
                 }
                 span.validate(plan.timeline).map_err(|error| {
                     format!("ripple would exclude span on layer {:?}: {error}", layer.id)
@@ -61,6 +127,7 @@ impl Document {
             plan.boundary,
             plan.deleted,
             plan.shift,
+            |id| follows(TrackKind::Audio, id),
         )?);
         Ok(result)
     }
@@ -213,6 +280,104 @@ mod tests {
 
     fn change(edge: &str, frames: i32) -> Value {
         json!({"op":"ripple","id":"@selection","edge":edge,"frames":frames})
+    }
+
+    #[test]
+    fn saved_primary_tracks_follow_even_without_sync_and_fixed_tails_keep_duration() {
+        let mut doc = scene();
+        audio(&mut doc, "linked", 0, 32000);
+        doc.edit(&[
+            json!({"op":"trim_clip","id":"linked","start":8000,"end":24000}),
+            json!({"op":"link","id":"take","clip":"linked"}),
+            json!({"op":"create","id":"fixed","kind":"rectangle","x":0,"y":0,"width":1,"height":1}),
+            json!({"op":"set_span","id":"fixed","start":4,"end":9}),
+            json!({"op":"set_key","id":"fixed","frame":8,"x":2}),
+            json!({"op":"save_tracks"}),
+            json!({"op":"set_track","id":"video-1","sync_lock":false}),
+            json!({"op":"set_track","id":"audio-1","sync_lock":false}),
+            json!({"op":"set_track","id":"video-2","locked":true}),
+        ])
+        .unwrap();
+        let op = json!({"op":"ripple","id":"take","edge":"out","frames":-1});
+        let mut locked = doc.clone();
+        locked
+            .edit(&[json!({"op":"set_track","id":"audio-1","locked":true})])
+            .unwrap();
+        let error = locked.preview_edit(op.clone()).unwrap_err();
+        assert!(
+            error.contains("linked") && error.contains("locked"),
+            "{error}"
+        );
+        let preview = doc.preview_edit(op.clone()).unwrap();
+        assert_eq!(preview["timeline"]["after"], 9);
+        assert_eq!(preview["layers"].as_array().unwrap().len(), 2);
+        assert_eq!(preview["layers"][1]["id"], "later");
+        assert_eq!(preview["audio"].as_array().unwrap().len(), 2);
+        assert_eq!(preview["audio"][1]["after"]["start"], 20000);
+        doc.edit(&[op]).unwrap();
+        assert_eq!(
+            doc.inspect()["layers"][3]["span"],
+            json!({"start":4,"end":9})
+        );
+        assert_eq!(doc.inspect()["layers"][3]["keyframes"][0]["frame"], 8);
+    }
+
+    #[test]
+    fn unrelated_pairs_must_follow_together_only_when_they_would_move() {
+        let mut doc = scene();
+        sequence(&mut doc, "other", 8);
+        doc.edit(&[
+            json!({"op":"set_span","id":"other","start":1,"end":3}),
+            json!({"op":"move_span","id":"other","start":6}),
+        ])
+        .unwrap();
+        audio(&mut doc, "other-sound", 20000, 32000);
+        doc.edit(&[
+            json!({"op":"trim_clip","id":"other-sound","start":24000,"end":32000}),
+            json!({"op":"link","id":"other","clip":"other-sound"}),
+            json!({"op":"save_tracks"}),
+            json!({"op":"set_track","id":"video-2","sync_lock":false}),
+        ])
+        .unwrap();
+        let op = json!({"op":"ripple","id":"take","edge":"out","frames":1});
+        let before = doc.inspect();
+        assert!(
+            doc.preview_edit(op.clone())
+                .unwrap_err()
+                .contains("one half")
+        );
+        assert!(
+            doc.edit(std::slice::from_ref(&op))
+                .unwrap_err()
+                .contains("one half")
+        );
+        assert_eq!(doc.inspect(), before);
+        // Both tracks may stay fixed while the primary grows in another lane.
+        doc.edit(&[json!({"op":"set_track","id":"audio-2","sync_lock":false})])
+            .unwrap();
+        doc.preview_edit(op.clone()).unwrap();
+        doc.edit(&[op]).unwrap();
+        assert_eq!(
+            doc.inspect()["layers"][3]["span"],
+            json!({"start":6,"end":8})
+        );
+    }
+
+    #[test]
+    fn opted_out_audio_does_not_grow_timeline_past_the_original_end() {
+        let mut doc = scene();
+        audio(&mut doc, "fixed-tail", 30000, 12000);
+        doc.edit(&[
+            json!({"op":"save_tracks"}),
+            json!({"op":"set_track","id":"audio-1","locked":true}),
+        ])
+        .unwrap();
+        let op = json!({"op":"ripple","id":"take","edge":"out","frames":-1});
+        let preview = doc.preview_edit(op.clone()).unwrap();
+        assert_eq!(preview["timeline"]["after"], 9);
+        assert!(preview.get("audio").is_none());
+        doc.edit(&[op]).unwrap();
+        assert_eq!(doc.inspect()["audio"]["clips"][1]["start"], 30000);
     }
 
     #[test]

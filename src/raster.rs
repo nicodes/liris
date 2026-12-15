@@ -417,6 +417,7 @@ impl Raster {
             onion: true,
             keep_area: false,
             locked: false,
+            track_locked: false,
         }
     }
 

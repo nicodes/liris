@@ -275,6 +275,7 @@ impl Document {
         boundary: u32,
         deleted: Option<LayerSpan>,
         shift: i64,
+        participates: impl Fn(&str) -> bool,
     ) -> Result<Vec<LinkedAudioEdit>, String> {
         let Some(audio) = self.audio.as_ref() else {
             return Ok(Vec::new());
@@ -293,7 +294,7 @@ impl Document {
             .clips
             .iter()
             .enumerate()
-            .filter(|(_, clip)| clip.linked_layer.is_none())
+            .filter(|(_, clip)| clip.linked_layer.is_none() && participates(&clip.id))
         {
             let start = i64::from(clip.start);
             if deleted.is_some_and(|(begin, end)| start < end && i64::from(clip.end()) > begin) {

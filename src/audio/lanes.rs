@@ -19,6 +19,8 @@ pub(crate) struct AudioLane<'a> {
     pub(crate) offset: u32,
     pub(crate) linked_layer: Option<&'a str>,
     pub(crate) locked: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) track_locked: bool,
     pub(crate) muted: bool,
     #[serde(skip)]
     pub(crate) asset: &'a str,
@@ -66,6 +68,7 @@ impl Audio {
                 offset: clip.offset,
                 linked_layer: link,
                 locked: clip.locked,
+                track_locked: clip.track_locked,
                 muted: clip.muted,
                 asset: &clip.asset,
                 source_frames: clip.source_frames,

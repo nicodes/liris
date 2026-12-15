@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c77c2d3701a612a858e20e029a2e04313741734d613a680b3be92a53b1135085 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e39a268ae641d10bb3a38f0d8f1d96f7d96b74685e5e323e8baa269b49c5dfc1 -->
 
 # Liris
 
@@ -1202,7 +1202,7 @@ liris video undo review.json
 
 In Video, select a sequence and choose **Footage edits…** then **Ripple**. On the **In** edge, positive frames trim the beginning and negative frames restore earlier footage. The shot stays at the same timeline start. On the **Out** edge, negative frames trim the end and positive frames extend it. Check `applied_frames` before saving. Liris limits the change to available footage and keeps at least one frame.
 
-Timed layers starting at or after the original edge move with their keys and linked sound. Independent audio starting there or later moves too. Liris preserves timeline padding. A trim that would remove part of another timed layer or audio clip is refused. Locked items and keys that would fall outside the timeline can also block the edit.
+By default, timed layers starting at or after the original edge move with their keys and linked sound. Independent audio starting there or later moves too. Saved tracks can stay fixed. Liris preserves timeline padding. A trim that would remove part of another participating layer or audio clip is refused. Locked items and keys that would fall outside the timeline can also block the edit.
 
 ### Place a movie in the current project
 
@@ -1256,6 +1256,21 @@ The saved `tracks.video` and `tracks.audio` arrays in `lanes` and `inspect` incl
 The destination track determines whether `move-to-track` moves a timed layer or a sound clip. Their timing and links stay intact. Higher video track numbers paint above lower ones. An edit that would overlap clips on the same track fails. Move grouped pictures out of their group before changing their track. Remove only empty tracks. A sound clip outside the visible timeline still occupies its track.
 
 Saved track names and empty tracks stay in the project. OpenTimelineIO and Final Cut Pro XML exports calculate compact lanes from picture stacking and sound timing.
+
+### Protect a track or hold its position
+
+In **Timeline lanes**, click a saved track heading. **Lock track** protects its clips. Clear **Follow ripple edits** to hold that track in place while trimming other tracks. Choose **Save track** to apply the settings.
+
+```sh
+liris video set-track tracks.json titles --sync-lock false
+liris video set-track tracks.json titles --locked true
+liris video lanes tracks.json
+liris video set-track tracks.json titles --locked false --sync-lock true
+```
+
+You can also pass these flags to `add-track`. New tracks start unlocked with `sync_lock` enabled. In `lanes`, check the clip’s own `locked` flag and its inherited `track_locked` flag. A missing `track_locked` means false. Unlocking a track preserves separate locks on individual clips.
+
+A ripple always moves later clips on the edited picture track and its paired sound track. Both tracks must be unlocked. A locked track holds still during other ripple edits. If different track settings would move only one half of a linked pair, the edit fails. Give both tracks the same settings or unlink the pair first. A stationary clip at the end can keep the timeline from shrinking.
 
 ### Move or trim a shot in the lanes
 

@@ -473,8 +473,9 @@ pub(super) fn cut_help() -> Value {
         "ripple_timing":{
             "in":"Positive frames remove head footage while keeping the layer start fixed. Negative frames restore head footage.",
             "out":"Positive frames extend the tail, and negative frames trim it.",
-            "shift":"The timeline duration changes by the same amount as the edited layer. Later explicit spans, their keys, and later independent audio shift from the original edited edge. Linked audio follows its picture.",
-            "guards":"Locks, overlaps in removed time, and edits exceeding other timing limits cause the whole edit to fail."
+            "shift":"Later explicit spans, their keys, and later independent audio on participating tracks shift from the original edited edge. Saved timelines retain stationary tails when contracting.",
+            "tracks":"Locked tracks and tracks with sync_lock=false stay fixed. The edited picture track and its linked audio track always follow when unlocked. Shifting only one half of any other linked pair is refused.",
+            "guards":"Target locks, individual clip locks on participating tracks, overlaps in removed time on participating tracks, and edits exceeding other timing limits cause the whole edit to fail."
         },
         "roll":{"op":"roll","left":"left","right":"middle","frames":-2},
         "slide":{"op":"slide","left":"left","id":"middle","right":"right","frames":2},

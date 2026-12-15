@@ -11,12 +11,15 @@ pub(crate) fn help() -> Value {
         "adopt":"Save-tracks requires a timeline and saves its current automatic lanes as ordered tracks. New timelines keep automatic lanes until you save tracks.",
         "positions":"Positions start at 1 within video or audio. Add-track appends by default. Higher picture tracks paint above lower tracks. Empty tracks persist and can be removed.",
         "membership":"Move-to-track uses the destination kind to select a timed picture layer or audio clip. A move keeps timings and linked media keep their own tracks. Overlapping items cannot share a track. Audio overlap uses sample-accurate ranges, independent of display rounding.",
-        "state":"Inspect and the video lanes response include tracks.video and tracks.audio arrays when saved. Lane numbers correspond to one-based positions in those arrays.",
+        "defaults":{"locked":false,"sync_lock":true},
+        "locks":"A track lock protects its picture or audio members. A locked track can be renamed. Unlock it before reordering or removing it. Unlocking a track preserves individual clip locks.",
+        "ripple":"Locked tracks and tracks with sync lock disabled stay fixed during ripple edits. The edited picture track and its linked audio track always participate when unlocked. A ripple that would move only one half of another linked pair is refused.",
+        "state":"Saved tracks in inspect and video lanes include locked and sync_lock. The lane number is the one-based track index. track_locked on an item indicates an effective track lock, separate from its individual locked flag.",
         "interchange":"OTIO and FCPXML honor picture stacking on compatible timelines. Track names and empty tracks stay in the project.",
         "batch_examples":{
             "save-tracks":{"op":"save_tracks"},
-            "add-track":{"op":"add_track","id":"titles","kind":"video","name":"Titles","position":2},
-            "set-track":{"op":"set_track","id":"titles","name":"On-screen text","position":1},
+            "add-track":{"op":"add_track","id":"titles","kind":"video","name":"Titles","position":2,"locked":false,"sync_lock":true},
+            "set-track":{"op":"set_track","id":"titles","name":"On-screen text","sync_lock":false},
             "remove-track":{"op":"remove_track","id":"titles"},
             "move-to-track":{"op":"move_to_track","id":"caption","track":"titles"}
         }
@@ -34,8 +37,11 @@ pub(crate) fn change(verb: &str, args: &[String]) -> Result<Value> {
             let mut fields = json!({"id":id});
             for pair in options.chunks_exact(2) {
                 let flag = pair[0].as_str();
-                let key = flag.strip_prefix("--").unwrap_or_default();
-                if fields.get(key).is_some() {
+                let key = flag
+                    .strip_prefix("--")
+                    .unwrap_or_default()
+                    .replace('-', "_");
+                if fields.get(&key).is_some() {
                     return Err(format!("Repeated track option {flag}"));
                 }
                 fields[key] = match flag {
@@ -48,6 +54,11 @@ pub(crate) fn change(verb: &str, args: &[String]) -> Result<Value> {
                         return Err("Track kind must be video or audio".into());
                     }
                     "--name" => json!(pair[1]),
+                    "--locked" | "--sync-lock" => match pair[1].as_str() {
+                        "true" => json!(true),
+                        "false" => json!(false),
+                        _ => return Err(format!("{flag} requires true or false")),
+                    },
                     "--position" => {
                         let position = pair[1]
                             .parse::<usize>()

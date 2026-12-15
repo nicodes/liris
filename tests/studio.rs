@@ -9927,7 +9927,7 @@ fn studio_saved_video_tracks_share_guarded_edits_and_legacy_lane_projection() {
     assert_eq!(
         saved["tracks"]["video"],
         json!([
-            {"id":"video-1","name":"Video 1"},{"id":"titles","name":"Titles"}
+            {"id":"video-1","name":"Video 1","locked":false,"sync_lock":true},{"id":"titles","name":"Titles","locked":false,"sync_lock":true}
         ])
     );
     assert_eq!(saved["video"][0]["lane"], 2);
@@ -9975,4 +9975,107 @@ fn studio_saved_video_tracks_share_guarded_edits_and_legacy_lane_projection() {
         .post("/redo", json!({"revision":3}))
         .assert_status(200);
     assert_eq!(lanes()["tracks"], saved["tracks"]);
+}
+
+#[test]
+fn studio_track_lock_flags_guard_preview_and_shared_edits() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"set_timeline","fps":12,"frames":8}
+            ]}),
+        )
+        .assert_status(200);
+    let frames: Vec<_> = (0..3).map(|index| json!({
+        "name":format!("shot{index}.png"),"png":STANDARD.encode(support::photo_png([index*40,90,20,255]))
+    })).collect();
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":1,"id":"shot","start":2,"frames":frames}),
+        )
+        .assert_status(200);
+    studio.post("/apply",json!({"revision":2,"changes":[
+        {"op":"save_tracks"},
+        {"op":"set_track","id":"video-1","locked":true,"sync_lock":false},
+        {"op":"add_track","id":"empty","kind":"audio","name":"Empty sound","locked":true,"sync_lock":false}
+    ]})).assert_status(200);
+    let state = || studio.get("/state").json();
+    let locked = state();
+    assert_eq!(locked["layers"][0]["locked"], false);
+    assert_eq!(locked["layers"][0]["track_locked"], true);
+    assert_eq!(locked["tracks"]["video"][0]["locked"], true);
+    assert_eq!(locked["tracks"]["video"][0]["sync_lock"], false);
+    let lanes = studio.get("/video-lanes?revision=3").json();
+    assert_eq!(lanes["tracks"], locked["tracks"]);
+    assert_eq!(lanes["video"][0]["track_locked"], true);
+    let ripple = json!({"op":"ripple","id":"shot","edge":"out","frames":-1});
+    studio
+        .post("/preview-edit", json!({"revision":3,"change":ripple}))
+        .assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[
+                {"op":"set_track","id":"video-1","name":"would be rolled back"},
+                {"op":"set","id":"shot","opacity":0.5}
+            ]}),
+        )
+        .assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[
+                {"op":"set_track","id":"video-1","locked":null}
+            ]}),
+        )
+        .assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[
+                {"op":"remove_track","id":"empty"}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(state(), locked);
+
+    let cli = workspace
+        .liris()
+        .args([
+            "video",
+            "set-track",
+            "main.json",
+            "video-1",
+            "--locked",
+            "false",
+            "--if-revision",
+            "3",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let unlocked = state();
+    assert!(unlocked["layers"][0].get("track_locked").is_none());
+    assert_eq!(unlocked["tracks"]["video"][0]["sync_lock"], false);
+    studio
+        .post("/preview-edit", json!({"revision":3,"change":ripple}))
+        .assert_status(409);
+    let accepted = studio.post("/preview-edit", json!({"revision":4,"change":ripple}));
+    accepted.assert_status(200);
+    assert_eq!(accepted.json()["applied_frames"], -1);
+    studio
+        .post("/undo", json!({"revision":4}))
+        .assert_status(200);
+    assert_eq!(state()["tracks"], locked["tracks"]);
+    assert_eq!(state()["layers"][0]["track_locked"], true);
 }

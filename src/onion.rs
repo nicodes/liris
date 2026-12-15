@@ -79,16 +79,14 @@ impl Document {
         let index = self.unlocked_index(id)?;
         if solo.is_some() {
             let already_solo = self.layers[index].onion
-                && !self
-                    .layers
-                    .iter()
-                    .enumerate()
-                    .any(|(i, layer)| i != index && !layer.locked && layer.onion);
+                && !self.layers.iter().enumerate().any(|(i, layer)| {
+                    i != index && !layer.locked && !layer.track_locked && layer.onion
+                });
             for (i, layer) in self
                 .layers
                 .iter_mut()
                 .enumerate()
-                .filter(|(_, layer)| !layer.locked)
+                .filter(|(_, layer)| !layer.locked && !layer.track_locked)
             {
                 layer.onion = already_solo || i == index;
             }

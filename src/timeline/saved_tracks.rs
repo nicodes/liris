@@ -41,6 +41,10 @@ impl TrackKind {
 struct SavedTrack {
     id: String,
     name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    locked: bool,
+    #[serde(default = "follows_ripple", skip_serializing_if = "is_true")]
+    sync_lock: bool,
     #[serde(deserialize_with = "deserialize_members")]
     members: Vec<String>,
 }
@@ -52,6 +56,13 @@ pub(crate) struct SavedTracks {
     video: Vec<SavedTrack>,
     #[serde(deserialize_with = "deserialize_tracks")]
     audio: Vec<SavedTrack>,
+}
+
+fn follows_ripple() -> bool {
+    true
+}
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn deserialize_tracks<'de, D: Deserializer<'de>>(
@@ -104,6 +115,10 @@ pub(crate) struct AddTrack {
     name: String,
     #[serde(default, deserialize_with = "present")]
     position: Option<usize>,
+    #[serde(default)]
+    locked: bool,
+    #[serde(default = "follows_ripple")]
+    sync_lock: bool,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +129,10 @@ pub(crate) struct SetTrack {
     name: Option<String>,
     #[serde(default, deserialize_with = "present")]
     position: Option<usize>,
+    #[serde(default, deserialize_with = "present")]
+    locked: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    sync_lock: Option<bool>,
 }
 
 fn check_name(name: &str) -> Result<(), String> {
@@ -188,7 +207,7 @@ impl SavedTracks {
         let view = |kind| {
             self.tracks(kind)
                 .iter()
-                .map(|track| json!({"id":track.id,"name":track.name}))
+                .map(|track| json!({"id":track.id,"name":track.name,"locked":track.locked,"sync_lock":track.sync_lock}))
                 .collect::<Vec<_>>()
         };
         json!({"video":view(TrackKind::Video),"audio":view(TrackKind::Audio)})
@@ -208,6 +227,8 @@ impl SavedTracks {
         self.tracks_mut(kind).push(SavedTrack {
             id: format!("{prefix}-{number}"),
             name: format!("{} {number}", kind.label()),
+            locked: false,
+            sync_lock: true,
             members: Vec::new(),
         });
         Ok(())
@@ -294,6 +315,27 @@ fn check_stack_for(membership: &HashMap<&str, usize>, clips: &[Clip<'_>]) -> Res
     Ok(())
 }
 
+pub(super) struct RippleTracks<'a> {
+    tracks: &'a SavedTracks,
+    picture: HashMap<&'a str, usize>,
+    sound: HashMap<&'a str, usize>,
+    primary_picture: Option<usize>,
+    primary_sound: Option<usize>,
+}
+
+impl RippleTracks<'_> {
+    pub(super) fn participates(&self, kind: TrackKind, id: &str) -> bool {
+        let (membership, primary) = match kind {
+            TrackKind::Video => (&self.picture, self.primary_picture),
+            TrackKind::Audio => (&self.sound, self.primary_sound),
+        };
+        membership.get(id).is_some_and(|&index| {
+            let track = &self.tracks.tracks(kind)[index];
+            !track.locked && (track.sync_lock || Some(index) == primary)
+        })
+    }
+}
+
 impl Document {
     fn picture_track_clips(&self) -> Vec<Clip<'_>> {
         self.layers
@@ -344,6 +386,46 @@ impl Document {
                 }
             })
             .collect())
+    }
+
+    pub(crate) fn refresh_track_locks(&mut self) {
+        let Some(tracks) = &self.tracks else {
+            return;
+        };
+        let locked = |kind| {
+            tracks
+                .tracks(kind)
+                .iter()
+                .filter(|track| track.locked)
+                .flat_map(|track| track.members.iter().map(String::as_str))
+                .collect::<HashSet<_>>()
+        };
+        let picture = locked(TrackKind::Video);
+        for layer in &mut self.layers {
+            layer.track_locked = picture.contains(layer.id.as_str());
+        }
+        if let Some(audio) = &mut self.audio {
+            audio.set_track_locks(&locked(TrackKind::Audio));
+        }
+    }
+
+    pub(super) fn ripple_tracks(
+        &self,
+        picture: &str,
+        sound: Option<&str>,
+    ) -> Result<Option<RippleTracks<'_>>, String> {
+        self.tracks
+            .as_deref()
+            .map(|tracks| {
+                Ok(RippleTracks {
+                    picture: tracks.membership(TrackKind::Video)?,
+                    sound: tracks.membership(TrackKind::Audio)?,
+                    tracks,
+                    primary_picture: tracks.locate_clip(TrackKind::Video, picture),
+                    primary_sound: sound.and_then(|id| tracks.locate_clip(TrackKind::Audio, id)),
+                })
+            })
+            .transpose()
     }
 
     pub(crate) fn validate_saved_tracks(&self) -> Result<(), String> {
@@ -403,8 +485,10 @@ impl Document {
                         }
                     }
                 }
-                let position =
-                    (lower..upper).find(|&i| intervals[i].overlaps(clip.span).next().is_none());
+                let position = (lower..upper).find(|&i| {
+                    !tracks.tracks(kind)[i].locked
+                        && intervals[i].overlaps(clip.span).next().is_none()
+                });
                 let index = match position {
                     Some(index) => index,
                     None if upper == intervals.len() && lower <= upper => {
@@ -431,6 +515,7 @@ impl Document {
         }
         check_stack(&tracks, &video)?;
         self.tracks = Some(Arc::new(tracks));
+        self.refresh_track_locks();
         Ok(())
     }
 
@@ -475,6 +560,7 @@ impl Document {
             }
         }
         self.tracks = Some(Arc::new(tracks));
+        self.refresh_track_locks();
         self.validate_saved_tracks()
     }
 
@@ -501,6 +587,8 @@ impl Document {
             SavedTrack {
                 id: edit.id,
                 name: edit.name,
+                locked: edit.locked,
+                sync_lock: edit.sync_lock,
                 members: Vec::new(),
             },
         );
@@ -510,29 +598,57 @@ impl Document {
     pub(crate) fn set_video_track(&mut self, edit: SetTrack) -> Result<(), String> {
         let tracks = self.saved_tracks_mut()?;
         let (kind, prior) = tracks.position(&edit.id).ok_or("unknown saved track ID")?;
-        if edit.name.is_none() && edit.position.is_none() {
-            return Err("set_track requires a name or position".into());
+        if edit.name.is_none()
+            && edit.position.is_none()
+            && edit.locked.is_none()
+            && edit.sync_lock.is_none()
+        {
+            return Err("set_track requires a name, position, or lock flag".into());
         }
         let list = tracks.tracks_mut(kind);
+        let position = edit
+            .position
+            .map(|p| check_position(p, list.len()))
+            .transpose()?
+            .unwrap_or(prior);
         if let Some(name) = edit.name {
             check_name(&name)?;
             list[prior].name = name;
         }
-        if let Some(position) = edit.position {
-            let position = check_position(position, list.len())?;
-            if position != prior {
-                let low = prior.min(position);
-                let high = prior.max(position);
-                if position < prior {
-                    list[low..=high].rotate_right(1);
-                } else {
-                    list[low..=high].rotate_left(1);
-                }
-                if kind == TrackKind::Video {
-                    self.restack_saved_picture_range(low, high)?;
-                }
+        if let Some(sync) = edit.sync_lock {
+            list[prior].sync_lock = sync;
+        }
+        if edit.locked == Some(false) {
+            list[prior].locked = false;
+        }
+        if position != prior {
+            let low = prior.min(position);
+            let high = prior.max(position);
+            if list[prior].locked {
+                return Err(format!("track {:?} is locked", edit.id));
+            }
+            if !list[prior].members.is_empty()
+                && list[low..=high]
+                    .iter()
+                    .any(|track| track.locked && !track.members.is_empty())
+            {
+                return Err(
+                    "cannot reorder a populated track across another populated locked track".into(),
+                );
+            }
+            if position < prior {
+                list[low..=high].rotate_right(1);
+            } else {
+                list[low..=high].rotate_left(1);
+            }
+            if kind == TrackKind::Video {
+                self.restack_saved_picture_range(low, high)?;
             }
         }
+        if edit.locked == Some(true) {
+            self.saved_tracks_mut()?.tracks_mut(kind)[position].locked = true;
+        }
+        self.refresh_track_locks();
         Ok(())
     }
 
@@ -540,6 +656,9 @@ impl Document {
         let tracks = self.saved_tracks_mut()?;
         let (kind, index) = tracks.position(id).ok_or("unknown saved track ID")?;
         let list = tracks.tracks_mut(kind);
+        if list[index].locked {
+            return Err(format!("track {id:?} is locked"));
+        }
         if !list[index].members.is_empty() {
             return Err("remove-track requires an empty track".into());
         }
@@ -552,6 +671,9 @@ impl Document {
             .saved_tracks_mut()?
             .position(track)
             .ok_or("unknown saved track ID")?;
+        if self.tracks.as_ref().expect("saved tracks").tracks(kind)[dest].locked {
+            return Err(format!("destination track {track:?} is locked"));
+        }
         let id = if kind == TrackKind::Video {
             self.resolve_selection(id)?.to_owned()
         } else {
@@ -612,7 +734,8 @@ impl Document {
                         (lane >= low
                             && lane <= high
                             && !hierarchy.parents.contains_key(clip.id)
-                            && !self.layers[clip.paint].locked)
+                            && !self.layers[clip.paint].locked
+                            && !tracks.video[lane].locked)
                             .then_some((clip.paint, lane))
                     })
                     .collect::<Vec<_>>();
@@ -707,6 +830,92 @@ mod tests {
         wav.extend_from_slice(&(frames * 4).to_le_bytes());
         wav.resize(44 + frames as usize * 4, 0);
         wav
+    }
+
+    #[test]
+    fn track_locks_preserve_individual_flags_and_block_other_edit_paths() {
+        let mut doc = scene();
+        doc.edit(&shape("picture", 0, 4, "#f00")).unwrap();
+        doc.apply_wav(WavPlacement::new(&wav(100), "sound", 100).unwrap())
+            .unwrap();
+        doc.edit(&[
+            save(),
+            json!({"op":"set_track","id":"video-1","locked":true}),
+            json!({"op":"set_track","id":"audio-1","locked":true,"sync_lock":false}),
+            add("video", "free"),
+            add("audio", "free-audio"),
+        ])
+        .unwrap();
+        let before = doc.inspect();
+        assert_eq!(before["layers"][0]["locked"], false);
+        assert_eq!(before["layers"][0]["track_locked"], true);
+        assert_eq!(before["audio"]["clips"][0]["track_locked"], true);
+        assert_eq!(doc.video_lanes().unwrap()["audio"][0]["track_locked"], true);
+        assert_eq!(before["tracks"]["audio"][0]["sync_lock"], false);
+        for change in [
+            json!({"op":"delete","id":"picture"}),
+            json!({"op":"set","id":"picture","fill":"#123"}),
+            json!({"op":"set_key","id":"picture","frame":2,"x":10}),
+            json!({"op":"split_layer","id":"picture","new_id":"part","frame":2}),
+            assign("picture", "free"),
+            assign("sound", "free-audio"),
+            json!({"op":"set_clip","id":"sound","gain_db":2}),
+            json!({"op":"remove_clip","id":"sound"}),
+            json!({"op":"set_track","id":"video-1","position":2}),
+            json!({"op":"remove_track","id":"video-1"}),
+        ] {
+            assert!(doc.edit(&[change]).unwrap_err().contains("locked"));
+            assert_eq!(doc.inspect(), before);
+        }
+        let move_span = json!({"op":"move_span","id":"picture","start":3});
+        assert!(doc.preview_edit(move_span).unwrap_err().contains("locked"));
+        let mut reopened: Document =
+            serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+        assert_eq!(reopened.inspect(), before);
+        reopened
+            .edit(&[
+                json!({"op":"set","id":"picture","locked":true}),
+                json!({"op":"set_clip","id":"sound","locked":true}),
+                json!({"op":"set_track","id":"video-1","name":"Print","locked":false}),
+                json!({"op":"set_track","id":"audio-1","locked":false}),
+            ])
+            .unwrap();
+        let after = reopened.inspect();
+        assert_eq!(after["layers"][0]["locked"], true);
+        assert!(after["layers"][0].get("track_locked").is_none());
+        assert_eq!(after["audio"]["clips"][0]["locked"], true);
+        assert!(after["audio"]["clips"][0].get("track_locked").is_none());
+    }
+
+    #[test]
+    fn automatic_assignment_skips_locked_tracks_and_crossing_a_locked_row_is_guarded() {
+        let mut doc = scene();
+        doc.edit(&shape("locked", 0, 3, "#f00")).unwrap();
+        doc.edit(&[
+            save(),
+            json!({"op":"set_track","id":"video-1","locked":true}),
+        ])
+        .unwrap();
+        doc.edit(&shape("later", 8, 10, "#345")).unwrap();
+        assert_eq!(lane(&doc, "video", "later"), 2);
+        assert!(
+            doc.edit(&[assign("later", "video-1")])
+                .unwrap_err()
+                .contains("locked")
+        );
+        assert!(
+            doc.edit(&[json!({"op":"set_track","id":"video-2","position":1})])
+                .unwrap_err()
+                .contains("locked")
+        );
+        // An empty track can be inserted around a locked row without changing paint.
+        doc.edit(&[
+            add("video", "empty"),
+            json!({"op":"set_track","id":"empty","position":1}),
+        ])
+        .unwrap();
+        assert_eq!(lane(&doc, "video", "locked"), 2);
+        assert_eq!(lane(&doc, "video", "later"), 3);
     }
 
     #[test]

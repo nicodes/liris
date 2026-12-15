@@ -630,6 +630,7 @@ impl Document {
             onion: true,
             keep_area: false,
             locked: false,
+            track_locked: false,
             shape_cache: Default::default(),
             keyframes: Vec::new(),
             span: None,
