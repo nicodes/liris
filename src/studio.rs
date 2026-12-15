@@ -414,6 +414,13 @@ pub(super) fn help() -> Value {
         "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N",
         "scope":crate::audio::sequence_help()
     });
+    help["flac_routes"] = json!({
+        "import":"POST /import-flac",
+        "place":"POST [PROJECT_PREFIX]/place-flac?id=ID&start=N&revision=N",
+        "bounce":"GET [PROJECT_PREFIX]/bounce.flac?revision=N[&start=N][&end=N][&bit_depth=16|24]",
+        "media_type":AudioFormat::Flac.media_type(),
+        "scope":crate::audio::flac_help()
+    });
     help["aiff_routes"] = json!({
         "import":"POST /import-aiff",
         "place":"POST [PROJECT_PREFIX]/place-aiff?id=ID&start=N&revision=N",
@@ -643,7 +650,8 @@ impl Studio {
                     "cli":self.executable.to_string_lossy(), "project":path.to_string_lossy(),
                     "id":info.id,"name":info.name,"filename":info.filename,"url":info.url,
                     "demo":is_demo, "wav_bounce":wav_bounce_capabilities(),
-                    "aiff_bounce":crate::audio::aiff_help()
+                    "aiff_bounce":crate::audio::aiff_help(),
+                    "flac_bounce":crate::audio::flac_help()
                 });
                 if let Some(port) = self.progress_port {
                     out["progress_url"] = json!(format!("http://localhost:{port}/"));
@@ -1759,10 +1767,12 @@ impl Studio {
                 let document = match format {
                     AudioFormat::Wav => Document::from_wav(&body, crate::audio::DEFAULT_ID),
                     AudioFormat::Aiff => Document::from_aiff(&body, crate::audio::DEFAULT_ID),
+                    AudioFormat::Flac => Document::from_flac(&body, crate::audio::DEFAULT_ID),
                 }
                 .map_err(render_error)?;
                 let title = match format {
                     AudioFormat::Wav => imported_title(filename, ".wav"),
+                    AudioFormat::Flac => imported_title(filename, ".flac"),
                     AudioFormat::Aiff => {
                         imported_title_with_extensions(filename, &[".aiff", ".aif", ".aifc"])
                     }
@@ -1775,6 +1785,7 @@ impl Studio {
                 let edit = match format {
                     AudioFormat::Wav => ProjectEdit::place_wav(&body, &options.id, options.start),
                     AudioFormat::Aiff => ProjectEdit::place_aiff(&body, &options.id, options.start),
+                    AudioFormat::Flac => ProjectEdit::place_flac(&body, &options.id, options.start),
                 }
                 .map_err(ApiError::edit)?;
                 let saved = ProjectFile::new(path)
@@ -2038,6 +2049,7 @@ impl Post {
             }
             "/import-wav" if query.is_none() => Ok(Self::ImportAudio(AudioFormat::Wav)),
             "/import-aiff" if query.is_none() => Ok(Self::ImportAudio(AudioFormat::Aiff)),
+            "/import-flac" if query.is_none() => Ok(Self::ImportAudio(AudioFormat::Flac)),
             "/import-mov" if query.is_none() => Ok(Self::ImportMov),
             "/import-otio" if query.is_none() => Ok(Self::ImportOtio),
             "/import-timeline" if query.is_none() => Ok(Self::ImportTimeline),
@@ -2162,11 +2174,11 @@ impl Post {
                         },
                     ));
                 }
-                if matches!(operation, "place-wav" | "place-aiff") {
-                    let format = if operation == "place-aiff" {
-                        AudioFormat::Aiff
-                    } else {
-                        AudioFormat::Wav
+                if matches!(operation, "place-wav" | "place-aiff" | "place-flac") {
+                    let format = match operation {
+                        "place-flac" => AudioFormat::Flac,
+                        "place-aiff" => AudioFormat::Aiff,
+                        _ => AudioFormat::Wav,
                     };
                     let options = parse_audio_query(query, WavOperation::Place, format)?;
                     let (Some(clip_id), Some(start)) = (options.id, options.start) else {
@@ -2523,6 +2535,7 @@ fn parse_audio_query(
     let kind = match format {
         AudioFormat::Wav => "WAV",
         AudioFormat::Aiff => "AIFF",
+        AudioFormat::Flac => "FLAC",
     };
     let placing = operation == WavOperation::Place;
     let (first, last) = match operation {
@@ -2589,11 +2602,13 @@ fn parse_audio_query(
             }
         }
     }
+    let depth = depth.unwrap_or(WavDepth::Pcm16);
+    format.validate_depth(depth).map_err(ApiError::invalid)?;
     Ok(WavQuery {
         id,
         start,
         end,
-        depth: depth.unwrap_or(WavDepth::Pcm16),
+        depth,
         revision: revision
             .ok_or_else(|| ApiError::invalid(format!("{kind} requests require revision")))?,
     })
@@ -3564,10 +3579,12 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             match format {
                 AudioFormat::Wav => WAV_IMPORT_MAX_BYTES,
                 AudioFormat::Aiff => liris::AIFF_IMPORT_MAX_BYTES,
+                AudioFormat::Flac => liris::FLAC_IMPORT_MAX_BYTES,
             },
             match format {
                 AudioFormat::Wav => "Choose a valid WAV upload within the input byte limit",
                 AudioFormat::Aiff => "Choose a valid AIFF upload within the input byte limit",
+                AudioFormat::Flac => "Choose a valid FLAC upload within the input byte limit",
             },
         ),
         Post::PlaceSequence(..) => (
@@ -3945,16 +3962,19 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 })
                 .await;
             }
-            if matches!(endpoint, "bounce.wav" | "bounce.aiff" | "video.wav") {
+            if matches!(
+                endpoint,
+                "bounce.wav" | "bounce.aiff" | "bounce.flac" | "video.wav"
+            ) {
                 let operation = if endpoint == "video.wav" {
                     WavOperation::Video
                 } else {
                     WavOperation::Bounce
                 };
-                let format = if endpoint == "bounce.aiff" {
-                    AudioFormat::Aiff
-                } else {
-                    AudioFormat::Wav
+                let format = match endpoint {
+                    "bounce.flac" => AudioFormat::Flac,
+                    "bounce.aiff" => AudioFormat::Aiff,
+                    _ => AudioFormat::Wav,
                 };
                 let options = parse_audio_query(parts.uri.query(), operation, format)?;
                 let project = project.map(str::to_owned);

@@ -12730,7 +12730,7 @@ fn audio_aiff_bounce_and_input_autodetection_roundtrip_pcm_and_float() {
     assert_eq!(fs::read(&path).unwrap(), before);
     for args in [
         &["bounce", PROJECT, "Mix.AIF", "--end", "3"][..],
-        &["bounce", PROJECT, "invalid.aiff", "--format", "flac"],
+        &["bounce", PROJECT, "invalid.aiff", "--format", "ogg"],
         &[
             "bounce",
             PROJECT,
@@ -16256,4 +16256,144 @@ fn uniform_stroke_svg_roundtrip_preserves_transformed_path_pixels() {
             "pixel mismatch, clipped={clipped}"
         );
     }
+}
+
+#[test]
+fn audio_flac_cli_roundtrips_samples_and_guards_placement() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    fs::write(
+        workspace.0.join("source.wav"),
+        support::pulse_wav(2, 48_000),
+    )
+    .unwrap();
+    audio(&["import", PROJECT, "source.wav"]);
+    let metadata = audio(&[
+        "bounce",
+        PROJECT,
+        "mix.FLAC",
+        "--bit-depth",
+        "24",
+        "--end",
+        "3",
+    ]);
+    assert_eq!(metadata["format"], "flac");
+    let mixed = fs::read(workspace.0.join("mix.FLAC")).unwrap();
+    assert!(mixed.starts_with(b"fLaC"));
+    let output = workspace
+        .workspace_command(
+            "audio",
+            &[
+                "bounce",
+                PROJECT,
+                "-",
+                "--format",
+                "flac",
+                "--bit-depth",
+                "24",
+                "--end",
+                "3",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, mixed);
+    workspace.workspace_fails("audio", &["bounce", PROJECT, "mix.FLAC"]);
+    workspace.workspace_fails(
+        "audio",
+        &["bounce", PROJECT, "float.flac", "--bit-depth", "32f"],
+    );
+    assert_eq!(fs::read(workspace.0.join("mix.FLAC")).unwrap(), mixed);
+    assert!(!workspace.0.join("float.flac").exists());
+    workspace.workspace_fails(
+        "audio",
+        &[
+            "bounce",
+            PROJECT,
+            "too-long.flac",
+            "--bit-depth",
+            "24",
+            "--end",
+            "8388597",
+        ],
+    );
+    assert!(!workspace.0.join("too-long.flac").exists());
+
+    fs::write(workspace.0.join("misnamed.wav"), &mixed).unwrap();
+    audio(&["import", "reopened.json", "misnamed.wav", "--id", "mix"]);
+    assert_eq!(
+        audio(&["inspect", "reopened.json", "mix"])["bit_depth"],
+        "24"
+    );
+    let wav = |project| {
+        let output = workspace
+            .workspace_command(
+                "audio",
+                &["bounce", project, "-", "--bit-depth", "24", "--end", "3"],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    assert_eq!(wav(PROJECT), wav("reopened.json"));
+
+    let path = workspace.0.join("reopened.json");
+    let before = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "audio",
+        &[
+            "place",
+            "reopened.json",
+            "tail",
+            "mix.FLAC",
+            "--start",
+            "3",
+            "--if-revision",
+            "1",
+        ],
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let mut input = workspace
+        .workspace_command(
+            "audio",
+            &[
+                "place",
+                "reopened.json",
+                "tail",
+                "-",
+                "--start",
+                "3",
+                "--if-revision",
+                "0",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    input.stdin.take().unwrap().write_all(&mixed).unwrap();
+    let placed = input.wait_with_output().unwrap();
+    assert!(
+        placed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&placed.stderr)
+    );
+    assert_eq!(audio(&["inspect", "reopened.json", "tail"])["start"], 3);
+    audio(&["undo", "reopened.json"]);
+    workspace.workspace_fails("audio", &["inspect", "reopened.json", "tail"]);
+
+    fs::write(workspace.0.join("bad.flac"), &mixed[..10]).unwrap();
+    workspace.workspace_fails("audio", &["import", "bad.json", "bad.flac"]);
+    assert!(!workspace.0.join("bad.json").exists());
 }

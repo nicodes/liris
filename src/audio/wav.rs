@@ -79,6 +79,15 @@ impl WavDepth {
         }
     }
 
+    pub(super) fn quantize_integer(self, sample: f64) -> Option<i32> {
+        let scale = match self {
+            Self::Pcm16 => 32768.0,
+            Self::Pcm24 => 8388608.0,
+            Self::Float32 => return None,
+        };
+        Some((sample * scale).round().clamp(-scale, scale - 1.0) as i32)
+    }
+
     pub(super) fn encode(
         self,
         sample: f64,
@@ -87,13 +96,9 @@ impl WavDepth {
     ) -> Result<(), String> {
         debug_assert!(sample.is_finite());
         match self {
-            Self::Pcm16 => {
-                let pcm = (sample * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
-                output.extend_from_slice(&pcm.to_le_bytes());
-            }
-            Self::Pcm24 => {
-                let pcm = (sample * 8388608.0).round().clamp(-8388608.0, 8388607.0) as i32;
-                output.extend_from_slice(&pcm.to_le_bytes()[..3]);
+            Self::Pcm16 | Self::Pcm24 => {
+                let pcm = self.quantize_integer(sample).expect("integer depth");
+                output.extend_from_slice(&pcm.to_le_bytes()[..self.sample_bytes()]);
             }
             Self::Float32 => {
                 let value = sample as f32;
@@ -264,8 +269,18 @@ fn parse(bytes: &[u8]) -> Result<(Format, &[u8]), String> {
             return Err("truncated WAV chunk header".into());
         }
         let length = four(&rest[4..8]) as usize;
-        if length > rest.len() - 8 || length % 2 > rest.len() - 8 - length {
+        let available = rest.len() - 8;
+        if length > available {
             return Err("truncated WAV chunk".into());
+        }
+        let mut padding = length % 2;
+        if padding > available - length {
+            // Some writers omit the pad on the final data chunk, but
+            // still declare the exact RIFF length and complete PCM payload.
+            if &rest[..4] != b"data" {
+                return Err("truncated WAV chunk".into());
+            }
+            padding = 0;
         }
         let chunk = &rest[8..8 + length];
         match &rest[..4] {
@@ -283,7 +298,7 @@ fn parse(bytes: &[u8]) -> Result<(Format, &[u8]), String> {
             b"fact" => duplicate_fact |= fact.replace(chunk).is_some(),
             _ => {}
         }
-        rest = &rest[8 + length + length % 2..];
+        rest = &rest[8 + length + padding..];
     }
 
     let mut format = format.ok_or("WAV has no format chunk")?;
@@ -397,9 +412,44 @@ mod tests {
         assert_eq!(Wave::normalize(&pcm).unwrap().bytes.last(), Some(&0));
         assert!(Wave::from_normalized(pcm.clone()).is_err());
         pcm.pop();
+        assert!(
+            Wave::normalize(&pcm)
+                .unwrap_err()
+                .contains("container length")
+        );
         let len = (pcm.len() - 8) as u32;
         pcm[4..8].copy_from_slice(&len.to_le_bytes());
-        assert!(Wave::normalize(&pcm).is_err());
+        let padded = Wave::normalize(&pcm).unwrap();
+        assert_eq!(padded.samples(0, 1), [1, 0, 0]);
+        assert_eq!(padded.bytes.last(), Some(&0));
+        assert!(Wave::from_normalized(pcm.clone()).is_err());
+
+        let fix_size = |bytes: &mut Vec<u8>| {
+            let len = (bytes.len() - 8) as u32;
+            bytes[4..8].copy_from_slice(&len.to_le_bytes());
+        };
+        let mut truncated = pcm.clone();
+        truncated.pop();
+        fix_size(&mut truncated);
+        assert!(
+            Wave::normalize(&truncated)
+                .unwrap_err()
+                .contains("truncated WAV chunk")
+        );
+        truncated[40..44].copy_from_slice(&2_u32.to_le_bytes());
+        assert!(
+            Wave::normalize(&truncated)
+                .unwrap_err()
+                .contains("complete")
+        );
+        let mut missing_earlier_pad = pcm.clone();
+        missing_earlier_pad.splice(36..36, *b"JUNK\x01\x00\x00\x00z");
+        fix_size(&mut missing_earlier_pad);
+        assert!(Wave::normalize(&missing_earlier_pad).is_err());
+        let mut missing_non_data_pad = padded.bytes.as_ref().clone();
+        missing_non_data_pad.extend_from_slice(b"JUNK\x01\x00\x00\x00z");
+        fix_size(&mut missing_non_data_pad);
+        assert!(Wave::normalize(&missing_non_data_pad).is_err());
 
         let format = Format {
             depth: WavDepth::Float32,

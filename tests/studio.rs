@@ -9158,3 +9158,95 @@ fn studio_onion_fixed_ranges_share_cli_pixels_and_validate_combinations() {
             .assert_status(400);
     }
 }
+
+#[test]
+fn studio_flac_roundtrips_guarded_bounces_and_uploads() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "Room tone"]);
+    let wave = support::pulse_wav(2, 48_000);
+    studio
+        .post_wav("/place-wav?id=tone&revision=0&start=0", "tone.wav", &wave)
+        .assert_status(200);
+    let bounced = studio.get("/bounce.flac?revision=1&start=0&end=3&bit_depth=24");
+    bounced.assert_status(200);
+    assert!(bounced.headers.contains("content-type: audio/flac"));
+    assert!(bounced.headers.contains("room-tone.flac"));
+    assert!(bounced.body.starts_with(b"fLaC"));
+    let cli = workspace
+        .liris()
+        .args([
+            "audio",
+            "bounce",
+            "main.json",
+            "-",
+            "--format",
+            "flac",
+            "--bit-depth",
+            "24",
+            "--end",
+            "3",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(bounced.body, cli.stdout);
+    studio.get("/bounce.flac?revision=0").assert_status(409);
+    studio.get("/bounce.flac").assert_status(400);
+    studio
+        .get("/bounce.flac?revision=1&bit_depth=32f")
+        .assert_status(400);
+
+    let upload = |path: &str, media_type: &str, bytes: &[u8]| {
+        studio.raw(&format!(
+            "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media_type}\r\nX-Liris-Filename: Clean%20tone.FLAC\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, bytes.len(),
+        ), bytes)
+    };
+    upload("/import-flac", "audio/wav", &bounced.body).assert_status(400);
+    upload("/import-flac", "audio/flac", &wave).assert_status(422);
+    upload("/import-wav", "audio/wav", &bounced.body).assert_status(422);
+    upload("/import-flac", "audio/flac", &bounced.body[..10]).assert_status(422);
+
+    let imported = upload("/import-flac", "audio/flac", &bounced.body);
+    imported.assert_status(201);
+    let info = imported.json();
+    assert_eq!(info["name"], "Clean tone");
+    let url = info["url"].as_str().unwrap();
+    let state = || studio.get(&format!("{url}state")).json();
+    let initial = state();
+    assert_eq!(initial["audio"]["clips"][0]["bit_depth"], "24");
+    assert_eq!(initial["audio"]["clips"][0]["length"], 3);
+    let asset = initial["audio"]["clips"][0]["asset"].as_str().unwrap();
+    let stored = studio.get(&format!("{url}assets/{asset}.wav"));
+    stored.assert_status(200);
+    assert!(stored.body.starts_with(b"RIFF"));
+    let wav = studio.get(&format!("{url}bounce.wav?revision=0&bit_depth=24"));
+    wav.assert_status(200);
+    assert_eq!(
+        wav.body,
+        studio.get("/bounce.wav?revision=1&end=3&bit_depth=24").body
+    );
+    upload(
+        &format!("{url}place-flac?id=tail&revision=1&start=3"),
+        "audio/flac",
+        &bounced.body,
+    )
+    .assert_status(409);
+    assert_eq!(state(), initial);
+    upload(
+        &format!("{url}place-flac?id=tail&revision=0&start=3"),
+        "audio/flac",
+        &bounced.body,
+    )
+    .assert_status(200);
+    let placed = state();
+    assert_eq!(placed["revision"], 1);
+    assert_eq!(placed["audio"]["clips"][1]["id"], "tail");
+    assert_eq!(placed["audio"]["clips"][1]["start"], 3);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+}

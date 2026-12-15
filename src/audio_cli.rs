@@ -8,8 +8,8 @@ use std::{
 };
 
 use liris::{
-    AIFF_IMPORT_MAX_BYTES, Document, ProjectEdit, ProjectFile, Snapshot, WAV_IMPORT_MAX_BYTES,
-    WavDepth,
+    AIFF_IMPORT_MAX_BYTES, Document, FLAC_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile, Snapshot,
+    WAV_IMPORT_MAX_BYTES, WavDepth,
 };
 use serde_json::{Value, json};
 
@@ -61,7 +61,8 @@ pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"move_clip","id":"clip-1","star
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
     let [source, flags @ ..] = args else {
         return Err(
-            "Expected liris audio import PROJECT SOURCE.wav|SOURCE.aiff|SOURCE.mid|-".into(),
+            "Expected liris audio import PROJECT SOURCE.wav|SOURCE.aiff|SOURCE.flac|SOURCE.mid|-"
+                .into(),
         );
     };
     let mut options = midi_import::parse_flags(flags)?;
@@ -76,13 +77,15 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         .map_err(|error| error.to_string())?;
     let bytes = read_input(
         source,
-        WAV_IMPORT_MAX_BYTES.max(AIFF_IMPORT_MAX_BYTES),
+        WAV_IMPORT_MAX_BYTES
+            .max(AIFF_IMPORT_MAX_BYTES)
+            .max(FLAC_IMPORT_MAX_BYTES),
         true,
     )?;
     if bytes.starts_with(b"MThd") {
         if id.is_some() {
             return Err(
-                "--id is for WAV or AIFF import. Use place-midi for a MIDI ID prefix".into(),
+                "--id is for WAV, AIFF or FLAC import. Use place-midi for a MIDI ID prefix".into(),
             );
         }
         Document::from_midi(&bytes, split)
@@ -97,7 +100,8 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
 pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
     let [id, source, flag, start] = args else {
         return Err(
-            "Expected liris audio place PROJECT ID SOURCE.wav|SOURCE.aiff|- --start N".into(),
+            "Expected liris audio place PROJECT ID SOURCE.wav|SOURCE.aiff|SOURCE.flac|- --start N"
+                .into(),
         );
     };
     if flag != "--start" {
@@ -165,11 +169,17 @@ pub(super) fn depth_frame_limits() -> Value {
 pub(crate) enum AudioFormat {
     Wav,
     Aiff,
+    Flac,
 }
 
 impl AudioFormat {
     fn infer(target: &str) -> Self {
-        if Path::new(target).extension().is_some_and(|suffix| {
+        if Path::new(target)
+            .extension()
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case("flac"))
+        {
+            Self::Flac
+        } else if Path::new(target).extension().is_some_and(|suffix| {
             ["aif", "aiff", "aifc"]
                 .iter()
                 .any(|extension| suffix.eq_ignore_ascii_case(extension))
@@ -184,6 +194,7 @@ impl AudioFormat {
         match self {
             Self::Wav => "audio/wav",
             Self::Aiff => "audio/aiff",
+            Self::Flac => "audio/flac",
         }
     }
 
@@ -191,7 +202,15 @@ impl AudioFormat {
         match self {
             Self::Wav => ".wav",
             Self::Aiff => ".aiff",
+            Self::Flac => ".flac",
         }
+    }
+
+    pub(crate) fn validate_depth(self, depth: WavDepth) -> Result<()> {
+        if matches!(self, Self::Flac) && matches!(depth, WavDepth::Float32) {
+            return Err("FLAC bounce requires bit depth 16 or 24".into());
+        }
+        Ok(())
     }
 
     pub(crate) fn render(
@@ -204,6 +223,7 @@ impl AudioFormat {
         match self {
             Self::Wav => document.bounce_wav_with_depth(start, end, depth),
             Self::Aiff => document.bounce_aiff_with_depth(start, end, depth),
+            Self::Flac => document.bounce_flac_with_depth(start, end, depth),
         }
     }
 }
@@ -221,9 +241,23 @@ pub(crate) fn aiff_help() -> Value {
     json!({
         "input":"Import and place accept WAV or AIFF/AIFF-C by container signature. AIFF assets are normalized to embedded WAV in the project.",
         "maximum_input_bytes":AIFF_IMPORT_MAX_BYTES,
-        "output":"Audio bounce chooses AIFF for .aif, .aiff or .aifc filenames, or use --format aiff. Other filenames and stdout default to WAV. PCM16 and PCM24 use AIFF, and 32f uses AIFF-C.",
+        "output":"Audio bounce chooses AIFF for .aif, .aiff or .aifc filenames, or use --format aiff. Stdout defaults to WAV. PCM16 and PCM24 use AIFF, and 32f uses AIFF-C.",
         "maximum_output_bytes":liris::MAX_FILE_BYTES,
         "maximum_output_sample_frames_by_bit_depth":aiff_depth_frame_limits()
+    })
+}
+
+pub(crate) fn flac_help() -> Value {
+    json!({
+        "input":"Import and place detect native FLAC by container signature. Supports 16-bit and 24-bit integer mono or stereo at 44.1 or 48 kHz. Embedded assets are normalized to WAV. Ogg FLAC and metadata retention are unsupported.",
+        "maximum_input_bytes":FLAC_IMPORT_MAX_BYTES,
+        "maximum_decoded_wav_bytes":WAV_IMPORT_MAX_BYTES,
+        "output":"Audio bounce chooses FLAC for .flac filenames or --format flac. Output is stereo PCM16 by default; use --bit-depth 24 for PCM24.",
+        "maximum_output_bytes":liris::MAX_FILE_BYTES,
+        "maximum_output_sample_frames_by_bit_depth":{
+            "16":WavDepth::Pcm16.max_flac_frames(),
+            "24":WavDepth::Pcm24.max_flac_frames()
+        }
     })
 }
 
@@ -275,7 +309,8 @@ fn parse_bounce(
             options.format = Some(match pair[1].as_str() {
                 "wav" => AudioFormat::Wav,
                 "aiff" => AudioFormat::Aiff,
-                _ => return Err("Bounce format must be wav or aiff".into()),
+                "flac" => AudioFormat::Flac,
+                _ => return Err("Bounce format must be wav, aiff or flac".into()),
             });
             continue;
         }
@@ -295,7 +330,7 @@ fn parse_bounce(
 pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     let [target, flags @ ..] = args else {
         return Err(
-            "Expected liris audio bounce PROJECT OUTPUT.wav|OUTPUT.aiff|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff]".into(),
+            "Expected liris audio bounce PROJECT OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac]".into(),
         );
     };
     let options = parse_bounce(flags, "--start", "--end", sample_frame, true)?;
@@ -329,6 +364,7 @@ fn bounce_output_as(
     format: AudioFormat,
 ) -> Result<Option<Value>> {
     let output_depth = depth.unwrap_or(WavDepth::Pcm16);
+    format.validate_depth(output_depth)?;
     if target == "-" {
         let data = format.render(&snapshot.document, start, end, output_depth)?;
         return crate::write_binary_stdout(&data);
@@ -338,11 +374,14 @@ fn bounce_output_as(
     let bytes = match format {
         AudioFormat::Wav => snapshot.write_wav_bounce_with_depth(path, start, end, output_depth),
         AudioFormat::Aiff => snapshot.write_aiff_bounce_with_depth(path, start, end, output_depth),
+        AudioFormat::Flac => snapshot.write_flac_bounce_with_depth(path, start, end, output_depth),
     }
     .map_err(|error| error.to_string())?;
     let mut output = json!({"revision":snapshot.revision,"output":target,"bytes":bytes});
-    if matches!(format, AudioFormat::Aiff) {
-        output["format"] = json!("aiff");
+    match format {
+        AudioFormat::Wav => {}
+        AudioFormat::Aiff => output["format"] = json!("aiff"),
+        AudioFormat::Flac => output["format"] = json!("flac"),
     }
     if let Some(start) = start {
         output["start"] = json!(start);
@@ -367,7 +406,9 @@ pub(super) fn sample_frame(value: &str) -> Result<u32> {
 fn read_audio(source: &str) -> Result<Vec<u8>> {
     read_input(
         source,
-        WAV_IMPORT_MAX_BYTES.max(AIFF_IMPORT_MAX_BYTES),
+        WAV_IMPORT_MAX_BYTES
+            .max(AIFF_IMPORT_MAX_BYTES)
+            .max(FLAC_IMPORT_MAX_BYTES),
         false,
     )
 }

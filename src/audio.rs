@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::{Document, valid_layer_id};
 
 mod fade;
+mod flac;
+pub use flac::FLAC_IMPORT_MAX_BYTES;
 mod lanes;
 pub(crate) use lanes::AudioLane;
 mod linked;
@@ -243,6 +245,7 @@ impl Audio {
 enum AudioContainer {
     Wav,
     Aiff,
+    Flac,
 }
 
 impl AudioContainer {
@@ -250,7 +253,8 @@ impl AudioContainer {
         match (bytes.get(..4), bytes.get(8..12)) {
             (Some(b"RIFF"), Some(b"WAVE")) => Ok(Self::Wav),
             (Some(b"FORM"), Some(b"AIFF" | b"AIFC")) => Ok(Self::Aiff),
-            _ => Err("expected a WAV, AIFF or AIFC file".into()),
+            (Some(b"fLaC"), _) => Ok(Self::Flac),
+            _ => Err("expected a WAV, AIFF, AIFC or FLAC file".into()),
         }
     }
 }
@@ -270,6 +274,10 @@ impl WavPlacement {
         Self::prepare(bytes, id, start, AudioContainer::Aiff)
     }
 
+    pub(super) fn flac(bytes: &[u8], id: &str, start: u32) -> Result<Self, String> {
+        Self::prepare(bytes, id, start, AudioContainer::Flac)
+    }
+
     pub(super) fn detect(bytes: &[u8], id: &str, start: u32) -> Result<Self, String> {
         Self::prepare(bytes, id, start, AudioContainer::detect(bytes)?)
     }
@@ -287,6 +295,7 @@ impl WavPlacement {
         let wave = match container {
             AudioContainer::Wav => Wave::normalize(bytes)?,
             AudioContainer::Aiff => aiff::normalize(bytes)?,
+            AudioContainer::Flac => flac::normalize(bytes)?,
         };
         let clip = Clip {
             id: id.into(),
@@ -315,7 +324,7 @@ impl Document {
         Self::from_audio_placement(WavPlacement::new(bytes, id, 0)?)
     }
 
-    /// Creates an audio project from a detected WAV, AIFF or AIFC source.
+    /// Creates an audio project from a detected WAV, AIFF, AIFC or FLAC source.
     pub fn from_audio(bytes: &[u8], id: &str) -> Result<Self, String> {
         Self::from_audio_placement(WavPlacement::detect(bytes, id, 0)?)
     }
@@ -323,6 +332,11 @@ impl Document {
     /// Creates an audio project from an AIFF or AIFC source.
     pub fn from_aiff(bytes: &[u8], id: &str) -> Result<Self, String> {
         Self::from_audio_placement(WavPlacement::aiff(bytes, id, 0)?)
+    }
+
+    /// Creates an audio project from a native FLAC source.
+    pub fn from_flac(bytes: &[u8], id: &str) -> Result<Self, String> {
+        Self::from_audio_placement(WavPlacement::flac(bytes, id, 0)?)
     }
 
     fn from_audio_placement(placement: WavPlacement) -> Result<Self, String> {
@@ -584,6 +598,19 @@ impl Document {
         self.bounce_audio_checked(start, end, depth, AudioContainer::Aiff, None, || Ok(()))
     }
 
+    /// Mixes a half-open range into stereo PCM16 or PCM24 FLAC.
+    pub fn bounce_flac_with_depth(
+        &self,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+    ) -> Result<Vec<u8>, String> {
+        if depth == WavDepth::Float32 {
+            return Err("FLAC output accepts only PCM16 or PCM24".into());
+        }
+        self.bounce_audio_checked(start, end, depth, AudioContainer::Flac, None, || Ok(()))
+    }
+
     pub(super) fn bounce_wav_checked(
         &self,
         start: Option<u32>,
@@ -617,6 +644,7 @@ impl Document {
         let (max_frames, label) = match container {
             AudioContainer::Wav => (depth.max_frames(), "WAV"),
             AudioContainer::Aiff => (depth.max_aiff_frames(), "AIFF"),
+            AudioContainer::Flac => (depth.max_flac_frames(), "FLAC"),
         };
         if frames > max_frames {
             return Err(format!(
@@ -669,14 +697,21 @@ impl Document {
             frames,
             depth,
         };
+        let mut flac = None;
         let mut output = match container {
             AudioContainer::Wav => header(format),
             AudioContainer::Aiff => aiff::header(format),
+            AudioContainer::Flac => {
+                flac = Some(flac::Bounce::new(format)?);
+                Vec::new()
+            }
         };
-        output
-            .try_reserve_exact(frames as usize * 2 * depth.sample_bytes())
-            .map_err(|error| format!("cannot allocate {label} bounce: {error}"))?;
-        const BLOCK: u32 = 4096;
+        if flac.is_none() {
+            output
+                .try_reserve_exact(frames as usize * 2 * depth.sample_bytes())
+                .map_err(|error| format!("cannot allocate {label} bounce: {error}"))?;
+        }
+        const BLOCK: u32 = flac::BLOCK;
         let mut mix = vec![[0.0_f64; 2]; BLOCK as usize];
         for block in (start..end).step_by(BLOCK as usize) {
             check_cancelled()?;
@@ -699,6 +734,10 @@ impl Document {
             if let Some(patterns) = &mut patterns {
                 patterns.mix(block, mix);
             }
+            if let Some(flac) = &mut flac {
+                flac.push(mix)?;
+                continue;
+            }
             let start = output.len();
             for sample in mix.iter().flatten() {
                 depth.encode(*sample, &mut output, label)?;
@@ -709,7 +748,7 @@ impl Document {
                 }
             }
         }
-        Ok(output)
+        flac.map_or(Ok(output), flac::Bounce::finish)
     }
 }
 

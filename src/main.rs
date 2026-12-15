@@ -607,21 +607,21 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "drawing.json --width 192.5 --height 96.25".into(),
         ),
         "import" if workspace == Workspace::Audio => (
-            vec![argument("source", "wav-aiff-midi-file-or-stdin", true)],
+            vec![argument("source", "wav-aiff-flac-midi-file-or-stdin", true)],
             vec![
-                json!({"name":"--id","type":"new-clip-id","required":false,"default":audio::DEFAULT_ID,"scope":"WAV or AIFF"}),
+                json!({"name":"--id","type":"new-clip-id","required":false,"default":audio::DEFAULT_ID,"scope":"WAV, AIFF or FLAC"}),
                 option("split", "track|channel|single", false),
             ],
-            "SOURCE.wav|SOURCE.aiff|SOURCE.mid|- [--id ID | --split track|channel|single]",
+            "SOURCE.wav|SOURCE.aiff|SOURCE.flac|SOURCE.mid|- [--id ID | --split track|channel|single]",
             "sound.json voice.wav --id voice".into(),
         ),
         "place" if workspace == Workspace::Audio => (
             vec![
                 argument("id", "new-clip-id", true),
-                argument("source", "wav-aiff-file-or-stdin", true),
+                argument("source", "wav-aiff-flac-file-or-stdin", true),
             ],
             vec![sample("start", true)],
-            "ID SOURCE.wav|SOURCE.aiff|- --start N",
+            "ID SOURCE.wav|SOURCE.aiff|SOURCE.flac|- --start N",
             "sound.json voice voice.wav --start 4800".into(),
         ),
         "midi-info" => (
@@ -686,14 +686,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "scene.json sound.wav --from 6 --to 9".into(),
         ),
         "bounce" => (
-            vec![argument("output", "wav-aiff-file-or-stdout", true)],
+            vec![argument("output", "wav-aiff-flac-file-or-stdout", true)],
             vec![
                 sample("start", false),
                 sample("end", false),
                 audio::depth_option(),
-                json!({"name":"--format","type":"enum","values":["wav","aiff"],"required":false}),
+                json!({"name":"--format","type":"enum","values":["wav","aiff","flac"],"required":false}),
             ],
-            "OUTPUT.wav|OUTPUT.aiff|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff]",
+            "OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac]",
             "sound.json mix.wav --start 3600 --end 12000".into(),
         ),
         "import" if workspace == Workspace::Photo => (
@@ -2137,13 +2137,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
         }
         "import" | "place" if workspace == Workspace::Audio => {
-            let recordings = "Mono or stereo signed PCM16, signed PCM24, or IEEE float32 WAV or AIFF/AIFF-C at 44.1 or 48 kHz";
+            let recordings = "Mono or stereo signed PCM16, signed PCM24, or IEEE float32 WAV or AIFF/AIFF-C, or mono or stereo PCM16 or PCM24 FLAC, at 44.1 or 48 kHz";
             description["format"] = if verb == "import" {
                 json!(format!("{recordings}, or Standard MIDI"))
             } else {
                 json!(recordings)
             };
             description["aiff"] = audio::aiff_help();
+            description["flac"] = audio::flac_help();
             description["limits"] = json!({
                 "maximum_input_bytes": WAV_IMPORT_MAX_BYTES,
                 "maximum_endpoint": AUDIO_MAX_END,
@@ -2214,8 +2215,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "bounce" => {
             description["aiff"] = audio::aiff_help();
+            description["flac"] = audio::flac_help();
             description["behavior"] = json!(
-                "Mixes clips into stereo WAV or AIFF. Range boundaries are integer sample frames with an inclusive start and exclusive end. Defaults are zero and the last clip end. Explicit ranges may include tail silence. Use - for raw bytes on stdout."
+                "Mixes clips into stereo WAV, AIFF or FLAC. Range boundaries are integer sample frames with an inclusive start and exclusive end. Defaults are zero and the last clip end. Explicit ranges may include tail silence. Use - for raw bytes on stdout."
             );
             description["limits"] = json!({"maximum_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES, "maximum_output_sample_frames_by_bit_depth":audio::depth_frame_limits()});
         }
@@ -2847,7 +2849,7 @@ fn help(workspace: Workspace) -> Value {
         help["midi_export"] = BeatExport::Midi.help();
         help["stem_export"] = BeatExport::Stems.help();
         help["audio_options"] = json!(
-            "Use integer sample frames, with inclusive start and exclusive end. Imported recordings stay embedded as WAV. Use split-clip and fade-clip for clip boundaries and fades. For MIDI import, choose track, channel or single split and use midi-info for a preview. Place MIDI patterns at sequence ticks with place-midi. Bounce mixes to stereo WAV or AIFF with --bit-depth 16, 24 or 32f."
+            "Use integer sample frames, with inclusive start and exclusive end. Imported recordings stay embedded as WAV. Use split-clip and fade-clip for clip boundaries and fades. For MIDI import, choose track, channel or single split and use midi-info for a preview. Place MIDI patterns at sequence ticks with place-midi. Bounce mixes to stereo WAV or AIFF at 16, 24 or 32f, or FLAC at 16 or 24."
         );
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else {

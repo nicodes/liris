@@ -688,6 +688,24 @@ impl Snapshot {
         store(path, &bytes, false)?;
         Ok(bytes.len())
     }
+    /// Writes stereo PCM16 or PCM24 FLAC without replacing an existing file.
+    pub fn write_flac_bounce_with_depth(
+        &self,
+        path: &Path,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .bounce_flac_with_depth(start, end, depth)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
 }
 
 /// A validated sequence of edit commands. Targets are resolved against the
@@ -838,7 +856,7 @@ impl ProjectEdit {
         Ok(Self::PlaceMidi(import, id.to_owned(), start))
     }
 
-    /// Prepares a WAV, AIFF or AIFC source detected from its container.
+    /// Prepares a WAV, AIFF, AIFC or FLAC source detected from its container.
     pub fn place_audio(bytes: &[u8], id: &str, start: u32) -> Result<Self, ProjectError> {
         WavPlacement::detect(bytes, id, start)
             .map(Self::PlaceWav)
@@ -848,6 +866,12 @@ impl ProjectEdit {
     /// Prepares an AIFF or AIFC source at a zero-based sample frame.
     pub fn place_aiff(bytes: &[u8], id: &str, start: u32) -> Result<Self, ProjectError> {
         WavPlacement::aiff(bytes, id, start)
+            .map(Self::PlaceWav)
+            .map_err(ProjectError::InvalidEdit)
+    }
+    /// Prepares a native FLAC source at a zero-based sample frame.
+    pub fn place_flac(bytes: &[u8], id: &str, start: u32) -> Result<Self, ProjectError> {
+        WavPlacement::flac(bytes, id, start)
             .map(Self::PlaceWav)
             .map_err(ProjectError::InvalidEdit)
     }
