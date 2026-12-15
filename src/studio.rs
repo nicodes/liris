@@ -48,7 +48,7 @@ use tokio::{
 };
 
 use library::{
-    Library, ProjectInfo, absolute_target, checked_title, imported_title,
+    Library, ProjectInfo, absolute_target, checked_title, filename_slug, imported_title,
     imported_title_with_extensions, require_project,
 };
 
@@ -393,6 +393,7 @@ pub(super) fn help() -> Value {
         "scope":crate::video::link_help()
     });
     help["timeline_edits"]["shape_key"] = crate::video::shape_key_help();
+    help["sculpt_routes"]["bake"] = crate::sculpt_cli::bake_help();
     help["sculpt_routes"]["material_preview"] = crate::sculpt_cli::material_preview_help();
     help["sculpt_routes"]["texture_edits"] = json!({
         "route":"POST [PROJECT_PREFIX]/apply",
@@ -1270,6 +1271,42 @@ impl Studio {
         check_cancelled()?;
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(ORA, body, &export_filename(&info.filename, None, ".ora"))
+    }
+
+    fn sculpt_bake(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        options: &liris::SculptBakeOptions,
+        slot: OwnedSemaphorePermit,
+        cancelled: &AtomicBool,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = snapshot
+            .document
+            .bake_mesh_png_cancellable(options, || cancelled.load(Ordering::Relaxed))
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        let material = filename_slug(&options.material, "material");
+        let extension = format!(
+            "-{}-{}-{}.png",
+            material,
+            options.tile,
+            options.map.as_str()
+        );
+        attachment(
+            PNG,
+            body,
+            &export_filename(&info.filename, None, &extension),
+        )
     }
 
     fn sculpt_png(
@@ -2247,7 +2284,7 @@ struct SlideGifRequest {
     slides: Option<String>,
 }
 
-fn slide_export_query(
+fn revision_query_fields(
     query: Option<&str>,
     operation: &str,
 ) -> ApiResult<(u64, BTreeMap<String, String>)> {
@@ -2276,7 +2313,7 @@ fn slide_export_query(
 }
 
 fn parse_slide_gif(query: Option<&str>) -> ApiResult<SlideGifRequest> {
-    let (revision, mut fields) = slide_export_query(query, "Slide GIF")?;
+    let (revision, mut fields) = revision_query_fields(query, "Slide GIF")?;
     let slides = fields.remove("slides");
     let mut options = liris::SlideGifOptions::default();
     for (key, value) in fields {
@@ -2316,7 +2353,7 @@ struct SlidePdfRequest {
 }
 
 fn parse_slide_pdf(query: Option<&str>) -> ApiResult<SlidePdfRequest> {
-    let (revision, mut fields) = slide_export_query(query, "Slide PDF")?;
+    let (revision, mut fields) = revision_query_fields(query, "Slide PDF")?;
     let slides = fields.remove("slides");
     let paper_options = ["paper", "orientation", "frame"]
         .iter()
@@ -3752,6 +3789,27 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
                 return blocking(move || {
                     studio.export_onion(project.as_deref(), query.as_deref(), slot, &cancelled)
+                })
+                .await;
+            }
+            if endpoint == "sculpt-bake.png" {
+                let (revision, fields) = revision_query_fields(parts.uri.query(), "Sculpt bake")?;
+                let options = crate::sculpt_cli::bake_options(
+                    fields
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.as_str())),
+                )
+                .map_err(ApiError::invalid)?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    studio.sculpt_bake(project.as_deref(), revision, &options, slot, &cancelled)
                 })
                 .await;
             }

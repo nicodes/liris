@@ -8,6 +8,12 @@ use serde_json::Value;
 
 use super::{Document, present};
 
+mod bake;
+pub use bake::{
+    SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_MAX_DISTANCE,
+    SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE, SCULPT_BAKE_RAY_BUDGET,
+    SculptBakeMap, SculptBakeOptions,
+};
 mod glb;
 mod obj;
 pub use glb::{GLB_MAX_BYTES, GlbPlacement};

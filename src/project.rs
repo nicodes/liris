@@ -92,6 +92,23 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes one baked Sculpt UV map without replacing an existing file.
+    pub fn write_mesh_bake_png(
+        &self,
+        path: &Path,
+        options: &crate::SculptBakeOptions,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let png = self
+            .document
+            .bake_mesh_png(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &png, false)?;
+        Ok(png.len())
+    }
+
     /// Writes a 16-bit Sculpt scalar channel without replacing an existing file.
     pub fn write_texture_channel_png(
         &self,

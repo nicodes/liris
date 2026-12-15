@@ -24,6 +24,7 @@ pub(super) const VERBS: &[&str] = &[
     "remove-mesh",
     "export",
     "render",
+    "bake",
     "set-texture",
     "create-texture",
     "paint-texture",
@@ -751,4 +752,101 @@ pub(super) fn texture_mask_example(verb: &str) -> Value {
         _ => {}
     }
     example
+}
+
+pub(super) const BAKE_SYNTAX: &str = "OUTPUT.png|- --material NAME --tile UDIM --map normal|world-normal|ambient-occlusion [--size N] [--rays N] [--distance N]";
+
+pub(super) fn bake_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/sculpt-bake.png?revision=N&material=NAME&tile=UDIM&map=normal|world-normal|ambient-occlusion[&size=N][&rays=N][&distance=N]",
+        "maps":{
+            "normal":"Geometric normals expressed in the interpolated tangent basis, with faceted detail on smooth meshes.",
+            "world-normal":"Interpolated evaluated vertex normals in world coordinates.",
+            "ambient-occlusion":"Cosine-weighted hemisphere rays against the full mesh. White is open, black is occluded."
+        },
+        "size":{"minimum":liris::SCULPT_BAKE_MIN_SIZE,"maximum":liris::SCULPT_BAKE_MAX_SIZE,"default":liris::SCULPT_BAKE_DEFAULT_SIZE},
+        "ambient_occlusion":{"rays":{"minimum":1,"maximum":liris::SCULPT_BAKE_MAX_RAYS,"default":liris::SCULPT_BAKE_DEFAULT_RAYS},"distance":{"minimum_exclusive":0,"maximum":liris::SCULPT_BAKE_MAX_DISTANCE,"default":1,"unit":"longest evaluated mesh bounding-box side"},"maximum_covered_rays":liris::SCULPT_BAKE_RAY_BUDGET},
+        "output":"Linear 16-bit PNG, RGB for normal maps and grayscale for ambient occlusion. Baking leaves the project unchanged. File output refuses existing destinations. No texture is needed.",
+        "file_fields":["revision","output","bytes","width","height","material","tile","map"],
+        "ao_file_fields":["rays","distance"]
+    })
+}
+
+pub(crate) fn bake_options<'a>(
+    pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<liris::SculptBakeOptions> {
+    let mut options = liris::SculptBakeOptions::default();
+    let mut seen = HashSet::new();
+    let integer = |key: &str, raw: &str| {
+        raw.parse::<u32>()
+            .ok()
+            .filter(|_| raw.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| format!("Expected an integer for {key}"))
+    };
+    for (key, raw) in pairs {
+        if !seen.insert(key) {
+            return Err(format!("Repeated bake option {key}"));
+        }
+        match key {
+            "material" => options.material = raw.into(),
+            "tile" => options.tile = texture_tile(raw)?,
+            "map" => options.map = liris::SculptBakeMap::parse(raw)?,
+            "size" => options.size = integer(key, raw)?,
+            "rays" => options.rays = integer(key, raw)?,
+            "distance" => {
+                options.distance = raw
+                    .parse::<f64>()
+                    .map_err(|_| "Expected a numeric bake distance")?
+            }
+            _ => return Err(format!("Unknown bake option {key}")),
+        }
+    }
+    if !["material", "tile", "map"]
+        .iter()
+        .all(|key| seen.contains(key))
+    {
+        return Err("Bake requires material, tile and map".into());
+    }
+    if !matches!(options.map, liris::SculptBakeMap::AmbientOcclusion)
+        && (seen.contains("rays") || seen.contains("distance"))
+    {
+        return Err("Ray count and distance require ambient occlusion".into());
+    }
+    options.validate()?;
+    Ok(options)
+}
+
+pub(super) fn bake(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err(format!("Expected liris sculpt bake PROJECT {BAKE_SYNTAX}"));
+    };
+    if !flags.len().is_multiple_of(2) {
+        return Err("Provide a value for each bake option".into());
+    }
+    let options = bake_options(flags.chunks_exact(2).map(|pair| {
+        (
+            pair[0].strip_prefix("--").unwrap_or_default(),
+            pair[1].as_str(),
+        )
+    }))?;
+    if target == "-" {
+        return crate::write_binary_stdout(&snapshot.document.bake_mesh_png(&options)?);
+    }
+    let path = Path::new(target);
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    {
+        return Err("Expected a .png output path or - for stdout".into());
+    }
+    let bytes = snapshot
+        .write_mesh_bake_png(path, &options)
+        .map_err(|error| error.to_string())?;
+    let mut receipt = json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"width":options.size,"height":options.size,
+        "material":options.material,"tile":options.tile,"map":options.map.as_str()});
+    if matches!(options.map, liris::SculptBakeMap::AmbientOcclusion) {
+        receipt["rays"] = json!(options.rays);
+        receipt["distance"] = json!(options.distance);
+    }
+    Ok(Some(receipt))
 }

@@ -15723,3 +15723,116 @@ fn sculpt_material_preview_cli_reads_scalar_maps_without_changing_color() {
     assert_eq!(render("material"), material);
     workspace.workspace_fails("sculpt", &["render", PROJECT, "-", "--view", "unknown"]);
 }
+
+#[test]
+fn sculpt_bake_exports_linear_sixteen_bit_maps_without_editing() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "mesh.obj"]);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    for (map, color) in [
+        ("normal", png::ColorType::Rgb),
+        ("world-normal", png::ColorType::Rgb),
+        ("ambient-occlusion", png::ColorType::Grayscale),
+    ] {
+        let receipt = sculpt(&[
+            "bake",
+            PROJECT,
+            &format!("{map}.png"),
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--map",
+            map,
+            "--size",
+            "16",
+            "--if-revision",
+            "0",
+        ]);
+        assert_eq!(receipt["width"], 16);
+        assert_eq!(receipt["map"], map);
+        let data = fs::read(workspace.0.join(format!("{map}.png"))).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(data))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!(info.bit_depth, png::BitDepth::Sixteen);
+        assert_eq!(info.color_type, color);
+        if map == "ambient-occlusion" {
+            assert!(pixels.iter().all(|byte| *byte == 255));
+            assert_eq!(receipt["rays"], 64);
+        } else {
+            assert!(receipt.get("rays").is_none());
+        }
+    }
+    for args in [
+        vec![
+            "bake",
+            PROJECT,
+            "normal.png",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--map",
+            "normal",
+        ],
+        vec![
+            "bake",
+            PROJECT,
+            "bad.png",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--map",
+            "normal",
+            "--rays",
+            "64",
+        ],
+        vec![
+            "bake",
+            PROJECT,
+            "bad.png",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--map",
+            "ambient-occlusion",
+            "--distance",
+            "0",
+        ],
+        vec![
+            "bake",
+            PROJECT,
+            "bad.png",
+            "--material",
+            "Stone",
+            "--tile",
+            "1002",
+            "--map",
+            "normal",
+        ],
+        vec![
+            "bake",
+            PROJECT,
+            "bad.png",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--map",
+            "normal",
+            "--if-revision",
+            "1",
+        ],
+    ] {
+        workspace.workspace_fails("sculpt", &args);
+    }
+    assert!(!workspace.0.join("bad.png").exists());
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+}

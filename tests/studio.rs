@@ -8871,3 +8871,77 @@ fn studio_sculpt_material_views_match_cli_and_pin_revision() {
         .get("/sculpt.png?revision=1&view=unknown")
         .assert_status(400);
 }
+
+#[test]
+fn studio_sculpt_bake_matches_cli_with_escaped_material_and_revision_guard() {
+    let workspace = Workspace::new();
+    let obj = std::str::from_utf8(support::TRIANGLE_OBJ)
+        .unwrap()
+        .replace("usemtl Stone", "usemtl Stone + Tile&Co");
+    fs::write(workspace.0.join("mesh.obj"), obj).unwrap();
+    let imported = workspace
+        .liris()
+        .args(["sculpt", "import", "main.json", "mesh.obj"])
+        .output()
+        .unwrap();
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let studio = workspace.serve(&["main.json"]);
+    let route = "/sculpt-bake.png?material=Stone+%2B+Tile%26Co&tile=1001";
+    for map in ["normal", "world-normal", "ambient-occlusion"] {
+        let suffix = if map == "ambient-occlusion" {
+            "&rays=8&distance=0.75"
+        } else {
+            ""
+        };
+        let response = studio.get(&format!("{route}&revision=0&map={map}&size=16{suffix}"));
+        response.assert_status(200);
+        assert!(response.headers.contains("content-type: image/png"));
+        assert!(
+            response
+                .headers
+                .contains(&format!("-stone-tile-co-1001-{map}.png"))
+        );
+        let mut command = workspace.liris();
+        command.args([
+            "sculpt",
+            "bake",
+            "main.json",
+            "-",
+            "--material",
+            "Stone + Tile&Co",
+            "--tile",
+            "1001",
+            "--map",
+            map,
+            "--size",
+            "16",
+        ]);
+        if map == "ambient-occlusion" {
+            command.args(["--rays", "8", "--distance", "0.75"]);
+        }
+        let cli = command.output().unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(response.body, cli.stdout);
+    }
+    studio
+        .get(&format!("{route}&revision=1&map=normal"))
+        .assert_status(409);
+    studio
+        .get(&format!("{route}&map=normal"))
+        .assert_status(400);
+    studio
+        .get(&format!("{route}&revision=0&map=normal&distance=1"))
+        .assert_status(400);
+    studio
+        .get(&format!("{route}&revision=0&map=normal&map=world-normal"))
+        .assert_status(400);
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+}

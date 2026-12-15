@@ -33,22 +33,7 @@ impl ProjectInfo {
         } else {
             format!("/projects/{id}/")
         };
-        let mut slug = String::new();
-        let mut separator = false;
-        for c in name.nfkd().filter(char::is_ascii) {
-            if c.is_ascii_alphanumeric() {
-                if separator {
-                    slug.push('-');
-                }
-                slug.push(c.to_ascii_lowercase());
-                separator = false;
-            } else if !slug.is_empty() {
-                separator = true;
-            }
-        }
-        if slug.is_empty() {
-            slug.push_str("drawing");
-        }
+        let slug = filename_slug(&name, "drawing");
         Self {
             id,
             name,
@@ -56,6 +41,26 @@ impl ProjectInfo {
             url,
         }
     }
+}
+
+pub(super) fn filename_slug(name: &str, fallback: &str) -> String {
+    let mut slug = String::new();
+    let mut separator = false;
+    for c in name.nfkd().filter(char::is_ascii) {
+        if c.is_ascii_alphanumeric() {
+            if separator {
+                slug.push('-');
+            }
+            slug.push(c.to_ascii_lowercase());
+            separator = false;
+        } else if !slug.is_empty() {
+            separator = true;
+        }
+    }
+    if slug.is_empty() {
+        slug.push_str(fallback);
+    }
+    slug
 }
 
 impl Library {

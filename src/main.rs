@@ -1361,6 +1361,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "OUTPUT.svg|- [--board ID] or DIRECTORY --range 1-3,5",
             "drawing.json drawing.svg".into(),
         ),
+        "bake" => (
+            vec![argument("output","png-file-or-stdout",true)],
+            vec![option("material","exact-material-name",true),option("tile","udim-integer",true),
+                option("map","normal|world-normal|ambient-occlusion",true),option("size","integer-16-through-1024",false),
+                option("rays","integer-1-through-128",false),option("distance","number-greater-than-0-through-4",false)],
+            sculpt_cli::BAKE_SYNTAX,
+            "scene.json map.png --material Stone --tile 1001 --map normal".into(),
+        ),
         "render" if workspace == Workspace::Sculpt => (
             vec![argument("output", "png-file-or-stdout", true)],
             sculpt_cli::render_option_help(),
@@ -2408,6 +2416,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "Shows the base layer properties and any stored timeline keys. Use sample to evaluate a frame."
             );
         }
+        "bake" => description["bake"] = sculpt_cli::bake_help(),
         "render" if workspace == Workspace::Sculpt => {
             description["material_preview"] = sculpt_cli::material_preview_help();
             description["behavior"] = json!(
@@ -2784,6 +2793,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Sculpt {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
+        help["bake"] = sculpt_cli::bake_help();
         help["mesh_import"] = sculpt_cli::mesh_import_help();
         help["glb"] = sculpt_cli::glb_help();
         help["texture_layers"] = sculpt_cli::texture_layer_help();
@@ -3611,6 +3621,7 @@ fn run() -> Result<Option<Value>> {
             | "export-texture"
             | "export-texture-mask"
             | "export-texture-channel"
+            | "bake"
             | "export-midi"
             | "export-stems"
             | "export-prototype"
@@ -3677,6 +3688,7 @@ fn run() -> Result<Option<Value>> {
                 | "export-colors"
                 | "export-texture-mask"
                 | "export-texture-channel"
+                | "bake"
                 | "preview-colors"
                 | "slides"
                 | "export-slides"
@@ -3765,6 +3777,7 @@ fn run() -> Result<Option<Value>> {
             }
             return match op.as_str() {
                 "export" => sculpt_cli::export(&snapshot, args),
+                "bake" => sculpt_cli::bake(&snapshot, args),
                 "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
                 "preview" => canvas::prototype_args(&snapshot, args).map(Some),
                 "export-prototype" => canvas::export_prototype(&snapshot, args),

@@ -621,7 +621,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${newRasterDialog()}${typeDialogs()}
+  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -670,6 +670,7 @@ function mount() {
   $('#open-obj-file').addEventListener('change', event => importSculptMesh(event, false))
   $('#place-obj-file').addEventListener('change', event => importSculptMesh(event, true))
   setupSculptViewport()
+  setupSculptBake()
   setupCanvasFrames()
   setupSculptPng()
   let paperWidth
@@ -14685,12 +14686,222 @@ function sculptTextureInspector() {
     </div>
     <p class="muted">${channels.length>1?'Remove roughness and metallic maps, then flatten before replacing the color PNG.':
       texture?.layers?.length?'Flatten this texture before replacing the color PNG.':'Color textures appear in Shaded and Color.'}</p>
+    <button type="button" id="sculpt-bake-open" data-action="sculpt-bake" aria-haspopup="dialog" ${!Number.isInteger(tile)||blocked?'disabled':''}>Bake maps…</button>
     <p id="sculpt-texture-note" role="status" class="muted"${sculptTextureNote ? '' : ' hidden'}>${escape(sculptTextureNote)}</p>
   </section>`
 }
 
 let textureEditor
 const sculptTextureDimensions = {side: 4096, pixels: 16_777_216, slots: 16}
+
+const sculptBakeNames={normal:'Tangent-space normal','world-normal':'World-space normal','ambient-occlusion':'Ambient occlusion'}
+let sculptBake
+
+function sculptBakeDialog() {
+  return `<dialog id="sculpt-bake-dialog" aria-labelledby="sculpt-bake-heading">
+    <h2 id="sculpt-bake-heading">Bake mesh maps</h2>
+    <div class="sculpt-bake-body">
+      <p id="sculpt-bake-slot"></p>
+      <p class="muted">Render a 16-bit PNG from the saved mesh. Baking leaves the project and its textures unchanged.</p>
+      <form id="sculpt-bake-form">
+        <div class="sculpt-bake-settings">
+          <label>Map<select id="sculpt-bake-map">${Object.entries(sculptBakeNames).map(([value,name])=>`<option value="${value}">${name}</option>`).join('')}</select></label>
+          <label>Size (px)<input id="sculpt-bake-size" type="number" min="16" max="1024" step="1" value="128" required></label>
+        </div>
+        <div id="sculpt-bake-ao" class="sculpt-bake-settings" hidden>
+          <label>Rays per texel<input id="sculpt-bake-rays" type="number" min="1" max="128" step="1" value="64" required></label>
+          <label>Ray distance<input id="sculpt-bake-distance" type="number" min="0" max="4" step="any" value="1" required></label>
+          <p class="muted">Distance is measured in longest sides of the mesh. At 1, rays reach one mesh length.</p>
+          <p id="sculpt-bake-budget" class="muted" hidden>Dense UV coverage may exceed the ray limit. If baking fails, reduce the size or ray count.</p>
+        </div>
+      </form>
+      <figure id="sculpt-bake-thumbnail">
+        <img id="sculpt-bake-image" alt="Baked map preview" hidden>
+        <figcaption id="sculpt-bake-dimensions"></figcaption>
+      </figure>
+    </div>
+    <p id="sculpt-bake-status" role="status" hidden></p>
+    <footer class="sculpt-bake-footer">
+      <button type="button" id="sculpt-bake-close">Close</button>
+      <button type="button" id="sculpt-bake-cancel" hidden>Cancel bake</button>
+      <button type="submit" form="sculpt-bake-form" id="sculpt-bake-preview" class="cta">Bake preview</button>
+      <button type="button" id="sculpt-bake-download" class="cta" disabled>Download PNG</button>
+    </footer>
+  </dialog>`
+}
+
+function sculptBakeSettings() {
+  const map=$('#sculpt-bake-map').value, size=$('#sculpt-bake-size').valueAsNumber
+  const rays=$('#sculpt-bake-rays').valueAsNumber,distance=$('#sculpt-bake-distance').valueAsNumber
+  if (!Number.isInteger(size) || size<16 || size>1024) return {error:'Enter a whole image size from 16 to 1024 pixels.'}
+  if (map==='ambient-occlusion') {
+    if (!Number.isInteger(rays) || rays<1 || rays>128) return {error:'Enter 1 to 128 rays per texel.'}
+    if (!Number.isFinite(distance) || distance<=0 || distance>4) return {error:'Enter a ray distance greater than 0 and at most 4.'}
+    return {map,size,rays,distance}
+  }
+  return {map,size}
+}
+
+function sculptBakeMatches(session) {
+  if (mode!=='sculpt' || doc.sculpt?.asset!==session.mesh) return false
+  const {material,tile}=sculptTextureSlot()
+  return material===session.material && tile===session.tile
+}
+
+function clearSculptBakeResult(session) {
+  session.request?.abort()
+  session.request=undefined
+  if (session.url) URL.revokeObjectURL(session.url)
+  session.url=undefined
+  session.blob=undefined
+  session.revision=undefined
+  const image=$('#sculpt-bake-image')
+  image.hidden=true
+  image.removeAttribute('src')
+}
+
+function syncSculptBake() {
+  const session=sculptBake
+  if (!session) return
+  const same=sculptBakeMatches(session), draft=Boolean(sculptDraft)
+  if ((session.revision!==undefined && session.revision!==doc.revision) || !same || draft) {
+    if (session.revision!==undefined) {
+      clearSculptBakeResult(session)
+      session.message='The saved mesh or selection changed. Bake a new preview.'
+    }
+  }
+  const ao=$('#sculpt-bake-map').value==='ambient-occlusion'
+  $('#sculpt-bake-ao').hidden=!ao
+  for(const id of ['#sculpt-bake-rays','#sculpt-bake-distance']) $(id).disabled=!ao
+  const settings=sculptBakeSettings()
+  $('#sculpt-bake-budget').hidden=!ao || !(settings.size**2*settings.rays>16_777_216)
+  $('#sculpt-bake-slot').textContent=`${session.material} · Tile ${session.tile}`
+  $('#sculpt-bake-dimensions').textContent=settings.size?`${settings.size} × ${settings.size} px`:''
+  const status=$('#sculpt-bake-status')
+  status.textContent=!same?'The selected material or tile changed. Close and reopen Bake maps.':draft?
+    'Apply or discard the transform edits before baking.':settings.error || session.message || ''
+  status.hidden=!status.textContent
+  $('#sculpt-bake-preview').disabled=!same || draft || Boolean(settings.error || session.request)
+  $('#sculpt-bake-preview').classList.toggle('cta',!session.blob)
+  $('#sculpt-bake-cancel').hidden=!session.request
+  $('#sculpt-bake-cancel').textContent=session.blob?'Cancel download':'Cancel bake'
+  $('#sculpt-bake-download').disabled=!same || draft || !session.blob || Boolean(session.request)
+  $('#sculpt-bake-image').hidden=!session.blob
+}
+
+function openSculptBake() {
+  const dialog=$('#sculpt-bake-dialog'), {material,tile}=sculptTextureSlot()
+  if (dialog.open || sculptBake || busy || drag || !doc.sculpt || material==null || !Number.isInteger(tile)) return
+  sculptBake={material,tile,mesh:doc.sculpt.asset}
+  syncSculptBake()
+  dialog.showModal()
+  $('#sculpt-bake-map').focus()
+}
+
+async function previewSculptBake(event) {
+  event.preventDefault()
+  const session=sculptBake, settings=sculptBakeSettings()
+  if (!session || session.request || sculptDraft || !sculptBakeMatches(session) || settings.error) return
+  clearSculptBakeResult(session)
+  const controller=new AbortController()
+  session.request=controller
+  session.revision=doc.revision
+  session.message='Baking the saved mesh…'
+  syncSculptBake()
+  const current=()=>sculptBake===session && session.request===controller && !controller.signal.aborted &&
+    session.revision===doc.revision && !sculptDraft && sculptBakeMatches(session)
+  try {
+    const query=new URLSearchParams({revision:session.revision,material:session.material,tile:session.tile,...settings})
+    const response=await fetchSculptRender(projectPrefix+'/sculpt-bake.png?'+query,controller.signal,current)
+    if (response.status===409) {
+      const latest=await readState(stateTag)
+      if (current() && latest && latest.next.revision>doc.revision) acceptState(latest)
+      throw Error('The saved project changed. Bake a new preview.')
+    }
+    if (!response.ok) await jsonReply(response)
+    const blob=await response.blob()
+    if (!current()) return
+    if (!blob.size || blob.type.split(';')[0]!=='image/png') throw Error('Studio did not return a baked PNG.')
+    session.url=URL.createObjectURL(blob)
+    const image=$('#sculpt-bake-image')
+    image.src=session.url
+    await image.decode()
+    if (!current()) return
+    if (image.naturalWidth!==settings.size || image.naturalHeight!==settings.size) throw Error('Studio returned unexpected map dimensions.')
+    const disposition=response.headers.get('Content-Disposition') ?? ''
+    const materialSlug=session.material.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,80) || 'material'
+    session.filename=/filename="([a-z0-9][a-z0-9._-]*[.]png)"/i.exec(disposition)?.[1]
+      || `${materialSlug}-${session.tile}-${settings.map}.png`
+    session.blob=blob
+    image.alt=`${sculptBakeNames[settings.map]} preview`
+    session.message=''
+  } catch(error) {
+    if (current()) {
+      clearSculptBakeResult(session)
+      session.message=error.message || 'Could not bake the map.'
+      syncSculptBake()
+    }
+  } finally {
+    if (sculptBake===session && session.request===controller) {
+      session.request=undefined
+      syncSculptBake()
+    }
+  }
+}
+
+async function downloadSculptBake() {
+  const session=sculptBake
+  if (!session?.blob || session.request || session.revision!==doc.revision || sculptDraft || !sculptBakeMatches(session)) return
+  const controller=new AbortController()
+  session.request=controller
+  session.message='Checking the saved revision…'
+  syncSculptBake()
+  try {
+    const latest=await readState(stateTag)
+    if (sculptBake!==session || session.request!==controller || controller.signal.aborted) return
+    if (latest && latest.next.revision>doc.revision) acceptState(latest)
+    if (sculptBake!==session || session.request!==controller || controller.signal.aborted) return
+    if (doc.revision!==session.revision || latest && latest.next.revision!==session.revision)
+      throw Error('The saved project changed. Bake a new preview.')
+    if (!sculptDraft && sculptBakeMatches(session)) {
+      saveDownload(session.blob,session.filename)
+      session.message='Download started.'
+    }
+  } catch(error) {
+    if (!controller.signal.aborted) session.message=error.message || 'Could not check the saved revision.'
+  } finally {
+    if (sculptBake===session && session.request===controller) {
+      session.request=undefined
+      syncSculptBake()
+    }
+  }
+}
+
+function setupSculptBake() {
+  const dialog=$('#sculpt-bake-dialog'), form=$('#sculpt-bake-form')
+  form.addEventListener('submit',previewSculptBake)
+  form.addEventListener('input',()=>{
+    if (!sculptBake) return
+    clearSculptBakeResult(sculptBake)
+    sculptBake.message=''
+    syncSculptBake()
+  })
+  $('#sculpt-bake-cancel').addEventListener('click',()=>{
+    if (!sculptBake) return
+    sculptBake.request?.abort()
+    sculptBake.request=undefined
+    if (!sculptBake.blob) clearSculptBakeResult(sculptBake)
+    sculptBake.message='Canceled.'
+    syncSculptBake()
+  })
+  $('#sculpt-bake-close').addEventListener('click',()=>dialog.close())
+  $('#sculpt-bake-download').addEventListener('click',downloadSculptBake)
+  dialog.addEventListener('close',()=>{
+    if (sculptBake) clearSculptBakeResult(sculptBake)
+    sculptBake=undefined
+    if (mode==='sculpt') $('#sculpt-bake-open')?.focus({preventScroll:true})
+  })
+}
 
 function sculptTextureEditorDialog() {
   return `<dialog id="sculpt-texture-editor" aria-labelledby="sculpt-paint-heading">
@@ -15858,6 +16069,7 @@ function sculptPanels(left, right, focused) {
 
 function syncSculptStage() {
   syncSculptTextureEditor()
+  syncSculptBake()
   const mesh = doc.sculpt
   $('#sculpt-model-settings').disabled = !mesh
   for (const selector of ['#sculpt-export','#sculpt-export-glb']) $(selector).disabled = !mesh || Boolean(sculptDownload)
@@ -15925,6 +16137,7 @@ async function loadSculptGeometry(retry = false) {
 }
 
 function leaveSculpt() {
+  if ($('#sculpt-bake-dialog').open) $('#sculpt-bake-dialog').close()
   sculptLoad?.controller.abort()
   sculptLoad = null
   sculptDownload?.abort()
@@ -16096,6 +16309,7 @@ async function sculptAction(action, value) {
   else if (action === 'sculpt-texture-set') chooseSculptTexture()
   else if (action === 'sculpt-texture-remove') removeSculptTexture()
   else if (action === 'sculpt-texture-download') downloadSculptTexture()
+  else if (action === 'sculpt-bake') openSculptBake()
   else if (action === 'sculpt-view' && ['shaded', 'color', 'wire', 'uv'].includes(value)) {
     sculptView = value
     syncSculptStage()
@@ -18809,7 +19023,11 @@ function cliCommands(cli, filePath, shell) {
         const {material, tile, texture} = sculptTextureSlot()
         if (tile == null) return []
         const slot = ['--material', material, '--tile', String(tile)]
+        const bake=sculptBakeSettings()
+        const map=bake.error?'normal':bake.map
         return [
+          command('bake',map+'.png',...slot,'--map',map,'--size',String(bake.size ?? 128),
+            ...(map==='ambient-occlusion'?['--rays',String(bake.rays),'--distance',String(bake.distance)]:[]),'--if-revision',String(doc.revision)),
           command('set-texture', 'source.png', ...slot, '--if-revision', String(doc.revision)),
           ...(texture ? [command('paint-texture', ...slot, '--points',
             JSON.stringify([[texture.width / 2, texture.height / 2]]), '--size', '20',

@@ -2136,3 +2136,22 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   .sculpt-bar .sculpt-projection span{display:none}
   .sculpt-bar .ctrl button{padding-inline:5px}
 }
+
+#sculpt-bake-open{justify-self:start;min-height:32px;border:1px solid var(--line);background:var(--input)}
+#sculpt-bake-dialog{width:min(470px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px}
+#sculpt-bake-dialog[open]{display:flex;flex-direction:column}
+#sculpt-bake-dialog h2{margin:0 0 6px}
+.sculpt-bake-body{min-height:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+.sculpt-bake-body p,#sculpt-bake-status{font-size:12px;line-height:1.4;margin:4px 0 8px}
+#sculpt-bake-slot{font-weight:650}
+.sculpt-bake-settings{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:7px;margin-top:8px}
+.sculpt-bake-settings[hidden]{display:none}
+.sculpt-bake-settings label{display:grid;gap:3px;min-width:0;color:var(--muted);font-size:11px}
+.sculpt-bake-settings :is(select,input){width:100%;min-width:0;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:var(--input);color:var(--ink);font:inherit;font-size:12px}
+.sculpt-bake-settings p{grid-column:1/-1}
+#sculpt-bake-thumbnail{display:grid;justify-items:center;gap:4px;margin:8px 0 0;padding:5px;border:1px solid var(--line);border-radius:7px;background:#171920;color:var(--muted);font-size:11px}
+#sculpt-bake-image{display:block;width:min(100%,224px);height:auto;max-height:34dvh;object-fit:contain}
+#sculpt-bake-image[hidden]{display:none}
+#sculpt-bake-status{flex:none;max-height:20dvh;overflow:auto;overflow-wrap:anywhere;margin:6px 0 0}
+.sculpt-bake-footer{display:flex;flex:none;justify-content:flex-end;flex-wrap:wrap;gap:5px;margin-top:8px}
+.sculpt-bake-footer button{min-height:33px;padding-inline:7px;font-size:11px}

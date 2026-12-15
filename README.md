@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7aff66960776582e5c8d793be21b9faff18030aafc945e1fc9887d5aff93a185 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5479264e93fdc1a804a2eeed9b03d8e4f41c5040e355d95820a6632a2efb85a6 -->
 
 # Liris
 
@@ -1261,6 +1261,26 @@ liris sculpt render model.json layout.png --view uv --width 1024 --height 1024
 ```
 
 Use `-` for PNG on standard output. The CLI defaults to a transparent 960 × 720 shaded image. The 3D views take `--projection ortho` or `--projection perspective`. Yaw and pitch are in degrees. At zero the camera looks toward the mesh from positive Z. UV view uses the texture coordinates. All views accept `--zoom` from 0.25 through 12. Each side can be 1 to 4,096 pixels, with up to 4,194,304 pixels total. If overlapping faces exceed the rendering work limit, try a smaller output size or lower zoom.
+
+### Bake maps from the mesh
+
+In **Textures**, select a material and UV tile. Open **Bake maps**, choose a map and size, then select **Bake preview**. Use **Download PNG** to save those pixels. Baking works without a color texture. It leaves the project unchanged.
+
+```sh
+liris sculpt bake model.json panel-normal.png --material Default --tile 1001 --map normal
+liris sculpt bake model.json panel-world.png --material Default --tile 1001 --map world-normal
+liris sculpt bake model.json panel-ao.png --material Default --tile 1001 --map ambient-occlusion --size 128 --rays 64 --distance 1
+```
+
+All three outputs are linear 16-bit PNGs. Use `-` as the destination for standard output. Use `--if-revision N` to require a particular saved revision. Existing files are protected.
+
+- **Normal** records the face direction relative to the interpolated surface in tangent space. A flat panel gives a uniform blue normal map. Smooth vertex normals can reveal individual facets.
+- **World normal** records interpolated surface directions in world coordinates, including saved rotations.
+- **Ambient occlusion** measures how much of the surrounding space is open. Nearby faces darken the grayscale map. A panel by itself appears white. Other materials and tiles can cast shadows.
+
+Use `--size` from 16 to 1,024 for a square map, default 128. For ambient occlusion, choose 1 to 128 rays per covered pixel, default 64. The ray distance must be positive and at most 4. A distance of 1 reaches the longest side length of the transformed mesh's bounding box. Each bake allows up to 16,777,216 rays. For dense or overlapping meshes, lower the size or ray count if the work limit is exceeded.
+
+A tile must contain a covered pixel center. For overlapping UVs, the first triangle at that center wins. Uncovered pixels use an open sky or a normal pointing along positive Z. High-resolution source meshes and projection cages are unsupported.
 
 ### Add color textures
 
