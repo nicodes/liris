@@ -27,14 +27,15 @@ mod stems;
 use sequence::Sequence;
 pub(crate) use sequence::SequenceEdit;
 pub use sequence::{
+    BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, SEQUENCE_MAX_BARS,
+    SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES,
+    SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
+    SEQUENCE_TICKS_PER_QUARTER, SamplePlayback, TEMPO_MAX_POINTS,
+};
+pub use sequence::{
     MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES,
     MidiCapture, MidiDrums, MidiImport, MidiImportGroup, MidiImportSummary, MidiOptions,
     MidiRecording, MidiSplit, MidiSplitMode, MidiTiming,
-};
-pub use sequence::{
-    SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS,
-    SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS,
-    SEQUENCE_TICKS_PER_BAR, SEQUENCE_TICKS_PER_QUARTER,
 };
 use stems::StemSource;
 pub use stems::{STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, StemsGroup, StemsOptions};
@@ -223,6 +224,10 @@ impl Audio {
         {
             state["clips"][index]["track_locked"] = serde_json::Value::Bool(clip.track_locked);
         }
+    }
+
+    pub(crate) fn inspect_beat_clock(&self) -> Option<serde_json::Value> {
+        self.sequence.as_ref()?.inspect_clock(self.sample_rate)
     }
 
     fn new(sample_rate: u32) -> Self {
@@ -761,11 +766,17 @@ impl Document {
                 .sequence
                 .as_ref()
                 .map(|sequence| {
-                    sequence.mixer(audio.sample_rate, start, end, |voice, track| match source {
-                        Some(StemSource::Voice(selected)) => voice == selected,
-                        Some(StemSource::Track(selected)) => track == selected,
-                        _ => true,
-                    })
+                    sequence.mixer(
+                        &self.audio_assets,
+                        audio.sample_rate,
+                        start,
+                        end,
+                        |voice, track| match source {
+                            Some(StemSource::Voice(selected)) => voice == selected,
+                            Some(StemSource::Track(selected)) => track == selected,
+                            _ => true,
+                        },
+                    )
                 })
                 .transpose()?
         };

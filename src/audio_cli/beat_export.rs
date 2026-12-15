@@ -39,7 +39,7 @@ impl Format {
             Self::Midi => json!({
                 "route":"GET [PROJECT_PREFIX]/export.mid?revision=N[&pattern=ID][&timing=played|written][&split=voice|single][&drums=gm|authored]",
                 "maximum_bytes":MIDI_MAX_BYTES,
-                "scope":"Exports the playlist, or the first pattern without placements. Select --pattern to export just that pattern. MIDI carries note events and tempo. Audio clips and synthesized timbres are outside its scope.",
+                "scope":"Exports the playlist, or the first pattern without placements. Select --pattern to export just that pattern. MIDI carries note events and stepped tempo. Audio clips, embedded samples, synth settings and one-shot tails require rendered audio or a native project.",
                 "defaults":{"timing":"played","split":"voice","drums":"gm"},
                 "timing":"Played includes swing. Written uses the authored note ticks.",
                 "split":"Voice writes a type 1 file. Single writes a type 0 file.",
@@ -161,10 +161,17 @@ impl Format {
             Options::Midi(options) => (snapshot.write_midi(path, options), "midi"),
             Options::Stems(options) => (snapshot.write_stems(path, options), "stems"),
         };
-        Ok(Some(json!({
+        let mut report = json!({
             "revision":snapshot.revision,"output":output,
             "bytes":bytes.map_err(|error| error.to_string())?,"format":format
-        })))
+        });
+        if matches!(self, Self::Midi) {
+            let warnings = snapshot.document.midi_export_warnings();
+            if !warnings.is_empty() {
+                report["warnings"] = json!(warnings);
+            }
+        }
+        Ok(Some(report))
     }
 }
 

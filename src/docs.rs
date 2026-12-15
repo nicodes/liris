@@ -20,6 +20,7 @@ pub use grid::{
     GRID_MAX_TABLE_HEADER_BYTES, GRID_MAX_TABLE_NAME_BYTES, GRID_MAX_TABLES, GRID_TABLE_STYLES,
 };
 mod inline;
+pub(crate) mod pdf;
 mod review;
 pub(crate) use review::{AddComment, DecideReview, ProposeParagraph, ReplyComment};
 mod slides;

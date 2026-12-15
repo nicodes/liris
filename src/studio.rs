@@ -356,6 +356,10 @@ pub(super) fn help() -> Value {
         "audio_routes":{
             "import":"POST /import-wav",
             "place":"POST [PROJECT_PREFIX]/place-wav?id=ID&start=N&revision=N",
+            "set_beat_sample":"POST [PROJECT_PREFIX]/beat-sample?revision=N&voice=keys&name=Bells&root_key=60&playback=gate",
+            "beat_sample_media_type":"application/octet-stream",
+            "beat_sample_max_bytes":liris::BEAT_SAMPLE_MAX_BYTES,
+            "beat_edits":["set_tempo_map","set_beat_synth","set_beat_sample_controls","reset_beat_instrument"],
             "asset":"GET [PROJECT_PREFIX]/assets/SHA256.wav",
             "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N[&start=N][&end=N][&bit_depth=16|24|32f]",
             "media_type":"audio/wav",
@@ -415,6 +419,14 @@ pub(super) fn help() -> Value {
         "scope":crate::video::link_help()
     });
     help["timeline_edits"]["shape_key"] = crate::video::shape_key_help();
+    help["pdf_routes"] = json!({
+        "edit":"POST [PROJECT_PREFIX]/apply",
+        "preview":"GET [PROJECT_PREFIX]/pdf-page.svg?revision=N&page=ID",
+        "inspection":"GET [PROJECT_PREFIX]/pdf-pages?revision=N[&page=ID]",
+        "search":"GET [PROJECT_PREFIX]/pdf-search?revision=N&query=TEXT[&page=ID]",
+        "export":"GET [PROJECT_PREFIX]/pdf-export.pdf?revision=N",
+        "scope":crate::pdf_cli::help()
+    });
     help["sculpt_routes"]["mesh_maps"] = crate::sculpt_cli::mesh_map_help();
     help["sculpt_routes"]["material_graph"] = material::help();
     help["sculpt_routes"]["material_sbs"] = sbs::help();
@@ -643,6 +655,7 @@ pub(super) fn help() -> Value {
     help["publication"] = crate::canvas::publication::help();
     help["publication_stories"] = crate::canvas::stories::help();
     help["publication_tables"] = crate::canvas::tables::help();
+    help["canvas_components"] = crate::canvas::component_cli::help();
     help["publication_idml"] = crate::canvas::idml::help();
     help["publication_idml_routes"] = json!({
         "inspect_input":"POST /inspect-idml",
@@ -849,6 +862,10 @@ impl Studio {
                 | "export.txt"
                 | "export.md"
                 | "export.docx"
+                | "pdf-pages"
+                | "pdf-search"
+                | "pdf-page.svg"
+                | "pdf-export.pdf"
                 | "export.xlsx"
         ) {
             return Err(ApiError::not_found("Unknown route"));
@@ -872,6 +889,54 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, out))
             }
             "state" => self.state(&path, if_none_match),
+            "pdf-pages" | "pdf-search" | "pdf-page.svg" | "pdf-export.pdf" => {
+                let (revision, mut fields) = revision_query_fields(query, "PDF request")?;
+                let page = fields.remove("page");
+                let phrase = fields.remove("query");
+                if !fields.is_empty()
+                    || (endpoint != "pdf-search" && phrase.is_some())
+                    || (endpoint == "pdf-search" && phrase.is_none())
+                    || (endpoint == "pdf-export.pdf" && page.is_some())
+                    || (endpoint == "pdf-page.svg" && page.is_none())
+                {
+                    return Err(ApiError::invalid("Unexpected PDF query fields"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let document = &snapshot.document;
+                match endpoint {
+                    "pdf-pages" | "pdf-search" => {
+                        let mut data = if let Some(phrase) = phrase {
+                            document.search_pdf(&phrase, page.as_deref())
+                        } else {
+                            document.read_pdf(page.as_deref())
+                        }
+                        .map_err(render_error)?;
+                        data["revision"] = json!(revision);
+                        Ok(json_reply(StatusCode::OK, data))
+                    }
+                    "pdf-page.svg" => {
+                        let svg = document
+                            .preview_pdf(page.as_deref().expect("checked PDF page"))
+                            .map_err(render_error)?;
+                        Ok(response(StatusCode::OK, SVG, svg))
+                    }
+                    _ => {
+                        let bytes = document.export_pdf_document().map_err(render_error)?;
+                        attachment(
+                            "application/pdf",
+                            bytes,
+                            &export_filename(&info.filename, None, ".pdf"),
+                        )
+                    }
+                }
+            }
             "stencil-production" | "stencil-sheet.svg" | "stencil-sheet.dxf"
             | "stencil-dry-run" => {
                 let (revision, mut fields) = revision_query_fields(query, "Stencil production")?;
@@ -2605,6 +2670,17 @@ impl Studio {
                 let import = liris::MidiImport::new(&body, split).map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, import.summary()))
             }
+            Post::SetBeatSample(project, request) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = ProjectEdit::set_beat_sample(&body, &request.voice, request.options)
+                    .map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(request.revision), edit)
+                    .map_err(ApiError::edit)?;
+                let mut reply = saved.document.read_beat_instruments();
+                reply["revision"] = json!(saved.revision);
+                Ok(json_reply(StatusCode::OK, reply))
+            }
             Post::PlaceMidi(project, placement) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let edit =
@@ -3213,6 +3289,7 @@ enum Post {
     ImportMidi(liris::MidiSplitMode),
     MidiInfo(liris::MidiSplitMode),
     PlaceMidi(Option<String>, MidiPlacement),
+    SetBeatSample(Option<String>, BeatSampleRequest),
     RecordAudio(Option<String>, audio_recording::RecordingRequest),
     ImportMov,
     ImportOtio,
@@ -3535,6 +3612,12 @@ impl Post {
                     }
                     return Ok(Self::PlaceSequence(id.map(str::to_owned)));
                 }
+                if operation == "beat-sample" {
+                    return Ok(Self::SetBeatSample(
+                        id.map(str::to_owned),
+                        BeatSampleRequest::parse(query)?,
+                    ));
+                }
                 if operation == "place-midi" {
                     let mut fields = midi_query(query)?;
                     let split = midi_split(&mut fields)?;
@@ -3656,6 +3739,38 @@ fn parse_mov_placement(query: Option<&str>) -> ApiResult<MovPlacement> {
         to,
         silent,
     })
+}
+
+struct BeatSampleRequest {
+    revision: u64,
+    voice: String,
+    options: liris::BeatSampleOptions,
+}
+
+impl BeatSampleRequest {
+    fn parse(query: Option<&str>) -> ApiResult<Self> {
+        let (revision, mut fields) = revision_query_fields(query, "Beat sample")?;
+        let invalid =
+            || ApiError::invalid("Beat sample requires voice, name, root_key and playback");
+        let voice = fields.remove("voice").ok_or_else(invalid)?;
+        let name = fields.remove("name").ok_or_else(invalid)?;
+        let root_key = fields
+            .remove("root_key")
+            .and_then(|value| value.parse::<u8>().ok())
+            .ok_or_else(invalid)?;
+        let playback = fields.remove("playback").ok_or_else(invalid)?;
+        if !fields.is_empty() {
+            return Err(invalid());
+        }
+        let options =
+            serde_json::from_value(json!({"name":name,"root_key":root_key,"playback":playback}))
+                .map_err(|error| ApiError::invalid(error.to_string()))?;
+        Ok(Self {
+            revision,
+            voice,
+            options,
+        })
+    }
 }
 
 struct MidiPlacement {
@@ -5001,6 +5116,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/app.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/audio-beats.js" => (
+            include_bytes!("../studio/audio-beats.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/audio-recording.js" => (
             include_bytes!("../studio/audio-recording.js"),
             "text/javascript; charset=utf-8",
@@ -5015,6 +5134,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/compositions.js" => (
             include_bytes!("../studio/compositions.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/components.js" => (
+            include_bytes!("../studio/components.js"),
             "text/javascript; charset=utf-8",
         ),
         "/symbols.js" => (
@@ -5035,6 +5158,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/stencil.js" => (
             include_bytes!("../studio/stencil.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/pdf-editor.js" => (
+            include_bytes!("../studio/pdf-editor.js"),
             "text/javascript; charset=utf-8",
         ),
         "/cad.js" => (
@@ -5291,6 +5418,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             crate::video::movie_import::MEDIA_TYPE,
             liris::MOV_IMPORT_MAX_BYTES,
             "Choose a QuickTime file of at most 32 MiB",
+        ),
+        Post::SetBeatSample(..) => (
+            "application/octet-stream",
+            liris::BEAT_SAMPLE_MAX_BYTES,
+            "Choose a local WAV, AIFF or FLAC sample of at most 4 MiB",
         ),
         Post::ImportMidi(..) | Post::MidiInfo(..) | Post::PlaceMidi(..) => (
             midi_import::MIME,

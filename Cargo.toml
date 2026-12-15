@@ -10,6 +10,7 @@ resolver = "3"
 
 [dependencies]
 base64 = "=0.22.1"
+flate2 = "=1.1.11"
 gif = "=0.14.2"
 harfrust = "=0.16.2"
 http-body-util = "0.1"

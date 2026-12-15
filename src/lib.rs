@@ -12,6 +12,8 @@ mod audio;
 mod boolean;
 mod bounded_output;
 mod bounds;
+mod components;
+use components::{ComponentEdit, ComponentLibrary};
 mod color_tokens;
 mod pdf_file;
 pub use color_tokens::{
@@ -20,6 +22,11 @@ pub use color_tokens::{
 };
 use color_tokens::{ColorMode, ColorToken, PaintField};
 mod docs;
+pub use docs::pdf::{
+    PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_LOCATIONS, PDF_MAX_NOTE_BYTES,
+    PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES, PdfInput, PdfKind,
+};
+use docs::pdf::{Pdf, PdfEdit, PdfPool, PdfRecord};
 mod gradient;
 mod groups;
 pub use gradient::MAX_GRADIENT_STOPS;
@@ -96,16 +103,17 @@ pub use artboards::Artboard;
 use artboards::BoardPatch;
 pub use audio::{
     AIFF_IMPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB,
-    FLAC_IMPORT_MAX_BYTES, MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES,
-    MIDI_MAX_BYTES, MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ,
-    MIXER_MAX_RENDER_WORK, MIXER_MIN_LOW_PASS_HZ, MidiCapture, MidiDrums, MidiImport,
-    MidiImportGroup, MidiImportSummary, MidiOptions, MidiRecording, MidiSplit, MidiSplitMode,
-    MidiTiming, PCM_CAPTURE_FORMATS, PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE,
-    PCM_CAPTURE_MIN_RATE, PcmCapture, RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS,
-    SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES,
-    SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
-    SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, StemsGroup, StemsOptions,
-    WAV_IMPORT_MAX_BYTES, WavDepth,
+    BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, FLAC_IMPORT_MAX_BYTES,
+    MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES,
+    MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ, MIXER_MAX_RENDER_WORK,
+    MIXER_MIN_LOW_PASS_HZ, MidiCapture, MidiDrums, MidiImport, MidiImportGroup, MidiImportSummary,
+    MidiOptions, MidiRecording, MidiSplit, MidiSplitMode, MidiTiming, PCM_CAPTURE_FORMATS,
+    PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE, PCM_CAPTURE_MIN_RATE, PcmCapture,
+    RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES,
+    SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES,
+    SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
+    SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, SamplePlayback, StemsGroup,
+    StemsOptions, TEMPO_MAX_POINTS, WAV_IMPORT_MAX_BYTES, WavDepth,
 };
 use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
@@ -184,6 +192,7 @@ pub struct Document {
     height: f64,
     layers: Vec<Layer>,
     groups: Vec<Group>,
+    components: ComponentLibrary,
     artboards: Option<Vec<Artboard>>,
     interactions: Vec<Interaction>,
     color_tokens: Vec<ColorToken>,
@@ -200,6 +209,8 @@ pub struct Document {
     audio: Option<Audio>,
     audio_assets: WavePool,
     docs: Option<Docs>,
+    pdf: Option<Arc<Pdf>>,
+    pdf_assets: PdfPool,
     sculpt: Option<Sculpt>,
     sketch: Option<Arc<Sketch>>,
     stencil: Option<Arc<Stencil>>,
@@ -222,6 +233,8 @@ struct DocumentData {
     layers: Vec<Layer>,
     #[serde(default)]
     groups: Vec<Group>,
+    #[serde(default)]
+    components: ComponentLibrary,
     #[serde(default, deserialize_with = "present")]
     artboards: Option<Vec<Artboard>>,
     #[serde(default)]
@@ -251,6 +264,10 @@ struct DocumentData {
     audio_assets: Vec<WaveRecord>,
     #[serde(default, deserialize_with = "present")]
     docs: Option<Docs>,
+    #[serde(default, deserialize_with = "present")]
+    pdf: Option<Pdf>,
+    #[serde(default)]
+    pdf_assets: Vec<PdfRecord>,
     #[serde(default, deserialize_with = "present")]
     sculpt: Option<Sculpt>,
     #[serde(default, deserialize_with = "present")]
@@ -284,6 +301,7 @@ struct AssetStores<'a> {
     font_assets: &'a FontPool,
     raw_assets: &'a raster::RawPool,
     smart_assets: &'a raster::SmartPool,
+    pdf_assets: &'a PdfPool,
 }
 
 impl TryFrom<DocumentData> for Document {
@@ -296,6 +314,7 @@ impl TryFrom<DocumentData> for Document {
         let font_assets = FontPool::from_records(std::mem::take(&mut data.font_assets))?;
         let raw_assets = raster::RawPool::from_records(std::mem::take(&mut data.raw_assets))?;
         let smart_assets = raster::SmartPool::from_records(std::mem::take(&mut data.smart_assets))?;
+        let pdf_assets = PdfPool::from_records(std::mem::take(&mut data.pdf_assets))?;
         let document = data.with_assets(
             &AssetStores {
                 assets: &assets,
@@ -304,6 +323,7 @@ impl TryFrom<DocumentData> for Document {
                 font_assets: &font_assets,
                 raw_assets: &raw_assets,
                 smart_assets: &smart_assets,
+                pdf_assets: &pdf_assets,
             },
             &mut LayoutValidation::default(),
         )?;
@@ -312,6 +332,9 @@ impl TryFrom<DocumentData> for Document {
         }
         if document.raw_assets.len() != raw_assets.len() {
             return Err("document contains unreferenced DNG source records".into());
+        }
+        if document.pdf_assets.len() != pdf_assets.len() {
+            return Err("document contains unreferenced PDF sources".into());
         }
         Ok(document)
     }
@@ -329,6 +352,7 @@ impl DocumentData {
             || !self.font_assets.is_empty()
             || !self.raw_assets.is_empty()
             || !self.smart_assets.is_empty()
+            || !self.pdf_assets.is_empty()
         {
             return Err("project snapshots must use the shared asset stores".into());
         }
@@ -360,11 +384,13 @@ impl DocumentData {
                 .map(|source| source.source.as_str()),
         )?;
         let smart_assets = stores.smart_assets.referenced_by(&data.layers)?;
+        let pdf_assets = stores.pdf_assets.referenced_by(data.pdf.as_ref())?;
         let mut document = Document {
             width: data.width,
             height: data.height,
             layers: data.layers,
             groups: data.groups,
+            components: data.components,
             artboards: data.artboards,
             interactions: data.interactions,
             color_tokens: data.color_tokens,
@@ -381,6 +407,8 @@ impl DocumentData {
             audio: data.audio,
             audio_assets,
             docs: data.docs,
+            pdf: data.pdf.map(Arc::new),
+            pdf_assets,
             sculpt: data.sculpt,
             sketch: data.sketch.map(Arc::new),
             stencil: data.stencil.map(Arc::new),
@@ -411,6 +439,8 @@ struct DocumentView<'a> {
     layers: &'a [Layer],
     #[serde(skip_serializing_if = "<[Group]>::is_empty")]
     groups: &'a [Group],
+    #[serde(skip_serializing_if = "ComponentLibrary::is_empty")]
+    components: &'a ComponentLibrary,
     #[serde(skip_serializing_if = "Option::is_none")]
     artboards: Option<&'a [Artboard]>,
     #[serde(skip_serializing_if = "<[Interaction]>::is_empty")]
@@ -440,6 +470,10 @@ struct DocumentView<'a> {
     audio_assets: Option<&'a WavePool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     docs: Option<&'a Docs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf: Option<&'a Pdf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf_assets: Option<&'a PdfPool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sculpt: Option<&'a Sculpt>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -595,6 +629,9 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    Component {
+        edit: ComponentEdit,
+    },
     Publication {
         edit: PublicationEdit,
     },
@@ -617,6 +654,14 @@ enum Change {
     },
     EditStencil {
         edit: StencilEdit,
+    },
+    ImportPdf {
+        data: String,
+        #[serde(default)]
+        replace: bool,
+    },
+    EditPdf {
+        edit: PdfEdit,
     },
     EditSketch {
         edit: SketchEdit,
@@ -1303,6 +1348,10 @@ impl Change {
             value.get("op").and_then(Value::as_str),
             Some(
                 "set_tempo"
+                    | "set_tempo_map"
+                    | "set_beat_synth"
+                    | "set_beat_sample_controls"
+                    | "reset_beat_instrument"
                     | "add_pattern"
                     | "set_pattern"
                     | "remove_pattern"
@@ -1508,11 +1557,14 @@ impl Change {
             | Self::ImportColors { .. }
             | Self::UseColorMode { .. }
             | Self::Publication { .. }
+            | Self::Component { .. }
             | Self::Story { .. }
             | Self::ImportStencil { .. }
             | Self::TraceStencil { .. }
             | Self::EditStencil { .. }
             | Self::EditSketch { .. }
+            | Self::EditPdf { .. }
+            | Self::ImportPdf { .. }
             | Self::EditMaterial { .. }
             | Self::EditDepthPhoto { .. } => None,
         }
@@ -1561,6 +1613,7 @@ impl Document {
             height,
             layers: Vec::new(),
             groups: Vec::new(),
+            components: ComponentLibrary::default(),
             artboards: None,
             interactions: Vec::new(),
             color_tokens: Vec::new(),
@@ -1576,6 +1629,8 @@ impl Document {
             audio: None,
             audio_assets: Vec::new(),
             docs: None,
+            pdf: None,
+            pdf_assets: Vec::new(),
             sculpt: None,
             sketch: None,
             stencil: None,
@@ -1614,6 +1669,7 @@ impl Document {
         let mut grid_recalculations = 0;
         let mut frame_work = 0;
         let mut smart_work = 0;
+        let mut component_guard = candidate.component_guard()?;
         for (index, change) in changes.into_iter().enumerate() {
             let result = change.and_then(|mut change| {
                 if let Some(id) = change.layer_or_group_id_mut()
@@ -1663,6 +1719,23 @@ impl Document {
                             "batch exceeds the Smart Object contents operation limit".into()
                         );
                     }
+                }
+                let component_boundary = matches!(
+                    &change,
+                    Change::Component { .. }
+                        | Change::SetColor { .. }
+                        | Change::RemoveColor { .. }
+                        | Change::UseColorMode { .. }
+                        | Change::RemoveColorMode { .. }
+                        | Change::ImportColors { .. }
+                );
+                if component_boundary
+                    && candidate.settle_components(&component_guard, &mut text_work)?
+                {
+                    candidate.reflow_frames(&mut frame_work)?;
+                }
+                if let Change::Duplicate { id, .. } = &change {
+                    candidate.guard_component_duplicate(id)?;
                 }
                 let affects_tracks = matches!(
                     &change,
@@ -1722,9 +1795,16 @@ impl Document {
                 if reflowed || restored {
                     candidate.validate_hierarchy()?;
                 }
+                if component_boundary {
+                    component_guard = candidate.component_guard()?;
+                }
                 Ok(())
             });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
+        }
+        if candidate.settle_components(&component_guard, &mut text_work)? {
+            candidate.reflow_frames(&mut frame_work)?;
+            candidate.validate_hierarchy()?;
         }
         candidate.retain_publication_wraps();
         if let Some(layout) = &candidate.publication {
@@ -1801,6 +1881,7 @@ impl Document {
             height: self.height,
             layers: &self.layers,
             groups: &self.groups,
+            components: &self.components,
             artboards: self.artboards.as_deref(),
             interactions: &self.interactions,
             color_tokens: &self.color_tokens,
@@ -1817,6 +1898,8 @@ impl Document {
             audio_assets: (include_assets && !self.audio_assets.is_empty())
                 .then_some(&self.audio_assets),
             docs: self.docs.as_ref(),
+            pdf: self.pdf.as_deref(),
+            pdf_assets: (include_assets && !self.pdf_assets.is_empty()).then_some(&self.pdf_assets),
             sculpt: self.sculpt.as_ref(),
             sketch: self.sketch.as_deref(),
             stencil: self.stencil.as_deref(),
@@ -1838,6 +1921,11 @@ impl Document {
     pub fn inspect(&self) -> Value {
         let mut state =
             serde_json::to_value(self.view(false)).expect("valid documents are JSON serializable");
+        if self.has_canvas_components() {
+            state["components"] = self
+                .canvas_components()
+                .expect("component scene is validated");
+        }
         if self.sketch.is_some() {
             state["sketch"] = self.sketch_state().expect("sketch geometry is validated");
         }
@@ -1864,6 +1952,9 @@ impl Document {
         }
         if let Some(audio) = &self.audio {
             audio.inspect_track_locks(&mut state["audio"]);
+            if let Some(clock) = audio.inspect_beat_clock() {
+                state["audio"]["beat_clock"] = clock;
+            }
         }
         for (index, layer) in self.layers.iter().enumerate() {
             if layer.track_locked {
@@ -1995,7 +2086,12 @@ impl Document {
     ) -> Result<(), String> {
         match change {
             Change::Publication { edit } => self.edit_publication(edit)?,
+            Change::Component { edit } => self.edit_component(edit, text_work)?,
             Change::Story { edit } => self.edit_publication_story(edit)?,
+            Change::ImportPdf { data, replace } => {
+                self.attach_pdf(PdfInput::from_base64(&data)?, replace)?
+            }
+            Change::EditPdf { edit } => self.edit_pdf(edit)?,
             Change::EditSketch { edit } => self.edit_sketch(edit)?,
             Change::EditMaterial { edit } => self.edit_material(edit)?,
             Change::EditDepthPhoto { edit } => self.edit_depth_photo(edit, processed_pixels)?,
@@ -2715,6 +2811,7 @@ impl Document {
             return Err(format!("selection refers to unknown layer {selection:?}"));
         }
         self.validate_dash_work()?;
+        self.components.validate(self)?;
         self.validate_artboards()?;
         if let Some(layout) = &self.publication {
             layout.validate(self)?;

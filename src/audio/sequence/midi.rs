@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Document, SEQUENCE_TICKS_PER_QUARTER, Voice};
+use super::{Document, SEQUENCE_TICKS_PER_QUARTER, TempoPoint, Voice};
 
 /// Maximum encoded MIDI file size.
 pub const MIDI_MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -44,7 +44,21 @@ struct Instrument {
 }
 
 impl Voice {
-    fn midi(self, drums: MidiDrums) -> Instrument {
+    fn midi(self, drums: MidiDrums, custom: bool) -> Instrument {
+        if custom && drums == MidiDrums::Gm {
+            let channel = match self {
+                Self::Kick => 2,
+                Self::Snare => 3,
+                Self::Hat => 4,
+                Self::Bass => 1,
+                Self::Keys => 0,
+            };
+            return Instrument {
+                channel,
+                key: None,
+                program: Some(0),
+            };
+        }
         let (channel, key, program) = match (self, drums) {
             (Self::Kick, MidiDrums::Gm) => (9, Some(36), None),
             (Self::Snare, MidiDrums::Gm) => (9, Some(38), None),
@@ -75,6 +89,25 @@ struct Message {
 }
 
 impl Document {
+    /// Describes the instrument and audio losses of a Standard MIDI export.
+    pub fn midi_export_warnings(&self) -> Vec<&'static str> {
+        let Some(audio) = &self.audio else {
+            return Vec::new();
+        };
+        let mut warnings = Vec::new();
+        if !audio.clips.is_empty() {
+            warnings.push("MIDI leaves out recorded audio clips.");
+        }
+        if audio
+            .sequence
+            .as_ref()
+            .is_some_and(|sequence| !sequence.instruments.is_empty())
+        {
+            warnings.push("MIDI keeps the note gates and pitches. Embedded samples, synth settings and one-shot tails require native projects or WAV/stems.");
+        }
+        warnings
+    }
+
     /// Exports editable note events as a Standard MIDI File.
     ///
     /// Overlapping notes with the same channel and key keep every authored
@@ -107,11 +140,15 @@ impl Document {
         if let Some(pattern) = pattern {
             last_tick = pattern.ticks();
         } else {
-            sequence.visit_patterns(|pattern, start, _, _| {
-                last_tick = last_tick.max(start + pattern.ticks());
+            sequence.visit_patterns(|_, span| {
+                last_tick = last_tick.max(span.end());
                 Ok(())
             })?;
         }
+        let tempo_limit = last_tick;
+        let tempos = &sequence.tempo_points[..sequence
+            .tempo_points
+            .partition_point(|point| point.tick < tempo_limit)];
         let mut voices = BTreeMap::<Voice, Vec<Message>>::new();
         let mut count = 0usize;
         sequence.selected_notes(pattern, options.timing == MidiTiming::Played, |event| {
@@ -120,7 +157,13 @@ impl Document {
             }
             count += 1;
             let note = event.note;
-            let instrument = note.voice.midi(options.drums);
+            let custom = sequence.instruments.contains_key(&note.voice);
+            let end = event.start + event.length;
+            let end = if custom { end.min(event.clip_end) } else { end };
+            if event.start >= end {
+                return Ok(());
+            }
+            let instrument = note.voice.midi(options.drums, custom);
             let key = instrument.key.unwrap_or(note.key);
             let velocity = (note.velocity * 127.0).round().clamp(1.0, 127.0) as u8;
             let messages = voices.entry(note.voice).or_default();
@@ -131,7 +174,6 @@ impl Document {
                 key,
                 velocity,
             });
-            let end = event.start + event.length;
             last_tick = last_tick.max(end);
             messages.push(Message {
                 tick: end,
@@ -156,22 +198,28 @@ impl Document {
         out.extend_from_slice(&tracks.to_be_bytes());
         out.extend_from_slice(&(SEQUENCE_TICKS_PER_QUARTER as u16).to_be_bytes());
         let metadata = |track: &mut Vec<u8>| {
-            let tempo = (60_000_000.0 / sequence.bpm).round() as u32;
-            track.extend_from_slice(b"\x00\xff\x51\x03");
-            track.extend_from_slice(&tempo.to_be_bytes()[1..]);
+            write_tempo(track, 0, sequence.bpm);
             track.extend_from_slice(b"\x00\xff\x58\x04\x04\x02\x18\x08");
         };
         if options.split == MidiSplit::Voice {
             let mut conductor = Vec::new();
             track_name(&mut conductor, "Tempo");
             metadata(&mut conductor);
-            finish_track(&mut conductor, last_tick);
+            let mut tick = 0;
+            for point in tempos {
+                write_tempo(&mut conductor, point.tick - tick, point.bpm);
+                tick = point.tick;
+            }
+            finish_track(&mut conductor, last_tick - tick);
             append_track(&mut out, &conductor)?;
             for (voice, messages) in voices {
                 let mut track = Vec::new();
                 track_name(&mut track, voice.name());
-                program_change(&mut track, voice.midi(options.drums));
-                write_messages(&mut track, messages, last_tick, &mut is_cancelled)?;
+                program_change(
+                    &mut track,
+                    voice.midi(options.drums, sequence.instruments.contains_key(&voice)),
+                );
+                write_messages(&mut track, messages, &[], last_tick, &mut is_cancelled)?;
                 append_track(&mut out, &track)?;
             }
         } else {
@@ -179,10 +227,13 @@ impl Document {
             track_name(&mut track, "Liris");
             metadata(&mut track);
             for voice in voices.keys() {
-                program_change(&mut track, voice.midi(options.drums));
+                program_change(
+                    &mut track,
+                    voice.midi(options.drums, sequence.instruments.contains_key(voice)),
+                );
             }
             let messages = voices.into_values().flatten().collect();
-            write_messages(&mut track, messages, last_tick, &mut is_cancelled)?;
+            write_messages(&mut track, messages, tempos, last_tick, &mut is_cancelled)?;
             append_track(&mut out, &track)?;
         }
         check(&mut is_cancelled)?;
@@ -201,22 +252,39 @@ fn check(cancelled: &mut impl FnMut() -> bool) -> Result<(), String> {
 fn write_messages(
     track: &mut Vec<u8>,
     mut messages: Vec<Message>,
+    tempos: &[TempoPoint],
     end: u32,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(), String> {
     messages.sort_by_key(|message| (message.tick, message.on, message.channel, message.key));
     let mut tick = 0;
+    let mut tempos = tempos.iter().peekable();
     for (index, message) in messages.into_iter().enumerate() {
         if index.is_multiple_of(512) {
             check(cancelled)?;
+        }
+        while let Some(point) = tempos.next_if(|point| point.tick <= message.tick) {
+            write_tempo(track, point.tick - tick, point.bpm);
+            tick = point.tick;
         }
         variable_length(track, message.tick - tick);
         tick = message.tick;
         let status = if message.on { 0x90 } else { 0x80 };
         track.extend_from_slice(&[status | message.channel, message.key, message.velocity]);
     }
+    for point in tempos {
+        write_tempo(track, point.tick - tick, point.bpm);
+        tick = point.tick;
+    }
     finish_track(track, end - tick);
     Ok(())
+}
+
+fn write_tempo(track: &mut Vec<u8>, delta: u32, bpm: f64) {
+    let tempo = (60_000_000.0 / bpm).round() as u32;
+    variable_length(track, delta);
+    track.extend_from_slice(b"\xff\x51\x03");
+    track.extend_from_slice(&tempo.to_be_bytes()[1..]);
 }
 
 fn variable_length(output: &mut Vec<u8>, mut value: u32) {
@@ -405,5 +473,48 @@ mod tests {
             .unwrap_err()
             .contains("cancelled")
         );
+    }
+    #[test]
+    fn beats_two_midi_format_zero_and_one_merge_stepped_tempos_with_clipped_gates() {
+        use crate::{MidiImport, MidiSplitMode};
+        let mut doc = Document::new(64, 64).unwrap();
+        doc.edit(&[
+            json!({"op":"set_tempo_map","points":[{"tick":96,"bpm":60},{"tick":192,"bpm":180},{"tick":240,"bpm":90}]}),
+            json!({"op":"add_pattern","id":"p"}),
+            json!({"op":"add_note","pattern":"p","id":"cross","voice":"keys","start":120,"length":200,"key":57}),
+            json!({"op":"place_pattern","id":"cut","pattern":"p","start":0,"offset":32,"length":240}),
+        ]).unwrap();
+        for split in [MidiSplit::Voice, MidiSplit::Single] {
+            let bytes = doc
+                .export_midi(MidiOptions {
+                    split,
+                    ..Default::default()
+                })
+                .unwrap();
+            let (_, encoded) = tracks(&bytes);
+            let tempos = encoded[0]
+                .iter()
+                .filter(|(_, status, raw)| *status == 0xff && raw.first() == Some(&0x51))
+                .map(|(tick, _, raw)| (*tick, u32::from_be_bytes([0, raw[1], raw[2], raw[3]])))
+                .collect::<Vec<_>>();
+            assert_eq!(tempos, [(0, 500_000), (96, 1_000_000), (192, 333_333)]);
+            let messages = encoded
+                .iter()
+                .flatten()
+                .filter(|(_, status, _)| matches!(status & 0xf0, 0x80 | 0x90))
+                .map(|(tick, status, raw)| (*tick, *status & 0xf0, raw[0]))
+                .collect::<Vec<_>>();
+            assert_eq!(messages, [(88, 0x90, 57), (240, 0x80, 57)]);
+            let summary = MidiImport::new(&bytes, MidiSplitMode::Track).unwrap();
+            assert_eq!(summary.summary().duration_ticks, 240);
+            assert_eq!(summary.summary().tempo_points, 2);
+            let reimport = Document::from_midi(&bytes, MidiSplitMode::Track).unwrap();
+            for tick in [0, 88, 96, 192, 240] {
+                assert_eq!(
+                    reimport.read_beat_clock(Some(tick)).unwrap()["sample"],
+                    doc.read_beat_clock(Some(tick)).unwrap()["sample"]
+                );
+            }
+        }
     }
 }

@@ -217,6 +217,14 @@ fn default_fill() -> String {
 }
 
 impl Typography {
+    pub(super) fn component_text(&self) -> &str {
+        &self.text
+    }
+
+    pub(super) fn component_path_bound(&self) -> bool {
+        self.baseline.is_some()
+    }
+
     fn validate(&self) -> Result<(), String> {
         if !(0.1..=1296.0).contains(&self.size) {
             return Err("text size must be finite and between 0.1 and 1296 pixels".into());

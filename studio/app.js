@@ -26,6 +26,7 @@ function title(layer) {
 }
 const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
 let project, importing = false
+let canvasComponentsPanel
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolStudio, compositionEditor
 let stateTag = null, stateReadEpoch = 0
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
@@ -89,6 +90,7 @@ function changeView(nextMode, nextId, method) {
     prototypeDownloadMessage = null
   }
   if (mode==='canvas' && nextMode!=='canvas') {
+    canvasComponentsPanel?.leave()
     const idmlDialog = $('#idml-dialog')
     if (idmlDialog?.open && !idmlSession?.mutating) idmlDialog.close()
     const wrapDialog = $('#text-wrap-dialog')
@@ -363,6 +365,7 @@ function mount() {
       <div class="project-actions">
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
+        <button type="button" data-action="canvas-components-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Components…</button>
         <button type="button" data-action="idml-open" aria-haspopup="dialog" hidden>${icon('book-open')}Open IDML as project…</button>
         <button type="button" data-action="idml-place" aria-haspopup="dialog" hidden>${icon('plus')}Add IDML publication…</button>
         <button type="button" data-action="publication-wrap-menu" aria-haspopup="dialog" hidden>${icon('art-text')}Publication text wrap…</button>
@@ -665,6 +668,7 @@ function mount() {
     <div id="tool-hint" hidden></div><div class="tools" aria-label="Canvas tools">${toolbar()}</div></div>
     ${audioStage()}
     ${docsStage()}
+    ${PdfEditor.markup()}
     ${sculptStage()}
     ${Drafting.markup()}
     ${SculptMaterials.markup()}
@@ -678,7 +682,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -717,6 +721,24 @@ function mount() {
   setupPublication()
   setupTextWrap()
   setupPublicationTables()
+  canvasComponentsPanel=setupCanvasComponents({
+    data:()=>doc?.components,
+    revision:()=>doc?.revision,
+    ready:()=>mode==='canvas'&&!busy&&!drag,
+    board:activeBoard,
+    artwork:()=>roots.map(id=>({id,name:nodeTitle(groups.get(id)||layers.get(id))})),
+    frames:()=>[...groups.values()].filter(group=>group.frame).map(group=>({id:group.id,name:nodeTitle(group)})),
+    nodeName:id=>groups.get(id)?.name||layers.get(id)?.name,
+    preferred:()=>{
+      const current=focusedGroup||doc.selection
+      const item=doc.components?.instances.find(instance=>instance.id===current||instance.roles.some(role=>role.node===current))
+      return {source:current,instance:item?.id,role:item?.roles.find(role=>role.node===current)?.role}
+    },
+    apply:(edits,revision,onError)=>apply(edits.map(edit=>({op:'component',edit})),revision,onError),
+    focus:focusControl,
+    beforeOpen:()=>{const menu=$('#project-menu'); if(menu.matches(':popover-open'))menu.hidePopover()},
+    restoreFocus:()=>focusControl($('.project-name'))||focusControl($('#stage')),
+  })
   setupIdml()
   setupStoryEditor()
   setupPrototypePreview()
@@ -745,6 +767,16 @@ function mount() {
   $('#open-doc-file').addEventListener('change', importDocs)
   $('#open-delimited-file').addEventListener('change', importDelimited)
   setupDocsMerge()
+  PdfEditor.mount({
+    snapshot: () => doc,
+    prefix: () => projectPrefix,
+    request,
+    commit: apply,
+    history: (action, revision, report) => edit(action, undefined, revision, report),
+    reload: reloadState,
+    download: saveDownload,
+    isCurrent: (revision, active) => downloadIsCurrent(revision, () => active() && mode === 'docs'),
+  })
   setupDocsReview()
   setupSheetAttachment()
   setupSheetExport()
@@ -4053,6 +4085,7 @@ function syncWorkspace() {
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   $('#project-menu [data-action="place-smart"]').hidden = !photo
   $('[data-action="idml-open"]').hidden = mode !== 'canvas'
+  $('[data-action="canvas-components-open"]').hidden = mode !== 'canvas'
   document.title = `Liris ${name} · ${project.name}`
   $('#sheet').dataset.tool = tool
   $('.tools').innerHTML = toolbar()
@@ -11787,25 +11820,38 @@ let audioView = 'clips', beatPatternId, beatNoteId, beatPlacementId
 let beatBar = 0, beatVoice = 'keys', beatOctave = 4, beatFocus = {}, beatMessage = ''
 const beatDrafts = new Map()
 window.addEventListener('beforeunload', event => {
-  if (!beatDrafts.size) return
+  if (!beatDrafts.size && !BeatSettings.dirty()) return
   event.preventDefault()
   event.returnValue = ''
 })
 const sequenceState = () => doc?.audio?.sequence ?? {bpm:120, swing:0, patterns:[], placements:[]}
 const activeBeatPattern = () => sequenceState().patterns.find(item => item.id === beatPatternId) || sequenceState().patterns[0]
-const beatTicks = frames => frames * sequenceState().bpm * 96 / (audioRate() * 60)
-const beatSamples = ticks => Math.round(ticks * audioRate() * 60 / (sequenceState().bpm * 96))
+// Match the Rust clock's treatment of half-sample and half-tick ties.
+const roundBeatPosition = value => Math.round(value + value * (4 * Number.EPSILON))
+const roundedBeatTick = frames => roundBeatPosition(beatTicks(frames))
+function beatTicks(frames) {
+  const section = doc?.audio?.beat_clock?.sections.findLast(item => item.frame <= frames)
+  return section ? section.tick + (frames - section.frame) / section.frames_per_tick
+    : frames * sequenceState().bpm * 96 / (audioRate() * 60)
+}
+function beatSamples(ticks) {
+  const section = doc?.audio?.beat_clock?.sections.findLast(item => item.tick <= ticks)
+  return roundBeatPosition(section ? section.frame + (ticks - section.tick) * section.frames_per_tick
+    : ticks * audioRate() * 60 / (sequenceState().bpm * 96))
+}
 const beatPatternTicks = pattern => pattern?.take_ticks ?? (pattern?.bars ?? 0) * BEATS_BAR
+const beatPlacementTicks = (placement, pattern) => placement.length ?? beatPatternTicks(pattern) - (placement.offset ?? 0)
 const beatPitch = key => beatPitchNames[key % 12] + (Math.floor(key / 12) - 1)
 const beatPosition = tick => `${Math.floor(tick / BEATS_BAR) + 1}.${Math.floor(tick % BEATS_BAR / 96) + 1}`
 const activeBeatNote = () => activeBeatPattern()?.notes.find(note => note.id === beatNoteId)
 
 function sequenceLength() {
+  if (doc?.audio?.beat_clock) return doc.audio.beat_clock.end
   const {patterns, placements} = sequenceState()
   if (!placements.length) return beatSamples(beatPatternTicks(patterns[0]))
-  const ticks = new Map(patterns.map(pattern => [pattern.id, beatPatternTicks(pattern)]))
+  const byId = new Map(patterns.map(pattern => [pattern.id, pattern]))
   return beatSamples(placements.reduce((end, placement) => Math.max(end,
-    placement.start + (ticks.get(placement.pattern) ?? 0)), 0))
+    placement.start + beatPlacementTicks(placement, byId.get(placement.pattern))), 0))
 }
 
 function setupAudioRecorder() {
@@ -11962,24 +12008,26 @@ function beatPlaylist(pattern, sequence) {
   const {patterns, placements} = sequence
   const byId = new Map(patterns.map(item => [item.id, item]))
   const ordered = [...placements].sort((a,b) => a.track-b.track || a.start-b.start)
-  const duration = Math.max(BEATS_BAR, ...ordered.map(item => item.start + beatPatternTicks(byId.get(item.pattern))))
+  const duration = Math.max(BEATS_BAR, ...ordered.map(item => item.start + beatPlacementTicks(item, byId.get(item.pattern))))
   const placement = ordered.find(item => item.id === beatPlacementId)
-  const canSplit = placement && byId.get(placement.pattern)?.take_ticks
+  const canSplit = placement && !placement.offset && placement.length == null && byId.get(placement.pattern)?.take_ticks
   const draft = beatDraft(placement ? 'placement' : 'place', placement?.id ?? '')
-  const values = {...(placement ?? {pattern:pattern.id,start:Math.round(beatTicks(audioPosition())),track:0,muted:false,repeat:1}), track:(placement?.track ?? 0)+1, ...draft?.values}
+  const values = {offset:0, ...(placement ?? {pattern:pattern.id,start:roundedBeatTick(audioPosition()),track:0,muted:false,repeat:1}), track:(placement?.track ?? 0)+1, ...draft?.values}
   return `<section class="beat-card" id="beats-playlist" aria-label="Playlist">
     <div class="beat-section-title"><h3>Playlist</h3><button type="button" id="beats-placement-new" data-beats="placement-new">New placement</button></div>
     ${ordered.length ? `<div class="beat-playlist-items">${ordered.map(item => {
       const source = byId.get(item.pattern)
       return `<button type="button" data-beats="placement" data-id="${escape(item.id)}" aria-pressed="${placement?.id === item.id}" class="${item.muted ? 'beat-muted' : ''}">
-        <span><strong>${escape(source?.name ?? item.pattern)}</strong><small>Track ${item.track + 1} · ${beatPosition(item.start)}${item.muted ? ' · Muted' : ''}</small></span>
-        <i aria-hidden="true"><b style="left:${100*item.start/duration}%;width:${100*beatPatternTicks(source)/duration}%"></b></i></button>`
+        <span><strong>${escape(source?.name ?? item.pattern)}</strong><small>Track ${item.track + 1} · ${beatPosition(item.start)}${item.offset || item.length ? ` · ${beatPlacementTicks(item,source)} ticks from ${item.offset ?? 0}` : ''}${item.muted ? ' · Muted' : ''}</small></span>
+        <i aria-hidden="true"><b style="left:${100*item.start/duration}%;width:${100*beatPlacementTicks(item,source)/duration}%"></b></i></button>`
     }).join('')}</div>` : '<p class="beat-hint">Place a pattern to build the mix. Until then, the first pattern plays on its own.</p>'}
     ${beatControls(placement ? 'placement' : 'place', placement?.id ?? '', placement ? 'Edit placement' : '',
       `<label>Pattern<select name="pattern">${!patterns.some(item=>item.id===values.pattern) ? '<option selected disabled value="">Unavailable pattern</option>' : ''}
       ${beatPatternOptions(patterns,values.pattern)}</select></label>` +
       beatInput('start','Start tick',values.start,0,4294967295) +
       beatInput('track','Track',values.track,1,16) +
+      beatInput('offset','Source offset',values.offset,0,6143) +
+      `<label>Length (ticks)<input name="length" type="number" min="1" max="6144" step="1" placeholder="Full source" value="${escape(values.length ?? '')}"></label>` +
       (placement ? `<label class="beat-mute"><input name="muted" type="checkbox" ${values.muted ? 'checked' : ''}>Mute placement</label>`
         : beatInput('repeat','Repeats',values.repeat,1,32)),
       (placement ? '<button type="button" data-beats="placement-seek">Seek to start</button>' +
@@ -11996,6 +12044,7 @@ function renderBeats() {
   $('#audio-stage').dataset.view = audioView
   $('#editor').dataset.audioView = audioView
   for (const view of ['clips','beats']) $('#audio-view-' + view).setAttribute('aria-pressed', String(audioView === view))
+  BeatSettings.sync()
   if (!visible) return
   $('#inspector').classList.remove('show')
   const active = document.activeElement, activeId = stage.contains(active) && active.id
@@ -12012,7 +12061,9 @@ function renderBeats() {
   stage.innerHTML = `<div class="beat-topline">
     <div><h2>Beats</h2><p>Step sequencer and pattern playlist</p>
     <div class="beat-midi-actions"><button type="button" data-action="audio-open-midi">Open MIDI…</button>
-      <button type="button" data-action="audio-add-midi">Add MIDI…</button></div></div>
+      <button type="button" data-action="audio-add-midi">Add MIDI…</button>
+      <button type="button" id="beats-open-tempo" data-beats="tempo-map">Tempo map…${sequence.tempo_points?.length ? ` (${sequence.tempo_points.length})` : ''}</button>
+      <button type="button" id="beats-open-instrument" data-beats="instrument-settings">Instruments…</button></div></div>
     ${beatControls('tempo','','',beatInput('bpm','BPM',tempo.bpm,10,522,'any')+beatInput('swing','Swing %',tempo.swing,0,100,'any'))}
   </div>
   ${beatMessage ? `<p class="beat-status" role="status">${escape(beatMessage)}</p>` : ''}
@@ -12053,8 +12104,8 @@ function syncBeatsPlayhead() {
   if (document.activeElement !== scrub || audioPlayer) scrub.value = position
   const {patterns,placements} = sequenceState()
   const placed = placements.find(item => item.pattern === pattern.id && !item.muted &&
-    tick >= item.start && tick < item.start + beatPatternTicks(pattern))
-  const local = placed ? tick - placed.start : !placements.length && patterns[0] === pattern ? tick : -1
+    tick >= item.start && tick < item.start + beatPlacementTicks(item,pattern))
+  const local = placed ? tick - placed.start + (placed.offset ?? 0) : !placements.length && patterns[0] === pattern ? tick : -1
   const step = local >= beatBar*BEATS_BAR && local < (beatBar+1)*BEATS_BAR ? Math.floor(local/BEATS_STEP)%16 : -1
   const stage = $('#beats-stage')
   if (stage.dataset.step === String(step)) return
@@ -12110,14 +12161,18 @@ function submitBeatForm(event) {
     changes = [{op:'set_note',pattern:pattern.id,id:note.id,start:value('start'),length:value('length'),
       voice:fields.voice.value,key:value('key'),velocity:value('velocity')/100,pan:value('pan')}]
   } else if (kind === 'placement') changes = [{op:'set_placement',id,pattern:fields.pattern.value,start:value('start'),
+    offset:value('offset'), ...(fields.namedItem('length').value ? {length:value('length')} : {full_length:true}),
     track:value('track')-1,muted:fields.muted.checked}]
   else if (kind === 'place') {
-    const ids = [...sequence.placements], ticks = beatPatternTicks(sequence.patterns.find(item=>item.id===fields.pattern.value))
-    if (!ticks) return
+    const ids = [...sequence.placements], source = sequence.patterns.find(item=>item.id===fields.pattern.value)
+    const offset = value('offset')
+    const length = fields.namedItem('length').value ? value('length') : undefined
+    const ticks = length ?? beatPatternTicks(source) - offset
+    if (!source) return
     changes = Array.from({length:value('repeat')},(_,i)=>{
       const id = beatUniqueId('placement',ids)
       ids.push({id})
-      return {op:'place_pattern',id,pattern:fields.pattern.value,start:value('start')+i*ticks,track:value('track')-1}
+      return {op:'place_pattern',id,pattern:fields.pattern.value,start:value('start')+i*ticks,track:value('track')-1,offset,length}
     })
   }
   if (changes) applyBeats(changes,revision,()=>{
@@ -12140,6 +12195,10 @@ function beatClick(event) {
   if (!button || busy) return
   const action=button.dataset.beats, pattern=activeBeatPattern(), sequence=sequenceState(), note=activeBeatNote()
   const placement = sequence.placements.find(item=>item.id===beatPlacementId)
+  if (action === 'tempo-map' || action === 'instrument-settings') {
+    BeatSettings.open(action === 'tempo-map' ? 'tempo' : 'instrument', button)
+    return
+  }
   if (action === 'pattern-add') {
     const id=beatUniqueId('pattern',sequence.patterns)
     applyBeats([{op:'add_pattern',id,name:`Pattern ${id.split('-').at(-1)}`,bars:1}],doc.revision,()=>{
@@ -12158,12 +12217,12 @@ function beatClick(event) {
     renderBeats()
   } else if (action==='placement-here') {
     const field=button.form.elements.start
-    field.value=Math.round(beatTicks(audioPosition()))
+    field.value=roundedBeatTick(audioPosition())
     rememberBeatField(field)
   } else if(action==='placement-seek'&&placement) seekAudio(beatSamples(placement.start))
   else if (action === 'placement-split' && placement) {
     const source = sequence.patterns.find(item => item.id === placement.pattern)
-    const at = Math.round(beatTicks(audioPosition()))
+    const at = roundedBeatTick(audioPosition())
     if (beatDraft('placement', placement.id) || beatDraft('pattern', source.id)
       || source.notes.some(note => beatDraft('note', beatDraftKey(source.id, note.id)))) {
       beatMessage = 'Apply or discard take edits before splitting.'
@@ -12205,6 +12264,7 @@ function beatClick(event) {
 }
 
 function setupBeats() {
+  BeatSettings.bind()
   for (const view of ['clips','beats']) $('#audio-view-'+view).addEventListener('click',()=>setAudioView(view))
   const stage=$('#beats-stage')
   stage.addEventListener('click',beatClick)
@@ -12294,7 +12354,7 @@ function midiImportSummary(summary) {
   const warnings = Array.isArray(summary.warnings) ? summary.warnings.map(warning =>
     typeof warning === 'string' ? warning : warning.message ?? warning.text).filter(Boolean) : []
   return `<h3>File preview</h3><dl>
-      <div><dt>Tempo</dt><dd>${count(summary.bpm)} BPM</dd></div>
+      <div><dt>Tempo</dt><dd>${count(summary.bpm)} BPM${summary.tempo_points ? ` · ${count(summary.tempo_points)} changes` : ''}</dd></div>
       <div><dt>Duration</dt><dd>${Number((ticks/384).toFixed(2))} bars</dd></div>
       <div><dt>Notes</dt><dd>${count(summary.notes)}</dd></div>
       <div><dt>Patterns</dt><dd>${Number.isFinite(patterns) ? count(patterns) : count(groups)}</dd></div>
@@ -12322,7 +12382,7 @@ function syncMidiImport() {
   const blocked = !append && hasMediaImportDrafts()
   const conflict = append && prefix && !midiPrefixAvailable(prefix)
   const note = append ? doc.audio?.sequence
-    ? `Keeps this project's ${sequenceState().bpm} BPM, swing, and existing audio. A beat is 96 ticks.`
+    ? `Keeps this project's ${sequenceState().bpm} BPM base, tempo map, swing, and existing audio. A beat is 96 ticks.`
     : 'Keeps existing audio and uses the MIDI tempo. A beat is 96 ticks.'
     : 'Opens as a separate project in Audio Beats.'
   $('#midi-import-destination-note').textContent = note
@@ -12361,7 +12421,7 @@ function openMidiImport(control, append) {
   $('#midi-import-destination').value = append ? 'append' : 'open'
   $('#midi-import-split').value = 'track'
   $('#midi-import-prefix').value = midiPrefixDefault()
-  $('#midi-import-start').value = Math.round(beatTicks(audioPosition()))
+  $('#midi-import-start').value = roundedBeatTick(audioPosition())
   dialog.showModal()
   syncMidiImport()
   $('.midi-import-body').scrollTop = 0
@@ -12503,7 +12563,7 @@ function setupMidiImport() {
   file.addEventListener('change',()=>chooseMidiImportFile(file))
   $('#midi-import-cancel').addEventListener('click',()=>dialog.close())
   $('#midi-import-playhead').addEventListener('click',()=>{
-    $('#midi-import-start').value = Math.round(beatTicks(audioPosition()))
+    $('#midi-import-start').value = roundedBeatTick(audioPosition())
   })
   $('#midi-import-review').addEventListener('click',()=>{
     if (!midiImport || busy) return
@@ -13061,14 +13121,25 @@ function audioExportOptions() {
     const options = {timing:$('#audio-midi-timing').value, split:$('#audio-midi-split').value, drums:$('#audio-midi-drums').value}
     if (pattern) options.pattern = pattern
     const byId = new Map(sequence.patterns.map(item => [item.id,item]))
-    const sources = pattern ? [byId.get(pattern)] : sequence.placements.length
-      ? sequence.placements.filter(item => !item.muted).map(item => byId.get(item.pattern))
-      : [sequence.patterns[0]]
+    const sources = pattern ? [{pattern:byId.get(pattern)}] : sequence.placements.length
+      ? sequence.placements.filter(item => !item.muted).map(item => ({pattern:byId.get(item.pattern), item}))
+      : [{pattern:sequence.patterns[0]}]
+    const audible = sources.some(({pattern, item}) => pattern?.notes.some(note => {
+      if (note.velocity <= 0) return false
+      if (!item || !item.offset && item.length == null) return true
+      const offset = item.offset ?? 0
+      const swing = options.timing === 'played' && pattern.take_ticks == null && note.start % 48 === 24
+        ? Math.round(sequence.swing * 8) : 0
+      return note.start >= offset && note.start + swing < offset + beatPlacementTicks(item, pattern)
+    }))
     const warning = !sequence.patterns.length ? 'Create a pattern in Beats to export MIDI.'
       : pattern && !byId.has(pattern) ? 'Choose an available pattern.'
-        : !sources.some(item => item?.notes.some(note => note.velocity > 0))
+        : !audible
           ? 'No audible notes in this source. Choose a pattern with notes or unmute a playlist placement.' : ''
-    return {format, label:'MIDI', options, warning, note:'MIDI contains editable pattern notes and tempo. Recorded clips are omitted.'}
+    const instruments = Object.keys(sequence.instruments || {}).length
+    return {format, label:'MIDI', options, warning,
+      note: instruments ? 'MIDI stores notes and stepped tempo. Use WAV or stems for sample sounds, synth settings and one-shot tails.'
+        : 'MIDI contains editable pattern notes and stepped tempo. Recorded clips are omitted.'}
   }
   if (format === 'stems') {
     const startField = $('#audio-stems-start'), endField = $('#audio-stems-end')
@@ -13145,7 +13216,7 @@ function updateAudioBounce() {
   syncAudioBwfSource()
   const {format, label, warning, frames, note, stemCount} = audioExportOptions()
   audioExportStateRevision = doc.revision
-  const stale = ['midi','stems','flac','bwf'].includes(format) && audioExportRevision !== doc.revision
+  const stale = audioExportRevision !== doc.revision
   const downloading = Boolean(audioDownload)
   const info = $('#audio-bounce-info'), help = $('#audio-bounce-format-note'), limit = $('#audio-bounce-limit')
   const depth = $('#audio-bounce-depth')
@@ -13231,8 +13302,8 @@ async function downloadBounce(event) {
   event.preventDefault()
   const {format, label, depth, options, warning} = audioExportOptions()
   const packageExport = format === 'midi' || format === 'stems'
-  const revision=doc.revision, guarded=packageExport || format==='flac' || format==='bwf'
-  if (warning || audioDownload || mode !== 'audio' || guarded && audioExportRevision !== revision) return
+  const revision = doc.revision
+  if (warning || audioDownload || mode !== 'audio' || audioExportRevision !== revision) return
   const controller = new AbortController()
   const popover = $('#audio-bounce-export'), form = event.currentTarget
   const error = $('#audio-bounce-error'), cancel = $('#audio-bounce-cancel'), control = form.querySelector('[type=submit]')
@@ -13248,14 +13319,14 @@ async function downloadBounce(event) {
     const query = new URLSearchParams({revision,...options})
     const file = packageExport ? await readAudioPackage(format, query, controller.signal)
       : {blob:await readAudioMix(`/bounce.${format}?` + query, controller.signal, format, depth)}
-    if (controller.signal.aborted || mode !== 'audio') return
-    if (format==='flac' || format==='bwf') {
-      const latest=await readState(stateTag)
-      if (controller.signal.aborted || audioDownload!==controller || mode!=='audio') return
-      if (latest && latest.next.revision>doc.revision) acceptState(latest)
-      if (doc.revision!==revision || latest && latest.next.revision!==revision)
-        throw Object.assign(new Error('The project changed. Review the saved revision before exporting.'),{status:409})
-    }
+    const active = () => !controller.signal.aborted && audioDownload === controller &&
+      mode === 'audio' && popover.matches(':popover-open')
+    if (!active()) return
+    const latest = await readState(stateTag)
+    if (!active()) return
+    if (latest && latest.next.revision > doc.revision) acceptState(latest)
+    if (doc.revision !== revision || (latest && latest.next.revision !== revision))
+      throw Object.assign(new Error('The project changed. Review the saved revision before exporting.'), {status:409})
     const name = project.filename.replace(/\.(svg|wav|bwf|aiff?|aifc|flac)$/i, '')
     const suffix = format === 'midi' ? '.mid' : format === 'stems' ? '-stems.zip' : '.' + format
     saveDownload(file.blob, file.filename || name + suffix)
@@ -13265,7 +13336,7 @@ async function downloadBounce(event) {
     if (!controller.signal.aborted) {
       error.textContent = failure.message || `${label} export failed.`
       error.hidden = false
-      if (failure.status === 409 && guarded) {
+      if (failure.status === 409) {
         audioExportRevision = -1
         await reloadState().catch(() => {})
       }
@@ -21234,6 +21305,7 @@ function docsStage() {
       <button type="button" data-action="docs-view:document" aria-pressed="true">${icon('file-text')}Document</button>
       <button type="button" data-action="docs-view:sheets" aria-pressed="false">${icon('grid-2x2')}Sheets</button>
       <button type="button" data-action="docs-view:slides" aria-pressed="false">${icon('monitor')}Slides</button>
+      <button type="button" id="pdf-open" aria-haspopup="dialog">${icon('file-text')}PDF pages</button>
       <span class="spacer"></span>
       <div id="sheet-file-tools" hidden>
         <button type="button" id="sheet-add-toolbar" data-action="sheet-attach">${icon('plus')}Add from file…</button>
@@ -26172,6 +26244,7 @@ function update(next) {
   syncIdmlDialog()
   syncTextWrapDialog()
   syncPublicationTable()
+  canvasComponentsPanel?.sync()
 }
 
 function connection(label, offline = false) {
@@ -26738,7 +26811,7 @@ function cliCommands(cli, filePath, shell) {
       commandFor('audio', 'import', 'new-bwf.json', 'source.bwf'),
       commandFor('audio', 'midi-info', 'source.mid', '--split', 'track'),
       commandFor('audio', 'import', 'new-midi.json', 'source.mid', '--split', 'track'),
-      command('place-midi', midiPrefixDefault(), 'source.mid', '--start', String(Math.round(beatTicks(audioHead))),
+      command('place-midi', midiPrefixDefault(), 'source.mid', '--start', String(roundedBeatTick(audioHead)),
         '--split', 'track', '--if-revision', revision),
       command('record-pcm', nextAudioId(), 'capture.pcm', '--start', String(audioHead),
         '--sample-rate', String(audioRate()), '--channels', '1', '--format', 's16le', '--if-revision', revision),
@@ -27028,6 +27101,7 @@ document.addEventListener('click', async event => {
       action === 'photo-depth-export')
   }
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
+  else if (action==='canvas-components-open') canvasComponentsPanel?.open(control)
   else if (['idml-open','idml-place','idml-export'].includes(action)) openIdmlDialog(action.slice(5),control)
   else if (action === 'place-smart') chooseSmartSource(control)
   else if (action === 'photo-smart-open') openSmartContents(control)

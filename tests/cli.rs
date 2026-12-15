@@ -22131,3 +22131,695 @@ fn canvas_publication_tables_preserve_cells_anchors_and_threaded_pagination() {
     assert!(svg.contains("publication-table-cell"));
     assert!(svg.contains("#193852"));
 }
+
+#[test]
+fn beats_two_cli_discovers_instruments_and_round_trips_tempo_midi() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    fs::write(workspace.0.join("pulse.wav"), support::pulse_wav(2, 44_100)).unwrap();
+    let commands = audio(&["help"]);
+    for verb in [
+        "set-tempo-map",
+        "read-beat-clock",
+        "read-beat-instruments",
+        "set-beat-sample",
+        "set-beat-sample-controls",
+        "set-beat-synth",
+        "reset-beat-instrument",
+    ] {
+        let description = audio(&["describe", verb]);
+        assert_eq!(commands["commands"][verb], description["syntax"]);
+        assert!(
+            description["examples"][0]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("liris audio {verb} "))
+        );
+    }
+    audio(&[
+        "set-tempo-map",
+        PROJECT,
+        "--points",
+        r#"[{"tick":96,"bpm":60},{"tick":192,"bpm":180}]"#,
+    ]);
+    let clock = audio(&[
+        "read-beat-clock",
+        PROJECT,
+        "--tick",
+        "192",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(clock["sample"], 72_000);
+    let sample = audio(&[
+        "set-beat-sample",
+        PROJECT,
+        "keys",
+        "pulse.wav",
+        "--name",
+        "Bell",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(
+        sample["slots"][4]["instrument"]["source"]["sample_rate"],
+        44_100
+    );
+    workspace.workspace_fails(
+        "audio",
+        &[
+            "set-beat-sample",
+            PROJECT,
+            "keys",
+            "pulse.wav",
+            "--if-revision",
+            "1",
+        ],
+    );
+    let control = audio(&[
+        "set-beat-sample-controls",
+        PROJECT,
+        "keys",
+        "--name",
+        "Bell",
+        "--root-key",
+        "62",
+        "--playback",
+        "one-shot",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(control["slots"][4]["instrument"]["source"]["root_key"], 62);
+    audio(&[
+        "set-beat-synth",
+        PROJECT,
+        "bass",
+        "--waveform",
+        "triangle",
+        "--if-revision",
+        "3",
+    ]);
+    audio(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"add_pattern","id":"p"},
+        {"op":"add_note","pattern":"p","id":"bell","voice":"keys","start":40,"length":240,"key":62},
+        {"op":"add_note","pattern":"p","id":"bass","voice":"bass","start":110,"length":32},
+        {"op":"place_pattern","id":"cut","pattern":"p","start":0,"offset":40,"length":220}
+    ]"#,
+        "--if-revision",
+        "4",
+    ]);
+    let midi = audio(&["export-midi", PROJECT, "song.mid", "--split", "single"]);
+    assert!(!midi["warnings"].as_array().unwrap().is_empty());
+    let source = audio(&["midi-info", "song.mid"]);
+    assert_eq!(source["tempo_points"], 2);
+    assert_eq!(source["duration_ticks"], 220);
+    audio(&["import", "midi-reopened.json", "song.mid"]);
+    assert_eq!(
+        audio(&["read-beat-clock", "midi-reopened.json", "--tick", "192"])["sample"],
+        72_000
+    );
+    audio(&[
+        "reset-beat-instrument",
+        PROJECT,
+        "keys",
+        "--if-revision",
+        "5",
+    ]);
+    assert_eq!(
+        audio(&["read-beat-instruments", PROJECT])["slots"][4]["instrument"]["kind"],
+        "builtin"
+    );
+    audio(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(
+        audio(&["read-beat-instruments", PROJECT])["slots"][4]["instrument"]["kind"],
+        "sample"
+    );
+}
+
+#[path = "support/pdf.rs"]
+mod pdf_fixture;
+
+#[test]
+fn docs_pdf_cli_persists_search_annotations_and_portable_export() {
+    let workspace = Workspace::new();
+    let pdf = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    for verb in [
+        "import-pdf",
+        "read-pdf",
+        "search-pdf",
+        "move-pdf-page",
+        "rotate-pdf-page",
+        "remove-pdf-page",
+        "set-pdf-annotation",
+        "remove-pdf-annotation",
+        "save-pdf-location",
+        "remove-pdf-location",
+        "export-pdf",
+    ] {
+        let describe = pdf(&["describe", verb]);
+        assert_eq!(describe, pdf(&[verb, "--help"]));
+        assert!(
+            describe["examples"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+        );
+    }
+    fs::write(workspace.0.join("field.pdf"), pdf_fixture::two_pages()).unwrap();
+    pdf(&["import-pdf", PROJECT, "field.pdf"]);
+    let matching = pdf(&["search-pdf", PROJECT, "glacier field", "--if-revision", "0"]);
+    assert_eq!(matching["hits"][0]["page"], "page-4");
+    pdf(&[
+        "save-pdf-location",
+        PROJECT,
+        "field-match",
+        "--query",
+        "glacier field",
+        "--hit",
+        "1",
+        "--if-revision",
+        "0",
+    ]);
+    pdf(&[
+        "set-pdf-annotation",
+        PROJECT,
+        "review-a",
+        "--page",
+        "page-4",
+        "--kind",
+        "note",
+        "--bounds",
+        "54,110,72,128",
+        "--text",
+        "Compare ✓",
+        "--if-revision",
+        "1",
+    ]);
+    pdf(&[
+        "move-pdf-page",
+        PROJECT,
+        "page-4",
+        "--to",
+        "2",
+        "--if-revision",
+        "2",
+    ]);
+    pdf(&[
+        "rotate-pdf-page",
+        PROJECT,
+        "page-4",
+        "--degrees",
+        "90",
+        "--if-revision",
+        "3",
+    ]);
+    let read = pdf(&[
+        "read-pdf",
+        PROJECT,
+        "--page",
+        "page-4",
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(read["pages"][0]["id"], "page-6");
+    assert_eq!(read["selected"]["annotations"][0]["text"], "Compare ✓");
+    assert_eq!(read["locations"][0]["position"], 2);
+    assert_eq!(
+        read["locations"][0]["bounds"],
+        matching["hits"][0]["bounds"]
+    );
+    assert_ne!(
+        read["locations"][0]["bounds"],
+        read["locations"][0]["display_bounds"]
+    );
+    let payload =
+        serde_json::from_slice::<Value>(&fs::read(workspace.0.join(PROJECT)).unwrap()).unwrap();
+    assert_eq!(payload["pdf_assets"].as_array().unwrap().len(), 1);
+    reject(&["read-pdf", PROJECT, "--if-revision", "3"]);
+    reject(&[
+        "rotate-pdf-page",
+        PROJECT,
+        "page-4",
+        "--degrees",
+        "90",
+        "--if-revision",
+        "3",
+    ]);
+    pdf(&["export-pdf", PROJECT, "reviewed.pdf", "--if-revision", "4"]);
+    let bytes = fs::read(workspace.0.join("reviewed.pdf")).unwrap();
+    let stdout = workspace
+        .workspace_command("docs", &["export-pdf", PROJECT, "-", "--if-revision", "4"])
+        .output()
+        .unwrap();
+    assert!(stdout.status.success());
+    assert_eq!(stdout.stdout, bytes);
+    reject(&["export-pdf", PROJECT, "reviewed.pdf"]);
+    pdf(&["import-pdf", "reviewed.json", "reviewed.pdf"]);
+    let reopened = pdf(&["read-pdf", "reviewed.json", "--page", "page-4"]);
+    assert_eq!(reopened["selected"]["annotations"][0]["id"], "review-a");
+    assert_eq!(reopened["selected"]["rotation"], 90);
+    pdf(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(
+        pdf(&["read-pdf", PROJECT, "--page", "page-4"])["selected"]["rotation"],
+        0
+    );
+    pdf(&["redo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(
+        pdf(&["read-pdf", PROJECT, "--page", "page-4"])["selected"]["rotation"],
+        90
+    );
+}
+
+#[test]
+fn canvas_components_keep_linked_roles_colors_and_prototypes_through_switch_and_detach() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let rejects = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    let inspect = || canvas(&["read-components", PROJECT]);
+    let get =
+        |id: &str| canvas(&["read-components", PROJECT, "--instance", id])["instances"][0].clone();
+    workspace.ok(&["new", PROJECT, "--width", "720", "--height", "400"]);
+    fs::write(
+        workspace.0.join("label.ttf"),
+        support::synthetic_font::synthetic_ttf(),
+    )
+    .unwrap();
+    for (variant, background, label, shape, y, paint) in [
+        (
+            "primary-art",
+            "primary-bg",
+            "primary-label",
+            "rectangle",
+            "18",
+            "#286372",
+        ),
+        (
+            "quiet-art",
+            "quiet-bg",
+            "quiet-label",
+            "rectangle",
+            "86",
+            "#5c6389",
+        ),
+        (
+            "bad-art",
+            "bad-bg",
+            "bad-label",
+            "ellipse",
+            "154",
+            "#8c6290",
+        ),
+    ] {
+        workspace.ok(&[
+            "create", PROJECT, shape, background, "--x", "20", "--y", y, "--width", "142",
+            "--height", "46", "--fill", paint,
+        ]);
+        canvas(&[
+            "add-text",
+            PROJECT,
+            label,
+            "--text",
+            "AB",
+            "--font-file",
+            "label.ttf",
+            "--size",
+            "15",
+            "--x",
+            "38",
+            "--y",
+            &(y.parse::<u32>().unwrap() + 12).to_string(),
+            "--fill",
+            "#ffffff",
+        ]);
+        workspace.ok(&["group", PROJECT, variant, background, label]);
+    }
+    canvas(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"add_board","id":"detail","name":"Detail","x":800,"y":0,"width":320,"height":240}]"#,
+    ]);
+    for verb in [
+        "read-components",
+        "create-component",
+        "add-component-variant",
+        "place-component",
+        "set-component-instance",
+        "set-component-override",
+        "clear-component-override",
+        "detach-component-instance",
+    ] {
+        let help = canvas(&["describe", verb]);
+        assert_eq!(canvas(&["help"])["commands"][verb], help["syntax"]);
+        assert_eq!(canvas(&[verb, "--help"]), help);
+    }
+    canvas(&[
+        "create-component",
+        PROJECT,
+        "ferry",
+        "primary-art",
+        "--name",
+        "Ferry",
+        "--variant",
+        "primary",
+    ]);
+    let before_bad = fs::read(workspace.0.join(PROJECT)).unwrap();
+    rejects(&["add-component-variant", PROJECT, "ferry", "bad", "bad-art"]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before_bad);
+    canvas(&[
+        "add-component-variant",
+        PROJECT,
+        "ferry",
+        "quiet",
+        "quiet-art",
+    ]);
+    canvas(&[
+        "place-component",
+        PROJECT,
+        "ferry",
+        "reserved",
+        "--x",
+        "300",
+        "--y",
+        "24",
+    ]);
+    canvas(&[
+        "place-component",
+        PROJECT,
+        "ferry",
+        "walk-up",
+        "--x",
+        "475",
+        "--y",
+        "24",
+    ]);
+    let before = get("reserved");
+    assert_eq!(before["bounds"]["x"].as_f64(), Some(300.0));
+    assert_eq!(before["bounds"]["width"].as_f64(), Some(142.0));
+    let label_id = before["roles"][2]["node"].as_str().unwrap().to_owned();
+    let paint_id = before["roles"][1]["node"].as_str().unwrap().to_owned();
+    assert_eq!(before["roles"][1]["role"], "primary-bg");
+    canvas(&[
+        "set-interaction",
+        PROJECT,
+        &paint_id,
+        "--board",
+        "main",
+        "--trigger",
+        "click",
+        "--target",
+        "detail",
+    ]);
+    canvas(&["add-color", PROJECT, "brand", "--value", "#663399"]);
+    canvas(&[
+        "bind-color",
+        PROJECT,
+        "primary-bg",
+        "--field",
+        "fill",
+        "--token",
+        "brand",
+    ]);
+    canvas(&["set-color", PROJECT, "brand", "--value", "#8e482c"]);
+    assert_eq!(
+        get("walk-up")["roles"][1]["effective_values"]["fill"],
+        "#8e482c"
+    );
+    assert_eq!(
+        get("reserved")["roles"][1]["effective_values"]["fill_token"],
+        "brand"
+    );
+    let revision = inspect()["revision"].to_string();
+    canvas(&[
+        "set-component-override",
+        PROJECT,
+        "reserved",
+        "primary-label",
+        "--text",
+        "BB A",
+    ]);
+    rejects(&[
+        "set-component-instance",
+        PROJECT,
+        "reserved",
+        "--variant",
+        "quiet",
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(get("reserved")["variant"], "primary");
+
+    let state = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let batch = json!([
+        {"op":"set","id":"primary-bg","fill":"#000000"},
+        {"op":"set","id":label_id,"visible":false}
+    ]);
+    rejects(&["apply", PROJECT, &batch.to_string()]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), state);
+    workspace.fails(&["ungroup", PROJECT, "primary-art"]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), state);
+    canvas(&["set-text", PROJECT, "primary-label", "--text", "AAA"]);
+    assert_eq!(
+        get("walk-up")["roles"][2]["effective_values"]["text"],
+        "AAA"
+    );
+    assert_eq!(
+        get("reserved")["roles"][2]["effective_values"]["text"],
+        "BB A"
+    );
+    assert_eq!(get("reserved")["roles"][2]["source_values"]["text"], "AAA");
+
+    canvas(&[
+        "set-component-instance",
+        PROJECT,
+        "reserved",
+        "--variant",
+        "quiet",
+    ]);
+    let quiet = get("reserved");
+    assert_eq!(quiet["roles"][1]["node"], paint_id);
+    assert_eq!(quiet["roles"][2]["node"], label_id);
+    assert_eq!(quiet["roles"][1]["effective_values"]["fill"], "#5c6389");
+    assert_eq!(quiet["roles"][2]["effective_values"]["text"], "BB A");
+    assert_eq!(quiet["bounds"], before["bounds"]);
+    assert_eq!(
+        canvas(&["preview", PROJECT, "--click", &paint_id])["board"],
+        "detail"
+    );
+
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "mate",
+        "--x",
+        "311",
+        "--y",
+        "100",
+        "--width",
+        "20",
+        "--height",
+        "20",
+    ]);
+    workspace.ok(&["group", PROJECT, "button-row", "reserved", "mate"]);
+    let output = workspace.run(&["duplicate", PROJECT, "button-row", "copy-row"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("lose its component linkage"));
+    assert_eq!(get("reserved")["roles"], quiet["roles"]);
+    let svg = || {
+        workspace
+            .workspace_command("canvas", &["export", PROJECT, "-", "--board", "main"])
+            .output()
+            .unwrap()
+    };
+    let with_link = svg();
+    assert!(with_link.status.success());
+    assert!(
+        String::from_utf8_lossy(&with_link.stderr).contains("without native links or variants")
+    );
+    canvas(&["detach-component-instance", PROJECT, "reserved"]);
+    rejects(&["read-components", PROJECT, "--instance", "reserved"]);
+    assert_eq!(svg().stdout, with_link.stdout);
+    assert_eq!(
+        canvas(&["preview", PROJECT, "--click", &paint_id])["board"],
+        "detail"
+    );
+    canvas(&["undo", PROJECT]);
+    assert_eq!(get("reserved"), quiet);
+    canvas(&["redo", PROJECT]);
+    workspace.ok(&["set", PROJECT, "quiet-bg", "--fill", "#127d6f"]);
+    let state = workspace.ok(&["inspect", PROJECT]);
+    let detached = state["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["id"] == paint_id)
+        .unwrap();
+    assert_eq!(detached["fill"], "#5c6389");
+    assert_eq!(
+        state["components"]["instances"].as_array().unwrap().len(),
+        1
+    );
+
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "ellipse",
+        "seal-source",
+        "--x",
+        "20",
+        "--y",
+        "240",
+        "--width",
+        "12",
+        "--height",
+        "18",
+    ]);
+    canvas(&["create-component", PROJECT, "seal", "seal-source"]);
+    let before_delete = fs::read(workspace.0.join(PROJECT)).unwrap();
+    workspace.fails(&["delete", PROJECT, "seal-source"]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before_delete);
+}
+
+#[test]
+fn canvas_components_place_a_nested_card_in_existing_auto_layout() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "960", "--height", "400"]);
+    fs::write(
+        workspace.0.join("label.ttf"),
+        support::synthetic_font::synthetic_ttf(),
+    )
+    .unwrap();
+    for (id, x, y, w, h) in [
+        ("surface", "20", "18", "236", "126"),
+        ("spacer-a", "420", "20", "18", "18"),
+        ("spacer-b", "455", "20", "18", "18"),
+    ] {
+        workspace.ok(&[
+            "create",
+            PROJECT,
+            "rectangle",
+            id,
+            "--x",
+            x,
+            "--y",
+            y,
+            "--width",
+            w,
+            "--height",
+            h,
+            "--fill",
+            "#ece3cd",
+        ]);
+    }
+    for (id, text, y) in [("title", "AB", "34"), ("note", "BA", "71")] {
+        canvas(&[
+            "add-text",
+            PROJECT,
+            id,
+            "--text",
+            text,
+            "--font-file",
+            "label.ttf",
+            "--size",
+            "18",
+            "--x",
+            "38",
+            "--y",
+            y,
+        ]);
+    }
+    workspace.ok(&["group", PROJECT, "card-copy", "title", "note"]);
+    workspace.ok(&["group", PROJECT, "card-art", "surface", "card-copy"]);
+    canvas(&[
+        "add-frame",
+        PROJECT,
+        "rail",
+        "spacer-a",
+        "spacer-b",
+        "--x",
+        "420",
+        "--y",
+        "20",
+        "--direction",
+        "row",
+        "--width",
+        "350",
+        "--height",
+        "180",
+        "--gap",
+        "8",
+    ]);
+    canvas(&["create-component", PROJECT, "card", "card-art"]);
+    canvas(&[
+        "place-component",
+        PROJECT,
+        "card",
+        "card-one",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--parent",
+        "rail",
+    ]);
+    canvas(&[
+        "set-component-override",
+        PROJECT,
+        "card-one",
+        "note",
+        "--visible",
+        "false",
+    ]);
+    canvas(&[
+        "set-component-override",
+        PROJECT,
+        "card-one",
+        "title",
+        "--text",
+        "AA B",
+    ]);
+    let first =
+        canvas(&["read-components", PROJECT, "--instance", "card-one"])["instances"][0].clone();
+    let width = first["bounds"]["width"].as_f64().unwrap();
+    assert!((width - 236.0).abs() < 1e-7);
+    let get_x = |item: &Value| item["bounds"]["x"].as_f64().unwrap();
+    assert!(get_x(&first) > 450.0);
+    canvas(&["set-frame", PROJECT, "rail", "--gap", "16"]);
+    let shifted =
+        canvas(&["read-components", PROJECT, "--instance", "card-one"])["instances"][0].clone();
+    assert!((get_x(&shifted) - get_x(&first) - 16.0).abs() < 1e-7);
+    let role = |value: &Value, key: &str| {
+        value["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["role"] == key)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(role(&shifted, "note")["effective_values"]["visible"], false);
+    assert_eq!(role(&shifted, "title")["effective_values"]["text"], "AA B");
+    canvas(&["set-text", PROJECT, "title", "--text", "BB"]);
+    canvas(&[
+        "clear-component-override",
+        PROJECT,
+        "card-one",
+        "title",
+        "--field",
+        "text",
+    ]);
+    let updated =
+        canvas(&["read-components", PROJECT, "--instance", "card-one"])["instances"][0].clone();
+    assert_eq!(role(&updated, "title")["effective_values"]["text"], "BB");
+    let emitted = workspace
+        .workspace_command("canvas", &["export", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(emitted.status.success());
+    assert!(String::from_utf8_lossy(&emitted.stdout).contains("#ece3cd"));
+}

@@ -156,6 +156,16 @@ impl Snapshot {
         Ok(exchange.len())
     }
 
+    /// Writes the saved page organization and annotations as a portable PDF.
+    pub fn write_pdf_document(&self, path: &Path) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_pdf_document()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes an OpenRaster export without replacing an existing file.
     pub fn write_ora(&self, path: &Path) -> Result<usize, ProjectError> {
         if optional_metadata(path)?.is_some() {
@@ -1072,6 +1082,7 @@ impl TryFrom<Vec<Value>> for EditBatch {
 
 /// A project mutation. A successful mutation advances the revision exactly once.
 pub enum ProjectEdit {
+    ImportPdf(crate::PdfInput, bool),
     PlaceIdml(crate::PreparedIdml, bool),
     Batch(EditBatch),
     PlacePng(Placement),
@@ -1080,6 +1091,7 @@ pub enum ProjectEdit {
     PlaceSequence(SequencePlacement),
     PlaceMov(Box<MovPlacement>),
     PlaceWav(WavPlacement),
+    SetBeatSample(crate::BeatSample),
     PlaceMidi(MidiImport, String, u32),
     RecordMidi(crate::MidiRecording),
     PlaceObj(ObjPlacement),
@@ -1239,6 +1251,17 @@ impl ProjectEdit {
         Ok(Self::PlaceMidi(import, id.to_owned(), start))
     }
 
+    /// Prepares a bounded local sample for one native Beats voice slot.
+    pub fn set_beat_sample(
+        bytes: &[u8],
+        voice: &str,
+        options: crate::BeatSampleOptions,
+    ) -> Result<Self, ProjectError> {
+        crate::BeatSample::new(bytes, voice, options)
+            .map(Self::SetBeatSample)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
     /// Prepares a WAV, AIFF, AIFC or FLAC source detected from its container.
     pub fn place_audio(bytes: &[u8], id: &str, start: u32) -> Result<Self, ProjectError> {
         WavPlacement::detect(bytes, id, start)
@@ -1381,6 +1404,8 @@ struct StoredProjectData {
     raw_assets: Vec<crate::raster::RawRecord>,
     #[serde(default)]
     smart_assets: Vec<SmartRecord>,
+    #[serde(default)]
+    pdf_assets: Vec<crate::PdfRecord>,
 }
 
 #[derive(Serialize)]
@@ -1402,6 +1427,8 @@ struct StoredProjectView<'a> {
     raw_assets: &'a crate::raster::RawPool,
     #[serde(skip_serializing_if = "SmartPool::is_empty")]
     smart_assets: &'a SmartPool,
+    #[serde(skip_serializing_if = "crate::PdfPool::is_empty")]
+    pdf_assets: &'a crate::PdfPool,
 }
 
 impl StoredProjectData {
@@ -1420,6 +1447,8 @@ impl StoredProjectData {
             .map_err(ProjectError::InvalidDocument)?;
         let smart_assets =
             SmartPool::from_records(self.smart_assets).map_err(ProjectError::InvalidDocument)?;
+        let pdf_assets =
+            crate::PdfPool::from_records(self.pdf_assets).map_err(ProjectError::InvalidDocument)?;
         let stores = AssetStores {
             assets: &assets,
             audio_assets: &audio_assets,
@@ -1427,6 +1456,7 @@ impl StoredProjectData {
             font_assets: &font_assets,
             raw_assets: &raw_assets,
             smart_assets: &smart_assets,
+            pdf_assets: &pdf_assets,
         };
         let mut typography = LayoutValidation::default();
         let mut load_document = |document: DocumentData| {
@@ -1457,6 +1487,11 @@ impl StoredProjectData {
         if project.collect_raw_assets().len() != raw_assets.len() {
             return Err(ProjectError::InvalidDocument(
                 "project contains unreferenced DNG source records".into(),
+            ));
+        }
+        if project.collect_pdf_assets().len() != pdf_assets.len() {
+            return Err(ProjectError::InvalidDocument(
+                "project contains unreferenced PDF sources".into(),
             ));
         }
         Ok(project)
@@ -1576,6 +1611,16 @@ impl ProjectFile {
             });
         }
         match edit {
+            ProjectEdit::ImportPdf(input, replace) => {
+                let mut edited = project.document.clone();
+                edited
+                    .attach_pdf(input, replace)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
             ProjectEdit::PlaceIdml(source, allow_loss) => {
                 let mut edited = project.document.clone();
                 source
@@ -1666,6 +1711,16 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_midi_take(take)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::SetBeatSample(sample) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_beat_sample(sample)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past
@@ -1885,15 +1940,15 @@ impl StoredProject {
         assets
     }
 
-    fn view<'a>(
-        &'a self,
-        assets: &'a Assets,
-        audio_assets: &'a WavePool,
-        mesh_assets: &'a MeshPool,
-        font_assets: &'a FontPool,
-        raw_assets: &'a crate::raster::RawPool,
-        smart_assets: &'a SmartPool,
-    ) -> StoredProjectView<'a> {
+    fn collect_pdf_assets(&self) -> crate::PdfPool {
+        let mut assets = self.document.pdf_assets.clone();
+        for snapshot in self.past.iter().chain(&self.future) {
+            assets.merge(&snapshot.pdf_assets);
+        }
+        assets
+    }
+
+    fn view<'a>(&'a self, stores: &AssetStores<'a>) -> StoredProjectView<'a> {
         StoredProjectView {
             format: self.format,
             revision: self.revision,
@@ -1908,12 +1963,13 @@ impl StoredProject {
                 .iter()
                 .map(|document| document.view(false))
                 .collect(),
-            assets,
-            audio_assets,
-            mesh_assets,
-            font_assets,
-            raw_assets,
-            smart_assets,
+            assets: stores.assets,
+            audio_assets: stores.audio_assets,
+            mesh_assets: stores.mesh_assets,
+            font_assets: stores.font_assets,
+            raw_assets: stores.raw_assets,
+            smart_assets: stores.smart_assets,
+            pdf_assets: stores.pdf_assets,
         }
     }
 
@@ -1925,14 +1981,15 @@ impl StoredProject {
         let mut size = CountBytes::default();
         serde_json::to_writer(
             &mut size,
-            &self.view(
-                &Assets::default(),
-                &WavePool::default(),
-                &MeshPool::default(),
-                &FontPool::default(),
-                &crate::raster::RawPool::default(),
-                &SmartPool::default(),
-            ),
+            &self.view(&AssetStores {
+                assets: &Assets::default(),
+                audio_assets: &WavePool::default(),
+                mesh_assets: &MeshPool::default(),
+                font_assets: &FontPool::default(),
+                raw_assets: &crate::raster::RawPool::default(),
+                smart_assets: &SmartPool::default(),
+                pdf_assets: &crate::PdfPool::default(),
+            }),
         )
         .map_err(ProjectError::InvalidProject)?;
         loop {
@@ -1942,10 +1999,12 @@ impl StoredProject {
             let font_assets = self.collect_font_assets();
             let raw_assets = self.collect_raw_assets();
             let smart_assets = self.collect_smart_assets();
+            let pdf_assets = self.collect_pdf_assets();
             if assets.within_limits()
                 && font_assets.within_limits()
                 && raw_assets.within_limits()
                 && smart_assets.within_limits()
+                && pdf_assets.within_limits()
                 && self.document.typography_work()
                     + self
                         .past
@@ -1961,16 +2020,18 @@ impl StoredProject {
                     + font_assets.field_bytes()
                     + raw_assets.field_bytes()
                     + smart_assets.field_bytes()
+                    + pdf_assets.field_bytes()
                     <= limit
             {
-                return serde_json::to_vec(&self.view(
-                    &assets,
-                    &audio_assets,
-                    &mesh_assets,
-                    &font_assets,
-                    &raw_assets,
-                    &smart_assets,
-                ))
+                return serde_json::to_vec(&self.view(&AssetStores {
+                    assets: &assets,
+                    audio_assets: &audio_assets,
+                    mesh_assets: &mesh_assets,
+                    font_assets: &font_assets,
+                    raw_assets: &raw_assets,
+                    smart_assets: &smart_assets,
+                    pdf_assets: &pdf_assets,
+                }))
                 .map_err(ProjectError::InvalidProject);
             }
 
@@ -2006,14 +2067,15 @@ impl StoredProject {
 
 impl Serialize for StoredProject {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.view(
-            &self.collect_assets(),
-            &self.collect_audio_assets(),
-            &self.collect_mesh_assets(),
-            &self.collect_font_assets(),
-            &self.collect_raw_assets(),
-            &self.collect_smart_assets(),
-        )
+        self.view(&AssetStores {
+            assets: &self.collect_assets(),
+            audio_assets: &self.collect_audio_assets(),
+            mesh_assets: &self.collect_mesh_assets(),
+            font_assets: &self.collect_font_assets(),
+            raw_assets: &self.collect_raw_assets(),
+            smart_assets: &self.collect_smart_assets(),
+            pdf_assets: &self.collect_pdf_assets(),
+        })
         .serialize(serializer)
     }
 }
@@ -4041,14 +4103,15 @@ mod tests {
             .unwrap();
         let project = file.load().unwrap();
         let full = serde_json::to_vec(&project).unwrap();
-        let metadata = serde_json::to_vec(&project.view(
-            &Assets::default(),
-            &WavePool::default(),
-            &MeshPool::default(),
-            &FontPool::default(),
-            &crate::raster::RawPool::default(),
-            &SmartPool::default(),
-        ))
+        let metadata = serde_json::to_vec(&project.view(&AssetStores {
+            assets: &Assets::default(),
+            audio_assets: &WavePool::default(),
+            mesh_assets: &MeshPool::default(),
+            font_assets: &FontPool::default(),
+            raw_assets: &crate::raster::RawPool::default(),
+            smart_assets: &SmartPool::default(),
+            pdf_assets: &crate::PdfPool::default(),
+        }))
         .unwrap();
         assert_eq!(
             full.len(),
@@ -4091,14 +4154,15 @@ mod tests {
             .unwrap();
         let current = file.load().unwrap();
         let encoded = serde_json::to_vec(&current).unwrap();
-        let reference = serde_json::to_vec(&current.view(
-            &Assets::default(),
-            &WavePool::default(),
-            &MeshPool::default(),
-            &FontPool::default(),
-            &crate::raster::RawPool::default(),
-            &SmartPool::default(),
-        ))
+        let reference = serde_json::to_vec(&current.view(&AssetStores {
+            assets: &Assets::default(),
+            audio_assets: &WavePool::default(),
+            mesh_assets: &MeshPool::default(),
+            font_assets: &FontPool::default(),
+            raw_assets: &crate::raster::RawPool::default(),
+            smart_assets: &SmartPool::default(),
+            pdf_assets: &crate::PdfPool::default(),
+        }))
         .unwrap();
         assert_eq!(
             encoded.len(),

@@ -245,6 +245,7 @@ impl<'a> PublicationScene<'a> {
         result.interactions.clear();
         result.selection = None;
         result.publication = None;
+        result.components = Default::default();
         // Timed artwork and nested footage on a page still need the source frame rate.
         result.captions = None;
         result.tracks = None;

@@ -1,13 +1,19 @@
 //! Native editable note patterns on a 96 PPQ musical clock.
 
-use std::{collections::HashSet, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::OnceLock,
+};
 
 use serde::{Deserialize, Serialize};
 
-use super::{AUDIO_MAX_END, Audio, Document};
+use super::{AUDIO_MAX_END, Audio, Document, WavePool};
 use crate::{present, valid_layer_id};
 
+mod instrument;
 mod midi;
+pub use instrument::{BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, SamplePlayback};
+use instrument::{Instrument, Sound, Synth};
 mod midi_import;
 mod recording;
 pub use midi::{MIDI_MAX_BYTES, MidiDrums, MidiOptions, MidiSplit, MidiTiming};
@@ -16,8 +22,11 @@ pub use midi_import::{
 };
 pub use recording::{MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MidiCapture, MidiRecording};
 mod synth;
+mod tempo;
 use synth::Event;
 pub(super) use synth::PatternMixer;
+pub use tempo::TEMPO_MAX_POINTS;
+use tempo::{Clock, TempoPoint};
 
 pub const SEQUENCE_TICKS_PER_QUARTER: u32 = 96;
 pub const SEQUENCE_TICKS_PER_BAR: u32 = 384;
@@ -41,6 +50,17 @@ pub(crate) enum Voice {
 }
 
 impl Voice {
+    pub(super) fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "kick" => Ok(Self::Kick),
+            "snare" => Ok(Self::Snare),
+            "hat" => Ok(Self::Hat),
+            "bass" => Ok(Self::Bass),
+            "keys" => Ok(Self::Keys),
+            _ => Err("expected kick, snare, hat, bass or keys voice slot".into()),
+        }
+    }
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Kick => "kick",
@@ -95,6 +115,64 @@ struct Placement {
     track: u32,
     start: u32,
     muted: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    offset: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    length: Option<u32>,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+#[derive(Clone, Copy)]
+struct PlayedSpan {
+    start: u32,
+    offset: u32,
+    length: u32,
+    trim: bool,
+    track: u32,
+    muted: bool,
+}
+
+impl PlayedSpan {
+    fn whole(pattern: &Pattern) -> Self {
+        Self {
+            start: 0,
+            offset: 0,
+            length: pattern.ticks(),
+            trim: false,
+            track: 0,
+            muted: false,
+        }
+    }
+
+    fn end(self) -> u32 {
+        self.start + self.length
+    }
+}
+
+impl Placement {
+    fn span(&self, pattern: &Pattern) -> Result<PlayedSpan, String> {
+        let remaining = pattern
+            .ticks()
+            .checked_sub(self.offset)
+            .ok_or("pattern placement offset is outside its source")?;
+        let length = self.length.unwrap_or(remaining);
+        if length == 0 || length > remaining || self.start.checked_add(length).is_none() {
+            return Err(
+                "pattern placement requires a positive length inside its source and song".into(),
+            );
+        }
+        Ok(PlayedSpan {
+            start: self.start,
+            offset: self.offset,
+            length,
+            trim: self.offset > 0 || self.length.is_some(),
+            track: self.track,
+            muted: self.muted,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -104,6 +182,12 @@ pub(super) struct Sequence {
     swing: f64,
     patterns: Vec<Pattern>,
     placements: Vec<Placement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tempo_points: Vec<TempoPoint>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    instruments: BTreeMap<Voice, Instrument>,
+    #[serde(skip)]
+    clock: OnceLock<Clock>,
     #[serde(skip)]
     end: OnceLock<Result<u32, String>>,
 }
@@ -115,6 +199,9 @@ impl Default for Sequence {
             swing: 0.0,
             patterns: Vec::new(),
             placements: Vec::new(),
+            tempo_points: Vec::new(),
+            instruments: BTreeMap::new(),
+            clock: OnceLock::new(),
             end: OnceLock::new(),
         }
     }
@@ -128,6 +215,20 @@ pub(crate) enum SequenceEdit {
         bpm: Option<f64>,
         #[serde(default, deserialize_with = "present")]
         swing: Option<f64>,
+    },
+    SetTempoMap {
+        points: Vec<TempoPoint>,
+    },
+    SetBeatSynth {
+        voice: Voice,
+        synth: Synth,
+    },
+    SetBeatSampleControls {
+        voice: Voice,
+        options: BeatSampleOptions,
+    },
+    ResetBeatInstrument {
+        voice: Voice,
     },
     AddPattern {
         id: String,
@@ -188,6 +289,10 @@ pub(crate) enum SequenceEdit {
         track: Option<u32>,
         #[serde(default, deserialize_with = "present")]
         muted: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        offset: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        length: Option<u32>,
     },
     SetPlacement {
         id: String,
@@ -199,6 +304,12 @@ pub(crate) enum SequenceEdit {
         track: Option<u32>,
         #[serde(default, deserialize_with = "present")]
         muted: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        offset: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        length: Option<u32>,
+        #[serde(default)]
+        full_length: bool,
     },
     RemovePlacement {
         id: String,
@@ -215,9 +326,64 @@ struct ScheduledNote<'a> {
     start: u32,
     length: u32,
     track: u32,
+    clip_end: u32,
 }
 
 impl Document {
+    /// Read the effective tempo map and optionally resolve an absolute tick.
+    pub fn read_beat_clock(&self, tick: Option<u32>) -> Result<serde_json::Value, String> {
+        let rate = self
+            .audio
+            .as_ref()
+            .map_or(48_000, |audio| audio.sample_rate);
+        let default = Sequence::default();
+        let sequence = self
+            .audio
+            .as_ref()
+            .and_then(|audio| audio.sequence.as_ref())
+            .unwrap_or(&default);
+        sequence.end(rate)?;
+        let mut value = serde_json::json!({
+            "bpm": sequence.bpm, "swing": sequence.swing, "sample_rate": rate,
+            "ticks_per_quarter": SEQUENCE_TICKS_PER_QUARTER, "tempo_points": sequence.tempo_points,
+        });
+        if let Some(tick) = tick {
+            let sample = sequence.sample(tick, rate);
+            if sample > AUDIO_MAX_END {
+                return Err("tick resolves beyond the Audio frame limit".into());
+            }
+            value["tick"] = serde_json::json!(tick);
+            value["sample"] = serde_json::json!(sample);
+        }
+        Ok(value)
+    }
+
+    /// Inspect each stable Beats voice slot and its configured timbre.
+    pub fn read_beat_instruments(&self) -> serde_json::Value {
+        let sequence = self
+            .audio
+            .as_ref()
+            .and_then(|audio| audio.sequence.as_ref());
+        let voices = [
+            Voice::Kick,
+            Voice::Snare,
+            Voice::Hat,
+            Voice::Bass,
+            Voice::Keys,
+        ];
+        let slots = voices
+            .into_iter()
+            .map(|voice| {
+                let instrument = sequence.and_then(|sequence| sequence.instruments.get(&voice));
+                serde_json::json!({"voice":voice, "instrument":instrument.map_or_else(
+                    || serde_json::json!({"kind":"builtin"}),
+                    |instrument| serde_json::json!(instrument),
+                )})
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({"slots":slots})
+    }
+
     pub(crate) fn edit_sequence(&mut self, edit: SequenceEdit) -> Result<(), String> {
         let rate = self
             .audio
@@ -273,7 +439,26 @@ impl Sequence {
                     return Err("set_tempo requires bpm or swing".into());
                 }
                 self.bpm = bpm.unwrap_or(self.bpm);
+                self.clock.take();
                 self.swing = swing.unwrap_or(self.swing);
+            }
+            SequenceEdit::SetTempoMap { points } => {
+                self.tempo_points = points;
+                self.clock.take();
+            }
+            SequenceEdit::SetBeatSynth { voice, synth } => {
+                self.instruments.insert(voice, Instrument::Synth { synth });
+            }
+            SequenceEdit::SetBeatSampleControls { voice, options } => {
+                let Some(Instrument::Sample { source }) = self.instruments.get_mut(&voice) else {
+                    return Err(
+                        "voice has no embedded sample; attach a local audio file first".into(),
+                    );
+                };
+                source.set_controls(options);
+            }
+            SequenceEdit::ResetBeatInstrument { voice } => {
+                self.instruments.remove(&voice);
             }
             SequenceEdit::AddPattern { id, name, bars } => {
                 self.patterns.push(Pattern {
@@ -391,6 +576,8 @@ impl Sequence {
                 start,
                 track,
                 muted,
+                offset,
+                length,
             } => {
                 self.placements.push(Placement {
                     id,
@@ -398,6 +585,8 @@ impl Sequence {
                     track: track.unwrap_or(0),
                     start,
                     muted: muted.unwrap_or(false),
+                    offset: offset.unwrap_or(0),
+                    length,
                 });
             }
             SequenceEdit::SetPlacement {
@@ -406,8 +595,21 @@ impl Sequence {
                 start,
                 track,
                 muted,
+                offset,
+                length,
+                full_length,
             } => {
-                if pattern.is_none() && start.is_none() && track.is_none() && muted.is_none() {
+                if full_length && length.is_some() {
+                    return Err("choose either a placement length or full source length".into());
+                }
+                if pattern.is_none()
+                    && start.is_none()
+                    && track.is_none()
+                    && muted.is_none()
+                    && offset.is_none()
+                    && length.is_none()
+                    && !full_length
+                {
                     return Err("set_placement requires at least one placement property".into());
                 }
                 let index = self.placement_index(&id)?;
@@ -424,6 +626,14 @@ impl Sequence {
                 if let Some(value) = muted {
                     placement.muted = value;
                 }
+                if let Some(value) = offset {
+                    placement.offset = value;
+                }
+                if full_length {
+                    placement.length = None;
+                } else if length.is_some() {
+                    placement.length = length;
+                }
             }
             SequenceEdit::RemovePlacement { id } => {
                 let index = self.placement_index(&id)?;
@@ -436,29 +646,34 @@ impl Sequence {
         Ok(())
     }
 
+    pub(super) fn inspect_clock(&self, rate: u32) -> Option<serde_json::Value> {
+        if self.tempo_points.is_empty() {
+            return None;
+        }
+        let end = self.end(rate).expect("validated sequencer");
+        let clock = self.clock.get().expect("validated sequencer clock");
+        Some(serde_json::json!({"end":end,"sections":clock.sections(rate)}))
+    }
+
     fn sample(&self, tick: u32, rate: u32) -> u32 {
-        (f64::from(tick) * f64::from(rate) * 60.0
-            / (self.bpm * f64::from(SEQUENCE_TICKS_PER_QUARTER)))
-        .round() as u32
+        self.clock
+            .get()
+            .expect("validated sequencer clock")
+            .sample(tick, rate)
     }
 
     fn visit_patterns(
         &self,
-        mut visit: impl FnMut(&Pattern, u32, u32, bool) -> Result<(), String>,
+        mut visit: impl FnMut(&Pattern, PlayedSpan) -> Result<(), String>,
     ) -> Result<(), String> {
         if self.placements.is_empty() {
             if let Some(pattern) = self.patterns.first() {
-                visit(pattern, 0, 0, false)?;
+                visit(pattern, PlayedSpan::whole(pattern))?;
             }
         } else {
             for placement in &self.placements {
-                let index = self.pattern_index(&placement.pattern)?;
-                visit(
-                    &self.patterns[index],
-                    placement.start,
-                    placement.track,
-                    placement.muted,
-                )?;
+                let pattern = &self.patterns[self.pattern_index(&placement.pattern)?];
+                visit(pattern, placement.span(pattern)?)?;
             }
         }
         Ok(())
@@ -467,8 +682,7 @@ impl Sequence {
     fn pattern_notes(
         &self,
         pattern: &Pattern,
-        start: u32,
-        track: u32,
+        span: PlayedSpan,
         swung: bool,
         visit: &mut impl FnMut(ScheduledNote<'_>) -> Result<(), String>,
     ) -> Result<(), String> {
@@ -478,11 +692,22 @@ impl Sequence {
             } else {
                 0
             };
+            let local = note.start + delay;
+            if span.trim && (note.start < span.offset || local >= span.offset + span.length) {
+                continue;
+            }
+            let start = span.start + local - span.offset;
+            let length = if span.trim {
+                note.length.min(span.end() - start)
+            } else {
+                note.length
+            };
             visit(ScheduledNote {
                 note,
-                start: start + note.start + delay,
-                length: note.length,
-                track,
+                start,
+                length,
+                track: span.track,
+                clip_end: span.end(),
             })?;
         }
         Ok(())
@@ -495,11 +720,11 @@ impl Sequence {
         mut visit: impl FnMut(ScheduledNote<'_>) -> Result<(), String>,
     ) -> Result<(), String> {
         if let Some(pattern) = pattern {
-            return self.pattern_notes(pattern, 0, 0, swung, &mut visit);
+            return self.pattern_notes(pattern, PlayedSpan::whole(pattern), swung, &mut visit);
         }
-        self.visit_patterns(|pattern, start, track, muted| {
-            if !muted {
-                self.pattern_notes(pattern, start, track, swung, &mut visit)?;
+        self.visit_patterns(|pattern, span| {
+            if !span.muted {
+                self.pattern_notes(pattern, span, swung, &mut visit)?;
             }
             Ok(())
         })
@@ -515,8 +740,8 @@ impl Sequence {
     pub(super) fn stem_groups(&self) -> Result<StemGroups, String> {
         let mut voices = std::collections::BTreeSet::new();
         let mut tracks = std::collections::BTreeSet::new();
-        self.visit_patterns(|pattern, _, track, _| {
-            tracks.insert(track);
+        self.visit_patterns(|pattern, span| {
+            tracks.insert(span.track);
             voices.extend(pattern.notes.iter().map(|note| note.voice));
             Ok(())
         })?;
@@ -534,6 +759,13 @@ impl Sequence {
     fn validate(&self, rate: u32) -> Result<u32, String> {
         if !(10.0..=522.0).contains(&self.bpm) || !(0.0..=1.0).contains(&self.swing) {
             return Err("tempo must be 10 to 522 BPM and swing must be 0 to 1".into());
+        }
+        if self.clock.get().is_none() {
+            let clock = Clock::new(self.bpm, &self.tempo_points)?;
+            let _ = self.clock.set(clock);
+        }
+        for instrument in self.instruments.values() {
+            instrument.validate()?;
         }
         if self.patterns.len() > SEQUENCE_MAX_PATTERNS
             || self.placements.len() > SEQUENCE_MAX_PLACEMENTS
@@ -604,11 +836,8 @@ impl Sequence {
             }
         }
         let mut end = 0;
-        self.visit_patterns(|pattern, start_tick, _, _| {
-            let last_tick = start_tick
-                .checked_add(pattern.ticks())
-                .ok_or("pattern placement tick range overflows")?;
-            let last = self.sample(last_tick, rate);
+        self.visit_patterns(|_, span| {
+            let last = self.sample(span.end(), rate);
             if last > AUDIO_MAX_END {
                 return Err(format!(
                     "pattern sequence exceeds {AUDIO_MAX_END} sample frames"
@@ -620,8 +849,7 @@ impl Sequence {
         let mut events = 0;
         let mut work = 0;
         self.visit_notes(|event| {
-            let start = self.sample(event.start, rate);
-            let stop = self.sample(event.start + event.length, rate).min(end);
+            let (start, stop, _) = self.event_span(&event, end, rate);
             events += 1;
             work += u64::from(stop.saturating_sub(start));
             if events > SEQUENCE_MAX_EXPANDED_EVENTS || work > SEQUENCE_MAX_EVENT_FRAMES {
@@ -634,8 +862,29 @@ impl Sequence {
         Ok(end)
     }
 
+    fn event_span(
+        &self,
+        event: &ScheduledNote<'_>,
+        sequence_end: u32,
+        rate: u32,
+    ) -> (u32, u32, u32) {
+        let start = self.sample(event.start, rate);
+        let gate = self.sample(event.start + event.length, rate);
+        let stop = match self.instruments.get(&event.note.voice) {
+            Some(Instrument::Sample { source }) => {
+                let clip = self.sample(event.clip_end, rate);
+                source.end(start, gate, clip, event.note.key, rate)
+            }
+            Some(Instrument::Synth { .. }) => gate.min(self.sample(event.clip_end, rate)),
+            None => gate,
+        }
+        .min(sequence_end);
+        (start, stop, gate)
+    }
+
     pub(super) fn mixer(
         &self,
+        pool: &WavePool,
         rate: u32,
         from: u32,
         to: u32,
@@ -647,17 +896,24 @@ impl Sequence {
             if !includes(event.note.voice, event.track) {
                 return Ok(());
             }
-            let start = self.sample(event.start, rate);
-            let gate_end = self.sample(event.start + event.length, rate);
-            let end = gate_end.min(sequence_end);
+            let (start, end, gate) = self.event_span(&event, sequence_end, rate);
             if start < end && start < to && end > from {
-                events.push(Event::new(start, end, gate_end, event.note, rate));
+                let sound = self
+                    .instruments
+                    .get(&event.note.voice)
+                    .map(|instrument| instrument.sound(pool, event.note.key, rate))
+                    .transpose()?
+                    .unwrap_or(Sound::BuiltIn);
+                events.push(Event::new(start, end, gate, event.note, rate, sound));
             }
             Ok(())
         })?;
         Ok(PatternMixer::new(events))
     }
 }
+
+#[cfg(test)]
+mod tests_beats;
 
 #[cfg(test)]
 mod tests {

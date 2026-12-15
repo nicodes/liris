@@ -1,4 +1,5 @@
 pub(crate) mod beat_export;
+pub(crate) mod instruments;
 pub(crate) mod midi_import;
 pub(crate) mod mixer;
 pub(crate) mod recording;
@@ -40,6 +41,13 @@ pub(super) const VERBS: &[&str] = &[
     "set-clip",
     "remove-clip",
     "set-tempo",
+    "set-tempo-map",
+    "read-beat-clock",
+    "read-beat-instruments",
+    "set-beat-sample",
+    "set-beat-synth",
+    "set-beat-sample-controls",
+    "reset-beat-instrument",
     "add-pattern",
     "set-pattern",
     "remove-pattern",
@@ -539,6 +547,8 @@ pub(super) fn sequence_command(verb: &str) -> Option<SequenceCommand> {
             ("start", "tick", required),
             ("track", "integer-0-through-15", false),
             ("muted", "true|false", false),
+            ("offset", "source-tick", false),
+            ("length", "positive-ticks", false),
         ]
     };
     let (positions, options, syntax, example, requires_option): (
@@ -556,6 +566,13 @@ pub(super) fn sequence_command(verb: &str) -> Option<SequenceCommand> {
             ],
             "[--bpm N] [--swing N]",
             "--bpm 108 --swing 0.25",
+            true,
+        ),
+        "set-tempo-map" => (
+            &[],
+            vec![("points", "json-array", true)],
+            "--points JSON",
+            r#"--points '[{"tick":96,"bpm":60},{"tick":192,"bpm":180}]'"#,
             true,
         ),
         "add-pattern" => (
@@ -591,14 +608,17 @@ pub(super) fn sequence_command(verb: &str) -> Option<SequenceCommand> {
         "place-pattern" => (
             &["id"],
             placement_opts(true).to_vec(),
-            "ID --pattern PATTERN --start TICK [--track N] [--muted BOOL]",
+            "ID --pattern PATTERN --start TICK [--track N] [--muted BOOL] [--offset TICK] [--length TICKS]",
             "opening --pattern intro --start 0",
             false,
         ),
         "set-placement" => (
             &["id"],
-            placement_opts(false).to_vec(),
-            "ID [--pattern PATTERN] [--start TICK] [--track N] [--muted BOOL]",
+            placement_opts(false)
+                .into_iter()
+                .chain([("full-length", "true|false", false)])
+                .collect(),
+            "ID [--pattern PATTERN] [--start TICK] [--track N] [--muted BOOL] [--offset TICK] [--length TICKS | --full-length true]",
             "opening --muted true",
             true,
         ),
@@ -655,12 +675,18 @@ impl SequenceCommand {
         for pair in flags.chunks_exact(2) {
             let flag = pair[0].strip_prefix("--").unwrap_or_default();
             let raw = pair[1].as_str();
-            if !self.options.iter().any(|&(option, _, _)| option == flag)
-                || edit.get(flag).is_some()
+            let key = if flag == "full-length" {
+                "full_length"
+            } else {
+                flag
+            };
+            if !self.options.iter().any(|&(option, _, _)| option == flag) || edit.get(key).is_some()
             {
                 return Err(format!("Unknown or duplicate option {}", pair[0]));
             }
-            edit[flag] = match flag {
+            edit[key] = match flag {
+                "points" => serde_json::from_str(raw)
+                    .map_err(|_| "--points requires a JSON array of tick and bpm pairs")?,
                 "bpm" | "swing" | "velocity" | "pan" => {
                     let value = raw
                         .parse::<f64>()
@@ -669,13 +695,13 @@ impl SequenceCommand {
                         .ok_or_else(|| format!("--{flag} requires a finite number"))?;
                     json!(value)
                 }
-                "bars" | "start" | "length" | "key" | "track" | "at" => json!(
+                "bars" | "start" | "length" | "key" | "track" | "at" | "offset" => json!(
                     raw.parse::<u32>()
                         .map_err(|_| format!("--{flag} requires a nonnegative integer"))?
                 ),
-                "muted" => json!(
+                "muted" | "full-length" => json!(
                     raw.parse::<bool>()
-                        .map_err(|_| "--muted requires true or false")?
+                        .map_err(|_| format!("--{flag} requires true or false"))?
                 ),
                 _ => json!(raw),
             };
@@ -692,7 +718,7 @@ impl SequenceCommand {
 pub(super) fn sequence_help() -> Value {
     json!({
         "state":"audio.sequence",
-        "operations":["set_tempo","add_pattern","set_pattern","remove_pattern","add_note","set_note","remove_note","place_pattern","set_placement","split_placement","remove_placement"],
+        "operations":["set_tempo","set_tempo_map","set_beat_synth","set_beat_sample_controls","reset_beat_instrument","add_pattern","set_pattern","remove_pattern","add_note","set_note","remove_note","place_pattern","set_placement","split_placement","remove_placement"],
         "ticks_per_quarter":liris::SEQUENCE_TICKS_PER_QUARTER,
         "ticks_per_bar":liris::SEQUENCE_TICKS_PER_BAR,
         "defaults":{"sample_rate":48000,"bpm":120,"swing":0,"bars":1,"length":24,"key":60,"velocity":0.78,"pan":0,"track":0,"muted":false},
@@ -709,7 +735,14 @@ pub(super) fn sequence_help() -> Value {
         },
         "work_budget":"Counts nonzero-velocity notes in unmuted placements or in the auditioned pattern. Sums their rendered lengths in sample frames, including overlaps.",
         "voices":["kick","snare","hat","bass","keys"],
-        "pitch":"Kick, snare, and hat use fixed drum timbres. Bass and keys use MIDI key to set pitch.",
+        "tempo_map":"Stepped song tempo changes use ascending absolute ticks. Set BPM before the first point with set-tempo. Replace the points with set-tempo-map and clear them with []. Linear or curved tempo is outside this workflow.",
+        "maximum_tempo_points":liris::TEMPO_MAX_POINTS,
+        "placement_trim":"Offset and length are in source pattern ticks. Trimming omits notes starting before the left edge and ends all notes at the right edge. Set --full-length true to restore the remaining pattern length.",
+        "pitch":"The built-in kick, snare and hat have fixed pitch. Built-in bass and keys, local samples and custom synths follow the note key.",
+        "instruments":{"slots":["kick","snare","hat","bass","keys"],"maximum_sample_input_bytes":liris::BEAT_SAMPLE_MAX_BYTES,
+            "samples":"Attach up to 10 seconds of local mono/stereo WAV, AIFF or FLAC at 44.1/48 kHz. Source is embedded. Gate ends at note-off or the clip edge. One-shot runs to the sample end or clip edge. Both are pitched from the root key.",
+            "synth":"Set sine, triangle, saw or square with gain, attack and release. All voices share playlist mixer and stem routing.",
+            "midi":"MIDI stores written pitches and stepped tempo. It cannot encode embedded samples, custom oscillator sounds, gain envelopes or one-shot tails."},
         "swing":"Pattern-local ticks at 24 modulo 48 delay by round(8 × swing) ticks. Swing can carry the end of a note past a placement boundary, up to the end of the arrangement.",
         "split_take":"split-placement cuts a recorded phrase at an absolute tick into two editable patterns. A note crossing the split ends on the left and retriggers on the right.",
         "bounce":"Without placements, bounce auditions the first pattern. With placements, bounce mixes all unmuted placements plus sample clips, retaining the duration of muted placements.",

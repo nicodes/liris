@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 412d84f254ec1154a2525397559bdd8509aaec8356129f24db34b96b967113e2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0df8f614eab6fada551efd8aec32951f0192274abbbd9ec4fae4bdd8808e4311 -->
 
 # Liris
 
@@ -487,6 +487,32 @@ liris canvas export-proof reflow.json spread.pdf --layout spreads
 The imported manuscript stays editable across two linked frames. The PDF shows the full spread. Review the warnings before using `--allow-loss true` for a conversion. For an existing project use `place-idml` with its current revision.
 
 The IDML subset covers uniform page sizes, facing pages, simple parent artwork, basic paragraph styles, text threads, rectangles and ellipses. A manuscript has one style. Font substitution and omitted artwork appear in the report. Other editors can rename stories or supply default styles. Linked media, broken frame threads and binary INDD files are unsupported.
+
+## Reuse artwork with Canvas components
+
+Open **Projects → Components** in Canvas. Choose a top-level group or shape and name its first variant. To make a second variant, prepare artwork with matching layer types and group structure. Place a linked instance on the artboard or in an existing layout frame.
+
+Here the two instances start with the same fill. The east pass switches to the night variant and keeps its gold stroke. Changing the day source updates only the west pass. Detach it to edit the current appearance independently.
+
+```sh
+liris canvas new tickets.json --width 580 --height 224
+liris draw create tickets.json rectangle sea --x 24 --y 20 --width 140 --height 48 --fill '#236671'
+liris draw create tickets.json rectangle dusk --x 24 --y 94 --width 140 --height 48 --fill '#65538e'
+liris canvas create-component tickets.json pass sea --name 'Ferry pass' --variant day --variant-name Day
+liris canvas add-component-variant tickets.json pass night dusk --name Night
+liris canvas place-component tickets.json pass east --x 206 --y 60 --variant day
+liris canvas place-component tickets.json pass west --x 372 --y 60 --variant day
+liris canvas set-component-override tickets.json east sea --stroke '#dda538'
+liris canvas set-component-instance tickets.json east --variant night
+liris canvas read-components tickets.json --instance east
+liris draw set tickets.json sea --fill '#347252'
+liris canvas detach-component-instance tickets.json west
+liris draw render tickets.json tickets.png
+```
+
+Use `read-components` to see source values, local overrides and effective values. The role ID comes from the first source, so it stays the same across variants. Apply local text, fill, stroke, visibility or opacity with `set-component-override`. Clear one field with `clear-component-override` and `--field`, or omit the field to inherit everything for that role. In Studio, **Review** lets you inspect saved changes before restoring a local draft to the same target.
+
+Keep the project file for editable links. SVG and raster exports preserve the current appearance. Use static vector shapes, point text or embedded raster artwork. A project can hold 32 definitions, 12 variants per definition, 64 roles per definition and 96 instances, subject to the total layer limit.
 
 ## Link artboards and preview a prototype
 
@@ -1467,6 +1493,23 @@ Stems cover the same sample range as the stereo bounce. Start is inclusive and e
 
 Line up all files at the same start. Muted sources contribute silence. Stems include gain, pan and fades. Use the default `32f` to preserve headroom when recombining. Integer stems at 16 or 24 bits round and clip independently. Each WAV can be up to 32 MiB, all WAVs together up to 128 MiB and the compressed ZIP up to 64 MiB. Shorten the range to export longer projects in parts. Use `-` for binary MIDI or ZIP on standard output.
 
+### Change tempo and instrument sounds
+
+In **Audio → Beats**, choose **Tempo map** to add stepped changes at song ticks. The original BPM applies up to the first point. Give each point a unique tick. In the CLI, list the points in increasing order. Pass `--points '[]'` to clear them. Use `read-beat-clock` to convert a tick to a sample frame at the project rate.
+
+**Instruments** lets you give each voice its own sound. This example reuses the previous mix as a pitched sample. A gate stops playback at note-off. A one-shot can play through note-off. Both stop at the end of the placed pattern.
+
+```sh
+liris audio set-tempo-map groove.json --points '[{"tick":192,"bpm":90},{"tick":384,"bpm":134}]'
+liris audio read-beat-clock groove.json --tick 384
+liris audio set-beat-synth groove.json bass --waveform triangle --gain 0.45 --attack-ms 4 --release-ms 24
+liris audio set-beat-sample groove.json keys groove.wav --name 'Loop slice' --root-key 64 --playback gate
+liris audio read-beat-instruments groove.json
+liris audio bounce groove.json variations.wav --bit-depth 32f
+```
+
+Choose sine, triangle, saw or square for the oscillator. Load a local WAV, AIFF or FLAC file of up to 4 MiB and ten seconds at 44.1 or 48 kHz. The project embeds the sample. Use `set-beat-sample-controls` to retune it or change playback without the original file. MIDI carries note timing, pitches and stepped tempo. Export WAV or stems to share the sounds.
+
 ### Open and add MIDI files
 
 Preview the song exported above, open it as a new project and add a second file two bars in. Use `-` for a MIDI source on standard input.
@@ -2437,6 +2480,26 @@ liris docs export-slides trails.json - --format pdf --slides 1,3 --no-text-layer
 Use the same slide numbers and ranges as GIF export. Hidden slides stay out unless you pass `--include-hidden`. PDF text is searchable by default. Use `--no-text-layer` for outlines. Visible text remains readable.
 
 For notes and handouts, use `--paper letter|legal|a4|a3`, `--orientation portrait|landscape` and `--no-frame` to adjust printed pages. The default is portrait Letter with frames. Handouts accept `--per-page` values of 1, 2, 3, 4, 6 or 9 and default to 6.
+
+### Review a PDF in Docs
+
+Open **PDF pages** to import a local PDF. Select a search result and save its location or highlight it. Click the preview to place a note. You can rotate pages by quarter turns, reorder them or remove a page. Undo restores a removed page with its annotations and saved locations.
+
+The slide PDF above has two pages. The first page has the stable ID `page-3`. Read your own file to find its IDs. Search results give both original and displayed rectangles. For annotations, use the original bounds in points from the top left of the unrotated crop. Page positions and hit numbers start at one.
+
+```sh
+liris docs import-pdf passage.json trails.pdf
+liris docs read-pdf passage.json
+liris docs search-pdf passage.json 'Island trails'
+liris docs save-pdf-location passage.json opening --query 'Island trails' --hit 1
+liris docs set-pdf-annotation passage.json check --page page-3 --kind highlight --bounds 76.8,208.08,572.38,281.04 --text 'Confirm the route'
+liris docs move-pdf-page passage.json page-3 --to 2 --if-revision 2
+liris docs rotate-pdf-page passage.json page-3 --degrees 90 --if-revision 3
+liris docs read-pdf passage.json --page page-3
+liris docs export-pdf passage.json route-review.pdf --if-revision 4
+```
+
+The exported PDF contains retained pages, text notes and highlights. Saved search locations stay in the project. Replacing an existing PDF requires `--replace true`. Use static PDFs up to 8 MiB with classic cross-reference tables. Search depends on the text encoding. The preview can omit complex graphics. Scans need a text layer for search. Encrypted files, forms, active actions and incremental saves are outside this workflow.
 
 ### Export a PowerPoint presentation
 

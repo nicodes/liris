@@ -158,7 +158,8 @@ impl Change {
     pub(super) fn affects_frames(&self) -> bool {
         matches!(
             self,
-            Self::SetFrame(_)
+            Self::Component { .. }
+                | Self::SetFrame(_)
                 | Self::ClearFrame { .. }
                 | Self::SetFrameItem(_)
                 | Self::ClearFrameItem { .. }

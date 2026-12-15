@@ -423,7 +423,7 @@ impl Document {
         self.reorder_leaves(&roots)
     }
 
-    fn reorder_leaves(&mut self, roots: &[String]) -> Result<(), String> {
+    pub(super) fn reorder_leaves(&mut self, roots: &[String]) -> Result<(), String> {
         let hierarchy = Hierarchy::new(self)?;
         let mut order = Vec::new();
         for root in roots {

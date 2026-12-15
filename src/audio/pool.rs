@@ -101,6 +101,18 @@ impl WavePool {
                     referenced.insert(clip.asset.clone(), wave.clone());
                 }
             }
+            if let Some(sequence) = &audio.sequence {
+                for sample in sequence.sample_sources() {
+                    let wave = self
+                        .0
+                        .get(&sample.asset)
+                        .ok_or("missing WAV asset for beat sample")?;
+                    sample.validate_asset(wave)?;
+                    referenced
+                        .entry(sample.asset.clone())
+                        .or_insert_with(|| wave.clone());
+                }
+            }
         }
         Ok(Self(referenced))
     }

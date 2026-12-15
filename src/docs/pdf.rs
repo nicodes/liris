@@ -1,0 +1,731 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+mod exchange;
+mod pages;
+mod parse;
+mod text;
+
+pub const PDF_IMPORT_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const PDF_MAX_PAGES: usize = 256;
+pub const PDF_MAX_ANNOTATIONS: usize = 512;
+pub const PDF_MAX_LOCATIONS: usize = 128;
+pub const PDF_MAX_QUERY_BYTES: usize = 256;
+pub const PDF_MAX_NOTE_BYTES: usize = 4096;
+const MAX_ASSET_BYTES: usize = 16 * 1024 * 1024;
+const MAX_EXPORT_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(transparent)]
+struct PdfBox([f64; 4]);
+
+impl PdfBox {
+    fn checked([x0, y0, x1, y1]: [f64; 4]) -> Result<Self, String> {
+        if ![x0, y0, x1, y1]
+            .into_iter()
+            .all(|value| value.abs() <= 100_000.0)
+            || !(0.0001..=20_000.0).contains(&(x1 - x0))
+            || !(0.0001..=20_000.0).contains(&(y1 - y0))
+        {
+            return Err(
+                "PDF bounds require finite positive dimensions of at most 20,000 points".into(),
+            );
+        }
+        Ok(Self([x0, y0, x1, y1]))
+    }
+
+    fn width(self) -> f64 {
+        self.0[2] - self.0[0]
+    }
+    fn height(self) -> f64 {
+        self.0[3] - self.0[1]
+    }
+
+    fn intersection(self, other: Self) -> Result<Self, String> {
+        let [x0, y0, x1, y1] = self.0;
+        let [a0, b0, a1, b1] = other.0;
+        Self::checked([x0.max(a0), y0.max(b0), x1.min(a1), y1.min(b1)])
+    }
+
+    fn source_bounds(self, pdf: Self) -> Self {
+        let [x0, y0, x1, y1] = pdf.0;
+        Self([
+            x0 - self.0[0],
+            self.0[3] - y1,
+            x1 - self.0[0],
+            self.0[3] - y0,
+        ])
+    }
+
+    fn pdf_bounds(self, local: Self) -> Self {
+        let [x0, y0, x1, y1] = local.0;
+        Self([
+            self.0[0] + x0,
+            self.0[3] - y1,
+            self.0[0] + x1,
+            self.0[3] - y0,
+        ])
+    }
+
+    fn local(self) -> Self {
+        Self([0.0, 0.0, self.width(), self.height()])
+    }
+
+    fn verify_within(self, crop: Self) -> Result<(), String> {
+        Self::checked(self.0)?;
+        let [x0, y0, x1, y1] = self.0;
+        if x0 < -1e-6 || y0 < -1e-6 || x1 > crop.width() + 1e-6 || y1 > crop.height() + 1e-6 {
+            return Err("PDF location is outside the unrotated page crop".into());
+        }
+        Ok(())
+    }
+
+    fn transformed(self, m: [f64; 6]) -> Self {
+        let [a, b, c, d, e, f] = m;
+        let [x0, y0, x1, y1] = self.0;
+        let mut result = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for (x, y) in [(x0, y0), (x0, y1), (x1, y0), (x1, y1)] {
+            let x_new = a * x + c * y + e;
+            let y_new = b * x + d * y + f;
+            result = [
+                result[0].min(x_new),
+                result[1].min(y_new),
+                result[2].max(x_new),
+                result[3].max(y_new),
+            ];
+        }
+        Self(result)
+    }
+}
+
+fn display(crop: PdfBox, rotation: i32) -> [f64; 6] {
+    let (w, h) = (crop.width(), crop.height());
+    match rotation {
+        90 => [0.0, 1.0, -1.0, 0.0, h, 0.0],
+        180 => [-1.0, 0.0, 0.0, -1.0, w, h],
+        270 => [0.0, -1.0, 1.0, 0.0, 0.0, w],
+        _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PdfKind {
+    Note,
+    Highlight,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PdfAnnotation {
+    id: String,
+    page: usize,
+    kind: PdfKind,
+    bounds: PdfBox,
+    text: String,
+}
+
+impl PdfAnnotation {
+    fn validate(&self, crop: PdfBox) -> Result<(), String> {
+        if !valid_id(&self.id) || !valid_text(&self.text, PDF_MAX_NOTE_BYTES) {
+            return Err("invalid PDF annotation ID or text".into());
+        }
+        self.bounds.verify_within(crop)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PdfLocation {
+    id: String,
+    page: usize,
+    query: String,
+    bounds: PdfBox,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PageEdit {
+    id: usize,
+    rotation: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Pdf {
+    asset: String,
+    pages: Vec<PageEdit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    annotations: Vec<PdfAnnotation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    locations: Vec<PdfLocation>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum PdfEdit {
+    MovePage {
+        page: String,
+        to: usize,
+    },
+    RotatePage {
+        page: String,
+        degrees: i32,
+    },
+    RemovePage {
+        page: String,
+    },
+    SetAnnotation {
+        id: String,
+        page: String,
+        annotation: PdfKind,
+        bounds: [f64; 4],
+        #[serde(default)]
+        text: String,
+    },
+    RemoveAnnotation {
+        id: String,
+    },
+    SaveLocation {
+        id: String,
+        query: String,
+        #[serde(default)]
+        page: Option<String>,
+        hit: usize,
+    },
+    RemoveLocation {
+        id: String,
+    },
+}
+
+fn valid_id(value: &str) -> bool {
+    value.len() <= 80 && crate::valid_layer_id(value)
+}
+
+fn valid_text(value: &str, limit: usize) -> bool {
+    value.len() <= limit
+        && value
+            .chars()
+            .all(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
+}
+
+fn check_query(query: &str) -> Result<(), String> {
+    if query.trim().is_empty() || !valid_text(query, PDF_MAX_QUERY_BYTES) {
+        return Err(format!(
+            "provide a nonempty PDF search of up to {PDF_MAX_QUERY_BYTES} bytes"
+        ));
+    }
+    Ok(())
+}
+
+fn page_id(id: usize) -> String {
+    format!("page-{id}")
+}
+
+#[derive(Debug)]
+pub(crate) struct Source {
+    id: String,
+    file: parse::File,
+    pages: Vec<pages::Page>,
+}
+
+impl Source {
+    fn read(bytes: Vec<u8>) -> Result<Self, String> {
+        let id = format!("{:x}", Sha256::digest(&bytes));
+        let file = parse::File::read(Arc::from(bytes))?;
+        let pages = pages::collect(&file)?;
+        Ok(Self { id, file, pages })
+    }
+
+    fn page(&self, id: usize) -> Result<&pages::Page, String> {
+        self.pages
+            .iter()
+            .find(|page| page.object == id)
+            .ok_or_else(|| format!("unknown source PDF page {id}"))
+    }
+
+    fn preview(&self, id: usize) -> Result<text::PageView, String> {
+        text::interpret(&self.file, self.page(id)?)
+    }
+}
+
+/// A checked offline PDF source ready to attach to a native project.
+pub struct PdfInput(Arc<Source>);
+
+impl PdfInput {
+    pub(crate) fn from_base64(encoded: &str) -> Result<Self, String> {
+        if encoded.len() > base64::encoded_len(PDF_IMPORT_MAX_BYTES, true).unwrap() {
+            return Err("encoded PDF exceeds the import limit".into());
+        }
+        Self::read(
+            STANDARD
+                .decode(encoded)
+                .map_err(|_| "invalid PDF base64 input")?,
+        )
+    }
+
+    pub fn read(bytes: Vec<u8>) -> Result<Self, String> {
+        Source::read(bytes).map(Arc::new).map(Self)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PdfPool(BTreeMap<String, Arc<Source>>);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PdfRecord {
+    id: String,
+    data: String,
+}
+
+impl Serialize for PdfPool {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Record<'a> {
+            id: &'a str,
+            data: String,
+        }
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for (id, source) in &self.0 {
+            seq.serialize_element(&Record {
+                id,
+                data: STANDARD.encode(&source.file.bytes),
+            })?;
+        }
+        seq.end()
+    }
+}
+
+impl PdfPool {
+    pub(crate) fn from_records(records: Vec<PdfRecord>) -> Result<Self, String> {
+        let mut result = Self::default();
+        let mut total = 0;
+        for record in records {
+            if record.data.len() > base64::encoded_len(PDF_IMPORT_MAX_BYTES, true).unwrap() {
+                return Err("encoded PDF asset exceeds the import limit".into());
+            }
+            let data = STANDARD
+                .decode(record.data)
+                .map_err(|_| "invalid PDF asset encoding")?;
+            total += data.len();
+            if data.len() > PDF_IMPORT_MAX_BYTES || total > MAX_ASSET_BYTES {
+                return Err("embedded PDFs exceed the asset budget".into());
+            }
+            let source = Source::read(data)?;
+            if record.id != source.id || result.0.insert(record.id, Arc::new(source)).is_some() {
+                return Err("invalid or duplicate PDF asset digest".into());
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn referenced_by(&self, pdf: Option<&Pdf>) -> Result<Self, String> {
+        let Some(pdf) = pdf else {
+            return Ok(Self::default());
+        };
+        let asset = self
+            .0
+            .get(&pdf.asset)
+            .ok_or("PDF source asset is missing")?;
+        pdf.validate(asset)?;
+        Ok(Self(BTreeMap::from([(
+            pdf.asset.clone(),
+            Arc::clone(asset),
+        )])))
+    }
+
+    pub(crate) fn merge(&mut self, other: &Self) {
+        for (id, source) in &other.0 {
+            self.0
+                .entry(id.clone())
+                .or_insert_with(|| Arc::clone(source));
+        }
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub(crate) fn within_limits(&self) -> bool {
+        self.0
+            .values()
+            .map(|source| source.file.bytes.len())
+            .sum::<usize>()
+            <= MAX_ASSET_BYTES
+    }
+    pub(crate) fn field_bytes(&self) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
+        br#","pdf_assets":[]"#.len() + self.0.len() - 1
+            + self
+                .0
+                .iter()
+                .map(|(id, source)| {
+                    br#"{"id":"","data":""}"#.len()
+                        + id.len()
+                        + base64::encoded_len(source.file.bytes.len(), true).unwrap()
+                })
+                .sum::<usize>()
+    }
+}
+
+impl Pdf {
+    fn validate(&self, source: &Source) -> Result<(), String> {
+        if self.pages.is_empty()
+            || self.pages.len() > PDF_MAX_PAGES
+            || self.annotations.len() > PDF_MAX_ANNOTATIONS
+            || self.locations.len() > PDF_MAX_LOCATIONS
+        {
+            return Err("PDF edit state exceeds its limits".into());
+        }
+        let mut pages = BTreeSet::new();
+        for edit in &self.pages {
+            source.page(edit.id)?;
+            if !pages.insert(edit.id) || !matches!(edit.rotation, 0 | 90 | 180 | 270) {
+                return Err("duplicate PDF page or invalid quarter-turn rotation".into());
+            }
+        }
+        let mut ids = BTreeSet::new();
+        for item in &self.annotations {
+            if !pages.contains(&item.page) || !ids.insert(&item.id) {
+                return Err("duplicate PDF annotation or annotation on an absent page".into());
+            }
+            item.validate(source.page(item.page)?.crop)?;
+        }
+        ids.clear();
+        for item in &self.locations {
+            if !pages.contains(&item.page) || !valid_id(&item.id) || !ids.insert(&item.id) {
+                return Err("duplicate or invalid PDF search location".into());
+            }
+            check_query(&item.query)?;
+            item.bounds.verify_within(source.page(item.page)?.crop)?;
+        }
+        Ok(())
+    }
+
+    fn position(&self, id: &str) -> Result<usize, String> {
+        self.pages
+            .iter()
+            .position(|page| page_id(page.id) == id)
+            .ok_or_else(|| format!("unknown PDF page {id:?}"))
+    }
+
+    fn apply(&mut self, source: &Source, edit: PdfEdit) -> Result<(), String> {
+        match edit {
+            PdfEdit::MovePage { page, to } => {
+                let from = self.position(&page)?;
+                if !(1..=self.pages.len()).contains(&to) {
+                    return Err("PDF target page position is out of range".into());
+                }
+                let item = self.pages.remove(from);
+                self.pages.insert(to - 1, item);
+            }
+            PdfEdit::RotatePage { page, degrees } => {
+                let index = self.position(&page)?;
+                if degrees % 90 != 0 {
+                    return Err("PDF rotation must be a multiple of 90 degrees".into());
+                }
+                self.pages[index].rotation =
+                    (self.pages[index].rotation + degrees.rem_euclid(360)).rem_euclid(360);
+            }
+            PdfEdit::RemovePage { page } => {
+                let index = self.position(&page)?;
+                if self.pages.len() == 1 {
+                    return Err("the PDF needs at least one page".into());
+                }
+                let page = self.pages.remove(index).id;
+                self.annotations.retain(|item| item.page != page);
+                self.locations.retain(|item| item.page != page);
+            }
+            PdfEdit::SetAnnotation {
+                id,
+                page,
+                annotation,
+                bounds,
+                text,
+            } => {
+                let page = self.pages[self.position(&page)?].id;
+                let item = PdfAnnotation {
+                    id,
+                    page,
+                    kind: annotation,
+                    bounds: PdfBox::checked(bounds)?,
+                    text,
+                };
+                item.validate(source.page(page)?.crop)?;
+                if let Some(existing) = self
+                    .annotations
+                    .iter_mut()
+                    .find(|existing| existing.id == item.id)
+                {
+                    *existing = item;
+                } else {
+                    self.annotations.push(item);
+                }
+            }
+            PdfEdit::RemoveAnnotation { id } => {
+                remove(&mut self.annotations, &id, |entry| &entry.id)?
+            }
+            PdfEdit::SaveLocation {
+                id,
+                query,
+                page,
+                hit,
+            } => {
+                check_query(&query)?;
+                let results = self.search(source, &query, page.as_deref())?;
+                let result = hit
+                    .checked_sub(1)
+                    .and_then(|index| results.hits.get(index))
+                    .ok_or("PDF search hit number is out of range")?;
+                let item = PdfLocation {
+                    id,
+                    page: result.page,
+                    query,
+                    bounds: result.bounds,
+                };
+                if let Some(existing) = self
+                    .locations
+                    .iter_mut()
+                    .find(|existing| existing.id == item.id)
+                {
+                    *existing = item;
+                } else {
+                    self.locations.push(item);
+                }
+            }
+            PdfEdit::RemoveLocation { id } => remove(&mut self.locations, &id, |entry| &entry.id)?,
+        }
+        self.validate(source)
+    }
+
+    fn page_view(&self, source: &Source, position: usize) -> Result<Value, String> {
+        let edit = &self.pages[position];
+        let page = source.page(edit.id)?;
+        let matrix = display(page.crop, edit.rotation);
+        let bounds = page.crop.local().transformed(matrix);
+        let mut info = json!({"id":page_id(edit.id),"position":position+1,"rotation":edit.rotation,
+            "media_box":page.media,"crop_box":page.crop,"source_width":page.crop.width(),
+            "source_height":page.crop.height(),"width":bounds.width(),"height":bounds.height(),
+            "source_to_display":matrix});
+        info["annotations"] = self
+            .annotations
+            .iter()
+            .filter(|item| item.page == edit.id)
+            .map(|item| {
+                json!({"id":item.id,"kind":item.kind,"text":item.text,"bounds":item.bounds,
+                "display_bounds":item.bounds.transformed(matrix)})
+            })
+            .collect();
+        Ok(info)
+    }
+
+    fn search(&self, source: &Source, query: &str, page: Option<&str>) -> Result<Search, String> {
+        check_query(query)?;
+        let selected = page.map(|id| self.position(id)).transpose()?;
+        let mut result = Search {
+            hits: Vec::new(),
+            incomplete: Vec::new(),
+        };
+        let mut decoded = 0;
+        for (index, edit) in self.pages.iter().enumerate() {
+            if selected.is_some_and(|only| index != only) {
+                continue;
+            }
+            let page = source.page(edit.id)?;
+            if decoded >= 64 * 1024 * 1024 {
+                return Err(
+                    "PDF search exceeds its decoded content budget; search one page at a time"
+                        .into(),
+                );
+            }
+            match source.preview(edit.id) {
+                Ok(view) => {
+                    decoded += view.decoded_bytes;
+                    if !view.warnings.is_empty() {
+                        result
+                            .incomplete
+                            .push(json!({"page":page_id(edit.id), "warnings":view.warnings}));
+                    }
+                    for (bounds, snippet) in text::find(&view, query) {
+                        result.hits.push(Hit {
+                            page: edit.id,
+                            number: index + 1,
+                            bounds,
+                            display_bounds: bounds.transformed(display(page.crop, edit.rotation)),
+                            snippet,
+                        });
+                        if result.hits.len() == 4096 {
+                            return Err("PDF search exceeds 4,096 hits; use a narrower query or single page".into());
+                        }
+                    }
+                }
+                Err(reason) => result
+                    .incomplete
+                    .push(json!({"page":page_id(edit.id),"warnings":[reason]})),
+            }
+        }
+        Ok(result)
+    }
+}
+
+fn remove<T>(items: &mut Vec<T>, id: &str, key: impl Fn(&T) -> &str) -> Result<(), String> {
+    let index = items
+        .iter()
+        .position(|item| key(item) == id)
+        .ok_or_else(|| format!("unknown PDF item {id:?}"))?;
+    items.remove(index);
+    Ok(())
+}
+
+struct Hit {
+    page: usize,
+    number: usize,
+    bounds: PdfBox,
+    display_bounds: PdfBox,
+    snippet: String,
+}
+struct Search {
+    hits: Vec<Hit>,
+    incomplete: Vec<Value>,
+}
+
+impl crate::Document {
+    pub fn from_pdf(input: PdfInput) -> Result<Self, String> {
+        let mut document = Self::new_docs()?;
+        document.attach_pdf(input, false)?;
+        Ok(document)
+    }
+
+    pub(crate) fn attach_pdf(
+        &mut self,
+        PdfInput(source): PdfInput,
+        replace: bool,
+    ) -> Result<(), String> {
+        if self.pdf.is_some() && !replace {
+            return Err("project already has a PDF; choose explicit replacement".into());
+        }
+        let pdf = Pdf {
+            asset: source.id.clone(),
+            pages: source
+                .pages
+                .iter()
+                .map(|page| PageEdit {
+                    id: page.object,
+                    rotation: page.rotation,
+                })
+                .collect(),
+            annotations: source
+                .pages
+                .iter()
+                .flat_map(|page| page.annotations.iter().cloned())
+                .collect(),
+            locations: Vec::new(),
+        };
+        pdf.validate(&source)?;
+        self.pdf_assets = PdfPool(BTreeMap::from([(source.id.clone(), source)]));
+        self.pdf = Some(Arc::new(pdf));
+        Ok(())
+    }
+
+    pub(crate) fn edit_pdf(&mut self, edit: PdfEdit) -> Result<(), String> {
+        let pdf = self.pdf.as_mut().ok_or("project has no PDF")?;
+        let source = self
+            .pdf_assets
+            .0
+            .get(&pdf.asset)
+            .ok_or("PDF source asset is missing")?;
+        Arc::make_mut(pdf).apply(source, edit)
+    }
+
+    fn pdf_work(&self) -> Result<(&Pdf, &Source), String> {
+        let pdf = self.pdf.as_deref().ok_or("project has no PDF")?;
+        let source = self
+            .pdf_assets
+            .0
+            .get(&pdf.asset)
+            .ok_or("PDF source asset is missing")?;
+        Ok((pdf, source))
+    }
+
+    pub fn read_pdf(&self, page: Option<&str>) -> Result<Value, String> {
+        let (pdf, source) = self.pdf_work()?;
+        let pages = (0..pdf.pages.len())
+            .map(|index| pdf.page_view(source, index))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut locations = Vec::new();
+        for location in &pdf.locations {
+            let id = page_id(location.page);
+            let position = pdf.position(&id)?;
+            let crop = source.page(location.page)?.crop;
+            locations.push(json!({"id":location.id,"page":id,"position":position+1,
+                "query":location.query,"bounds":location.bounds,
+                "display_bounds":location.bounds.transformed(display(crop,pdf.pages[position].rotation))}));
+        }
+        let mut result = json!({"unit":"pt","coordinate_space":"unrotated_crop_top_left_y_down",
+            "pages":pages,"locations":locations});
+        if let Some(page) = page {
+            let position = pdf.position(page)?;
+            let mut selected = pdf.page_view(source, position)?;
+            let id = pdf.pages[position].id;
+            match source.preview(id) {
+                Ok(view) => {
+                    selected["text"] = json!(view.text());
+                    selected["warnings"] = json!(view.warnings);
+                }
+                Err(reason) => {
+                    selected["warnings"] = json!([reason]);
+                }
+            }
+            result["selected"] = selected;
+        }
+        Ok(result)
+    }
+
+    pub fn search_pdf(&self, query: &str, page: Option<&str>) -> Result<Value, String> {
+        let (pdf, source) = self.pdf_work()?;
+        let result = pdf.search(source, query, page)?;
+        let hits = result.hits.iter().enumerate().map(|(index, hit)| json!({
+            "hit":index+1,"page":page_id(hit.page),"position":hit.number,"bounds":hit.bounds,
+            "display_bounds":hit.display_bounds,"snippet":hit.snippet
+        })).collect::<Vec<_>>();
+        Ok(
+            json!({"query":query,"unit":"pt","coordinate_space":"unrotated_crop_top_left_y_down",
+            "hits":hits,"incomplete_pages":result.incomplete}),
+        )
+    }
+
+    pub fn preview_pdf(&self, page: &str) -> Result<String, String> {
+        let (pdf, source) = self.pdf_work()?;
+        let edit = &pdf.pages[pdf.position(page)?];
+        let original = source.page(edit.id)?;
+        let matrix = display(original.crop, edit.rotation);
+        let output = original.crop.local().transformed(matrix);
+        source
+            .preview(edit.id)?
+            .svg(original.crop, matrix, output.width(), output.height())
+    }
+
+    pub fn export_pdf_document(&self) -> Result<Vec<u8>, String> {
+        let (pdf, source) = self.pdf_work()?;
+        exchange::write(pdf, source)
+    }
+}
+
+#[cfg(test)]
+mod tests;

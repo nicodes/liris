@@ -112,7 +112,7 @@ impl<'a> Render<'a> {
                 if !allowed(channel) {
                     continue;
                 }
-                let notes = sequence.mixer(rate, from, end, |voice, lane| {
+                let notes = sequence.mixer(&document.audio_assets, rate, from, end, |voice, lane| {
                     lane == track && !matches!(solo_source, Some(StemSource::Voice(selected)) if voice != selected)
                 })?;
                 if !notes.is_empty() {

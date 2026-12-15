@@ -1,3 +1,4 @@
+pub(crate) mod component_cli;
 pub(crate) mod idml;
 pub(crate) mod publication;
 pub(crate) mod stories;
@@ -69,6 +70,12 @@ pub(super) const VERBS: &[&str] = &[
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"add_board","id":"cover","name":"Front cover","x":192,"y":0,"width":320.5,"height":200.25},{"op":"reorder_board","id":"cover","index":0}]"#;
 
 pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    if snapshot.document.has_canvas_components() {
+        eprintln!(
+            "{}",
+            json!({"warning":"SVG includes current component artwork without native links or variants"})
+        );
+    }
     let (target, board) = match args {
         [target] => (target, None),
         [target, flag, board] if flag == "--board" => (target, Some(board)),

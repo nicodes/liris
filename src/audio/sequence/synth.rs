@@ -3,7 +3,7 @@
 
 use std::f64::consts::{FRAC_PI_4, TAU};
 
-use super::{Note, Voice};
+use super::{Note, Sound, Voice, instrument};
 
 pub(super) struct Event {
     start: u32,
@@ -14,10 +14,18 @@ pub(super) struct Event {
     pan: [f64; 2],
     sample_period: f64,
     seed: u64,
+    sound: Sound,
 }
 
 impl Event {
-    pub(super) fn new(start: u32, end: u32, gate_end: u32, note: &Note, rate: u32) -> Self {
+    pub(super) fn new(
+        start: u32,
+        end: u32,
+        gate_end: u32,
+        note: &Note,
+        rate: u32,
+        sound: Sound,
+    ) -> Self {
         let (right, left) = match note.pan {
             -1.0 => (0.0, 1.0),
             1.0 => (1.0, 0.0),
@@ -29,16 +37,38 @@ impl Event {
         Self {
             start,
             end,
-            duration: gate_end - start,
+            duration: if matches!(sound, Sound::BuiltIn) {
+                gate_end - start
+            } else {
+                end - start
+            },
             voice: note.voice,
             pitch: 440.0 * 2.0_f64.powf((f64::from(note.key) - 69.0) / 12.0),
             pan: [left * note.velocity, right * note.velocity],
             sample_period: f64::from(rate).recip(),
             seed,
+            sound,
         }
     }
 
-    fn sample(&self, index: u32) -> f64 {
+    fn sample(&self, index: u32) -> [f64; 2] {
+        match &self.sound {
+            Sound::BuiltIn => [self.built_in(index); 2],
+            Sound::Synth(config) => {
+                let elapsed = f64::from(index) * self.sample_period;
+                let remaining = f64::from(self.duration - index - 1) * self.sample_period;
+                [config.sample(
+                    elapsed * self.pitch,
+                    self.pitch * self.sample_period,
+                    elapsed,
+                    remaining,
+                ); 2]
+            }
+            Sound::Sample { wave, step } => instrument::sample(wave, f64::from(index) * step),
+        }
+    }
+
+    fn built_in(&self, index: u32) -> f64 {
         let t = f64::from(index) * self.sample_period;
         let remaining = f64::from(self.duration - index - 1) * self.sample_period;
         let wave = |cycles: f64| (cycles * TAU).sin();
@@ -129,8 +159,8 @@ impl PatternMixer {
             let destination = &mut frames[(start - block) as usize..(end - block) as usize];
             for (index, output) in destination.iter_mut().enumerate() {
                 let value = event.sample(start - event.start + index as u32);
-                output[0] += value * event.pan[0];
-                output[1] += value * event.pan[1];
+                output[0] += value[0] * event.pan[0];
+                output[1] += value[1] * event.pan[1];
             }
         }
     }

@@ -4,9 +4,8 @@ use std::io::{BufRead, BufReader, Read};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Audio, Document, Note, Pattern, Placement, SEQUENCE_MAX_BARS, SEQUENCE_TICKS_PER_BAR,
-    SEQUENCE_TICKS_PER_QUARTER, Sequence, TRACKS, midi_import::parser::capture_notes,
-    valid_layer_id,
+    Audio, Clock, Document, Note, Pattern, Placement, SEQUENCE_MAX_BARS, SEQUENCE_TICKS_PER_BAR,
+    Sequence, TRACKS, TempoPoint, midi_import::parser::capture_notes, valid_layer_id,
 };
 use crate::audio::{AUDIO_MAX_END, RECORDING_MAX_SECONDS};
 
@@ -111,7 +110,7 @@ pub struct MidiRecording {
     pattern: Pattern,
     placement: Placement,
     warnings: Vec<&'static str>,
-    clock: (u32, f64),
+    clock: (u32, f64, Vec<TempoPoint>),
 }
 
 impl MidiRecording {
@@ -132,6 +131,13 @@ impl Document {
         })
     }
 
+    fn recording_tempo_points(&self) -> &[TempoPoint] {
+        self.audio
+            .as_ref()
+            .and_then(|audio| audio.sequence.as_ref())
+            .map_or(&[], |sequence| sequence.tempo_points.as_slice())
+    }
+
     pub(crate) fn prepare_midi_take(
         &self,
         id: &str,
@@ -146,10 +152,17 @@ impl Document {
             );
         }
         let (rate, bpm) = self.recording_clock();
+        let points = self.recording_tempo_points();
+        let clock = Clock::new(bpm, points)?;
+        let start_tick = clock.tick(start, rate);
         let tick = |frame: u32| {
-            (f64::from(frame) * bpm * f64::from(SEQUENCE_TICKS_PER_QUARTER)
-                / (f64::from(rate) * 60.0))
-                .round() as u32
+            if points.is_empty() {
+                clock.tick(frame, rate)
+            } else {
+                clock
+                    .tick(start.saturating_add(frame), rate)
+                    .saturating_sub(start_tick)
+            }
         };
         let stop = tick(capture.stop).max(1);
         if capture.stop > rate * RECORDING_MAX_SECONDS
@@ -191,20 +204,23 @@ impl Document {
             placement: Placement {
                 id: id.into(),
                 pattern: id.into(),
-                start: tick(start),
+                start: start_tick,
                 track,
                 muted: false,
+                offset: 0,
+                length: None,
             },
             warnings,
-            clock: (rate, bpm),
+            clock: (rate, bpm, points.to_vec()),
         })
     }
 
     pub(crate) fn apply_midi_take(&mut self, take: MidiRecording) -> Result<(), String> {
         let clock = self.recording_clock();
-        if clock != take.clock {
+        if clock != (take.clock.0, take.clock.1) || self.recording_tempo_points() != take.clock.2 {
             return Err(
-                "MIDI recording requires the same project sample rate and tempo as capture".into(),
+                "MIDI recording requires the same project sample rate and tempo map as capture"
+                    .into(),
             );
         }
         let (rate, _) = clock;
@@ -224,6 +240,8 @@ impl Document {
                 start: 0,
                 track: 0,
                 muted: false,
+                offset: 0,
+                length: None,
             });
         }
         sequence.patterns.push(take.pattern);
@@ -236,9 +254,18 @@ impl Document {
     pub fn preview_midi_take(&self, capture: MidiCapture) -> Result<Vec<u8>, String> {
         let (rate, bpm) = self.recording_clock();
         let mut audition = Document::new(1920, 1080)?;
+        audition.audio_assets = self.audio_assets.clone();
         audition.audio = Some(Audio::new(rate));
+        let instruments = self
+            .audio
+            .as_ref()
+            .and_then(|audio| audio.sequence.as_ref())
+            .map(|sequence| sequence.instruments.clone())
+            .unwrap_or_default();
         audition.audio.as_mut().expect("audio session").sequence = Some(Sequence {
             bpm,
+            tempo_points: self.recording_tempo_points().to_vec(),
+            instruments,
             ..Default::default()
         });
         let take = audition.prepare_midi_take("preview-take", capture, 0, 0)?;
@@ -251,6 +278,9 @@ impl Sequence {
     pub(super) fn split_take(&mut self, id: &str, new_id: String, at: u32) -> Result<(), String> {
         let index = self.placement_index(id)?;
         let placement = &self.placements[index];
+        if placement.offset > 0 || placement.length.is_some() {
+            return Err("reset the MIDI take trim before splitting it".into());
+        }
         let pattern_index = self.pattern_index(&placement.pattern)?;
         let pattern = &self.patterns[pattern_index];
         let total = pattern

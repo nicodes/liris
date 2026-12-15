@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, HashSet};
 use serde::Serialize;
 
 use super::{
-    Audio, Document, Note, Pattern, Placement, SEQUENCE_MAX_BARS, SEQUENCE_MAX_NOTES,
-    SEQUENCE_MAX_PATTERNS, SEQUENCE_TICKS_PER_BAR, SEQUENCE_TICKS_PER_QUARTER, TRACKS, Voice,
-    valid_layer_id,
+    Audio, Clock, Document, Note, Pattern, Placement, SEQUENCE_MAX_BARS, SEQUENCE_MAX_NOTES,
+    SEQUENCE_MAX_PATTERNS, SEQUENCE_TICKS_PER_BAR, SEQUENCE_TICKS_PER_QUARTER, TRACKS, TempoPoint,
+    Voice, valid_layer_id,
 };
 
 pub(super) mod parser;
@@ -29,6 +29,7 @@ pub struct MidiImportSummary {
     pub format: u16,
     pub ppq: u16,
     pub bpm: f64,
+    pub tempo_points: usize,
     pub notes: usize,
     pub groups: usize,
     pub patterns: usize,
@@ -56,6 +57,7 @@ struct ImportedPattern {
 /// Prepared SMF input, including preview metadata and normalized editable notes.
 pub struct MidiImport {
     summary: MidiImportSummary,
+    tempo_points: Vec<TempoPoint>,
     patterns: Vec<ImportedPattern>,
 }
 
@@ -162,11 +164,36 @@ impl MidiImport {
         if unaligned {
             warnings.push("A long note required an off-bar overlapping pattern to preserve its uninterrupted gate.");
         }
+        let mut tempos = BTreeMap::new();
+        let mut collapsed = false;
+        for (tick, period) in parsed.tempos {
+            let tick = to_native_tick(tick, parsed.ppq)?;
+            let tempo = (60_000_000.0 / f64::from(period)).min(522.0);
+            collapsed |= tempos.insert(tick, tempo).is_some();
+        }
+        if collapsed {
+            warnings
+                .push("Multiple tempo changes rounded to the same native tick; the last survived.");
+        }
+        let bpm = tempos
+            .remove(&0)
+            .expect("MIDI parser supplies the initial tempo");
+        let mut previous = bpm;
+        let tempo_points = tempos
+            .into_iter()
+            .filter_map(|(tick, bpm)| {
+                let changed = previous != bpm;
+                previous = bpm;
+                changed.then_some(TempoPoint { tick, bpm })
+            })
+            .collect::<Vec<_>>();
+        Clock::new(bpm, &tempo_points)?;
         Ok(Self {
             summary: MidiImportSummary {
                 format: parsed.format,
                 ppq: parsed.ppq,
-                bpm: parsed.bpm,
+                bpm,
+                tempo_points: tempo_points.len(),
                 notes,
                 groups: summaries.len(),
                 patterns: patterns.len(),
@@ -174,6 +201,7 @@ impl MidiImport {
                 group_summaries: summaries,
                 warnings,
             },
+            tempo_points,
             patterns,
         })
     }
@@ -235,6 +263,18 @@ impl Document {
         sequence.end.take();
         if existing.is_none() {
             sequence.bpm = import.summary.bpm;
+            sequence.tempo_points = import
+                .tempo_points
+                .into_iter()
+                .map(|point| {
+                    let tick = point
+                        .tick
+                        .checked_add(start)
+                        .ok_or("MIDI tempo point exceeds the song tick range")?;
+                    Ok(TempoPoint { tick, ..point })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            sequence.clock.take();
         }
         let imported_ids = (0..import.patterns.len())
             .map(|index| {
@@ -258,6 +298,8 @@ impl Document {
                 track: 0,
                 start: 0,
                 muted: false,
+                offset: 0,
+                length: None,
             });
         }
         for (index, pattern) in import.patterns.into_iter().enumerate() {
@@ -282,6 +324,8 @@ impl Document {
                 track: pattern.track,
                 start: position,
                 muted: false,
+                offset: 0,
+                length: None,
             });
         }
         sequence.end(sample_rate)?;
@@ -438,7 +482,7 @@ mod tests {
             smf(0,96,&[b"\x81\x80\x80\x80\x00\x90\x3c\x40"]),
             smf(0,96,&[b"\x00\x90\x3c\x80\x00\xff\x2f\x00"]),
             smf(0,96,&[b"\x00\x90\x3c\x40\x00\xff\x58\x04\x03\x02\x18\x08\x00\xff\x2f\x00"]),
-            smf(0,96,&[b"\x00\xff\x51\x03\x07\xa1\x20\x00\x90\x3c\x40\x10\xff\x51\x03\x06\x1a\x80\x00\xff\x2f\x00"]),
+            smf(0,96,&[b"\x00\xff\x51\x03\x07\xa1\x20\x00\x90\x3c\x40\x00\xff\x51\x03\x06\x1a\x80\x00\xff\x2f\x00"]),
         ] {
             assert!(MidiImport::new(&file,MidiSplitMode::Track).is_err());
         }

@@ -9,7 +9,7 @@ const DEFAULT_TEMPO: u32 = 500_000;
 pub(super) struct Parsed {
     pub(super) format: u16,
     pub(super) ppq: u16,
-    pub(super) bpm: f64,
+    pub(super) tempos: BTreeMap<u32, u32>,
     pub(super) names: Vec<String>,
     pub(super) notes: Vec<RawNote>,
     pub(super) warnings: Vec<&'static str>,
@@ -82,12 +82,11 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed, String> {
     if !file.0.is_empty() {
         return Err("unexpected trailing data after MIDI tracks".into());
     }
-    let tempo = score.tempo.get(&0).copied().unwrap_or(DEFAULT_TEMPO);
-    if score.tempo.values().any(|&value| value != tempo) {
-        return Err("MIDI tempo changes are unsupported".into());
-    }
-    let bpm = 60_000_000.0 / f64::from(tempo);
-    if !(10.0..=522.005).contains(&bpm) {
+    score.tempo.entry(0).or_insert(DEFAULT_TEMPO);
+    if score.tempo.values().any(|&value| {
+        let bpm = 60_000_000.0 / f64::from(value);
+        !(10.0..=522.005).contains(&bpm)
+    }) {
         return Err("MIDI tempo must be between 10 and 522 BPM".into());
     }
     let mut warnings = Vec::new();
@@ -101,7 +100,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed, String> {
     Ok(Parsed {
         format,
         ppq,
-        bpm: bpm.min(522.0),
+        tempos: score.tempo,
         names: score.names,
         notes,
         warnings,

@@ -29,6 +29,12 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
     if !layout.text_wrap.is_empty() {
         warnings.insert("Publication text wrap rules are omitted. Text will reflow around the unchanged frame rectangles without artwork exclusions.".into());
     }
+    if document.has_canvas_components() {
+        warnings.insert(
+            "Canvas component definitions, variant links, and linked group artwork are omitted."
+                .into(),
+        );
+    }
     if layout
         .pages
         .iter()

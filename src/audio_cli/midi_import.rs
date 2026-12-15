@@ -86,9 +86,9 @@ pub(crate) fn help() -> Value {
         "default_split":"track",
         "split_modes":["track","channel","single"],
         "ticks_per_quarter":liris::SEQUENCE_TICKS_PER_QUARTER,
-        "scope":"Imports Standard MIDI type 0 or 1 with PPQ timing and constant tempo into editable patterns. Preview reports the source tempo, note count, split groups, pattern count and warnings. Tempo changes and SMPTE timing are unsupported. Some controller, pitch bend and system-exclusive messages are ignored with warnings.",
-        "placement":"Places patterns in a single edit. The ID prefixes the new pattern and placement IDs. Existing sequencer tempo and swing are preserved. An unplaced first pattern keeps playing at tick zero.",
-        "preview_fields":["format","ppq","bpm","notes","groups","patterns","duration_ticks","group_summaries","warnings"],
+        "scope":"Imports Standard MIDI type 0 or 1 with PPQ timing and bounded stepped tempo into editable patterns. Preview reports the initial tempo, tempo point count, note count, split groups, pattern count and warnings. SMPTE timing is unsupported. Some controller, pitch bend and system-exclusive messages are ignored with warnings.",
+        "placement":"Places patterns in a single edit. The ID prefixes the new pattern and placement IDs. Existing sequencer tempo points and swing are preserved. Imported tempo points apply only when there is no existing sequencer. An unplaced first pattern keeps playing at tick zero.",
+        "preview_fields":["format","ppq","bpm","tempo_points","notes","groups","patterns","duration_ticks","group_summaries","warnings"],
         "routes":{
             "import":"POST /import-midi[?split=track|channel|single]",
             "place":"POST [PROJECT_PREFIX]/place-midi?id=ID&revision=N&start=TICK[&split=track|channel|single]",

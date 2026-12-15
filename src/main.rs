@@ -6,6 +6,7 @@ mod fonts_cli;
 mod jpeg_cli;
 mod material_cli;
 mod material_sbs_cli;
+mod pdf_cli;
 mod photo;
 mod sculpt_cli;
 mod sketch_cli;
@@ -231,6 +232,11 @@ fn stroke_style_help() -> Value {
 }
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if workspace == Workspace::Docs
+        && let Some(value) = pdf_cli::describe(verb)
+    {
+        return Ok(value);
+    }
     if workspace == Workspace::Canvas
         && let Some(description) = canvas::publication::describe(verb)
     {
@@ -238,6 +244,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if !workspace.verbs().contains(&verb) {
         return Err(workspace.unknown_verb(verb));
+    }
+    if workspace == Workspace::Audio
+        && let Some(description) = audio::instruments::describe(verb)
+    {
+        return Ok(description);
     }
     if workspace == Workspace::Sculpt
         && let Some(description) = sketch_cli::describe(verb)
@@ -3131,6 +3142,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "set_clip",
                 "remove_clip",
                 "set_tempo",
+                "set_tempo_map",
+                "set_beat_synth",
+                "set_beat_sample_controls",
+                "reset_beat_instrument",
                 "add_pattern",
                 "set_pattern",
                 "remove_pattern",
@@ -3445,6 +3460,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Docs {
         help["slides"] = docs_cli::slide_help();
+        help["pdf"] = pdf_cli::help();
         help["slide_export"] = docs_cli::slide_export_help();
         help["slide_render"] = docs_cli::slide_render_help();
         help["slide_import"] = docs_cli::slide_import_help();
@@ -4411,6 +4427,9 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Canvas && fonts_cli::VERBS.contains(&input[0].as_str()) {
         return fonts_cli::run(&input[0], &input[1..]);
     }
+    if workspace == Workspace::Docs && pdf_cli::VERBS.contains(&input[0].as_str()) {
+        return pdf_cli::run(&input[0], &input[1..]);
+    }
     if workspace == Workspace::Audio && input[0] == "midi-info" {
         return audio::midi_import::info(&input[1..]).map(Some);
     }
@@ -4431,6 +4450,9 @@ fn run() -> Result<Option<Value>> {
     }
     let op = input.remove(0);
     let project = ProjectFile::new(input.remove(0));
+    if workspace == Workspace::Audio && audio::instruments::VERBS.contains(&op.as_str()) {
+        return audio::instruments::run(&op, &project, &input);
+    }
     if workspace == Workspace::Sculpt && material_cli::VERBS.contains(&op.as_str()) {
         return material_cli::run(&op, &project, &input);
     }

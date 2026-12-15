@@ -512,6 +512,7 @@ name = "liris"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "flate2",
  "gif",
  "harfrust",
  "http-body-util",

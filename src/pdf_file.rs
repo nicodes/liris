@@ -28,6 +28,12 @@ impl File {
         writeln!(self.out, "{contents}\nendobj")
     }
 
+    pub(crate) fn raw_object(&mut self, id: usize, contents: &[u8]) -> io::Result<()> {
+        self.begin(id)?;
+        self.out.write_all(contents)?;
+        self.out.write_all(b"\nendobj\n")
+    }
+
     fn begin(&mut self, id: usize) -> io::Result<()> {
         self.offsets[id] = self.out.bytes.len();
         writeln!(self.out, "{id} 0 obj")

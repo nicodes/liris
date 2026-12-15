@@ -12106,3 +12106,189 @@ fn studio_canvas_table_only_overflow_guards_the_print_proof() {
         ""
     );
 }
+
+#[test]
+fn beats_two_studio_upload_and_batch_share_revision_and_instrument_state() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let asset = support::pulse_wav(1, 48_000);
+    let upload = |revision, playback| {
+        studio.raw(
+        &format!(
+            "POST /beat-sample?revision={revision}&voice=keys&name=Pulse&root_key=60&playback={playback} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/octet-stream\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, asset.len()
+        ),
+        &asset,
+    )
+    };
+    assert!(upload(0, "invalid").status >= 400);
+    let fresh = upload(0, "gate");
+    assert_eq!(fresh.status, 200, "{}", fresh.json());
+    assert_eq!(fresh.json()["revision"], 1);
+    assert_eq!(upload(0, "gate").status, 409);
+    let changed = studio.post("/apply", json!({"revision":1,"changes":[
+        {"op":"set_tempo_map","points":[{"tick":96,"bpm":60}]},
+        {"op":"set_beat_sample_controls","voice":"keys","options":{"name":"Pulse","root_key":61,"playback":"one-shot"}},
+        {"op":"add_pattern","id":"p"},
+        {"op":"add_note","pattern":"p","id":"note","start":96,"length":24,"voice":"keys","key":61}
+    ]}));
+    assert_eq!(changed.status, 200, "{}", changed.json());
+    let state = studio.get("/state").json();
+    assert_eq!(
+        state["audio"]["beat_clock"]["sections"][1]["frame"],
+        24_000.0
+    );
+    assert_eq!(
+        state["audio"]["sequence"]["instruments"]["keys"]["source"]["root_key"],
+        61
+    );
+    assert_eq!(studio.get("/bounce.wav?revision=1").status, 409);
+    let mix = studio.get("/bounce.wav?revision=2&bit_depth=32f&start=23999&end=24012");
+    assert_eq!(mix.status, 200);
+    assert_eq!(&mix.body[..4], b"RIFF");
+    assert_eq!(studio.post("/undo", json!({"revision":2})).status, 200);
+    let restored = studio.get("/state").json();
+    assert!(restored["audio"]["sequence"]["tempo_points"].is_null());
+    assert_eq!(
+        restored["audio"]["sequence"]["instruments"]["keys"]["source"]["root_key"],
+        60
+    );
+}
+
+#[path = "support/pdf.rs"]
+mod pdf_fixture;
+
+#[test]
+fn studio_docs_pdf_guards_search_geometry_annotations_and_download() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/pdf-editor.js").assert_status(200);
+    let data = STANDARD.encode(pdf_fixture::two_pages());
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"import_pdf","data":data}]}),
+        )
+        .assert_status(200);
+    let read = studio.get("/pdf-pages?revision=1&page=page-4").json();
+    assert_eq!(read["selected"]["text"], "Glacier field notes");
+    assert!(studio.get("/state").json().get("pdf_assets").is_none());
+    let search = studio
+        .get("/pdf-search?revision=1&query=Glacier+field")
+        .json();
+    assert_eq!(search["hits"][0]["page"], "page-4");
+    let bounds = search["hits"][0]["bounds"].clone();
+    let svg = studio.get("/pdf-page.svg?revision=1&page=page-4");
+    svg.assert_status(200);
+    assert!(svg.text().contains("viewBox=\"0 0 612 792\""));
+    let annotation = json!({"op":"edit_pdf","edit":{"kind":"set_annotation","id":"glacier",
+        "page":"page-4","annotation":"highlight","bounds":bounds,"text":"Verify"}});
+    studio
+        .post("/apply", json!({"revision":0,"changes":[annotation]}))
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[annotation,
+                {"op":"edit_pdf","edit":{"kind":"rotate_page","page":"page-4","degrees":90}},
+                {"op":"edit_pdf","edit":{"kind":"move_page","page":"page-4","to":2}}
+            ]}),
+        )
+        .assert_status(200);
+    studio
+        .get("/pdf-search?revision=1&query=glacier")
+        .assert_status(409);
+    studio.get("/pdf-export.pdf").assert_status(400);
+    let read = studio.get("/pdf-pages?revision=2&page=page-4").json();
+    assert_eq!(read["selected"]["annotations"][0]["bounds"], bounds);
+    assert_ne!(read["selected"]["annotations"][0]["display_bounds"], bounds);
+    assert_eq!(read["selected"]["position"], 2);
+    let exported = studio.get("/pdf-export.pdf?revision=2");
+    exported.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args(["docs", "export-pdf", "main.json", "-", "--if-revision", "2"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(exported.body, cli.stdout);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    let read = studio.get("/pdf-pages?revision=3&page=page-4").json();
+    assert_eq!(read["selected"]["annotations"], json!([]));
+    assert_eq!(read["selected"]["position"], 1);
+}
+
+#[test]
+fn studio_canvas_components_share_atomic_variant_and_local_override_edits() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let component = |edit| json!({"op":"component","edit":edit});
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"sun","kind":"rectangle","x":1,"y":1,"width":10,"height":8,"fill":"#286372"},
+        {"op":"create","id":"moon","kind":"rectangle","x":1,"y":12,"width":10,"height":8,"fill":"#5c6389"},
+        component(json!({"action":"create","id":"signal","root":"sun","name":"Signal","variant":"day"})),
+        component(json!({"action":"add_variant","id":"signal","variant":"night","root":"moon","name":"Night"})),
+        component(json!({"action":"place","id":"signal-a","component":"signal","x":30,"y":3})),
+        component(json!({"action":"place","id":"signal-b","component":"signal","x":44,"y":3})),
+    ]})).assert_status(200);
+    let shown = studio.get("/state").json();
+    let role = shown["components"]["instances"][0]["roles"][0].clone();
+    assert_eq!(role["role"], "sun");
+    let node = role["node"].as_str().unwrap();
+    let wrapped = component(
+        json!({"action":"set_override","id":"signal-a","role":"sun","fields":{"fill":"#7f281a"}}),
+    );
+    studio
+        .post("/apply", json!({"revision":0,"changes":[wrapped]}))
+        .assert_status(409);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[wrapped]}))
+        .assert_status(200);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                component(json!({"action":"set_instance","id":"signal-a","variant":"night"})),
+                {"op":"set","id":"sun","fill":"#e39b64"},
+            ]}),
+        )
+        .assert_status(200);
+    let switched = studio.get("/state").json();
+    let a = &switched["components"]["instances"][0];
+    let b = &switched["components"]["instances"][1];
+    assert_eq!(a["roles"][0]["node"], node);
+    assert_eq!(a["roles"][0]["source_values"]["fill"], "#5c6389");
+    assert_eq!(a["roles"][0]["effective_values"]["fill"], "#7f281a");
+    assert_eq!(b["roles"][0]["effective_values"]["fill"], "#e39b64");
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[{"op":"set","id":node,"visible":false}]}),
+        )
+        .assert_status(422);
+    assert_eq!(studio.get("/state").json()["revision"], 3);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":3,"changes":[component(json!({"action":"detach","id":"signal-a"}))]}),
+        )
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["components"]["instances"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    studio
+        .post("/undo", json!({"revision":4}))
+        .assert_status(200);
+    let restored = studio.get("/state").json();
+    assert_eq!(restored["components"]["instances"][0], *a);
+}

@@ -200,6 +200,7 @@ pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
         .chain(super::stories::COMMANDS)
         .chain(super::idml::COMMANDS)
         .chain(super::tables::COMMANDS)
+        .chain(super::component_cli::COMMANDS)
         .map(|command| command.verb)
 }
 
@@ -209,6 +210,7 @@ fn command(verb: &str) -> Option<&'static Command> {
         .chain(super::stories::COMMANDS)
         .chain(super::idml::COMMANDS)
         .chain(super::tables::COMMANDS)
+        .chain(super::component_cli::COMMANDS)
         .find(|command| command.verb == verb)
 }
 
@@ -260,7 +262,8 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "publication":help(),
         "stories":super::stories::help(),
         "idml":super::idml::help(),
-        "tables":super::tables::help()
+        "tables":super::tables::help(),
+        "components":super::component_cli::help()
     }))
 }
 
@@ -305,6 +308,12 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
     }
     if super::tables::COMMANDS.iter().any(|item| item.verb == verb) {
         return super::tables::run(project, command, positionals, options, revision);
+    }
+    if super::component_cli::COMMANDS
+        .iter()
+        .any(|item| item.verb == verb)
+    {
+        return super::component_cli::run(project, command, positionals, options, revision);
     }
     if super::stories::COMMANDS
         .iter()

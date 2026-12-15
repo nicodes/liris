@@ -570,6 +570,10 @@ impl Document {
     }
 
     /// Returns whether native editability depends on embedded Smart Object contents.
+    pub(crate) fn is_smart_layer(&self, id: &str) -> bool {
+        self.smart_layer(id).is_ok()
+    }
+
     pub fn has_smart_objects(&self) -> bool {
         self.layers.iter().any(|layer| {
             layer
