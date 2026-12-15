@@ -71,6 +71,7 @@ impl Document {
         format: PhotoshopFormat,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<u8>, String> {
+        self.require_flattenable_export()?;
         write::document(self, format, &mut cancelled)
     }
 }

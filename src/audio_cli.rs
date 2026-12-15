@@ -1,5 +1,6 @@
 pub(crate) mod beat_export;
 pub(crate) mod midi_import;
+pub(crate) mod mixer;
 pub(crate) mod recording;
 
 use std::{
@@ -25,6 +26,13 @@ pub(super) const VERBS: &[&str] = &[
     "midi-info",
     "place",
     "inspect",
+    "read-mixer",
+    "set-mix-track",
+    "save-tracks",
+    "add-track",
+    "set-track",
+    "remove-track",
+    "move-to-track",
     "move-clip",
     "trim-clip",
     "split-clip",

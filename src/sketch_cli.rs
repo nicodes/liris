@@ -20,6 +20,62 @@ struct Command {
 
 fn command(verb: &str) -> Option<Command> {
     let (positions, options, action, behavior, example): (_, _, _, _, _) = match verb {
+        "set-measurement" => (
+            &["id"][..],
+            &[("spec", GEOMETRY, true)][..],
+            Some("set_measurement"),
+            "Create or replace an associative measured annotation.",
+            r#"span --spec '{"layer":"drawing","kind":"horizontal","from":{"entity":"body","feature":"top-left"},"to":{"entity":"body","feature":"top-right"},"offset":10}'"#,
+        ),
+        "set-block" => (
+            &["id"][..],
+            &[("spec", GEOMETRY, true)][..],
+            Some("set_block"),
+            "Create or replace a named block referencing editable source primitives.",
+            r#"bore --spec '{"name":"Mounting bore","base":[0,0],"members":["template-hole"]}'"#,
+        ),
+        "set-block-instance" => (
+            &["id"][..],
+            &[("spec", GEOMETRY, true)][..],
+            Some("set_block_instance"),
+            "Place a live block instance with a uniform scale and counterclockwise angle in degrees.",
+            r#"right --spec '{"block":"bore","layer":"drawing","at":[72,8],"rotation":0,"scale":1}'"#,
+        ),
+        "set-hatch" => (
+            &["id"][..],
+            &[("spec", GEOMETRY, true)][..],
+            Some("set_hatch"),
+            "Create or replace a section hatch clipped to a rectangle or circle with optional circular cutouts.",
+            r#"section --spec '{"layer":"drawing","boundary":"body","cutouts":[{"instance":"right","member":"template-hole"}],"spacing":3,"angle":45}'"#,
+        ),
+        "set-sketch-plot" => (
+            &[][..],
+            &[("spec", GEOMETRY, true)][..],
+            Some("set_plot"),
+            "Save the paper, margin, title and exact drawing scale denominator.",
+            r#"--spec '{"paper":"a4","landscape":true,"scale":2,"margin_mm":10,"title":"Mounting bracket"}'"#,
+        ),
+        "remove-sketch-detail" => (
+            &["kind", "id"][..],
+            &[][..],
+            Some("remove_detail"),
+            "Remove a measurement, block definition, instance or hatch.",
+            "measurement span",
+        ),
+        "read-sketch-plot" => (
+            &[][..],
+            &[][..],
+            None,
+            "Inspect saved sheet size and exact model placement, or report a fit error.",
+            "",
+        ),
+        "plot-sketch" => (
+            &["output"][..],
+            &[("format", "svg|pdf", false)][..],
+            None,
+            "Write a single physical-size SVG or vector PDF from the saved sheet.",
+            "bracket.pdf --if-revision 7",
+        ),
         "new-sketch" => (
             &[][..],
             OPTIONAL_UNIT,
@@ -140,7 +196,7 @@ fn command(verb: &str) -> Option<Command> {
 
 pub(super) fn help() -> Value {
     json!({
-        "workflow":["new-sketch","add-sketch-layer","add-dimension","add-sketch-entity","snap-sketch","set-dimension","read-sketch","export-sketch"],
+        "workflow":["new-sketch","add-sketch-layer","add-dimension","add-sketch-entity","snap-sketch","set-dimension","read-sketch","export-sketch","set-measurement","set-sketch-plot","read-sketch-plot","plot-sketch"],
         "units":["mm","cm","in"],
         "geometry_coordinates":"Positive x runs right and positive y runs up. Enter numeric literals in the current sketch unit. Stored dimensions, resolved geometry and the SVG viewBox use millimetres.",
         "constraints":"Dimensions and object snaps direct changes from a named value or source entity to its dependents. This solver supports explicit dependencies. Freeform, simultaneous and nonlinear constraints are outside its scope.",
@@ -153,15 +209,25 @@ pub(super) fn help() -> Value {
         ],
         "features":{"line":["start","end","midpoint"],"rectangle":["bottom-left","bottom-right","top-left","top-right","center","north","south","east","west"],"circle":["center","north","south","east","west"]},
         "limits":{"layers":64,"driving_dimensions":256,"entities":512,"maximum_absolute_coordinate_mm":100000000,"minimum_length_mm":0.000001},
+        "details":{
+            "measurement":["horizontal","vertical","aligned"],
+            "blocks":"Definitions reference existing lines, rectangles or circles. Use a hidden layer for source templates to keep drawings clean. Instances follow source geometry and apply translation, uniform scaling and rotation.",
+            "hatches":"Parallel lines clip to a rectangle or circle, with optional circular cutouts. Outline references are entity IDs or {instance,member}. Spacing uses the current sketch unit.",
+            "plot":"A4, A3 and Letter. SVG uses physical millimetres and PDF uses physical points. Scale is a saved denominator (2 for 1:2). If the drawing exceeds the sheet margins, fitting fails rather than changing scale.",
+            "limits":{"measurements":128,"blocks":64,"instances":128,"block_members":64,"expanded_block_primitives":1024,"hatches":32,"cutouts_per_hatch":64,"minimum_scale":1,"maximum_scale":1000},
+            "edit_example":{"op":"edit_sketch","edit":{"action":"detail","edit":{"action":"set_plot","spec":{"paper":"a4","landscape":true,"scale":2}}}}
+        },
         "batch_example":{"op":"edit_sketch","edit":{"action":"set_dimension","id":"width","value":96}}
     })
 }
 
-fn syntax(command: &Command, revisioned: bool) -> String {
+fn syntax(command: &Command, verb: &str) -> String {
     let mut parts: Vec<_> = command
         .positions
         .iter()
         .map(|name| match *name {
+            "kind" if verb == "remove-sketch-detail" => "measurement|block|instance|hatch".into(),
+            "output" if verb == "plot-sketch" => "OUTPUT.pdf|OUTPUT.svg|-".into(),
             "kind" => "entity|layer|dimension".into(),
             "output" => "OUTPUT.svg|-".into(),
             _ => name.to_ascii_uppercase(),
@@ -174,13 +240,14 @@ fn syntax(command: &Command, revisioned: bool) -> String {
             "layer-id" => "ID",
             "integer" | "number" | "positive-number" => "N",
             "boolean" => "true|false",
+            "svg|pdf" => "svg|pdf",
             "hex-rgb" => "COLOR",
             _ => "TEXT",
         };
         let flag = format!("--{name} {value}");
         parts.push(if required { flag } else { format!("[{flag}]") });
     }
-    if revisioned {
+    if verb != "new-sketch" {
         parts.push("[--if-revision N]".into());
     }
     parts.join(" ")
@@ -193,7 +260,9 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         argument(
             name,
             match name {
+                "output" if verb == "plot-sketch" => "svg-pdf-file-or-stdout",
                 "output" => "svg-file-or-stdout",
+                "kind" if verb == "remove-sketch-detail" => "measurement|block|instance|hatch",
                 "kind" => "entity|layer|dimension",
                 _ => "sketch-id",
             },
@@ -204,7 +273,9 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         .options
         .iter()
         .map(|&(name, kind, required)| {
-            if kind == UNIT {
+            if kind == "svg|pdf" {
+                json!({"name":"--format","type":"enum","values":["svg","pdf"],"required":required})
+            } else if kind == UNIT {
                 json!({"name":"--unit","type":"enum","values":["mm","cm","in"],"required":required})
             } else {
                 option(name, kind, required)
@@ -215,7 +286,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         options.push(option("if-revision", "nonnegative-integer", false));
     }
     Some(json!({
-        "verb":verb,"syntax":syntax(&command, verb != "new-sketch"),
+        "verb":verb,"syntax":syntax(&command, verb),
         "arguments":arguments,"options":options,"behavior":command.behavior,
         "examples":[format!("liris sculpt {verb} bracket.json {}", command.example).trim_end()],
         "sketch":help()
@@ -303,7 +374,20 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
     }
     if let Some(action) = command.action {
         values["action"] = json!(action);
-        let batch = EditBatch::try_from(vec![json!({"op":"edit_sketch","edit":values})])
+        let edit = if matches!(
+            action,
+            "set_measurement"
+                | "set_block"
+                | "set_block_instance"
+                | "set_hatch"
+                | "set_plot"
+                | "remove_detail"
+        ) {
+            json!({"action":"detail","edit":values})
+        } else {
+            values
+        };
+        let batch = EditBatch::try_from(vec![json!({"op":"edit_sketch","edit":edit})])
             .map_err(|error| error.to_string())?;
         let saved = project
             .update(revision, ProjectEdit::Batch(batch))
@@ -331,6 +415,42 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
                     .sketch_snap(number("x"), number("y"), number("tolerance"))?;
             snap["revision"] = json!(snapshot.revision);
             Ok(Some(snap))
+        }
+        "read-sketch-plot" => {
+            let mut state = snapshot.document.sketch_plot_info()?;
+            state["revision"] = json!(snapshot.revision);
+            Ok(Some(state))
+        }
+        "plot-sketch" => {
+            let target = &positions[0];
+            let ext = Path::new(target)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_lowercase);
+            let format = values
+                .get("format")
+                .and_then(Value::as_str)
+                .or(ext.as_deref())
+                .unwrap_or("svg");
+            if !matches!(format, "svg" | "pdf") || ext.as_deref().is_some_and(|ext| ext != format) {
+                return Err(
+                    "plot-sketch requires an SVG or PDF output with matching --format".into(),
+                );
+            }
+            let pdf = format == "pdf";
+            if target == "-" {
+                return if pdf {
+                    write_binary_stdout(&snapshot.document.export_sketch_plot_pdf()?)
+                } else {
+                    write_binary_stdout(snapshot.document.export_sketch_plot_svg()?.as_bytes())
+                };
+            }
+            let bytes = snapshot
+                .write_sketch_plot(Path::new(target), pdf)
+                .map_err(|error| error.to_string())?;
+            Ok(Some(
+                json!({"revision":snapshot.revision,"output":target,"format":format,"bytes":bytes}),
+            ))
         }
         "export-sketch" => {
             let target = &positions[0];

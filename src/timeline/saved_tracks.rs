@@ -6,7 +6,7 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Value, json};
 
-use crate::{Document, groups::Hierarchy, present, valid_layer_id};
+use crate::{Document, audio::mixer::Route, groups::Hierarchy, present, valid_layer_id};
 
 use super::{LayerSpan, lanes::Coverage};
 
@@ -352,9 +352,18 @@ impl Document {
     }
 
     fn sound_track_clips(&self) -> Result<Vec<Clip<'_>>, String> {
-        let timeline = self.require_timeline()?;
         let Some(audio) = &self.audio else {
             return Ok(Vec::new());
+        };
+        let Some(timeline) = &self.timeline else {
+            return Ok(audio
+                .track_intervals()
+                .map(|(id, start, end)| Clip {
+                    id,
+                    span: LayerSpan { start, end },
+                    paint: 0,
+                })
+                .collect());
         };
         let video = self.video_lane_items()?;
         let sound = self.audio_lane_items(&video, timeline.fps)?;
@@ -564,6 +573,89 @@ impl Document {
         self.validate_saved_tracks()
     }
 
+    pub(crate) fn audio_mix_routes(&self) -> Result<Vec<Route<'_>>, String> {
+        if let Some(tracks) = &self.tracks {
+            return Ok(tracks
+                .audio
+                .iter()
+                .map(|track| Route {
+                    id: track.id.clone(),
+                    name: track.name.clone(),
+                    members: track.members.iter().map(String::as_str).collect(),
+                    locked: track.locked,
+                })
+                .collect());
+        }
+        let mut routes = Vec::<Route>::new();
+        if let Some(timeline) = &self.timeline {
+            let picture = self.video_lane_items()?;
+            for item in self.audio_lane_items(&picture, timeline.fps)? {
+                while routes.len() < item.lane {
+                    routes.push(automatic_route(routes.len() + 1));
+                }
+                routes[item.lane - 1].members.push(item.id);
+            }
+        } else if let Some(audio) = &self.audio {
+            for (id, _, _) in audio.track_intervals() {
+                let mut route = automatic_route(routes.len() + 1);
+                route.members.push(id);
+                routes.push(route);
+            }
+        }
+        Ok(routes)
+    }
+
+    pub(crate) fn save_audio_tracks(&mut self) -> Result<(), String> {
+        if self.tracks.is_some() {
+            return Err("audio tracks are already saved".into());
+        }
+        if self.timeline.is_some() {
+            return self.save_video_tracks();
+        }
+        let audio = self
+            .audio_mix_routes()?
+            .into_iter()
+            .map(|route| SavedTrack {
+                id: route.id,
+                name: route.name,
+                locked: false,
+                sync_lock: true,
+                members: route.members.into_iter().map(str::to_owned).collect(),
+            })
+            .collect();
+        self.tracks = Some(Arc::new(SavedTracks {
+            audio,
+            ..SavedTracks::default()
+        }));
+        self.validate_saved_tracks()
+    }
+
+    pub(crate) fn require_audio_mix_track(&self, id: &str) -> Result<(), String> {
+        let track = self
+            .tracks
+            .as_ref()
+            .and_then(|tracks| tracks.audio.iter().find(|track| track.id == id))
+            .ok_or_else(|| format!("unknown audio track {id:?}"))?;
+        if track.locked {
+            return Err(format!("audio track {id:?} is locked"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn saved_audio_mix_ids(&self) -> HashSet<&str> {
+        self.tracks
+            .iter()
+            .flat_map(|tracks| tracks.audio.iter().map(|track| track.id.as_str()))
+            .collect()
+    }
+
+    pub(crate) fn saved_audio_track_for(&self, clip: &str) -> Option<&str> {
+        let tracks = self.tracks.as_ref()?;
+        tracks
+            .locate_clip(TrackKind::Audio, clip)
+            .map(|index| tracks.audio[index].id.as_str())
+    }
+
     fn saved_tracks_mut(&mut self) -> Result<&mut SavedTracks, String> {
         self.tracks
             .as_mut()
@@ -663,6 +755,9 @@ impl Document {
             return Err("remove-track requires an empty track".into());
         }
         list.remove(index);
+        if kind == TrackKind::Audio {
+            self.remove_mix_track(id);
+        }
         Ok(())
     }
 
@@ -759,6 +854,15 @@ impl Document {
             "cannot restack the saved picture tracks without moving grouped or locked artwork"
                 .to_owned()
         })
+    }
+}
+
+fn automatic_route(lane: usize) -> Route<'static> {
+    Route {
+        id: format!("audio-{lane}"),
+        name: format!("Audio {lane}"),
+        members: Vec::new(),
+        locked: false,
     }
 }
 

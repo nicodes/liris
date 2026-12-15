@@ -63,6 +63,7 @@ impl Document {
 
     /// Exports the base raster layers, then renders a merged image and thumbnail.
     pub fn export_ora(&self) -> Result<Vec<u8>, String> {
+        self.require_flattenable_export()?;
         let (stack, images) = stack::export(self)?;
         let images: Vec<_> = images
             .iter()

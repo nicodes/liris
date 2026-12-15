@@ -11005,3 +11005,147 @@ fn studio_recording_routes_audition_and_commit_simulated_takes_with_revision_gua
     studio.get("/audio-recording.js").assert_status(200);
     studio.get("/audio-capture-worklet.js").assert_status(200);
 }
+
+#[test]
+fn studio_photo_smart_upload_and_contents_are_revisioned() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let png = support::clone_png_row(&[[18, 105, 190, 255]; 3]);
+    let upload = |url: &str, media: &str, origin: &str, bytes: &[u8]| {
+        studio.raw(&format!(
+            "POST {url} HTTP/1.1\r\nHost: {}\r\nOrigin: {origin}\r\nContent-Type: {media}\r\nContent-Length: {}\r\n\r\n",
+            studio.authority, bytes.len(),
+        ), bytes)
+    };
+    let origin = format!("http://{}", studio.authority);
+    let octet = "application/octet-stream";
+    let position = "/place-smart?revision=0&id=paper&x=4&y=2";
+    upload(position, octet, "http://localhost:9", &png).assert_status(403);
+    upload(position, "image/png", &origin, &png).assert_status(400);
+    upload("/place-smart?id=paper&x=4&y=2", octet, &origin, &png).assert_status(400);
+    let placed = upload(position, octet, &origin, &png);
+    placed.assert_status(200);
+    assert_eq!(placed.json()["revision"], 1);
+    upload(position, octet, &origin, &png).assert_status(409);
+    studio.get("/smart.json?id=paper").assert_status(400);
+    studio
+        .get("/smart.json?id=paper&revision=1&id=paper")
+        .assert_status(400);
+    studio
+        .get("/smart-project.json?id=paper&revision=1&path=unapproved")
+        .assert_status(400);
+    studio
+        .get("/smart-project.json?id=paper&revision=0")
+        .assert_status(409);
+    let inspect = studio.get("/smart.json?id=%40selection&revision=1");
+    inspect.assert_status(200);
+    assert_eq!(inspect.json()["layer"], "paper");
+    let download = studio.get("/smart-project.json?id=paper&revision=1");
+    download.assert_status(200);
+    assert!(
+        download
+            .headers
+            .contains("content-disposition: attachment;")
+    );
+    assert!(download.headers.contains("x-content-type-options: nosniff"));
+    assert_eq!(download.json()["document"]["width"], 3.0);
+    assert_eq!(download.json()["document"]["layers"][0]["id"], "source");
+    studio.get("/export.ora?revision=1").assert_status(422);
+    studio.get("/export.png?revision=1").assert_status(200);
+
+    let edit = studio.post(
+        "/apply",
+        json!({"revision":1,"changes":[
+            {"op":"edit_smart","id":"paper","changes":[{"op":"set","id":"source","opacity":0.5}]}
+        ]}),
+    );
+    edit.assert_status(200);
+    assert_eq!(
+        studio.get("/smart.json?id=paper&revision=2").json()["document"]["layers"][0]["opacity"],
+        0.5
+    );
+    upload(
+        "/replace-smart?revision=1&id=paper",
+        octet,
+        &origin,
+        &download.body,
+    )
+    .assert_status(409);
+    upload(
+        "/replace-smart?revision=2&id=paper",
+        octet,
+        &origin,
+        &download.body,
+    )
+    .assert_status(200);
+    assert_eq!(
+        studio.get("/smart.json?id=paper&revision=3").json()["document"]["layers"][0]["opacity"],
+        1.0
+    );
+}
+
+#[test]
+fn studio_mixer_revision_and_audio_download_match_cli_replay() {
+    let workspace = Workspace::new();
+    let path = workspace.0.join("main.json");
+    let tone = support::pulse_wav(2, 48_000);
+    let media = workspace.0.join("tone.wav");
+    fs::write(&media, tone).unwrap();
+    let imported = workspace
+        .liris()
+        .args([
+            "audio",
+            "import",
+            path.to_str().unwrap(),
+            media.to_str().unwrap(),
+            "--id",
+            "cue",
+        ])
+        .output()
+        .unwrap();
+    assert!(imported.status.success());
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/mixer").assert_status(400);
+    let base = studio.get("/mixer?revision=0").json();
+    assert_eq!(base["tracks"][0]["id"], "audio:audio-1");
+    let mix = json!({"op":"set_mix_track","track":"audio:audio-1","mix":{
+        "gain_db":-6,"low_pass_hz":2700,"pan_keys":[{"frame":12,"value":-1},{"frame":90,"value":1}]
+    }});
+    studio
+        .post("/apply", json!({"revision":0,"changes":[mix]}))
+        .assert_status(200);
+    studio.get("/mixer?revision=0").assert_status(409);
+    let saved = studio.get("/mixer?revision=1").json();
+    assert_eq!(saved["tracks"][0]["mix"]["gain_db"].as_f64(), Some(-6.0));
+    studio
+        .post("/apply", json!({"revision":0,"changes":[mix]}))
+        .assert_status(409);
+    let wav = studio.get("/bounce.wav?revision=1&bit_depth=32f");
+    wav.assert_status(200);
+    let replay = workspace
+        .liris()
+        .args([
+            "audio",
+            "bounce",
+            path.to_str().unwrap(),
+            "-",
+            "--bit-depth",
+            "32f",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(wav.body, replay.stdout);
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/mixer?revision=2").json()["tracks"],
+        base["tracks"]
+    );
+}

@@ -11,12 +11,10 @@ use super::{
     artwork::{HEIGHT, WIDTH},
     render::{SlideRenderPlan, Text, Typeface, prepare_text},
 };
-use crate::bounded_output::LimitedOutput;
+use crate::{bounded_output::LimitedOutput, pdf_file::File};
 
-mod file;
 mod search;
 
-use file::File;
 use search::Search;
 
 pub const PDF_MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -141,7 +139,7 @@ impl Document {
 }
 
 fn encode(plan: Plan<'_>, options: SlidePdfOptions<'_>) -> io::Result<Vec<u8>> {
-    let mut file = File::new()?;
+    let mut file = File::new(PDF_MAX_BYTES as u64, "slide PDF")?;
     let catalog = file.reserve();
     let pages = file.reserve();
     let mut search = Search::default();

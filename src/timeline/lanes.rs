@@ -120,7 +120,11 @@ impl Document {
         } else {
             HashMap::new()
         };
-        audio.video_lanes(fps, &linked_spans)
+        let mut lanes = audio.video_lanes(fps, &linked_spans)?;
+        for lane in &mut lanes {
+            lane.has_mix_effects |= self.sound_has_mix(lane.id);
+        }
+        Ok(lanes)
     }
 }
 

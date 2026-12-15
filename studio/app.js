@@ -113,7 +113,10 @@ function changeView(nextMode, nextId, method) {
     if (exportDialog.matches(':popover-open')) exportDialog.hidePopover()
   }
   if (mode === 'audio') {
-    if (nextMode !== 'audio') audioRecorder?.leave()
+    if (nextMode !== 'audio') {
+      audioRecorder?.leave()
+      audioMixer?.close()
+    }
     stopAudio(false)
     audioMix = null
     audioDownload?.abort()
@@ -356,6 +359,7 @@ function mount() {
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
         <button type="button" data-action="open-png" title="JPEG, PNG, OpenRaster, PSD or PSB">${icon('image')}Open image as project…</button>
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
+        <button type="button" data-action="place-smart" hidden>${icon('layers-3')}Place Smart Object…</button>
         <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV as project…</button>
         <button type="button" id="project-open-timeline" data-action="video-open-timeline">${icon('folder-open')}Open timeline ZIP as project…</button>
         <button type="button" data-action="audio-open-midi">${icon('folder-open')}Open MIDI as project…</button>
@@ -374,6 +378,7 @@ function mount() {
     <input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden>
     <input id="open-png-file" type="file" accept=".jpg,.jpeg,.png,.ora,.psd,.psb,image/jpeg,image/png,${ORA_MEDIA},${PHOTOSHOP_MEDIA}" hidden>
     <input id="place-png-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
+    <input id="place-smart-file" type="file" accept="${smartFileAccept}" hidden>
     <input id="open-mov-file" type="file" accept=".mov,video/quicktime" hidden>
     <input id="open-wav-file" type="file" accept=".wav,.bwf,.aif,.aiff,.aifc,.flac,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac" hidden>
     <input id="place-wav-file" type="file" accept=".wav,.bwf,.aif,.aiff,.aifc,.flac,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac" hidden>
@@ -487,6 +492,7 @@ function mount() {
         <button type="button" id="photo-export-ora" data-action="photo-export-ora">${icon('layers')}Download ORA</button>
         <button type="button" id="photo-export-psd" data-action="photo-export-psd">${icon('layers')}Download PSD</button>
         <button type="button" id="photo-export-psb" data-action="photo-export-psb">${icon('layers')}Download PSB</button>
+        <p id="photo-smart-export-note" class="muted" hidden>Render PNG or JPEG to keep Smart Objects editable in this project. Rasterize the instances to download an SVG or layered file.</p>
         <p id="photo-mask-export-note" class="muted" hidden>Apply or remove editable masks to download ORA.</p>
         <a id="photo-export-svg" data-action="photo-export-svg" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
         <p id="photo-ora-status" class="muted" role="status" hidden></p>
@@ -651,7 +657,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -690,6 +696,7 @@ function mount() {
   setupPrototypePreview()
   setupPaletteImport()
   setupPhotoBrush()
+  setupPhotoSmartObjects()
   setupNewRaster()
   setupType()
   setupSheets()
@@ -766,6 +773,7 @@ function mount() {
   setupVideoWav()
   setupAudioBounce()
   setupAudioRecorder()
+  setupAudioMixer()
   setupBeats()
   setupMidiImport()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
@@ -1915,7 +1923,7 @@ const photoMaskFeather = mask => mask?.feather ?? 0
 const photoMaskPreviewAsset = mask => photoMaskFeather(mask) > 0 && pngAssetPath(mask.feather_asset) ? mask.feather_asset : mask.asset
 
 function photoMaskInspector(layer) {
-  const {mask, sequence} = layer.raster
+  const {mask, sequence, smart} = layer.raster
   if (sequence) return ''
   const locked = lockedNodes.has(layer.id)
   const id = escape(layer.id)
@@ -1927,13 +1935,13 @@ function photoMaskInspector(layer) {
     ${!mask ? `<form id="photo-mask-add" data-layer-id="${id}" data-revision="${doc.revision}">
       <label class="visually-hidden" for="photo-mask-from">Initial mask</label>
       <select id="photo-mask-from" name="from" ${locked ? 'disabled' : ''}>
-        <option value="reveal">Reveal all</option><option value="hide">Hide all</option><option value="alpha" title="Move image transparency into the mask and start a new Reset to original baseline">From image alpha</option>
+        <option value="reveal">Reveal all</option><option value="hide">Hide all</option>${smart ? '' : `<option value="alpha" title="Move image transparency into the mask and start a new Reset to original baseline">From image alpha</option>`}
       </select>
       <button type="submit" ${locked ? 'disabled' : ''}>Add mask</button>
     </form>
     <p id="photo-mask-add-help" class="muted">${locked ? 'Unlock this layer to add a mask.' : 'Hide parts of the image with an editable mask.'}</p>`
     : `<div id="photo-mask-target" role="group" aria-label="Brush and eraser target">
-      <button data-action="photo-mask-target:pixels" type="button" aria-pressed="${!selected}">Image pixels</button>
+      ${smart ? '' : `<button data-action="photo-mask-target:pixels" type="button" aria-pressed="${!selected}">Image pixels</button>`}
       <button data-action="photo-mask-target:mask" type="button" aria-pressed="${selected}" ${locked ? 'disabled' : ''}>Mask</button>
     </div>
     <div class="photo-mask-values" data-layer-id="${id}" data-revision="${doc.revision}">
@@ -1952,9 +1960,9 @@ function photoMaskInspector(layer) {
     </div>
     <div class="photo-mask-actions">
       <button data-action="photo-mask-resolve:remove" type="button" ${locked ? 'disabled' : ''}>Remove mask…</button>
-      <button data-action="photo-mask-resolve:apply" type="button" ${locked ? 'disabled' : ''}>Apply mask…</button>
+      ${smart ? '' : `<button data-action="photo-mask-resolve:apply" type="button" ${locked ? 'disabled' : ''}>Apply mask…</button>`}
     </div>
-    <p class="muted">Brush and Eraser can edit the mask. White reveals, black hides. Eraser reveals. Other retouch tools edit image pixels.</p>`}
+    <p class="muted">Brush and Eraser can edit the mask. White reveals, black hides. Eraser reveals.${smart ? '' : ' Other retouch tools edit image pixels.'}</p>`}
   </section>`
 }
 
@@ -3937,15 +3945,16 @@ function reviewLayerGeometry(form, discard) {
 function properties(layer) {
   if (!layer) return '<div class="block muted">Select a layer to edit its properties.</div>'
   const raster = layer.kind === 'raster'
-  return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? 'Image · ' + layer.raster.width + ' × ' + layer.raster.height : layer.typography ? 'Editable text' : layer.kind}</small></div><span class="spacer"></span>
+  return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? (layer.raster.smart ? 'Smart Object · ' : 'Image · ') + layer.raster.width + ' × ' + layer.raster.height : layer.typography ? 'Editable text' : layer.kind}</small></div><span class="spacer"></span>
     ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
     ${mode === 'draw' && doc.timeline ? `<div class="block"><button type="button" id="draw-open-motion-path" data-action="open-motion-path">${icon('spline')}Edit motion path in Video</button></div>` : ''}
     ${mode === 'draw' && videoHintSpan(layer) ? `<div class="block"><button type="button" class="draw-shape-hints"
       id="draw-open-shape-hints" data-action="open-shape-hints">${icon('spline')}Edit shape hints in Video</button></div>` : ''}
     ${mode === 'draw' && typePanelLayer(layer) ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : ''}
+    ${mode === 'photo' && layer.raster?.smart ? photoSmartInspector(layer) : ''}
     ${mode === 'photo' && raster ? photoMaskInspector(layer) : ''}
     ${nodeAppearance(layer)}
-    ${mode === 'photo' && raster ? rasterAdjustments(layer) : ''}
+    ${mode === 'photo' && raster && !layer.raster.smart ? rasterAdjustments(layer) : ''}
     ${parents.has(layer.id) ? `<div class="block relationship"><button type="button" data-action="focus-group:${parents.get(layer.id)}">Open parent group</button>
       ${groups.get(parents.get(layer.id))?.clip === layer.id ? '<small>Mask outline shown on the artboard.</small>' : ''}</div>` : ''}
     ${raster || mode === 'photo' ? '' : fillEditor(layer)}
@@ -3991,6 +4000,7 @@ function syncWorkspace() {
   imageExport.innerHTML = photo ? icon('download') + 'Export image' : icon('chevron-down')
   $('.export-actions > [data-board-export]').hidden = photo || video || audio || docs || sculpt
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
+  $('#project-menu [data-action="place-smart"]').hidden = !photo
   document.title = `Liris ${name} · ${project.name}`
   $('#sheet').dataset.tool = tool
   $('.tools').innerHTML = toolbar()
@@ -9803,7 +9813,7 @@ function wavDepthField(id, selected = '16') {
     .map(([depth, label]) => `<option value="${depth}" ${depth===selected?'selected':''}>${label}</option>`).join('')}</select></label>`
 }
 let audioClipId, audioHead = 0, audioZoom = 1, audioPlacement
-let audioRecorder
+let audioRecorder, audioMixer
 let audioContext, audioPlayer, audioStarting, audioMix, audioDownload
 const audioDrafts = new Map(), waveformCache = new Map()
 let waveformQueue = Promise.resolve()
@@ -9885,6 +9895,19 @@ function setupAudioRecorder() {
   })
   $('#audio-recording-dialog').addEventListener('close', () => {
     if (mode === 'audio') $('[data-action="audio-record"]')?.focus()
+  })
+}
+
+function setupAudioMixer() {
+  audioMixer = createAudioMixer({
+    read: revision => request(projectPrefix + '/mixer?revision=' + revision),
+    revision: () => doc?.revision,
+    refresh: reloadState,
+    frame: () => audioPosition(),
+    play: toggleAudio,
+    canPlay: () => Boolean(doc && audioLength()),
+    playing: () => Boolean(audioPlayer || audioStarting),
+    apply,
   })
 }
 
@@ -10594,6 +10617,7 @@ function audioStage() {
     <div class="audio-view-toggle" role="group" aria-label="Audio view">
       <button type="button" id="audio-view-clips" aria-pressed="true">Clips</button>
       <button type="button" id="audio-view-beats" aria-pressed="false">Beats</button>
+      <button type="button" data-action="audio-mixer" aria-haspopup="dialog">Mixer</button>
     </div>
     <div id="beats-stage" hidden></div>
     <div id="audio-empty" class="audio-empty" hidden>
@@ -10611,7 +10635,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}${audioRecordingDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}`
 }
 
 function audioList() {
@@ -10937,6 +10961,7 @@ function syncAudioTransport() {
     ? 'Apply or discard clip edits before splitting' : split.disabled ? 'Move the playhead inside the selected clip' : 'Split clip at playhead'
   $('#audio-zoom').disabled = !end
   syncBeatsPlayhead()
+  audioMixer?.sync()
 }
 
 function stopAudio(updateControls = true) {
@@ -11404,6 +11429,7 @@ async function audioAction(action, value, control) {
   if (action === 'audio-start') seekAudio(0)
   else if (action === 'audio-play') toggleAudio()
   else if (action === 'audio-record') { if (!busy) audioRecorder.show() }
+  else if (action === 'audio-mixer') { if (!busy) audioMixer.open() }
   else if (action === 'audio-split') splitAudioClip()
   else if (action === 'audio-linked-video' && clip?.linked_layer && !busy) {
     const id = clip.linked_layer
@@ -11867,7 +11893,7 @@ function photoBrushSettings() {
 
 function brushTarget() {
   const layer = displayedLayer()
-  if (layer?.kind !== 'raster' || layer.raster.sequence || grouping || lockedNodes.has(layer.id) || !layer.visible) return null
+  if (layer?.kind !== 'raster' || layer.raster.sequence || layer.raster.smart && !editsPhotoMask(layer) || grouping || lockedNodes.has(layer.id) || !layer.visible) return null
   for (let parent = parents.get(layer.id); parent; parent = parents.get(parent)) {
     if (groups.get(parent)?.visible === false) return null
   }
@@ -12044,18 +12070,21 @@ function updatePhotoBrushUI() {
   purpose.textContent = maskPainting ? 'White reveals, black hides and grays partially reveal. Eraser reveals.' : repairing ? `${repairMethods[photoRepairMethod][1]} The result appears after the stroke.` : tool === 'heal' ? 'Use sampled texture to repair a blemish while blending with nearby color and tone. The result appears after the stroke.'
     : 'Copy pixels directly from the sampled area.'
   syncRetouchSource(layer)
-  const sequence = doc && mode === 'photo' && displayedLayer()?.raster?.sequence
+  const raster = doc && mode === 'photo' && displayedLayer()?.raster
+  const sequence = raster?.sequence
+  const smart = raster?.smart
   if (mode === 'photo') {
     for (const key of photoBrushTools) {
       const control = $(`[data-action="tool:${key}"]`)
       if (control) {
-        control.disabled = Boolean(sequence)
+        control.disabled = Boolean(sequence || smart && (!raster.mask || !['brush', 'eraser'].includes(key)))
         control.setAttribute('aria-pressed', String(tool === key))
       }
     }
   }
   const problem = painting ? (sequence ? 'Image sequences are read-only for pixel edits. Select a still image to paint.' :
-    brushSettingsProblem() || (!layer ? 'Select an unlocked, visible image layer to paint.' : '')) : ''
+    smart && !maskPainting ? 'Select the layer mask to paint, or open the Smart Object to edit its contents.' :
+      brushSettingsProblem() || (!layer ? 'Select an unlocked, visible image layer to paint.' : '')) : ''
   $('#brush-problem').textContent = problem
   $('#brush-problem').hidden = !problem
   if (layer && tool !== 'heal' && !repairing) {
@@ -14181,11 +14210,366 @@ function setupPhotoLibrary() {
   })
 }
 
+const smartSourceLimit = 8 * 1024 * 1024
+const smartFileAccept = '.png,.jpg,.jpeg,.ora,.psd,.psb,.json,image/png,image/jpeg,application/json'
+let smartPlacement, smartSession
+
+function photoSmartInspector(layer) {
+  const link = layer.raster.smart.link
+  const instances = doc.layers.filter(item => item.raster?.smart?.link === link).length
+  return `<section class="block photo-smart-inspector" aria-labelledby="photo-smart-heading">
+    <h3 id="photo-smart-heading">Smart Object</h3>
+    <p class="muted">${layer.raster.width} × ${layer.raster.height} source pixels · ${instances} linked ${instances === 1 ? 'instance' : 'instances'}</p>
+    <button type="button" id="photo-smart-open" data-action="photo-smart-open" aria-haspopup="dialog">${icon('layers-3')}Edit contents…</button>
+  </section>`
+}
+
+function photoSmartDialog() {
+  return `<dialog id="photo-smart-dialog" aria-labelledby="photo-smart-title">
+    <header class="photo-smart-header">
+      <div><h2 id="photo-smart-title" tabindex="-1">Smart Object contents</h2><p class="muted" id="photo-smart-summary"></p></div>
+      <button type="button" id="photo-smart-close">Close</button>
+    </header>
+    <p id="photo-smart-status" role="status" hidden></p>
+    <p id="photo-smart-error" role="alert" hidden></p>
+    <button type="button" id="photo-smart-refresh" hidden>Reload saved contents</button>
+    <div class="photo-smart-workbench" id="photo-smart-workbench" hidden>
+      <figure>
+        <img id="photo-smart-preview" alt="Saved composition of the embedded source">
+        <figcaption class="muted">Saved source preview</figcaption>
+      </figure>
+      <div class="photo-smart-edit">
+        <label for="photo-smart-layer">Source layer</label>
+        <select id="photo-smart-layer"></select>
+        <form id="photo-smart-form">
+          <fieldset id="photo-smart-fields">
+            <label>Name <input name="label" maxlength="512"></label>
+            <label>Opacity (%) <input name="opacity" type="number" min="0" max="100" step="any" required></label>
+            <label>X <input name="x" type="number" step="any" required></label>
+            <label>Y <input name="y" type="number" step="any" required></label>
+            <label>Width <input name="width" type="number" min="1" step="any" required></label>
+            <label>Height <input name="height" type="number" min="1" step="any" required></label>
+            <label id="photo-smart-exposure">Exposure (stops) <input name="exposure" type="number" min="-20" max="20" step="any" placeholder="No adjustment"></label>
+            <label class="photo-smart-check"><input name="visible" type="checkbox"> Visible</label>
+            <button class="cta" id="photo-smart-apply" type="submit">Apply to contents</button>
+          </fieldset>
+        </form>
+        <p class="muted" id="photo-smart-layer-note" hidden></p>
+      </div>
+    </div>
+    <div id="photo-smart-actions" class="photo-smart-actions" hidden>
+      <button type="button" id="photo-smart-download">${icon('download')}Download source project</button>
+      <button type="button" id="photo-smart-replace">${icon('folder-open')}Replace contents…</button>
+      <button type="button" id="photo-smart-rasterize">Rasterize instance…</button>
+    </div>
+    <section id="photo-smart-raster-confirm" class="photo-smart-confirm" aria-labelledby="photo-smart-raster-heading" hidden>
+      <h3 id="photo-smart-raster-heading">Rasterize this instance?</h3>
+      <p>Use the current preview as ordinary pixels. This layer keeps its transform and mask. Undo restores the embedded source link.</p>
+      <div class="line"><button type="button" id="photo-smart-raster-cancel">Cancel</button>
+      <button type="button" id="photo-smart-raster-apply" class="cta">Rasterize instance</button></div>
+    </section>
+    <input id="photo-smart-replace-file" type="file" accept="${smartFileAccept}" hidden>
+  </dialog>`
+}
+
+function readSmartFile(input) {
+  const file = input.files[0]
+  input.value = ''
+  if (file && (!file.size || file.size > smartSourceLimit)) throw new Error('Choose a nonempty Smart Object source of at most 8 MiB.')
+  return file
+}
+
+function chooseSmartSource(control) {
+  if (mode !== 'photo' || busy || importing || drag) return
+  $('#project-menu').hidePopover()
+  const {x, y} = activeBoard()
+  smartPlacement = {id: uniqueLayerId('smart-object'), revision: doc.revision, x, y}
+  $('#place-smart-file').click()
+  if (control.closest('#project-menu')) focusControl($('.project-name'))
+}
+
+async function sendSmartSource(endpoint, source, fields) {
+  busy = true
+  connection('Saving Smart Object…')
+  try {
+    const query = new URLSearchParams(fields)
+    await request(`${projectPrefix}/${endpoint}?${query}`, {
+      method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: source,
+    })
+  } finally {
+    try {
+      await reloadState()
+      connection('Saved locally')
+    } catch (error) {
+      connection('Disconnected', true)
+      say(error.message, true)
+    } finally {
+      busy = false
+    }
+  }
+}
+
+async function placeSmartSource(event) {
+  const fields = smartPlacement
+  smartPlacement = null
+  if (!fields || mode !== 'photo' || busy || importing || drag) return
+  try {
+    const file = readSmartFile(event.currentTarget)
+    if (!file) return
+    focusedGroup = null
+    grouping = false
+    groupPicks.clear()
+    tool = 'select'
+    await sendSmartSource('place-smart', file, fields)
+    syncWorkspace()
+    say('Smart Object placed.')
+  } catch (error) {
+    say(error.message, true)
+  }
+}
+
+function smartStatus(status = '', error = '') {
+  for (const [id, message] of [['status', status], ['error', error]]) {
+    const node = $('#photo-smart-' + id)
+    node.hidden = !message
+    announce(node.id, message)
+  }
+}
+
+function smartSelectedLayer(session) {
+  return session.data?.document.layers.find(layer => layer.id === $('#photo-smart-layer').value)
+}
+
+function smartFormState() {
+  const session = smartSession
+  if (!session || session.working) return
+  const stale = session.revision !== doc.revision
+  const host = layers.get(session.id)
+  const hostLocked = !host || itemLocked(host) || lockedNodes.has(host.id)
+  const source = smartSelectedLayer(session)
+  const sourceLocked = source?.locked
+  $('#photo-smart-fields').disabled = !source || stale || hostLocked || sourceLocked
+  $('#photo-smart-apply').disabled = false
+  $('#photo-smart-close').disabled = session.working
+  $('#photo-smart-layer').disabled = !source || stale
+  $('#photo-smart-refresh').disabled = false
+  $('#photo-smart-raster-cancel').disabled = false
+  $('#photo-smart-refresh').hidden = !stale && Boolean(session.data)
+  $('#photo-smart-download').disabled = stale || !session.data
+  $('#photo-smart-replace').disabled = stale || hostLocked
+  $('#photo-smart-rasterize').disabled = stale || hostLocked
+  $('#photo-smart-raster-apply').disabled = stale || hostLocked
+  const note = $('#photo-smart-layer-note')
+  note.textContent = stale ? 'The parent project changed. Reload the saved contents before applying.'
+    : hostLocked ? 'Unlock this Smart Object instance before editing.'
+    : sourceLocked ? 'This source layer is locked. Unlock it in the downloaded source project.'
+    : !source ? 'This source is empty. Replace it or add layers to the downloaded source project.' : ''
+  note.hidden = !note.textContent
+}
+
+function setSmartLayerFields() {
+  const layer = smartSelectedLayer(smartSession)
+  const {elements} = $('#photo-smart-form')
+  elements.label.value = layer?.name ?? ''
+  elements.opacity.value = layer ? Number((layer.opacity * 100).toPrecision(12)) : ''
+  for (const key of ['x', 'y', 'width', 'height']) elements[key].value = layer?.[key] ?? ''
+  elements.visible.checked = Boolean(layer?.visible)
+  elements.exposure.value = ''
+  elements.exposure.disabled = !layer?.raster
+  $('#photo-smart-exposure').hidden = !layer?.raster
+  smartFormState()
+}
+
+function smartControlsBusy(working) {
+  smartSession.working = working
+  const dialog = $('#photo-smart-dialog')
+  dialog.setAttribute('aria-busy', String(working))
+  if (!working) {
+    $('#photo-smart-close').disabled = false
+    smartFormState()
+    return
+  }
+  for (const control of dialog.querySelectorAll('button, select, fieldset')) control.disabled = true
+}
+
+function smartUrl(endpoint, session) {
+  return `${projectPrefix}/${endpoint}?${new URLSearchParams({id: session.id, revision: session.revision})}`
+}
+
+async function inspectSmartContents(sourceId) {
+  const session = smartSession
+  if (!session || session.working) return
+  const host = layers.get(session.id)
+  if (!host?.raster?.smart) {
+    smartStatus('', 'This instance no longer has an embedded source.')
+    smartFormState()
+    return
+  }
+  session.revision = doc.revision
+  smartControlsBusy(true)
+  smartStatus('Reading embedded contents…')
+  try {
+    const data = await request(smartUrl('smart.json', session), {cache: 'no-store'})
+    if (!pngAssetPath(data.preview) || !Array.isArray(data.document?.layers)) throw new Error('Studio did not return valid Smart Object contents.')
+    session.data = data
+    const layers = data.document.layers
+    const select = $('#photo-smart-layer')
+    select.replaceChildren(...layers.slice().reverse().map(layer => new Option(title(layer), layer.id)))
+    const preferred = [sourceId, data.document.selection].find(id => layers.some(layer => layer.id === id))
+    if (preferred) select.value = preferred
+    $('#photo-smart-preview').src = pngAssetPath(data.preview)
+    $('#photo-smart-summary').textContent = `${data.width} × ${data.height} px · ${layers.length} source ${layers.length === 1 ? 'layer' : 'layers'} · ${data.instances} linked ${data.instances === 1 ? 'instance' : 'instances'}`
+    $('#photo-smart-actions').hidden = $('#photo-smart-workbench').hidden = false
+    setSmartLayerFields()
+    smartStatus()
+  } catch (error) {
+    session.data = undefined
+    $('#photo-smart-actions').hidden = $('#photo-smart-workbench').hidden = true
+    smartStatus('', error.message)
+  } finally {
+    smartControlsBusy(false)
+  }
+}
+
+function openSmartContents(control) {
+  const layer = displayedLayer()
+  if (mode !== 'photo' || !layer?.raster?.smart || busy || drag) return
+  smartSession = {id: layer.id, revision: doc.revision, opener: control}
+  $('#photo-smart-title').textContent = title(layer)
+  $('#photo-smart-summary').textContent = 'Embedded Smart Object contents'
+  $('#photo-smart-actions').hidden = $('#photo-smart-workbench').hidden = $('#photo-smart-raster-confirm').hidden = true
+  $('#photo-smart-dialog').showModal()
+  $('#photo-smart-title').focus()
+  inspectSmartContents()
+}
+
+async function applySmartContents(event) {
+  event.preventDefault()
+  const session = smartSession
+  const layer = session && smartSelectedLayer(session)
+  if (!layer || busy || session.working || session.revision !== doc.revision) return
+  const {elements} = event.currentTarget
+  const changes = []
+  const next = {id: layer.id, op: 'set'}
+  if (elements.label.value !== (layer.name ?? '')) next.name = elements.label.value
+  if (elements.visible.checked !== layer.visible) next.visible = elements.visible.checked
+  if (elements.opacity.valueAsNumber !== Number((layer.opacity * 100).toPrecision(12))) next.opacity = elements.opacity.valueAsNumber / 100
+  for (const key of ['width', 'height']) {
+    if (elements[key].valueAsNumber !== layer[key]) next[key] = elements[key].valueAsNumber
+  }
+  if (Object.keys(next).length > 2) changes.push(next)
+  const x = elements.x.valueAsNumber, y = elements.y.valueAsNumber
+  if (x !== layer.x || y !== layer.y) changes.push({op: 'move', id: layer.id, x, y})
+  const stops = elements.exposure.valueAsNumber
+  if (layer.raster && Number.isFinite(stops) && stops !== 0) changes.push({op: 'adjust', id: layer.id, adjustment: {kind: 'exposure', stops}})
+  if (!changes.length) return smartStatus('No changes to apply.')
+  await commitSmartEdit({op: 'edit_smart', id: session.id, changes}, layer.id, 'Embedded contents saved.')
+}
+
+async function commitSmartEdit(change, sourceId, message) {
+  const session = smartSession
+  if (!session || busy || session.working || session.revision !== doc.revision) return
+  smartControlsBusy(true)
+  smartStatus('Saving…')
+  let error = ''
+  const saved = await apply([change], session.revision, reason => { error = reason })
+  smartControlsBusy(false)
+  if (!saved) {
+    smartStatus('', error || 'The change could not be saved.')
+    $('#photo-smart-title').focus()
+    return
+  }
+  if (change.op === 'rasterize_smart') {
+    $('#photo-smart-dialog').close()
+    say('Instance rasterized. Undo restores its embedded source.')
+    return
+  }
+  await inspectSmartContents(sourceId)
+  if (session.data) smartStatus(message)
+  focusControl($('#photo-smart-apply')) || focusControl($('#photo-smart-title'))
+}
+
+async function replaceSmartContents(event) {
+  const session = smartSession
+  if (!session || busy || session.working || session.revision !== doc.revision) return
+  try {
+    const file = readSmartFile(event.currentTarget)
+    if (!file) return
+    smartControlsBusy(true)
+    smartStatus('Replacing embedded contents…')
+    await sendSmartSource('replace-smart', file, {id: session.id, revision: session.revision})
+    smartControlsBusy(false)
+    await inspectSmartContents()
+    if (session.data) smartStatus('Embedded contents replaced.')
+    focusControl($('#photo-smart-replace')) || focusControl($('#photo-smart-title'))
+  } catch (error) {
+    smartControlsBusy(false)
+    smartStatus('', error.message)
+    $('#photo-smart-title').focus()
+  }
+}
+
+async function downloadSmartContents() {
+  const session = smartSession
+  if (!session?.data || session.working || session.revision !== doc.revision) return
+  smartControlsBusy(true)
+  smartStatus('Preparing editable source project…')
+  try {
+    const response = await fetch(smartUrl('smart-project.json', session), {cache: 'no-store'})
+    if (!response.ok) await jsonReply(response)
+    if (response.headers.get('Content-Type')?.split(';')[0] !== 'application/json') throw new Error('Studio did not return a native source project.')
+    const data = await response.blob()
+    if (!await downloadIsCurrent(session.revision, () => mode === 'photo' && smartSession === session)) return
+    saveDownload(data, session.id + '-contents.json')
+    smartStatus('Source project downloaded.')
+  } catch (error) {
+    smartStatus('', error.message)
+  } finally {
+    smartControlsBusy(false)
+    focusControl($('#photo-smart-download')) || focusControl($('#photo-smart-title'))
+  }
+}
+
+function setupPhotoSmartObjects() {
+  const dialog = $('#photo-smart-dialog')
+  const confirm = $('#photo-smart-raster-confirm')
+  $('#place-smart-file').addEventListener('change', placeSmartSource)
+  $('#photo-smart-close').addEventListener('click', () => dialog.close())
+  $('#photo-smart-refresh').addEventListener('click', async () => {
+    await inspectSmartContents($('#photo-smart-layer').value)
+    focusControl($('#photo-smart-layer')) || focusControl($('#photo-smart-title'))
+  })
+  $('#photo-smart-layer').addEventListener('change', setSmartLayerFields)
+  $('#photo-smart-form').addEventListener('submit', applySmartContents)
+  $('#photo-smart-replace').addEventListener('click', () => $('#photo-smart-replace-file').click())
+  $('#photo-smart-replace-file').addEventListener('change', replaceSmartContents)
+  $('#photo-smart-download').addEventListener('click', downloadSmartContents)
+  $('#photo-smart-rasterize').addEventListener('click', () => {
+    confirm.hidden = false
+    $('#photo-smart-raster-cancel').focus()
+  })
+  $('#photo-smart-raster-cancel').addEventListener('click', () => {
+    confirm.hidden = true
+    $('#photo-smart-rasterize').focus()
+  })
+  $('#photo-smart-raster-apply').addEventListener('click', () => {
+    if (smartSession) commitSmartEdit({op: 'rasterize_smart', id: smartSession.id})
+  })
+  dialog.addEventListener('cancel', event => { if (smartSession?.working) event.preventDefault() })
+  dialog.addEventListener('close', () => {
+    const opener = smartSession?.opener
+    smartSession = undefined
+    $('#photo-smart-preview').removeAttribute('src')
+    focusControl(opener) || focusControl($('#photo-smart-open')) || focusControl($('#stage'))
+  })
+}
+
 function photoTools() {
   return `<div class="photo-tools" role="group" aria-label="Photo files">
     <button type="button" data-action="open-png" aria-description="Open JPEG, PNG, OpenRaster, PSD or PSB as a new project">${icon('folder-open')}Open image…</button>
     <button type="button" class="cta" data-action="place-png" aria-description="Place JPEG or PNG as a layer">${icon('plus')}Place image…</button>
     <button type="button" data-action="photo-new-layer">${icon('layers-3')}New layer…</button>
+    <button type="button" data-action="place-smart">${icon('layers-3')}Place Smart Object…</button>
     <small class="photo-formats muted">JPEG, PNG, ORA, PSD, PSB</small>
   </div>`
 }
@@ -23567,9 +23951,17 @@ async function importPhoto(event) {
 
 function syncLayeredPhotoButtons() {
   const masked = doc.layers.some(layer => Boolean(layer.raster?.mask))
-  $('#photo-mask-export-note').hidden = !masked
+  const smart = doc.layers.some(layer => Boolean(layer.raster?.smart))
+  $('#photo-mask-export-note').hidden = !masked || smart
+  $('#photo-smart-export-note').hidden = !smart
+  for (const link of document.querySelectorAll('[data-board-export]')) {
+    link.toggleAttribute('data-smart-export-blocked', smart)
+    if (smart) link.removeAttribute('href')
+    else if (!link.hasAttribute('href')) link.href = projectPrefix + '/export.svg'
+      + (doc.artboards ? '?board=' + encodeURIComponent(activeBoard().id) : '')
+  }
   for (const {key, projectOnly} of photoFormats) {
-    if (projectOnly) $('#photo-export-' + key).disabled = Boolean(layeredPhotoDownload) || key === 'ora' && masked
+    if (projectOnly) $('#photo-export-' + key).disabled = smart || Boolean(layeredPhotoDownload) || key === 'ora' && masked
   }
 }
 
@@ -23729,6 +24121,7 @@ function update(next) {
   indexScene()
   if (photoMaskTarget && !layers.get(photoMaskTarget)?.raster?.mask) photoMaskTarget = null
   syncPhotoStrokeReview()
+  smartFormState()
   for (const [key, draft] of videoEaseDrafts) {
     const points = videoChannels.get(draft.id)?.[videoProperties.indexOf(draft.property)]
     if (!points?.some(([frame]) => frame === draft.from)) videoEaseDrafts.delete(key)
@@ -24618,6 +25011,8 @@ document.addEventListener('click', async event => {
   else if (action === 'video-open-mov') chooseMov()
   else if (action === 'video-open-timeline') chooseTimelineZip(control)
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
+  else if (action === 'place-smart') chooseSmartSource(control)
+  else if (action === 'photo-smart-open') openSmartContents(control)
   else if (action === 'type-on-path') openTypeEditor(null, displayedLayer(), control, true)
   else if (action === 'type-edit') {
     const layer = displayedLayer()

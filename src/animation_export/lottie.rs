@@ -62,6 +62,7 @@ impl Document {
         write!(output, "{},\"assets\":[", header.trim_end_matches('}')).map_err(write_error)?;
         match mode {
             LottieMode::Vector => {
+                self.require_flattenable_export()?;
                 vector::write_scene(self, options, summary, &mut output, &mut cancelled)?;
             }
             LottieMode::Frames => write_frames(self, &mut plan, &mut output, &mut cancelled)?,

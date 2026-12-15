@@ -73,6 +73,7 @@ const Drafting = (() => {
     const stage = $('#cad-stage'), board = $('#cad-board')
     formsLeft = $('#layers')
     formsRight = $('#inspector')
+    DraftDetails.mount({...app, commit, panels:refreshPanels})
     for (const target of [stage, formsLeft, formsRight]) {
       target.addEventListener('click', click)
       target.addEventListener('submit', submit)
@@ -222,10 +223,13 @@ const Drafting = (() => {
       ? sketch()?.dimensions.find(item => item.id === changes.id)?.value_mm
       : null
     const conflict = pending.revision !== state().revision
+    const attempted = changes.action === 'detail'
+      ? DraftDetails.review(changes.edit,pending.unit,pending.revision,conflict)
+      : `<details><summary>Attempted change at revision ${pending.revision}</summary><pre>${html(JSON.stringify(changes, null, 2))}</pre></details>`
     return `<section class="cad-notice">
       <p role="alert">${html(pending.error)}</p>
       ${saved != null ? `<p>Saved value ${displayNumber(saved / unitScale())} ${unit()} · Attempted ${html(changes.value)} ${pending.unit}</p>` : ''}
-      <details><summary>Attempted change at revision ${pending.revision}</summary><pre>${html(JSON.stringify(changes, null, 2))}</pre></details>
+      ${attempted}
       <div class="cad-form-actions">
         ${conflict && pending.unit === unit() ? pending.review === state().revision
           ? '<button type="button" data-cad-action="retry">Apply to reviewed revision</button>'
@@ -245,17 +249,20 @@ const Drafting = (() => {
     if (!sketch().entities.some(item => item.id === entityId)) entityId = null
     // Restore focused input when a save or a poll replaces the inspector.
     const current = document.activeElement
-    const formKey = current?.closest('[data-cad-form]')?.dataset
+    const formKey = current?.closest('[data-cad-form], [data-cad-detail-form]')?.dataset
     const field = current?.name
     left.innerHTML = layerList()
     right.innerHTML = `<div class="cad-inspector">${pendingMarkup()}
       <div class="cad-project-bar"><label>Units<select data-cad-select="unit">${unitOptions(unit())}</select></label>
         <button type="button" id="cad-download" data-cad-action="export" ${exportWorking ? 'disabled' : ''}>Export SVG</button></div>
       <details class="cad-mobile-layers"><summary>Sketch layers</summary>${layerList()}</details>
-      ${dimensions()}${entities()}</div>`
+      ${dimensions()}${entities()}${DraftDetails.panel(layerId)}</div>`
     if (field && formKey) {
-      const selector = `[data-cad-form="${formKey.cadForm}"]${formKey.id ? '[data-id="' + formKey.id + '"]' : ''}`
-      ;(right.querySelector(selector) ?? left.querySelector(selector))?.elements[field]?.focus({preventScroll: true})
+      const selector = formKey.cadDetailForm ? `[data-cad-detail-form="${formKey.cadDetailForm}"]` : `[data-cad-form="${formKey.cadForm}"]${formKey.id ? '[data-id="' + formKey.id + '"]' : ''}`
+      const elements = (right.querySelector(selector) ?? left.querySelector(selector))?.elements
+      const control = elements?.namedItem(field)
+      const target = control instanceof RadioNodeList ? [...control].find(item => item.value === current.value) : control
+      target?.focus({preventScroll: true})
     }
   }
 
@@ -428,12 +435,19 @@ const Drafting = (() => {
     if (!camera) camera = [...current.view_box_mm]
     const layers = new Map(current.layers.map(layer => [layer.id, layer]))
     const chunks = new Map(current.layers.map(layer => [layer.id, []]))
+    const details = current.resolved_details ?? []
+    const marked = mark => {
+      const layer = layers.get(mark.layer)
+      if (layer?.visible) chunks.get(layer.id).push(DraftDetails.shapes(mark,layer.color))
+    }
+    details.filter(mark => mark.kind === 'hatch').forEach(marked)
     for (const entity of current.resolved) {
       const layer = layers.get(entity.layer)
       if (!layer?.visible) continue
       const attrs = `data-entity="${entity.id}" stroke="${layer.color}" vector-effect="non-scaling-stroke" class="cad-entity ${entity.id === entityId ? 'cad-selected' : ''}"`
       chunks.get(layer.id).push(svgShape(entity.geometry, attrs))
     }
+    details.filter(mark => mark.kind !== 'hatch').forEach(marked)
     $('#cad-entities').innerHTML = [...chunks.values()].flat().join('')
     updateCamera()
     paintCursor()

@@ -97,6 +97,10 @@ pub(in crate::audio) struct PatternMixer {
 }
 
 impl PatternMixer {
+    pub(in crate::audio) fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
     pub(super) fn new(mut events: Vec<Event>) -> Self {
         events.sort_by_key(|event| event.start);
         Self {

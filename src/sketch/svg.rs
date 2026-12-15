@@ -2,10 +2,11 @@ use std::fmt::Write;
 
 use super::{
     Sketch,
+    detail::{Graphic, Mark, MarkKind},
     solve::{ResolvedEntity, ResolvedGeometry},
 };
 
-pub(super) fn viewport(sketch: &Sketch, entities: &[ResolvedEntity]) -> [f64; 4] {
+pub(super) fn viewport(sketch: &Sketch, entities: &[ResolvedEntity], marks: &[Mark]) -> [f64; 4] {
     let mut bounds = None::<[[f64; 2]; 2]>;
     for entity in entities {
         if !sketch.layer(&entity.layer).is_ok_and(|layer| layer.visible) {
@@ -18,6 +19,17 @@ pub(super) fn viewport(sketch: &Sketch, entities: &[ResolvedEntity]) -> [f64; 4]
                 [[left.min(x0), bottom.min(y0)], [right.max(x1), top.max(y1)]]
             }
         });
+    }
+    for mark in marks
+        .iter()
+        .filter(|mark| sketch.layer(&mark.layer).is_ok_and(|layer| layer.visible))
+    {
+        for [x, y] in mark.shapes.iter().flat_map(Graphic::points) {
+            bounds = Some(match bounds {
+                None => [[x, y], [x, y]],
+                Some([[x0, y0], [x1, y1]]) => [[x0.min(x), y0.min(y)], [x1.max(x), y1.max(y)]],
+            });
+        }
     }
     let Some([[x0, y0], [x1, y1]]) = bounds else {
         return [-10.0, -65.0, 100.0, 75.0];
@@ -32,8 +44,8 @@ pub(super) fn viewport(sketch: &Sketch, entities: &[ResolvedEntity]) -> [f64; 4]
     ]
 }
 
-pub(super) fn export(sketch: &Sketch, entities: &[ResolvedEntity]) -> String {
-    let [x, y, w, h] = viewport(sketch, entities);
+pub(super) fn export(sketch: &Sketch, entities: &[ResolvedEntity], marks: &[Mark]) -> String {
+    let [x, y, w, h] = viewport(sketch, entities, marks);
     let mut out = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}mm\" height=\"{h}mm\" viewBox=\"{x} {y} {w} {h}\" fill=\"none\" stroke-width=\"0.25\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <title>Sculpt sketch</title>\n"
     );
@@ -53,6 +65,12 @@ pub(super) fn export(sketch: &Sketch, entities: &[ResolvedEntity]) -> String {
         out.push_str(">\n    <title>");
         escape_text(&layer.name, &mut out);
         out.push_str("</title>\n");
+        for mark in marks
+            .iter()
+            .filter(|mark| mark.layer == layer.id && mark.kind == MarkKind::Hatch)
+        {
+            write_mark(&mut out, mark, &layer.color);
+        }
         for entity in entities.iter().filter(|entity| entity.layer == layer.id) {
             let id = &entity.id;
             match entity.geometry {
@@ -63,6 +81,12 @@ pub(super) fn export(sketch: &Sketch, entities: &[ResolvedEntity]) -> String {
                 ResolvedGeometry::Circle { center: [x, y], radius } =>
                     writeln!(out, "    <circle id=\"entity-{id}\" cx=\"{x}\" cy=\"{}\" r=\"{radius}\"/>", -y).unwrap(),
             }
+        }
+        for mark in marks
+            .iter()
+            .filter(|mark| mark.layer == layer.id && mark.kind != MarkKind::Hatch)
+        {
+            write_mark(&mut out, mark, &layer.color);
         }
         out.push_str("  </g>\n");
     }
@@ -77,6 +101,80 @@ fn escape_text(text: &str, output: &mut String) {
             '<' => output.push_str("&lt;"),
             '>' => output.push_str("&gt;"),
             other => output.push(other),
+        }
+    }
+}
+
+fn write_mark(out: &mut String, mark: &Mark, color: &str) {
+    let (kind, stroke) = match mark.kind {
+        MarkKind::Hatch => ("hatch", 0.13),
+        MarkKind::Instance => ("instance", 0.25),
+        MarkKind::Measurement => ("measurement", 0.18),
+    };
+    writeln!(
+        out,
+        "    <g id=\"{kind}-{}\" stroke-width=\"{stroke}\" color=\"{color}\">",
+        mark.id
+    )
+    .unwrap();
+    for shape in &mark.shapes {
+        write_graphic(out, shape, 0.0);
+    }
+    out.push_str("    </g>\n");
+}
+
+pub(super) fn write_graphic(out: &mut String, graphic: &Graphic, bottom: f64) {
+    match graphic {
+        Graphic::Line {
+            from: [x, y],
+            to: [u, v],
+        } => {
+            writeln!(
+                out,
+                "      <line x1=\"{x}\" y1=\"{}\" x2=\"{u}\" y2=\"{}\"/>",
+                bottom - y,
+                bottom - v
+            )
+            .unwrap();
+        }
+        Graphic::Path {
+            points,
+            closed,
+            filled,
+        } => {
+            let element = if *closed { "polygon" } else { "polyline" };
+            write!(out, "      <{element} points=\"").unwrap();
+            for [x, y] in points {
+                write!(out, "{x},{} ", bottom - y).unwrap();
+            }
+            if *filled {
+                out.push_str("\" stroke=\"none\" fill=\"currentColor\"");
+            } else {
+                out.push('"');
+            }
+            out.push_str("/>\n");
+        }
+        Graphic::Circle {
+            center: [x, y],
+            radius,
+        } => {
+            writeln!(
+                out,
+                "      <circle cx=\"{x}\" cy=\"{}\" r=\"{radius}\"/>",
+                bottom - y
+            )
+            .unwrap();
+        }
+        Graphic::Text {
+            at: [x, y],
+            text,
+            height,
+            rotation,
+        } => {
+            let y = bottom - y;
+            write!(out,"      <text x=\"{x}\" y=\"{y}\" text-anchor=\"middle\" font-family=\"Helvetica, sans-serif\" font-size=\"{height}\" stroke=\"none\" fill=\"currentColor\" transform=\"rotate({} {x} {y})\">",-rotation).unwrap();
+            escape_text(text, out);
+            out.push_str("</text>\n");
         }
     }
 }

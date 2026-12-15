@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 16efaa9a357c340e9e62c58b6e3b10f74ff22d63e93261f241b96db6cdfb5ac6 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9ad407eaff26b035b73ee05c25fac9523fc2219026bbbb65cc657791f798cb1c -->
 
 # Liris
 
@@ -690,6 +690,30 @@ Use one origin-zero artboard matching the document with whole-pixel dimensions. 
 
 An archive can contain up to 512 entries, 4,096 layers and groups together, and 64 nested group levels. The archive limit is 32 MiB with at most 64 MiB of expanded entries and a 2 MiB `stack.xml`. Each PNG must fit the PNG import limits. The native project must also fit its size limits.
 
+### Share editable source artwork
+
+In Photo, choose **Place Smart Object** in the project menu to embed a still image or a layered Liris project. Duplicate the layer, move one copy, then select **Edit contents**. Both copies follow edits to the source. Each keeps its own position, transform and mask.
+
+```sh
+liris draw new logo-source.json --width 120 --height 80
+liris draw create logo-source.json rectangle card --x 0 --y 0 --width 120 --height 80 --fill '#23394a'
+liris draw create logo-source.json ellipse dot --x 36 --y 16 --width 48 --height 48 --fill '#e99663'
+liris photo new badges.json --width 280 --height 112
+liris photo place-smart badges.json first logo-source.json --x 12 --y 16
+liris photo duplicate badges.json first second
+liris photo move badges.json second --x 148 --y 16
+liris photo read-smart badges.json first
+liris photo edit-smart badges.json first '[{"op":"set","id":"dot","fill":"#64cfad"}]' --if-revision 3
+liris photo export-smart badges.json second edited-logo.json --if-revision 4
+liris photo rasterize-smart badges.json second --if-revision 4
+liris photo replace-smart badges.json first logo-source.json --if-revision 5
+liris photo render badges.json badges.png
+```
+
+The second copy keeps the green dot after you rasterize it. Replacing the shared source restores the orange dot on the first copy. Export a source as an editable Liris project before working on it separately. Replacing a masked source requires matching pixel dimensions.
+
+Photo accepts PNG, JPEG, OpenRaster, PSD, PSB and still Liris projects up to 8 MiB for this workflow. The project embeds its sources. External links and nested Smart Objects are unsupported. Rasterize each instance before exporting to a layered interchange format. The PNG or JPEG preview uses the rendered composite.
+
 ## Name and blend layers
 
 Select a layer or group in Studio. Use **Appearance** to change its display name, blend mode and opacity, then choose **Apply**. Names may repeat. Use the ID below the name field in commands. Renaming keeps the same ID and animation keys. Clear the name with `--name ''`. Names can use up to 512 UTF-8 bytes and cannot contain control characters.
@@ -1238,6 +1262,24 @@ Without placements, the first pattern plays. Once you place a pattern, all unmut
 
 A sequence holds up to 32 patterns of 1 to 16 bars each, 4,096 notes in total and 128 placements. Playback allows up to 65,536 sounding notes after repetition and 32 million sample frames summed over those notes. The project audio duration limit also applies. WAV, AIFF and QuickTime mixes include the sequence. OTIO and FCPXML exports reject projects containing patterns.
 
+### Automate a mix
+
+In Audio, open **Mixer** to adjust gain, pan, solo, mute, low-pass filtering and echo. Select a gain or pan lane, enter a sample frame and value, then choose **Set key at frame**. Use **Apply mix** to save the changes before playing or exporting.
+
+```sh
+liris audio new automate.json
+printf '%s\n' '{"type":"message","frame":0,"data":[144,60,100]}' '{"type":"message","frame":12000,"data":[128,60,0]}' '{"type":"message","frame":14000,"data":[144,64,96]}' '{"type":"message","frame":24000,"data":[128,64,0]}' '{"type":"stop","frame":24500}' | liris audio record-midi automate.json phrase - --start 0 --track 2 --if-revision 0
+liris audio read-mixer automate.json --if-revision 1
+liris audio set-mix-track automate.json beats:3 --gain-keys '[{"frame":0,"value":-12},{"frame":12000,"value":0}]' --pan -0.25 --echo '{"delay_ms":120,"mix":0.28}' --if-revision 1
+liris audio set-mix-track automate.json master --gain-db -3 --low-pass-hz 5200 --if-revision 2
+liris audio bounce automate.json phrase.wav --end 36000 --bit-depth 24
+liris audio export-stems automate.json phrase-stems.zip --group track --end 36000 --bit-depth 32f
+```
+
+The placement's `--track` starts at zero. Mixer names start at one. Find the channel containing your placement ID in `read-mixer` or match its `placement_track` field. Here, track 2 feeds `beats:3`. Recorded clips route through `audio:ID` channels. The master processes their combined stereo output.
+
+Keys use absolute project sample frames and interpolate linearly in dB or pan. Supply `[]` to clear a lane. For a range export, the engine reads preceding samples to warm up effects. Extend `--end` beyond the last clip or pattern to include the echo tail.
+
 ### Export MIDI or separate WAV stems
 
 In **Audio → Export audio**, choose **MIDI** to take the notes into another editor. Use **Stems (ZIP)** for separate audio files that play in sync. Both options use the saved revision. If another writer updates the project while you choose settings, review the changes before downloading.
@@ -1505,6 +1547,30 @@ liris sculpt export-sketch bracket.json bracket.svg --if-revision 5
 ```
 
 The hole moves from (72, 8) to (88, 8) when the width changes. Positive Y points up. The input unit controls numeric literals. Solved geometry is in millimetres. The SVG retains hidden layer groups and converts Y for display. Keep the project for editable dimensions and snaps. Use `init-sketch` on an existing project. The sketch solver follows explicit dependencies and rejects cycles. It does not solve arbitrary simultaneous constraints.
+
+### Plot a drawing
+
+Reuse a circle for two mounting holes, hatch the plate around them and label the width. In Sculpt's drafting view, use **Block definitions** to group the source geometry. Use **Block instances** to place copies relative to a point or feature. Choose the holes as cutouts under **Section hatches**.
+
+```sh
+liris sculpt new-sketch mount.json --unit mm
+liris sculpt add-sketch-layer mount.json template --name "Hole source"
+liris sculpt add-dimension mount.json bore --value 4
+liris sculpt add-sketch-entity mount.json panel --layer drawing --geometry '{"kind":"rectangle","origin":[0,0],"width":100,"height":50}'
+liris sculpt add-sketch-entity mount.json ring --layer template --geometry '{"kind":"circle","center":[0,0],"radius":{"dimension":"bore"}}'
+liris sculpt set-sketch-layer mount.json template --visible false
+liris sculpt set-block mount.json hole --spec '{"name":"Mounting hole","base":[0,0],"members":["ring"]}'
+liris sculpt set-block-instance mount.json left --spec '{"block":"hole","layer":"drawing","at":{"entity":"panel","feature":"bottom-left","offset":[12,12]}}'
+liris sculpt set-block-instance mount.json right --spec '{"block":"hole","layer":"drawing","at":{"entity":"panel","feature":"bottom-right","offset":[-12,12]}}'
+liris sculpt set-hatch mount.json section --spec '{"layer":"drawing","boundary":"panel","cutouts":[{"instance":"left","member":"ring"},{"instance":"right","member":"ring"}],"spacing":2,"angle":45}'
+liris sculpt set-measurement mount.json span --spec '{"layer":"drawing","kind":"horizontal","from":{"entity":"panel","feature":"top-left"},"to":{"entity":"panel","feature":"top-right"},"offset":8}'
+liris sculpt set-sketch-plot mount.json --spec '{"paper":"a4","landscape":true,"scale":2,"margin_mm":10,"title":"Mounting plate"}'
+liris sculpt read-sketch-plot mount.json --if-revision 11
+liris sculpt plot-sketch mount.json mount.pdf --if-revision 11
+liris sculpt plot-sketch mount.json mount.svg --if-revision 11
+```
+
+**Plot sheet** saves paper size, orientation, margin in millimetres, scale and title. A scale of 2 draws 100 mm at 50 mm on paper. Print at actual size. Each plot uses one sheet of A4, A3 or US Letter. If the drawing does not fit, choose a larger sheet or increase the scale denominator. Hatch boundaries are rectangles or circles with optional circular cutouts.
 
 ## Inspect a mesh in Sculpt
 

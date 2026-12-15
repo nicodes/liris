@@ -2,16 +2,14 @@ use std::io::{self, Write};
 
 use crate::bounded_output::LimitedOutput;
 
-use super::PDF_MAX_BYTES;
-
-pub(super) struct File {
+pub(crate) struct File {
     out: LimitedOutput,
     offsets: Vec<usize>,
 }
 
 impl File {
-    pub(super) fn new() -> io::Result<Self> {
-        let mut out = LimitedOutput::new(PDF_MAX_BYTES as u64, "slide PDF");
+    pub(crate) fn new(max_bytes: u64, label: &'static str) -> io::Result<Self> {
+        let mut out = LimitedOutput::new(max_bytes, label);
         out.write_all(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")?;
         Ok(Self {
             out,
@@ -19,13 +17,13 @@ impl File {
         })
     }
 
-    pub(super) fn reserve(&mut self) -> usize {
+    pub(crate) fn reserve(&mut self) -> usize {
         let id = self.offsets.len();
         self.offsets.push(0);
         id
     }
 
-    pub(super) fn object(&mut self, id: usize, contents: impl std::fmt::Display) -> io::Result<()> {
+    pub(crate) fn object(&mut self, id: usize, contents: impl std::fmt::Display) -> io::Result<()> {
         self.begin(id)?;
         writeln!(self.out, "{contents}\nendobj")
     }
@@ -35,14 +33,14 @@ impl File {
         writeln!(self.out, "{id} 0 obj")
     }
 
-    pub(super) fn stream(&mut self, id: usize, contents: &[u8]) -> io::Result<()> {
+    pub(crate) fn stream(&mut self, id: usize, contents: &[u8]) -> io::Result<()> {
         self.begin(id)?;
         writeln!(self.out, "<< /Length {} >>\nstream", contents.len())?;
         self.out.write_all(contents)?;
         self.out.write_all(b"\nendstream\nendobj\n")
     }
 
-    pub(super) fn finish(mut self, root: usize) -> io::Result<Vec<u8>> {
+    pub(crate) fn finish(mut self, root: usize) -> io::Result<Vec<u8>> {
         let xref = self.out.bytes.len();
         writeln!(
             self.out,

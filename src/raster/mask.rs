@@ -101,7 +101,7 @@ impl Document {
             .raster
             .as_ref()
             .ok_or_else(|| format!("layer {id:?} is not a raster"))?;
-        raster.require_editable_pixels()?;
+        raster.require_static_pixels()?;
         Ok(index)
     }
 
@@ -115,6 +115,9 @@ impl Document {
         let raster = self.layers[index].raster.as_ref().expect("checked raster");
         if raster.mask.is_some() {
             return Err("raster layer already has a mask".into());
+        }
+        if matches!(origin, MaskOrigin::Alpha) {
+            raster.require_editable_pixels()?;
         }
         let (width, height) = (raster.width, raster.height);
         let pixels = raster.pixels();
@@ -199,6 +202,7 @@ impl Document {
         let index = self.mask_index(id)?;
         let raster = self.layers[index].raster.as_ref().expect("checked raster");
         let mask = raster.mask.as_ref().ok_or("raster layer has no mask")?;
+        raster.require_editable_pixels()?;
         if mask.enabled {
             let passes = if mask.feather > 0.0 { 4 } else { 3 };
             charge(work, passes * raster.pixels())?;

@@ -19278,3 +19278,411 @@ fn audio_recording_rejects_timeout_cancel_invalid_streams_and_stale_placements()
     let saved = audio(&["inspect", PROJECT]);
     assert_eq!(saved["audio"]["clips"][0]["length"], raw.len() / 2);
 }
+
+#[test]
+fn photo_smart_sources_reject_sketch_content_without_mutating_the_host() {
+    let workspace = Workspace::new();
+    workspace.workspace_ok("sculpt", &["new-sketch", "source-sketch.json"]);
+    workspace.workspace_ok(
+        "photo",
+        &["new", PROJECT, "--width", "64", "--height", "48"],
+    );
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "place-smart",
+            PROJECT,
+            "example",
+            "source-sketch.json",
+            "--x",
+            "0",
+            "--y",
+            "0",
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
+}
+
+#[test]
+fn photo_smart_objects_keep_editable_contents_linked_and_undoable() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let png = support::clone_png_row(&[[30, 100, 175, 255]; 8]);
+    fs::write(workspace.0.join("ink.png"), &png).unwrap();
+    fs::write(
+        workspace.0.join("small.png"),
+        support::clone_png_row(&[[90, 15, 30, 255]; 3]),
+    )
+    .unwrap();
+    photo(&[
+        "new",
+        "source.json",
+        "--width",
+        "8",
+        "--height",
+        "1",
+        "--background",
+        "#183141",
+    ]);
+    photo(&[
+        "place",
+        "source.json",
+        "ink",
+        "ink.png",
+        "--x",
+        "0",
+        "--y",
+        "0",
+    ]);
+    photo(&["export", "source.json", "source.ora"]);
+    photo(&[
+        "new",
+        PROJECT,
+        "--width",
+        "24",
+        "--height",
+        "12",
+        "--background",
+        "#20303c",
+    ]);
+    photo(&["add-mask", PROJECT, "image"]);
+    photo(&["set-mask", PROJECT, "image", "--density", "0.45"]);
+
+    let place = photo(&["describe", "place-smart"]);
+    assert_eq!(
+        place["smart_objects"]["maximum_source_bytes"],
+        8 * 1024 * 1024
+    );
+    let placed = photo(&[
+        "place-smart",
+        PROJECT,
+        "art",
+        "source.ora",
+        "--x",
+        "3",
+        "--y",
+        "2",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(placed["revision"], 3);
+    let source = photo(&["read-smart", PROJECT, "@selection"]);
+    assert_eq!(source["document"]["layers"].as_array().unwrap().len(), 2);
+    assert_eq!(source["document"]["width"], 8.0);
+    assert_eq!(source["document"]["height"], 1.0);
+    let original_source = source["document"].clone();
+    let top_id = source["document"]["layers"][1]["id"].as_str().unwrap();
+    photo(&["transform", PROJECT, "art", "--matrix", "2,0.25,-0.5,2,1,2"]);
+    photo(&["add-mask", PROJECT, "art"]);
+    photo(&[
+        "paint",
+        PROJECT,
+        "art",
+        "--target",
+        "mask",
+        "--color",
+        "#000000",
+        "--points",
+        "[[2.5,0.5]]",
+        "--size",
+        "2",
+    ]);
+    photo(&["duplicate", PROJECT, "art", "twin"]);
+    photo(&["move", PROJECT, "twin", "--x", "8", "--y", "2"]);
+    let before = photo(&["inspect", PROJECT]);
+    let transform = before["layers"][1]["transform"].clone();
+    let mask = before["layers"][1]["raster"]["mask"].clone();
+    let change = json!([{"op":"set","id":top_id,"opacity":0.35}]).to_string();
+    let revised = photo_stdin(
+        &workspace,
+        &["edit-smart", PROJECT, "twin", "-", "--if-revision", "8"],
+        change.as_bytes(),
+    );
+    assert_eq!(revised["revision"], 9);
+    let update = photo(&["read-smart", PROJECT, "art"]);
+    assert_eq!(update["instances"], 2);
+    assert_eq!(update["document"]["layers"][1]["opacity"], 0.35);
+    assert_ne!(source["preview"], update["preview"]);
+    assert_eq!(
+        update["document"],
+        photo(&["read-smart", PROJECT, "twin"])["document"]
+    );
+    let after = photo(&["inspect", PROJECT]);
+    assert_eq!(after["layers"][0], before["layers"][0]);
+    assert_eq!(after["layers"][1]["transform"], transform);
+    assert_eq!(after["layers"][1]["raster"]["mask"], mask);
+    assert_eq!(after["layers"][2]["x"], 8.0);
+    assert_eq!(after["layers"][2]["raster"]["mask"], mask);
+    assert_eq!(
+        after["layers"][1]["raster"]["asset"],
+        after["layers"][2]["raster"]["asset"]
+    );
+
+    photo(&[
+        "export-smart",
+        PROJECT,
+        "art",
+        "export.json",
+        "--if-revision",
+        "9",
+    ]);
+    let exported = fs::read(workspace.0.join("export.json")).unwrap();
+    let streamed = workspace
+        .workspace_command("photo", &["export-smart", PROJECT, "art", "-"])
+        .output()
+        .unwrap();
+    assert_eq!(streamed.stdout, exported);
+    assert_eq!(
+        photo(&["inspect", "export.json"])["layers"][1]["opacity"],
+        0.35
+    );
+
+    let path = workspace.0.join(PROJECT);
+    let before_errors = fs::read(&path).unwrap();
+    for args in [
+        &["replace-smart", PROJECT, "art", PROJECT][..],
+        &["replace-smart", PROJECT, "art", "small.png"],
+        &[
+            "edit-smart",
+            PROJECT,
+            "art",
+            r#"[{"op":"edit_smart","id":"ink","changes":[]}]"#,
+        ],
+        &["export", PROJECT, "flattened.ora"],
+        &["export", PROJECT, "flattened.psd"],
+        &["export", PROJECT, "flattened.psb"],
+        &["export", PROJECT, "flattened.svg"],
+        &["adjust", PROJECT, "twin", "--invert"],
+        &["apply-mask", PROJECT, "twin"],
+        &["export-smart", PROJECT, "art", "export.json"],
+        &["rasterize-smart", PROJECT, "art", "--if-revision", "8"],
+    ] {
+        workspace.workspace_fails("photo", args);
+        assert_eq!(fs::read(&path).unwrap(), before_errors, "{args:?}");
+    }
+    assert_eq!(fs::read(workspace.0.join("export.json")).unwrap(), exported);
+
+    photo(&["undo", PROJECT, "--if-revision", "9"]);
+    assert_eq!(
+        photo(&["read-smart", PROJECT, "twin"])["document"],
+        original_source
+    );
+    photo(&["redo", PROJECT, "--if-revision", "10"]);
+    assert_eq!(
+        photo(&["read-smart", PROJECT, "art"])["document"],
+        update["document"]
+    );
+    photo_stdin(
+        &workspace,
+        &["replace-smart", PROJECT, "twin", "-", "--if-revision", "11"],
+        &png,
+    );
+    let replaced = photo(&["read-smart", PROJECT, "art"]);
+    assert_eq!(replaced["document"]["layers"].as_array().unwrap().len(), 1);
+    assert_eq!(replaced["instances"], 2);
+
+    let render = || {
+        workspace
+            .workspace_command("photo", &["render", PROJECT, "-"])
+            .output()
+            .unwrap()
+    };
+    let original_render = render();
+    assert!(original_render.status.success());
+    photo(&["render", PROJECT, "composite.jpg"]);
+    photo(&["rasterize-smart", PROJECT, "twin", "--if-revision", "12"]);
+    let raster = photo(&["inspect", PROJECT])["layers"][2]["raster"].clone();
+    assert!(raster.get("smart").is_none());
+    assert_eq!(raster["mask"], mask);
+    assert_eq!(photo(&["read-smart", PROJECT, "art"])["instances"], 1);
+    assert_eq!(original_render.stdout, render().stdout);
+    photo(&["undo", PROJECT, "--if-revision", "13"]);
+    assert_eq!(photo(&["read-smart", PROJECT, "twin"])["instances"], 2);
+}
+
+#[test]
+fn sculpt_prints_associative_details_from_a_saved_revision() {
+    let workspace = Workspace::new();
+    let cad = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    cad(&["new-sketch", PROJECT, "--unit", "mm"]);
+    cad(&[
+        "apply",
+        PROJECT,
+        r#"[
+          {"op":"edit_sketch","edit":{"action":"add_layer","id":"template","name":"Block source"}},
+          {"op":"edit_sketch","edit":{"action":"set_layer","id":"template","visible":false}},
+          {"op":"edit_sketch","edit":{"action":"add_dimension","id":"radius","value":4}},
+          {"op":"edit_sketch","edit":{"action":"add_entity","id":"plate","layer":"drawing","geometry":{"kind":"rectangle","origin":[0,0],"width":100,"height":50}}},
+          {"op":"edit_sketch","edit":{"action":"add_entity","id":"hole","layer":"template","geometry":{"kind":"circle","center":[0,0],"radius":{"dimension":"radius"}}}}
+        ]"#,
+    ]);
+    for (verb, id, spec) in [
+        (
+            "set-block",
+            "bore",
+            r#"{"name":"Mounting bore","base":[0,0],"members":["hole"]}"#,
+        ),
+        (
+            "set-block-instance",
+            "left",
+            r#"{"block":"bore","layer":"drawing","at":[12,12]}"#,
+        ),
+        (
+            "set-block-instance",
+            "right",
+            r#"{"block":"bore","layer":"drawing","at":[88,12]}"#,
+        ),
+        (
+            "set-hatch",
+            "cut",
+            r#"{"layer":"drawing","boundary":"plate","cutouts":[{"instance":"left","member":"hole"},{"instance":"right","member":"hole"}],"spacing":2,"angle":45}"#,
+        ),
+        (
+            "set-measurement",
+            "span",
+            r#"{"layer":"drawing","kind":"horizontal","from":{"entity":"plate","feature":"top-left"},"to":{"entity":"plate","feature":"top-right"},"offset":10}"#,
+        ),
+    ] {
+        cad(&[verb, PROJECT, id, "--spec", spec]);
+    }
+    cad(&[
+        "set-sketch-plot",
+        PROJECT,
+        "--spec",
+        r#"{"paper":"a4","landscape":true,"scale":2,"title":"Bracket section"}"#,
+    ]);
+    let before = cad(&["inspect", PROJECT]);
+    assert_eq!(before["revision"], 7);
+    cad(&[
+        "set-dimension",
+        PROJECT,
+        "radius",
+        "--value",
+        "6",
+        "--if-revision",
+        "7",
+    ]);
+    let after = cad(&["inspect", PROJECT]);
+    let resolved = &after["sketch"]["resolved_details"];
+    let circles = resolved
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|mark| mark["kind"] == "instance")
+        .map(|mark| &mark["shapes"][0])
+        .collect::<Vec<_>>();
+    assert_eq!(circles.len(), 2);
+    assert!(circles.iter().all(|circle| circle["radius"] == 6.0));
+    let hatch = |state: &Value| {
+        state["sketch"]["resolved_details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|mark| mark["kind"] == "hatch")
+            .unwrap()["shapes"]
+            .clone()
+    };
+    assert_ne!(hatch(&before), hatch(&after));
+    let info = cad(&["read-sketch-plot", PROJECT, "--if-revision", "8"]);
+    assert_eq!(info["sheet"]["scale"], 2.0);
+    assert_eq!(info["paper_mm"], json!([297.0, 210.0]));
+    workspace.workspace_fails(
+        "sculpt",
+        &["plot-sketch", PROJECT, "bracket.pdf", "--if-revision", "7"],
+    );
+    assert!(!workspace.0.join("bracket.pdf").exists());
+    cad(&["plot-sketch", PROJECT, "bracket.pdf", "--if-revision", "8"]);
+    let pdf = fs::read(workspace.0.join("bracket.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF-"));
+    assert!(String::from_utf8_lossy(&pdf).contains("(100 mm) Tj"));
+    workspace.workspace_fails("sculpt", &["plot-sketch", PROJECT, "bracket.pdf"]);
+    assert_eq!(fs::read(workspace.0.join("bracket.pdf")).unwrap(), pdf);
+    cad(&["undo", PROJECT, "--if-revision", "8"]);
+    assert_eq!(cad(&["inspect", PROJECT])["sketch"], before["sketch"]);
+}
+
+#[test]
+fn audio_mixer_cli_reads_guards_and_moves_saved_tracks_without_losing_automation() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    audio(&["new", PROJECT]);
+    let data = (0..200)
+        .flat_map(|_| 16_000_i16.to_le_bytes())
+        .collect::<Vec<_>>();
+    audio_stdin(
+        &workspace,
+        &[
+            "record-pcm",
+            PROJECT,
+            "cue",
+            "-",
+            "--start",
+            "20",
+            "--sample-rate",
+            "48000",
+            "--channels",
+            "1",
+            "--format",
+            "s16le",
+            "--if-revision",
+            "0",
+        ],
+        &data,
+    );
+    let default = audio(&["read-mixer", PROJECT, "--if-revision", "1"]);
+    assert_eq!(default["saved_tracks"], false);
+    assert_eq!(default["tracks"][0]["clips"], json!(["cue"]));
+    audio(&[
+        "set-mix-track",
+        PROJECT,
+        "audio:audio-1",
+        "--gain-db",
+        "-6",
+        "--pan",
+        "-1",
+        "--gain-keys",
+        r#"[{"frame":20,"value":-3},{"frame":200,"value":0}]"#,
+        "--if-revision",
+        "1",
+    ]);
+    let mixer = audio(&["read-mixer", PROJECT, "--if-revision", "2"]);
+    assert_eq!(mixer["saved_tracks"], true);
+    assert_eq!(mixer["tracks"][0]["mix"]["gain_keys"][1]["frame"], 200);
+    workspace.workspace_fails("audio", &["read-mixer", PROJECT, "--if-revision", "1"]);
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "audio",
+        &[
+            "set-mix-track",
+            PROJECT,
+            "audio:audio-1",
+            "--gain-db",
+            "0",
+            "--if-revision",
+            "1",
+        ],
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    audio(&[
+        "add-track",
+        PROJECT,
+        "other",
+        "--kind",
+        "audio",
+        "--name",
+        "Other",
+    ]);
+    audio(&["move-to-track", PROJECT, "cue", "other"]);
+    let moved = audio(&["read-mixer", PROJECT, "--if-revision", "4"]);
+    assert_eq!(moved["tracks"][0]["mix"], mixer["tracks"][0]["mix"]);
+    assert_eq!(moved["tracks"][0]["clips"], json!([]));
+    assert_eq!(moved["tracks"][1]["clips"], json!(["cue"]));
+    audio(&["undo", PROJECT, "--if-revision", "4"]);
+    audio(&["bounce", PROJECT, "mixed.wav"]);
+    let wav = fs::read(workspace.0.join("mixed.wav")).unwrap();
+    let (_, _, samples) = support::decode_pcm16(&wav);
+    assert!(samples.chunks_exact(2).all(|frame| frame[1] == 0));
+    assert!(samples.chunks_exact(2).skip(20).all(|frame| frame[0] > 0));
+}

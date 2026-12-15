@@ -222,6 +222,7 @@ impl SequencePlacement {
                 frames: Arc::new(digests),
             }),
             sampled_frame: None,
+            smart: None,
         };
         Ok(Self {
             id: id.into(),

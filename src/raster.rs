@@ -1,3 +1,6 @@
+mod smart;
+pub(crate) use smart::{MAX_SMART_SOURCE_EDITS, SmartInput, SmartPool, SmartRecord};
+pub use smart::{PreparedSmart, SMART_SOURCE_MAX_BYTES};
 mod mask;
 pub use mask::MASK_FEATHER_MAX;
 pub(crate) use mask::MaskOrigin;
@@ -142,6 +145,12 @@ pub(super) struct Raster {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) mask: Option<RasterMask>,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    smart: Option<smart::SmartRef>,
     #[serde(skip)]
     pub(super) sampled_frame: Option<usize>,
 }
@@ -314,6 +323,7 @@ impl Assets {
             mask: None,
             sequence: None,
             sampled_frame: None,
+            smart: None,
             width: image.width,
             height: image.height,
         };
@@ -356,6 +366,7 @@ impl Assets {
             mask,
             sequence: None,
             sampled_frame: None,
+            smart: None,
             width,
             height,
         })
@@ -441,6 +452,12 @@ impl Raster {
         if let Some(mask) = &self.mask {
             mask.validate()?;
         }
+        if let Some(instance) = &self.smart {
+            instance.validate()?;
+            if self.original.is_some() || self.sequence.is_some() {
+                return Err("invalid Smart Object raster metadata".into());
+            }
+        }
         if let Some(sequence) = &self.sequence {
             if !(SEQUENCE_MIN_FRAMES..=SEQUENCE_MAX_FRAMES).contains(&sequence.frames.len())
                 || sequence.frames.first() != Some(&self.asset)
@@ -509,6 +526,14 @@ impl Raster {
     }
 
     fn require_editable_pixels(&self) -> Result<(), String> {
+        self.require_static_pixels()?;
+        if self.smart.is_some() {
+            return Err("edit the Smart Object contents or rasterize the layer first".into());
+        }
+        Ok(())
+    }
+
+    fn require_static_pixels(&self) -> Result<(), String> {
         if self.sequence.is_some() {
             return Err("PNG sequence frames cannot be edited as individual raster pixels".into());
         }
@@ -811,6 +836,7 @@ impl Placement {
             mask: None,
             sequence: None,
             sampled_frame: None,
+            smart: None,
             width: image.width,
             height: image.height,
         };

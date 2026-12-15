@@ -45,6 +45,7 @@ pub(super) enum StemSource<'a> {
     Voice(Voice),
     Track(u32),
     Clip(&'a str),
+    AudioTrack(&'a str),
 }
 
 #[derive(Serialize)]
@@ -69,17 +70,30 @@ struct Stem<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum StemKind<'a> {
-    Voice { voice: Voice },
-    Track { track: u32 },
-    Clip { id: &'a str, muted: bool },
+    Voice {
+        voice: Voice,
+    },
+    Track {
+        track: u32,
+    },
+    Clip {
+        id: &'a str,
+        muted: bool,
+    },
+    #[serde(rename = "audio_track")]
+    AudioTrack {
+        id: String,
+        name: String,
+    },
 }
 
 impl StemKind<'_> {
     fn source(&self) -> StemSource<'_> {
-        match *self {
-            Self::Voice { voice } => StemSource::Voice(voice),
-            Self::Track { track } => StemSource::Track(track),
+        match self {
+            Self::Voice { voice } => StemSource::Voice(*voice),
+            Self::Track { track } => StemSource::Track(*track),
             Self::Clip { id, .. } => StemSource::Clip(id),
+            Self::AudioTrack { id, .. } => StemSource::AudioTrack(id),
         }
     }
 }
@@ -121,13 +135,29 @@ impl Document {
                 })),
             }
         }
-        stems.extend(audio.clips.iter().enumerate().map(|(index, clip)| Stem {
-            file: format!("clip-{:02}.wav", index + 1),
-            kind: StemKind::Clip {
-                id: &clip.id,
-                muted: clip.muted,
-            },
-        }));
+        if options.group == StemsGroup::Track && self.tracks.is_some() && !audio.mixer.is_default()
+        {
+            stems.extend(
+                self.audio_mix_routes()?
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, track)| Stem {
+                        file: format!("audio-track-{:02}.wav", index + 1),
+                        kind: StemKind::AudioTrack {
+                            id: track.id,
+                            name: track.name,
+                        },
+                    }),
+            );
+        } else {
+            stems.extend(audio.clips.iter().enumerate().map(|(index, clip)| Stem {
+                file: format!("clip-{:02}.wav", index + 1),
+                kind: StemKind::Clip {
+                    id: &clip.id,
+                    muted: clip.muted,
+                },
+            }));
+        }
         if stems.is_empty() {
             return Err("stems export has no pattern voices, tracks or audio clips".into());
         }

@@ -3,6 +3,9 @@ use super::*;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SketchEdit {
+    Detail {
+        edit: super::detail::DetailEdit,
+    },
     Init {
         #[serde(default)]
         unit: SketchUnit,
@@ -94,6 +97,7 @@ impl Document {
                 .filter(|before| !Arc::ptr_eq(before, sketch))
             {
                 solve::protect_locked(before, sketch)?;
+                super::detail::protect_locked(before, sketch)?;
             }
         }
         Ok(())
@@ -105,6 +109,7 @@ impl Sketch {
         use SketchEdit::*;
         match edit {
             Init { .. } => unreachable!("initialization is a document operation"),
+            Detail { edit } => self.details.edit(&self.layers, self.unit, edit)?,
             SetUnit { unit } => self.unit = unit,
             AddLayer { id, name, color } => {
                 checked_id(&id)?;
@@ -238,6 +243,7 @@ impl Sketch {
             Remove { kind, id } => self.remove(kind, &id)?,
         }
         self.solved.take();
+        self.detail_scene.take();
         Ok(())
     }
 

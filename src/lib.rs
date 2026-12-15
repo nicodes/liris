@@ -13,6 +13,7 @@ mod boolean;
 mod bounded_output;
 mod bounds;
 mod color_tokens;
+mod pdf_file;
 pub use color_tokens::{
     COLOR_EXPORT_MAX_BYTES, COLOR_IMPORT_MAX_BYTES, ColorFormat, MAX_COLOR_MODE_VALUES,
     MAX_COLOR_MODES,
@@ -51,6 +52,7 @@ pub use prototype::{
 };
 mod raster;
 pub use raster::{MASK_FEATHER_MAX, PHOTO_REPAIR_METHODS};
+pub use raster::{PreparedSmart, SMART_SOURCE_MAX_BYTES};
 mod sculpt;
 mod sketch;
 pub use sketch::SketchUnit;
@@ -73,12 +75,13 @@ use artboards::BoardPatch;
 pub use audio::{
     AIFF_IMPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB,
     FLAC_IMPORT_MAX_BYTES, MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES,
-    MIDI_MAX_BYTES, MidiCapture, MidiDrums, MidiImport, MidiImportGroup, MidiImportSummary,
-    MidiOptions, MidiRecording, MidiSplit, MidiSplitMode, MidiTiming, PCM_CAPTURE_FORMATS,
-    PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE, PCM_CAPTURE_MIN_RATE, PcmCapture,
-    RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES,
-    SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES,
-    SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
+    MIDI_MAX_BYTES, MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ,
+    MIXER_MAX_RENDER_WORK, MIXER_MIN_LOW_PASS_HZ, MidiCapture, MidiDrums, MidiImport,
+    MidiImportGroup, MidiImportSummary, MidiOptions, MidiRecording, MidiSplit, MidiSplitMode,
+    MidiTiming, PCM_CAPTURE_FORMATS, PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE,
+    PCM_CAPTURE_MIN_RATE, PcmCapture, RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS,
+    SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES,
+    SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
     SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, StemsGroup, StemsOptions,
     WAV_IMPORT_MAX_BYTES, WavDepth,
 };
@@ -169,6 +172,7 @@ pub struct Document {
     mesh_assets: MeshPool,
     font_assets: FontPool,
     raw_assets: raster::RawPool,
+    smart_assets: raster::SmartPool,
     font_collections: Vec<FontCollection>,
     photo_library: raster::PhotoLibrary,
 }
@@ -216,10 +220,21 @@ struct DocumentData {
     font_assets: Vec<FontRecord>,
     #[serde(default, deserialize_with = "raster::deserialize_raw_records")]
     raw_assets: Vec<raster::RawRecord>,
+    #[serde(default)]
+    smart_assets: Vec<raster::SmartRecord>,
     #[serde(default, deserialize_with = "typography::deserialize_collections")]
     font_collections: Vec<FontCollection>,
     #[serde(default)]
     photo_library: raster::PhotoLibrary,
+}
+
+struct AssetStores<'a> {
+    assets: &'a Assets,
+    audio_assets: &'a WavePool,
+    mesh_assets: &'a MeshPool,
+    font_assets: &'a FontPool,
+    raw_assets: &'a raster::RawPool,
+    smart_assets: &'a raster::SmartPool,
 }
 
 impl TryFrom<DocumentData> for Document {
@@ -231,14 +246,21 @@ impl TryFrom<DocumentData> for Document {
         let mesh_assets = MeshPool::from_records(std::mem::take(&mut data.mesh_assets))?;
         let font_assets = FontPool::from_records(std::mem::take(&mut data.font_assets))?;
         let raw_assets = raster::RawPool::from_records(std::mem::take(&mut data.raw_assets))?;
+        let smart_assets = raster::SmartPool::from_records(std::mem::take(&mut data.smart_assets))?;
         let document = data.with_assets(
-            &assets,
-            &audio_assets,
-            &mesh_assets,
-            &font_assets,
-            &raw_assets,
+            &AssetStores {
+                assets: &assets,
+                audio_assets: &audio_assets,
+                mesh_assets: &mesh_assets,
+                font_assets: &font_assets,
+                raw_assets: &raw_assets,
+                smart_assets: &smart_assets,
+            },
             &mut LayoutValidation::default(),
         )?;
+        if document.smart_assets.len() != smart_assets.len() {
+            return Err("document contains unreferenced Smart Object records".into());
+        }
         if document.raw_assets.len() != raw_assets.len() {
             return Err("document contains unreferenced DNG source records".into());
         }
@@ -249,11 +271,7 @@ impl TryFrom<DocumentData> for Document {
 impl DocumentData {
     fn with_assets(
         self,
-        assets: &Assets,
-        audio_assets: &WavePool,
-        mesh_assets: &MeshPool,
-        font_assets: &FontPool,
-        raw_assets: &raster::RawPool,
+        stores: &AssetStores<'_>,
         typography: &mut LayoutValidation,
     ) -> Result<Document, String> {
         if !self.assets.is_empty()
@@ -261,19 +279,25 @@ impl DocumentData {
             || !self.mesh_assets.is_empty()
             || !self.font_assets.is_empty()
             || !self.raw_assets.is_empty()
+            || !self.smart_assets.is_empty()
         {
             return Err("project snapshots must use the shared asset stores".into());
         }
         let mut data = self;
         let assets =
-            assets.referenced_by(&data.layers, data.sculpt.as_ref(), &data.photo_library)?;
-        let audio_assets = audio_assets.referenced_by(data.audio.as_ref())?;
-        let mesh_assets = mesh_assets.referenced_by(data.sculpt.as_ref())?;
+            stores
+                .assets
+                .referenced_by(&data.layers, data.sculpt.as_ref(), &data.photo_library)?;
+        let audio_assets = stores.audio_assets.referenced_by(data.audio.as_ref())?;
+        let mesh_assets = stores.mesh_assets.referenced_by(data.sculpt.as_ref())?;
         mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
         sculpt::texture::validate_composites(data.sculpt.as_ref(), &assets)?;
-        let font_assets = font_assets.referenced_by(&data.layers, &data.font_collections)?;
+        let font_assets = stores
+            .font_assets
+            .referenced_by(&data.layers, &data.font_collections)?;
         typography.validate(&mut data.layers, &font_assets)?;
-        let raw_assets = raw_assets.referenced_by(&data.photo_library)?;
+        let raw_assets = stores.raw_assets.referenced_by(&data.photo_library)?;
+        let smart_assets = stores.smart_assets.referenced_by(&data.layers)?;
         let mut document = Document {
             width: data.width,
             height: data.height,
@@ -297,6 +321,7 @@ impl DocumentData {
             mesh_assets,
             font_assets,
             raw_assets,
+            smart_assets,
             font_collections: data.font_collections,
             photo_library: data.photo_library,
         };
@@ -352,6 +377,8 @@ struct DocumentView<'a> {
     font_assets: Option<&'a FontPool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     raw_assets: Option<&'a raster::RawPool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    smart_assets: Option<&'a raster::SmartPool>,
     #[serde(skip_serializing_if = "<[FontCollection]>::is_empty")]
     font_collections: &'a [FontCollection],
     #[serde(skip_serializing_if = "raster::PhotoLibrary::is_empty")]
@@ -577,6 +604,13 @@ enum Change {
         id: String,
     },
     Select {
+        id: String,
+    },
+    EditSmart {
+        id: String,
+        changes: Vec<Value>,
+    },
+    RasterizeSmart {
         id: String,
     },
     Duplicate {
@@ -889,6 +923,8 @@ enum Change {
         frame: u32,
     },
     SaveTracks,
+    SaveAudioTracks,
+    SetMixTrack(audio::mixer::SetMixTrack),
     AddTrack(AddTrack),
     SetTrack(SetTrack),
     RemoveTrack {
@@ -1145,6 +1181,8 @@ impl Change {
             | Self::Delete { id }
             | Self::Select { id }
             | Self::Duplicate { id, .. }
+            | Self::EditSmart { id, .. }
+            | Self::RasterizeSmart { id }
             | Self::Reorder { id, .. }
             | Self::Group { id, .. }
             | Self::SetFrameItem(frame::SetFrameItem { id, .. })
@@ -1272,6 +1310,8 @@ impl Change {
             | Self::RemoveMeshMap { .. }
             | Self::Roll { .. }
             | Self::SaveTracks
+            | Self::SaveAudioTracks
+            | Self::SetMixTrack(_)
             | Self::AddTrack(_)
             | Self::SetTrack(_)
             | Self::RemoveTrack { .. }
@@ -1356,6 +1396,7 @@ impl Document {
             mesh_assets: Vec::new(),
             font_assets: Vec::new(),
             raw_assets: Vec::new(),
+            smart_assets: Vec::new(),
             font_collections: Vec::new(),
             photo_library: raster::PhotoLibrary::default(),
         })
@@ -1383,6 +1424,7 @@ impl Document {
         let mut format_work = 0;
         let mut grid_recalculations = 0;
         let mut frame_work = 0;
+        let mut smart_work = 0;
         for (index, change) in changes.into_iter().enumerate() {
             let result = change.and_then(|mut change| {
                 if let Some(id) = change.layer_or_group_id_mut()
@@ -1424,6 +1466,14 @@ impl Document {
                         *mask = self.resolve_selection(mask)?.to_owned();
                     }
                     _ => {}
+                }
+                if let Change::EditSmart { changes, .. } = &change {
+                    smart_work += changes.len();
+                    if smart_work > raster::MAX_SMART_SOURCE_EDITS {
+                        return Err(
+                            "batch exceeds the Smart Object contents operation limit".into()
+                        );
+                    }
                 }
                 let affects_tracks = matches!(
                     &change,
@@ -1495,6 +1545,7 @@ impl Document {
             candidate.sculpt.as_ref(),
             &candidate.photo_library,
         )?;
+        candidate.smart_assets = candidate.smart_assets.referenced_by(&candidate.layers)?;
         candidate.raw_assets = candidate
             .raw_assets
             .referenced_by(&candidate.photo_library)?;
@@ -1550,6 +1601,8 @@ impl Document {
                 .then_some(&self.mesh_assets),
             font_assets: (include_assets && !self.font_assets.is_empty())
                 .then_some(&self.font_assets),
+            smart_assets: (include_assets && !self.smart_assets.is_empty())
+                .then_some(&self.smart_assets),
             raw_assets: (include_assets && !self.raw_assets.is_empty()).then_some(&self.raw_assets),
             font_collections: &self.font_collections,
             photo_library: &self.photo_library,
@@ -1634,11 +1687,13 @@ impl Document {
 
     /// Exports the first artboard in document order.
     pub fn svg(&self) -> Result<String, String> {
+        self.require_flattenable_export()?;
         self.svg_viewport(None, None)
     }
 
     /// Exports the viewport with the supplied artboard ID.
     pub fn svg_for_board(&self, id: &str) -> Result<String, String> {
+        self.require_flattenable_export()?;
         self.svg_viewport(Some(id), None)
     }
 
@@ -1936,6 +1991,10 @@ impl Document {
                 self.layer_index(&id)?;
                 self.selection = Some(id);
             }
+            Change::EditSmart { id, changes } => {
+                self.edit_smart_object(&id, &changes, processed_pixels)?
+            }
+            Change::RasterizeSmart { id } => self.rasterize_smart_object(&id)?,
             Change::Duplicate { id, new_id } => {
                 self.require_root_layer(&id, "duplicate")?;
                 let index = self.unlocked_index(&id)?;
@@ -2235,6 +2294,8 @@ impl Document {
                 self.adjust_raster(&id, adjustment, processed_pixels)?
             }
             Change::SaveTracks => self.save_video_tracks()?,
+            Change::SaveAudioTracks => self.save_audio_tracks()?,
+            Change::SetMixTrack(edit) => self.set_mix_track(edit)?,
             Change::AddTrack(edit) => self.add_video_track(edit)?,
             Change::SetTrack(edit) => self.set_video_track(edit)?,
             Change::RemoveTrack { id } => self.remove_video_track(&id)?,
@@ -2386,6 +2447,7 @@ impl Document {
         }
         if check_tracks {
             self.validate_saved_tracks()?;
+            self.validate_mix_membership()?;
         }
         if let Some(docs) = &self.docs {
             docs.validate()?;
@@ -2401,6 +2463,7 @@ impl Document {
         self.assets
             .referenced_by(&self.layers, self.sculpt.as_ref(), &self.photo_library)?;
         self.raw_assets.referenced_by(&self.photo_library)?;
+        self.smart_assets.referenced_by(&self.layers)?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }

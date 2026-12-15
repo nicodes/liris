@@ -4,8 +4,8 @@ use std::{
     io::{self, Write},
 };
 
-use super::file::File;
 use crate::docs::slides::render::TextLine;
+use crate::pdf_file::File;
 
 #[derive(Default)]
 pub(super) struct Search {

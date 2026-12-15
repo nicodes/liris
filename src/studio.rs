@@ -66,6 +66,7 @@ const EDIT_LIMIT: usize = MAX_FILE_BYTES as usize;
 const NEW_LIMIT: usize = 4096;
 const MAX_FILENAME_BYTES: usize = 255;
 const JSON: &str = "application/json";
+const SMART_UPLOAD: &str = "application/octet-stream";
 const TXT: &str = "text/plain";
 const CSV: &str = "text/csv";
 const TSV: &str = "text/tab-separated-values";
@@ -413,6 +414,9 @@ pub(super) fn help() -> Value {
         "edit":"POST [PROJECT_PREFIX]/apply",
         "inspection":"GET [PROJECT_PREFIX]/state",
         "svg":"GET [PROJECT_PREFIX]/sketch.svg?revision=N",
+        "plot_info":"GET [PROJECT_PREFIX]/sketch-plot.json?revision=N",
+        "plot_svg":"GET [PROJECT_PREFIX]/sketch-plot.svg?revision=N",
+        "plot_pdf":"GET [PROJECT_PREFIX]/sketch-plot.pdf?revision=N",
         "scope":crate::sketch_cli::help()
     });
     help["sculpt_routes"]["bake"] = crate::sculpt_cli::bake_help();
@@ -591,6 +595,15 @@ pub(super) fn help() -> Value {
         "coordinates":crate::photo::PAINT_COORDINATES,
         "cli_describe":"liris photo describe repair"
     });
+    help["smart_objects"] = crate::photo::smart_help();
+    help["smart_object_routes"] = json!({
+        "place":"POST [PROJECT_PREFIX]/place-smart?id=ID&revision=N&x=X&y=Y",
+        "replace":"POST [PROJECT_PREFIX]/replace-smart?id=ID&revision=N",
+        "inspect":"GET [PROJECT_PREFIX]/smart.json?id=ID&revision=N",
+        "download":"GET [PROJECT_PREFIX]/smart-project.json?id=ID&revision=N",
+        "edit":"POST [PROJECT_PREFIX]/apply",
+        "upload_media":SMART_UPLOAD
+    });
     help["heal_edits"] = json!({
         "route":"POST [PROJECT_PREFIX]/apply",
         "behavior":crate::photo::HEAL_BEHAVIOR,
@@ -598,6 +611,7 @@ pub(super) fn help() -> Value {
         "cli_describe":"liris photo describe heal"
     });
     help["audio_recording"] = audio_recording::help();
+    help["audio_mixer"] = crate::audio::mixer::help();
     help["otio_import"] = json!({
         "route":"POST /import-otio",
         "filename_header":"X-Liris-Filename",
@@ -748,9 +762,13 @@ impl Studio {
             endpoint,
             "" | "state"
                 | "setup"
+                | "mixer"
                 | "video-lanes"
                 | "export.svg"
                 | "sketch.svg"
+                | "sketch-plot.json"
+                | "sketch-plot.svg"
+                | "sketch-plot.pdf"
                 | "export.txt"
                 | "export.md"
                 | "export.docx"
@@ -777,6 +795,20 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, out))
             }
             "state" => self.state(&path, if_none_match),
+            "mixer" => {
+                let revision = required_revision(query, "Audio mixer")?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut mixer = snapshot.document.read_mixer().map_err(render_error)?;
+                mixer["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, mixer))
+            }
             "video-lanes" => {
                 let revision = query
                     .map(|query| required_revision(Some(query), "Video lanes"))
@@ -832,6 +864,42 @@ impl Studio {
                 };
                 let filename = export_filename(&info.filename, None, extension);
                 attachment(media, body, &filename)
+            }
+            "sketch-plot.json" | "sketch-plot.svg" | "sketch-plot.pdf" => {
+                let revision = required_revision(query, "Sketch plot")?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if endpoint == "sketch-plot.json" {
+                    let info = snapshot.document.sketch_plot_info().map_err(render_error)?;
+                    return Ok(json_reply(StatusCode::OK, info));
+                }
+                if endpoint == "sketch-plot.pdf" {
+                    let bytes = snapshot
+                        .document
+                        .export_sketch_plot_pdf()
+                        .map_err(render_error)?;
+                    attachment(
+                        "application/pdf",
+                        bytes,
+                        &export_filename(&info.filename, None, "-plot.pdf"),
+                    )
+                } else {
+                    let svg = snapshot
+                        .document
+                        .export_sketch_plot_svg()
+                        .map_err(render_error)?;
+                    attachment(
+                        SVG,
+                        svg,
+                        &export_filename(&info.filename, None, "-plot.svg"),
+                    )
+                }
             }
             "sketch.svg" => {
                 let revision = required_revision(query, "Sketch SVG export")?;
@@ -1616,6 +1684,44 @@ impl Studio {
         )
     }
 
+    fn smart_object(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        id: &str,
+        download: bool,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        if download {
+            let bytes = snapshot
+                .document
+                .smart_object_project(id)
+                .map_err(render_error)?
+                .to_vec();
+            let filename = export_filename(&info.filename, Some("smart-contents"), ".json");
+            return attachment(
+                JSON,
+                Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
+                &filename,
+            );
+        }
+        let mut inspection = snapshot
+            .document
+            .inspect_smart_object(id)
+            .map_err(render_error)?;
+        inspection["revision"] = json!(snapshot.revision);
+        Ok(json_reply(StatusCode::OK, inspection))
+    }
+
     fn asset(
         &self,
         project: Option<&str>,
@@ -1838,6 +1944,30 @@ impl Studio {
                 Ok(json_reply(
                     StatusCode::OK,
                     json!({"revision":saved.revision,"action":"place"}),
+                ))
+            }
+            Post::SmartObject {
+                project,
+                id,
+                revision,
+                origin,
+            } => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = match origin {
+                    Some((x, y)) => ProjectEdit::place_smart(&body, &id, x, y),
+                    None => ProjectEdit::replace_smart(&body, &id),
+                };
+                let saved = ProjectFile::new(path)
+                    .update(Some(revision), edit.map_err(ApiError::edit)?)
+                    .map_err(ApiError::edit)?;
+                let action = if origin.is_some() {
+                    "place-smart"
+                } else {
+                    "replace-smart"
+                };
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":action}),
                 ))
             }
             Post::ImportSheet(format, project, options) => {
@@ -2546,6 +2676,12 @@ enum Post {
     ImportLayeredPhoto(LayeredFormat),
     ImportRaster(RasterInput),
     PlaceRaster(RasterInput, Option<String>, PlaceOptions),
+    SmartObject {
+        project: Option<String>,
+        id: String,
+        revision: u64,
+        origin: Option<(f64, f64)>,
+    },
     PlaceSequence(Option<String>),
     PlaceMov(Option<String>, MovPlacement),
     PreviewEdit(Option<String>),
@@ -2711,6 +2847,24 @@ impl Post {
                         id.map(str::to_owned),
                         required_revision(query, label)?,
                     ));
+                }
+                if operation == "place-smart" {
+                    let options = parse_place_query(query)?;
+                    return Ok(Self::SmartObject {
+                        project: id.map(str::to_owned),
+                        id: options.id,
+                        revision: options.revision,
+                        origin: Some((options.x, options.y)),
+                    });
+                }
+                if operation == "replace-smart" {
+                    let (revision, layer) = smart_query(query)?;
+                    return Ok(Self::SmartObject {
+                        project: id.map(str::to_owned),
+                        id: layer,
+                        revision,
+                        origin: None,
+                    });
                 }
                 if let Some(format) = match operation {
                     "place-png" => Some(RasterInput::Png),
@@ -3023,6 +3177,20 @@ fn revision_query_fields(
         .and_then(|raw| raw.parse().ok())
         .ok_or_else(invalid)?;
     Ok((revision, fields))
+}
+
+fn smart_query(query: Option<&str>) -> ApiResult<(u64, String)> {
+    let (revision, mut fields) = revision_query_fields(query, "Smart Object request")?;
+    let invalid =
+        || ApiError::invalid("Smart Object requests require exactly revision=N and id=ID");
+    let id = fields
+        .remove("id")
+        .filter(|id| !id.is_empty())
+        .ok_or_else(invalid)?;
+    if !fields.is_empty() {
+        return Err(invalid());
+    }
+    Ok((revision, id))
 }
 
 fn parse_slide_gif(query: Option<&str>) -> ApiResult<SlideGifRequest> {
@@ -4121,12 +4289,20 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/audio-recording.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/audio-mixer.js" => (
+            include_bytes!("../studio/audio-mixer.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/audio-capture-worklet.js" => (
             include_bytes!("../studio/audio-capture-worklet.js"),
             "text/javascript; charset=utf-8",
         ),
         "/cad.js" => (
             include_bytes!("../studio/cad.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/cad_details.js" => (
+            include_bytes!("../studio/cad_details.js"),
             "text/javascript; charset=utf-8",
         ),
         "/cad.css" => (include_bytes!("../studio/cad.css"), CSS),
@@ -4306,6 +4482,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             JPEG,
             JPEG_IMPORT_MAX_BYTES,
             "Choose a valid JPEG upload within the input byte limit",
+        ),
+        Post::SmartObject { .. } => (
+            SMART_UPLOAD,
+            liris::SMART_SOURCE_MAX_BYTES,
+            "Choose a Smart Object source of at most 8 MiB",
         ),
         Post::SetMeshMap(..) => (
             PNG,
@@ -4833,6 +5014,20 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 };
                 return blocking(move || studio.bounce_audio(project.as_deref(), bounce, slot))
                     .await;
+            }
+            if matches!(endpoint, "smart.json" | "smart-project.json") {
+                let (revision, id) = smart_query(parts.uri.query())?;
+                let download = endpoint == "smart-project.json";
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.asset_reads)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is serving other assets. Try again.")
+                    })?;
+                return blocking(move || {
+                    studio.smart_object(project.as_deref(), revision, &id, download, slot)
+                })
+                .await;
             }
             if let Some(name) = endpoint.strip_prefix("assets/") {
                 let (hash, media) = asset_request(name)?;

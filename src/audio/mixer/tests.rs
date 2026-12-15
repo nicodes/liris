@@ -1,0 +1,249 @@
+use std::io::{Cursor, Read};
+
+use serde_json::json;
+use zip::ZipArchive;
+
+use super::*;
+use crate::{
+    ProjectEdit, StemsGroup, StemsOptions, WavDepth,
+    audio::{BounceContainer, Format, WavPlacement, wav::header},
+};
+
+fn wave(rate: u32, channels: u16, frames: &[[f32; 2]]) -> Vec<u8> {
+    let mut output = header(Format {
+        sample_rate: rate,
+        channels,
+        frames: frames.len() as u32,
+        depth: WavDepth::Float32,
+    });
+    for frame in frames {
+        for sample in &frame[..channels as usize] {
+            output.extend(sample.to_le_bytes());
+        }
+    }
+    output
+}
+
+fn float_frames(data: &[u8]) -> Vec<[f32; 2]> {
+    data[56..]
+        .chunks_exact(8)
+        .map(|frame| {
+            [
+                f32::from_le_bytes(frame[..4].try_into().unwrap()),
+                f32::from_le_bytes(frame[4..].try_into().unwrap()),
+            ]
+        })
+        .collect()
+}
+
+fn take(doc: &Document, from: Option<u32>, to: Option<u32>) -> Vec<[f32; 2]> {
+    float_frames(
+        &doc.bounce_wav_with_depth(from, to, WavDepth::Float32)
+            .unwrap(),
+    )
+}
+
+fn near(value: f32, expected: f64) {
+    assert!(
+        (f64::from(value) - expected).abs() < 1e-6,
+        "sample {value} != {expected}"
+    );
+}
+
+#[test]
+fn mixer_keeps_legacy_bytes_and_automates_centered_mono_gain_and_balance() {
+    let input = wave(48_000, 1, &[[0.5, 0.0]; 10]);
+    let mut doc = Document::from_wav(&input, "mono").unwrap();
+    let legacy = doc
+        .bounce_wav_with_depth(None, None, WavDepth::Float32)
+        .unwrap();
+    assert!(doc.inspect()["audio"]["mixer"].is_null());
+    doc.edit(&[json!({"op":"save_audio_tracks"})]).unwrap();
+    assert_eq!(
+        doc.bounce_wav_with_depth(None, None, WavDepth::Float32)
+            .unwrap(),
+        legacy
+    );
+    assert_eq!(
+        doc.read_mixer().unwrap()["tracks"][0]["clips"],
+        json!(["mono"])
+    );
+    doc.edit(
+        &[json!({"op":"set_mix_track","track":"audio:audio-1","mix":{
+            "gain_db":0,"pan":0,"gain_keys":[{"frame":2,"value":-12},{"frame":4,"value":0}],
+            "pan_keys":[{"frame":2,"value":-1},{"frame":4,"value":1}]
+        }})],
+    )
+    .unwrap();
+    let mixed = take(&doc, None, None);
+    let mono = 0.5 * 10_f64.powf(-3.0 / 20.0);
+    near(mixed[0][0], mono);
+    near(mixed[1][0], 0.5 * 0.92412984 * 10_f64.powf(-6.0 / 20.0));
+    near(mixed[1][1], 0.5 * 0.38394322 * 10_f64.powf(-6.0 / 20.0));
+    near(mixed[2][0], 0.5 * 10_f64.powf(-12.0 / 20.0));
+    assert_eq!(mixed[2][1], 0.0);
+    near(mixed[3][0], mono * 10_f64.powf(-6.0 / 20.0));
+    assert_eq!(mixed[5][0], 0.0);
+    near(mixed[5][1], 0.5);
+    doc.edit(&[
+        json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"gain_keys":[],"pan_keys":[]}}),
+    ])
+    .unwrap();
+    assert_eq!(
+        doc.bounce_wav_with_depth(None, None, WavDepth::Float32)
+            .unwrap(),
+        legacy
+    );
+    assert!(doc.inspect()["audio"]["mixer"].is_null());
+}
+
+#[test]
+fn mixer_mixed_track_uses_mono_pan_and_preserves_stereo_balance() {
+    let mut doc = Document::from_wav(&wave(48_000, 1, &[[0.25, 0.0]; 8]), "mono").unwrap();
+    doc.apply_wav(WavPlacement::new(&wave(48_000, 2, &[[0.125, 0.375]; 8]), "stereo", 8).unwrap())
+        .unwrap();
+    doc.edit(&[
+        json!({"op":"save_audio_tracks"}),
+        json!({"op":"move_to_track","id":"stereo","track":"audio-1"}),
+        json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"pan":0.5}}),
+    ])
+    .unwrap();
+    let mix = take(&doc, None, None);
+    near(mix[0][0], 0.25 * 0.38394322);
+    near(mix[0][1], 0.25 * 0.92412984);
+    near(mix[8][0], 0.125 * 0.5_f64.sqrt());
+    near(mix[8][1], 0.375);
+    doc.edit(&[json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"pan":1}})])
+        .unwrap();
+    let hard_right = take(&doc, None, None);
+    assert_eq!(hard_right[..8], [[0.0, 0.25]; 8]);
+    assert_eq!(hard_right[8..], [[0.0, 0.375]; 8]);
+}
+
+#[test]
+fn mixer_ranged_echo_and_filter_bounces_match_full_output_and_respect_tail_bounds() {
+    let mut source = vec![[0.0, 0.0]; 75];
+    source[0] = [0.25, -0.5];
+    source[74] = [0.125, 0.25];
+    let mut doc = Document::from_wav(&wave(48_000, 2, &source), "pulse").unwrap();
+    doc.edit(&[
+        json!({"op":"set_mix_track","track":"master","mix":{"echo":{"delay_ms":1,"mix":0.5}}}),
+    ])
+    .unwrap();
+    let natural = take(&doc, None, None);
+    assert_eq!(natural.len(), 75);
+    near(natural[0][0], 0.125);
+    near(natural[48][1], -0.25);
+    let tail = take(&doc, Some(75), Some(140));
+    assert_eq!(tail[122 - 75], [0.0625, 0.125]);
+    doc.edit(&[
+        json!({"op":"set_mix_track","track":"master","mix":{"low_pass_hz":2200,"pan":0.1}}),
+        json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"gain_keys":[{"frame":90,"value":-10}],"echo":{"delay_ms":1,"mix":0.3},"low_pass_hz":4000}}),
+    ]).unwrap();
+    let wide = take(&doc, None, Some(280));
+    assert_eq!(take(&doc, Some(119), Some(235)), wide[119..235]);
+    assert_eq!(take(&doc, Some(16), Some(200)), wide[16..200]);
+    assert!(wide[250..].iter().all(|&sample| sample == [0.0; 2]));
+}
+
+#[test]
+fn mixer_routes_beats_and_audio_stems_through_master_and_solo_mute_rules() {
+    let mut doc = Document::from_wav(&wave(48_000, 2, &[[0.25, 0.1]; 640]), "first").unwrap();
+    doc.apply_wav(WavPlacement::new(&wave(48_000, 2, &[[0.1, -0.3]; 640]), "second", 320).unwrap())
+        .unwrap();
+    doc.edit(&[
+        json!({"op":"add_pattern","id":"bass"}),
+        json!({"op":"add_note","pattern":"bass","id":"n","start":0,"length":8,"voice":"bass","key":48}),
+        json!({"op":"place_pattern","id":"beat","pattern":"bass","start":0,"track":2}),
+        json!({"op":"set_mix_track","track":"master","mix":{"gain_db":-6,"echo":{"delay_ms":1,"mix":0.2}}}),
+        json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"pan":-0.75}}),
+        json!({"op":"set_mix_track","track":"beats:3","mix":{"gain_db":-4,"low_pass_hz":2000}}),
+    ]).unwrap();
+    let mixer = doc.read_mixer().unwrap();
+    let beat = mixer["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "beats:3")
+        .unwrap();
+    assert_eq!(beat["placement_track"], 2);
+    assert_eq!(beat["placements"], json!(["beat"]));
+    let whole = take(&doc, None, Some(1400));
+    let bytes = doc
+        .export_stems(StemsOptions {
+            group: StemsGroup::Track,
+            start: None,
+            end: Some(1400),
+            ..StemsOptions::default()
+        })
+        .unwrap();
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut total = vec![[0.0; 2]; whole.len()];
+    assert_eq!(zip.len(), 4);
+    for name in ["track-03.wav", "audio-track-01.wav", "audio-track-02.wav"] {
+        let mut bytes = Vec::new();
+        zip.by_name(name).unwrap().read_to_end(&mut bytes).unwrap();
+        for (out, frame) in total.iter_mut().zip(float_frames(&bytes)) {
+            out[0] += f64::from(frame[0]);
+            out[1] += f64::from(frame[1]);
+        }
+    }
+    for (computed, mix) in total.iter().zip(whole) {
+        near(mix[0], computed[0]);
+        near(mix[1], computed[1]);
+    }
+    doc.edit(&[json!({"op":"set_mix_track","track":"beats:3","mix":{"solo":true}})])
+        .unwrap();
+    let solo = take(&doc, None, Some(1400));
+    let isolated = doc
+        .bounce_audio_checked(
+            None,
+            Some(1400),
+            WavDepth::Float32,
+            BounceContainer::Wav,
+            Some(crate::audio::stems::StemSource::Track(2)),
+            || Ok(()),
+        )
+        .unwrap();
+    assert_eq!(solo, float_frames(&isolated));
+    assert!(solo.iter().any(|&frame| frame != [0.0; 2]));
+    doc.edit(&[json!({"op":"set_mix_track","track":"beats:3","mix":{"mute":true}})])
+        .unwrap();
+    assert!(
+        take(&doc, None, Some(1400))
+            .iter()
+            .all(|&frame| frame == [0.0; 2])
+    );
+}
+
+#[test]
+fn mixer_rejects_invalid_automation_and_track_edits_without_changing_legacy_state() {
+    let input = wave(44_100, 2, &[[0.5, -0.25]; 8]);
+    let mut doc = Document::from_wav(&input, "take").unwrap();
+    let before = doc.inspect();
+    for (target, patch) in [
+        (
+            "audio:audio-1",
+            json!({"gain_keys":[{"frame":12,"value":-6},{"frame":12,"value":-3}]}),
+        ),
+        ("audio:audio-1", json!({"low_pass_hz":433})),
+        ("audio:missing", json!({"pan":0.2})),
+        ("beats:17", json!({"pan":0})),
+        ("master", json!({"mute":false})),
+        ("master", json!({"echo":{"delay_ms":501,"mix":0.3}})),
+        ("master", json!({"gain_keys":null})),
+    ] {
+        assert!(
+            doc.edit(&[json!({"op":"set_mix_track","track":target,"mix":patch})])
+                .is_err()
+        );
+        assert_eq!(doc.inspect(), before);
+    }
+    // The typed edit used by HTTP and CLI remains the shared project edit.
+    let _ = ProjectEdit::Batch(
+        crate::EditBatch::try_from(vec![json!({
+            "op":"set_mix_track","track":"master","mix":{"gain_db":-6}
+        })])
+        .unwrap(),
+    );
+}

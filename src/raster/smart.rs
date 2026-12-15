@@ -1,0 +1,583 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use base64::{Engine, display::Base64Display, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::{Document, Image, Layer, Raster, normalized_png, valid_digest, validate_dimensions};
+use crate::{Blend, PhotoshopFormat, project};
+
+/// Maximum size of an input or normalized, editable embedded Smart Object project.
+pub const SMART_SOURCE_MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SOURCES: usize = 24;
+const MAX_SOURCE_TOTAL: usize = 16 * 1024 * 1024;
+const MAX_SOURCE_LAYERS: usize = 128;
+pub(crate) const MAX_SMART_SOURCE_EDITS: usize = 64;
+const MAX_SMART_RENDER_PIXELS: u64 = 72_000_000;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SmartRef {
+    pub(super) link: String,
+    source: String,
+}
+
+#[derive(Clone)]
+struct SmartSource {
+    bytes: Arc<Vec<u8>>,
+    document: Arc<Document>,
+    preview: String,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SmartPool(BTreeMap<String, SmartSource>);
+
+impl SmartRef {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if !super::valid_layer_id(&self.link) || !valid_digest(&self.source) {
+            return Err("invalid Smart Object link or source digest".into());
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for SmartPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmartPool")
+            .field("sources", &self.0.len())
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SmartRecord {
+    asset: String,
+    project: String,
+    preview: String,
+}
+
+struct EncodedProject<'a>(&'a [u8]);
+
+impl Serialize for EncodedProject<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&Base64Display::new(self.0, &STANDARD))
+    }
+}
+
+impl Serialize for SmartPool {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Record<'a> {
+            asset: &'a str,
+            project: EncodedProject<'a>,
+            preview: &'a str,
+        }
+        let mut records = serializer.serialize_seq(Some(self.0.len()))?;
+        for (asset, source) in &self.0 {
+            records.serialize_element(&Record {
+                asset,
+                project: EncodedProject(&source.bytes),
+                preview: &source.preview,
+            })?;
+        }
+        records.end()
+    }
+}
+
+fn source_id(bytes: &[u8], preview: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"liris-smart-source\0");
+    hash.update(preview.as_bytes());
+    hash.update(bytes);
+    format!("{:x}", hash.finalize())
+}
+
+fn canvas_size(document: &Document) -> Result<(u32, u32), String> {
+    let boards = document.artboards();
+    let board = &boards[0];
+    if boards.len() != 1
+        || board.x != 0.0
+        || board.y != 0.0
+        || board.width.fract() != 0.0
+        || board.height.fract() != 0.0
+    {
+        return Err("Smart Object contents require one whole-pixel, origin-zero artboard".into());
+    }
+    let size = (board.width as u32, board.height as u32);
+    validate_dimensions(size.0, size.1)?;
+    Ok(size)
+}
+
+fn validate_source(document: &Document) -> Result<(), String> {
+    canvas_size(document)?;
+    if document.has_smart_objects() || !document.smart_assets.is_empty() {
+        return Err("nested Smart Objects are unsupported".into());
+    }
+    if document.timeline.is_some()
+        || document.audio.is_some()
+        || document.docs.is_some()
+        || document.sculpt.is_some()
+        || document.sketch.is_some()
+    {
+        return Err(
+            "Smart Object contents must be a still image or layered artwork project".into(),
+        );
+    }
+    if document.layers.len() > MAX_SOURCE_LAYERS {
+        return Err(format!(
+            "Smart Object contents support up to {MAX_SOURCE_LAYERS} layers"
+        ));
+    }
+    Ok(())
+}
+
+impl SmartPool {
+    pub(crate) fn from_records(records: Vec<SmartRecord>) -> Result<Self, String> {
+        if records.len() > MAX_SOURCES {
+            return Err(format!(
+                "project exceeds the {MAX_SOURCES} Smart Object source limit"
+            ));
+        }
+        let max = base64::encoded_len(SMART_SOURCE_MAX_BYTES, true).expect("bounded source size");
+        let mut result = Self::default();
+        let mut bytes_total = 0;
+        for SmartRecord {
+            asset,
+            project,
+            preview,
+        } in records
+        {
+            if !valid_digest(&asset)
+                || !valid_digest(&preview)
+                || project.len() > max
+                || result.0.contains_key(&asset)
+            {
+                return Err("invalid, duplicate or oversized Smart Object source record".into());
+            }
+            let bytes = STANDARD
+                .decode(project)
+                .map_err(|error| format!("invalid embedded Smart Object encoding: {error}"))?;
+            bytes_total += bytes.len();
+            if bytes.len() > SMART_SOURCE_MAX_BYTES
+                || bytes_total > MAX_SOURCE_TOTAL
+                || source_id(&bytes, &preview) != asset
+            {
+                return Err("Smart Object source digest or size is invalid".into());
+            }
+            let document = project::read_embedded_photo(&bytes)?;
+            validate_source(&document)?;
+            result.0.insert(
+                asset,
+                SmartSource {
+                    bytes: Arc::new(bytes),
+                    document: Arc::new(document),
+                    preview,
+                },
+            );
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn referenced_by(&self, layers: &[Layer]) -> Result<Self, String> {
+        let mut result = Self::default();
+        let mut links = BTreeMap::new();
+        for layer in layers {
+            let Some(raster) = &layer.raster else {
+                continue;
+            };
+            let Some(instance) = &raster.smart else {
+                continue;
+            };
+            if links
+                .insert(&instance.link, &instance.source)
+                .is_some_and(|other| other != &instance.source)
+            {
+                return Err("linked Smart Object instances disagree on their source".into());
+            }
+            let source = self
+                .0
+                .get(&instance.source)
+                .ok_or("missing embedded Smart Object source")?;
+            if raster.asset != source.preview
+                || (raster.width, raster.height) != canvas_size(&source.document)?
+            {
+                return Err("Smart Object preview does not match its embedded source".into());
+            }
+            result
+                .0
+                .entry(instance.source.clone())
+                .or_insert_with(|| source.clone());
+        }
+        if !result.within_limits() {
+            return Err("document exceeds the embedded Smart Object source limit".into());
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn merge(&mut self, other: &Self) {
+        for (id, source) in &other.0 {
+            self.0.entry(id.clone()).or_insert_with(|| source.clone());
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn within_limits(&self) -> bool {
+        self.0.len() <= MAX_SOURCES
+            && self
+                .0
+                .values()
+                .map(|source| source.bytes.len())
+                .sum::<usize>()
+                <= MAX_SOURCE_TOTAL
+    }
+
+    pub(crate) fn field_bytes(&self) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
+        b",\"smart_assets\":[]".len() + self.0.len() - 1
+            + self
+                .0
+                .iter()
+                .map(|(id, source)| {
+                    b"{\"asset\":\"\",\"project\":\"\",\"preview\":\"\"}".len()
+                        + id.len()
+                        + source.preview.len()
+                        + base64::encoded_len(source.bytes.len(), true)
+                            .expect("bounded source size")
+                })
+                .sum::<usize>()
+    }
+}
+
+/// Supported input container for an embedded Photo Smart Object.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SmartInput {
+    /// Still PNG image.
+    Png,
+    /// Still JPEG image.
+    Jpeg,
+    /// OpenRaster layers.
+    Ora,
+    /// Photoshop PSD layers.
+    Psd,
+    /// Photoshop PSB layers.
+    Psb,
+    /// Native Liris project.
+    Project,
+}
+
+impl SmartInput {
+    /// Identifies a source from its leading container signature.
+    pub(crate) fn detect(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Ok(Self::Png)
+        } else if bytes.starts_with(b"\xff\xd8") {
+            Ok(Self::Jpeg)
+        } else if bytes.starts_with(b"PK\x03\x04") {
+            Ok(Self::Ora)
+        } else if bytes.starts_with(b"8BPS\0\x01") {
+            Ok(Self::Psd)
+        } else if bytes.starts_with(b"8BPS\0\x02") {
+            Ok(Self::Psb)
+        } else if bytes
+            .iter()
+            .copied()
+            .find(|byte| !byte.is_ascii_whitespace())
+            == Some(b'{')
+        {
+            Ok(Self::Project)
+        } else {
+            Err(
+                "choose a PNG, JPEG, ORA, PSD, PSB or native Liris project for the Smart Object"
+                    .into(),
+            )
+        }
+    }
+
+    fn document(self, bytes: &[u8]) -> Result<Document, String> {
+        if bytes.len() > SMART_SOURCE_MAX_BYTES {
+            return Err("Smart Object input exceeds 8 MiB".into());
+        }
+        match self {
+            Self::Png => Document::from_png(bytes, "source"),
+            Self::Jpeg => Document::from_jpeg(bytes, "source"),
+            Self::Ora => Document::from_ora(bytes),
+            Self::Psd => Document::from_photoshop(bytes, PhotoshopFormat::Psd),
+            Self::Psb => Document::from_photoshop(bytes, PhotoshopFormat::Psb),
+            Self::Project => project::read_embedded_photo(bytes),
+        }
+    }
+}
+
+/// A validated, rendered source ready for an atomic Smart Object edit.
+pub struct PreparedSmart {
+    id: String,
+    image: Image,
+    source: SmartSource,
+}
+
+impl PreparedSmart {
+    pub(crate) fn read(bytes: &[u8], input: SmartInput) -> Result<Self, String> {
+        Self::prepare(input.document(bytes)?)
+    }
+
+    fn prepare(document: Document) -> Result<Self, String> {
+        validate_source(&document)?;
+        let bytes = project::write_embedded_photo(&document)?;
+        let (width, height) = canvas_size(&document)?;
+        let image = match document.layers.as_slice() {
+            [layer]
+                if document.groups.is_empty()
+                    && layer.visible
+                    && layer.opacity == 1.0
+                    && layer.blend == Blend::Normal
+                    && layer.x == 0.0
+                    && layer.y == 0.0
+                    && layer.width == f64::from(width)
+                    && layer.height == f64::from(height)
+                    && layer.transform.is_none()
+                    && layer.raster.as_ref().is_some_and(|raster| {
+                        raster.mask.is_none() && (raster.width, raster.height) == (width, height)
+                    }) =>
+            {
+                document
+                    .assets
+                    .0
+                    .get(&layer.raster.as_ref().expect("checked raster").asset)
+                    .ok_or("missing raster preview")?
+                    .clone()
+            }
+            _ => normalized_png(&document.render_png(None, 1, None)?)?,
+        };
+        let preview = super::digest(&image.png);
+        let id = source_id(&bytes, &preview);
+        Ok(Self {
+            id,
+            image,
+            source: SmartSource {
+                bytes: Arc::new(bytes),
+                document: Arc::new(document),
+                preview,
+            },
+        })
+    }
+
+    fn install(self, document: &mut Document) {
+        document
+            .assets
+            .0
+            .entry(self.source.preview.clone())
+            .or_insert(self.image);
+        document
+            .smart_assets
+            .0
+            .entry(self.id)
+            .or_insert(self.source);
+    }
+}
+
+impl Document {
+    pub(crate) fn place_smart_object(
+        &mut self,
+        source: PreparedSmart,
+        id: String,
+        x: f64,
+        y: f64,
+    ) -> Result<(), String> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err("Smart Object placement requires a finite origin".into());
+        }
+        let link = (1..)
+            .map(|index| format!("smart-{index}"))
+            .find(|link| {
+                !self
+                    .layers
+                    .iter()
+                    .filter_map(|layer| layer.raster.as_ref()?.smart.as_ref())
+                    .any(|item| item.link == *link)
+            })
+            .expect("finite number of layers");
+        let raster = Raster {
+            asset: source.source.preview.clone(),
+            original: None,
+            width: source.image.width,
+            height: source.image.height,
+            sequence: None,
+            mask: None,
+            sampled_frame: None,
+            smart: Some(SmartRef {
+                link,
+                source: source.id.clone(),
+            }),
+        };
+        self.append(raster.into_layer(id.clone(), x, y))?;
+        source.install(self);
+        self.selection = Some(id);
+        Ok(())
+    }
+
+    pub(crate) fn replace_smart_object(
+        &mut self,
+        id: &str,
+        source: PreparedSmart,
+    ) -> Result<(), String> {
+        let link = self.smart_layer(id)?.link.clone();
+        self.require_unlocked_instances(&link)?;
+        for layer in &self.layers {
+            let Some(raster) = layer.raster.as_ref().filter(|item| {
+                item.smart
+                    .as_ref()
+                    .is_some_and(|instance| instance.link == link)
+            }) else {
+                continue;
+            };
+            if raster.mask.is_some()
+                && (raster.width, raster.height) != (source.image.width, source.image.height)
+            {
+                return Err("replacement must keep the native dimensions while a linked instance has a mask".into());
+            }
+        }
+        for raster in self
+            .layers
+            .iter_mut()
+            .filter_map(|layer| layer.raster.as_mut())
+        {
+            if let Some(instance) = &mut raster.smart
+                && instance.link == link
+            {
+                instance.source.clone_from(&source.id);
+                raster.asset.clone_from(&source.source.preview);
+                raster.width = source.image.width;
+                raster.height = source.image.height;
+            }
+        }
+        source.install(self);
+        self.smart_assets = self.smart_assets.referenced_by(&self.layers)?;
+        self.assets =
+            self.assets
+                .referenced_by(&self.layers, self.sculpt.as_ref(), &self.photo_library)?;
+        Ok(())
+    }
+
+    fn require_unlocked_instances(&self, link: &str) -> Result<(), String> {
+        for layer in &self.layers {
+            if layer
+                .raster
+                .as_ref()
+                .and_then(|raster| raster.smart.as_ref())
+                .is_some_and(|instance| instance.link == link)
+            {
+                layer.require_unlocked()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn smart_layer(&self, id: &str) -> Result<&SmartRef, String> {
+        let index = self.layer_index(self.resolve_selection(id)?)?;
+        self.layers[index]
+            .raster
+            .as_ref()
+            .and_then(|raster| raster.smart.as_ref())
+            .ok_or_else(|| format!("layer {id:?} is not an embedded Smart Object"))
+    }
+
+    fn smart_source(&self, id: &str) -> Result<&SmartSource, String> {
+        let instance = self.smart_layer(id)?;
+        self.smart_assets
+            .0
+            .get(&instance.source)
+            .ok_or_else(|| "missing Smart Object contents".into())
+    }
+
+    /// Returns the editable contained artwork without exposing its asset bytes.
+    pub fn inspect_smart_object(&self, id: &str) -> Result<Value, String> {
+        let instance = self.smart_layer(id)?;
+        let source = self.smart_source(id)?;
+        let count = self
+            .layers
+            .iter()
+            .filter_map(|layer| layer.raster.as_ref()?.smart.as_ref())
+            .filter(|other| other.link == instance.link)
+            .count();
+        let (width, height) = canvas_size(&source.document)?;
+        Ok(json!({
+            "layer":self.resolve_selection(id)?, "link":instance.link, "instances":count,
+            "width":width, "height":height, "preview":source.preview, "document":source.document.inspect()
+        }))
+    }
+
+    /// Returns a portable native project containing only this Smart Object's artwork.
+    pub fn smart_object_project(&self, id: &str) -> Result<&[u8], String> {
+        Ok(self.smart_source(id)?.bytes.as_slice())
+    }
+
+    pub(crate) fn edit_smart_object(
+        &mut self,
+        id: &str,
+        changes: &[Value],
+        work: &mut u64,
+    ) -> Result<(), String> {
+        if changes.is_empty() || changes.len() > MAX_SMART_SOURCE_EDITS {
+            return Err(format!(
+                "Smart Object edit requires between 1 and {MAX_SMART_SOURCE_EDITS} operations"
+            ));
+        }
+        if changes.iter().any(|change| {
+            matches!(
+                change["op"].as_str(),
+                Some("edit_smart" | "rasterize_smart")
+            )
+        }) {
+            return Err("nested Smart Object operations are unsupported".into());
+        }
+        let instance = self.smart_layer(id)?;
+        self.require_unlocked_instances(&instance.link)?;
+        let mut document = (*self.smart_source(id)?.document).clone();
+        document.edit(changes)?;
+        let preview = crate::png_render::PngPlan::new(&document, None, 1, None)?;
+        *work += preview.pixels + preview.source_pixels;
+        if *work > MAX_SMART_RENDER_PIXELS {
+            return Err("batch exceeds the Smart Object preview pixel budget".into());
+        }
+        self.replace_smart_object(id, PreparedSmart::prepare(document)?)
+    }
+
+    pub(crate) fn rasterize_smart_object(&mut self, id: &str) -> Result<(), String> {
+        let index = self.unlocked_index(self.resolve_selection(id)?)?;
+        let raster = self.layers[index]
+            .raster
+            .as_mut()
+            .ok_or("layer is not a Smart Object")?;
+        raster.smart.take().ok_or("layer is not a Smart Object")?;
+        self.smart_assets = self.smart_assets.referenced_by(&self.layers)?;
+        Ok(())
+    }
+
+    /// Returns whether native editability depends on embedded Smart Object contents.
+    pub fn has_smart_objects(&self) -> bool {
+        self.layers.iter().any(|layer| {
+            layer
+                .raster
+                .as_ref()
+                .is_some_and(|raster| raster.smart.is_some())
+        })
+    }
+
+    pub(crate) fn require_flattenable_export(&self) -> Result<(), String> {
+        if self.has_smart_objects() {
+            return Err("this editable export cannot preserve Smart Objects; rasterize them explicitly or render PNG/JPEG".into());
+        }
+        Ok(())
+    }
+}

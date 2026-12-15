@@ -244,6 +244,14 @@ impl Document {
 }
 
 impl Sequence {
+    pub(super) fn placement_ids(&self, track: u32) -> Vec<&str> {
+        self.placements
+            .iter()
+            .filter(|placement| placement.track == track)
+            .map(|placement| placement.id.as_str())
+            .collect()
+    }
+
     fn pattern_index(&self, id: &str) -> Result<usize, String> {
         self.patterns
             .iter()

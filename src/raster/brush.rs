@@ -855,10 +855,13 @@ impl Document {
             .raster
             .as_ref()
             .ok_or_else(|| format!("layer {:?} is not a raster", stroke.id))?;
-        raster.require_editable_pixels()?;
         let asset = match stroke.target {
-            PaintTarget::Pixels => &raster.asset,
+            PaintTarget::Pixels => {
+                raster.require_editable_pixels()?;
+                &raster.asset
+            }
             PaintTarget::Mask => {
+                raster.require_static_pixels()?;
                 &raster
                     .mask
                     .as_ref()

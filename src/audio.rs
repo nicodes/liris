@@ -12,7 +12,12 @@ mod fade;
 mod flac;
 pub use flac::FLAC_IMPORT_MAX_BYTES;
 mod lanes;
+pub(crate) mod mixer;
 pub(crate) use lanes::AudioLane;
+pub use mixer::{
+    MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ, MIXER_MAX_RENDER_WORK,
+    MIXER_MIN_LOW_PASS_HZ,
+};
 mod linked;
 pub(crate) use linked::ImportedAudio;
 pub(crate) use linked::LinkedAudioEdit;
@@ -63,6 +68,8 @@ pub const AUDIO_MAX_GAIN_DB: f64 = 36.0;
 pub(crate) struct Audio {
     pub(super) sample_rate: u32,
     clips: Vec<Clip>,
+    #[serde(default, skip_serializing_if = "mixer::Mixer::is_default")]
+    mixer: mixer::Mixer,
     #[serde(
         default,
         deserialize_with = "super::present",
@@ -222,6 +229,7 @@ impl Audio {
         Self {
             sample_rate,
             clips: Vec::new(),
+            mixer: mixer::Mixer::default(),
             sequence: None,
         }
     }
@@ -243,6 +251,7 @@ impl Audio {
         if let Some(sequence) = &self.sequence {
             sequence.end(self.sample_rate)?;
         }
+        self.mixer.validate()?;
         Ok(())
     }
 
@@ -278,6 +287,12 @@ impl Audio {
             .iter()
             .position(|clip| clip.id == id)
             .ok_or_else(|| format!("unknown audio clip {id:?}"))
+    }
+
+    pub(crate) fn track_intervals(&self) -> impl Iterator<Item = (&str, u32, u32)> {
+        self.clips
+            .iter()
+            .map(|clip| (clip.id.as_str(), clip.start, clip.end()))
     }
 }
 
@@ -737,7 +752,9 @@ impl Document {
         } else {
             None
         };
-        let mut patterns = if matches!(source, Some(StemSource::Clip(_))) {
+        let mut mixer = mixer::Render::new(self, audio, start, end, source)?;
+        let render_start = mixer.as_ref().map_or(start, |render| render.start);
+        let mut patterns = if mixer.is_some() || matches!(source, Some(StemSource::Clip(_))) {
             None
         } else {
             audio
@@ -754,7 +771,8 @@ impl Document {
         };
         let mut clips = Vec::new();
         for clip in audio.clips.iter().filter(|clip| {
-            !clip.muted
+            mixer.is_none()
+                && !clip.muted
                 && clip.start < end
                 && clip.end() > start
                 && match source {
@@ -801,27 +819,37 @@ impl Document {
         }
         const BLOCK: u32 = flac::BLOCK;
         let mut mix = vec![[0.0_f64; 2]; BLOCK as usize];
-        for block in (start..end).step_by(BLOCK as usize) {
+        for block in (render_start..end).step_by(BLOCK as usize) {
             check_cancelled()?;
             let until = (block + BLOCK).min(end);
             let mix = &mut mix[..(until - block) as usize];
-            mix.fill([0.0; 2]);
-            for &(clip, wave, gain) in &clips {
-                let first = block.max(clip.start);
-                let last = until.min(clip.end());
-                if first < last {
-                    let samples = wave.samples(clip.offset + (first - clip.start), last - first);
-                    let destination = &mut mix[(first - block) as usize..(last - block) as usize];
-                    if clip.fade_in.is_none() && clip.fade_out.is_none() {
-                        add_samples(destination, samples, clip, gain);
-                    } else {
-                        add_faded_samples(destination, samples, clip, gain, block, first);
+            if let Some(mixer) = &mut mixer {
+                mixer.block(block, mix);
+            } else {
+                mix.fill([0.0; 2]);
+                for &(clip, wave, gain) in &clips {
+                    let first = block.max(clip.start);
+                    let last = until.min(clip.end());
+                    if first < last {
+                        let samples =
+                            wave.samples(clip.offset + (first - clip.start), last - first);
+                        let destination =
+                            &mut mix[(first - block) as usize..(last - block) as usize];
+                        if clip.fade_in.is_none() && clip.fade_out.is_none() {
+                            add_samples(destination, samples, clip, gain);
+                        } else {
+                            add_faded_samples(destination, samples, clip, gain, block, first);
+                        }
                     }
                 }
+                if let Some(patterns) = &mut patterns {
+                    patterns.mix(block, mix);
+                }
             }
-            if let Some(patterns) = &mut patterns {
-                patterns.mix(block, mix);
+            if until <= start {
+                continue;
             }
+            let mix = &mix[start.saturating_sub(block) as usize..];
             if let Some(flac) = &mut flac {
                 flac.push(mix)?;
                 continue;

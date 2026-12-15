@@ -11,7 +11,8 @@ use std::{
 
 use liris::{
     Document, JPEG_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PHOTO_REPAIR_METHODS, PHOTOSHOP_MAX_BYTES,
-    PNG_IMPORT_MAX_BYTES, PhotoshopFormat, ProjectEdit, ProjectFile, Snapshot,
+    PNG_IMPORT_MAX_BYTES, PhotoshopFormat, ProjectEdit, ProjectFile, SMART_SOURCE_MAX_BYTES,
+    Snapshot,
 };
 use serde_json::{Value, json};
 
@@ -21,6 +22,12 @@ pub(super) const VERBS: &[&str] = &[
     "new",
     "import",
     "place",
+    "place-smart",
+    "replace-smart",
+    "read-smart",
+    "edit-smart",
+    "export-smart",
+    "rasterize-smart",
     "photos",
     "add-photo",
     "add-photos",
@@ -364,6 +371,69 @@ pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
     input
         .edit(&input.read(source)?, id, x, y)
         .map_err(|error| error.to_string())
+}
+
+pub(super) fn smart_help() -> Value {
+    json!({
+        "source_formats":["png","jpeg","ora","psd","psb","liris-project"],
+        "maximum_source_bytes":SMART_SOURCE_MAX_BYTES,
+        "behavior":"A bounded still project is embedded with editable source layers and a rendered preview. Duplicate creates a linked instance. Editing or replacing contents updates all linked instances in one revision. Each instance keeps its transform and mask. A masked instance requires replacement contents with the same native dimensions. Rasterize detaches only that instance. Nested objects and external links are unsupported.",
+        "edits":["edit_smart","rasterize_smart"],
+        "edit_example":{"op":"edit_smart","id":"art","changes":[{"op":"set","id":"source","opacity":0.75}]},
+        "editability":"Native projects retain embedded editability. SVG, ORA, PSD and PSB export require explicit rasterization. PNG/JPEG render the composite."
+    })
+}
+
+pub(super) fn smart_placement(op: &str, args: &[String]) -> Result<ProjectEdit> {
+    let [id, source, flags @ ..] = args else {
+        return Err(format!("Expected liris photo {op} PROJECT ID SOURCE|-"));
+    };
+    if op == "replace-smart" {
+        if !flags.is_empty() {
+            return Err("Expected liris photo replace-smart PROJECT ID SOURCE|-".into());
+        }
+        return ProjectEdit::replace_smart(
+            &read_input(source, SMART_SOURCE_MAX_BYTES, "Smart Object")?,
+            id,
+        )
+        .map_err(|error| error.to_string());
+    }
+    if flags.len() != 4 {
+        return Err("Provide --x and --y for Smart Object placement".into());
+    }
+    let fields = props(flags)?;
+    let x = fields["x"].as_f64().ok_or("Expected a number for --x")?;
+    let y = fields["y"].as_f64().ok_or("Expected a number for --y")?;
+    ProjectEdit::place_smart(
+        &read_input(source, SMART_SOURCE_MAX_BYTES, "Smart Object")?,
+        id,
+        x,
+        y,
+    )
+    .map_err(|error| error.to_string())
+}
+
+pub(super) fn read_smart(snapshot: &Snapshot, op: &str, args: &[String]) -> Result<Option<Value>> {
+    match (op, args) {
+        ("read-smart", [id]) => {
+            let mut value = snapshot.document.inspect_smart_object(id)?;
+            value["revision"] = json!(snapshot.revision);
+            Ok(Some(value))
+        }
+        ("export-smart", [id, target]) if target == "-" => {
+            crate::write_binary_stdout(snapshot.document.smart_object_project(id)?)
+        }
+        ("export-smart", [id, target]) => {
+            let bytes = snapshot
+                .write_smart_object(id, Path::new(target))
+                .map_err(|error| error.to_string())?;
+            Ok(Some(
+                json!({"revision":snapshot.revision,"output":target,"bytes":bytes}),
+            ))
+        }
+        ("read-smart", _) => Err("Expected liris photo read-smart PROJECT ID".into()),
+        _ => Err("Expected liris photo export-smart PROJECT ID OUTPUT.json|-".into()),
+    }
 }
 
 pub(super) const BLANK_ID: &str = "image";

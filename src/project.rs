@@ -14,15 +14,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AnimationExport, AnimationOptions, Change, Delimiter, Document, DocumentData, DocumentView,
-    LottieMode, MIDI_MAX_BYTES, MergeFormat, MidiImport, MidiOptions, MidiSplitMode,
+    AnimationExport, AnimationOptions, AssetStores, Change, Delimiter, Document, DocumentData,
+    DocumentView, LottieMode, MIDI_MAX_BYTES, MergeFormat, MidiImport, MidiOptions, MidiSplitMode,
     SPRITE_SHEET_MAX_ZIP_BYTES, STEMS_MAX_BYTES, SpriteSheetExport, SpriteSheetOptions,
     StemsOptions,
     animation_export::AnimationPlan,
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     docs::SheetImport,
     mov_import::MovPlacement,
-    raster::{AssetRecord, Assets, Placement, SequencePlacement},
+    raster::{
+        AssetRecord, Assets, Placement, PreparedSmart, SMART_SOURCE_MAX_BYTES, SequencePlacement,
+        SmartInput, SmartPool, SmartRecord,
+    },
     sculpt::{
         GlbPlacement, MeshPool, MeshRecord, ObjPlacement, SculptRenderOptions, TexturePlacement,
     },
@@ -47,6 +50,16 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Writes this Smart Object's editable contents to a new native project file.
+    pub fn write_smart_object(&self, id: &str, path: &Path) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .smart_object_project(id)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes an editable Photoshop document without replacing an existing file.
     pub fn write_photoshop(
         &self,
@@ -60,6 +73,20 @@ impl Snapshot {
             .document
             .export_photoshop(format)
             .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes one saved Sketch plot without replacing an existing file.
+    pub fn write_sketch_plot(&self, path: &Path, pdf: bool) -> Result<usize, ProjectError> {
+        let bytes = if pdf {
+            self.document.export_sketch_plot_pdf()
+        } else {
+            self.document
+                .export_sketch_plot_svg()
+                .map(String::into_bytes)
+        }
+        .map_err(ProjectError::InvalidDocument)?;
         store(path, &bytes, false)?;
         Ok(bytes.len())
     }
@@ -897,6 +924,8 @@ impl TryFrom<Vec<Value>> for EditBatch {
 pub enum ProjectEdit {
     Batch(EditBatch),
     PlacePng(Placement),
+    PlaceSmart(PreparedSmart, String, f64, f64),
+    ReplaceSmart(PreparedSmart, String),
     PlaceSequence(SequencePlacement),
     PlaceMov(Box<MovPlacement>),
     PlaceWav(WavPlacement),
@@ -938,6 +967,16 @@ impl ProjectEdit {
             .prepare_midi_take(id, capture, start, track)
             .map(Self::RecordMidi)
             .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares a self-contained source for a new Photo Smart Object layer.
+    pub fn place_smart(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, ProjectError> {
+        prepare_smart(bytes).map(|source| Self::PlaceSmart(source, id.to_owned(), x, y))
+    }
+
+    /// Prepares contents to replace across all instances of a Smart Object.
+    pub fn replace_smart(bytes: &[u8], id: &str) -> Result<Self, ProjectError> {
+        prepare_smart(bytes).map(|source| Self::ReplaceSmart(source, id.to_owned()))
     }
 
     /// Parses a CSV or TSV sheet to append in one project revision.
@@ -1130,6 +1169,36 @@ impl std::error::Error for ProjectError {
     }
 }
 
+fn prepare_smart(bytes: &[u8]) -> Result<PreparedSmart, ProjectError> {
+    SmartInput::detect(bytes)
+        .and_then(|input| PreparedSmart::read(bytes, input))
+        .map_err(ProjectError::InvalidEdit)
+}
+
+pub(crate) fn read_embedded_photo(bytes: &[u8]) -> Result<Document, String> {
+    let project: StoredProjectData = serde_json::from_slice(bytes)
+        .map_err(|error| format!("invalid Smart Object project: {error}"))?;
+    if !project.smart_assets.is_empty() {
+        return Err("nested Smart Objects are unsupported".into());
+    }
+    project
+        .load()
+        .map(|project| project.document)
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn write_embedded_photo(document: &Document) -> Result<Vec<u8>, String> {
+    StoredProject {
+        format: FORMAT,
+        revision: 0,
+        document: document.clone(),
+        past: VecDeque::new(),
+        future: VecDeque::new(),
+    }
+    .encode(SMART_SOURCE_MAX_BYTES)
+    .map_err(|error| format!("cannot retain Smart Object contents: {error}"))
+}
+
 struct StoredProject {
     format: u32,
     revision: u64,
@@ -1156,6 +1225,8 @@ struct StoredProjectData {
     font_assets: Vec<FontRecord>,
     #[serde(default, deserialize_with = "crate::raster::deserialize_raw_records")]
     raw_assets: Vec<crate::raster::RawRecord>,
+    #[serde(default)]
+    smart_assets: Vec<SmartRecord>,
 }
 
 #[derive(Serialize)]
@@ -1175,6 +1246,8 @@ struct StoredProjectView<'a> {
     font_assets: &'a FontPool,
     #[serde(skip_serializing_if = "crate::raster::RawPool::is_empty")]
     raw_assets: &'a crate::raster::RawPool,
+    #[serde(skip_serializing_if = "SmartPool::is_empty")]
+    smart_assets: &'a SmartPool,
 }
 
 impl StoredProjectData {
@@ -1191,17 +1264,20 @@ impl StoredProjectData {
             FontPool::from_records(self.font_assets).map_err(ProjectError::InvalidDocument)?;
         let raw_assets = crate::raster::RawPool::from_records(self.raw_assets)
             .map_err(ProjectError::InvalidDocument)?;
+        let smart_assets =
+            SmartPool::from_records(self.smart_assets).map_err(ProjectError::InvalidDocument)?;
+        let stores = AssetStores {
+            assets: &assets,
+            audio_assets: &audio_assets,
+            mesh_assets: &mesh_assets,
+            font_assets: &font_assets,
+            raw_assets: &raw_assets,
+            smart_assets: &smart_assets,
+        };
         let mut typography = LayoutValidation::default();
         let mut load_document = |document: DocumentData| {
             document
-                .with_assets(
-                    &assets,
-                    &audio_assets,
-                    &mesh_assets,
-                    &font_assets,
-                    &raw_assets,
-                    &mut typography,
-                )
+                .with_assets(&stores, &mut typography)
                 .map_err(ProjectError::InvalidDocument)
         };
         let project = StoredProject {
@@ -1219,6 +1295,11 @@ impl StoredProjectData {
                 .map(load_document)
                 .collect::<Result<_, _>>()?,
         };
+        if project.collect_smart_assets().len() != smart_assets.len() {
+            return Err(ProjectError::InvalidDocument(
+                "project contains unreferenced Smart Object records".into(),
+            ));
+        }
         if project.collect_raw_assets().len() != raw_assets.len() {
             return Err(ProjectError::InvalidDocument(
                 "project contains unreferenced DNG source records".into(),
@@ -1355,6 +1436,26 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_raster(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlaceSmart(source, id, x, y) => {
+                let mut edited = project.document.clone();
+                edited
+                    .place_smart_object(source, id, x, y)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::ReplaceSmart(source, id) => {
+                let mut edited = project.document.clone();
+                edited
+                    .replace_smart_object(&id, source)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past
@@ -1582,6 +1683,14 @@ impl StoredProject {
         assets
     }
 
+    fn collect_smart_assets(&self) -> SmartPool {
+        let mut assets = self.document.smart_assets.clone();
+        for snapshot in self.past.iter().chain(&self.future) {
+            assets.merge(&snapshot.smart_assets);
+        }
+        assets
+    }
+
     fn view<'a>(
         &'a self,
         assets: &'a Assets,
@@ -1589,6 +1698,7 @@ impl StoredProject {
         mesh_assets: &'a MeshPool,
         font_assets: &'a FontPool,
         raw_assets: &'a crate::raster::RawPool,
+        smart_assets: &'a SmartPool,
     ) -> StoredProjectView<'a> {
         StoredProjectView {
             format: self.format,
@@ -1609,6 +1719,7 @@ impl StoredProject {
             mesh_assets,
             font_assets,
             raw_assets,
+            smart_assets,
         }
     }
 
@@ -1626,6 +1737,7 @@ impl StoredProject {
                 &MeshPool::default(),
                 &FontPool::default(),
                 &crate::raster::RawPool::default(),
+                &SmartPool::default(),
             ),
         )
         .map_err(ProjectError::InvalidProject)?;
@@ -1635,9 +1747,11 @@ impl StoredProject {
             let mesh_assets = self.collect_mesh_assets();
             let font_assets = self.collect_font_assets();
             let raw_assets = self.collect_raw_assets();
+            let smart_assets = self.collect_smart_assets();
             if assets.within_limits()
                 && font_assets.within_limits()
                 && raw_assets.within_limits()
+                && smart_assets.within_limits()
                 && self.document.typography_work()
                     + self
                         .past
@@ -1652,6 +1766,7 @@ impl StoredProject {
                     + mesh_assets.field_bytes()
                     + font_assets.field_bytes()
                     + raw_assets.field_bytes()
+                    + smart_assets.field_bytes()
                     <= limit
             {
                 return serde_json::to_vec(&self.view(
@@ -1660,15 +1775,31 @@ impl StoredProject {
                     &mesh_assets,
                     &font_assets,
                     &raw_assets,
+                    &smart_assets,
                 ))
                 .map_err(ProjectError::InvalidProject);
             }
 
             // Compact JSON removes the entry and, when another entry remains, a comma.
-            let stack = if self.past.is_empty() {
+            // Retain the immediate undo/redo snapshots for embedded contents.
+            // Their sources can no longer be recovered after compaction.
+            let has_smart_objects = self.document.has_smart_objects();
+            let keep_past = usize::from(
+                self.past
+                    .back()
+                    .is_some_and(|snapshot| has_smart_objects || snapshot.has_smart_objects()),
+            );
+            let keep_future = usize::from(
+                self.future
+                    .back()
+                    .is_some_and(|snapshot| has_smart_objects || snapshot.has_smart_objects()),
+            );
+            let stack = if self.past.len() > keep_past {
+                &mut self.past
+            } else if self.future.len() > keep_future {
                 &mut self.future
             } else {
-                &mut self.past
+                return Err(ProjectError::OutputTooLarge);
             };
             let removed = stack.pop_front().ok_or(ProjectError::OutputTooLarge)?;
             let mut removed_size = CountBytes::default();
@@ -1687,6 +1818,7 @@ impl Serialize for StoredProject {
             &self.collect_mesh_assets(),
             &self.collect_font_assets(),
             &self.collect_raw_assets(),
+            &self.collect_smart_assets(),
         )
         .serialize(serializer)
     }
@@ -3721,6 +3853,7 @@ mod tests {
             &MeshPool::default(),
             &FontPool::default(),
             &crate::raster::RawPool::default(),
+            &SmartPool::default(),
         ))
         .unwrap();
         assert_eq!(
@@ -3770,6 +3903,7 @@ mod tests {
             &MeshPool::default(),
             &FontPool::default(),
             &crate::raster::RawPool::default(),
+            &SmartPool::default(),
         ))
         .unwrap();
         assert_eq!(
@@ -3796,6 +3930,67 @@ mod tests {
             file.update(Some(1), ProjectEdit::Undo),
             Err(ProjectError::NothingToUndo)
         ));
+    }
+
+    #[test]
+    fn smart_contents_budget_preserves_immediate_history_and_rejects_tampering() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("smart.json");
+        let file = ProjectFile::new(&path);
+        file.create(Document::new(10, 10).unwrap()).unwrap();
+        let placed = file
+            .update(
+                Some(0),
+                ProjectEdit::place_smart(&raster_png(), "embedded", 0.0, 0.0).unwrap(),
+            )
+            .unwrap();
+        let source = placed.document.smart_object_project("embedded").unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut tampered: Value = serde_json::from_slice(&before).unwrap();
+        tampered["smart_assets"][0]["project"] = json!("e30=");
+        let broken_path = directory.0.join("tampered.json");
+        fs::write(&broken_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        assert!(matches!(
+            ProjectFile::new(broken_path).read(),
+            Err(ProjectError::InvalidDocument(_))
+        ));
+
+        let project = file.load().unwrap();
+        let mut new_source = read_embedded_photo(source).unwrap();
+        new_source
+            .edit(&[json!({"op":"set","id":"source","opacity":0.4})])
+            .unwrap();
+        let new_source = write_embedded_photo(&new_source).unwrap();
+        let mut candidate = StoredProject {
+            format: FORMAT,
+            revision: 2,
+            document: project.document,
+            past: VecDeque::new(),
+            future: VecDeque::new(),
+        };
+        candidate
+            .document
+            .replace_smart_object(
+                "embedded",
+                PreparedSmart::read(&new_source, SmartInput::Project).unwrap(),
+            )
+            .unwrap();
+        let fits_without_undo = candidate.encode(MAX_FILE_BYTES as usize).unwrap().len();
+        let result = file.update_with_limit(
+            Some(1),
+            ProjectEdit::replace_smart(&new_source, "embedded").unwrap(),
+            fits_without_undo,
+        );
+        assert!(matches!(result, Err(ProjectError::OutputTooLarge)));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            file.read()
+                .unwrap()
+                .document
+                .smart_object_project("embedded")
+                .unwrap(),
+            source
+        );
     }
 
     #[test]

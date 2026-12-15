@@ -699,6 +699,7 @@ impl Document {
             mask: None,
             sequence: None,
             sampled_frame: None,
+            smart: None,
         };
         if !args.x.is_finite()
             || !args.y.is_finite()

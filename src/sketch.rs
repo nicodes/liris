@@ -7,9 +7,11 @@ use serde_json::{Value, json};
 
 use crate::{Document, present, presentation::validate_name, valid_layer_id};
 
+mod detail;
 mod edit;
 mod solve;
 mod svg;
+use detail::{Details, Scene};
 pub(crate) use edit::SketchEdit;
 use solve::ResolvedEntity;
 
@@ -55,6 +57,10 @@ pub(crate) struct Sketch {
     layers: Vec<Layer>,
     dimensions: Vec<Dimension>,
     entities: Vec<Entity>,
+    #[serde(default, skip_serializing_if = "Details::is_empty")]
+    details: Details,
+    #[serde(skip)]
+    detail_scene: OnceLock<Result<Arc<Scene>, String>>,
     #[serde(skip)]
     solved: OnceLock<Result<Arc<Vec<ResolvedEntity>>, String>>,
 }
@@ -268,12 +274,14 @@ impl Sketch {
             }],
             dimensions: Vec::new(),
             entities: Vec::new(),
+            details: Details::default(),
+            detail_scene: OnceLock::new(),
             solved: OnceLock::new(),
         }
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
-        self.resolve().map(|_| ())
+        self.detail_scene().map(|_| ())
     }
 
     fn layer(&self, id: &str) -> Result<&Layer, String> {
@@ -291,10 +299,18 @@ impl Sketch {
             .map_err(Clone::clone)
     }
 
+    fn detail_scene(&self) -> Result<&Scene, String> {
+        self.detail_scene
+            .get_or_init(|| Scene::resolve(self, self.resolve()?).map(Arc::new))
+            .as_deref()
+            .map_err(Clone::clone)
+    }
+
     fn state(&self) -> Result<Value, String> {
         let resolved = self.resolve()?;
-        let viewport = svg::viewport(self, resolved);
-        Ok(json!({
+        let marks = self.detail_scene()?.marks(1.0);
+        let viewport = svg::viewport(self, resolved, &marks);
+        let mut state = json!({
             "unit":self.unit,
             "millimetres_per_unit":self.unit.mm(),
             "layers":self.layers,
@@ -302,7 +318,12 @@ impl Sketch {
             "entities":self.entities,
             "resolved":resolved,
             "view_box_mm":viewport
-        }))
+        });
+        if !self.details.is_empty() {
+            state["details"] = json!(self.details);
+            state["resolved_details"] = json!(marks);
+        }
+        Ok(state)
     }
 }
 
@@ -339,9 +360,28 @@ impl Document {
         Ok(json!({"unit":sketch.unit,"snap":solve::nearest(sketch, point, tolerance_mm)?}))
     }
 
+    /// Returns the saved paper, exact scale and the placement of the visible sketch.
+    pub fn sketch_plot_info(&self) -> Result<Value, String> {
+        detail::plot::info(self.sketch()?)
+    }
+
+    /// Writes the saved Sketch sheet as physical-size SVG.
+    pub fn export_sketch_plot_svg(&self) -> Result<String, String> {
+        detail::plot::svg(self.sketch()?)
+    }
+
+    /// Writes the saved Sketch sheet as single-page vector PDF.
+    pub fn export_sketch_plot_pdf(&self) -> Result<Vec<u8>, String> {
+        detail::plot::pdf(self.sketch()?)
+    }
+
     /// Renders the sketch as a physical-size SVG with editable geometry and layer groups.
     pub fn export_sketch_svg(&self) -> Result<String, String> {
         let sketch = self.sketch()?;
-        Ok(svg::export(sketch, sketch.resolve()?))
+        Ok(svg::export(
+            sketch,
+            sketch.resolve()?,
+            &sketch.detail_scene()?.marks(1.0),
+        ))
     }
 }

@@ -135,3 +135,42 @@
   .cad-mobile-layers { display: block; }
   .cad-mobile-layers > summary { padding: 8px 10px; cursor: pointer; font-size: 12px; }
 }
+.cad-detail-panel { margin: 0; }
+.cad-detail-panel summary { display: list-item; font-weight: 600; }
+.cad-detail-panel summary small { font-weight: 400; color: var(--muted); margin-left: 4px; }
+.cad-detail-panel :is(select, input:not([type="checkbox"], [readonly])) {
+  max-width: 100%;
+  min-height: 27px;
+  color: var(--ink);
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 5px;
+  font: inherit;
+}
+.cad-detail-panel :is(input, select, button, summary):focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 1px;
+}
+.cad-detail-panel .cad-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cad-detail-axis { display: grid; gap: 5px; min-width: 0; }
+.cad-detail-choices {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 5px;
+  margin: 0;
+}
+.cad-detail-choices legend { font-size: 11px; color: var(--muted); }
+.cad-detail-choices details { margin: 3px 0; }
+.cad-detail-choices .cad-check { align-items: baseline; padding: 3px 0; }
+.cad-detail-choices .cad-check span { overflow-wrap: anywhere; }
+.cad-detail-choices .cad-check input { flex: none; }
+.cad-detail-message { color: var(--ink); }
+.cad-detail-message[role="alert"] { color: #ffd1d1; }
+.cad-plot-actions { margin-top: 8px; }
+.cad-detail-review { overflow-wrap: anywhere; }
+.cad-detail-review ul { margin: 3px 0 8px; padding-inline-start: 16px; }
+@container (max-width: 640px) {
+  #inspector:has(.cad-inspector) { width: min(300px, calc(100% - 20px)); }
+}

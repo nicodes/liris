@@ -40,7 +40,7 @@ pub(super) struct Snap {
 }
 
 impl ResolvedGeometry {
-    fn point(self, feature: Feature) -> Option<Point> {
+    pub(super) fn point(self, feature: Feature) -> Option<Point> {
         use Feature::*;
         match self {
             Self::Line { from, to } => match feature {

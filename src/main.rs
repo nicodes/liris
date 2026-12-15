@@ -735,6 +735,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "sound.json voice voice.wav --start 4800".into(),
         ),
         "record-pcm" | "record-midi" => audio::recording::describe(verb),
+        "read-mixer" | "set-mix-track" => audio::mixer::describe(verb),
         "scan-fonts" => (
             vec![argument("directory", "local-directory", true)],
             vec![option("sample", "sample-string", false)],
@@ -869,6 +870,36 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             ],
             "INPUT.png|INPUT.jpg|INPUT.jpeg|INPUT.ora|INPUT.psd|INPUT.psb|- [--format png|jpeg|jpg|ora|psd|psb] [--id ID]",
             "drawing.json scan.png --id scan".into(),
+        ),
+        "place-smart" => (
+            vec![argument("id", "new-layer-id", true), argument("source", "smart-source-file-or-stdin", true)],
+            vec![x(), y()],
+            "ID SOURCE|- --x X --y Y",
+            "artwork.json label layers.ora --x 12 --y 6".into(),
+        ),
+        "replace-smart" => (
+            vec![layer(), argument("source", "smart-source-file-or-stdin", true)],
+            vec![],
+            "ID SOURCE|-",
+            "artwork.json label replacement.json".into(),
+        ),
+        "edit-smart" => (
+            vec![layer(), argument("changes", "json-array-or-stdin", true)],
+            vec![],
+            "ID JSON_ARRAY|-",
+            r#"artwork.json label '[{"op":"set","id":"source","opacity":0.75}]'"#.into(),
+        ),
+        "read-smart" | "rasterize-smart" => (
+            vec![layer()],
+            vec![],
+            "ID",
+            "artwork.json label".into(),
+        ),
+        "export-smart" => (
+            vec![layer(), argument("output", "native-project-file-or-stdout", true)],
+            vec![],
+            "ID OUTPUT.json|-",
+            "artwork.json label contents.json".into(),
         ),
         "place" => (
             vec![
@@ -2058,6 +2089,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ]);
             }
         }
+        "place-smart" | "replace-smart" | "read-smart" | "edit-smart" | "export-smart"
+        | "rasterize-smart" => {
+            description["smart_objects"] = photo::smart_help();
+        }
         "preview-xmp" | "import-xmp" | "export-xmp" => {
             let help = photo::sidecar::help();
             if verb == "import-xmp" {
@@ -2747,6 +2782,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             let tracks = video::tracks::help();
             description["batch_example"] = json!([tracks["batch_examples"][verb]]);
             description["tracks"] = tracks;
+            if workspace == Workspace::Audio && verb == "save-tracks" {
+                description["batch_example"] = json!([{"op":"save_audio_tracks"}]);
+            }
         }
         "slip" | "roll" | "slide" | "ripple" | "preview-edit" => {
             let cut = video::cut_help();
@@ -3068,6 +3106,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_note",
                 "place_pattern",
                 "set_placement",
+                "save_audio_tracks",
+                "set_mix_track",
                 "split_placement",
                 "remove_placement",
                 "add_paragraph",
@@ -3184,6 +3224,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if workspace == Workspace::Audio && matches!(verb, "record-pcm" | "record-midi") {
         description["recording"] = audio::recording::help();
+    }
+    if workspace == Workspace::Audio && matches!(verb, "read-mixer" | "set-mix-track") {
+        description["mixer"] = audio::mixer::help();
     }
     match verb {
         "export-midi" => description["midi_export"] = BeatExport::Midi.help(),
@@ -3357,6 +3400,7 @@ fn help(workspace: Workspace) -> Value {
         help["sequencer"] = audio::sequence_help();
         help["midi_import"] = audio::midi_import::help();
         help["recording"] = audio::recording::help();
+        help["mixer"] = audio::mixer::help();
         help["midi_export"] = BeatExport::Midi.help();
         help["stem_export"] = BeatExport::Stems.help();
         help["audio_options"] = json!(
@@ -3366,6 +3410,7 @@ fn help(workspace: Workspace) -> Value {
     } else {
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
         if workspace == Workspace::Photo {
+            help["smart_objects"] = photo::smart_help();
             help["photo_library"] = photo::library::help();
             help["photo_development"] = photo::development::help();
             help["photo_xmp"] = photo::sidecar::help();
@@ -3620,6 +3665,17 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ) => return photo::library::steps(op, a),
         ("import-xmp", _) => return Ok(vec![photo::sidecar::change(a)?]),
         ("develop", _) => return Ok(vec![photo::development::change(a)?]),
+        ("edit-smart", [id, source]) => {
+            let input = if source == "-" {
+                data(std::io::stdin().lock())?
+            } else {
+                source.as_bytes().to_vec()
+            };
+            let changes: Vec<Value> =
+                serde_json::from_slice(&input).map_err(|error| error.to_string())?;
+            json!({"id":id,"changes":changes})
+        }
+        ("rasterize-smart", [id]) => json!({"id":id}),
         ("add-layer", [id, flags @ ..]) => return Ok(vec![photo::add_layer(id, flags)?]),
         ("add-mask" | "set-mask" | "remove-mask" | "apply-mask", [id, flags @ ..]) => {
             photo::mask_edit(op, id, flags)?
@@ -3719,6 +3775,10 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("set-onion", [id, flags @ ..]) => video::onion::edit(id, flags)?,
         ("set-keep-area", [id, flags @ ..]) => video::keep_area(id, flags)?,
         ("set-span" | "clear-span" | "move-span" | "split-layer", _) => video::span_edit(op, a)?,
+        ("save-tracks", []) if workspace == Workspace::Audio => {
+            return Ok(vec![json!({"op":"save_audio_tracks"})]);
+        }
+        ("set-mix-track", _) => audio::mixer::edit(a)?,
         ("save-tracks" | "add-track" | "set-track" | "remove-track" | "move-to-track", _) => {
             video::tracks::change(op, a)?
         }
@@ -4270,7 +4330,14 @@ fn run() -> Result<Option<Value>> {
         photo::development::revision_index(&input, start)
     } else if matches!(
         op.as_str(),
-        "export-photo" | "preview-xmp" | "import-xmp" | "export-xmp"
+        "export-photo"
+            | "preview-xmp"
+            | "import-xmp"
+            | "export-xmp"
+            | "place-smart"
+            | "replace-smart"
+            | "edit-smart"
+            | "export-smart"
     ) {
         (2..input.len())
             .step_by(2)
@@ -4351,6 +4418,7 @@ fn run() -> Result<Option<Value>> {
             | "repair"
             | "add-layer"
             | "set-photo"
+            | "set-mix-track"
             | "remove-photo"
             | "add-album"
             | "set-album"
@@ -4361,6 +4429,8 @@ fn run() -> Result<Option<Value>> {
             | "set-mask"
             | "remove-mask"
             | "apply-mask"
+            | "read-smart"
+            | "rasterize-smart"
             | "add-text"
             | "text-on-path"
             | "set-text"
@@ -4464,9 +4534,12 @@ fn run() -> Result<Option<Value>> {
             | "read-chart"
             | "read-table"
             | "read-review"
+            | "read-mixer"
             | "read-pivot"
             | "font-collections"
             | "photos"
+            | "read-smart"
+            | "export-smart"
             | "preview-development"
             | "export-photo"
             | "preview-xmp"
@@ -4574,9 +4647,16 @@ fn run() -> Result<Option<Value>> {
             "preview-xmp" => photo::sidecar::preview(&snapshot, args),
             "export-xmp" => photo::sidecar::export(&snapshot, args),
             "photos" => photo::library::read(&snapshot, args).map(Some),
+            "read-smart" | "export-smart" => photo::read_smart(&snapshot, &op, args),
             "font-collections" => fonts_cli::collections(&snapshot, args).map(Some),
             "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),
             "read-table" => docs_cli::table::read(&snapshot, args).map(Some),
+            "read-mixer" if args.is_empty() => {
+                let mut mixer = snapshot.document.read_mixer()?;
+                mixer["revision"] = json!(revision);
+                Ok(Some(mixer))
+            }
+            "read-mixer" => Err("Expected liris audio read-mixer PROJECT [--if-revision N]".into()),
             "read-review" if args.is_empty() => {
                 let mut review = snapshot.document.paragraph_review();
                 review["revision"] = json!(revision);
@@ -4640,6 +4720,7 @@ fn run() -> Result<Option<Value>> {
         ("place", _) if workspace == Workspace::Sculpt => sculpt_cli::place(args)?,
         ("place", _) if workspace == Workspace::Audio => audio::place(args)?,
         ("place", _) => photo::place(args)?,
+        ("place-smart" | "replace-smart", _) => photo::smart_placement(&op, args)?,
         _ => ProjectEdit::Batch(
             EditBatch::try_from(steps(workspace, &op, args)?).map_err(|e| e.to_string())?,
         ),
