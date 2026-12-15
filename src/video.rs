@@ -1,0 +1,602 @@
+pub(crate) mod lottie;
+pub(crate) mod movie_import;
+pub(crate) mod onion;
+pub(crate) mod quicktime;
+pub(crate) mod sequence;
+pub(crate) mod sprite_sheet;
+
+use liris::Snapshot;
+use serde_json::{Value, json};
+
+use crate::{Result, audio};
+
+pub(super) const VERBS: &[&str] = &[
+    "new",
+    "import",
+    "create",
+    "inspect",
+    "bounds",
+    "select",
+    "selection",
+    "move",
+    "set",
+    "transform",
+    "duplicate",
+    "delete",
+    "reorder",
+    "set-timeline",
+    "set-onion",
+    "set-keep-area",
+    "onion",
+    "set-key",
+    "place-sequence",
+    "place-mov",
+    "link",
+    "unlink",
+    "slip",
+    "ripple",
+    "roll",
+    "slide",
+    "preview-edit",
+    "lanes",
+    "set-span",
+    "clear-span",
+    "move-span",
+    "split-layer",
+    "remove-key",
+    "add-hint",
+    "move-hint",
+    "remove-hint",
+    "clear-hints",
+    "set-motion-path",
+    "clear-motion-path",
+    "sample",
+    "apply",
+    "undo",
+    "redo",
+    "export",
+    "export-otio",
+    "export-fcpxml",
+    "render",
+    "bounce",
+    "describe",
+    "help",
+];
+
+pub(super) const INTERCHANGE_MEDIA_TYPE: &str = "application/zip";
+
+#[derive(Clone, Copy)]
+pub(super) enum InterchangeFormat {
+    Otio,
+    Fcpxml,
+}
+
+impl InterchangeFormat {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Otio => "otio",
+            Self::Fcpxml => "fcpxml",
+        }
+    }
+
+    pub(super) fn extension(self) -> &'static str {
+        match self {
+            Self::Otio => ".otio.zip",
+            Self::Fcpxml => ".fcpxml.zip",
+        }
+    }
+
+    pub(super) fn help(self) -> Value {
+        let (format, contents) = match self {
+            Self::Otio => (
+                "OpenTimelineIO (ZIP)",
+                "The ZIP contains timeline.otio and relative media references under media/. Sources are deduplicated. Full sources, including unused trim handles, are included as recompressed Motion JPEG MOV and normalized WAV.",
+            ),
+            Self::Fcpxml => (
+                "Final Cut Pro XML (ZIP)",
+                "The ZIP contains timeline.fcpxml and relative media references under media/. Full sources, including unused trim handles, are included. Picture is recompressed to Motion JPEG. Linked sound is embedded as stereo PCM16, and independent audio is stored as normalized WAV.",
+            ),
+        };
+        json!({
+            "format":format,
+            "media_type":INTERCHANGE_MEDIA_TYPE,
+            "maximum_bytes":liris::INTERCHANGE_MAX_BYTES,
+            "contents":contents,
+            "scope":"Exports saved straight cuts of timed image sequences at the origin that match viewport dimensions, plus compatible linked or independent audio. Uses the entire timeline. Projects with audio patterns cannot export editable timelines. WAV bounce and QuickTime rendering with audio include the saved mix. Unsupported artwork, motion, compositing or audio settings fail the export.",
+            "output":"Use a .zip destination or - for ZIP bytes on stdout. File export refuses existing destinations.",
+            "file_response":["revision","output","bytes","format"]
+        })
+    }
+
+    pub(super) fn export_cancellable(
+        self,
+        snapshot: &Snapshot,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<u8>> {
+        match self {
+            Self::Otio => snapshot.document.export_otio_cancellable(cancelled),
+            Self::Fcpxml => snapshot.document.export_fcpxml_cancellable(cancelled),
+        }
+    }
+
+    pub(super) fn export(self, snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+        let format = self.name();
+        let [output] = args else {
+            return Err(format!(
+                "Expected liris video export-{format} PROJECT FILE.zip|-"
+            ));
+        };
+        if output == "-" {
+            let bytes = self.export_cancellable(snapshot, || false)?;
+            return crate::write_binary_stdout(&bytes);
+        }
+        let path = std::path::Path::new(output);
+        if !path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+        {
+            let name = match self {
+                Self::Otio => "OpenTimelineIO",
+                Self::Fcpxml => "FCPXML",
+            };
+            return Err(format!(
+                "{name} package output requires a .zip filename or -"
+            ));
+        }
+        let bytes = match self {
+            Self::Otio => snapshot.write_otio(path),
+            Self::Fcpxml => snapshot.write_fcpxml(path),
+        }
+        .map_err(|error| error.to_string())?;
+        Ok(Some(
+            json!({"revision":snapshot.revision,"output":output,"bytes":bytes,"format":format}),
+        ))
+    }
+}
+
+pub(super) const MAX_FPS: u32 = 240;
+pub(super) const MAX_FRAMES: u32 = 1_000_000;
+pub(super) const KEY_PROPERTIES: &[&str] = &[
+    "x", "y", "opacity", "rotation", "scale-x", "scale-y", "anchor-x", "anchor-y", "shape",
+];
+pub(super) const KEY_PROPERTY_ALIASES: &[(&str, &str)] = &[
+    ("scale-x", "scale_x"),
+    ("scale-y", "scale_y"),
+    ("anchor-x", "anchor_x"),
+    ("anchor-y", "anchor_y"),
+];
+
+pub(super) fn key_field(property: &str) -> &str {
+    KEY_PROPERTY_ALIASES
+        .iter()
+        .find_map(|&(flag, field)| (property == flag).then_some(field))
+        .unwrap_or(property)
+}
+
+pub(super) const EASING_PRESETS: &[&str] =
+    &["linear", "hold", "ease-in", "ease-out", "ease-in-out"];
+
+pub(crate) fn shape_key_help() -> Value {
+    let size = json!({"type":"number","exclusive_minimum":0,"maximum":u32::MAX,"required":true});
+    json!({
+        "shape":{"kind":{"values":["rectangle","ellipse","path"],"required":true},
+            "width":size,"height":size,"fill":{"type":"hex-rgb","required":true},
+            "d":{"type":"closed-local-svg-contour","required_for":"path","maximum_segments":128,"maximum_bytes":16*1024}},
+        "behavior":"Shape keys interpolate geometry, size and fill on solid vector layers. Raster layers, gradients and editable text are unsupported. Shape easing is independent from position and the other channels. The exact keyed shape is used at a key and held outside the shape key range.",
+        "hints":"Use add-hint, move-hint, remove-hint and clear-hints to align contours between shape keys.",
+        "lottie":"Lottie vector export preserves supported shape tweens as editable contour and color properties. Geometry-only single-contour clips can also tween.",
+        "set_example":{"op":"set_key","id":"badge","frame":3,"shape":{"kind":"rectangle","width":24,"height":12,"fill":"#336699"},"easing":{"shape":"ease-in-out"}},
+        "remove_example":{"op":"remove_key","id":"badge","frame":3,"property":"shape"}
+    })
+}
+
+pub(crate) fn hint_help() -> Value {
+    json!({
+        "behavior":"Hints guide contour correspondence between a shape key and its next shape key. Start and end coordinates are shape-local and snap to the nearest point on the corresponding contour. A hint affects the tween after both sides are placed.",
+        "inspection":"Inspect layers[].keyframes[].hints. A hint's letter is its position in the array, starting at a. Removing a hint reindexes the remaining letters.",
+        "maximum_hints":26,
+        "add_hint":{"op":"add_hint","id":"badge","frame":3,"start":[0,0],"end":[24,12]},
+        "move_hint":{"op":"move_hint","id":"badge","frame":3,"hint":"a","side":"start","x":0,"y":0},
+        "remove_hint":{"op":"remove_hint","id":"badge","frame":3,"hint":"a"},
+        "clear_hints":{"op":"clear_hints","id":"badge","frame":3}
+    })
+}
+
+pub(super) fn hint_edit(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err(format!("Expected a value for each {verb} option"));
+    }
+    let mut change = json!({"id":id});
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let text = pair[1].as_str();
+        let value = match (verb, flag) {
+            (_, "--frame") => json!(frame_number(text)?),
+            ("add-hint", "--start" | "--end") => {
+                let coordinates: [f64; 2] = serde_json::from_str(text)
+                    .map_err(|_| format!("Expected {flag} as a JSON coordinate pair [x,y]"))?;
+                if !coordinates.iter().all(|value| value.is_finite()) {
+                    return Err(format!("Expected finite coordinates for {flag}"));
+                }
+                json!(coordinates)
+            }
+            ("move-hint" | "remove-hint", "--hint") => {
+                if text.len() != 1 || !text.as_bytes()[0].is_ascii_lowercase() {
+                    return Err("Hint must be one letter from a to z".into());
+                }
+                json!(text)
+            }
+            ("move-hint", "--side") if matches!(text, "start" | "end") => json!(text),
+            ("move-hint", "--side") => return Err("Hint side must be start or end".into()),
+            ("move-hint", "--x" | "--y") => json!(crate::finite_number(text, flag)?),
+            _ => return Err(format!("Unknown {verb} option {flag}")),
+        };
+        let key = &flag[2..];
+        if change.get(key).is_some() {
+            return Err(format!("Repeated {flag}"));
+        }
+        change[key] = value;
+    }
+    let required = match verb {
+        "move-hint" => &["frame", "hint", "side", "x", "y"][..],
+        "remove-hint" => &["frame", "hint"],
+        _ => &["frame"],
+    };
+    for key in required {
+        if change.get(key).is_none() {
+            return Err(format!("{verb} requires --{key}"));
+        }
+    }
+    Ok(change)
+}
+
+pub(crate) fn keep_area_help() -> Value {
+    json!({
+        "behavior":"Keep Area is off by default. On an unlocked layer with a timeline, enabling it changes sampling while preserving authored keys.",
+        "interpolation":"Same-sign, nonzero scale values interpolate geometrically after easing. Hold and transitions through zero retain their existing behavior.",
+        "follow":"When just one scale channel has two or more keys, the other follows inversely using its initial scale and the driver's first authored scale. At zero driver scale, the other retains its initial value. Two authored keys on both axes disable automatic following, even when one axis has identical values at both keys.",
+        "state":"Inspect layer.keep_area. Use sample to read the effective scale_x and scale_y.",
+        "example":{"op":"set_keep_area","id":"badge","enabled":true}
+    })
+}
+
+pub(super) fn keep_area(id: &str, flags: &[String]) -> Result<Value> {
+    let [flag, enabled] = flags else {
+        return Err("Expected set-keep-area ID --enabled true|false".into());
+    };
+    if flag != "--enabled" {
+        return Err("Expected set-keep-area ID --enabled true|false".into());
+    }
+    let enabled = enabled
+        .parse::<bool>()
+        .map_err(|_| "Keep Area enabled must be true or false")?;
+    Ok(json!({"id":id,"enabled":enabled}))
+}
+
+pub(crate) fn motion_path_help() -> Value {
+    json!({
+        "range":"Use an inclusive zero-based frame range with from less than to. Setting a path with the same start replaces it. Multiple disjoint paths can coexist. Outside the path range the original X and Y keys are used.",
+        "coordinates":"Use one absolute SVG contour in parent coordinates, before the layer base transform. The evaluated layer pivot follows the contour. Supported commands are M, L, Q and C, optionally closed with Z.",
+        "orientation":"With orient enabled, the tangent change relative to the first sample is added to keyed rotation.",
+        "pins":"Pins attach interior anchors to specific absolute frames. Anchor numbering starts at 1 after M. Pin anchors and frame positions must be strictly increasing. Easing applies separately between pins.",
+        "inspection":{"keyframe":"motion_path contains duration, d, orient, ease and pin offsets relative to from","layer":"motion_paths reports each from/to range and its frame samples [pivotX,pivotY,rotationDelta]"},
+        "set_motion_path":{"op":"set_motion_path","id":"badge","from":2,"to":10,"d":"M2 4 L10 4 L10 12","orient":true,"ease":"ease-in-out","pins":[{"anchor":1,"frame":6}]},
+        "clear_motion_path":{"op":"clear_motion_path","id":"badge","from":2}
+    })
+}
+
+pub(super) fn motion_path_edit(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err(format!("Expected a value for each {verb} option"));
+    }
+    let setting = verb == "set-motion-path";
+    let mut change = json!({"id":id});
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let text = pair[1].as_str();
+        let value = match flag {
+            "--from" => json!(frame_number(text)?),
+            "--to" if setting => json!(frame_number(text)?),
+            "--d" if setting => json!(text),
+            "--orient" if setting => json!(
+                text.parse::<bool>()
+                    .map_err(|_| "Expected --orient true or false")?
+            ),
+            "--ease" if setting => timing_curve(text)?,
+            "--pins" if setting => {
+                let pins = serde_json::from_str::<Value>(text)
+                    .map_err(|error| format!("Invalid --pins JSON: {error}"))?;
+                if !pins.is_array() {
+                    return Err("--pins requires a JSON array".into());
+                }
+                pins
+            }
+            _ => return Err(format!("Unknown {verb} option {flag}")),
+        };
+        let key = &flag[2..];
+        if change.get(key).is_some() {
+            return Err(format!("Repeated {flag}"));
+        }
+        change[key] = value;
+    }
+    let required = if setting {
+        &["from", "to", "d"][..]
+    } else {
+        &["from"][..]
+    };
+    for key in required {
+        if change.get(key).is_none() {
+            return Err(format!("{verb} requires --{key}"));
+        }
+    }
+    Ok(change)
+}
+
+pub(super) fn easing_help() -> Value {
+    json!({
+        "presets": EASING_PRESETS,
+        "cubic_bezier": {"coordinates":["x1","y1","x2","y2"],"minimum":0,"maximum":1,"example":[0.7,0,0.85,1]},
+        "channels": KEY_PROPERTIES.iter().map(|name| key_field(name)).collect::<Vec<_>>(),
+        "segment":"From the edited key to the next key of the same channel.",
+        "shorthand":"--ease applies to channels whose values are supplied in the same command.",
+        "per_channel":"--easing accepts an object with curves for supplied or already keyed channels.",
+        "update":"Omitting a channel curve preserves it. Linear clears it. Deleting a channel removes its curve."
+    })
+}
+
+pub(super) fn apply_ease_shorthand(properties: &mut Value) -> Result<()> {
+    let fields = properties
+        .as_object_mut()
+        .expect("parsed key fields are an object");
+    let Some(ease) = fields.remove("ease") else {
+        return Ok(());
+    };
+    if fields.contains_key("easing") {
+        return Err("--ease and --easing are mutually exclusive".into());
+    }
+    let channels: Vec<_> = KEY_PROPERTIES
+        .iter()
+        .map(|name| key_field(name))
+        .filter(|&name| fields.contains_key(name))
+        .collect();
+    if channels.is_empty() {
+        return Err("--ease requires at least one keyframe channel value".into());
+    }
+
+    let value = ease.as_str().expect("parsed --ease is a string");
+    let easing = timing_curve(value)?;
+    let per_channel = channels
+        .into_iter()
+        .map(|name| (name.to_owned(), easing.clone()))
+        .collect();
+    fields.insert("easing".into(), Value::Object(per_channel));
+    Ok(())
+}
+
+fn timing_curve(value: &str) -> Result<Value> {
+    if EASING_PRESETS.contains(&value) {
+        Ok(json!(value))
+    } else {
+        let curve: [f64; 4] = serde_json::from_str(value).map_err(|_| {
+            format!(
+                "Expected --ease {} or a JSON array [x1,y1,x2,y2]",
+                EASING_PRESETS.join("|")
+            )
+        })?;
+        Ok(json!(curve))
+    }
+}
+
+pub(super) fn link_help() -> Value {
+    json!({
+        "pair":"Link one timed raster sequence to one audio clip. Full source duration must match within one audio sample frame, and the clip start, offset and length must align with the active picture span. Matching multi-frame MOV footage and PCM soundtracks link on import.",
+        "state":"Inspect audio.clips[].linked_layer for the sequence layer ID.",
+        "timing":"Layer span and cut edits update paired audio together. Splitting creates a linked clip named after the new layer.",
+        "guard":"Unlink before changing the project's frame rate, moving, trimming or splitting the audio clip on its own, or deleting either member. Mixing controls and locking remain available.",
+        "link":{"op":"link","id":"video","clip":"soundtrack"},
+        "unlink":{"op":"unlink","id":"video"},
+        "selection_alias":"@selection",
+        "preview_audio":{
+            "behavior":"Cut previews include audio ranges when a paired clip is affected. All numeric range fields are sample frames.",
+            "example":{"audio":[{"id":"soundtrack","linked_layer":"video","before":{"start":4000,"offset":4000,"length":8000},"after":{"start":4000,"offset":0,"length":8000}}]}
+        }
+    })
+}
+
+pub(super) fn link_edit(verb: &str, args: &[String]) -> Result<Value> {
+    match (verb, args) {
+        ("link", [id, clip]) => Ok(json!({"id":id,"clip":clip})),
+        ("unlink", [id]) => Ok(json!({"id":id})),
+        ("link", _) => Err("Expected liris video link PROJECT LAYER CLIP".into()),
+        _ => Err("Expected liris video unlink PROJECT LAYER".into()),
+    }
+}
+
+pub(super) fn span_help() -> Value {
+    json!({
+        "frames":"Frames are zero-based. A span includes start and excludes end, which may equal the timeline frame count. Requires a timeline.",
+        "visibility":"Ordinary layers without a span are active throughout the timeline. A sequence without a trim is active where its source frames fall within the timeline. Timed samples and frame exports hide inactive artwork. Untimed exports use the base artwork.",
+        "set_example":{"op":"set_span","id":"badge","start":2,"end":9},
+        "clear_example":{"op":"clear_span","id":"badge"},
+        "move_example":{"op":"move_span","id":"badge","start":4},
+        "split_example":{"op":"split_layer","id":"badge","new_id":"badge-tail","frame":7}
+    })
+}
+
+pub(super) fn span_preview_help() -> Value {
+    json!({
+        "behavior":"Preview the exact move-span or set-span edit without writing. Preview uses the same bounds and lock checks as commit. Use @selection for the active layer. Times are zero-based and end is exclusive.",
+        "move_example":{"op":"move_span","id":"middle","start":2},
+        "trim_example":{"op":"set_span","id":"middle","start":4,"end":7},
+        "response":{"op":"operation name","layers":[{"id":"middle",
+            "before":{"start":4,"end":8,"source_in":4,"source_out":8},
+            "after":{"start":2,"end":6,"source_in":4,"source_out":8},"key_shift":-2}],
+            "audio":"Optional linked clip ranges in sample frames.",
+            "revision":"integer"},
+        "ranges":"Layers without a span use their effective full range. Source ranges appear only for sequences. key_shift is the signed frame shift for a move and zero for a trim."
+    })
+}
+
+pub(super) fn span_edit(verb: &str, args: &[String]) -> Result<Value> {
+    match (verb, args) {
+        ("set-span", [id, first, a, second, b]) => {
+            let (start, end) = match (first.as_str(), second.as_str()) {
+                ("--start", "--end") => (a, b),
+                ("--end", "--start") => (b, a),
+                _ => return Err("Expected ID --start N --end N".into()),
+            };
+            Ok(json!({"id":id,"start":frame_number(start)?,"end":frame_number(end)?}))
+        }
+        ("clear-span", [id]) => Ok(json!({"id":id})),
+        ("move-span", [id, flag, start]) if flag == "--start" => {
+            Ok(json!({"id":id,"start":frame_number(start)?}))
+        }
+        ("split-layer", [id, new_id, flag, frame]) if flag == "--frame" => {
+            Ok(json!({"id":id,"new_id":new_id,"frame":frame_number(frame)?}))
+        }
+        _ => Err(format!("Invalid timing arguments. See {verb} --help")),
+    }
+}
+
+pub(super) fn cut_help() -> Value {
+    json!({
+        "layers":"Use unlocked PNG sequence layers. Roll and slide require distinct sibling layers with abutting spans in the specified order. Use @selection for the active layer ID.",
+        "frames":"Specify a signed integer frame delta. Zero is valid. Slip, roll and slide clamp to source, timeline and key bounds. Ripple clamps to available source footage and at least one remaining frame, and rejects conflicting edits.",
+        "slip":{"op":"slip","id":"middle","frames":2},
+        "ripple":{"op":"ripple","id":"middle","edge":"out","frames":-2},
+        "ripple_timing":{
+            "in":"Positive frames remove head footage while keeping the layer start fixed. Negative frames restore head footage.",
+            "out":"Positive frames extend the tail, and negative frames trim it.",
+            "shift":"The timeline duration changes by the same amount as the edited layer. Later explicit spans, their keys, and later independent audio shift from the original edited edge. Linked audio follows its picture.",
+            "guards":"Locks, overlaps in removed time, and edits exceeding other timing limits cause the whole edit to fail."
+        },
+        "roll":{"op":"roll","left":"left","right":"middle","frames":-2},
+        "slide":{"op":"slide","left":"left","id":"middle","right":"right","frames":2},
+        "preview":{"deltas":["requested_frames","applied_frames","min_frames","max_frames"],
+            "ripple":{"timeline":{"before":"frame count","after":"frame count"},"order":"Primary layer first, followed by moved layers. Source offsets appear only for image sequences.","independent_audio":"Unlinked audio entries have linked_layer: null. Audio positions and lengths use sample frames."},
+            "layers":[{"id":"layer-id","before":{"start":"timeline frame","end":"exclusive timeline frame","source_in":"source frame","source_out":"exclusive source frame"},
+                      "after":{"start":"timeline frame","end":"exclusive timeline frame","source_in":"source frame","source_out":"exclusive source frame"}}]}
+    })
+}
+
+pub(super) fn ripple_edit(args: &[String]) -> Result<Value> {
+    let [id, first, a, second, b] = args else {
+        return Err("Expected liris video ripple PROJECT LAYER --edge in|out --frames N".into());
+    };
+    let (edge, frames) = match (first.as_str(), second.as_str()) {
+        ("--edge", "--frames") => (a, b),
+        ("--frames", "--edge") => (b, a),
+        _ => return Err("Expected one --edge and one --frames option".into()),
+    };
+    if !matches!(edge.as_str(), "in" | "out") {
+        return Err("Ripple edge must be in or out".into());
+    }
+    Ok(json!({"id":id,"edge":edge,"frames":cut_delta(frames)?}))
+}
+
+fn cut_delta(frames: &str) -> Result<i32> {
+    frames
+        .parse()
+        .map_err(|_| "Expected a signed integer frame delta".into())
+}
+
+pub(super) fn cut_edit(verb: &str, args: &[String]) -> Result<Value> {
+    let mut args = args.iter();
+    let Some(id) = args.next() else {
+        return Err(format!("Expected layer IDs and --frames N for {verb}"));
+    };
+    let mut fields = match verb {
+        "slip" => json!({"id":id}),
+        "roll" => json!({"left":id,"right":args.next().ok_or("Expected a right layer ID")?}),
+        _ => json!({"left":id,"id":args.next().ok_or("Expected a middle layer ID")?,
+                    "right":args.next().ok_or("Expected a right layer ID")?}),
+    };
+    let (Some(flag), Some(frames), None) = (args.next(), args.next(), args.next()) else {
+        return Err(format!(
+            "Expected layer IDs followed by --frames N for {verb}"
+        ));
+    };
+    if flag != "--frames" {
+        return Err(format!("Expected --frames N for {verb}"));
+    }
+    fields["frames"] = json!(cut_delta(frames)?);
+    Ok(fields)
+}
+
+pub(super) fn lanes_help() -> Value {
+    json!({
+        "behavior":"Read a compact timeline projection from one saved revision. Requires a timeline. Only layers with explicit spans appear. Lane numbers are derived from the current project.",
+        "response":{"revision":"integer","frames":"integer","fps":"number","sample_rate":"integer-or-null","video":"array","audio":"array"},
+        "ranges":"Timeline ranges are zero-based with inclusive start and exclusive end. Only sequences have source_in and source_out. Audio sample_start, sample_end and offset are in sample frames.",
+        "video":"Lane 1 is the lowest paint lane. Overlapping layers occupy a higher lane than earlier overlapping layers.",
+        "audio":"Clips use the lowest available lane in time order. Linked audio uses its layer span. Independent audio is rounded outward to display frames and can extend past the timeline."
+    })
+}
+
+pub(super) fn lanes(snapshot: &Snapshot) -> Result<Value> {
+    let mut lanes = snapshot.document.video_lanes()?;
+    lanes["revision"] = json!(snapshot.revision);
+    Ok(lanes)
+}
+
+pub(super) fn preview_edit(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let [change] = args else {
+        return Err("Expected liris video preview-edit PROJECT JSON".into());
+    };
+    let change = serde_json::from_str(change)
+        .map_err(|error| format!("Invalid preview edit JSON: {error}"))?;
+    let mut preview = snapshot.document.preview_edit(change)?;
+    preview["revision"] = json!(snapshot.revision);
+    Ok(preview)
+}
+
+pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_timeline","fps":12,"frames":24},{"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1},{"op":"set_key","id":"badge","frame":15,"x":104,"y":60,"opacity":0.25,"rotation":90,"scale_x":1.25,"easing":{"rotation":"ease-out"}}]"#;
+
+pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err("Expected liris video bounce PROJECT OUTPUT.wav|- [--from N] [--to N] [--bit-depth 16|24|32f]".into());
+    };
+    let options = audio::bounce_options(flags, "--from", "--to", frame_number)?;
+    let range = snapshot
+        .document
+        .video_audio_range(options.start, options.end)?;
+    let mut output = audio::bounce_output(
+        snapshot,
+        target,
+        Some(range.start),
+        Some(range.end),
+        options.depth,
+    )?;
+    if let Some(output) = &mut output {
+        output["from"] = json!(range.from);
+        output["to"] = json!(range.to);
+        output["sample_rate"] = json!(range.sample_rate);
+    }
+    Ok(output)
+}
+
+pub(super) fn frame_number(value: &str) -> Result<u32> {
+    unsigned_number(value).ok_or_else(|| "Expected a zero-based integer frame".into())
+}
+
+pub(super) fn loop_count(value: &str) -> Result<u32> {
+    unsigned_number(value)
+        .ok_or_else(|| format!("Expected an integer APNG loop count from 0 to {}", u32::MAX))
+}
+
+pub(super) fn gif_loop_count(loops: u32) -> Result<u32> {
+    if loops > liris::GIF_MAX_LOOPS {
+        return Err(format!(
+            "GIF loop count must be from 0 to {}",
+            liris::GIF_MAX_LOOPS
+        ));
+    }
+    Ok(loops)
+}
+
+fn unsigned_number(value: &str) -> Option<u32> {
+    value
+        .parse()
+        .ok()
+        .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+}

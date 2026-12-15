@@ -1,0 +1,3576 @@
+//! File-backed projects with optimistic revisions and atomic commits.
+
+use std::{
+    collections::VecDeque,
+    fmt,
+    fs::{self, File, Metadata},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use crate::OnionOptions;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    AnimationExport, AnimationOptions, Change, Delimiter, Document, DocumentData, DocumentView,
+    LottieMode, MIDI_MAX_BYTES, MergeFormat, MidiImport, MidiOptions, MidiSplitMode,
+    SPRITE_SHEET_MAX_ZIP_BYTES, STEMS_MAX_BYTES, SpriteSheetExport, SpriteSheetOptions,
+    StemsOptions,
+    animation_export::AnimationPlan,
+    audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
+    docs::SheetImport,
+    mov_import::MovPlacement,
+    raster::{AssetRecord, Assets, Placement, SequencePlacement},
+    sculpt::{
+        GlbPlacement, MeshPool, MeshRecord, ObjPlacement, SculptRenderOptions, TexturePlacement,
+    },
+    typography::{FontPool, FontRecord, LayoutValidation, MAX_LAYOUT_WORK},
+};
+
+/// Maximum input or persisted project size, including undo and redo history.
+pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const HISTORY: usize = 50;
+const FORMAT: u32 = 1;
+
+/// A project path. Creating a handle does not access the filesystem.
+pub struct ProjectFile {
+    path: PathBuf,
+}
+
+/// The current document and its persisted revision.
+#[derive(Debug)]
+pub struct Snapshot {
+    pub revision: u64,
+    pub document: Document,
+}
+
+impl Snapshot {
+    /// Writes an OpenRaster export without replacing an existing file.
+    pub fn write_ora(&self, path: &Path) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_ora()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes the normalized Sculpt material texture without replacing an existing file.
+    pub fn write_texture_png(
+        &self,
+        path: &Path,
+        material: &str,
+        tile: u32,
+    ) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .texture_png(material, tile)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a Sculpt PNG without replacing an existing file.
+    pub fn write_mesh_png(
+        &self,
+        path: &Path,
+        options: &SculptRenderOptions,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .render_mesh_png(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a 16-bit Sculpt scalar channel without replacing an existing file.
+    pub fn write_texture_channel_png(
+        &self,
+        path: &Path,
+        material: &str,
+        tile: u32,
+        channel: &str,
+        layer: Option<&str>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let png = self
+            .document
+            .texture_channel_png(material, tile, channel, layer)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &png, false)?;
+        Ok(png.len())
+    }
+
+    /// Writes the evaluated 16-bit texture mask without replacing an existing file.
+    pub fn write_texture_mask_png(
+        &self,
+        path: &Path,
+        material: &str,
+        tile: u32,
+        layer: &str,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let png = self
+            .document
+            .texture_mask_png(material, tile, layer)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &png, false)?;
+        Ok(png.len())
+    }
+
+    /// Writes an embedded binary glTF export without replacing an existing file.
+    pub fn write_glb(&self, path: &Path) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_glb()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a Sculpt OBJ export without replacing an existing file.
+    pub fn write_obj(&self, path: &Path) -> Result<usize, ProjectError> {
+        let obj = self
+            .document
+            .export_obj()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, obj.as_bytes(), false)?;
+        Ok(obj.len())
+    }
+
+    /// Writes a vector PDF of the selected slides without replacing an existing file.
+    pub fn write_slides_pdf(
+        &self,
+        path: &Path,
+        options: crate::SlidePdfOptions<'_>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_slides_pdf(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes an animated slide GIF without replacing an existing file.
+    pub fn write_slides_gif(
+        &self,
+        path: &Path,
+        options: crate::SlideGifOptions<'_>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_slides_gif(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a single slide image without replacing an existing file.
+    pub fn write_slide(
+        &self,
+        path: &Path,
+        id: &str,
+        scale: u32,
+        format: crate::SlideImageFormat,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let image = self
+            .document
+            .render_slide(id, scale, format)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &image, false)?;
+        Ok(image.len())
+    }
+
+    /// Writes an editable PowerPoint presentation without replacing an existing file.
+    pub fn write_pptx(&self, path: &Path, visible: bool) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_pptx(visible)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a DOCX export without replacing an existing file.
+    pub fn write_docx(&self, path: &Path) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_docx()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a plain text export without replacing an existing file.
+    pub fn write_txt(&self, path: &Path) -> Result<usize, ProjectError> {
+        let text = self
+            .document
+            .export_txt()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, text.as_bytes(), false)?;
+        Ok(text.len())
+    }
+
+    /// Writes one sheet's calculated values as CSV or TSV without replacing a file.
+    pub fn write_delimited(
+        &self,
+        path: &Path,
+        format: Delimiter,
+        sheet: Option<&str>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_delimited(format, sheet)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes an editable workbook without replacing an existing file.
+    pub fn write_xlsx(&self, path: &Path) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_xlsx()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes merged letters without replacing an existing file.
+    pub fn write_merge(
+        &self,
+        path: &Path,
+        sheet: &str,
+        from: Option<usize>,
+        to: Option<usize>,
+        format: MergeFormat,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_merge(sheet, from, to, format)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a Markdown export without replacing an existing file.
+    pub fn write_md(&self, path: &Path) -> Result<usize, ProjectError> {
+        let text = self
+            .document
+            .export_md()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, text.as_bytes(), false)?;
+        Ok(text.len())
+    }
+
+    /// Writes an SVG export without replacing an existing file.
+    pub fn write_svg(&self, path: &Path) -> Result<usize, ProjectError> {
+        let svg = self.document.svg().map_err(ProjectError::InvalidDocument)?;
+        store(path, svg.as_bytes(), false)?;
+        Ok(svg.len())
+    }
+
+    /// Writes a single artboard as SVG without replacing an existing file.
+    pub fn write_svg_for_board(&self, path: &Path, id: &str) -> Result<usize, ProjectError> {
+        let svg = self
+            .document
+            .svg_for_board(id)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, svg.as_bytes(), false)?;
+        Ok(svg.len())
+    }
+    /// Writes a palette export without replacing an existing file.
+    pub fn write_colors(
+        &self,
+        path: &Path,
+        format: crate::ColorFormat,
+        collection: &str,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_colors(format, collection)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a portable prototype player without replacing an existing file.
+    pub fn write_prototype_html(
+        &self,
+        path: &Path,
+        start: Option<&str>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let html = self
+            .document
+            .export_prototype_html(start)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &html, false)?;
+        Ok(html.len())
+    }
+
+    /// Writes a raster export without replacing an existing file.
+    pub fn write_png(
+        &self,
+        path: &Path,
+        board: Option<&str>,
+        scale: u32,
+        background: Option<&str>,
+    ) -> Result<usize, ProjectError> {
+        let png = self
+            .document
+            .render_png(board, scale, background)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &png, false)?;
+        Ok(png.len())
+    }
+
+    /// Writes an opaque JPEG artboard export without replacing an existing file.
+    pub fn write_jpeg(
+        &self,
+        path: &Path,
+        board: Option<&str>,
+        scale: u32,
+        background: Option<&str>,
+        quality: u8,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .render_jpeg(board, scale, background, quality)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes an APNG without replacing an existing file. Zero plays loops indefinitely.
+    pub fn write_apng(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+        loops: u32,
+    ) -> Result<AnimationExport, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (png, summary) = self
+            .document
+            .apng_export(options, loops)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &png, false)?;
+        Ok(summary)
+    }
+
+    /// Writes a GIF without replacing an existing file. Zero plays loops indefinitely.
+    pub fn write_gif(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+        loops: u32,
+    ) -> Result<AnimationExport, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, summary) = self
+            .document
+            .gif_export(options, loops)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(summary)
+    }
+
+    /// Writes a QuickTime MOV without replacing an existing file.
+    pub fn write_mov(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+        quality: u8,
+        include_audio: bool,
+    ) -> Result<AnimationExport, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, summary) = self
+            .document
+            .mov_export(options, quality, include_audio)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(summary)
+    }
+
+    /// Writes a portable OpenTimelineIO ZIP without replacing an existing file.
+    pub fn write_otio(&self, path: &Path) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_otio()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a portable FCPXML ZIP without replacing an existing file.
+    pub fn write_fcpxml(&self, path: &Path) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_fcpxml()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes numbered PNG frames to a new directory using this immutable snapshot.
+    pub fn write_png_sequence(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+    ) -> Result<AnimationExport, ProjectError> {
+        let mut plan =
+            AnimationPlan::new(&self.document, options).map_err(ProjectError::InvalidDocument)?;
+        let mut summary = plan.summary;
+        let mut directory = SequenceDirectory::create(path)?;
+        for frame in summary.from..=summary.to {
+            let bytes = plan
+                .frame_png(&self.document, frame)
+                .map_err(ProjectError::InvalidDocument)?;
+            directory.write_frame(frame, &bytes)?;
+            summary.bytes += bytes.len() as u64;
+        }
+        if !directory.is_current() {
+            return Err(ProjectError::InvalidPath(
+                "Sequence directory changed during export",
+            ));
+        }
+        directory.completed = true;
+        Ok(summary)
+    }
+
+    /// Writes the editor's onion-skin preview without replacing an existing file.
+    pub fn write_onion(
+        &self,
+        path: &Path,
+        options: OnionOptions<'_>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .render_onion(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a self-contained Lottie animation without replacing an existing file.
+    pub fn write_lottie(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+        mode: LottieMode,
+    ) -> Result<AnimationExport, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, summary) = self
+            .document
+            .lottie_export(options, mode, || false)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(summary)
+    }
+
+    /// Writes a PNG and its JSON sidecar beside it without replacing existing files.
+    pub fn write_sprite_sheet(
+        &self,
+        path: &Path,
+        options: SpriteSheetOptions<'_>,
+    ) -> Result<SpriteSheetExport, ProjectError> {
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            return Err(ProjectError::InvalidPath(
+                "Sprite sheet filename must end in .png",
+            ));
+        }
+        let stem =
+            path.file_stem()
+                .and_then(|name| name.to_str())
+                .ok_or(ProjectError::InvalidPath(
+                    "Invalid sprite sheet filename stem",
+                ))?;
+        let filename = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(ProjectError::InvalidPath("Invalid sprite sheet filename"))?;
+        let json = path.with_extension("json");
+        for entry in [path, json.as_path()] {
+            if optional_metadata(entry)?.is_some() {
+                return Err(ProjectError::AlreadyExists(entry.to_owned()));
+            }
+        }
+        let sheet = self
+            .document
+            .render_named_sprite_sheet(options, stem, filename)
+            .map_err(ProjectError::InvalidDocument)?;
+        store_sprite_pair(path, &sheet.png, &json, &sheet.json)?;
+        Ok(sheet.summary)
+    }
+
+    /// Writes a portable sprite sheet ZIP without replacing an existing file.
+    pub fn write_sprite_sheet_zip(
+        &self,
+        path: &Path,
+        options: SpriteSheetOptions<'_>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .render_sprite_sheet_zip(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store_tracked_limit(path, &bytes, false, SPRITE_SHEET_MAX_ZIP_BYTES as u64)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes standard MIDI without replacing an existing file.
+    pub fn write_midi(&self, path: &Path, options: MidiOptions<'_>) -> Result<usize, ProjectError> {
+        if project_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_path_buf()));
+        }
+        let bytes = self
+            .document
+            .export_midi(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store_tracked_limit(path, &bytes, false, MIDI_MAX_BYTES as u64)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a ZIP of aligned WAV stems without replacing an existing file.
+    pub fn write_stems(&self, path: &Path, options: StemsOptions) -> Result<usize, ProjectError> {
+        if project_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_path_buf()));
+        }
+        let bytes = self
+            .document
+            .export_stems(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store_tracked_limit(path, &bytes, false, STEMS_MAX_BYTES as u64)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a stereo PCM16 bounce without replacing an existing file.
+    pub fn write_wav_bounce(
+        &self,
+        path: &Path,
+        start: Option<u32>,
+        end: Option<u32>,
+    ) -> Result<usize, ProjectError> {
+        self.write_wav_bounce_with_depth(path, start, end, WavDepth::Pcm16)
+    }
+
+    /// Writes a stereo WAV at the chosen depth without replacing an existing file.
+    pub fn write_wav_bounce_with_depth(
+        &self,
+        path: &Path,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+    ) -> Result<usize, ProjectError> {
+        let wav = self
+            .document
+            .bounce_wav_with_depth(start, end, depth)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &wav, false)?;
+        Ok(wav.len())
+    }
+    /// Writes stereo PCM AIFF or float AIFC without replacing an existing file.
+    pub fn write_aiff_bounce_with_depth(
+        &self,
+        path: &Path,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+    ) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .bounce_aiff_with_depth(start, end, depth)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+}
+
+/// A validated sequence of edit commands. Targets are resolved against the
+/// selection in the locked project revision when the batch is committed.
+pub struct EditBatch(Vec<Change>);
+
+impl TryFrom<Vec<Value>> for EditBatch {
+    type Error = ProjectError;
+
+    fn try_from(values: Vec<Value>) -> Result<Self, Self::Error> {
+        if values.is_empty() {
+            return Err(ProjectError::InvalidEdit("Empty batch".into()));
+        }
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| {
+                Change::parse(&value).map_err(|error| {
+                    ProjectError::InvalidEdit(format!("change {}: {error}", index + 1))
+                })
+            })
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+}
+
+/// A project mutation. A successful mutation advances the revision exactly once.
+pub enum ProjectEdit {
+    Batch(EditBatch),
+    PlacePng(Placement),
+    PlaceSequence(SequencePlacement),
+    PlaceMov(Box<MovPlacement>),
+    PlaceWav(WavPlacement),
+    PlaceMidi(MidiImport, String, u32),
+    PlaceObj(ObjPlacement),
+    PlaceGlb(GlbPlacement),
+    SetTexture(TexturePlacement),
+    ImportSheet(SheetImport),
+    Undo,
+    Redo,
+}
+
+impl ProjectEdit {
+    /// Parses a CSV or TSV sheet to append in one project revision.
+    pub fn import_sheet(
+        bytes: &[u8],
+        format: Delimiter,
+        id: &str,
+        name: Option<&str>,
+        as_text: bool,
+    ) -> Result<Self, ProjectError> {
+        SheetImport::new(bytes, format, id, name, as_text)
+            .map(Self::ImportSheet)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares a normalized PNG assignment for one Sculpt material and UDIM tile.
+    pub fn set_texture(bytes: &[u8], material: &str, tile: u32) -> Result<Self, ProjectError> {
+        TexturePlacement::new(bytes, material, tile)
+            .map(Self::SetTexture)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares one binary glTF for placement without replacing an existing mesh.
+    pub fn place_glb(bytes: &[u8]) -> Result<Self, ProjectError> {
+        GlbPlacement::new(bytes)
+            .map(Self::PlaceGlb)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares a standalone OBJ for placement in a project with no mesh.
+    pub fn place_obj(bytes: &[u8]) -> Result<Self, ProjectError> {
+        ObjPlacement::new(bytes)
+            .map(Self::PlaceObj)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares a native-size PNG placement for a single revision.
+    pub fn place_png(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, ProjectError> {
+        Placement::new(bytes, id, x, y)
+            .map(Self::PlacePng)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares numbered PNGs for an embedded video sequence on the existing timeline.
+    pub fn place_sequence(
+        frames: &[(String, Vec<u8>)],
+        id: &str,
+        start: u32,
+        x: f64,
+        y: f64,
+    ) -> Result<Self, ProjectError> {
+        SequencePlacement::new(frames, id, start, x, y)
+            .map(Self::PlaceSequence)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares a source range from an embedded MOV for placement in the timeline.
+    pub fn place_mov(
+        bytes: &[u8],
+        id: &str,
+        start: u32,
+        from: u32,
+        to: Option<u32>,
+        silent: bool,
+    ) -> Result<Self, ProjectError> {
+        MovPlacement::new(bytes, id, start, from, to, silent)
+            .map(Box::new)
+            .map(Self::PlaceMov)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares a native-size JPEG placement for a single revision.
+    pub fn place_jpeg(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, ProjectError> {
+        Placement::jpeg(bytes, id, x, y)
+            .map(Self::PlacePng)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares a WAV clip placement at a zero-based sample frame.
+    pub fn place_wav(bytes: &[u8], id: &str, start: u32) -> Result<Self, ProjectError> {
+        WavPlacement::new(bytes, id, start)
+            .map(Self::PlaceWav)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Parses MIDI to add editable patterns and placements in one project revision.
+    pub fn place_midi(
+        bytes: &[u8],
+        id: &str,
+        start: u32,
+        split: MidiSplitMode,
+    ) -> Result<Self, ProjectError> {
+        let import = MidiImport::new(bytes, split).map_err(ProjectError::InvalidEdit)?;
+        Ok(Self::PlaceMidi(import, id.to_owned(), start))
+    }
+
+    /// Prepares a WAV, AIFF or AIFC source detected from its container.
+    pub fn place_audio(bytes: &[u8], id: &str, start: u32) -> Result<Self, ProjectError> {
+        WavPlacement::detect(bytes, id, start)
+            .map(Self::PlaceWav)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares an AIFF or AIFC source at a zero-based sample frame.
+    pub fn place_aiff(bytes: &[u8], id: &str, start: u32) -> Result<Self, ProjectError> {
+        WavPlacement::aiff(bytes, id, start)
+            .map(Self::PlaceWav)
+            .map_err(ProjectError::InvalidEdit)
+    }
+}
+
+#[derive(Debug)]
+pub enum ProjectError {
+    Conflict {
+        current_revision: u64,
+    },
+    AlreadyExists(PathBuf),
+    InvalidPath(&'static str),
+    Storage {
+        action: &'static str,
+        path: PathBuf,
+        source: io::Error,
+    },
+    InvalidProject(serde_json::Error),
+    UnsupportedFormat,
+    InvalidDocument(String),
+    InvalidEdit(String),
+    NothingToUndo,
+    NothingToRedo,
+    RevisionOverflow,
+    InputTooLarge,
+    OutputTooLarge,
+}
+
+impl fmt::Display for ProjectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict { current_revision } => {
+                write!(
+                    f,
+                    "Revision conflict. Current revision is {current_revision}"
+                )
+            }
+            Self::AlreadyExists(path) => write!(f, "Project already exists: {}", path.display()),
+            Self::Storage {
+                action,
+                path,
+                source,
+            } => {
+                write!(f, "Cannot {action} {}: {source}", path.display())
+            }
+            Self::InvalidPath(message) => f.write_str(message),
+            Self::InvalidProject(error) => write!(f, "Invalid project: {error}"),
+            Self::UnsupportedFormat => f.write_str("Unsupported project version"),
+            Self::InvalidDocument(error) | Self::InvalidEdit(error) => f.write_str(error),
+            Self::NothingToUndo => f.write_str("Nothing to undo"),
+            Self::NothingToRedo => f.write_str("Nothing to redo"),
+            Self::RevisionOverflow => f.write_str("Revision overflow"),
+            Self::InputTooLarge => f.write_str("Input exceeds 32 MiB"),
+            Self::OutputTooLarge => f.write_str("Output exceeds 32 MiB"),
+        }
+    }
+}
+
+impl std::error::Error for ProjectError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Storage { source, .. } => Some(source),
+            Self::InvalidProject(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+struct StoredProject {
+    format: u32,
+    revision: u64,
+    document: Document,
+    past: VecDeque<Document>,
+    future: VecDeque<Document>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredProjectData {
+    format: u32,
+    revision: u64,
+    document: DocumentData,
+    past: VecDeque<DocumentData>,
+    future: VecDeque<DocumentData>,
+    #[serde(default)]
+    assets: Vec<AssetRecord>,
+    #[serde(default)]
+    audio_assets: Vec<WaveRecord>,
+    #[serde(default)]
+    mesh_assets: Vec<MeshRecord>,
+    #[serde(default)]
+    font_assets: Vec<FontRecord>,
+}
+
+#[derive(Serialize)]
+struct StoredProjectView<'a> {
+    format: u32,
+    revision: u64,
+    document: DocumentView<'a>,
+    past: Vec<DocumentView<'a>>,
+    future: Vec<DocumentView<'a>>,
+    #[serde(skip_serializing_if = "Assets::is_empty")]
+    assets: &'a Assets,
+    #[serde(skip_serializing_if = "WavePool::is_empty")]
+    audio_assets: &'a WavePool,
+    #[serde(skip_serializing_if = "MeshPool::is_empty")]
+    mesh_assets: &'a MeshPool,
+    #[serde(skip_serializing_if = "FontPool::is_empty")]
+    font_assets: &'a FontPool,
+}
+
+impl StoredProjectData {
+    fn load(self) -> Result<StoredProject, ProjectError> {
+        if self.format != FORMAT {
+            return Err(ProjectError::UnsupportedFormat);
+        }
+        let assets = Assets::from_records(self.assets).map_err(ProjectError::InvalidDocument)?;
+        let audio_assets =
+            WavePool::from_records(self.audio_assets).map_err(ProjectError::InvalidDocument)?;
+        let mesh_assets =
+            MeshPool::from_records(self.mesh_assets).map_err(ProjectError::InvalidDocument)?;
+        let font_assets =
+            FontPool::from_records(self.font_assets).map_err(ProjectError::InvalidDocument)?;
+        let mut typography = LayoutValidation::default();
+        let mut load_document = |document: DocumentData| {
+            document
+                .with_assets(
+                    &assets,
+                    &audio_assets,
+                    &mesh_assets,
+                    &font_assets,
+                    &mut typography,
+                )
+                .map_err(ProjectError::InvalidDocument)
+        };
+        Ok(StoredProject {
+            format: self.format,
+            revision: self.revision,
+            document: load_document(self.document)?,
+            past: self
+                .past
+                .into_iter()
+                .map(&mut load_document)
+                .collect::<Result<_, _>>()?,
+            future: self
+                .future
+                .into_iter()
+                .map(load_document)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+impl ProjectFile {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// Reads a complete snapshot while allowing concurrent atomic commits.
+    pub fn read(&self) -> Result<Snapshot, ProjectError> {
+        self.load().map(StoredProject::into_snapshot)
+    }
+
+    /// Checks the destination before preparing input. Creation repeats this
+    /// check with the project lock held.
+    pub fn check_new_destination(&self) -> Result<(), ProjectError> {
+        if project_metadata(&self.path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(self.path.clone()));
+        }
+        Ok(())
+    }
+
+    /// Creates a revision-zero project. Returns an error if the destination exists.
+    pub fn create(&self, document: Document) -> Result<Snapshot, ProjectError> {
+        document.validate().map_err(ProjectError::InvalidDocument)?;
+        let mut project = StoredProject {
+            format: FORMAT,
+            revision: 0,
+            document,
+            past: VecDeque::new(),
+            future: VecDeque::new(),
+        };
+        let bytes = project.encode(MAX_FILE_BYTES as usize)?;
+        let _lock = self.lock()?;
+        self.check_new_destination()?;
+        match store(&self.path, &bytes, false) {
+            Err(ProjectError::Storage {
+                action: "write",
+                source,
+                ..
+            }) if source.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(ProjectError::AlreadyExists(self.path.clone()));
+            }
+            result => result?,
+        }
+        Ok(project.into_snapshot())
+    }
+
+    /// Updates the current project under its sibling lock. When supplied,
+    /// `expected_revision` must match the persisted revision.
+    ///
+    /// History keeps up to 50 undo snapshots. If project data exceeds 32 MiB,
+    /// it drops the oldest undo snapshots first, then the farthest redo
+    /// snapshots, until the current document and remaining history fit.
+    pub fn update(
+        &self,
+        expected_revision: Option<u64>,
+        edit: ProjectEdit,
+    ) -> Result<Snapshot, ProjectError> {
+        self.update_with_limit(expected_revision, edit, MAX_FILE_BYTES as usize)
+    }
+
+    fn update_with_limit(
+        &self,
+        expected_revision: Option<u64>,
+        edit: ProjectEdit,
+        limit: usize,
+    ) -> Result<Snapshot, ProjectError> {
+        let _lock = self.lock()?;
+        let mut project = self.load()?;
+        if expected_revision.is_some_and(|expected| project.revision != expected) {
+            return Err(ProjectError::Conflict {
+                current_revision: project.revision,
+            });
+        }
+        match edit {
+            ProjectEdit::Batch(EditBatch(changes)) => {
+                let edited = project
+                    .document
+                    .edited_changes(changes.into_iter().map(Ok))
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlacePng(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_raster(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlaceSequence(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_sequence(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlaceMov(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_mov_placement(*placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlaceMidi(import, id, start) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_midi(import, &id, start)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlaceWav(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_wav(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlaceObj(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_obj(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlaceGlb(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_glb(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::SetTexture(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_texture(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::ImportSheet(imported) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_sheet_import(imported)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::Undo => {
+                let previous = project.past.pop_back().ok_or(ProjectError::NothingToUndo)?;
+                project
+                    .future
+                    .push_back(std::mem::replace(&mut project.document, previous));
+            }
+            ProjectEdit::Redo => {
+                let next = project
+                    .future
+                    .pop_back()
+                    .ok_or(ProjectError::NothingToRedo)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, next));
+            }
+        }
+        project.revision = project
+            .revision
+            .checked_add(1)
+            .ok_or(ProjectError::RevisionOverflow)?;
+        project
+            .document
+            .validate()
+            .map_err(ProjectError::InvalidDocument)?;
+        let bytes = project.encode(limit)?;
+        store(&self.path, &bytes, true)?;
+        Ok(project.into_snapshot())
+    }
+
+    fn load(&self) -> Result<StoredProject, ProjectError> {
+        project_metadata(&self.path)?;
+        let file = File::open(&self.path).map_err(storage("open", &self.path))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(storage("read", &self.path))?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(ProjectError::InputTooLarge);
+        }
+        let project: StoredProjectData =
+            serde_json::from_slice(&bytes).map_err(ProjectError::InvalidProject)?;
+        project.load()
+    }
+
+    fn lock(&self) -> Result<File, ProjectError> {
+        project_metadata(&self.path)?;
+        let path = sibling(&self.path, ".liris-lock")?;
+        lock_metadata(&path)?;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(storage("open lock", &path))?;
+        // Check the opened entry before locking it. Cooperating writers never
+        // remove this sibling, so replacing the project leaves the lock stable.
+        verify_lock_path(&file, &path)?;
+        file.lock().map_err(storage("lock", &path))?;
+        verify_lock_path(&file, &path)?;
+        Ok(file)
+    }
+}
+
+impl StoredProject {
+    fn into_snapshot(self) -> Snapshot {
+        Snapshot {
+            revision: self.revision,
+            document: self.document,
+        }
+    }
+
+    fn collect_assets(&self) -> Assets {
+        let mut assets = self.document.assets.clone();
+        for snapshot in self.past.iter().chain(&self.future) {
+            assets.merge(&snapshot.assets);
+        }
+        assets
+    }
+
+    fn collect_audio_assets(&self) -> WavePool {
+        let mut assets = self.document.audio_assets.clone();
+        for snapshot in self.past.iter().chain(&self.future) {
+            assets.merge(&snapshot.audio_assets);
+        }
+        assets
+    }
+
+    fn collect_mesh_assets(&self) -> MeshPool {
+        let mut assets = self.document.mesh_assets.clone();
+        for snapshot in self.past.iter().chain(&self.future) {
+            assets.merge(&snapshot.mesh_assets);
+        }
+        assets
+    }
+
+    fn collect_font_assets(&self) -> FontPool {
+        let mut assets = self.document.font_assets.clone();
+        for snapshot in self.past.iter().chain(&self.future) {
+            assets.merge(&snapshot.font_assets);
+        }
+        assets
+    }
+
+    fn view<'a>(
+        &'a self,
+        assets: &'a Assets,
+        audio_assets: &'a WavePool,
+        mesh_assets: &'a MeshPool,
+        font_assets: &'a FontPool,
+    ) -> StoredProjectView<'a> {
+        StoredProjectView {
+            format: self.format,
+            revision: self.revision,
+            document: self.document.view(false),
+            past: self
+                .past
+                .iter()
+                .map(|document| document.view(false))
+                .collect(),
+            future: self
+                .future
+                .iter()
+                .map(|document| document.view(false))
+                .collect(),
+            assets,
+            audio_assets,
+            mesh_assets,
+            font_assets,
+        }
+    }
+
+    fn encode(&mut self, limit: usize) -> Result<Vec<u8>, ProjectError> {
+        while self.past.len() > HISTORY {
+            self.past.pop_front();
+        }
+
+        let mut size = CountBytes::default();
+        serde_json::to_writer(
+            &mut size,
+            &self.view(
+                &Assets::default(),
+                &WavePool::default(),
+                &MeshPool::default(),
+                &FontPool::default(),
+            ),
+        )
+        .map_err(ProjectError::InvalidProject)?;
+        loop {
+            let assets = self.collect_assets();
+            let audio_assets = self.collect_audio_assets();
+            let mesh_assets = self.collect_mesh_assets();
+            let font_assets = self.collect_font_assets();
+            if assets.within_limits()
+                && font_assets.within_limits()
+                && self.document.typography_work()
+                    + self
+                        .past
+                        .iter()
+                        .chain(&self.future)
+                        .map(Document::typography_work)
+                        .sum::<usize>()
+                    <= MAX_LAYOUT_WORK
+                && size.0
+                    + assets.field_bytes()
+                    + audio_assets.field_bytes()
+                    + mesh_assets.field_bytes()
+                    + font_assets.field_bytes()
+                    <= limit
+            {
+                return serde_json::to_vec(&self.view(
+                    &assets,
+                    &audio_assets,
+                    &mesh_assets,
+                    &font_assets,
+                ))
+                .map_err(ProjectError::InvalidProject);
+            }
+
+            // Compact JSON removes the entry and, when another entry remains, a comma.
+            let stack = if self.past.is_empty() {
+                &mut self.future
+            } else {
+                &mut self.past
+            };
+            let removed = stack.pop_front().ok_or(ProjectError::OutputTooLarge)?;
+            let mut removed_size = CountBytes::default();
+            serde_json::to_writer(&mut removed_size, &removed.view(false))
+                .map_err(ProjectError::InvalidProject)?;
+            size.0 -= removed_size.0 + usize::from(!stack.is_empty());
+        }
+    }
+}
+
+impl Serialize for StoredProject {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.view(
+            &self.collect_assets(),
+            &self.collect_audio_assets(),
+            &self.collect_mesh_assets(),
+            &self.collect_font_assets(),
+        )
+        .serialize(serializer)
+    }
+}
+
+#[derive(Default)]
+struct CountBytes(usize);
+
+impl Write for CountBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn storage<'a>(
+    action: &'static str,
+    path: &'a Path,
+) -> impl FnOnce(io::Error) -> ProjectError + 'a {
+    move |source| ProjectError::Storage {
+        action,
+        path: path.to_owned(),
+        source,
+    }
+}
+
+fn project_metadata(path: &Path) -> Result<Option<Metadata>, ProjectError> {
+    let metadata = optional_metadata(path)?;
+    if let Some(entry) = &metadata {
+        if entry.is_symlink() {
+            return Err(ProjectError::InvalidPath(
+                "Open the project directly instead of through a symbolic link",
+            ));
+        }
+        if !entry.is_file() {
+            return Err(ProjectError::InvalidPath("Project must be a regular file"));
+        }
+    }
+    Ok(metadata)
+}
+
+fn lock_metadata(path: &Path) -> Result<Option<Metadata>, ProjectError> {
+    let metadata = optional_metadata(path)?;
+    if metadata.as_ref().is_some_and(|entry| !entry.is_file()) {
+        return Err(ProjectError::InvalidPath(
+            "Project lock must be a regular file",
+        ));
+    }
+    Ok(metadata)
+}
+
+fn verify_lock_path(file: &File, path: &Path) -> Result<(), ProjectError> {
+    let opened = file.metadata().map_err(storage("inspect lock", path))?;
+    let current = lock_metadata(path)?.ok_or(ProjectError::InvalidPath(
+        "Project lock changed while opening it",
+    ))?;
+    if !opened.is_file() || !same_file(&opened, &current) {
+        return Err(ProjectError::InvalidPath(
+            "Project lock changed while opening it",
+        ));
+    }
+    Ok(())
+}
+
+fn optional_metadata(path: &Path) -> Result<Option<Metadata>, ProjectError> {
+    match path.symlink_metadata() {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(storage("inspect", path)(error)),
+    }
+}
+
+#[cfg(unix)]
+fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &Metadata, _: &Metadata) -> bool {
+    true
+}
+
+fn sibling(path: &Path, suffix: &str) -> Result<PathBuf, ProjectError> {
+    let mut name = path
+        .file_name()
+        .ok_or(ProjectError::InvalidPath("Expected a file path"))?
+        .to_os_string();
+    name.push(suffix);
+    Ok(path.with_file_name(name))
+}
+
+fn store(path: &Path, bytes: &[u8], replace: bool) -> Result<(), ProjectError> {
+    store_tracked(path, bytes, replace).map(|_| ())
+}
+
+fn store_sprite_pair(
+    png: &Path,
+    image: &[u8],
+    json: &Path,
+    metadata: &[u8],
+) -> Result<(), ProjectError> {
+    let first = store_tracked(png, image, false)?;
+    let second = match store_tracked(json, metadata, false) {
+        Ok(identity) => identity,
+        Err(error) => {
+            remove_tracked_output(png, &first);
+            return Err(error);
+        }
+    };
+    if !output_matches(png, &first) || !output_matches(json, &second) {
+        remove_tracked_output(png, &first);
+        remove_tracked_output(json, &second);
+        return Err(ProjectError::InvalidPath(
+            "Sprite sheet outputs changed during export",
+        ));
+    }
+    Ok(())
+}
+
+fn remove_tracked_output(path: &Path, identity: &Metadata) {
+    if output_matches(path, identity) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn output_matches(path: &Path, identity: &Metadata) -> bool {
+    path.symlink_metadata().is_ok_and(|metadata| {
+        metadata.is_file()
+            && same_sequence_entry(identity, &metadata)
+            && metadata.len() == identity.len()
+            && metadata.modified().ok() == identity.modified().ok()
+    })
+}
+
+fn store_tracked(path: &Path, bytes: &[u8], replace: bool) -> Result<Metadata, ProjectError> {
+    store_tracked_limit(path, bytes, replace, MAX_FILE_BYTES)
+}
+
+fn store_tracked_limit(
+    path: &Path,
+    bytes: &[u8],
+    replace: bool,
+    limit: u64,
+) -> Result<Metadata, ProjectError> {
+    static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
+
+    if bytes.len() as u64 > limit {
+        return Err(if limit == MAX_FILE_BYTES {
+            ProjectError::OutputTooLarge
+        } else {
+            ProjectError::InvalidDocument(format!("Output exceeds {} MiB", limit / (1024 * 1024)))
+        });
+    }
+    let temp = sibling(
+        path,
+        &format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed),
+        ),
+    )?;
+    let mut file = File::create_new(&temp).map_err(storage("create temporary file", &temp))?;
+    let status = (|| -> io::Result<Metadata> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        let metadata = file.metadata()?;
+        drop(file);
+        if replace {
+            fs::rename(&temp, path)?;
+        } else {
+            fs::hard_link(&temp, path)?;
+        }
+        Ok(metadata)
+    })();
+    if !replace || status.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    status.map_err(storage("write", path))
+}
+
+struct SequenceDirectory<'a> {
+    path: &'a Path,
+    identity: Metadata,
+    files: Vec<(PathBuf, Metadata)>,
+    completed: bool,
+}
+
+impl<'a> SequenceDirectory<'a> {
+    fn create(path: &'a Path) -> Result<Self, ProjectError> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(path).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                ProjectError::AlreadyExists(path.to_owned())
+            } else {
+                storage("create sequence directory", path)(error)
+            }
+        })?;
+        let identity = path
+            .symlink_metadata()
+            .map_err(storage("inspect sequence directory", path))?;
+        if !identity.is_dir() {
+            return Err(ProjectError::InvalidPath(
+                "Sequence directory changed during creation",
+            ));
+        }
+        Ok(Self {
+            path,
+            identity,
+            files: Vec::new(),
+            completed: false,
+        })
+    }
+
+    fn is_current(&self) -> bool {
+        self.path.symlink_metadata().is_ok_and(|metadata| {
+            metadata.is_dir() && same_sequence_entry(&self.identity, &metadata)
+        })
+    }
+
+    fn write_frame(&mut self, frame: u32, bytes: &[u8]) -> Result<(), ProjectError> {
+        if !self.is_current() {
+            return Err(ProjectError::InvalidPath(
+                "Sequence directory changed during export",
+            ));
+        }
+        let path = self.path.join(format!("frame_{:05}.png", frame + 1));
+        let identity = store_tracked(&path, bytes, false)?;
+        self.files.push((path, identity));
+        Ok(())
+    }
+}
+
+impl Drop for SequenceDirectory<'_> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        for (path, identity) in &self.files {
+            if !self.is_current() {
+                return;
+            }
+            if path.symlink_metadata().is_ok_and(|metadata| {
+                metadata.is_file()
+                    && same_sequence_entry(identity, &metadata)
+                    && metadata.len() == identity.len()
+                    && metadata.modified().ok() == identity.modified().ok()
+            }) {
+                let _ = fs::remove_file(path);
+            }
+        }
+        if self.is_current() {
+            let _ = fs::remove_dir(self.path);
+        }
+    }
+}
+
+fn same_sequence_entry(first: &Metadata, second: &Metadata) -> bool {
+    let created = first.created().ok().zip(second.created().ok());
+    #[cfg(not(unix))]
+    if created.is_none() {
+        return false;
+    }
+    same_file(first, second) && created.is_none_or(|(first, second)| first == second)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delimited_snapshot_export_is_sheet_specific_and_does_not_clobber() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("table.json"));
+        let original = file
+            .create(Document::from_delimited(b"2,4\n", Delimiter::Csv, "Source").unwrap())
+            .unwrap();
+        let changed = file.update(Some(0), batch(vec![
+            json!({"op":"add_sheet","id":"result","name":"Result"}),
+            json!({"op":"set_range","sheet":"result","start":"A1","values":[["=SEQUENCE(1,2,10,2)"]]}),
+        ])).unwrap();
+        let output = workspace.0.join("result.tsv");
+        assert_eq!(
+            changed
+                .write_delimited(&output, Delimiter::Tsv, Some("result"))
+                .unwrap(),
+            7
+        );
+        assert_eq!(fs::read(&output).unwrap(), b"10\t12\r\n");
+        assert!(matches!(
+            original.write_delimited(&output, Delimiter::Csv, None),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&output).unwrap(), b"10\t12\r\n");
+        let missing = workspace.0.join("missing.csv");
+        assert!(
+            changed
+                .write_delimited(&missing, Delimiter::Csv, Some("missing"))
+                .is_err()
+        );
+        assert!(!missing.exists());
+        assert_eq!(file.read().unwrap().revision, 1);
+    }
+    use serde_json::json;
+
+    struct TestDirectory(PathBuf);
+
+    impl TestDirectory {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            loop {
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir()
+                    .join(format!("liris-project-{}-{id}", std::process::id(),));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("create {}: {error}", path.display()),
+                }
+            }
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn batch(edits: Vec<Value>) -> ProjectEdit {
+        ProjectEdit::Batch(EditBatch::try_from(edits).unwrap())
+    }
+
+    #[test]
+    fn color_mode_versions_reopen_and_undo_without_rewriting_base() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("color-modes.json"));
+        let mut doc = Document::new(80, 60).unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"a","kind":"rectangle","x":2,"y":9,"width":4,"height":6}),
+            json!({"op":"add_color","id":"accent","value":"#f80"}),
+            json!({"op":"bind_color","id":"a","field":"fill","token":"accent"}),
+            json!({"op":"add_color_mode","id":"dark"}),
+            json!({"op":"set_color","mode":"dark","id":"accent","value":"#167"}),
+        ])
+        .unwrap();
+        file.create(doc).unwrap();
+        file.update(
+            Some(0),
+            batch(vec![json!({"op":"use_color_mode","id":"dark"})]),
+        )
+        .unwrap();
+        let active = file.read().unwrap().document.inspect();
+        assert_eq!(active["layers"][0]["fill"], "#167");
+        assert_eq!(active["color_tokens"][0]["value"], "#f80");
+        let restored = file
+            .update(Some(1), ProjectEdit::Undo)
+            .unwrap()
+            .document
+            .inspect();
+        assert!(restored.get("active_color_mode").is_none());
+        assert_eq!(restored["layers"][0]["fill"], "#f80");
+        let redone = file
+            .update(Some(2), ProjectEdit::Redo)
+            .unwrap()
+            .document
+            .inspect();
+        assert_eq!(redone, active);
+    }
+
+    #[test]
+    fn removed_prototype_board_restores_routes_on_undo_after_reopening() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("prototype.json"));
+        let mut doc = Document::new(80, 60).unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"a","kind":"rectangle","x":2,"y":9,"width":4,"height":6}),
+            json!({"op":"add_board","id":"detail","name":"Detail","x":0,"y":0,"width":80,"height":60}),
+            json!({"op":"set_interaction","board":"main","id":"a","trigger":"click","action":"navigate","target":"detail"}),
+        ]).unwrap();
+        file.create(doc).unwrap();
+        file.update(
+            Some(0),
+            batch(vec![json!({"op":"remove_board","id":"detail"})]),
+        )
+        .unwrap();
+        assert!(
+            file.read()
+                .unwrap()
+                .document
+                .inspect()
+                .get("interactions")
+                .is_none()
+        );
+        let restored = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(
+            restored
+                .document
+                .preview_prototype(None, &["a".into()])
+                .unwrap()["board"],
+            "detail"
+        );
+        let removed = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert!(removed.document.inspect().get("interactions").is_none());
+    }
+
+    #[test]
+    fn nested_frames_reopen_in_undo_and_redo_history() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("canvas-frame.json"));
+        let mut doc = Document::new(80, 60).unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"a","kind":"rectangle","x":2,"y":9,"width":4,"height":6}),
+            json!({"op":"create","id":"b","kind":"rectangle","x":12,"y":19,"width":8,"height":4}),
+            json!({"op":"create","id":"c","kind":"rectangle","x":2,"y":9,"width":5,"height":5}),
+            json!({"op":"group","id":"child","members":["a","b"]}),
+            json!({"op":"group","id":"outer","members":["child","c"]}),
+        ])
+        .unwrap();
+        let base = file.create(doc).unwrap();
+        let placed=file.update(Some(0),batch(vec![
+            json!({"op":"set_frame","id":"child","x":4,"y":6,"width":20,"height":20,"hug_width":true,"gap":2}),
+            json!({"op":"set_frame","id":"outer","x":4,"y":6,"width":20,"height":20,"direction":"column","hug_height":true}),
+            json!({"op":"set_frame_item","id":"a","fill_width":true,"min_width":2}),
+        ])).unwrap();
+        assert_eq!(placed.document.bounds("child").unwrap().width, 14.0);
+        let cleared = file
+            .update(
+                Some(1),
+                batch(vec![
+                    json!({"op":"clear_frame","id":"child"}),
+                    json!({"op":"ungroup","id":"child"}),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(
+            file.read().unwrap().document.inspect(),
+            cleared.document.inspect()
+        );
+        let undo = file.update(Some(2), ProjectEdit::Undo).unwrap();
+        assert_eq!(undo.document.inspect(), placed.document.inspect());
+        let undo = file.update(Some(3), ProjectEdit::Undo).unwrap();
+        assert_eq!(undo.document.inspect(), base.document.inspect());
+        let redo = file.update(Some(4), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), placed.document.inspect());
+        let redo = file.update(Some(5), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), cleared.document.inspect());
+    }
+
+    #[test]
+    fn sheet_formatting_is_undoable_without_touching_values() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("format-grid.json"));
+        let mut doc = Document::new_docs().unwrap();
+        doc.edit(&[
+            json!({"op":"add_sheet","id":"grid"}),
+            json!({"op":"set_cell","sheet":"grid","cell":"A1","input":"3.14159"}),
+        ])
+        .unwrap();
+        let before = file.create(doc).unwrap();
+        let after=file.update(Some(0),batch(vec![
+            json!({"op":"format_range","sheet":"grid","range":"A1:B2","number_format":"percent","decimals":1,"bold":true}),
+        ])).unwrap();
+        assert_eq!(
+            after.document.sheet_range("grid", "A1").unwrap()["rows"][0][0]["display"],
+            "314.2%"
+        );
+        assert_eq!(
+            file.read().unwrap().document.inspect(),
+            after.document.inspect()
+        );
+        let undo = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undo.document.inspect(), before.document.inspect());
+        let redo = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), after.document.inspect());
+    }
+
+    #[test]
+    fn sculpt_texture_brush_undo_restores_just_the_prior_tile() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("painted-texture.json"));
+        file.create(Document::from_obj(crate::sculpt::texture::tests::CROSS).unwrap())
+            .unwrap();
+        let blank = file
+            .update(
+                Some(0),
+                batch(vec![
+                    json!({"op":"create_texture","material":"A","tile":1001,"width":7,"height":3}),
+                    json!({"op":"create_texture","material":"A","tile":1002,"width":7,"height":3}),
+                ]),
+            )
+            .unwrap();
+        let painted = file.update(Some(1),batch(vec![
+            json!({"op":"paint_texture","material":"A","tile":1002,"size":1,"points":[[6.5,0.5]],"color":"#773366"}),
+        ])).unwrap();
+        assert_ne!(
+            painted.document.texture_png("A", 1002).unwrap(),
+            blank.document.texture_png("A", 1002).unwrap()
+        );
+        assert_eq!(
+            painted.document.texture_png("A", 1001).unwrap(),
+            blank.document.texture_png("A", 1001).unwrap()
+        );
+        assert_eq!(
+            file.read().unwrap().document.inspect(),
+            painted.document.inspect()
+        );
+        let undone = file.update(Some(2), ProjectEdit::Undo).unwrap();
+        assert_eq!(undone.document.inspect(), blank.document.inspect());
+        let redone = file.update(Some(3), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), painted.document.inspect());
+    }
+
+    #[test]
+    fn attaches_delimited_sheet_as_one_persisted_revision_and_recalculates_dependents() {
+        let workspace = TestDirectory::new();
+        let project = ProjectFile::new(workspace.0.join("attach.json"));
+        let mut document = Document::new(128, 96).unwrap();
+        document.edit(&[
+            serde_json::json!({"op":"create","id":"swatch","kind":"rectangle","x":4,"y":3,"width":23,"height":19}),
+            serde_json::json!({"op":"add_paragraph","id":"heading","text":"Keep this"}),
+            serde_json::json!({"op":"add_sheet","id":"calc"}),
+            serde_json::json!({"op":"set_cell","sheet":"calc","cell":"A1","input":"=SUM(Incoming!B2:B3)"}),
+        ]).unwrap();
+        let original = project.create(document).unwrap();
+        let edit = || {
+            ProjectEdit::import_sheet(
+                b"Name;Value\r\nAda;3\r\nKai;5\r\n",
+                Delimiter::Csv,
+                "incoming",
+                Some("Incoming"),
+                false,
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            project.update(Some(1), edit()),
+            Err(ProjectError::Conflict {
+                current_revision: 0
+            })
+        ));
+        let attached = project.update(Some(0), edit()).unwrap();
+        assert_eq!(attached.revision, 1);
+        let view = attached.document.inspect();
+        assert_eq!(
+            view["docs"]["sheets"][0]["cells"]["A1"]["value"].as_f64(),
+            Some(8.0)
+        );
+        assert_eq!(view["docs"]["sheets"][1]["csv_separator"], "semicolon");
+        assert_eq!(
+            attached.document.svg().unwrap(),
+            original.document.svg().unwrap()
+        );
+        assert_eq!(
+            attached.document.export_txt().unwrap(),
+            original.document.export_txt().unwrap()
+        );
+        assert_eq!(project.read().unwrap().document.inspect(), view);
+        let undone = project.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undone.document.inspect(), original.document.inspect());
+        let redone = project.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), view);
+        assert_eq!(redone.revision, 3);
+    }
+
+    #[test]
+    fn attached_delimited_text_retains_original_literals() {
+        let workspace = TestDirectory::new();
+        let project = ProjectFile::new(workspace.0.join("strings.json"));
+        project.create(Document::new(13, 17).unwrap()).unwrap();
+        let bytes =
+            "009\t5.00\tTRUE\t=C2*D2\t'word\t plain \t\t\"two\nlines\"\t東京\r\n".as_bytes();
+        let attached = project
+            .update(
+                Some(0),
+                ProjectEdit::import_sheet(bytes, Delimiter::Tsv, "recipients", None, true).unwrap(),
+            )
+            .unwrap();
+        let state = attached.document.inspect();
+        let sheet = &state["docs"]["sheets"][0];
+        assert_eq!(sheet["name"], "recipients");
+        assert_eq!(sheet["csv_separator"], "comma");
+        for (address, text) in [
+            ("A1", "009"),
+            ("B1", "5.00"),
+            ("C1", "TRUE"),
+            ("D1", "=C2*D2"),
+            ("E1", "'word"),
+            ("F1", " plain "),
+            ("H1", "two\nlines"),
+            ("I1", "東京"),
+        ] {
+            assert_eq!(sheet["cells"][address]["value"], text);
+        }
+        assert_eq!(sheet["cells"]["F1"]["input"], " plain ");
+        assert!(sheet["cells"].get("G1").is_none());
+        assert_eq!(
+            project
+                .read()
+                .unwrap()
+                .document
+                .export_delimited(Delimiter::Tsv, Some("recipients"))
+                .unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
+    fn attach_rejects_duplicates_and_combined_budgets_without_a_new_revision() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("bounded.json");
+        let project = ProjectFile::new(&path);
+        let mut document = Document::new_docs().unwrap();
+        document.edit(&[
+            serde_json::json!({"op":"add_sheet","id":"base","name":"Contacts"}),
+            serde_json::json!({"op":"set_cell","sheet":"base","cell":"A1","input":"=SEQUENCE(16384,1)"}),
+        ]).unwrap();
+        project.create(document).unwrap();
+        let saved = fs::read(&path).unwrap();
+        for (id, name, expected) in [
+            ("base", None, "duplicate sheet ID"),
+            ("fresh", Some(" contacts "), "duplicate sheet name"),
+            ("added", None, "limit"),
+        ] {
+            let edit =
+                ProjectEdit::import_sheet(b"Too many", Delimiter::Csv, id, name, false).unwrap();
+            let error = project.update(Some(0), edit).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+            assert_eq!(fs::read(&path).unwrap(), saved);
+        }
+        for (bytes, id, name) in [
+            (b"x".as_slice(), "@selection", None),
+            (b"x", "valid", Some(" ")),
+            (b"\"unclosed", "valid", None),
+        ] {
+            assert!(matches!(
+                ProjectEdit::import_sheet(bytes, Delimiter::Csv, id, name, false),
+                Err(ProjectError::InvalidEdit(_))
+            ));
+        }
+        assert_eq!(project.read().unwrap().revision, 0);
+    }
+
+    #[test]
+    fn attached_sheet_respects_total_input_bytes_and_sheet_count() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("full-text.json");
+        let project = ProjectFile::new(&path);
+        let mut document = Document::new_docs().unwrap();
+        let row = vec!["x".repeat(crate::GRID_MAX_INPUT_BYTES); crate::GRID_MAX_COLUMNS as usize];
+        document
+            .edit(&[
+                serde_json::json!({"op":"add_sheet","id":"base"}),
+                serde_json::json!({"op":"set_range","sheet":"base","start":"A1","values":[row]}),
+            ])
+            .unwrap();
+        project.create(document).unwrap();
+        let saved = fs::read(path).unwrap();
+        let attached =
+            ProjectEdit::import_sheet(b"x", Delimiter::Csv, "next", None, false).unwrap();
+        assert!(
+            project
+                .update(Some(0), attached)
+                .unwrap_err()
+                .to_string()
+                .contains("input limit")
+        );
+        assert_eq!(fs::read(&project.path).unwrap(), saved);
+
+        let path = workspace.0.join("full-sheet-count.json");
+        let project = ProjectFile::new(&path);
+        let mut document = Document::new_docs().unwrap();
+        let sheets = (0..crate::GRID_MAX_SHEETS)
+            .map(|index| serde_json::json!({"op":"add_sheet","id":format!("sheet-{index}")}))
+            .collect::<Vec<_>>();
+        document.edit(&sheets).unwrap();
+        project.create(document).unwrap();
+        let attached = ProjectEdit::import_sheet(b"", Delimiter::Csv, "next", None, false).unwrap();
+        assert!(
+            project
+                .update(Some(0), attached)
+                .unwrap_err()
+                .to_string()
+                .contains("sheet limit")
+        );
+        assert_eq!(project.read().unwrap().revision, 0);
+    }
+
+    #[test]
+    fn split_timed_raster_reopens_with_shared_assets_and_one_undo_step() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("timed-raster.json");
+        let file = ProjectFile::new(&path);
+        let mut doc = Document::from_png(&raster_png(), "image").unwrap();
+        doc.edit(&[
+            serde_json::json!({"op":"set_timeline","fps":30,"frames":24}),
+            serde_json::json!({"op":"set_span","id":"image","start":2,"end":9}),
+            serde_json::json!({"op":"set_key","id":"image","frame":0,"opacity":1}),
+            serde_json::json!({"op":"set_key","id":"image","frame":12,"opacity":0.7}),
+        ])
+        .unwrap();
+        let initial = file.create(doc).unwrap();
+        let split = batch(vec![
+            serde_json::json!({"op":"split_layer","id":"image","new_id":"later","frame":5}),
+        ]);
+        let result = file.update(Some(0), split).unwrap();
+        assert_eq!(result.revision, 1);
+        let reopened = file.read().unwrap();
+        let view = reopened.document.inspect();
+        assert_eq!(
+            view["layers"][0]["raster"]["asset"],
+            view["layers"][1]["raster"]["asset"]
+        );
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["assets"].as_array().unwrap().len(), 1);
+        for frame in [0, 2, 4, 5, 8, 9] {
+            let render = |doc: &Document| {
+                doc.at_frame(frame)
+                    .unwrap()
+                    .render_png(None, 1, None)
+                    .unwrap()
+            };
+            assert_eq!(render(&reopened.document), render(&initial.document));
+        }
+        let undone = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undone.document.inspect(), initial.document.inspect());
+        let redone = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), view);
+    }
+
+    #[test]
+    fn placed_sequence_embeds_all_frames_and_survives_undo_redo() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("sequence.json");
+        let file = ProjectFile::new(&path);
+        let doc = Document::new(8, 4).unwrap();
+        file.create(doc).unwrap();
+        let red = crate::png_render::encode_png(1, 1, vec![255, 0, 0, 255]).unwrap();
+        let green = crate::png_render::encode_png(1, 1, vec![0, 255, 0, 255]).unwrap();
+        let inputs = vec![
+            ("f03.png".into(), red.clone()),
+            ("f01.png".into(), red),
+            ("f02.png".into(), green),
+        ];
+        let edit = || ProjectEdit::place_sequence(&inputs, "take", 4, 1.0, 1.0).unwrap();
+        assert!(matches!(
+            file.update(Some(0), edit()),
+            Err(ProjectError::InvalidEdit(_))
+        ));
+        assert_eq!(file.read().unwrap().revision, 0);
+        file.update(
+            Some(0),
+            batch(vec![
+                serde_json::json!({"op":"set_timeline","fps":12,"frames":7}),
+            ]),
+        )
+        .unwrap();
+        let placed = file.update(Some(1), edit()).unwrap();
+        assert_eq!(placed.revision, 2);
+        drop(inputs);
+        let reopened = file.read().unwrap();
+        assert_eq!(reopened.document.inspect(), placed.document.inspect());
+        let value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(value["assets"].as_array().unwrap().len(), 2);
+        let sample = reopened.document.sample_frame(5).unwrap();
+        let asset = sample["layers"][0]["raster"]["frame_asset"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            sample["layers"][0]["span"],
+            serde_json::json!({"start":4,"end":7})
+        );
+        assert!(reopened.document.asset_png(asset).is_some());
+        let undo = file.update(Some(2), ProjectEdit::Undo).unwrap();
+        assert!(undo.document.asset_png(asset).is_none());
+        let redo = file.update(Some(3), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), placed.document.inspect());
+        assert_eq!(redo.document.sample_frame(5).unwrap(), sample);
+    }
+
+    #[test]
+    fn loading_legacy_sample_boundaries_repairs_current_undo_and_redo_without_writing() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("legacy-boundaries.json");
+        let file = ProjectFile::new(&path);
+        let mut doc = Document::new(16, 12).unwrap();
+        let fps = 24_000.0 / 1001.0;
+        doc.edit(&[json!({"op":"set_timeline","fps":fps,"frames":9})])
+            .unwrap();
+        file.create(doc).unwrap();
+        let png = raster_png();
+        let images = (0..9)
+            .map(|i| (format!("take{i}.png"), png.clone()))
+            .collect::<Vec<_>>();
+        file.update(
+            Some(0),
+            ProjectEdit::place_sequence(&images, "video", 0, 0.0, 0.0).unwrap(),
+        )
+        .unwrap();
+        let samples = 18018_u32;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + samples * 4).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        for value in [16_u32, 0x20001, 48_000, 192_000, 0x100004] {
+            wav.extend_from_slice(&value.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(samples * 4).to_le_bytes());
+        wav.resize(44 + samples as usize * 4, 0);
+        file.update(Some(1), ProjectEdit::place_wav(&wav, "cue", 0).unwrap())
+            .unwrap();
+        file.update(
+            Some(2),
+            batch(vec![json!({"op":"link","id":"video","clip":"cue"})]),
+        )
+        .unwrap();
+        file.update(
+            Some(3),
+            batch(vec![
+                json!({"op":"split_layer","id":"video","new_id":"tail","frame":1}),
+            ]),
+        )
+        .unwrap();
+        file.update(
+            Some(4),
+            batch(vec![
+                json!({"op":"split_layer","id":"tail","new_id":"last","frame":2}),
+            ]),
+        )
+        .unwrap();
+        file.update(Some(5), ProjectEdit::Undo).unwrap();
+
+        fn make_legacy(doc: &mut Value) {
+            let Some(clips) = doc.pointer_mut("/audio/clips") else {
+                return;
+            };
+            let mut copied = clips.clone();
+            let fps = doc["timeline"]["fps"].as_f64().unwrap();
+            let frame_to_old =
+                |frame| crate::timeline::legacy_frame_sample(frame, 48_000, fps).floor() as u32;
+            let layers = doc["layers"].as_array().unwrap();
+            for clip in copied.as_array_mut().unwrap() {
+                let Some(id) = clip["linked_layer"].as_str() else {
+                    continue;
+                };
+                let layer = layers.iter().find(|layer| layer["id"] == id).unwrap();
+                let start = frame_to_old(layer["span"]["start"].as_i64().unwrap());
+                let end = frame_to_old(layer["span"]["end"].as_i64().unwrap());
+                clip["start"] = json!(start);
+                clip["offset"] = json!(start);
+                clip["length"] = json!(end - start);
+            }
+            doc["audio"]["clips"] = copied;
+        }
+
+        let mut legacy: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        make_legacy(&mut legacy["document"]);
+        for key in ["past", "future"] {
+            for doc in legacy[key].as_array_mut().unwrap() {
+                make_legacy(doc);
+            }
+        }
+        legacy["document"]["audio"]["clips"][0]["locked"] = json!(true);
+        assert_eq!(legacy["document"]["audio"]["clips"][0]["length"], 2001);
+        let saved = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&path, &saved).unwrap();
+
+        let current = file.read().unwrap().document.inspect();
+        assert_eq!(current["audio"]["clips"][0]["length"], 2002);
+        assert_eq!(current["audio"]["clips"][0]["locked"], true);
+        assert_eq!(current["audio"]["clips"][1]["start"], 2002);
+        assert_eq!(file.read().unwrap().document.inspect(), current);
+        assert!(matches!(
+            file.update(Some(5), ProjectEdit::Undo),
+            Err(ProjectError::Conflict {
+                current_revision: 6
+            })
+        ));
+        assert_eq!(fs::read(&path).unwrap(), saved);
+
+        let previous = file
+            .update(Some(6), ProjectEdit::Undo)
+            .unwrap()
+            .document
+            .inspect();
+        assert_eq!(previous["audio"]["clips"][0]["length"], 18018);
+        assert_eq!(
+            file.update(Some(7), ProjectEdit::Redo)
+                .unwrap()
+                .document
+                .inspect(),
+            current
+        );
+        let future = file
+            .update(Some(8), ProjectEdit::Redo)
+            .unwrap()
+            .document
+            .inspect();
+        assert_eq!(future["audio"]["clips"][1]["length"], 2002);
+        assert_eq!(future["audio"]["clips"][2]["start"], 4004);
+    }
+
+    fn raster_png() -> Vec<u8> {
+        crate::png_render::encode_png(2, 1, vec![20, 90, 220, 255, 98, 12, 180, 144]).unwrap()
+    }
+
+    #[test]
+    fn ora_snapshot_export_is_atomic_and_reports_file_collision() {
+        let work = TestDirectory::new();
+        let file = ProjectFile::new(work.0.join("base.json"));
+        let doc = Document::from_png(&raster_png(), "image").unwrap();
+        let initial = file.create(doc).unwrap();
+        let existing = work.0.join("existing.ora");
+        fs::write(&existing, b"existing").unwrap();
+        assert!(matches!(
+            initial.write_ora(&existing),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&existing).unwrap(), b"existing");
+        let output = work.0.join("base.ora");
+        let count = initial.write_ora(&output).unwrap();
+        let bytes = fs::read(&output).unwrap();
+        assert_eq!(count, bytes.len());
+        let reopened = Document::from_ora(&bytes).unwrap();
+        assert_eq!(
+            reopened.render_png(None, 1, None),
+            initial.document.render_png(None, 1, None)
+        );
+    }
+
+    #[test]
+    fn sculpt_textures_deduplicate_with_photo_and_survive_history() {
+        use crate::sculpt::texture::tests::CROSS;
+
+        let work = TestDirectory::new();
+        let path = work.0.join("shared.json");
+        let file = ProjectFile::new(&path);
+        let png = crate::png_render::encode_png(1, 1, vec![10, 110, 240, 255]).unwrap();
+        let other = crate::png_render::encode_png(1, 1, vec![255, 80, 30, 255]).unwrap();
+        file.create(Document::from_png(&png, "photo").unwrap())
+            .unwrap();
+        file.update(Some(0), ProjectEdit::place_obj(CROSS).unwrap())
+            .unwrap();
+        let first = file
+            .update(Some(1), ProjectEdit::set_texture(&png, "A", 1001).unwrap())
+            .unwrap();
+        let both = file
+            .update(
+                Some(2),
+                ProjectEdit::set_texture(&other, "A", 1002).unwrap(),
+            )
+            .unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["assets"].as_array().unwrap().len(), 2);
+        assert!(saved["document"]["sculpt"].get("material_tiles").is_none());
+        assert!(
+            saved["past"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|snapshot| snapshot["sculpt"].get("material_tiles").is_none())
+        );
+        assert_eq!(
+            file.read().unwrap().document.inspect(),
+            both.document.inspect()
+        );
+        let asset = both.document.inspect()["sculpt"]["textures"][0]["asset"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            both.document.inspect()["layers"][0]["raster"]["asset"],
+            asset
+        );
+
+        let target = work.0.join("texture.png");
+        assert_eq!(
+            both.write_texture_png(&target, "A", 1001).unwrap(),
+            png.len()
+        );
+        assert_eq!(fs::read(&target).unwrap(), png);
+        assert!(both.write_texture_png(&target, "A", 1002).is_err());
+        assert!(
+            file.update(Some(2), ProjectEdit::set_texture(&png, "A", 1002).unwrap())
+                .is_err()
+        );
+        assert!(
+            file.update(Some(3), ProjectEdit::set_texture(&png, "A", 1003).unwrap())
+                .is_err()
+        );
+        assert_eq!(file.read().unwrap().revision, 3);
+        let undone = file.update(Some(3), ProjectEdit::Undo).unwrap();
+        assert_eq!(undone.document.inspect(), first.document.inspect());
+        let redone = file.update(Some(4), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), both.document.inspect());
+        let removed = file
+            .update(
+                Some(5),
+                batch(vec![
+                    json!({"op":"remove_texture","material":"A","tile":1001}),
+                ]),
+            )
+            .unwrap();
+        assert!(removed.document.texture_png("A", 1001).is_err());
+        assert_eq!(removed.document.asset_png(&asset).unwrap(), png);
+    }
+
+    #[test]
+    fn sculpt_assets_survive_shared_history_and_prune_discarded_revisions() {
+        let work = TestDirectory::new();
+        let path = work.0.join("shape.json");
+        let file = ProjectFile::new(&path);
+        let obj = b"v 0 0 0\nv 2 0 0\nv 2 2 1\nf 1 2 3\n";
+        let initial = file.create(Document::from_txt(b"Draft").unwrap()).unwrap();
+        let placed = file
+            .update(Some(0), ProjectEdit::place_obj(obj).unwrap())
+            .unwrap();
+        let edited = file
+            .update(
+                Some(1),
+                batch(vec![json!({
+                    "op": "set_mesh", "x": 4.125, "rotate_y": 39.0123456789
+                })]),
+            )
+            .unwrap();
+        assert_ne!(
+            placed.document.mesh_json().unwrap(),
+            edited.document.mesh_json().unwrap()
+        );
+        assert_eq!(edited.document.export_txt().unwrap(), "Draft");
+        assert_eq!(
+            initial.document.inspect()["docs"],
+            edited.document.inspect()["docs"]
+        );
+        let storage: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(storage["mesh_assets"].as_array().unwrap().len(), 1);
+        assert!(storage["document"].get("mesh_assets").is_none());
+        assert!(
+            storage["past"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|snapshot| snapshot.get("mesh_assets").is_none())
+        );
+        assert!(
+            file.update(Some(2), ProjectEdit::place_obj(obj).unwrap())
+                .is_err()
+        );
+        let output = work.0.join("shape.obj");
+        let count = edited.write_obj(&output).unwrap();
+        assert_eq!(fs::read(&output).unwrap().len(), count);
+        assert!(edited.write_obj(&output).is_err());
+        assert_eq!(
+            file.update(Some(2), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .inspect(),
+            placed.document.inspect()
+        );
+        assert_eq!(
+            file.update(Some(3), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .inspect(),
+            initial.document.inspect()
+        );
+        assert_eq!(
+            file.update(Some(4), ProjectEdit::Redo)
+                .unwrap()
+                .document
+                .inspect(),
+            placed.document.inspect()
+        );
+        assert_eq!(
+            file.update(Some(5), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .inspect(),
+            initial.document.inspect()
+        );
+        file.update(
+            Some(6),
+            batch(vec![
+                json!({"op":"set_paragraph","id":"p-1","text":"Revision"}),
+            ]),
+        )
+        .unwrap();
+        let storage: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(storage.get("mesh_assets").is_none());
+    }
+
+    #[test]
+    fn docs_export_uses_saved_snapshot_and_never_replaces_output() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("writing.json");
+        let text = workspace.0.join("writing.txt");
+        let markdown = workspace.0.join("writing.md");
+        let file = ProjectFile::new(&path);
+        let initial = file
+            .create(Document::from_txt(b"Morning\n").unwrap())
+            .unwrap();
+        let edited = file
+            .update(
+                Some(0),
+                batch(vec![
+                    json!({"op":"set_paragraph","id":"p-1","text":"Lake","style":"heading-2"}),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(initial.write_txt(&text).unwrap(), 9);
+        assert_eq!(fs::read(&text).unwrap(), b"Morning\r\n");
+        assert!(edited.write_txt(&text).is_err());
+        assert_eq!(fs::read(&text).unwrap(), b"Morning\r\n");
+        assert_eq!(edited.write_md(&markdown).unwrap(), 8);
+        assert_eq!(fs::read(&markdown).unwrap(), b"## Lake\n");
+        assert!(initial.write_md(&markdown).is_err());
+        assert_eq!(fs::read(&markdown).unwrap(), b"## Lake\n");
+        assert_eq!(
+            file.read().unwrap().document.inspect(),
+            edited.document.inspect()
+        );
+        let undone = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undone.document.inspect(), initial.document.inspect());
+        let redone = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), edited.document.inspect());
+    }
+
+    #[test]
+    fn deduplicates_raster_assets_across_revisions_and_prunes_discarded_history() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("raster.json");
+        let file = ProjectFile::new(&path);
+        file.create(Document::new(32, 24).unwrap()).unwrap();
+        let png = raster_png();
+        let placed = file
+            .update(
+                Some(0),
+                ProjectEdit::place_png(&png, "tile", 1.5, -2.0).unwrap(),
+            )
+            .unwrap();
+        let state = placed.document.inspect();
+        let asset = state["layers"][0]["raster"]["asset"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(state["selection"], "tile");
+        assert_eq!(state["layers"][0]["x"], 1.5);
+        assert_eq!(state["layers"][0]["y"], -2.0);
+        assert_eq!(placed.revision, 1);
+        assert_eq!(placed.document.asset_png(&asset), Some(png.as_slice()));
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(
+            file.update(
+                Some(0),
+                ProjectEdit::place_png(&png, "conflict", 0.0, 0.0).unwrap()
+            ),
+            Err(ProjectError::Conflict {
+                current_revision: 1
+            })
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        let two = file
+            .update(
+                Some(1),
+                ProjectEdit::place_png(&png, "other", 4.0, 7.0).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            two.document.inspect()["layers"][1]["raster"]["asset"],
+            asset
+        );
+        assert_eq!(two.document.inspect()["selection"], "other");
+        let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["assets"].as_array().unwrap().len(), 1);
+        assert!(stored["document"].get("assets").is_none());
+        assert!(
+            stored["past"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|doc| doc.get("assets").is_none())
+        );
+
+        file.update(Some(2), ProjectEdit::Undo).unwrap();
+        let blank = file.update(Some(3), ProjectEdit::Undo).unwrap();
+        assert!(blank.document.asset_png(&asset).is_none());
+        let redone = file.update(Some(4), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.asset_png(&asset), Some(png.as_slice()));
+        file.update(Some(5), ProjectEdit::Undo).unwrap();
+        file.update(
+            Some(6),
+            batch(vec![json!({
+                "op":"create","kind":"rectangle","id":"vector","x":0,"y":0,"width":4,"height":4
+            })]),
+        )
+        .unwrap();
+        let pruned: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(pruned.get("assets").is_none());
+        assert_eq!(pruned["future"], json!([]));
+        assert!(file.read().unwrap().document.asset_png(&asset).is_none());
+    }
+
+    #[test]
+    fn raster_adjustments_share_retained_sources_across_undo_redo_and_reset() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("adjust.json");
+        let file = ProjectFile::new(&path);
+        let seed = file
+            .create(Document::from_png(&raster_png(), "swatch").unwrap())
+            .unwrap();
+        let original = seed.document.inspect()["layers"][0]["raster"]["asset"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let adjusted = file
+            .update(
+                Some(0),
+                batch(vec![
+                    json!({"op":"adjust","id":"@selection","adjustment":{"kind":"invert"}}),
+                    json!({"op":"adjust","id":"@selection","adjustment":{"kind":"desaturate"}}),
+                ]),
+            )
+            .unwrap();
+        let adjusted_state = adjusted.document.inspect();
+        let changed = adjusted_state["layers"][0]["raster"]["asset"]
+            .as_str()
+            .unwrap();
+        assert_ne!(changed, original);
+        assert_eq!(adjusted_state["layers"][0]["raster"]["original"], original);
+        let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["assets"].as_array().unwrap().len(), 2);
+        let undo = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undo.document.inspect(), seed.document.inspect());
+        assert!(undo.document.asset_png(changed).is_none());
+        let redo = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), adjusted_state);
+        assert!(redo.document.asset_png(&original).is_some());
+        let restored = file
+            .update(
+                Some(3),
+                batch(vec![
+                    json!({"op":"adjust","id":"swatch","adjustment":{"kind":"reset"}}),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(restored.document.inspect(), seed.document.inspect());
+        assert!(restored.document.asset_png(changed).is_none());
+
+        let mut corrupt = stored;
+        corrupt["document"]["layers"][0]["raster"]["original"] = json!("a".repeat(64));
+        let error = serde_json::from_value::<StoredProjectData>(corrupt)
+            .unwrap()
+            .load()
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("missing raster asset"));
+    }
+
+    #[test]
+    fn raster_mask_undo_redo_retains_shared_assets_across_disk_reopens() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("masks.json");
+        let file = ProjectFile::new(&path);
+        let seed = file
+            .create(Document::from_png(&raster_png(), "swatch").unwrap())
+            .unwrap();
+        let masked = file
+            .update(
+                Some(0),
+                batch(vec![
+                    json!({"op":"add_mask","id":"@selection","from":"hide"}),
+                    json!({"op":"duplicate","id":"swatch","new_id":"copy"}),
+                    json!({"op":"set_mask","id":"copy","density":0.2}),
+                ]),
+            )
+            .unwrap();
+        let state = masked.document.inspect();
+        let mask = state["layers"][0]["raster"]["mask"]["asset"]
+            .as_str()
+            .unwrap();
+        assert_eq!(state["layers"][1]["raster"]["mask"]["asset"], mask);
+        let frozen: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(frozen["assets"].as_array().unwrap().len(), 2);
+        let undo = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undo.document.inspect(), seed.document.inspect());
+        assert!(undo.document.asset_png(mask).is_none());
+
+        let file = ProjectFile::new(&path);
+        let redo = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), state);
+        assert!(redo.document.asset_png(mask).is_some());
+        let removed = file
+            .update(
+                Some(3),
+                batch(vec![
+                    json!({"op":"remove_mask","id":"swatch"}),
+                    json!({"op":"remove_mask","id":"copy"}),
+                ]),
+            )
+            .unwrap();
+        assert!(removed.document.asset_png(mask).is_none());
+        assert!(
+            file.update(Some(4), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .asset_png(mask)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn place_mov_revision_is_atomic_and_undoable_with_same_id_soundtrack() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("placed-movie.json");
+        let file = ProjectFile::new(&path);
+        let mut source = Document::new(8, 6).unwrap();
+        source
+            .edit(&[json!({"op":"set_timeline","fps":24,"frames":2})])
+            .unwrap();
+        let frame_count = 4000_u32;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + frame_count * 4).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        for value in [16_u32, 0x20001, 48_000, 192_000, 0x100004] {
+            wav.extend_from_slice(&value.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(frame_count * 4).to_le_bytes());
+        wav.resize(44 + frame_count as usize * 4, 0);
+        source
+            .apply_wav(WavPlacement::new(&wav, "sample", 0).unwrap())
+            .unwrap();
+        let bytes = source
+            .render_mov(AnimationOptions::default(), 90, true)
+            .unwrap();
+
+        let mut destination = Document::new(12, 10).unwrap();
+        destination
+            .edit(&[json!({"op":"set_timeline","fps":24,"frames":3})])
+            .unwrap();
+        destination
+            .apply_wav(WavPlacement::new(&wav, "collision", 0).unwrap())
+            .unwrap();
+        let original = file.create(destination).unwrap().document.inspect();
+        let original_file = fs::read(&path).unwrap();
+        let duplicate = ProjectEdit::place_mov(&bytes, "collision", 4, 0, None, false).unwrap();
+        assert!(
+            file.update(Some(0), duplicate)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate audio")
+        );
+        let edit = || ProjectEdit::place_mov(&bytes, "video", 4, 0, None, false).unwrap();
+        assert!(matches!(
+            file.update(Some(1), edit()),
+            Err(ProjectError::Conflict {
+                current_revision: 0
+            })
+        ));
+        assert_eq!(fs::read(&path).unwrap(), original_file);
+
+        let placed = file.update(Some(0), edit()).unwrap();
+        let state = placed.document.inspect();
+        assert_eq!(placed.revision, 1);
+        assert_eq!(state["timeline"]["frames"], 6);
+        assert_eq!(state["selection"], "video");
+        assert_eq!(state["audio"]["clips"][1]["linked_layer"], "video");
+        assert_eq!(state["audio"]["clips"][1]["start"], 8000);
+        let data: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(data["audio_assets"].as_array().unwrap().len(), 1);
+        assert_eq!(file.read().unwrap().document.inspect(), state);
+        assert_eq!(
+            file.update(Some(1), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .inspect(),
+            original
+        );
+        assert_eq!(
+            file.update(Some(2), ProjectEdit::Redo)
+                .unwrap()
+                .document
+                .inspect(),
+            state
+        );
+    }
+
+    #[test]
+    fn mov_snapshot_is_atomic_and_keeps_existing_output() {
+        let workspace = TestDirectory::new();
+        let project = ProjectFile::new(workspace.0.join("mov.json"));
+        let mut doc = Document::new(16, 12).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":24,"frames":3})])
+            .unwrap();
+        let snapshot = project.create(doc).unwrap();
+        let output = workspace.0.join("render.mov");
+        let options = AnimationOptions::default();
+        let result = snapshot.write_mov(&output, options, 90, true).unwrap();
+        let bytes = fs::read(&output).unwrap();
+        assert_eq!((result.frames, result.bytes), (3, bytes.len() as u64));
+        assert_eq!(
+            bytes,
+            snapshot.document.render_mov(options, 90, true).unwrap()
+        );
+        assert!(matches!(
+            snapshot.write_mov(&output, options, 95, false),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(output).unwrap(), bytes);
+        let invalid = workspace.0.join("invalid.mov");
+        assert!(snapshot.write_mov(&invalid, options, 0, true).is_err());
+        assert!(!invalid.exists());
+    }
+
+    #[test]
+    fn jpeg_snapshot_writes_once_and_invalid_requests_leave_no_file() {
+        let workspace = TestDirectory::new();
+        let project = ProjectFile::new(workspace.0.join("jpeg-render.json"));
+        let doc = Document::from_png(&raster_png(), "tile").unwrap();
+        let snapshot = project.create(doc).unwrap();
+        let out = workspace.0.join("tile.jpg");
+        let bytes = snapshot.document.render_jpeg(None, 1, None, 95).unwrap();
+        assert_eq!(
+            snapshot.write_jpeg(&out, None, 1, None, 95).unwrap(),
+            bytes.len()
+        );
+        assert_eq!(fs::read(&out).unwrap(), bytes);
+        assert!(matches!(
+            snapshot.write_jpeg(&out, None, 1, None, 80),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&out).unwrap(), bytes);
+        let invalid = workspace.0.join("error.jpg");
+        assert!(snapshot.write_jpeg(&invalid, None, 1, None, 0).is_err());
+        assert!(!invalid.exists());
+        assert_eq!(project.read().unwrap().revision, 0);
+    }
+
+    #[test]
+    fn arrangement_undo_redo_preserves_selection_and_unrelated_content() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("arranged.json"));
+        let mut doc = Document::new(80, 60).unwrap();
+        doc.edit(&[
+            json!({"op":"create","kind":"rectangle","id":"a","x":5,"y":12,"width":8,"height":9}),
+            json!({"op":"create","kind":"rectangle","id":"b","x":15,"y":20,"width":12,"height":11}),
+            json!({"op":"select","id":"a"}),
+            json!({"op":"add_paragraph","id":"heading","text":"A title","style":"heading-1"}),
+        ])
+        .unwrap();
+        let old = file.create(doc).unwrap().document.inspect();
+        let arranged = file
+            .update(
+                Some(0),
+                batch(vec![
+                    json!({"op":"align","ids":["a","b"],"horizontal":"right","board":"main"}),
+                ]),
+            )
+            .unwrap();
+        let updated = arranged.document.inspect();
+        assert_eq!(arranged.document.bounds("a").unwrap().x, 72.0);
+        assert_eq!(updated["selection"], old["selection"]);
+        assert_eq!(updated["docs"], old["docs"]);
+        let undo = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undo.document.inspect(), old);
+        let redo = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), updated);
+    }
+
+    #[test]
+    fn writes_gif_from_snapshot_only_once() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("animation.gif");
+        let mut doc = Document::new(12, 8).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":2})])
+            .unwrap();
+        let snapshot = ProjectFile::new(workspace.0.join("project.json"))
+            .create(doc)
+            .unwrap();
+        let options = AnimationOptions::default();
+        let summary = snapshot.write_gif(&path, options, 2).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(summary.bytes, bytes.len() as u64);
+        assert_eq!(bytes, snapshot.document.render_gif(options, 2).unwrap());
+        assert!(matches!(
+            snapshot.write_gif(&path, options, 1),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let invalid = workspace.0.join("error.gif");
+        assert!(snapshot.write_gif(&invalid, options, 65537).is_err());
+        assert!(!invalid.exists());
+    }
+
+    #[test]
+    fn onion_snapshot_history_and_png_writer_preserve_previous_content() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("layers.json");
+        let file = ProjectFile::new(&path);
+        let mut doc = Document::new(10, 10).unwrap();
+        doc.edit(&[
+            json!({"op":"set_timeline","fps":12,"frames":3}),
+            json!({"op":"create","id":"mark","kind":"rectangle","x":1,"y":1,"width":3,"height":3}),
+        ])
+        .unwrap();
+        let seed = file.create(doc).unwrap();
+        let current = file
+            .update(
+                Some(0),
+                batch(vec![json!({"op":"set_onion","id":"mark","enabled":false})]),
+            )
+            .unwrap();
+        let snapshot = file.read().unwrap();
+        assert_eq!(snapshot.document.inspect(), current.document.inspect());
+        assert_eq!(snapshot.document.inspect()["layers"][0]["onion"], false);
+        let undone = file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(undone.document.inspect(), seed.document.inspect());
+        let redo = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(redo.document.inspect(), current.document.inspect());
+        let png = workspace.0.join("onion.png");
+        let options = OnionOptions {
+            frame: 1,
+            ..Default::default()
+        };
+        let bytes = redo.write_onion(&png, options).unwrap();
+        assert_eq!(bytes, fs::read(&png).unwrap().len());
+        assert_eq!(
+            fs::read(&png).unwrap(),
+            redo.document.render_onion(options).unwrap()
+        );
+        assert!(matches!(
+            undone.write_onion(&png, options),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+    }
+
+    #[test]
+    fn lottie_snapshot_writes_self_contained_json_without_clobber() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("project.json"));
+        let mut doc = Document::new(4, 3).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":2})])
+            .unwrap();
+        let saved = file.create(doc).unwrap();
+        let path = workspace.0.join("animation.json");
+        let summary = saved
+            .write_lottie(&path, AnimationOptions::default(), LottieMode::Frames)
+            .unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(summary.bytes, bytes.len() as u64);
+        assert_eq!(
+            bytes,
+            saved
+                .document
+                .render_lottie(AnimationOptions::default(), LottieMode::Frames)
+                .unwrap()
+        );
+        assert!(matches!(
+            saved.write_lottie(&path, AnimationOptions::default(), LottieMode::Vector),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn sprite_sheet_siblings_use_original_filename_and_protect_existing_paths() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("project.json"));
+        let mut doc = Document::new(4, 3).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":2})])
+            .unwrap();
+        let saved = file.create(doc).unwrap();
+        let png = workspace.0.join("Lake walk 木.2.PNG");
+        let json = png.with_extension("json");
+        let zip = png.with_extension("zip");
+        fs::write(&json, b"existing").unwrap();
+        assert!(
+            matches!(saved.write_sprite_sheet(&png,SpriteSheetOptions::default()),
+            Err(ProjectError::AlreadyExists(path)) if path==json)
+        );
+        assert!(!png.exists());
+        assert_eq!(fs::read(&json).unwrap(), b"existing");
+        fs::remove_file(&json).unwrap();
+        let summary = saved
+            .write_sprite_sheet(&png, SpriteSheetOptions::default())
+            .unwrap();
+        assert_eq!((summary.width, summary.height), (8, 3));
+        let bytes = fs::read(&json).unwrap();
+        assert_eq!(summary.json_bytes, bytes.len() as u64);
+        assert_eq!(summary.png_bytes, fs::metadata(&png).unwrap().len());
+        let metadata: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(metadata["meta"]["image"], "Lake walk 木.2.PNG");
+        assert!(metadata["frames"].get("Lake walk 木.2_0001").is_some());
+        assert!(matches!(
+            saved.write_sprite_sheet(&png, SpriteSheetOptions::default()),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        let len = saved
+            .write_sprite_sheet_zip(&zip, SpriteSheetOptions::default())
+            .unwrap();
+        assert_eq!(fs::read(&zip).unwrap().len(), len);
+        assert!(matches!(
+            saved.write_sprite_sheet_zip(&zip, SpriteSheetOptions::default()),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+    }
+
+    #[test]
+    fn sprite_sheet_pair_rolls_back_its_own_first_write_on_sidecar_conflict() {
+        let workspace = TestDirectory::new();
+        let png = workspace.0.join("share.png");
+        let json = workspace.0.join("share.json");
+        fs::write(&json, b"concurrent output").unwrap();
+        assert!(store_sprite_pair(&png, b"Our PNG", &json, b"Our JSON").is_err());
+        assert!(!png.exists());
+        assert_eq!(fs::read(&json).unwrap(), b"concurrent output");
+    }
+
+    #[test]
+    fn writes_apng_and_numbered_pngs_from_a_single_snapshot_without_clobbering() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("movie.json"));
+        let mut doc = Document::new(16, 12).unwrap();
+        doc.edit(&[
+            json!({"op":"create","kind":"rectangle","id":"tile","x":0,"y":1,"width":4,"height":3}),
+            json!({"op":"set_timeline","fps":12,"frames":24}),
+            json!({"op":"set_key","id":"tile","frame":0,"x":1}),
+            json!({"op":"set_key","id":"tile","frame":23,"x":12}),
+        ])
+        .unwrap();
+        let snapshot = file.create(doc).unwrap();
+        file.update(
+            Some(0),
+            batch(vec![json!({"op":"set","id":"tile","fill":"#fff"})]),
+        )
+        .unwrap();
+        let options = AnimationOptions {
+            from: Some(6),
+            to: Some(9),
+            ..Default::default()
+        };
+        let dir = workspace.0.join("sequence");
+        let sequence = snapshot.write_png_sequence(&dir, options).unwrap();
+        assert_eq!((sequence.from, sequence.to, sequence.frames), (6, 9, 4));
+        let mut size = 0;
+        for frame in 6..=9 {
+            let path = dir.join(format!("frame_{:05}.png", frame + 1));
+            let bytes = fs::read(path).unwrap();
+            assert_eq!(
+                bytes,
+                snapshot
+                    .document
+                    .at_frame(frame)
+                    .unwrap()
+                    .render_png(None, 1, None)
+                    .unwrap()
+            );
+            size += bytes.len() as u64;
+        }
+        assert_eq!(sequence.bytes, size);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+        assert!(matches!(
+            snapshot.write_png_sequence(&dir, options),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+
+        let apng = workspace.0.join("animated.png");
+        let result = snapshot.write_apng(&apng, options, 3).unwrap();
+        let bytes = fs::read(&apng).unwrap();
+        assert_eq!(result.bytes, bytes.len() as u64);
+        assert_eq!(bytes, snapshot.document.render_apng(options, 3).unwrap());
+        assert!(matches!(
+            snapshot.write_apng(&apng, options, 1),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&apng).unwrap(), bytes);
+        assert_eq!(file.read().unwrap().revision, 1);
+    }
+
+    #[test]
+    fn sequence_cleanup_preserves_unrelated_or_replaced_files() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("incomplete-sequence");
+        let mut dir = SequenceDirectory::create(&path).unwrap();
+        dir.write_frame(0, b"first").unwrap();
+        dir.write_frame(1, b"second").unwrap();
+
+        fs::remove_file(path.join("frame_00002.png")).unwrap();
+        fs::write(path.join("frame_00002.png"), b"replacement").unwrap();
+        fs::write(path.join("outside.txt"), b"another process").unwrap();
+        drop(dir);
+        assert!(!path.join("frame_00001.png").exists());
+        assert_eq!(
+            fs::read(path.join("frame_00002.png")).unwrap(),
+            b"replacement"
+        );
+        assert_eq!(
+            fs::read(path.join("outside.txt")).unwrap(),
+            b"another process"
+        );
+    }
+
+    #[test]
+    fn sequence_failure_does_not_leave_a_partially_written_directory() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("failed");
+        let file = ProjectFile::new(workspace.0.join("movie.json"));
+        let mut doc = Document::new(4, 4).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":2})])
+            .unwrap();
+        let snapshot = file.create(doc).unwrap();
+        assert!(
+            snapshot
+                .write_png_sequence(
+                    &path,
+                    AnimationOptions {
+                        to: Some(2),
+                        ..Default::default()
+                    }
+                )
+                .is_err()
+        );
+        assert!(!path.exists());
+
+        let mut dir = SequenceDirectory::create(&path).unwrap();
+        dir.write_frame(0, b"first").unwrap();
+        drop(dir);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn sequence_removes_a_written_frame_if_a_later_frame_fails() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("failed-after-first");
+        let file = ProjectFile::new(workspace.0.join("movie.json"));
+        let mut doc = Document::new(4, 4).unwrap();
+        doc.edit(&[
+            json!({"op":"create","kind":"path","id":"mark","x":0,"y":0,"width":4,"height":4,"d":"M0 0 L1 0 L1 1 Z"}),
+            json!({"op":"transform","id":"mark","matrix":[1e308,0,0,1e308,0,0]}),
+            json!({"op":"set_timeline","fps":12,"frames":2}),
+            json!({"op":"set_key","id":"mark","frame":0,"x":0}),
+            json!({"op":"set_key","id":"mark","frame":1,"x":10}),
+        ]).unwrap();
+        let snapshot = file.create(doc).unwrap();
+        assert!(
+            snapshot
+                .document
+                .at_frame(0)
+                .unwrap()
+                .render_png(None, 1, None)
+                .is_ok()
+        );
+        let error = snapshot
+            .write_png_sequence(&path, AnimationOptions::default())
+            .unwrap_err();
+        assert!(error.to_string().contains("cannot render frame 1"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn timeline_metadata_and_sampling_survive_project_history() {
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("animation.json"));
+        let mut source = Document::new(30, 20).unwrap();
+        source.edit(&[json!({"op":"create","id":"layer","kind":"rectangle","x":1,"y":2,"width":4,"height":6})]).unwrap();
+        let before = source.inspect();
+        file.create(source).unwrap();
+        let applied = file
+            .update(
+                Some(0),
+                batch(vec![
+                    json!({"op":"set_timeline","fps":24,"frames":20}),
+                    json!({"op":"set_key","id":"layer","frame":1,"opacity":0.25}),
+                    json!({"op":"set_key","id":"layer","frame":9,"opacity":0.75}),
+                ]),
+            )
+            .unwrap();
+        let edited = applied.document.inspect();
+        let sampled = file.read().unwrap().document.at_frame(5).unwrap();
+        assert_eq!(sampled.inspect()["layers"][0]["opacity"], 0.5);
+        assert_eq!(file.read().unwrap().revision, 1);
+        assert_eq!(
+            file.update(Some(1), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .inspect(),
+            before
+        );
+        let restored = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(restored.document.inspect(), edited);
+        assert_eq!(
+            restored.document.at_frame(5).unwrap().inspect(),
+            sampled.inspect()
+        );
+    }
+
+    #[test]
+    fn audio_pool_and_history_preserve_shared_artwork_and_animation() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("shared.json");
+        let file = ProjectFile::new(&path);
+        let pixels =
+            crate::png_render::encode_png(2, 1, vec![20, 90, 220, 255, 98, 12, 180, 144]).unwrap();
+        let mut document = Document::from_png(&pixels, "tile").unwrap();
+        document
+            .edit(&[
+                json!({"op":"set_timeline","fps":29.97,"frames":12}),
+                json!({"op":"set_key","id":"tile","frame":2,"x":1}),
+                json!({"op":"set_key","id":"tile","frame":7,"x":3}),
+            ])
+            .unwrap();
+        let before = file.create(document).unwrap();
+        let original_state = before.document.inspect();
+        let frame = before
+            .document
+            .at_frame(4)
+            .unwrap()
+            .render_png(None, 1, None)
+            .unwrap();
+
+        let wave = crate::audio::tests::tone(2, 48_000, 96);
+        file.update(Some(0), ProjectEdit::place_wav(&wave, "tile", 4).unwrap())
+            .unwrap();
+        assert!(matches!(
+            file.update(Some(0), ProjectEdit::place_wav(&wave, "stale", 7).unwrap()),
+            Err(ProjectError::Conflict {
+                current_revision: 1
+            })
+        ));
+        assert_eq!(file.read().unwrap().revision, 1);
+        let mixed = file
+            .update(Some(1), ProjectEdit::place_wav(&wave, "other", 60).unwrap())
+            .unwrap();
+        let mixed_state = mixed.document.inspect();
+        let store = fs::read(&path).unwrap();
+        let saved: Value = serde_json::from_slice(&store).unwrap();
+        assert_eq!(saved["assets"].as_array().unwrap().len(), 1);
+        assert_eq!(saved["audio_assets"].as_array().unwrap().len(), 1);
+        assert!(saved["document"].get("audio_assets").is_none());
+        assert!(
+            saved["past"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|snapshot| snapshot.get("audio_assets").is_none())
+        );
+        let mut artwork = mixed_state.clone();
+        artwork.as_object_mut().unwrap().remove("audio");
+        assert_eq!(artwork, original_state);
+
+        let mixed_wav = mixed.document.bounce_wav(None, None).unwrap();
+        let bounce = workspace.0.join("mix.wav");
+        assert_eq!(
+            mixed.write_wav_bounce(&bounce, None, None).unwrap(),
+            mixed_wav.len()
+        );
+        assert_eq!(fs::read(&bounce).unwrap(), mixed_wav);
+        assert!(mixed.write_wav_bounce(&bounce, None, None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), store);
+
+        let edited = file
+            .update(
+                Some(2),
+                batch(vec![
+                    json!({"op":"trim_clip","id":"other","start":66,"end":120}),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(edited.document.inspect()["audio"]["clips"][1]["offset"], 6);
+        let edited_state = edited.document.inspect();
+        assert_eq!(
+            file.update(Some(3), ProjectEdit::Undo)
+                .unwrap()
+                .document
+                .inspect(),
+            mixed_state
+        );
+        let redone = file.update(Some(4), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect(), edited_state);
+        assert_eq!(
+            redone
+                .document
+                .at_frame(4)
+                .unwrap()
+                .render_png(None, 1, None)
+                .unwrap(),
+            frame
+        );
+
+        let moved_art = file
+            .update(
+                Some(5),
+                batch(vec![json!({"op":"move","id":"tile","x":2,"y":7})]),
+            )
+            .unwrap();
+        assert_eq!(moved_art.document.inspect()["audio"], edited_state["audio"]);
+    }
+
+    #[test]
+    fn mixed_wav_depths_share_history_assets_and_bounce_without_clobbering() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("mixed.json");
+        let file = ProjectFile::new(&path);
+        let wave = crate::audio::tests::tone(2, 48_000, 96);
+        let base = Document::from_wav(&wave, "original").unwrap();
+        let float = base
+            .bounce_wav_with_depth(None, None, WavDepth::Float32)
+            .unwrap();
+        file.create(base).unwrap();
+        file.update(
+            Some(0),
+            ProjectEdit::place_wav(&float, "first", 96).unwrap(),
+        )
+        .unwrap();
+        file.update(
+            Some(1),
+            ProjectEdit::place_wav(&float, "second", 192).unwrap(),
+        )
+        .unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["audio_assets"].as_array().unwrap().len(), 2);
+        assert!(
+            saved["document"]["audio"]["clips"][0]
+                .get("bit_depth")
+                .is_none()
+        );
+        assert_eq!(saved["document"]["audio"]["clips"][2]["bit_depth"], "32f");
+        let complete = file.read().unwrap();
+        let state = complete.document.inspect();
+        let output = workspace.0.join("bounce.wav");
+        let expected = complete
+            .document
+            .bounce_wav_with_depth(None, None, WavDepth::Pcm24)
+            .unwrap();
+        complete
+            .write_wav_bounce_with_depth(&output, None, None, WavDepth::Pcm24)
+            .unwrap();
+        assert!(
+            complete
+                .write_wav_bounce_with_depth(&output, None, None, WavDepth::Float32)
+                .is_err()
+        );
+        assert_eq!(fs::read(output).unwrap(), expected);
+        file.update(Some(2), ProjectEdit::Undo).unwrap();
+        let restored = file.update(Some(3), ProjectEdit::Redo).unwrap();
+        assert_eq!(restored.document.inspect(), state);
+    }
+
+    #[test]
+    fn aiff_placement_reuses_wav_assets_and_bounce_is_no_clobber() {
+        let workspace = TestDirectory::new();
+        let project_path = workspace.0.join("audio.json");
+        let file = ProjectFile::new(&project_path);
+        let wav = crate::audio::tests::tone(2, 48_000, 96);
+        let initial = file
+            .create(Document::from_wav(&wav, "original").unwrap())
+            .unwrap();
+        let aiff = initial
+            .document
+            .bounce_aiff_with_depth(None, None, WavDepth::Pcm16)
+            .unwrap();
+        file.update(
+            Some(0),
+            ProjectEdit::place_audio(&aiff, "imported", 96).unwrap(),
+        )
+        .unwrap();
+        assert!(ProjectEdit::place_aiff(&wav, "wrong", 0).is_err());
+        assert!(ProjectEdit::place_wav(&aiff, "wrong", 0).is_err());
+        let saved: Value = serde_json::from_slice(&fs::read(&project_path).unwrap()).unwrap();
+        assert_eq!(saved["audio_assets"].as_array().unwrap().len(), 1);
+        let snapshot = file.read().unwrap();
+        let expected = snapshot
+            .document
+            .bounce_aiff_with_depth(Some(96), None, WavDepth::Pcm16)
+            .unwrap();
+        assert_eq!(expected, aiff);
+        let output = workspace.0.join("bounce.aiff");
+        assert_eq!(
+            snapshot
+                .write_aiff_bounce_with_depth(&output, Some(96), None, WavDepth::Pcm16)
+                .unwrap(),
+            aiff.len()
+        );
+        assert!(
+            snapshot
+                .write_aiff_bounce_with_depth(&output, None, None, WavDepth::Float32)
+                .is_err()
+        );
+        assert_eq!(fs::read(output).unwrap(), aiff);
+        file.update(Some(1), ProjectEdit::Undo).unwrap();
+        let restored = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(restored.document.inspect(), snapshot.document.inspect());
+    }
+
+    #[test]
+    fn project_budget_prunes_wavs_referenced_only_by_evicted_audio_revisions() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("audio-budget.json");
+        let file = ProjectFile::new(&path);
+        let wave = crate::audio::tests::tone(1, 48_000, 96);
+        let initial = file
+            .create(Document::from_wav(&wave, "voice").unwrap())
+            .unwrap();
+        let initial_state = initial.document.inspect();
+        let asset = initial_state["audio"]["clips"][0]["asset"]
+            .as_str()
+            .unwrap();
+        let project = file.load().unwrap();
+        let full = serde_json::to_vec(&project).unwrap();
+        let metadata = serde_json::to_vec(&project.view(
+            &Assets::default(),
+            &WavePool::default(),
+            &MeshPool::default(),
+            &FontPool::default(),
+        ))
+        .unwrap();
+        assert_eq!(
+            full.len(),
+            metadata.len() + project.collect_audio_assets().field_bytes()
+        );
+
+        let mut empty = initial.document;
+        empty
+            .edit(&[json!({"op":"remove_clip","id":"voice"})])
+            .unwrap();
+        let expected = StoredProject {
+            format: FORMAT,
+            revision: 1,
+            document: empty,
+            past: VecDeque::new(),
+            future: VecDeque::new(),
+        };
+        let expected = serde_json::to_vec(&expected).unwrap();
+        let applied = file
+            .update_with_limit(
+                Some(0),
+                batch(vec![json!({"op":"remove_clip","id":"voice"})]),
+                expected.len(),
+            )
+            .unwrap();
+        assert!(applied.document.asset_wav(asset).is_none());
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert!(matches!(
+            file.update(Some(1), ProjectEdit::Undo),
+            Err(ProjectError::NothingToUndo)
+        ));
+    }
+
+    #[test]
+    fn byte_budget_eviction_removes_assets_only_used_by_old_snapshots() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("raster-budget.json");
+        let file = ProjectFile::new(&path);
+        file.create(Document::from_png(&raster_png(), "tile").unwrap())
+            .unwrap();
+        let current = file.load().unwrap();
+        let encoded = serde_json::to_vec(&current).unwrap();
+        let reference = serde_json::to_vec(&current.view(
+            &Assets::default(),
+            &WavePool::default(),
+            &MeshPool::default(),
+            &FontPool::default(),
+        ))
+        .unwrap();
+        assert_eq!(
+            encoded.len(),
+            reference.len() + current.collect_assets().field_bytes()
+        );
+
+        let bare = StoredProject {
+            format: FORMAT,
+            revision: 1,
+            document: Document::new(2, 1).unwrap(),
+            past: VecDeque::new(),
+            future: VecDeque::new(),
+        };
+        let limit = serde_json::to_vec(&bare).unwrap().len();
+        file.update_with_limit(
+            Some(0),
+            batch(vec![json!({"op":"delete","id":"tile"})]),
+            limit,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), serde_json::to_vec(&bare).unwrap());
+        assert!(matches!(
+            file.update(Some(1), ProjectEdit::Undo),
+            Err(ProjectError::NothingToUndo)
+        ));
+    }
+
+    #[test]
+    fn preserves_recent_history_with_a_small_project_budget() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("drawing.json");
+        let file = ProjectFile::new(&path);
+        let mut document = Document::new(40, 30).unwrap();
+        document
+            .edit(&[json!({
+                "op": "create", "kind": "rectangle", "id": "shape",
+                "x": 0, "y": 0, "width": 10, "height": 10
+            })])
+            .unwrap();
+        let zero = file.create(document).unwrap();
+        let document_size = serde_json::to_vec(&zero.document).unwrap().len();
+        let limit = fs::metadata(&path).unwrap().len() as usize + document_size;
+
+        for x in 1..=3 {
+            let snapshot = file
+                .update_with_limit(
+                    Some(x - 1),
+                    batch(vec![json!({"op":"move","id":"shape","x":x,"y":0})]),
+                    limit,
+                )
+                .unwrap();
+            assert_eq!(snapshot.revision, x);
+            assert_eq!(
+                snapshot.document.inspect()["layers"][0]["x"].as_f64(),
+                Some(x as f64)
+            );
+            assert!(fs::metadata(&path).unwrap().len() as usize <= limit);
+            assert_eq!(file.load().unwrap().past.len(), 1);
+        }
+
+        assert!(matches!(
+            file.update_with_limit(Some(2), ProjectEdit::Undo, limit),
+            Err(ProjectError::Conflict {
+                current_revision: 3
+            })
+        ));
+        let undo = file
+            .update_with_limit(Some(3), ProjectEdit::Undo, limit)
+            .unwrap();
+        assert_eq!(
+            undo.document.inspect()["layers"][0]["x"].as_f64(),
+            Some(2.0)
+        );
+        assert!(matches!(
+            file.update_with_limit(Some(4), ProjectEdit::Undo, limit),
+            Err(ProjectError::NothingToUndo)
+        ));
+        let redo = file
+            .update_with_limit(Some(4), ProjectEdit::Redo, limit)
+            .unwrap();
+        assert_eq!(
+            redo.document.inspect()["layers"][0]["x"].as_f64(),
+            Some(3.0)
+        );
+
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(
+            file.update_with_limit(Some(5), ProjectEdit::Undo, 1),
+            Err(ProjectError::OutputTooLarge)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(file.read().unwrap().revision, 5);
+    }
+
+    #[test]
+    fn evicts_undo_before_farthest_redo() {
+        let document = |width| Document::new(width, 10).unwrap();
+        let mut project = StoredProject {
+            format: FORMAT,
+            revision: 3,
+            document: document(20),
+            past: VecDeque::from([document(10)]),
+            future: VecDeque::from([document(40), document(30)]),
+        };
+        let one_entry = serde_json::to_vec(&document(10)).unwrap().len();
+        let limit = serde_json::to_vec(&project).unwrap().len() - one_entry;
+        let bytes = project.encode(limit).unwrap();
+        assert_eq!(bytes.len(), limit);
+        assert!(project.past.is_empty());
+        assert_eq!(project.future.len(), 2);
+
+        let bytes = project.encode(limit - one_entry - 1).unwrap();
+        assert_eq!(bytes.len(), limit - one_entry - 1);
+        assert_eq!(project.future.len(), 1);
+        assert_eq!(project.future.front().unwrap().inspect()["width"], 30);
+    }
+
+    #[test]
+    fn named_artboard_export_does_not_replace_a_competing_file() {
+        let directory = TestDirectory::new();
+        let snapshot = Snapshot {
+            revision: 0,
+            document: Document::new(64, 32).unwrap(),
+        };
+        let output = directory.0.join("01-main.svg");
+        fs::write(&output, b"existing file").unwrap();
+
+        assert!(snapshot.write_svg_for_board(&output, "main").is_err());
+        assert_eq!(fs::read(&output).unwrap(), b"existing file");
+        assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn rejects_a_directory_as_a_project_without_creating_a_lock() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("drawing.json");
+        fs::create_dir(&path).unwrap();
+        let file = ProjectFile::new(&path);
+        assert!(matches!(file.read(), Err(ProjectError::InvalidPath(_))));
+        assert!(matches!(
+            file.update(None, ProjectEdit::Undo),
+            Err(ProjectError::InvalidPath(_))
+        ));
+        assert!(!directory.0.join("drawing.json.liris-lock").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_project_locks_even_when_the_target_is_missing() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("drawing.json");
+        let target = directory.0.join("target");
+        let lock = directory.0.join("drawing.json.liris-lock");
+        let file = ProjectFile::new(&path);
+        file.create(Document::new(40, 30).unwrap()).unwrap();
+        fs::remove_file(&lock).unwrap();
+        std::os::unix::fs::symlink(&target, &lock).unwrap();
+
+        for target_exists in [false, true] {
+            if target_exists {
+                fs::write(&target, "keep").unwrap();
+            }
+            assert!(matches!(
+                file.update(None, ProjectEdit::Undo),
+                Err(ProjectError::InvalidPath(_))
+            ));
+            assert_eq!(target.exists(), target_exists);
+        }
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        assert_eq!(file.read().unwrap().revision, 0);
+    }
+}

@@ -1,0 +1,442 @@
+mod styles;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    io::{Cursor, Write as _},
+};
+
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+use super::super::{Address, CalculatedCells, Cell, Error, Scalar, format::CellStyle};
+use crate::{Document, MAX_FILE_BYTES};
+use styles::Styles;
+
+const XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
+const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const PACKAGE_REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const CONTENT: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+const MIME: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+
+impl Document {
+    /// Writes all sheets as an XLSX workbook with calculated caches and supported formulas.
+    pub fn export_xlsx(&self) -> Result<Vec<u8>, String> {
+        let docs = self.docs.as_ref().ok_or("document has no Docs sheets")?;
+        if docs.sheets.is_empty() {
+            return Err("document has no Docs sheets".into());
+        }
+        let count = docs.sheets.len();
+        let mut workbook = format!(r#"{XML}<workbook xmlns="{MAIN}" xmlns:r="{REL}"><sheets>"#);
+        for (index, sheet) in docs.sheets.iter().enumerate() {
+            let name = &sheet.name;
+            if name.encode_utf16().count() > 31
+                || name.contains([':', '\\', '/', '?', '*', '[', ']'])
+                || name.starts_with('\'')
+                || name.ends_with('\'')
+                || name.chars().any(illegal_xml_character)
+            {
+                return Err(format!("sheet name {name:?} is not valid for XLSX"));
+            }
+            let number = index + 1;
+            workbook.push_str("<sheet name=\"");
+            plain_xml(&mut workbook, name);
+            write!(workbook, r#"" sheetId="{number}" r:id="rId{number}"/>"#).unwrap();
+        }
+        workbook.push_str(r#"</sheets><calcPr calcId="191029"/></workbook>"#);
+
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        let mut has_dynamic = false;
+        let mut styles = Styles::default();
+        for (index, cells) in docs.calculated_grid()?.iter().enumerate() {
+            let sheet = &docs.sheets[index];
+            let (sheet, dynamic) = worksheet(cells, &sheet.name, &sheet.styles, &mut styles)?;
+            has_dynamic |= dynamic;
+            entry(
+                &mut archive,
+                &format!("xl/worksheets/sheet{}.xml", index + 1),
+                &sheet,
+            )?;
+        }
+        entry(&mut archive, "xl/workbook.xml", &workbook)?;
+
+        let mut types = format!(
+            r#"{XML}<Types xmlns="{CONTENT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{MIME}.sheet.main+xml"/>"#
+        );
+        let mut rels = format!(r#"{XML}<Relationships xmlns="{PACKAGE_REL}">"#);
+        for number in 1..=count {
+            write!(types, r#"<Override PartName="/xl/worksheets/sheet{number}.xml" ContentType="{MIME}.worksheet+xml"/>"#).unwrap();
+            write!(rels, r#"<Relationship Id="rId{number}" Type="{REL}/worksheet" Target="worksheets/sheet{number}.xml"/>"#).unwrap();
+        }
+        if has_dynamic {
+            types.push_str(
+                r#"<Override PartName="/xl/metadata.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml"/>"#,
+            );
+            write!(
+                rels,
+                r#"<Relationship Id="rId{}" Type="{REL}/sheetMetadata" Target="metadata.xml"/>"#,
+                count + 1
+            )
+            .unwrap();
+            entry(&mut archive, "xl/metadata.xml", &array_metadata())?;
+        }
+        if let Some(xml) = styles.xml() {
+            types.push_str(&format!(
+                r#"<Override PartName="/xl/styles.xml" ContentType="{MIME}.styles+xml"/>"#
+            ));
+            write!(
+                rels,
+                r#"<Relationship Id="rId{}" Type="{REL}/styles" Target="styles.xml"/>"#,
+                count + 1 + usize::from(has_dynamic)
+            )
+            .unwrap();
+            entry(&mut archive, "xl/styles.xml", &xml)?;
+        }
+        types.push_str("</Types>");
+        rels.push_str("</Relationships>");
+        entry(&mut archive, "[Content_Types].xml", &types)?;
+        entry(
+            &mut archive,
+            "_rels/.rels",
+            &format!(
+                r#"{XML}<Relationships xmlns="{PACKAGE_REL}"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+            ),
+        )?;
+        entry(&mut archive, "xl/_rels/workbook.xml.rels", &rels)?;
+        let bytes = archive.finish().map_err(package_error)?.into_inner();
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err("XLSX output exceeds the project file size limit".into());
+        }
+        Ok(bytes)
+    }
+}
+
+fn entry(
+    archive: &mut ZipWriter<Cursor<Vec<u8>>>,
+    name: &str,
+    content: &str,
+) -> Result<(), String> {
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .last_modified_time(zip::DateTime::default());
+    archive.start_file(name, options).map_err(package_error)?;
+    archive.write_all(content.as_bytes()).map_err(package_error)
+}
+
+fn package_error(error: impl std::fmt::Display) -> String {
+    format!("cannot write XLSX package: {error}")
+}
+
+fn array_metadata() -> String {
+    format!(
+        r#"{XML}<metadata xmlns="{MAIN}" xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"><metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" cellMeta="1"/></metadataTypes><futureMetadata name="XLDAPR" count="1"><bk><extLst><ext uri="{{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}}"><xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk></futureMetadata><cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>"#
+    )
+}
+
+fn worksheet<'a>(
+    cells: &CalculatedCells,
+    sheet_name: &str,
+    styles: &'a BTreeMap<Address, CellStyle>,
+    style_table: &mut Styles<'a>,
+) -> Result<(String, bool), String> {
+    let mut xml = format!(r#"{XML}<worksheet xmlns="{MAIN}"><sheetData>"#);
+    let mut previous_row = None;
+    let mut any_dynamic = false;
+    let addresses: BTreeSet<_> = cells.keys().chain(styles.keys()).copied().collect();
+    for address in addresses {
+        let row = address.row() + 1;
+        if previous_row != Some(row) {
+            if previous_row.is_some() {
+                xml.push_str("</row>");
+            }
+            write!(xml, "<row r=\"{row}\">").unwrap();
+            previous_row = Some(row);
+        }
+        write!(xml, "<c r=\"{address}\"").unwrap();
+        if let Some(style) = styles.get(&address) {
+            let index = style_table.index(style)?;
+            if index != 0 {
+                write!(xml, r#" s="{index}""#).unwrap();
+            }
+        }
+        let Some(cell) = cells.get(&address) else {
+            xml.push_str("/>");
+            continue;
+        };
+        let formula = cell
+            .input
+            .as_deref()
+            .and_then(|input| input.strip_prefix('='));
+        let formula = formula
+            .map(|input| {
+                export_formula(input).ok_or_else(|| {
+                    format!("cannot export formula in sheet {sheet_name:?} cell {address}: unsupported function or formula")
+                })
+            })
+            .transpose()?;
+        let dynamic = formula
+            .as_ref()
+            .is_some_and(|formula| formula.root_sequence || cell.spill_range.is_some());
+        any_dynamic |= dynamic;
+        cell_attributes(&mut xml, cell, formula.is_some());
+        if dynamic {
+            xml.push_str(" cm=\"1\"");
+        }
+        xml.push('>');
+        if let Some(formula) = &formula {
+            if dynamic {
+                write!(
+                    xml,
+                    r#"<f t="array" ref="{}">"#,
+                    cell.spill_range.as_deref().unwrap_or(&address.to_string())
+                )
+                .unwrap();
+            } else {
+                xml.push_str("<f>");
+            }
+            plain_xml(&mut xml, &formula.text);
+            xml.push_str("</f>");
+        }
+        write_cache(&mut xml, cell, formula.is_some());
+        xml.push_str("</c>");
+    }
+    if previous_row.is_some() {
+        xml.push_str("</row>");
+    }
+    xml.push_str("</sheetData></worksheet>");
+    Ok((xml, any_dynamic))
+}
+
+fn cell_attributes(xml: &mut String, cell: &Cell, formula: bool) {
+    let kind = match (&cell.value, cell.error) {
+        (_, Some(_)) => "e",
+        (Scalar::Bool(_), _) => "b",
+        (Scalar::Text(_), _) if formula => "str",
+        (Scalar::Text(_), _) => "inlineStr",
+        _ => return,
+    };
+    write!(xml, r#" t="{kind}""#).unwrap();
+}
+
+fn write_cache(xml: &mut String, cell: &Cell, formula: bool) {
+    let error = match cell.error {
+        Some(Error::Division) => "#DIV/0!",
+        Some(Error::Value | Error::Circular | Error::Spill | Error::Calc) => "#VALUE!",
+        Some(Error::Reference) => "#REF!",
+        Some(Error::Name) => "#NAME?",
+        Some(Error::Number) => "#NUM!",
+        None => "",
+    };
+    if !error.is_empty() {
+        write!(xml, "<v>{error}</v>").unwrap();
+        return;
+    }
+    match &cell.value {
+        Scalar::Number(number) => write!(xml, "<v>{number}</v>").unwrap(),
+        Scalar::Bool(boolean) => write!(xml, "<v>{}</v>", u8::from(*boolean)).unwrap(),
+        Scalar::Text(text) if !formula => {
+            xml.push_str(r#"<is><t xml:space="preserve">"#);
+            xml_text(xml, text);
+            xml.push_str("</t></is>");
+        }
+        Scalar::Text(text) => {
+            xml.push_str("<v>");
+            xml_text(xml, text);
+            xml.push_str("</v>");
+        }
+        Scalar::Empty => {}
+    }
+}
+
+fn illegal_xml_character(ch: char) -> bool {
+    matches!(ch, '\0'..='\u{8}' | '\u{b}'..='\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+}
+
+fn xml_character(xml: &mut String, ch: char) {
+    match ch {
+        '&' => xml.push_str("&amp;"),
+        '<' => xml.push_str("&lt;"),
+        '>' => xml.push_str("&gt;"),
+        '"' => xml.push_str("&quot;"),
+        '\'' => xml.push_str("&apos;"),
+        '\n' => xml.push_str("&#10;"),
+        '\r' => xml.push_str("&#13;"),
+        '\t' => xml.push_str("&#9;"),
+        _ => xml.push(ch),
+    }
+}
+
+// Workbook names and formula source use XML escaping without ST_Xstring rewriting.
+fn plain_xml(xml: &mut String, text: &str) {
+    for ch in text.chars() {
+        xml_character(xml, ch);
+    }
+}
+
+// Cell text values use OOXML escaped strings.
+fn xml_text(xml: &mut String, text: &str) {
+    for (offset, ch) in text.char_indices() {
+        if illegal_xml_character(ch) {
+            write!(xml, "_x{:04X}_", u32::from(ch)).unwrap();
+        } else if ch == '_'
+            && matches!(text.as_bytes().get(offset..offset + 7), Some([b'_', b'x' | b'X', a,b,c,d,b'_'])
+                if [a,b,c,d].into_iter().all(u8::is_ascii_hexdigit))
+        {
+            xml.push_str("_x005F_");
+        } else {
+            xml_character(xml, ch);
+        }
+    }
+}
+
+struct Formula {
+    text: String,
+    root_sequence: bool,
+}
+
+fn name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'$')
+}
+
+fn quoted_end(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
+    let mut end = start + 1;
+    while let Some(&byte) = bytes.get(end) {
+        end += 1;
+        if byte == quote {
+            if bytes.get(end) != Some(&quote) {
+                return Some(end);
+            }
+            end += 1;
+        }
+    }
+    None
+}
+
+fn export_formula(input: &str) -> Option<Formula> {
+    if input.chars().any(illegal_xml_character) {
+        return None;
+    }
+    let mut output = String::with_capacity(input.len());
+    let mut previous_token = 0;
+    let mut reference_start = 0;
+    let mut qualifier = None;
+    let mut root_sequence = false;
+    let mut position = 0;
+    let bytes = input.as_bytes();
+    while let Some(&byte) = bytes.get(position) {
+        let start = position;
+        match byte {
+            b'"' | b'\'' => {
+                position = quoted_end(bytes, position, byte)?;
+                // An Excel workbook qualifier can refer to an external file.
+                if byte == b'\''
+                    && input[position..].trim_start().starts_with('!')
+                    && input[start + 1..position - 1].contains(['[', ']'])
+                {
+                    return None;
+                }
+                previous_token = output.len();
+                output.push_str(&input[start..position]);
+                qualifier = None;
+            }
+            b'!' => {
+                qualifier = Some(previous_token);
+                output.push('!');
+                position += 1;
+            }
+            b'#' => {
+                let errors = [
+                    "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#SPILL!", "#CALC!", "#CIRC!",
+                ];
+                if let Some(error) = errors.into_iter().find(|error| {
+                    bytes
+                        .get(start..start + error.len())
+                        .is_some_and(|token| token.eq_ignore_ascii_case(error.as_bytes()))
+                }) {
+                    // A circular reference is a calculated Excel state, not an error literal.
+                    if error == "#CIRC!" {
+                        return None;
+                    }
+                    output.push_str(error);
+                    position += error.len();
+                } else {
+                    let reference = output.split_off(reference_start);
+                    write!(output, "_xlfn.ANCHORARRAY({})", reference.trim_end()).unwrap();
+                    position += 1;
+                }
+                qualifier = None;
+            }
+            byte if name_byte(byte) => {
+                position += 1;
+                while bytes.get(position).is_some_and(|&byte| name_byte(byte)) {
+                    position += 1;
+                }
+                let name = &input[start..position];
+                previous_token = output.len();
+                reference_start = qualifier.take().unwrap_or(previous_token);
+                if input[position..].trim_start().starts_with('(') {
+                    let function = name.to_ascii_uppercase();
+                    match function.as_str() {
+                        "SEQUENCE" => {
+                            output.push_str("_xlfn.");
+                            root_sequence |= input[..start].trim().is_empty();
+                        }
+                        "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "IF" | "IFERROR" => {}
+                        // An unknown native function must not become active in Excel.
+                        _ => return None,
+                    }
+                    output.push_str(&function);
+                } else {
+                    output.push_str(name);
+                }
+            }
+            _ => {
+                let ch = input[position..].chars().next()?;
+                position += ch.len_utf8();
+                output.push(ch);
+                if !ch.is_whitespace() {
+                    qualifier = None;
+                }
+            }
+        }
+    }
+    Some(Formula {
+        text: output,
+        root_sequence,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_supported_function_and_reference_tokens_are_rewritten() {
+        let formula =
+            export_formula(r#"IF(TRUE,"SEQUENCE(A1#)",SUM('Mira''s Café'!$F$1#))"#).unwrap();
+        assert_eq!(
+            formula.text,
+            r#"IF(TRUE,"SEQUENCE(A1#)",SUM(_xlfn.ANCHORARRAY('Mira''s Café'!$F$1)))"#
+        );
+        assert!(!formula.root_sequence);
+        let array = export_formula("sequence (2,3)").unwrap();
+        assert_eq!(array.text, "_xlfn.SEQUENCE (2,3)");
+        assert!(array.root_sequence);
+        assert_eq!(export_formula("COUNT(#ref!)").unwrap().text, "COUNT(#REF!)");
+        assert_eq!(export_formula("#div/0!").unwrap().text, "#DIV/0!");
+        assert!(!export_formula("SUM(SEQUENCE(2))").unwrap().root_sequence);
+        assert!(export_formula(r#"IF(FALSE,WEBSERVICE("unused"),1)"#).is_none());
+        assert!(export_formula("'[external.xlsx]Sheet'!A1").is_none());
+        assert!(export_formula("\"\x01\"").is_none());
+    }
+
+    #[test]
+    fn ooxml_literal_escapes_distinguish_controls_and_marker_strings() {
+        let mut xml = String::new();
+        xml_text(&mut xml, "<&\"'\n\x01 _x0041_ Ō");
+        assert_eq!(xml, "&lt;&amp;&quot;&apos;&#10;_x0001_ _x005F_x0041_ Ō");
+        xml.clear();
+        plain_xml(&mut xml, "\"_x0041_\"");
+        assert_eq!(xml, "&quot;_x0041_&quot;");
+    }
+}

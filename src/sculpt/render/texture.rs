@@ -1,0 +1,269 @@
+use std::collections::HashMap;
+
+use super::super::{
+    Document, EvaluatedMesh, Point, Uv,
+    texture::{Channel, Texture},
+};
+use super::{View, material::Lighting};
+use crate::raster::decode_texture_png;
+
+#[derive(Default)]
+pub(super) struct Sampler {
+    images: Vec<Image>,
+    slots: Vec<Vec<Slot>>,
+    pub(super) lighting: Option<Box<Lighting>>,
+}
+
+struct Slot {
+    tile: u32,
+    color: Option<usize>,
+    planes: [Option<Vec<u16>>; 2],
+    width: usize,
+    height: usize,
+}
+
+pub(in crate::sculpt) struct Image {
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+}
+
+impl Sampler {
+    pub(super) fn load(
+        document: &Document,
+        mesh: &EvaluatedMesh<'_>,
+        view: View,
+    ) -> Result<Self, String> {
+        let mut sampler = Self::default();
+        let Some(sculpt) = document.sculpt.as_ref() else {
+            return Ok(sampler);
+        };
+        if sculpt.textures.is_empty() {
+            return Ok(sampler);
+        }
+        sampler.slots.resize_with(mesh.materials.len(), Vec::new);
+        let mut decoded = HashMap::new();
+        for texture in &sculpt.textures {
+            let material = mesh
+                .materials
+                .iter()
+                .position(|name| name == &texture.material)
+                .ok_or("Sculpt texture refers to an unknown material")?;
+            let color = if matches!(view, View::Shaded | View::Color | View::Material) {
+                let index = if let Some(&index) = decoded.get(texture.asset.as_str()) {
+                    index
+                } else {
+                    let image = Image::load(document, texture)?;
+                    let index = sampler.images.len();
+                    sampler.images.push(image);
+                    decoded.insert(texture.asset.as_str(), index);
+                    index
+                };
+                Some(index)
+            } else {
+                None
+            };
+            let planes = [
+                if matches!(view, View::Material | View::Roughness) {
+                    texture.evaluate_scalar_channel(&document.assets, Channel::Roughness)?
+                } else {
+                    None
+                },
+                if matches!(view, View::Material | View::Metallic) {
+                    texture.evaluate_scalar_channel(&document.assets, Channel::Metallic)?
+                } else {
+                    None
+                },
+            ];
+            if color.is_some() || planes.iter().any(Option::is_some) {
+                sampler.slots[material].push(Slot {
+                    tile: texture.tile,
+                    color,
+                    planes,
+                    width: texture.width as usize,
+                    height: texture.height as usize,
+                });
+            }
+        }
+        for slots in &mut sampler.slots {
+            slots.sort_unstable_by_key(|slot| slot.tile);
+        }
+        Ok(sampler)
+    }
+
+    pub(super) fn has_material(&self, material: usize) -> bool {
+        self.slots
+            .get(material)
+            .is_some_and(|slots| !slots.is_empty())
+    }
+
+    fn slot_uv(&self, material: usize, [u, v]: Uv) -> Option<(&Slot, Uv)> {
+        if !(0.0..10.0).contains(&u) || !(0.0..1_000_000.0).contains(&v) {
+            return None;
+        }
+        let slots = self.slots.get(material)?;
+        let tile_u = u.floor();
+        let tile_v = v.floor();
+        let tile = 1001 + tile_u as u32 + 10 * tile_v as u32;
+        let index = slots.binary_search_by_key(&tile, |slot| slot.tile).ok()?;
+        Some((&slots[index], [u - tile_u, v - tile_v]))
+    }
+
+    pub(super) fn color(&self, material: usize, uv: Uv, fallback: Point) -> Point {
+        self.slot_uv(material, uv)
+            .map_or(fallback, |(slot, [u, v])| {
+                self.sample_color(slot, [u, v], fallback, |value| f64::from(value) / 255.0)
+            })
+    }
+
+    pub(super) fn material(&self, material: usize, uv: Uv, fallback: Point) -> (Point, [f64; 2]) {
+        self.slot_uv(material, uv)
+            .map_or((fallback, Slot::DEFAULT), |(slot, uv)| {
+                let table = &self.lighting.as_ref().expect("material lighting").linear;
+                let color = self.sample_color(slot, uv, fallback, |value| table[value as usize]);
+                (color, slot.scalars(uv))
+            })
+    }
+
+    pub(super) fn scalar(&self, material: usize, uv: Uv, view: View) -> f64 {
+        let plane = usize::from(view == View::Metallic);
+        self.slot_uv(material, uv)
+            .map_or(Slot::DEFAULT[plane], |(slot, uv)| slot.scalar(plane, uv))
+    }
+
+    fn sample_color(
+        &self,
+        slot: &Slot,
+        [u, v]: Uv,
+        fallback: Point,
+        transfer: impl Fn(u8) -> f64,
+    ) -> Point {
+        let Some(index) = slot.color else {
+            return fallback;
+        };
+        let [r, g, b, a] = self.images[index].bilinear_with(u, v, transfer);
+        std::array::from_fn(|axis| [r, g, b][axis] + fallback[axis] * (1.0 - a))
+    }
+}
+
+impl Slot {
+    const DEFAULT: [f64; 2] = [0.5, 0.0];
+
+    fn scalar(&self, plane: usize, uv: Uv) -> f64 {
+        self.planes[plane]
+            .as_ref()
+            .map_or(Self::DEFAULT[plane], |values| {
+                let (indices, weights) = footprint(self.width, self.height, uv);
+                sample_plane(values, indices, weights)
+            })
+    }
+
+    fn scalars(&self, uv: Uv) -> [f64; 2] {
+        if self.planes.iter().all(Option::is_none) {
+            return Self::DEFAULT;
+        }
+        let (indices, weights) = footprint(self.width, self.height, uv);
+        std::array::from_fn(|plane| {
+            self.planes[plane]
+                .as_ref()
+                .map_or(Self::DEFAULT[plane], |values| {
+                    sample_plane(values, indices, weights)
+                })
+        })
+    }
+}
+
+fn sample_plane(values: &[u16], indices: [usize; 4], weights: [f64; 4]) -> f64 {
+    let value: f64 = indices
+        .into_iter()
+        .zip(weights)
+        .map(|(index, weight)| f64::from(values[index]) * weight)
+        .sum();
+    value / 65535.0
+}
+
+fn footprint(width: usize, height: usize, [u, v]: Uv) -> ([usize; 4], [f64; 4]) {
+    let x = (u * width as f64 - 0.5).clamp(0.0, (width - 1) as f64);
+    let y = ((1.0 - v) * height as f64 - 0.5).clamp(0.0, (height - 1) as f64);
+    let left = x as usize;
+    let top = y as usize;
+    let right = (left + 1).min(width - 1);
+    let bottom = (top + 1).min(height - 1);
+    let tx = x - left as f64;
+    let ty = y - top as f64;
+    (
+        [
+            top * width + left,
+            top * width + right,
+            bottom * width + left,
+            bottom * width + right,
+        ],
+        [
+            (1.0 - tx) * (1.0 - ty),
+            tx * (1.0 - ty),
+            (1.0 - tx) * ty,
+            tx * ty,
+        ],
+    )
+}
+
+impl Image {
+    pub(in crate::sculpt) fn load(document: &Document, slot: &Texture) -> Result<Self, String> {
+        let bytes = document
+            .asset_png(&slot.asset)
+            .ok_or_else(|| format!("missing Sculpt texture asset {:?}", slot.asset))?;
+        Ok(Self {
+            width: slot.width as usize,
+            height: slot.height as usize,
+            rgba: decode_texture_png(bytes)?,
+        })
+    }
+
+    pub(in crate::sculpt) fn bilinear(&self, u: f64, v: f64) -> [f64; 4] {
+        self.bilinear_with(u, v, |value| f64::from(value) / 255.0)
+    }
+
+    fn bilinear_with(&self, u: f64, v: f64, transfer: impl Fn(u8) -> f64) -> [f64; 4] {
+        let (pixels, weights) = footprint(self.width, self.height, [u, v]);
+        let mut result = [0.0; 4];
+        for (pixel, weight) in pixels.into_iter().map(|index| index * 4).zip(weights) {
+            let alpha_weight = f64::from(self.rgba[pixel + 3]) / 255.0 * weight;
+            for (channel, result) in result[..3].iter_mut().enumerate() {
+                *result += transfer(self.rgba[pixel + channel]) * alpha_weight;
+            }
+            result[3] += alpha_weight;
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scalar_footprint_interpolates_in_uv_without_gamma_and_flips_rows() {
+        let tile = Slot {
+            tile: 1001,
+            color: None,
+            planes: [Some(vec![0, u16::MAX, u16::MAX, 0]), None],
+            width: 2,
+            height: 2,
+        };
+        assert_eq!(tile.scalars([0.25, 0.75]), [0.0, 0.0]);
+        assert_eq!(tile.scalars([0.25, 0.25]), [1.0, 0.0]);
+        assert_eq!(tile.scalars([0.375, 0.75]), [0.25, 0.0]);
+    }
+
+    #[test]
+    fn bilinear_texture_edges_filter_premultiplied_channels() {
+        let image = Image {
+            width: 2,
+            height: 1,
+            rgba: vec![255, 0, 0, 255, 0, 0, 255, 0],
+        };
+        assert_eq!(image.bilinear(0.5, 0.5), [0.5, 0.0, 0.0, 0.5]);
+        assert_eq!(image.bilinear(0.0, 0.0), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(image.bilinear(1.0, 1.0), [0.0; 4]);
+    }
+}

@@ -1,0 +1,2669 @@
+//! Editable vector documents with atomic changes and SVG export.
+
+use std::{collections::HashSet, fmt::Write};
+
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+mod animation_export;
+mod arrange;
+mod artboards;
+mod audio;
+mod boolean;
+mod bounded_output;
+mod bounds;
+mod color_tokens;
+pub use color_tokens::{
+    COLOR_EXPORT_MAX_BYTES, COLOR_IMPORT_MAX_BYTES, ColorFormat, MAX_COLOR_MODE_VALUES,
+    MAX_COLOR_MODES,
+};
+use color_tokens::{ColorMode, ColorToken, PaintField};
+mod docs;
+mod gradient;
+mod groups;
+pub use gradient::MAX_GRADIENT_STOPS;
+use gradient::{Gradient, SvgPaintIds};
+mod mov_import;
+pub use mov_import::MOV_IMPORT_MAX_BYTES;
+mod fcpxml;
+mod frame;
+mod interchange;
+mod onion;
+mod openraster;
+pub use onion::{ONION_MAX_NEIGHBORS, OnionOptions};
+mod otio;
+pub use interchange::INTERCHANGE_MAX_BYTES;
+pub use openraster::ORA_MAX_BYTES;
+use openraster::OpenRasterInfo;
+pub use otio::OTIO_MAX_BYTES;
+mod jpeg_render;
+mod path;
+mod png_render;
+mod presentation;
+mod project;
+mod prototype;
+use prototype::Interaction;
+pub use prototype::{
+    PROTOTYPE_HTML_MAX_BOARDS, PROTOTYPE_HTML_MAX_BYTES, PROTOTYPE_HTML_MAX_PIXELS,
+    PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_INTERACTIONS,
+};
+mod raster;
+pub use raster::MASK_FEATHER_MAX;
+mod sculpt;
+mod stroke_style;
+mod svg_import;
+pub use stroke_style::MAX_STROKE_DASHES;
+use stroke_style::StrokeStyle;
+mod timeline;
+mod typography;
+pub use animation_export::{
+    ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
+    GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS, LOTTIE_MAX_BYTES, LottieMode, MOV_MAX_BYTES,
+    MovAudioTrack, SPRITE_SHEET_MAX_PADDING, SPRITE_SHEET_MAX_ZIP_BYTES, SpriteSheet,
+    SpriteSheetExport, SpriteSheetOptions,
+};
+use arrange::Arrange;
+pub use artboards::Artboard;
+use artboards::BoardPatch;
+pub use audio::{
+    AIFF_IMPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB,
+    MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES, MidiDrums, MidiImport, MidiImportGroup,
+    MidiImportSummary, MidiOptions, MidiSplit, MidiSplitMode, MidiTiming, SEQUENCE_MAX_BARS,
+    SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES,
+    SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
+    SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, StemsGroup, StemsOptions,
+    WAV_IMPORT_MAX_BYTES, WavDepth,
+};
+use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
+use boolean::BooleanMode;
+pub use bounds::Bounds;
+pub use docs::{
+    DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS, GRID_MAX_COLUMNS,
+    GRID_MAX_DECIMALS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS, GRID_MAX_STYLED_CELLS,
+    GRID_MAX_TOTAL_INPUT_BYTES, MAX_DECK_TEXT_BYTES, MAX_SLIDE_FIELD_BYTES, MAX_SLIDE_TITLE_BYTES,
+    MAX_SLIDES, MergeFormat, OUTLINE_MAX_BYTES, PDF_MAX_BYTES, PPTX_IMPORT_MAX_BYTES,
+    PPTX_MAX_BYTES, SLIDE_GIF_MAX_SECONDS, SLIDE_GIF_MAX_WIDTH, SLIDE_GIF_MIN_SECONDS,
+    SLIDE_GIF_MIN_WIDTH, SLIDE_IMAGE_MAX_SCALE, SlideGifInfo, SlideGifOptions, SlideImageFormat,
+    SlidePaper, SlidePdfInfo, SlidePdfLayout, SlidePdfOptions, TXT_IMPORT_MAX_BYTES,
+    XLSX_IMPORT_MAX_BYTES,
+};
+use docs::{Docs, GridInput, Marks, ParagraphStyle, Run};
+use groups::{Group, Matrix};
+pub use jpeg_render::{JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES};
+use path::PathData;
+pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
+use presentation::Blend;
+pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
+pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
+use raster::{
+    Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, MaskOrigin, Raster, RepairStroke,
+    SampleMode, Stroke,
+};
+pub use raster::{
+    JPEG_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES,
+    SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
+};
+pub use sculpt::{
+    GLB_MAX_BYTES, GlbPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement, SCULPT_PNG_MAX_DIMENSION,
+    SCULPT_PNG_MAX_PIXELS, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION,
+    SCULPT_TEXTURE_MAX_LAYERS, SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE,
+    SculptRenderOptions, TexturePlacement, is_valid_sculpt_material_name,
+};
+use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
+pub use timeline::VideoAudioRange;
+use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
+pub use typography::FONT_IMPORT_MAX_BYTES;
+use typography::{
+    AddText, FontPool, FontRecord, LayoutValidation, SetText, TextOnPath, Typography,
+};
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "DocumentData")]
+pub struct Document {
+    width: f64,
+    height: f64,
+    layers: Vec<Layer>,
+    groups: Vec<Group>,
+    artboards: Option<Vec<Artboard>>,
+    interactions: Vec<Interaction>,
+    color_tokens: Vec<ColorToken>,
+    color_modes: Vec<ColorMode>,
+    active_color_mode: Option<String>,
+    openraster: Option<OpenRasterInfo>,
+    timeline: Option<Timeline>,
+    selection: Option<String>,
+    assets: Assets,
+    audio: Option<Audio>,
+    audio_assets: WavePool,
+    docs: Option<Docs>,
+    sculpt: Option<Sculpt>,
+    mesh_assets: MeshPool,
+    font_assets: FontPool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentData {
+    width: f64,
+    height: f64,
+    layers: Vec<Layer>,
+    #[serde(default)]
+    groups: Vec<Group>,
+    #[serde(default, deserialize_with = "present")]
+    artboards: Option<Vec<Artboard>>,
+    #[serde(default)]
+    interactions: Vec<Interaction>,
+    #[serde(default)]
+    color_tokens: Vec<ColorToken>,
+    #[serde(default)]
+    color_modes: Vec<ColorMode>,
+    #[serde(default, deserialize_with = "present")]
+    active_color_mode: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    openraster: Option<OpenRasterInfo>,
+    #[serde(default, deserialize_with = "present")]
+    timeline: Option<Timeline>,
+    selection: Option<String>,
+    #[serde(default)]
+    assets: Vec<AssetRecord>,
+    #[serde(default, deserialize_with = "present")]
+    audio: Option<Audio>,
+    #[serde(default)]
+    audio_assets: Vec<WaveRecord>,
+    #[serde(default, deserialize_with = "present")]
+    docs: Option<Docs>,
+    #[serde(default, deserialize_with = "present")]
+    sculpt: Option<Sculpt>,
+    #[serde(default)]
+    mesh_assets: Vec<MeshRecord>,
+    #[serde(default)]
+    font_assets: Vec<FontRecord>,
+}
+
+impl TryFrom<DocumentData> for Document {
+    type Error = String;
+
+    fn try_from(mut data: DocumentData) -> Result<Self, Self::Error> {
+        let assets = Assets::from_records(std::mem::take(&mut data.assets))?;
+        let audio_assets = WavePool::from_records(std::mem::take(&mut data.audio_assets))?;
+        let mesh_assets = MeshPool::from_records(std::mem::take(&mut data.mesh_assets))?;
+        let font_assets = FontPool::from_records(std::mem::take(&mut data.font_assets))?;
+        data.with_assets(
+            &assets,
+            &audio_assets,
+            &mesh_assets,
+            &font_assets,
+            &mut LayoutValidation::default(),
+        )
+    }
+}
+
+impl DocumentData {
+    fn with_assets(
+        self,
+        assets: &Assets,
+        audio_assets: &WavePool,
+        mesh_assets: &MeshPool,
+        font_assets: &FontPool,
+        typography: &mut LayoutValidation,
+    ) -> Result<Document, String> {
+        if !self.assets.is_empty()
+            || !self.audio_assets.is_empty()
+            || !self.mesh_assets.is_empty()
+            || !self.font_assets.is_empty()
+        {
+            return Err("project snapshots must use the shared asset stores".into());
+        }
+        let mut data = self;
+        let assets = assets.referenced_by(&data.layers, data.sculpt.as_ref())?;
+        let audio_assets = audio_assets.referenced_by(data.audio.as_ref())?;
+        let mesh_assets = mesh_assets.referenced_by(data.sculpt.as_ref())?;
+        mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
+        sculpt::texture::validate_composites(data.sculpt.as_ref(), &assets)?;
+        let font_assets = font_assets.referenced_by(&data.layers)?;
+        typography.validate(&mut data.layers, &font_assets)?;
+        let mut document = Document {
+            width: data.width,
+            height: data.height,
+            layers: data.layers,
+            groups: data.groups,
+            artboards: data.artboards,
+            interactions: data.interactions,
+            color_tokens: data.color_tokens,
+            color_modes: data.color_modes,
+            active_color_mode: data.active_color_mode.filter(|id| id != "base"),
+            openraster: data.openraster,
+            timeline: data.timeline,
+            selection: data.selection,
+            assets,
+            audio: data.audio,
+            audio_assets,
+            docs: data.docs,
+            sculpt: data.sculpt,
+            mesh_assets,
+            font_assets,
+        };
+        document.normalize_loaded_audio_links()?;
+        document.validate()?;
+        document.validate_frame_layout()?;
+        Ok(document)
+    }
+}
+
+#[derive(Serialize)]
+struct DocumentView<'a> {
+    #[serde(serialize_with = "serialize_dimension")]
+    width: f64,
+    #[serde(serialize_with = "serialize_dimension")]
+    height: f64,
+    layers: &'a [Layer],
+    #[serde(skip_serializing_if = "<[Group]>::is_empty")]
+    groups: &'a [Group],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artboards: Option<&'a [Artboard]>,
+    #[serde(skip_serializing_if = "<[Interaction]>::is_empty")]
+    interactions: &'a [Interaction],
+    #[serde(skip_serializing_if = "<[ColorToken]>::is_empty")]
+    color_tokens: &'a [ColorToken],
+    #[serde(skip_serializing_if = "<[ColorMode]>::is_empty")]
+    color_modes: &'a [ColorMode],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_color_mode: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    openraster: Option<&'a OpenRasterInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<Timeline>,
+    selection: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assets: Option<&'a Assets>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio: Option<&'a Audio>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_assets: Option<&'a WavePool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    docs: Option<&'a Docs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sculpt: Option<&'a Sculpt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mesh_assets: Option<&'a MeshPool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font_assets: Option<&'a FontPool>,
+}
+
+impl Serialize for Document {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.view(true).serialize(serializer)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Layer {
+    kind: Shape,
+    id: String,
+    #[serde(
+        default,
+        deserialize_with = "presentation::deserialize_name",
+        skip_serializing_if = "Option::is_none"
+    )]
+    name: Option<String>,
+    #[serde(default = "Blend::normal", skip_serializing_if = "Blend::is_normal")]
+    blend: Blend,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    fill: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    fill_token: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    stroke_token: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    gradient: Option<Gradient>,
+    #[serde(default)]
+    fill_rule: FillRule,
+    #[serde(default = "default_stroke")]
+    stroke: String,
+    #[serde(default = "default_stroke_width")]
+    stroke_width: f64,
+    #[serde(default, skip_serializing_if = "StrokeStyle::is_default")]
+    stroke_style: StrokeStyle,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    d: Option<PathData>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    view_width: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    view_height: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    raster: Option<Raster>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    typography: Option<Typography>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transform: Option<Matrix>,
+    opacity: f64,
+    visible: bool,
+    #[serde(default = "default_visibility", skip_serializing_if = "onion::enabled")]
+    onion: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    keep_area: bool,
+    locked: bool,
+    #[serde(skip)]
+    shape_cache: timeline::ShapeCache,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keyframes: Vec<Keyframe>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    span: Option<timeline::LayerSpan>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Shape {
+    Rectangle,
+    Ellipse,
+    Path,
+    Raster,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum FillRule {
+    #[default]
+    Nonzero,
+    Evenodd,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Change {
+    AddText(AddText),
+    SetText(SetText),
+    TextOnPath(TextOnPath),
+    OutlineText {
+        id: String,
+    },
+    Align(Arrange),
+    Distribute(Arrange),
+    Create {
+        kind: Shape,
+        id: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        #[serde(default, deserialize_with = "present")]
+        fill: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        gradient: Option<Gradient>,
+        #[serde(default)]
+        fill_rule: FillRule,
+        #[serde(default = "default_stroke")]
+        stroke: String,
+        #[serde(default = "default_stroke_width")]
+        stroke_width: f64,
+        #[serde(default, deserialize_with = "present")]
+        stroke_style: Option<StrokeStyle>,
+        #[serde(default, deserialize_with = "present")]
+        d: Option<PathData>,
+        #[serde(default = "default_opacity")]
+        opacity: f64,
+        #[serde(default = "default_visibility")]
+        visible: bool,
+        #[serde(default)]
+        locked: bool,
+    },
+    Move {
+        id: String,
+        x: f64,
+        y: f64,
+    },
+    MovePoint {
+        id: String,
+        segment: usize,
+        point: usize,
+        x: f64,
+        y: f64,
+    },
+    Set {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        blend: Option<Blend>,
+        #[serde(default, deserialize_with = "present")]
+        fill: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        gradient: Option<Gradient>,
+        #[serde(default, deserialize_with = "present")]
+        fill_rule: Option<FillRule>,
+        #[serde(default, deserialize_with = "present")]
+        stroke: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        stroke_width: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        stroke_style: Option<StrokeStyle>,
+        #[serde(default, deserialize_with = "present")]
+        d: Option<PathData>,
+        #[serde(default, deserialize_with = "present")]
+        opacity: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        visible: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        locked: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        width: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        height: Option<f64>,
+    },
+    Delete {
+        id: String,
+    },
+    Select {
+        id: String,
+    },
+    Duplicate {
+        id: String,
+        new_id: String,
+    },
+    Reorder {
+        id: String,
+        index: usize,
+    },
+    Group {
+        id: String,
+        members: Vec<String>,
+    },
+    SetFrame(frame::SetFrame),
+    SetFrameItem(frame::SetFrameItem),
+    ClearFrameItem {
+        id: String,
+    },
+    ClearFrame {
+        id: String,
+    },
+    Ungroup {
+        id: String,
+    },
+    Transform {
+        id: String,
+        matrix: Matrix,
+    },
+    Clip {
+        id: String,
+        mask: String,
+    },
+    Unclip {
+        id: String,
+    },
+    MoveClip {
+        id: String,
+        start: u32,
+    },
+    TrimClip {
+        id: String,
+        start: u32,
+        end: u32,
+    },
+    SetClip {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        gain_db: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        muted: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        locked: Option<bool>,
+    },
+    FadeClip {
+        id: String,
+        side: FadeSide,
+        length: u32,
+        #[serde(default)]
+        shape: FadeShape,
+    },
+    SplitClip {
+        id: String,
+        new_id: String,
+        at: u32,
+    },
+    RemoveClip {
+        id: String,
+    },
+    #[serde(skip)]
+    Sequence(audio::SequenceEdit),
+    AddSheet {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+    },
+    RenameSheet {
+        id: String,
+        name: String,
+    },
+    RemoveSheet {
+        id: String,
+    },
+    SetCell {
+        sheet: String,
+        cell: String,
+        input: String,
+    },
+    SetRange {
+        sheet: String,
+        start: String,
+        values: Vec<Vec<GridInput>>,
+    },
+    FormatRange(docs::FormatRange),
+    ClearRange {
+        sheet: String,
+        range: String,
+    },
+    AddParagraph {
+        id: String,
+        text: String,
+        #[serde(default)]
+        style: ParagraphStyle,
+        #[serde(default, deserialize_with = "present")]
+        after: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        runs: Option<Vec<Run>>,
+    },
+    SetParagraph {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        text: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        style: Option<ParagraphStyle>,
+        #[serde(default, deserialize_with = "present")]
+        runs: Option<Vec<Run>>,
+    },
+    FormatText {
+        id: String,
+        start: usize,
+        end: usize,
+        #[serde(default, deserialize_with = "present")]
+        bold: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        italic: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        underline: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        strike: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        clear: Option<bool>,
+    },
+    RemoveParagraph {
+        id: String,
+    },
+    MoveParagraph {
+        id: String,
+        index: usize,
+    },
+    AddSlide {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        after: Option<String>,
+        #[serde(flatten)]
+        patch: docs::SlidePatch,
+    },
+    SetSlide {
+        id: String,
+        #[serde(flatten)]
+        patch: docs::SlidePatch,
+    },
+    DuplicateSlide {
+        id: String,
+        new_id: String,
+    },
+    MoveSlide {
+        id: String,
+        index: usize,
+    },
+    RemoveSlide {
+        id: String,
+    },
+    ImportOutline(docs::OutlineImport),
+    SetSlideTheme {
+        theme: docs::SlideTheme,
+    },
+    SetMesh(MeshPatch),
+    RemoveMesh {},
+    CreateTexture(sculpt::texture::CreateTexture),
+    AddTextureLayer(sculpt::texture::AddTextureLayer),
+    SetTextureLayer(sculpt::texture::SetTextureLayer),
+    DuplicateTextureLayer(sculpt::texture::DuplicateTextureLayer),
+    RemoveTextureLayer {
+        material: String,
+        tile: u32,
+        layer: String,
+    },
+    FlattenTexture {
+        material: String,
+        tile: u32,
+    },
+    AddTextureMask(sculpt::texture::AddTextureMask),
+    SetTextureMask(sculpt::texture::SetTextureMask),
+    FillTextureChannel(sculpt::texture::FillTextureChannel),
+    PaintTextureChannel(raster::TextureChannelStroke),
+    RemoveTextureChannel {
+        material: String,
+        tile: u32,
+        layer: String,
+        channel: sculpt::texture::Channel,
+    },
+    PaintTextureMask(raster::TextureMaskStroke),
+    InvertTextureMask {
+        material: String,
+        tile: u32,
+        layer: String,
+    },
+    ClearTextureMask {
+        material: String,
+        tile: u32,
+        layer: String,
+    },
+    RemoveTextureMask {
+        material: String,
+        tile: u32,
+        layer: String,
+    },
+    PaintTexture(raster::TextureStroke),
+    RemoveTexture {
+        material: String,
+        tile: u32,
+    },
+    SetTimeline {
+        fps: f64,
+        frames: u32,
+    },
+    SetKey {
+        id: String,
+        frame: u32,
+        #[serde(default, deserialize_with = "present")]
+        x: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        y: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        opacity: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        rotation: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        scale_x: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        scale_y: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        anchor_x: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        anchor_y: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        shape: Option<timeline::ShapeKey>,
+        #[serde(default, deserialize_with = "present")]
+        easing: Option<Box<KeyEasing>>,
+    },
+    RemoveKey {
+        id: String,
+        frame: u32,
+        #[serde(default, deserialize_with = "present")]
+        property: Option<KeyProperty>,
+    },
+    SetMotionPath(timeline::MotionPathEdit),
+    ClearMotionPath {
+        id: String,
+        from: u32,
+    },
+    AddHint {
+        id: String,
+        frame: u32,
+        #[serde(default, deserialize_with = "present")]
+        start: Option<[f64; 2]>,
+        #[serde(default, deserialize_with = "present")]
+        end: Option<[f64; 2]>,
+    },
+    MoveHint {
+        id: String,
+        frame: u32,
+        hint: String,
+        side: timeline::HintSide,
+        x: f64,
+        y: f64,
+    },
+    RemoveHint {
+        id: String,
+        frame: u32,
+        hint: String,
+    },
+    ClearHints {
+        id: String,
+        frame: u32,
+    },
+    SetSpan {
+        id: String,
+        start: u32,
+        end: u32,
+    },
+    ClearSpan {
+        id: String,
+    },
+    MoveSpan {
+        id: String,
+        start: u32,
+    },
+    SetKeepArea {
+        id: String,
+        enabled: bool,
+    },
+    SetOnion {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        enabled: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        solo: Option<bool>,
+    },
+    SplitLayer {
+        id: String,
+        new_id: String,
+        frame: u32,
+    },
+    Link {
+        id: String,
+        clip: String,
+    },
+    Unlink {
+        id: String,
+    },
+    Slip {
+        id: String,
+        frames: i32,
+    },
+    Roll {
+        left: String,
+        right: String,
+        frames: i32,
+    },
+    Slide {
+        left: String,
+        id: String,
+        right: String,
+        frames: i32,
+    },
+    Ripple {
+        id: String,
+        edge: timeline::RippleEdge,
+        frames: i32,
+    },
+    Paint(Stroke),
+    Clone(CloneStroke),
+    Heal(CloneStroke),
+    Repair(RepairStroke),
+    AddRaster(BlankRaster),
+    AddMask {
+        id: String,
+        #[serde(default)]
+        from: MaskOrigin,
+    },
+    SetMask {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        enabled: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        density: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        feather: Option<f64>,
+    },
+    RemoveMask {
+        id: String,
+    },
+    ApplyMask {
+        id: String,
+    },
+    Adjust {
+        id: String,
+        adjustment: Adjustment,
+    },
+    Boolean {
+        id: String,
+        mode: BooleanMode,
+        members: [String; 2],
+    },
+    AddBoard {
+        id: String,
+        name: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    SetBoard {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        x: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        y: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        width: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        height: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        locked: Option<bool>,
+    },
+    FitBoard {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        target: Option<String>,
+    },
+    RemoveBoard {
+        id: String,
+    },
+    SetInteraction(Interaction),
+    ClearInteraction {
+        board: String,
+        id: String,
+    },
+    ReorderBoard {
+        id: String,
+        index: usize,
+    },
+    AddColor {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        value: String,
+    },
+    SetColor {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        value: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        mode: Option<String>,
+    },
+    AddColorMode {
+        id: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        from: Option<String>,
+    },
+    RenameColorMode {
+        id: String,
+        name: String,
+    },
+    RemoveColorMode {
+        id: String,
+    },
+    ImportColors {
+        json: String,
+        #[serde(default)]
+        update: bool,
+    },
+    UseColorMode {
+        id: String,
+    },
+    RemoveColor {
+        id: String,
+    },
+    BindColor {
+        id: String,
+        field: PaintField,
+        token: String,
+    },
+    UnbindColor {
+        id: String,
+        field: PaintField,
+    },
+}
+
+impl Change {
+    fn parse(value: &Value) -> Result<Self, serde_json::Error> {
+        if matches!(
+            value.get("op").and_then(Value::as_str),
+            Some(
+                "set_tempo"
+                    | "add_pattern"
+                    | "set_pattern"
+                    | "remove_pattern"
+                    | "add_note"
+                    | "set_note"
+                    | "remove_note"
+                    | "place_pattern"
+                    | "set_placement"
+                    | "remove_placement"
+            )
+        ) {
+            audio::SequenceEdit::deserialize(value).map(Self::Sequence)
+        } else {
+            Self::deserialize(value)
+        }
+    }
+
+    fn layer_or_group_id_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Create { id, .. }
+            | Self::SetText(SetText { id, .. })
+            | Self::TextOnPath(TextOnPath { id, .. })
+            | Self::OutlineText { id, .. }
+            | Self::Move { id, .. }
+            | Self::MovePoint { id, .. }
+            | Self::Set { id, .. }
+            | Self::Delete { id }
+            | Self::Select { id }
+            | Self::Duplicate { id, .. }
+            | Self::Reorder { id, .. }
+            | Self::Group { id, .. }
+            | Self::SetFrameItem(frame::SetFrameItem { id, .. })
+            | Self::ClearFrameItem { id }
+            | Self::Ungroup { id, .. }
+            | Self::Transform { id, .. }
+            | Self::Clip { id, .. }
+            | Self::Unclip { id, .. }
+            | Self::Paint(Stroke { id, .. })
+            | Self::Clone(CloneStroke { id, .. })
+            | Self::Heal(CloneStroke { id, .. })
+            | Self::Repair(RepairStroke { id, .. })
+            | Self::AddMask { id, .. }
+            | Self::SetMask { id, .. }
+            | Self::RemoveMask { id }
+            | Self::ApplyMask { id }
+            | Self::Adjust { id, .. }
+            | Self::SetKey { id, .. }
+            | Self::RemoveKey { id, .. }
+            | Self::SetMotionPath(timeline::MotionPathEdit { id, .. })
+            | Self::ClearMotionPath { id, .. }
+            | Self::AddHint { id, .. }
+            | Self::MoveHint { id, .. }
+            | Self::RemoveHint { id, .. }
+            | Self::ClearHints { id, .. }
+            | Self::SetSpan { id, .. }
+            | Self::ClearSpan { id }
+            | Self::MoveSpan { id, .. }
+            | Self::SplitLayer { id, .. }
+            | Self::SetKeepArea { id, .. }
+            | Self::SetOnion { id, .. }
+            | Self::Link { id, .. }
+            | Self::Unlink { id }
+            | Self::Slip { id, .. }
+            | Self::Slide { id, .. }
+            | Self::Ripple { id, .. }
+            | Self::SetInteraction(Interaction { id, .. })
+            | Self::ClearInteraction { id, .. }
+            | Self::BindColor { id, .. }
+            | Self::UnbindColor { id, .. } => Some(id),
+            Self::AddText(_)
+            | Self::AddRaster(_)
+            | Self::SetFrame(_)
+            | Self::ClearFrame { .. }
+            | Self::Align(_)
+            | Self::Distribute(_)
+            | Self::MoveClip { .. }
+            | Self::TrimClip { .. }
+            | Self::SetClip { .. }
+            | Self::FadeClip { .. }
+            | Self::SplitClip { .. }
+            | Self::RemoveClip { .. }
+            | Self::Sequence(_)
+            | Self::AddSheet { .. }
+            | Self::RenameSheet { .. }
+            | Self::RemoveSheet { .. }
+            | Self::SetCell { .. }
+            | Self::SetRange { .. }
+            | Self::ClearRange { .. }
+            | Self::FormatRange(_)
+            | Self::AddParagraph { .. }
+            | Self::SetParagraph { .. }
+            | Self::FormatText { .. }
+            | Self::RemoveParagraph { .. }
+            | Self::MoveParagraph { .. }
+            | Self::AddSlide { .. }
+            | Self::SetSlide { .. }
+            | Self::DuplicateSlide { .. }
+            | Self::MoveSlide { .. }
+            | Self::RemoveSlide { .. }
+            | Self::ImportOutline(..)
+            | Self::SetSlideTheme { .. }
+            | Self::SetMesh(..)
+            | Self::RemoveMesh {}
+            | Self::CreateTexture(_)
+            | Self::AddTextureLayer(_)
+            | Self::SetTextureLayer(_)
+            | Self::DuplicateTextureLayer(_)
+            | Self::RemoveTextureLayer { .. }
+            | Self::FlattenTexture { .. }
+            | Self::AddTextureMask(_)
+            | Self::SetTextureMask(_)
+            | Self::FillTextureChannel(_)
+            | Self::PaintTextureChannel(_)
+            | Self::RemoveTextureChannel { .. }
+            | Self::PaintTextureMask(_)
+            | Self::InvertTextureMask { .. }
+            | Self::ClearTextureMask { .. }
+            | Self::RemoveTextureMask { .. }
+            | Self::PaintTexture(_)
+            | Self::RemoveTexture { .. }
+            | Self::Roll { .. }
+            | Self::SetTimeline { .. }
+            | Self::Boolean { .. }
+            | Self::AddBoard { .. }
+            | Self::SetBoard { .. }
+            | Self::FitBoard { .. }
+            | Self::RemoveBoard { .. }
+            | Self::ReorderBoard { .. }
+            | Self::AddColor { .. }
+            | Self::SetColor { .. }
+            | Self::RemoveColor { .. }
+            | Self::AddColorMode { .. }
+            | Self::RenameColorMode { .. }
+            | Self::RemoveColorMode { .. }
+            | Self::ImportColors { .. }
+            | Self::UseColorMode { .. } => None,
+        }
+    }
+}
+
+fn default_fill() -> String {
+    "#000000".to_owned()
+}
+
+fn default_stroke() -> String {
+    "none".to_owned()
+}
+
+fn default_stroke_width() -> f64 {
+    1.0
+}
+
+fn default_opacity() -> f64 {
+    1.0
+}
+
+fn default_visibility() -> bool {
+    true
+}
+
+// An omitted patch field keeps its current value. A present field must contain
+// the same type accepted by the document schema.
+fn present<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+impl Document {
+    pub fn new(width: u32, height: u32) -> Result<Self, String> {
+        Self::new_sized(f64::from(width), f64::from(height))
+    }
+
+    /// Creates a document with positive viewport dimensions, including fractional pixels.
+    pub fn new_sized(width: f64, height: f64) -> Result<Self, String> {
+        Self::try_from(DocumentData {
+            width,
+            height,
+            layers: Vec::new(),
+            groups: Vec::new(),
+            artboards: None,
+            interactions: Vec::new(),
+            color_tokens: Vec::new(),
+            color_modes: Vec::new(),
+            active_color_mode: None,
+            openraster: None,
+            timeline: None,
+            selection: None,
+            assets: Vec::new(),
+            audio: None,
+            audio_assets: Vec::new(),
+            docs: None,
+            sculpt: None,
+            mesh_assets: Vec::new(),
+            font_assets: Vec::new(),
+        })
+    }
+
+    /// Applies changes in order and commits only if every change succeeds.
+    /// Edit IDs equal to `@selection` refer to the selection at the start of the batch.
+    pub fn edit(&mut self, changes: &[Value]) -> Result<(), String> {
+        *self = self.edited_changes(
+            changes
+                .iter()
+                .map(|change| Change::parse(change).map_err(|error| error.to_string())),
+        )?;
+        Ok(())
+    }
+
+    fn edited_changes(
+        &self,
+        changes: impl IntoIterator<Item = Result<Change, String>>,
+    ) -> Result<Self, String> {
+        let mut candidate = self.clone();
+        let mut processed_pixels = 0;
+        let mut text_work = 0;
+        let mut format_work = 0;
+        let mut frame_work = 0;
+        for (index, change) in changes.into_iter().enumerate() {
+            let result = change.and_then(|mut change| {
+                if let Some(id) = change.layer_or_group_id_mut()
+                    && id == "@selection"
+                {
+                    *id = self.resolve_selection(id)?.to_owned();
+                }
+                match &mut change {
+                    Change::Align(options) | Change::Distribute(options) => {
+                        options.resolve_selection(self)?
+                    }
+                    Change::Clone(CloneStroke {
+                        source_layer: Some(id),
+                        ..
+                    })
+                    | Change::Heal(CloneStroke {
+                        source_layer: Some(id),
+                        ..
+                    }) if id == "@selection" => {
+                        *id = self.resolve_selection(id)?.to_owned();
+                    }
+                    Change::Roll { left, right, .. } | Change::Slide { left, right, .. } => {
+                        if left == "@selection" {
+                            *left = self.resolve_selection(left)?.to_owned();
+                        }
+                        if right == "@selection" {
+                            *right = self.resolve_selection(right)?.to_owned();
+                        }
+                    }
+                    Change::Group { members, .. } => self.resolve_member_selections(members)?,
+                    Change::Boolean { members, .. } => self.resolve_member_selections(members)?,
+                    Change::FitBoard {
+                        target: Some(target),
+                        ..
+                    } if target == "@selection" => {
+                        *target = self.resolve_selection(target)?.to_owned();
+                    }
+                    Change::Clip { mask, .. } if mask == "@selection" => {
+                        *mask = self.resolve_selection(mask)?.to_owned();
+                    }
+                    _ => {}
+                }
+                let affects_frames = change.affects_frames();
+                let absolute_anchor = match &change {
+                    Change::SetFrameItem(args) => args.absolute_anchor(&candidate)?,
+                    _ => None,
+                };
+                candidate.apply(
+                    change,
+                    &mut processed_pixels,
+                    &mut text_work,
+                    &mut format_work,
+                )?;
+                candidate.validate_hierarchy()?;
+                let reflowed = affects_frames && candidate.reflow_frames(&mut frame_work)?;
+                let restored = if let Some(anchor) = absolute_anchor {
+                    anchor.restore(&mut candidate)?
+                } else {
+                    false
+                };
+                if reflowed || restored {
+                    candidate.validate_hierarchy()?;
+                }
+                Ok(())
+            });
+            result.map_err(|error| format!("change {}: {error}", index + 1))?;
+        }
+        candidate.validate_timeline()?;
+        candidate.validate_dash_work()?;
+        if let Some(docs) = &mut candidate.docs {
+            docs.validate()?;
+            docs.calculate_grid()?;
+        }
+        candidate.assets = candidate
+            .assets
+            .referenced_by(&candidate.layers, candidate.sculpt.as_ref())?;
+        candidate.audio_assets = candidate
+            .audio_assets
+            .referenced_by(candidate.audio.as_ref())?;
+        candidate.mesh_assets = candidate
+            .mesh_assets
+            .referenced_by(candidate.sculpt.as_ref())?;
+        candidate.validate_typography_budget()?;
+        candidate.font_assets = candidate.font_assets.referenced_by(&candidate.layers)?;
+        if !candidate.assets.within_limits() {
+            return Err("document exceeds the embedded PNG asset limit".into());
+        }
+        Ok(candidate)
+    }
+
+    fn resolve_member_selections(&self, members: &mut [String]) -> Result<(), String> {
+        for member in members
+            .iter_mut()
+            .filter(|member| member.as_str() == "@selection")
+        {
+            *member = self.resolve_selection(member)?.to_owned();
+        }
+        Ok(())
+    }
+
+    fn view(&self, include_assets: bool) -> DocumentView<'_> {
+        DocumentView {
+            width: self.width,
+            height: self.height,
+            layers: &self.layers,
+            groups: &self.groups,
+            artboards: self.artboards.as_deref(),
+            interactions: &self.interactions,
+            color_tokens: &self.color_tokens,
+            color_modes: &self.color_modes,
+            active_color_mode: self.active_color_mode.as_deref(),
+            openraster: self.openraster.as_ref(),
+            timeline: self.timeline,
+            selection: self.selection.as_deref(),
+            assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
+            audio: self.audio.as_ref(),
+            audio_assets: (include_assets && !self.audio_assets.is_empty())
+                .then_some(&self.audio_assets),
+            docs: self.docs.as_ref(),
+            sculpt: self.sculpt.as_ref(),
+            mesh_assets: (include_assets && !self.mesh_assets.is_empty())
+                .then_some(&self.mesh_assets),
+            font_assets: (include_assets && !self.font_assets.is_empty())
+                .then_some(&self.font_assets),
+        }
+    }
+
+    pub fn inspect(&self) -> Value {
+        let mut state =
+            serde_json::to_value(self.view(false)).expect("valid documents are JSON serializable");
+        if let Some(tiles) = self.sculpt.as_ref().and_then(Sculpt::material_tiles) {
+            state["sculpt"]["material_tiles"] =
+                serde_json::to_value(tiles).expect("Sculpt tiles are JSON serializable");
+        }
+        if let Some(sheets) = self.docs.as_ref().and_then(Docs::grid_inspection) {
+            state["docs"]["sheets"] = sheets;
+        }
+        for (index, layer) in self.layers.iter().enumerate() {
+            let segments = layer.shape_segments();
+            if !segments.is_empty() {
+                state["layers"][index]["shape_segments"] = serde_json::to_value(segments)
+                    .expect("shape tween segments are JSON serializable");
+            }
+            let paths = layer.motion_paths();
+            if !paths.is_empty() {
+                state["layers"][index]["motion_paths"] =
+                    serde_json::to_value(paths).expect("motion path samples are JSON serializable");
+            }
+            if let Some(mask) = layer
+                .raster
+                .as_ref()
+                .and_then(|raster| raster.mask.as_ref())
+            {
+                let info = &mut state["layers"][index]["raster"]["mask"];
+                info["feather"] = Value::from(mask.feather);
+                if let Some(asset) = self.inspected_feather_asset(mask) {
+                    info["feather_asset"] = Value::String(asset.to_owned());
+                }
+            }
+            state["layers"][index]["onion"] = Value::Bool(layer.onion);
+            state["layers"][index]["keep_area"] = Value::Bool(layer.keep_area);
+            if let Some(raster) = &layer.raster
+                && raster.sampled_frame.is_some()
+            {
+                state["layers"][index]["raster"]["frame_asset"] =
+                    Value::String(raster.display_asset().to_owned());
+            }
+            if layer.empty_path_text() {
+                state["layers"][index]["typography"]["empty"] = Value::Bool(true);
+            }
+        }
+        state
+    }
+
+    /// Returns anchors and handles in the layer's local path coordinates.
+    pub fn points(&self, id: &str) -> Result<Value, String> {
+        let index = self.layer_index(self.resolve_selection(id)?)?;
+        let layer = &self.layers[index];
+        let path = layer
+            .d
+            .as_ref()
+            .ok_or_else(|| format!("layer {:?} is not a path", layer.id))?;
+        Ok(path.points())
+    }
+
+    /// Exports the first artboard in document order.
+    pub fn svg(&self) -> Result<String, String> {
+        self.svg_viewport(None, None)
+    }
+
+    /// Exports the viewport with the supplied artboard ID.
+    pub fn svg_for_board(&self, id: &str) -> Result<String, String> {
+        self.svg_viewport(Some(id), None)
+    }
+
+    fn svg_viewport(
+        &self,
+        id: Option<&str>,
+        native_assets: Option<&mut raster::NativeRasterAssets>,
+    ) -> Result<String, String> {
+        self.validate()?;
+        let boards = self.artboards();
+        let board = match id {
+            None => &boards[0],
+            Some(id) => boards
+                .iter()
+                .find(|board| board.id == id)
+                .ok_or_else(|| format!("unknown artboard {id:?}"))?,
+        };
+        let Artboard {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } = board;
+        let mut output = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"{x} {y} {width} {height}\">\n",
+        );
+        let visible = self.svg_visible_nodes()?;
+        let paints = SvgPaintIds {
+            rasters: self.write_raster_defs(&mut output, &visible, native_assets)?,
+            gradients: self.write_gradient_defs(&mut output, &visible),
+        };
+        self.write_svg_layers(&mut output, &paints, &visible)?;
+        output.push_str("</svg>\n");
+        Ok(output)
+    }
+
+    fn apply(
+        &mut self,
+        change: Change,
+        processed_pixels: &mut u64,
+        text_work: &mut usize,
+        format_work: &mut usize,
+    ) -> Result<(), String> {
+        match change {
+            Change::AddText(args) => self.add_text(args, text_work)?,
+            Change::SetText(args) => self.set_text(args, text_work)?,
+            Change::TextOnPath(args) => self.text_on_path(args, text_work)?,
+            Change::OutlineText { id } => self.outline_text(&id)?,
+            Change::Create {
+                kind,
+                id,
+                x,
+                y,
+                width,
+                height,
+                fill,
+                gradient,
+                fill_rule,
+                stroke,
+                stroke_width,
+                stroke_style,
+                d,
+                opacity,
+                visible,
+                locked,
+            } => {
+                if matches!(kind, Shape::Raster) {
+                    return Err("create raster layers by importing or placing PNG".into());
+                }
+                let fill = match gradient.as_ref() {
+                    Some(gradient) => {
+                        if fill.is_some() {
+                            return Err("fill and gradient are mutually exclusive".into());
+                        }
+                        gradient.validate()?;
+                        gradient.stops()[0].color.clone()
+                    }
+                    None => fill.unwrap_or_else(default_fill),
+                };
+                self.append(Layer {
+                    kind,
+                    id,
+                    name: None,
+                    blend: Blend::Normal,
+                    x,
+                    y,
+                    width,
+                    height,
+                    fill,
+                    fill_token: None,
+                    stroke_token: None,
+                    gradient,
+                    fill_rule,
+                    stroke,
+                    stroke_width,
+                    stroke_style: stroke_style.unwrap_or_default(),
+                    d,
+                    view_width: matches!(kind, Shape::Path).then_some(width),
+                    view_height: matches!(kind, Shape::Path).then_some(height),
+                    transform: None,
+                    raster: None,
+                    typography: None,
+                    shape_cache: Default::default(),
+                    keyframes: Vec::new(),
+                    span: None,
+                    opacity,
+                    visible,
+                    onion: true,
+                    keep_area: false,
+                    locked,
+                })?;
+            }
+            Change::Move { id, x, y } => {
+                let index = self.unlocked_index(&id)?;
+                let layer = &mut self.layers[index];
+                layer.x = x;
+                layer.y = y;
+                layer.validate()?;
+            }
+            Change::MovePoint {
+                id,
+                segment,
+                point,
+                x,
+                y,
+            } => {
+                let index = self.unlocked_index(&id)?;
+                let layer = &mut self.layers[index];
+                if layer.typography.is_some() {
+                    return Err("outline editable text before moving its path points".into());
+                }
+                let path = layer
+                    .d
+                    .as_mut()
+                    .ok_or_else(|| format!("layer {:?} is not a path", layer.id))?;
+                path.move_point(segment, point, x, y)?;
+            }
+            Change::Set {
+                id,
+                name,
+                blend,
+                fill,
+                gradient,
+                fill_rule,
+                stroke,
+                stroke_width,
+                stroke_style,
+                d,
+                opacity,
+                visible,
+                locked,
+                width,
+                height,
+            } => {
+                if fill.is_some() && gradient.is_some() {
+                    return Err("fill and gradient are mutually exclusive".into());
+                }
+                if let Some(index) = self.groups.iter().position(|group| group.id == id) {
+                    if fill.is_some()
+                        || gradient.is_some()
+                        || fill_rule.is_some()
+                        || stroke.is_some()
+                        || stroke_width.is_some()
+                        || stroke_style.is_some()
+                        || d.is_some()
+                        || locked.is_some()
+                        || width.is_some()
+                        || height.is_some()
+                    {
+                        return Err(
+                            "group set only supports name, blend, opacity and visible".into()
+                        );
+                    }
+                    self.set_group_presentation(index, name, blend, opacity, visible)?;
+                    return Ok(());
+                }
+                let index = self.layer_index(&id)?;
+                let layer = &mut self.layers[index];
+                if matches!(layer.kind, Shape::Raster)
+                    && (fill.is_some()
+                        || gradient.is_some()
+                        || fill_rule.is_some()
+                        || stroke.is_some()
+                        || stroke_width.is_some()
+                        || stroke_style.is_some()
+                        || d.is_some())
+                {
+                    return Err("raster layers do not have vector paint or path data".into());
+                }
+                let modifies_layer = name.is_some()
+                    || blend.is_some()
+                    || fill.is_some()
+                    || gradient.is_some()
+                    || fill_rule.is_some()
+                    || stroke.is_some()
+                    || stroke_width.is_some()
+                    || stroke_style.is_some()
+                    || d.is_some()
+                    || opacity.is_some()
+                    || visible.is_some()
+                    || width.is_some()
+                    || height.is_some();
+                if modifies_layer {
+                    layer.require_unlocked()?;
+                }
+                if let Some(name) = name {
+                    layer.name = presentation::parse_name(&name)?;
+                }
+                if let Some(blend) = blend {
+                    layer.blend = blend;
+                }
+                if let Some(fill) = fill {
+                    layer.write_solid_paint(PaintField::Fill, fill);
+                    layer.gradient = None;
+                }
+                if let Some(gradient) = gradient {
+                    gradient.validate()?;
+                    layer.fill = gradient.stops()[0].color.clone();
+                    layer.gradient = Some(gradient);
+                    layer.fill_token = None;
+                }
+                if let Some(fill_rule) = fill_rule {
+                    layer.fill_rule = fill_rule;
+                }
+                if let Some(stroke) = stroke {
+                    layer.write_solid_paint(PaintField::Stroke, stroke);
+                }
+                if let Some(stroke_width) = stroke_width {
+                    layer.stroke_width = stroke_width;
+                }
+                if let Some(stroke_style) = stroke_style {
+                    layer.stroke_style = stroke_style;
+                }
+                if let Some(d) = d {
+                    if layer.typography.is_some() {
+                        return Err("outline editable text before replacing its path data".into());
+                    }
+                    layer.d = Some(d);
+                }
+                if let Some(opacity) = opacity {
+                    layer.opacity = opacity;
+                }
+                if let Some(visible) = visible {
+                    layer.visible = visible;
+                }
+                if let Some(locked) = locked {
+                    layer.locked = locked;
+                }
+                if let Some(width) = width {
+                    layer.width = width;
+                }
+                if let Some(height) = height {
+                    layer.height = height;
+                }
+                layer.validate()?;
+            }
+            Change::Delete { id } => {
+                self.require_root_layer(&id, "delete")?;
+                if self.has_linked_audio(&id) {
+                    return Err(format!("layer {id:?} has linked audio; unlink it first"));
+                }
+                let index = self.unlocked_index(&id)?;
+                self.layers.remove(index);
+                self.interactions.retain(|interaction| interaction.id != id);
+                if self.selection.as_deref() == Some(&id) {
+                    self.selection = None;
+                }
+            }
+            Change::Select { id } => {
+                self.layer_index(&id)?;
+                self.selection = Some(id);
+            }
+            Change::Duplicate { id, new_id } => {
+                self.require_root_layer(&id, "duplicate")?;
+                let index = self.unlocked_index(&id)?;
+                let mut layer = self.layers[index].clone();
+                layer.id = new_id;
+                self.append(layer)?;
+            }
+            Change::Reorder { id, index } => {
+                self.require_root_layer(&id, "reorder")?;
+                let current = self.unlocked_index(&id)?;
+                if index >= self.layers.len() {
+                    return Err(format!("layer index {index} is out of bounds"));
+                }
+                self.require_root_layer(&self.layers[index].id, "reorder into a group")?;
+                let layer = self.layers.remove(current);
+                self.layers.insert(index, layer);
+            }
+            Change::Group { id, members } => self.group(id, members)?,
+            Change::SetFrame(args) => self.set_frame(args)?,
+            Change::SetFrameItem(args) => self.set_frame_item(args)?,
+            Change::ClearFrameItem { id } => self.clear_frame_item(&id)?,
+            Change::ClearFrame { id } => self.clear_frame(&id)?,
+            Change::Ungroup { id } => self.ungroup(&id)?,
+            Change::Transform { id, matrix } => self.transform(&id, matrix)?,
+            Change::Align(options) => self.arrange(options, false)?,
+            Change::Distribute(options) => self.arrange(options, true)?,
+            Change::Clip { id, mask } => self.set_clip(&id, Some(mask))?,
+            Change::Unclip { id } => self.set_clip(&id, None)?,
+            Change::MoveClip { id, start } => self.move_clip(&id, start)?,
+            Change::TrimClip { id, start, end } => self.trim_clip(&id, start, end)?,
+            Change::SetClip {
+                id,
+                gain_db,
+                muted,
+                locked,
+            } => self.set_audio_clip(&id, gain_db, muted, locked)?,
+            Change::FadeClip {
+                id,
+                side,
+                length,
+                shape,
+            } => self.fade_clip(&id, side, length, shape)?,
+            Change::SplitClip { id, new_id, at } => self.split_clip(&id, new_id, at)?,
+            Change::RemoveClip { id } => self.remove_clip(&id)?,
+            Change::Sequence(edit) => self.edit_sequence(edit)?,
+            Change::AddSheet { id, name } => self.add_sheet(id, name)?,
+            Change::RenameSheet { id, name } => self.rename_sheet(&id, name)?,
+            Change::RemoveSheet { id } => self.remove_sheet(&id)?,
+            Change::SetCell { sheet, cell, input } => self.set_cell(&sheet, &cell, input)?,
+            Change::SetRange {
+                sheet,
+                start,
+                values,
+            } => self.set_range(&sheet, &start, values)?,
+            Change::FormatRange(edit) => self.format_range(edit, format_work)?,
+            Change::ClearRange { sheet, range } => self.clear_range(&sheet, &range)?,
+            Change::AddParagraph {
+                id,
+                text,
+                style,
+                after,
+                runs,
+            } => {
+                self.add_paragraph(id, text, style, after.as_deref(), runs.unwrap_or_default())?;
+            }
+            Change::SetParagraph {
+                id,
+                text,
+                style,
+                runs,
+            } => self.set_paragraph(&id, text, style, runs)?,
+            Change::FormatText {
+                id,
+                start,
+                end,
+                bold,
+                italic,
+                underline,
+                strike,
+                clear,
+            } => self.format_text(
+                &id,
+                start,
+                end,
+                Marks {
+                    bold,
+                    italic,
+                    underline,
+                    strike,
+                },
+                clear,
+            )?,
+            Change::RemoveParagraph { id } => self.remove_paragraph(&id)?,
+            Change::MoveParagraph { id, index } => self.move_paragraph(&id, index)?,
+            Change::AddSlide { id, after, patch } => self.add_slide(id, patch, after.as_deref())?,
+            Change::SetSlide { id, patch } => self.set_slide(&id, patch)?,
+            Change::DuplicateSlide { id, new_id } => self.duplicate_slide(&id, new_id)?,
+            Change::MoveSlide { id, index } => self.move_slide(&id, index)?,
+            Change::RemoveSlide { id } => self.remove_slide(&id)?,
+            Change::SetSlideTheme { theme } => self.set_slide_theme(theme),
+            Change::ImportOutline(import) => self.import_outline(import)?,
+
+            Change::SetMesh(patch) => self.set_mesh(patch)?,
+            Change::RemoveMesh {} => self.remove_mesh()?,
+            Change::CreateTexture(args) => self.create_texture(args, processed_pixels)?,
+            Change::AddTextureLayer(args) => self.add_texture_layer(args, processed_pixels)?,
+            Change::SetTextureLayer(args) => self.set_texture_layer(args, processed_pixels)?,
+            Change::DuplicateTextureLayer(args) => {
+                self.duplicate_texture_layer(args, processed_pixels)?
+            }
+            Change::RemoveTextureLayer {
+                material,
+                tile,
+                layer,
+            } => self.remove_texture_layer(&material, tile, &layer, processed_pixels)?,
+            Change::FlattenTexture { material, tile } => {
+                self.flatten_texture(&material, tile, processed_pixels)?
+            }
+            Change::AddTextureMask(args) => self.add_texture_mask(args, processed_pixels)?,
+            Change::SetTextureMask(args) => self.set_texture_mask(args, processed_pixels)?,
+            Change::FillTextureChannel(args) => {
+                self.fill_texture_channel(args, processed_pixels)?
+            }
+            Change::PaintTextureChannel(stroke) => {
+                self.paint_texture_channel(stroke, processed_pixels)?
+            }
+            Change::RemoveTextureChannel {
+                material,
+                tile,
+                layer,
+                channel,
+            } => self.remove_texture_channel(&material, tile, &layer, channel, processed_pixels)?,
+            Change::PaintTextureMask(stroke) => {
+                self.paint_texture_mask(stroke, processed_pixels)?
+            }
+            Change::InvertTextureMask {
+                material,
+                tile,
+                layer,
+            } => self.edit_texture_mask(
+                &material,
+                tile,
+                &layer,
+                sculpt::texture::MaskEdit::Invert,
+                processed_pixels,
+            )?,
+            Change::ClearTextureMask {
+                material,
+                tile,
+                layer,
+            } => self.edit_texture_mask(
+                &material,
+                tile,
+                &layer,
+                sculpt::texture::MaskEdit::Clear,
+                processed_pixels,
+            )?,
+            Change::RemoveTextureMask {
+                material,
+                tile,
+                layer,
+            } => self.edit_texture_mask(
+                &material,
+                tile,
+                &layer,
+                sculpt::texture::MaskEdit::Remove,
+                processed_pixels,
+            )?,
+            Change::PaintTexture(stroke) => self.paint_texture(stroke, processed_pixels)?,
+            Change::RemoveTexture { material, tile } => self.remove_texture(&material, tile)?,
+            Change::SetTimeline { fps, frames } => self.set_timeline(Timeline { fps, frames })?,
+            Change::SetKey {
+                id,
+                frame,
+                x,
+                y,
+                opacity,
+                rotation,
+                scale_x,
+                scale_y,
+                anchor_x,
+                anchor_y,
+                shape,
+                easing,
+            } => {
+                self.set_key(
+                    &id,
+                    Keyframe {
+                        frame,
+                        x,
+                        y,
+                        opacity,
+                        rotation,
+                        scale_x,
+                        scale_y,
+                        anchor_x,
+                        anchor_y,
+                        shape,
+                        hints: Vec::new(),
+                        motion_path: None,
+                        easing,
+                    },
+                )?;
+            }
+            Change::RemoveKey {
+                id,
+                frame,
+                property,
+            } => self.remove_key(&id, frame, property)?,
+            Change::SetMotionPath(edit) => self.set_motion_path(edit)?,
+            Change::ClearMotionPath { id, from } => self.clear_motion_path(&id, from)?,
+            Change::AddHint {
+                id,
+                frame,
+                start,
+                end,
+            } => self.edit_hints(&id, frame, timeline::HintEdit::Add { start, end })?,
+            Change::MoveHint {
+                id,
+                frame,
+                hint,
+                side,
+                x,
+                y,
+            } => self.edit_hints(
+                &id,
+                frame,
+                timeline::HintEdit::Move {
+                    hint,
+                    side,
+                    point: [x, y],
+                },
+            )?,
+            Change::RemoveHint { id, frame, hint } => {
+                self.edit_hints(&id, frame, timeline::HintEdit::Remove(hint))?
+            }
+            Change::ClearHints { id, frame } => {
+                self.edit_hints(&id, frame, timeline::HintEdit::Clear)?
+            }
+            Change::Boolean { id, mode, members } => self.combine(id, mode, members)?,
+            Change::Paint(stroke) => self.paint_raster(stroke, processed_pixels)?,
+            Change::Clone(stroke) => {
+                self.sample_raster(stroke, SampleMode::Clone, processed_pixels)?
+            }
+            Change::Heal(stroke) => {
+                self.sample_raster(stroke, SampleMode::Heal, processed_pixels)?
+            }
+            Change::Repair(stroke) => self.repair_raster(stroke, processed_pixels)?,
+            Change::AddMask { id, from } => self.add_raster_mask(&id, from, processed_pixels)?,
+            Change::SetMask {
+                id,
+                enabled,
+                density,
+                feather,
+            } => self.set_raster_mask(&id, enabled, density, feather)?,
+            Change::RemoveMask { id } => self.remove_raster_mask(&id)?,
+            Change::ApplyMask { id } => self.apply_raster_mask(&id, processed_pixels)?,
+            Change::AddRaster(options) => self.add_blank_raster(options, processed_pixels)?,
+            Change::Adjust { id, adjustment } => {
+                self.adjust_raster(&id, adjustment, processed_pixels)?
+            }
+            Change::SetSpan { id, start, end } => {
+                self.set_span(&id, timeline::LayerSpan { start, end })?
+            }
+            Change::ClearSpan { id } => self.clear_span(&id)?,
+            Change::MoveSpan { id, start } => self.move_span(&id, start)?,
+            Change::SetKeepArea { id, enabled } => self.set_keep_area(&id, enabled)?,
+            Change::SetOnion { id, enabled, solo } => self.set_onion(&id, enabled, solo)?,
+            Change::SplitLayer { id, new_id, frame } => self.split_layer(&id, new_id, frame)?,
+            Change::Link { id, clip } => self.link_audio(&id, &clip)?,
+            Change::Unlink { id } => self.unlink_audio(&id)?,
+            Change::Slip { .. }
+            | Change::Roll { .. }
+            | Change::Slide { .. }
+            | Change::Ripple { .. } => self.apply_cut(&change)?,
+            Change::AddBoard {
+                id,
+                name,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                self.add_board(Artboard {
+                    id,
+                    name,
+                    x,
+                    y,
+                    width,
+                    height,
+                    locked: false,
+                })?;
+            }
+            Change::SetBoard {
+                id,
+                name,
+                x,
+                y,
+                width,
+                height,
+                locked,
+            } => {
+                self.set_board(
+                    &id,
+                    BoardPatch {
+                        name,
+                        x,
+                        y,
+                        width,
+                        height,
+                        locked,
+                    },
+                )?;
+            }
+            Change::FitBoard { id, target } => self.fit_board(&id, target.as_deref())?,
+            Change::RemoveBoard { id } => self.remove_board(&id)?,
+            Change::SetInteraction(interaction) => self.set_interaction(interaction)?,
+            Change::ClearInteraction { board, id } => self.clear_interaction(&board, &id)?,
+            Change::ReorderBoard { id, index } => self.reorder_board(&id, index)?,
+            Change::AddColor { id, name, value } => self.add_color(id, name, value)?,
+            Change::SetColor {
+                id,
+                name,
+                value,
+                mode,
+            } => self.set_color(&id, name, value, mode)?,
+            Change::AddColorMode { id, name, from } => self.add_color_mode(id, name, from)?,
+            Change::RenameColorMode { id, name } => self.rename_color_mode(&id, name)?,
+            Change::RemoveColorMode { id } => self.remove_color_mode(&id)?,
+            Change::UseColorMode { id } => self.use_color_mode(&id)?,
+            Change::ImportColors { json, update } => self.import_colors(&json, update)?,
+            Change::RemoveColor { id } => self.remove_color(&id)?,
+            Change::BindColor { id, field, token } => self.bind_color(&id, field, token)?,
+            Change::UnbindColor { id, field } => self.unbind_color(&id, field)?,
+        }
+        Ok(())
+    }
+
+    fn resolve_selection<'a>(&'a self, id: &'a str) -> Result<&'a str, String> {
+        if id == "@selection" {
+            return self
+                .selection
+                .as_deref()
+                .ok_or_else(|| "no layer selected".into());
+        }
+        Ok(id)
+    }
+
+    fn layer_index(&self, id: &str) -> Result<usize, String> {
+        self.layers
+            .iter()
+            .position(|layer| layer.id == id)
+            .ok_or_else(|| format!("unknown layer {id:?}"))
+    }
+
+    fn unlocked_index(&self, id: &str) -> Result<usize, String> {
+        let index = self.layer_index(id)?;
+        self.layers[index].require_unlocked()?;
+        Ok(index)
+    }
+
+    fn append(&mut self, layer: Layer) -> Result<(), String> {
+        layer.validate()?;
+        if self.layers.iter().any(|existing| existing.id == layer.id)
+            || self.groups.iter().any(|group| group.id == layer.id)
+        {
+            return Err(format!("duplicate layer ID {:?}", layer.id));
+        }
+        self.layers.push(layer);
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if !valid_dimension(self.width) || !valid_dimension(self.height) {
+            return Err(format!(
+                "document dimensions must be between 1 and {}",
+                u32::MAX
+            ));
+        }
+        let mut ids = HashSet::new();
+        for layer in &self.layers {
+            layer.validate()?;
+            if !ids.insert(layer.id.as_str()) {
+                return Err(format!("duplicate layer ID {:?}", layer.id));
+            }
+        }
+        if let Some(selection) = &self.selection
+            && !ids.contains(selection.as_str())
+        {
+            return Err(format!("selection refers to unknown layer {selection:?}"));
+        }
+        self.validate_dash_work()?;
+        self.validate_artboards()?;
+        self.validate_interactions(&ids)?;
+        self.validate_color_tokens()?;
+        if let Some(info) = &self.openraster {
+            info.validate()?;
+        }
+        self.validate_timeline()?;
+        if let Some(audio) = &self.audio {
+            audio.validate()?;
+        }
+        if let Some(docs) = &self.docs {
+            docs.validate()?;
+        }
+        self.audio_assets.referenced_by(self.audio.as_ref())?;
+        self.mesh_assets.referenced_by(self.sculpt.as_ref())?;
+        self.validate_typography_budget()?;
+        self.font_assets.referenced_by(&self.layers)?;
+        self.assets
+            .referenced_by(&self.layers, self.sculpt.as_ref())?;
+        if !self.assets.within_limits() {
+            return Err("document exceeds the embedded PNG asset limit".into());
+        }
+        self.validate_hierarchy()
+    }
+}
+
+fn valid_dimension(value: f64) -> bool {
+    (1.0..=f64::from(u32::MAX)).contains(&value)
+}
+
+fn serialize_dimension<S: serde::Serializer>(
+    value: &f64,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if valid_dimension(*value) && value.fract() == 0.0 {
+        serializer.serialize_u32(*value as u32)
+    } else {
+        serializer.serialize_f64(*value)
+    }
+}
+
+fn valid_hex_paint(paint: &str) -> bool {
+    paint.strip_prefix('#').is_some_and(|hex| {
+        matches!(hex.len(), 3 | 6) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+fn valid_layer_id(id: &str) -> bool {
+    let mut chars = id.bytes();
+    chars
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && chars.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+impl Layer {
+    fn require_unlocked(&self) -> Result<(), String> {
+        if self.locked {
+            return Err(format!("layer {:?} is locked", self.id));
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        // These character sets make IDs and paint safe to embed in SVG attributes.
+        if !valid_layer_id(&self.id) {
+            return Err(format!("invalid layer ID {:?}", self.id));
+        }
+        if let Some(name) = &self.name {
+            presentation::validate_name(name)?;
+        }
+        if self.blend.is_pass_through() {
+            return Err(format!(
+                "layer {:?} cannot use pass-through blend mode",
+                self.id
+            ));
+        }
+        if matches!(self.kind, Shape::Raster)
+            && (self.fill_token.is_some() || self.stroke_token.is_some())
+        {
+            return Err("raster layers cannot bind color tokens".into());
+        }
+        if self.gradient.is_some() && self.fill_token.is_some() {
+            return Err("gradient fills cannot bind color tokens".into());
+        }
+        if let Some(gradient) = &self.gradient {
+            if matches!(self.kind, Shape::Raster) {
+                return Err("raster layers cannot have gradient fills".into());
+            }
+            gradient.validate()?;
+            if self.fill != gradient.stops()[0].color {
+                return Err("layer fill must match the gradient's first stop color".into());
+            }
+        }
+        for (property, paint) in [("fill", &self.fill), ("stroke", &self.stroke)] {
+            if paint != "none" && !valid_hex_paint(paint) {
+                return Err(format!(
+                    "layer {:?} {property} must be #RGB, #RRGGBB or none",
+                    self.id
+                ));
+            }
+        }
+        self.stroke_style.validate()?;
+        if !self.stroke_width.is_finite() || self.stroke_width <= 0.0 {
+            return Err(format!(
+                "layer {:?} requires a positive finite stroke width",
+                self.id
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.opacity) {
+            return Err(format!(
+                "layer {:?} opacity must be between 0 and 1",
+                self.id
+            ));
+        }
+        let valid_axis = |position: f64, size: f64| {
+            position.is_finite() && size.is_finite() && size > 0.0 && (position + size).is_finite()
+        };
+        if !valid_axis(self.x, self.width) || !valid_axis(self.y, self.height) {
+            return Err(format!(
+                "layer {:?} requires finite bounds and positive dimensions",
+                self.id
+            ));
+        }
+        if matches!(self.kind, Shape::Ellipse)
+            && (self.width / 2.0 == 0.0 || self.height / 2.0 == 0.0)
+        {
+            return Err(format!(
+                "layer {:?} requires positive ellipse radii",
+                self.id
+            ));
+        }
+        if let Some(raster) = &self.raster {
+            if !matches!(self.kind, Shape::Raster) {
+                return Err(format!(
+                    "vector layer {:?} cannot contain raster metadata",
+                    self.id
+                ));
+            }
+            if self.x + self.width <= self.x || self.y + self.height <= self.y {
+                return Err(format!(
+                    "raster layer {:?} exceeds the coordinate precision",
+                    self.id
+                ));
+            }
+            raster.validate()?;
+        }
+        match self.kind {
+            Shape::Path => {
+                if self.d.is_none() {
+                    return Err(format!("path layer {:?} requires d", self.id));
+                }
+                let valid_view = |view: Option<f64>, size: f64| {
+                    view.is_some_and(|view| {
+                        let scale = size / view;
+                        view.is_finite() && view > 0.0 && scale.is_finite() && scale > 0.0
+                    })
+                };
+                if !valid_view(self.view_width, self.width)
+                    || !valid_view(self.view_height, self.height)
+                {
+                    return Err(format!(
+                        "path layer {:?} requires finite positive view dimensions and scale",
+                        self.id
+                    ));
+                }
+            }
+            Shape::Rectangle | Shape::Ellipse | Shape::Raster => {
+                if self.d.is_some() || self.view_width.is_some() || self.view_height.is_some() {
+                    return Err(format!(
+                        "layer {:?} has path fields but is not a path",
+                        self.id
+                    ));
+                }
+                if matches!(self.kind, Shape::Raster)
+                    && (self.raster.is_none()
+                        || self.fill != "none"
+                        || self.stroke != "none"
+                        || !matches!(self.fill_rule, FillRule::Nonzero)
+                        || self.stroke_width != 1.0
+                        || !self.stroke_style.is_default())
+                {
+                    return Err(format!(
+                        "raster layer {:?} requires image metadata without vector paint",
+                        self.id
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn write_svg(&self, output: &mut String, clip: bool, paints: &SvgPaintIds) {
+        if matches!(self.kind, Shape::Raster) {
+            self.write_raster_svg(output, &paints.rasters);
+            return;
+        }
+        let geometry = match self.kind {
+            Shape::Rectangle => format!(
+                "rect id=\"{}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
+                self.id, self.x, self.y, self.width, self.height
+            ),
+            Shape::Ellipse => {
+                let rx = self.width / 2.0;
+                let ry = self.height / 2.0;
+                format!(
+                    "ellipse id=\"{}\" cx=\"{}\" cy=\"{}\" rx=\"{rx}\" ry=\"{ry}\"",
+                    self.id,
+                    self.x + rx,
+                    self.y + ry
+                )
+            }
+            Shape::Path => {
+                let d = self.d.as_ref().expect("validated path data").as_str();
+                format!("path id=\"{}\" d=\"{d}\"", self.id)
+            }
+            Shape::Raster => unreachable!(),
+        };
+        write!(output, "  <{geometry}").expect("writing to a String is infallible");
+        let path = matches!(self.kind, Shape::Path);
+        if self.transform.is_some() || path {
+            output.push_str(" transform=\"");
+            if let Some(matrix) = self.transform {
+                matrix.write_svg(output);
+                if path {
+                    output.push(' ');
+                }
+            }
+            if path {
+                let scale_x = self.width / self.view_width.expect("validated view width");
+                let scale_y = self.height / self.view_height.expect("validated view height");
+                write!(
+                    output,
+                    "translate({} {}) scale({scale_x} {scale_y})",
+                    self.x, self.y
+                )
+                .expect("writing to a String is infallible");
+            }
+            output.push('"');
+        }
+        presentation::write_name(self.name.as_deref(), output);
+        if clip {
+            self.blend.write_mask_metadata(output);
+            if matches!(self.fill_rule, FillRule::Evenodd) {
+                output.push_str(" clip-rule=\"evenodd\"");
+            }
+            output.push_str("/>\n");
+            return;
+        }
+        self.blend.write_layer(output);
+        self.write_svg_fill(output, &paints.gradients);
+        write!(output, " opacity=\"{}\"", self.opacity).expect("writing to a String is infallible");
+        if matches!(self.fill_rule, FillRule::Evenodd) {
+            output.push_str(" fill-rule=\"evenodd\"");
+        }
+        if self.stroke != "none" {
+            write!(
+                output,
+                " stroke=\"{}\" stroke-width=\"{}\"",
+                self.stroke, self.stroke_width
+            )
+            .expect("writing to a String is infallible");
+            self.stroke_style.write_svg(output);
+        }
+        writeln!(output, "/>").expect("writing to a String is infallible");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ellipse(id: &str) -> Value {
+        json!({
+            "op": "create", "kind": "ellipse", "id": id,
+            "x": 20, "y": 28, "width": 40, "height": 24, "fill": "#ff6535"
+        })
+    }
+
+    #[test]
+    fn edits_round_trip_and_paint_in_layer_order() {
+        let mut document = Document::new(128, 96).unwrap();
+        document
+            .edit(&[
+                ellipse("dot"),
+                json!({
+                    "op": "create", "kind": "rectangle", "id": "box",
+                    "x": -1.5, "y": 12, "width": 90, "height": 60
+                }),
+                json!({"op": "duplicate", "id": "dot", "new_id": "hidden"}),
+                json!({"op": "set", "id": "hidden", "visible": false}),
+                json!({"op": "move", "id": "dot", "x": 10, "y": 20}),
+                json!({"op": "set", "id": "dot", "width": 20, "height": 18, "opacity": 0.5}),
+                json!({"op": "reorder", "id": "box", "index": 0}),
+                json!({"op": "select", "id": "dot"}),
+            ])
+            .unwrap();
+        let state = document.inspect();
+        assert_eq!(state["selection"], "dot");
+        assert_eq!(state["layers"][0]["fill"], "#000000");
+        assert_eq!(state["layers"][0]["opacity"], 1.0);
+        assert_eq!(state["layers"][0]["visible"], true);
+        assert_eq!(state["layers"][0]["locked"], false);
+        let restored: Document = serde_json::from_value(state.clone()).unwrap();
+        assert_eq!(restored.inspect(), state);
+        let svg = restored.svg().unwrap();
+        assert!(svg.contains("viewBox=\"0 0 128 96\""));
+        assert!(svg.contains("<rect id=\"box\" x=\"-1.5\" y=\"12\""));
+        assert!(svg.contains(
+            "<ellipse id=\"dot\" cx=\"20\" cy=\"29\" rx=\"10\" ry=\"9\" fill=\"#ff6535\" opacity=\"0.5\"/>"
+        ));
+        assert!(svg.find("id=\"box\"").unwrap() < svg.find("id=\"dot\"").unwrap());
+        assert!(!svg.contains("hidden"));
+    }
+
+    #[test]
+    fn schema_and_invalid_geometry_roll_back_entire_batches() {
+        let mut document = Document::new(10, 10).unwrap();
+        document.edit(&[ellipse("dot")]).unwrap();
+        let before = document.inspect();
+        for rejected in [
+            ellipse("dot"),
+            ellipse("dot\" onclick=\"alert(1)"),
+            json!({"op": "move", "id": "dot", "x": 3, "y": 5, "fill": "#eee"}),
+            json!({"op": "set", "id": "dot", "width": 0}),
+            json!({"op": "set", "id": "dot", "opacity": 1.1}),
+            json!({"op": "set", "id": "dot", "visible": null}),
+            json!({"op": "set", "id": "dot", "fill": "url(https://example.invalid/color)"}),
+            json!({"op": "reorder", "id": "dot", "index": 2}),
+        ] {
+            assert!(document.edit(&[ellipse("extra"), rejected]).is_err());
+            assert_eq!(document.inspect(), before);
+        }
+    }
+
+    #[test]
+    fn locks_protect_layers_and_deleting_selected_layer_clears_selection() {
+        let mut document = Document::new(10, 10).unwrap();
+        document
+            .edit(&[
+                ellipse("dot"),
+                json!({"op": "set", "id": "dot", "locked": true}),
+                json!({"op": "select", "id": "dot"}),
+            ])
+            .unwrap();
+        for rejected in [
+            json!({"op": "move", "id": "dot", "x": 0, "y": 0}),
+            json!({"op": "duplicate", "id": "dot", "new_id": "copy"}),
+            json!({"op": "set", "id": "dot", "locked": false, "fill": "#fff"}),
+            json!({"op": "delete", "id": "dot"}),
+            json!({"op": "reorder", "id": "dot", "index": 0}),
+        ] {
+            assert!(document.edit(&[rejected]).is_err());
+        }
+        document
+            .edit(&[
+                json!({"op": "set", "id": "dot", "locked": false}),
+                json!({"op": "delete", "id": "dot"}),
+            ])
+            .unwrap();
+        assert_eq!(document.inspect()["selection"], Value::Null);
+        assert_eq!(document.inspect()["layers"], json!([]));
+    }
+
+    fn path(d: &str) -> Value {
+        json!({
+            "op": "create", "kind": "path", "id": "curve",
+            "x": 10, "y": 14, "width": 40, "height": 20, "d": d,
+            "fill": "none", "stroke": "#356", "stroke_width": 2.5
+        })
+    }
+
+    #[test]
+    fn path_data_and_view_dimensions_survive_resize_and_reopen() {
+        let original = "M0,0 L4 8 Q12 2 20 16 C24 18 32 2 40 0 Z";
+        let mut document = Document::new(100, 100).unwrap();
+        document.edit(&[path(original)]).unwrap();
+
+        let replacement = "M.5-2e-1 L+5 10 C20 20,30 10,40 20";
+        document
+            .edit(&[
+                json!({"op":"set", "id":"curve", "width":80, "height":10, "d":replacement}),
+                json!({"op":"move", "id":"curve", "x":6, "y":9}),
+                json!({"op":"duplicate", "id":"curve", "new_id":"copy"}),
+            ])
+            .unwrap();
+        let state = document.inspect();
+        let layer = &state["layers"][0];
+        assert_eq!(layer["d"], replacement);
+        assert_eq!(layer["view_width"], 40.0);
+        assert_eq!(layer["view_height"], 20.0);
+        let restored: Document = serde_json::from_value(state.clone()).unwrap();
+        assert_eq!(restored.inspect(), state);
+        let svg = restored.svg().unwrap();
+        assert_eq!(
+            svg.matches("transform=\"translate(6 9) scale(2 0.5)\"")
+                .count(),
+            2
+        );
+        assert!(svg.contains(&format!("d=\"{replacement}\"")));
+        assert!(svg.contains("fill=\"none\" opacity=\"1\" stroke=\"#356\" stroke-width=\"2.5\""));
+    }
+
+    #[test]
+    fn path_points_are_local_and_keep_command_indices() {
+        let mut document = Document::new(100, 100).unwrap();
+        document
+            .edit(&[
+                path("M0 0 Q1-2-3-4 Z M2,3 C4 5,6 7,8 9"),
+                json!({"op":"select", "id":"curve"}),
+            ])
+            .unwrap();
+        document
+            .edit(&[
+                json!({"op":"move_point","id":"@selection","segment":1,"point":0,"x":11,"y":12}),
+                json!({"op":"move_point","id":"curve","segment":4,"point":2,"x":-4,"y":1.5}),
+                json!({"op":"set","id":"curve","width":80}),
+            ])
+            .unwrap();
+
+        let points = document.points("@selection").unwrap();
+        assert_eq!(
+            points,
+            json!([
+                {"segment":0,"point":0,"command":"M","role":"anchor","x":0.0,"y":0.0},
+                {"segment":1,"point":0,"command":"Q","role":"control","x":11.0,"y":12.0},
+                {"segment":1,"point":1,"command":"Q","role":"anchor","x":-3.0,"y":-4.0},
+                {"segment":3,"point":0,"command":"M","role":"anchor","x":2.0,"y":3.0},
+                {"segment":4,"point":0,"command":"C","role":"control","x":4.0,"y":5.0},
+                {"segment":4,"point":1,"command":"C","role":"control","x":6.0,"y":7.0},
+                {"segment":4,"point":2,"command":"C","role":"anchor","x":-4.0,"y":1.5},
+            ])
+        );
+        assert!(
+            document
+                .svg()
+                .unwrap()
+                .contains("d=\"M0 0 Q11 12 -3-4 Z M2,3 C4 5,6 7,-4 1.5\"")
+        );
+        let reopened: Document = serde_json::from_value(document.inspect()).unwrap();
+        assert_eq!(reopened.points("curve").unwrap(), points);
+    }
+
+    #[test]
+    fn batch_aliases_target_the_initial_selection() {
+        let mut document = Document::new(100, 100).unwrap();
+        document
+            .edit(&[
+                path("M0 0 L1 1"),
+                json!({"op":"duplicate","id":"curve","new_id":"other"}),
+            ])
+            .unwrap();
+
+        let before = document.inspect();
+        assert!(
+            document
+                .edit(&[
+                    json!({"op":"select","id":"curve"}),
+                    json!({"op":"move_point","id":"@selection","segment":1,"point":0,"x":5,"y":7}),
+                ])
+                .is_err()
+        );
+        assert_eq!(document.inspect(), before);
+
+        document
+            .edit(&[json!({"op":"select","id":"curve"})])
+            .unwrap();
+        document
+            .edit(&[
+                json!({"op":"select","id":"other"}),
+                json!({"op":"move_point","id":"@selection","segment":1,"point":0,"x":5,"y":7}),
+                json!({"op":"set","id":"@selection","fill":"#eee"}),
+            ])
+            .unwrap();
+
+        let state = document.inspect();
+        assert_eq!(state["selection"], "other");
+        assert_eq!(document.points("curve").unwrap()[1]["x"], 5.0);
+        assert_eq!(document.points("@selection").unwrap()[1]["x"], 1.0);
+        assert_eq!(state["layers"][0]["fill"], "#eee");
+        assert_eq!(state["layers"][1]["fill"], "none");
+    }
+
+    #[test]
+    fn rejects_invalid_point_changes_without_affecting_the_batch() {
+        let mut document = Document::new(100, 100).unwrap();
+        document
+            .edit(&[
+                ellipse("dot"),
+                path("M0 0 L1 1 Z"),
+                json!({"op":"duplicate","id":"curve","new_id":"locked"}),
+                json!({"op":"set","id":"locked","locked":true}),
+            ])
+            .unwrap();
+        let before = document.inspect();
+        assert!(document.points("@selection").is_err());
+        assert!(document.points("dot").is_err());
+        assert!(document.points("missing").is_err());
+        assert!(document.points("locked").is_ok());
+        for rejected in [
+            json!({"op":"move_point","id":"@selection","segment":0,"point":0,"x":5,"y":7}),
+            json!({"op":"move_point","id":"dot","segment":0,"point":0,"x":5,"y":7}),
+            json!({"op":"move_point","id":"locked","segment":0,"point":0,"x":5,"y":7}),
+            json!({"op":"move_point","id":"curve","segment":5,"point":0,"x":5,"y":7}),
+            json!({"op":"move_point","id":"curve","segment":2,"point":0,"x":5,"y":7}),
+            json!({"op":"move_point","id":"curve","segment":1,"point":1,"x":5,"y":7}),
+            json!({"op":"move_point","id":"curve","segment":0,"point":-1,"x":5,"y":7}),
+            json!({"op":"move_point","id":"curve","segment":0,"point":0,"x":null,"y":7}),
+        ] {
+            assert!(
+                document
+                    .edit(&[
+                        json!({"op":"move_point","id":"curve","segment":1,"point":0,"x":2,"y":3}),
+                        rejected,
+                    ])
+                    .is_err()
+            );
+            assert_eq!(document.inspect(), before);
+        }
+    }
+
+    #[test]
+    fn malformed_paths_and_strokes_are_rejected_atomically() {
+        let mut document = Document::new(100, 100).unwrap();
+        document.edit(&[ellipse("dot"), path("M0 0 L1 1")]).unwrap();
+        let before = document.inspect();
+        for malformed in [
+            "",
+            "M0 0 Z",
+            "Q0 0 1 1",
+            "M0 0 l1 1",
+            "M0 0 A1 1 0 0 0 2 2",
+            "M0 0 L1 1 2 2",
+            "M0 0 L1",
+            "M0 0 L1,,1",
+            "M0 0 L,1 1",
+            "M0 0 L1 1,",
+            "M0 0,L1 1",
+            "M0 0 L1e309 2",
+            "M0 0 L1e- 2",
+            "M0 0 L1 NaN",
+            "M0 0 L1 1\" onload=\"x",
+            "M0 0 L1\u{b}1",
+        ] {
+            let rejected = json!({"op":"set", "id":"curve", "d":malformed});
+            assert!(
+                document.edit(&[ellipse("extra"), rejected]).is_err(),
+                "{malformed:?}"
+            );
+            assert_eq!(document.inspect(), before);
+        }
+
+        let mut missing_data = path("M0 0 L1 1");
+        missing_data.as_object_mut().unwrap().remove("d");
+        missing_data["id"] = json!("other");
+        let mut data_on_ellipse = ellipse("extra");
+        data_on_ellipse["d"] = json!("M0 0 L1 1");
+        for rejected in [
+            missing_data,
+            data_on_ellipse,
+            json!({"op":"set", "id":"curve", "d":null}),
+            json!({"op":"set", "id":"dot", "d":"M0 0 L1 1"}),
+            json!({"op":"set", "id":"curve", "view_width":1}),
+            json!({"op":"set", "id":"dot", "stroke_width":0}),
+            json!({"op":"set", "id":"dot", "stroke":"url(#paint)"}),
+        ] {
+            assert!(document.edit(&[rejected]).is_err());
+            assert_eq!(document.inspect(), before);
+        }
+
+        for (field, value) in [
+            ("d", json!("M0 0 Oops")),
+            ("view_width", json!(0.0)),
+            ("view_height", Value::Null),
+        ] {
+            let mut invalid = before.clone();
+            invalid["layers"][1][field] = value;
+            assert!(serde_json::from_value::<Document>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_layers_reopen_and_support_stroke_edits() {
+        let legacy = json!({
+            "width":100, "height":100, "selection":null,
+            "layers":[{
+                "kind":"rectangle", "id":"frame", "x":0, "y":0, "width":20, "height":20,
+                "fill":"#123", "opacity":1, "visible":true, "locked":false
+            }]
+        });
+        let mut document: Document = serde_json::from_value(legacy).unwrap();
+        assert_eq!(document.inspect()["layers"][0]["stroke"], "none");
+        assert_eq!(document.inspect()["layers"][0]["stroke_width"], 1.0);
+        assert!(!document.svg().unwrap().contains("stroke="));
+
+        document
+            .edit(&[
+                ellipse("dot"),
+                json!({"op":"set", "id":"frame", "fill":"none", "stroke":"#abc"}),
+                json!({"op":"set", "id":"dot", "stroke":"#102030", "stroke_width":0.25}),
+            ])
+            .unwrap();
+        let svg = document.svg().unwrap();
+        assert!(svg.contains("fill=\"none\" opacity=\"1\" stroke=\"#abc\" stroke-width=\"1\""));
+        assert!(svg.contains("stroke=\"#102030\" stroke-width=\"0.25\""));
+
+        document
+            .edit(&[json!({"op":"set", "id":"dot", "stroke":"none"})])
+            .unwrap();
+        assert!(!document.svg().unwrap().contains("#102030"));
+        assert_eq!(document.inspect()["layers"][1]["stroke_width"], 0.25);
+    }
+
+    #[test]
+    fn rejects_invalid_serialized_documents_and_rechecks_before_export() {
+        assert!(Document::new(0, 20).is_err());
+        let mut document = Document::new(10, 10).unwrap();
+        document.edit(&[ellipse("dot")]).unwrap();
+
+        let mut duplicate = document.inspect();
+        let layers = duplicate["layers"].as_array_mut().unwrap();
+        layers.push(layers[0].clone());
+        assert!(serde_json::from_value::<Document>(duplicate).is_err());
+
+        let mut dangling = document.inspect();
+        dangling["selection"] = json!("missing");
+        assert!(serde_json::from_value::<Document>(dangling).is_err());
+
+        document.layers[0].visible = false;
+        document.layers[0].fill = "invalid".into();
+        assert!(document.svg().is_err());
+    }
+}

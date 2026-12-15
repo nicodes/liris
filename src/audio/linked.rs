@@ -1,0 +1,931 @@
+use std::collections::HashMap;
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::{AUDIO_MAX_CLIPS, AUDIO_MAX_END, Audio, Clip, WavePool, validate_id};
+use crate::{Document, Layer, timeline::LayerSpan};
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+struct Timing {
+    start: u32,
+    offset: u32,
+    length: u32,
+}
+
+impl Timing {
+    fn of(clip: &Clip) -> Self {
+        Self {
+            start: clip.start,
+            offset: clip.offset,
+            length: clip.length,
+        }
+    }
+
+    fn apply(self, clip: &mut Clip) {
+        clip.start = self.start;
+        clip.offset = self.offset;
+        clip.length = self.length;
+        clip.clamp_fades();
+    }
+}
+
+pub(crate) struct LinkedAudioEdit {
+    before: Timing,
+    after: Timing,
+    index: usize,
+}
+
+impl Audio {
+    fn linked_index(&self, layer: &str) -> Option<usize> {
+        self.clips
+            .iter()
+            .position(|clip| clip.linked_layer.as_deref() == Some(layer))
+    }
+}
+
+impl Document {
+    pub(crate) fn has_linked_audio(&self, id: &str) -> bool {
+        self.audio
+            .as_ref()
+            .is_some_and(|audio| audio.linked_index(id).is_some())
+    }
+
+    pub(crate) fn has_audio_links(&self) -> bool {
+        self.audio
+            .as_ref()
+            .is_some_and(|audio| audio.clips.iter().any(|clip| clip.linked_layer.is_some()))
+    }
+
+    pub(crate) fn link_audio(&mut self, id: &str, clip_id: &str) -> Result<(), String> {
+        let index = self.unlocked_index(id)?;
+        let layer = &self.layers[index];
+        let span = layer
+            .span
+            .ok_or("linked picture requires a timed image sequence")?;
+        let timeline = self.require_timeline()?;
+        let audio = self.audio.as_ref().ok_or("document has no audio session")?;
+        let index = audio.clip_index(clip_id)?;
+        let clip = &audio.clips[index];
+        clip.require_unlocked()?;
+        if clip.linked_layer.is_some() || audio.linked_index(id).is_some() {
+            return Err("picture or audio clip already has a link; unlink it first".into());
+        }
+        let timing = project(clip, layer, span, None, timeline.fps, audio.sample_rate)?;
+        if timing != Timing::of(clip) {
+            return Err("audio clip start, trim and duration must align with the picture span before linking".into());
+        }
+        self.audio_mut()?.clips[index].linked_layer = Some(id.to_owned());
+        Ok(())
+    }
+
+    pub(crate) fn link_mov_soundtrack_if_aligned(
+        &mut self,
+        id: &str,
+        frames: u32,
+    ) -> Result<(), String> {
+        let timeline = self.require_timeline()?;
+        let audio = self
+            .audio
+            .as_ref()
+            .ok_or("document has no MOV soundtrack")?;
+        let track = &audio.clips[audio.clip_index("soundtrack")?];
+        let nominal =
+            crate::timeline::frame_sample(i64::from(frames), audio.sample_rate, timeline.fps)
+                .floor() as u32;
+        if track.source_frames.abs_diff(nominal) <= 1 {
+            self.link_audio(id, "soundtrack")?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn append_placed_mov_audio(
+        &mut self,
+        layer_index: usize,
+        source: Audio,
+        assets: &WavePool,
+    ) -> Result<(), String> {
+        let sample_rate = source.sample_rate;
+        let [mut clip]: [Clip; 1] = source
+            .clips
+            .try_into()
+            .map_err(|_| "placed MOV requires one aligned soundtrack")?;
+        let layer = &self.layers[layer_index];
+        if clip.linked_layer.as_deref() != Some(layer.id.as_str()) {
+            return Err("placed MOV requires an aligned soundtrack".into());
+        }
+        let span = layer.span.ok_or("placed movie has no timed span")?;
+        let timing = project(
+            &clip,
+            layer,
+            span,
+            None,
+            self.require_timeline()?.fps,
+            sample_rate,
+        )?;
+        clip.id.clone_from(&layer.id);
+        timing.apply(&mut clip);
+        clip.validate()?;
+        let audio = self.audio.get_or_insert_with(|| Audio::new(sample_rate));
+        if audio.sample_rate != sample_rate {
+            return Err(format!(
+                "MOV audio sample rate {sample_rate} does not match project rate {}; use silent placement",
+                audio.sample_rate
+            ));
+        }
+        if audio.clips.len() == AUDIO_MAX_CLIPS {
+            return Err(format!("document exceeds the {AUDIO_MAX_CLIPS} clip limit"));
+        }
+        if audio.clips.iter().any(|existing| existing.id == clip.id) {
+            return Err(format!("duplicate audio clip ID {:?}", clip.id));
+        }
+        self.audio_assets.merge(assets);
+        audio.clips.push(clip);
+        Ok(())
+    }
+
+    pub(crate) fn unlink_audio(&mut self, id: &str) -> Result<(), String> {
+        self.unlocked_index(id)?;
+        let audio = self.audio_mut()?;
+        let index = audio
+            .linked_index(id)
+            .ok_or_else(|| format!("layer {id:?} has no linked audio"))?;
+        let clip = &mut audio.clips[index];
+        clip.require_unlocked()?;
+        clip.linked_layer = None;
+        Ok(())
+    }
+
+    pub(crate) fn validate_audio_links(&self) -> Result<(), String> {
+        if !self.has_audio_links() {
+            return Ok(());
+        }
+        let audio = self.audio.as_ref().expect("linked audio session");
+        let timeline = self.require_timeline()?;
+        let mut links = HashMap::new();
+        for clip in &audio.clips {
+            if let Some(id) = &clip.linked_layer
+                && links.insert(id.as_str(), clip).is_some()
+            {
+                return Err(format!("multiple audio clips link to picture layer {id:?}"));
+            }
+        }
+        for layer in &self.layers {
+            if let Some(clip) = links.remove(layer.id.as_str()) {
+                let span = layer
+                    .span
+                    .ok_or("linked picture requires a timed image sequence")?;
+                let timing = project(clip, layer, span, None, timeline.fps, audio.sample_rate)?;
+                if timing != Timing::of(clip) {
+                    return Err(format!(
+                        "linked audio clip {:?} is out of sync with picture {:?}",
+                        clip.id, layer.id
+                    ));
+                }
+            }
+        }
+        if !links.is_empty() {
+            return Err("linked audio refers to a missing picture layer".into());
+        }
+        Ok(())
+    }
+
+    /// Repairs only sample ranges that exactly match the previous projection on load.
+    pub(crate) fn normalize_loaded_audio_links(&mut self) -> Result<(), String> {
+        if !self.has_audio_links() {
+            return Ok(());
+        }
+        let timeline = self.require_timeline()?;
+        timeline.validate()?;
+        let audio = self.audio.as_mut().expect("linked audio session");
+        audio.validate()?;
+        let layers: HashMap<_, _> = self
+            .layers
+            .iter()
+            .map(|layer| (layer.id.as_str(), layer))
+            .collect();
+        for clip in &mut audio.clips {
+            let Some(id) = clip.linked_layer.as_deref() else {
+                continue;
+            };
+            let layer = layers
+                .get(id)
+                .ok_or("linked audio refers to a missing picture layer")?;
+            let span = layer
+                .span
+                .ok_or("linked picture requires a timed image sequence")?;
+            span.validate(timeline)?;
+            let corrected = project(clip, layer, span, None, timeline.fps, audio.sample_rate)?;
+            let stored = Timing::of(clip);
+            if corrected != stored {
+                let old = project_timing(
+                    clip,
+                    layer,
+                    span,
+                    None,
+                    timeline.fps,
+                    audio.sample_rate,
+                    Projection::Legacy,
+                )?;
+                if old != stored {
+                    return Err(format!(
+                        "linked audio clip {:?} is out of sync with picture {id:?}",
+                        clip.id
+                    ));
+                }
+                corrected.apply(clip);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn plan_linked_audio(
+        &self,
+        layer_index: usize,
+        span: Option<LayerSpan>,
+        origin: Option<i64>,
+    ) -> Result<Option<LinkedAudioEdit>, String> {
+        let layer = &self.layers[layer_index];
+        let Some(audio) = &self.audio else {
+            return Ok(None);
+        };
+        let Some(index) = audio.linked_index(&layer.id) else {
+            return Ok(None);
+        };
+        let clip = &audio.clips[index];
+        clip.require_unlocked()?;
+        let span = span.ok_or("linked picture cannot lose its timed span")?;
+        let timing = project(
+            clip,
+            layer,
+            span,
+            origin,
+            self.require_timeline()?.fps,
+            audio.sample_rate,
+        )?;
+        Ok(Some(LinkedAudioEdit {
+            before: Timing::of(clip),
+            after: timing,
+            index,
+        }))
+    }
+
+    pub(crate) fn plan_independent_audio_ripple(
+        &self,
+        boundary: u32,
+        deleted: Option<LayerSpan>,
+        shift: i64,
+    ) -> Result<Vec<LinkedAudioEdit>, String> {
+        let Some(audio) = self.audio.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if shift == 0 {
+            return Ok(Vec::new());
+        }
+        let fps = self.require_timeline()?.fps;
+        let floor =
+            |frame| crate::timeline::frame_sample(frame, audio.sample_rate, fps).floor() as i64;
+        let boundary = floor(i64::from(boundary));
+        let deleted =
+            deleted.map(|span| (floor(i64::from(span.start)), floor(i64::from(span.end))));
+        let mut edits = Vec::new();
+        for (index, clip) in audio
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, clip)| clip.linked_layer.is_none())
+        {
+            let start = i64::from(clip.start);
+            if deleted.is_some_and(|(begin, end)| start < end && i64::from(clip.end()) > begin) {
+                return Err(format!(
+                    "audio clip {:?} overlaps the deleted ripple interval",
+                    clip.id
+                ));
+            }
+            if start < boundary {
+                continue;
+            }
+            clip.require_unlocked()?;
+            let estimate =
+                (f64::from(clip.start) * fps / f64::from(audio.sample_rate)).floor() as i64;
+            // floor-projecting a frame may put its sample fractionally before
+            // that frame when converting back. Recover the precise boundary.
+            let frame = if floor(estimate + 1) <= start {
+                estimate + 1
+            } else {
+                estimate
+            };
+            let target = frame + shift;
+            let sample = floor(target) + (start - floor(frame));
+            if target < 0
+                || sample < 0
+                || sample + i64::from(clip.length) > i64::from(AUDIO_MAX_END)
+            {
+                return Err(format!(
+                    "ripple would move audio clip {:?} outside valid sample bounds",
+                    clip.id
+                ));
+            }
+            let before = Timing::of(clip);
+            edits.push(LinkedAudioEdit {
+                before,
+                after: Timing {
+                    start: sample as u32,
+                    ..before
+                },
+                index,
+            });
+        }
+        Ok(edits)
+    }
+
+    pub(crate) fn linked_audio_preview(&self, edit: &LinkedAudioEdit) -> Value {
+        let audio = self.audio.as_ref().expect("planned linked audio session");
+        let clip = &audio.clips[edit.index];
+        json!({"id":clip.id, "linked_layer":clip.linked_layer, "before":edit.before, "after":edit.after})
+    }
+
+    pub(crate) fn apply_linked_audio(&mut self, edit: Option<LinkedAudioEdit>) {
+        if let Some(edit) = edit {
+            let audio = self.audio.as_mut().expect("planned linked audio session");
+            edit.after.apply(&mut audio.clips[edit.index]);
+        }
+    }
+
+    pub(crate) fn split_linked_audio(
+        &mut self,
+        layer_index: usize,
+        frame: u32,
+        new_id: &str,
+    ) -> Result<(), String> {
+        let layer = &self.layers[layer_index];
+        let Some(audio) = &self.audio else {
+            return Ok(());
+        };
+        let Some(index) = audio.linked_index(&layer.id) else {
+            return Ok(());
+        };
+        let clip = &audio.clips[index];
+        clip.require_unlocked()?;
+        validate_id(new_id)?;
+        if audio.clips.iter().any(|clip| clip.id == new_id) {
+            return Err(format!("duplicate audio clip ID {new_id:?}"));
+        }
+        if audio.clips.len() >= AUDIO_MAX_CLIPS {
+            return Err(format!("document exceeds the {AUDIO_MAX_CLIPS} clip limit"));
+        }
+        let span = layer
+            .span
+            .ok_or("linked picture requires a timed image sequence")?;
+        let fps = self.require_timeline()?.fps;
+        let left = project(
+            clip,
+            layer,
+            LayerSpan {
+                start: span.start,
+                end: frame,
+            },
+            None,
+            fps,
+            audio.sample_rate,
+        )?;
+        let right = project(
+            clip,
+            layer,
+            LayerSpan {
+                start: frame,
+                end: span.end,
+            },
+            None,
+            fps,
+            audio.sample_rate,
+        )?;
+        if left.start != clip.start
+            || left.offset != clip.offset
+            || left.start + left.length != right.start
+            || left.offset + left.length != right.offset
+            || left.length + right.length != clip.length
+        {
+            return Err("linked split cannot preserve the original sample coverage".into());
+        }
+        let mut right_clip = clip.clone();
+        right_clip.id = new_id.to_owned();
+        right_clip.linked_layer = Some(new_id.to_owned());
+        right_clip.fade_in = None;
+        right.apply(&mut right_clip);
+        let audio = self.audio_mut()?;
+        audio.clips[index].fade_out = None;
+        left.apply(&mut audio.clips[index]);
+        audio.clips.insert(index + 1, right_clip);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Projection {
+    Strict,
+    Linked,
+    Legacy,
+}
+
+fn project(
+    clip: &Clip,
+    layer: &Layer,
+    span: LayerSpan,
+    origin: Option<i64>,
+    fps: f64,
+    sample_rate: u32,
+) -> Result<Timing, String> {
+    let mode = if clip.linked_layer.is_some() {
+        Projection::Linked
+    } else {
+        Projection::Strict
+    };
+    project_timing(clip, layer, span, origin, fps, sample_rate, mode)
+}
+
+fn project_timing(
+    clip: &Clip,
+    layer: &Layer,
+    span: LayerSpan,
+    origin: Option<i64>,
+    fps: f64,
+    sample_rate: u32,
+    mode: Projection,
+) -> Result<Timing, String> {
+    let sequence = layer
+        .raster
+        .as_ref()
+        .and_then(|raster| raster.sequence.as_ref())
+        .ok_or("linked picture requires a timed image sequence")?;
+    let origin = origin.unwrap_or(sequence.start);
+    let frames = sequence.frames.len() as i64;
+    let source_end = origin
+        .checked_add(frames)
+        .ok_or("linked picture source overflows")?;
+    if i64::from(span.start) < origin || i64::from(span.end) > source_end || span.start >= span.end
+    {
+        return Err("linked picture span exceeds the sequence source".into());
+    }
+    let legacy = |frame| crate::timeline::legacy_frame_sample(frame, sample_rate, fps);
+    let position = |frame| match mode {
+        Projection::Legacy => legacy(frame),
+        _ => crate::timeline::frame_sample(frame, sample_rate, fps),
+    };
+    let floor = |frame| position(frame).floor() as i64;
+    let nominal_frames = floor(frames);
+    let source_samples = i64::from(clip.source_frames);
+    let legacy_nominal = legacy(frames).floor() as i64;
+    let historical_source_length = matches!(mode, Projection::Linked)
+        && legacy_nominal != nominal_frames
+        && source_samples.abs_diff(legacy_nominal) <= 1;
+    if source_samples.abs_diff(nominal_frames) > 1 && !historical_source_length {
+        return Err("audio source duration does not match the full picture sequence".into());
+    }
+    let origin_samples = position(origin).ceil() as i64;
+    let source_limit = origin_samples + source_samples;
+    let start = floor(i64::from(span.start)).max(origin_samples);
+    let end = if i64::from(span.end) == source_end && source_samples > nominal_frames {
+        // A rebased MOV excerpt can contain one more PCM sample than floor(N·rate/fps).
+        // Keep that actual tail when the final source frame remains exposed.
+        source_limit
+    } else {
+        floor(i64::from(span.end)).min(source_limit)
+    };
+    if start < 0 || end <= start || end > i64::from(AUDIO_MAX_END) {
+        return Err("linked audio span exceeds valid sample bounds".into());
+    }
+    Ok(Timing {
+        start: start as u32,
+        offset: (start - origin_samples) as u32,
+        length: (end - start) as u32,
+    })
+}
+
+pub(crate) struct ImportedAudio<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) locked: bool,
+    pub(crate) timing: (u32, u32, u32),
+    pub(crate) picture: Option<usize>,
+}
+
+impl Document {
+    pub(crate) fn append_otio_audio(
+        &mut self,
+        source: &Document,
+        imported: ImportedAudio<'_>,
+    ) -> Result<(u32, u32, u32), String> {
+        let source_audio = source.audio.as_ref().ok_or("missing OTIO WAV source")?;
+        let mut clip = source_audio.clips[0].clone();
+        clip.id = imported.id.into();
+        clip.locked = imported.locked;
+        let (start, offset, length) = imported.timing;
+        let timing = if let Some(index) = imported.picture {
+            let layer = &self.layers[index];
+            let span = layer.span.ok_or("linked OTIO picture lacks a timed span")?;
+            let timing = project(
+                &clip,
+                layer,
+                span,
+                None,
+                self.require_timeline()?.fps,
+                source_audio.sample_rate,
+            )?;
+            clip.linked_layer = Some(layer.id.clone());
+            timing
+        } else {
+            Timing {
+                start,
+                offset,
+                length,
+            }
+        };
+        timing.apply(&mut clip);
+        clip.validate()?;
+        let audio = self
+            .audio
+            .get_or_insert_with(|| Audio::new(source_audio.sample_rate));
+        if audio.sample_rate != source_audio.sample_rate {
+            return Err("OTIO WAV sample rates do not match".into());
+        }
+        if audio.clips.len() >= AUDIO_MAX_CLIPS {
+            return Err(format!(
+                "OTIO exceeds the {AUDIO_MAX_CLIPS} audio clip limit"
+            ));
+        }
+        self.audio_assets.merge(&source.audio_assets);
+        audio.clips.push(clip);
+        Ok((timing.start, timing.offset, timing.length))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::super::{Format, WavDepth, WavPlacement, header};
+    use super::*;
+    use crate::{png_render::encode_png, raster::SequencePlacement};
+
+    fn place(doc: &mut Document, id: &str, start: u32, frames: u32) {
+        let png = encode_png(1, 1, vec![21, 65, 135, 255]).unwrap();
+        let images = (0..frames)
+            .map(|i| (format!("still{i}.png"), png.clone()))
+            .collect::<Vec<_>>();
+        doc.apply_sequence(SequencePlacement::new(&images, id, start, 0.0, 0.0).unwrap())
+            .unwrap();
+    }
+
+    fn sound(doc: &mut Document, id: &str, frames: u32) {
+        let mut wav = header(Format {
+            sample_rate: 48_000,
+            channels: 2,
+            frames,
+            depth: WavDepth::Pcm16,
+        });
+        for i in 0..frames {
+            let sample = (i % 997) as i16;
+            wav.extend_from_slice(&sample.to_le_bytes());
+            wav.extend_from_slice(&(-2 * sample).to_le_bytes());
+        }
+        doc.apply_wav(WavPlacement::new(&wav, id, 0).unwrap())
+            .unwrap();
+    }
+
+    fn scene(samples: u32) -> Document {
+        let mut doc = Document::new(2, 2).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":30000.0/1001.0,"frames":48})])
+            .unwrap();
+        place(&mut doc, "take", 0, 12);
+        sound(&mut doc, "soundtrack", samples);
+        doc.edit(&[json!({"op":"link","id":"@selection","clip":"soundtrack"})])
+            .unwrap();
+        doc
+    }
+
+    fn timing(clip: &Value) -> Value {
+        json!({"start":clip["start"],"offset":clip["offset"],"length":clip["length"]})
+    }
+
+    #[test]
+    fn linked_ntsc_trims_and_moves_derive_exact_boundaries_without_drift() {
+        let mut doc = scene(19219);
+        let initial = doc.inspect();
+        doc.edit(&[json!({"op":"move_span","id":"take","start":3})])
+            .unwrap();
+        assert_eq!(
+            timing(&doc.inspect()["audio"]["clips"][0]),
+            json!({"start":4805,"offset":0,"length":19219})
+        );
+        doc.edit(&[json!({"op":"move_span","id":"take","start":0})])
+            .unwrap();
+        assert_eq!(doc.inspect(), initial);
+        doc.edit(&[json!({"op":"set_span","id":"take","start":3,"end":12})])
+            .unwrap();
+        assert_eq!(
+            timing(&doc.inspect()["audio"]["clips"][0]),
+            json!({"start":4804,"offset":4804,"length":14415})
+        );
+        doc.edit(&[
+            json!({"op":"set_span","id":"take","start":1,"end":12}),
+            json!({"op":"move_span","id":"take","start":3}),
+        ])
+        .unwrap();
+        assert_eq!(timing(&doc.inspect()["audio"]["clips"][0])["offset"], 1600);
+        assert_eq!(timing(&doc.inspect()["audio"]["clips"][0])["start"], 4804);
+        doc.edit(&[json!({"op":"move_span","id":"take","start":0})])
+            .unwrap();
+        assert_eq!(
+            doc.inspect()["layers"][0]["raster"]["sequence"]["start"],
+            -1
+        );
+        assert_eq!(
+            timing(&doc.inspect()["audio"]["clips"][0]),
+            json!({"start":0,"offset":1601,"length":17617})
+        );
+        doc.edit(&[json!({"op":"clear_span","id":"take"})]).unwrap();
+        assert_eq!(
+            doc.inspect()["layers"][0]["span"],
+            json!({"start":0,"end":11})
+        );
+    }
+
+    #[test]
+    fn linked_split_preserves_real_plus_one_sample_and_outer_fades() {
+        let mut doc = scene(19220);
+        let bounce = doc.bounce_wav(None, None).unwrap();
+        let original = doc.clone();
+        doc.edit(&[json!({"op":"split_layer","id":"take","frame":5,"new_id":"right"})])
+            .unwrap();
+        let split = doc.inspect();
+        let clips = &split["audio"]["clips"];
+        assert_eq!(clips[0]["linked_layer"], "take");
+        assert_eq!(clips[1]["linked_layer"], "right");
+        assert_eq!(clips[1]["id"], "right");
+        assert_eq!(clips[0]["length"], 8008);
+        assert_eq!(clips[1]["offset"], 8008);
+        assert_eq!(clips[1]["length"], 11212);
+        assert_eq!(doc.bounce_wav(None, None).unwrap(), bounce);
+        let serialized = serde_json::to_vec(&doc).unwrap();
+        let reopened: Document = serde_json::from_slice(&serialized).unwrap();
+        assert_eq!(reopened.inspect(), split);
+        assert_eq!(reopened.bounce_wav(None, None).unwrap(), bounce);
+
+        let mut doc = original;
+        doc.edit(&[
+            json!({"op":"fade_clip","id":"soundtrack","side":"in","length":10000,"shape":"linear"}),
+            json!({"op":"fade_clip","id":"soundtrack","side":"out","length":16000,"shape":"linear"}),
+            json!({"op":"split_layer","id":"take","frame":5,"new_id":"right"}),
+        ]).unwrap();
+        let view = doc.inspect();
+        let clips = &view["audio"]["clips"];
+        assert_eq!(clips[0]["fade_in"]["length"], 8008);
+        assert_eq!(clips[1]["fade_out"]["length"], 11212);
+        assert!(clips[0].get("fade_out").is_none());
+        assert!(clips[1].get("fade_in").is_none());
+    }
+
+    #[test]
+    fn linked_operations_protect_pair_and_reject_corrupt_saved_links() {
+        let mut doc = scene(19219);
+        let initial = doc.inspect();
+        for change in [
+            json!({"op":"move_clip","id":"soundtrack","start":50}),
+            json!({"op":"trim_clip","id":"soundtrack","start":0,"end":50}),
+            json!({"op":"split_clip","id":"soundtrack","at":50,"new_id":"other"}),
+            json!({"op":"remove_clip","id":"soundtrack"}),
+            json!({"op":"delete","id":"take"}),
+            json!({"op":"set_timeline","fps":30,"frames":48}),
+        ] {
+            assert!(doc.edit(&[change]).unwrap_err().contains("link"));
+            assert_eq!(doc.inspect(), initial);
+        }
+        doc.edit(&[json!({"op":"set_clip","id":"soundtrack","locked":true})])
+            .unwrap();
+        let locked = doc.inspect();
+        assert!(
+            doc.preview_edit(json!({"op":"slip","id":"take","frames":0}))
+                .unwrap_err()
+                .contains("locked")
+        );
+        assert!(
+            doc.edit(&[json!({"op":"split_layer","id":"take","frame":5,"new_id":"right"})])
+                .is_err()
+        );
+        assert!(doc.edit(&[json!({"op":"unlink","id":"take"})]).is_err());
+        assert_eq!(doc.inspect(), locked);
+        doc.edit(&[
+            json!({"op":"set_clip","id":"soundtrack","locked":false}),
+            json!({"op":"set_clip","id":"soundtrack","gain_db":-3,"muted":true}),
+        ])
+        .unwrap();
+        let saved = serde_json::to_value(&doc).unwrap();
+        for (name, value) in [
+            ("linked_layer", json!("missing")),
+            ("start", json!(1)),
+            ("offset", json!(1)),
+            ("length", json!(12)),
+        ] {
+            let mut malformed = saved.clone();
+            malformed["audio"]["clips"][0][name] = value;
+            assert!(serde_json::from_value::<Document>(malformed).is_err());
+        }
+        doc.edit(&[
+            json!({"op":"unlink","id":"take"}),
+            json!({"op":"delete","id":"take"}),
+            json!({"op":"move_clip","id":"soundtrack","start":1}),
+        ])
+        .unwrap();
+        assert!(
+            doc.inspect()["audio"]["clips"][0]
+                .get("linked_layer")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn linked_cut_previews_report_audio_and_clamp_to_pcm_limit() {
+        let mut doc = Document::new(2, 2).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":2100})])
+            .unwrap();
+        place(&mut doc, "left", 2094, 4);
+        place(&mut doc, "right", 2097, 3);
+        sound(&mut doc, "clip", 16000);
+        doc.edit(&[
+            json!({"op":"set_span","id":"left","start":2094,"end":2097}),
+            json!({"op":"trim_clip","id":"clip","start":0,"end":12000}),
+            json!({"op":"move_clip","id":"clip","start":8376000}),
+            json!({"op":"link","id":"left","clip":"clip"}),
+        ])
+        .unwrap();
+        let initial = doc.inspect();
+        let cut = json!({"op":"roll","left":"left","right":"right","frames":1});
+        let preview = doc.preview_edit(cut.clone()).unwrap();
+        assert_eq!(preview["max_frames"], 0);
+        assert_eq!(preview["applied_frames"], 0);
+        assert_eq!(
+            preview["audio"],
+            json!([{
+                "id":"clip","linked_layer":"left",
+                "before":{"start":8376000,"offset":0,"length":12000},
+                "after":{"start":8376000,"offset":0,"length":12000}
+            }])
+        );
+        doc.edit(&[cut]).unwrap();
+        assert_eq!(doc.inspect(), initial);
+        let slip = json!({"op":"slip","id":"left","frames":1});
+        let preview = doc.preview_edit(slip.clone()).unwrap();
+        assert_eq!(
+            preview["audio"][0]["after"],
+            json!({"start":8376000,"offset":4000,"length":12000})
+        );
+        doc.edit(&[slip]).unwrap();
+        assert_eq!(
+            timing(&doc.inspect()["audio"]["clips"][0]),
+            preview["audio"][0]["after"]
+        );
+    }
+
+    #[test]
+    fn linked_slide_previews_and_updates_all_three_tracks() {
+        let mut doc = Document::new(2, 2).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":24})])
+            .unwrap();
+        for (id, clip, origin) in [
+            ("left", "left-sound", 0),
+            ("mid", "mid-sound", 3),
+            ("right", "right-sound", 6),
+        ] {
+            place(&mut doc, id, origin, 8);
+            sound(&mut doc, clip, 32000);
+            doc.edit(&[
+                json!({"op":"set_span","id":id,"start":origin+1,"end":origin+4}),
+                json!({"op":"trim_clip","id":clip,"start":4000,"end":16000}),
+                json!({"op":"move_clip","id":clip,"start":(origin+1)*4000}),
+                json!({"op":"link","id":id,"clip":clip}),
+            ])
+            .unwrap();
+        }
+        let slide = json!({"op":"slide","left":"left","id":"mid","right":"right","frames":1});
+        let preview = doc.preview_edit(slide.clone()).unwrap();
+        assert_eq!(
+            preview["audio"][0]["after"],
+            json!({"start":4000,"offset":4000,"length":16000})
+        );
+        assert_eq!(
+            preview["audio"][1]["after"],
+            json!({"start":20000,"offset":4000,"length":12000})
+        );
+        assert_eq!(
+            preview["audio"][2]["after"],
+            json!({"start":32000,"offset":8000,"length":8000})
+        );
+        doc.edit(&[slide]).unwrap();
+        let view = doc.inspect();
+        for index in 0..3 {
+            assert_eq!(
+                timing(&view["audio"]["clips"][index]),
+                preview["audio"][index]["after"]
+            );
+        }
+    }
+
+    #[test]
+    fn only_matching_movie_soundtracks_are_auto_linked() {
+        for (samples, expected) in [
+            (19218, true),
+            (19219, true),
+            (19220, true),
+            (19217, false),
+            (19221, false),
+        ] {
+            let mut doc = Document::new(2, 2).unwrap();
+            doc.edit(&[json!({"op":"set_timeline","fps":30000.0/1001.0,"frames":12})])
+                .unwrap();
+            place(&mut doc, "take", 0, 12);
+            sound(&mut doc, "soundtrack", samples);
+            doc.link_mov_soundtrack_if_aligned("take", 12).unwrap();
+            assert_eq!(doc.has_linked_audio("take"), expected);
+            assert_eq!(doc.inspect()["audio"]["clips"][0]["length"], samples);
+        }
+    }
+
+    #[test]
+    fn exact_legacy_timing_normalizes_with_locked_fades_and_short_source() {
+        let mut doc = Document::new(2, 2).unwrap();
+        let fps = 24_000.0 / 1001.0;
+        doc.edit(&[json!({"op":"set_timeline","fps":fps,"frames":3})])
+            .unwrap();
+        place(&mut doc, "take", 0, 2);
+        sound(&mut doc, "old-sound", 4002);
+        doc.edit(&[json!({"op":"set_span","id":"take","start":1,"end":2})])
+            .unwrap();
+        assert!(
+            doc.edit(&[json!({"op":"link","id":"take","clip":"old-sound"})])
+                .unwrap_err()
+                .contains("source duration")
+        );
+
+        let audio = doc.audio.as_mut().unwrap();
+        let clip = &mut audio.clips[0];
+        clip.linked_layer = Some("take".into());
+        clip.locked = true;
+        let layer = &doc.layers[0];
+        let span = layer.span.unwrap();
+        let legacy = project_timing(
+            clip,
+            layer,
+            span,
+            None,
+            fps,
+            audio.sample_rate,
+            Projection::Legacy,
+        )
+        .unwrap();
+        legacy.apply(clip);
+        clip.fade_out = Some(super::super::Fade {
+            length: clip.length,
+            shape: super::super::FadeShape::Linear,
+        });
+        let stored = serde_json::to_value(&doc).unwrap();
+        assert_eq!(stored["audio"]["clips"][0]["start"], 2001);
+        assert_eq!(stored["audio"]["clips"][0]["length"], 2001);
+        let mut loaded: Document = serde_json::from_value(stored.clone()).unwrap();
+        let state = loaded.inspect();
+        let fixed = &state["audio"]["clips"][0];
+        assert_eq!(fixed["start"], 2002);
+        assert_eq!(fixed["offset"], 2002);
+        assert_eq!(fixed["length"], 2000);
+        assert_eq!(fixed["fade_out"]["length"], 2000);
+        assert_eq!(fixed["locked"], true);
+        let saved_again = serde_json::to_value(&loaded).unwrap();
+        let loaded_again: Document = serde_json::from_value(saved_again).unwrap();
+        assert_eq!(loaded_again.inspect(), state);
+
+        for (field, bad) in [
+            ("offset", json!(2000)),
+            ("start", json!(1999)),
+            ("fade_out", json!({"length":2002,"shape":"linear"})),
+        ] {
+            let mut corrupted = stored.clone();
+            corrupted["audio"]["clips"][0][field] = bad;
+            assert!(serde_json::from_value::<Document>(corrupted).is_err());
+        }
+        let mut corrupted = stored;
+        corrupted["layers"][0]["span"]["end"] = json!(4);
+        assert!(serde_json::from_value::<Document>(corrupted).is_err());
+        loaded
+            .edit(&[
+                json!({"op":"set_clip","id":"old-sound","locked":false}),
+                json!({"op":"set_span","id":"take","start":0,"end":2}),
+            ])
+            .unwrap();
+        assert_eq!(loaded.inspect()["audio"]["clips"][0]["length"], 4002);
+        loaded.edit(&[json!({"op":"unlink","id":"take"})]).unwrap();
+        assert!(
+            loaded
+                .edit(&[json!({"op":"link","id":"take","clip":"old-sound"})])
+                .is_err()
+        );
+    }
+}

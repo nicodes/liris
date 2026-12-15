@@ -1,0 +1,455 @@
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt::Write,
+};
+
+use serde::{Deserialize, Serialize};
+
+use super::{Document, Matrix, present};
+
+/// Maximum number of stops in one editable gradient.
+pub const MAX_GRADIENT_STOPS: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Units {
+    #[default]
+    ObjectBoundingBox,
+    UserSpaceOnUse,
+}
+
+impl Units {
+    fn is_default(&self) -> bool {
+        *self == Self::ObjectBoundingBox
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Spread {
+    #[default]
+    Pad,
+    Repeat,
+    Reflect,
+}
+
+impl Spread {
+    fn is_default(&self) -> bool {
+        *self == Self::Pad
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Stop {
+    pub(super) offset: f64,
+    pub(super) color: String,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub(super) opacity: f64,
+}
+
+fn one() -> f64 {
+    1.0
+}
+fn half() -> f64 {
+    0.5
+}
+fn is_one(value: &f64) -> bool {
+    *value == 1.0
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub(super) enum Gradient {
+    Linear {
+        #[serde(default)]
+        x1: f64,
+        #[serde(default)]
+        y1: f64,
+        #[serde(default = "one")]
+        x2: f64,
+        #[serde(default)]
+        y2: f64,
+        #[serde(default, skip_serializing_if = "Units::is_default")]
+        units: Units,
+        #[serde(default, skip_serializing_if = "Spread::is_default")]
+        spread: Spread,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        transform: Option<Matrix>,
+        stops: Vec<Stop>,
+    },
+    Radial {
+        #[serde(default = "half")]
+        cx: f64,
+        #[serde(default = "half")]
+        cy: f64,
+        #[serde(default = "half")]
+        r: f64,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        fx: Option<f64>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        fy: Option<f64>,
+        #[serde(default, skip_serializing_if = "Units::is_default")]
+        units: Units,
+        #[serde(default, skip_serializing_if = "Spread::is_default")]
+        spread: Spread,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        transform: Option<Matrix>,
+        stops: Vec<Stop>,
+    },
+}
+
+impl Gradient {
+    fn properties(&self) -> (Units, Spread, Option<Matrix>, &[Stop]) {
+        match self {
+            Self::Linear {
+                units,
+                spread,
+                transform,
+                stops,
+                ..
+            }
+            | Self::Radial {
+                units,
+                spread,
+                transform,
+                stops,
+                ..
+            } => (*units, *spread, *transform, stops),
+        }
+    }
+
+    pub(super) fn uses_user_space(&self) -> bool {
+        self.properties().0 == Units::UserSpaceOnUse
+    }
+
+    pub(super) fn stops(&self) -> &[Stop] {
+        self.properties().3
+    }
+
+    pub(super) fn validate(&self) -> Result<(), String> {
+        let (_, _, transform, stops) = self.properties();
+        let coordinates = match self {
+            Self::Linear { x1, y1, x2, y2, .. } => [*x1, *y1, *x2, *y2, 0.0],
+            Self::Radial {
+                cx, cy, r, fx, fy, ..
+            } => {
+                if *r <= 0.0 {
+                    return Err("radial gradient radius must be positive".into());
+                }
+                [*cx, *cy, *r, fx.unwrap_or(*cx), fy.unwrap_or(*cy)]
+            }
+        };
+        if !coordinates.into_iter().all(f64::is_finite) {
+            return Err("gradient coordinates must be finite".into());
+        }
+        if let Some(transform) = transform {
+            transform
+                .validate()
+                .map_err(|error| format!("invalid gradient transform: {error}"))?;
+        }
+        if !(2..=MAX_GRADIENT_STOPS).contains(&stops.len()) {
+            return Err(format!("gradient requires 2 to {MAX_GRADIENT_STOPS} stops"));
+        }
+        let mut previous = 0.0;
+        for stop in stops {
+            if !(previous..=1.0).contains(&stop.offset) {
+                return Err(
+                    "gradient stop offsets must be nondecreasing and between 0 and 1".into(),
+                );
+            }
+            if !(0.0..=1.0).contains(&stop.opacity) {
+                return Err("gradient stop opacity must be between 0 and 1".into());
+            }
+            if !super::valid_hex_paint(&stop.color) {
+                return Err("gradient stop color must be #RGB or #RRGGBB".into());
+            }
+            previous = stop.offset;
+        }
+        Ok(())
+    }
+
+    fn write_svg(&self, output: &mut String, id: &str) {
+        let tag = match self {
+            Self::Linear { x1, y1, x2, y2, .. } => {
+                let _ = write!(
+                    output,
+                    "    <linearGradient id=\"{id}\" x1=\"{x1}\" y1=\"{y1}\" x2=\"{x2}\" y2=\"{y2}\""
+                );
+                "linearGradient"
+            }
+            Self::Radial {
+                cx, cy, r, fx, fy, ..
+            } => {
+                let _ = write!(
+                    output,
+                    "    <radialGradient id=\"{id}\" cx=\"{cx}\" cy=\"{cy}\" r=\"{r}\""
+                );
+                if let Some(fx) = fx {
+                    let _ = write!(output, " fx=\"{fx}\"");
+                }
+                if let Some(fy) = fy {
+                    let _ = write!(output, " fy=\"{fy}\"");
+                }
+                "radialGradient"
+            }
+        };
+        let (units, spread, transform, stops) = self.properties();
+        if units == Units::UserSpaceOnUse {
+            output.push_str(" gradientUnits=\"userSpaceOnUse\"");
+        }
+        match spread {
+            Spread::Pad => {}
+            Spread::Repeat => output.push_str(" spreadMethod=\"repeat\""),
+            Spread::Reflect => output.push_str(" spreadMethod=\"reflect\""),
+        }
+        if let Some(transform) = transform {
+            output.push_str(" gradientTransform=\"");
+            transform.write_svg(output);
+            output.push('"');
+        }
+        output.push_str(">\n");
+        for stop in stops {
+            let _ = write!(
+                output,
+                "      <stop offset=\"{}\" stop-color=\"{}\"",
+                stop.offset, stop.color
+            );
+            if stop.opacity != 1.0 {
+                let _ = write!(output, " stop-opacity=\"{}\"", stop.opacity);
+            }
+            output.push_str("/>\n");
+        }
+        let _ = writeln!(output, "    </{tag}>");
+    }
+}
+
+pub(super) type GradientIds = BTreeMap<String, String>;
+
+pub(super) struct SvgPaintIds {
+    pub(super) rasters: super::raster::RasterIds,
+    pub(super) gradients: GradientIds,
+}
+
+impl Document {
+    pub(super) fn write_gradient_defs(
+        &self,
+        output: &mut String,
+        visible: &HashSet<&str>,
+    ) -> GradientIds {
+        let masks: HashSet<_> = self
+            .groups
+            .iter()
+            .filter(|group| visible.contains(group.id.as_str()))
+            .filter_map(|group| group.clip.as_deref())
+            .collect();
+        let mut bindings = GradientIds::new();
+        let layers = self.layers.iter().filter(|layer| {
+            layer.gradient.is_some()
+                && (visible.contains(layer.id.as_str())
+                    || (masks.contains(layer.id.as_str()) && layer.visible && layer.opacity != 0.0))
+        });
+        let used_ids: HashSet<_> = self
+            .layers
+            .iter()
+            .map(|layer| layer.id.as_str())
+            .chain(self.groups.iter().map(|group| group.id.as_str()))
+            .collect();
+        for (index, layer) in layers.enumerate() {
+            if index == 0 {
+                output.push_str("  <defs>\n");
+            }
+            let mut id = format!("_liris_gradient_{index}");
+            while used_ids.contains(id.as_str()) {
+                id.push('_');
+            }
+            layer
+                .gradient
+                .as_ref()
+                .expect("gradient layer")
+                .write_svg(output, &id);
+            bindings.insert(layer.id.clone(), id);
+        }
+        if !bindings.is_empty() {
+            output.push_str("  </defs>\n");
+        }
+        bindings
+    }
+}
+
+impl super::Layer {
+    pub(super) fn write_svg_fill(&self, output: &mut String, gradients: &GradientIds) {
+        if let Some(id) = gradients.get(&self.id) {
+            let _ = write!(output, " fill=\"url(#{id})\"");
+        } else {
+            let _ = write!(output, " fill=\"{}\"", self.fill);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::AnimationOptions;
+
+    fn linear() -> Value {
+        json!({"kind":"linear","x1":0,"y1":0,"x2":1,"y2":0,"stops":[
+            {"offset":0,"color":"#123456"},
+            {"offset":0.5,"color":"#ee0030"},
+            {"offset":0.5,"color":"#fff","opacity":0.8},
+            {"offset":1,"color":"#2899cc"},
+        ]})
+    }
+
+    fn rect(id: &str) -> Value {
+        json!({"op":"create","id":id,"kind":"rectangle","x":2,"y":4,"width":18,"height":12})
+    }
+
+    #[test]
+    fn gradients_are_editable_and_preserve_legacy_solid_semantics() {
+        let mut doc = Document::new(22, 20).unwrap();
+        let mut create = rect("paint");
+        create["gradient"] = linear();
+        doc.edit(&[create]).unwrap();
+        let state = doc.inspect();
+        assert_eq!(state["layers"][0]["fill"], "#123456");
+        assert_eq!(state["layers"][0]["gradient"]["stops"][2]["opacity"], 0.8);
+        let before = doc.render_png(None, 1, None).unwrap();
+        let reopen = Document::from_svg(&doc.svg().unwrap()).unwrap();
+        assert_eq!(reopen.inspect(), state);
+        assert_eq!(reopen.render_png(None, 1, None).unwrap(), before);
+        let reopened_native: Document = serde_json::from_value(state).unwrap();
+        assert_eq!(reopened_native.inspect(), doc.inspect());
+        doc.edit(&[json!({"op":"set","id":"paint","fill":"none"})])
+            .unwrap();
+        assert!(doc.inspect()["layers"][0].get("gradient").is_none());
+        assert!(!doc.svg().unwrap().contains("Gradient"));
+    }
+
+    #[test]
+    fn gradient_validation_is_atomic_for_shape_group_and_raster() {
+        let mut doc = Document::new(24, 24).unwrap();
+        doc.edit(&[
+            rect("base"),
+            rect("child"),
+            json!({"op":"group","id":"group","members":["base","child"]}),
+        ])
+        .unwrap();
+        let png = crate::png_render::encode_png(1, 1, vec![0, 0, 0, 255]).unwrap();
+        doc.apply_raster(crate::raster::Placement::new(&png, "image", 0.0, 0.0).unwrap())
+            .unwrap();
+        let before = doc.inspect();
+        for bad in [
+            json!(null),
+            json!({}),
+            json!({"kind":"linear","stops":[]}),
+            json!({"kind":"linear","unrecognized":true,"stops":[{"offset":0,"color":"#000"},{"offset":1,"color":"#fff"}]}),
+            json!({"kind":"linear","stops":[{"offset":0.5,"color":"#000"},{"offset":0,"color":"#fff"}]}),
+            json!({"kind":"linear","stops":[{"offset":0,"color":"red"},{"offset":1,"color":"#fff"}]}),
+            json!({"kind":"linear","stops":[{"offset":0,"color":"#000","opacity":1.1},{"offset":1,"color":"#fff"}]}),
+            json!({"kind":"radial","r":0,"stops":[{"offset":0,"color":"#000"},{"offset":1,"color":"#fff"}]}),
+            json!({"kind":"linear","transform":[1,0,0,0,0,0],"stops":[{"offset":0,"color":"#000"},{"offset":1,"color":"#fff"}]}),
+            json!({"kind":"linear","stops":vec![json!({"offset":0,"color":"#000"});65]}),
+        ] {
+            assert!(
+                doc.edit(&[json!({"op":"set","id":"base","gradient":bad})])
+                    .is_err()
+            );
+            assert_eq!(doc.inspect(), before);
+        }
+        for bad in [
+            json!({"op":"set","id":"base","gradient":linear(),"fill":"#000"}),
+            json!({"op":"set","id":"group","gradient":linear()}),
+            json!({"op":"set","id":"image","gradient":linear()}),
+            json!({"op":"create","id":"both","kind":"rectangle","x":0,"y":0,"width":2,"height":2,"fill":"#000","gradient":linear()}),
+        ] {
+            assert!(doc.edit(&[bad]).is_err());
+            assert_eq!(doc.inspect(), before);
+        }
+        doc.edit(&[json!({"op":"set","id":"base","gradient":linear()})])
+            .unwrap();
+        let mut invalid_stored = doc.inspect();
+        invalid_stored["layers"][0]["fill"] = json!("#000");
+        assert!(serde_json::from_value::<Document>(invalid_stored).is_err());
+    }
+
+    #[test]
+    fn gradient_masks_keep_painted_fill_and_hidden_gradients_do_not_leak() {
+        let mut doc = Document::new(24, 24).unwrap();
+        doc.edit(&[
+            rect("_liris_gradient_0"),
+            rect("mask"),
+            rect("child"),
+            json!({"op":"group","id":"group","members":["mask","child"]}),
+            json!({"op":"clip","id":"group","mask":"mask"}),
+            json!({"op":"set","id":"mask","gradient":linear(),"stroke":"#fff"}),
+        ])
+        .unwrap();
+        let svg = doc.svg().unwrap();
+        assert!(svg.contains(r#"id="_liris_gradient_0_""#));
+        assert!(svg.contains(r##"<use href="#mask" fill="url(#_liris_gradient_0_)""##));
+        let reopen = Document::from_svg(&svg).unwrap();
+        assert_eq!(
+            reopen.inspect()["layers"][1]["gradient"],
+            doc.inspect()["layers"][1]["gradient"]
+        );
+        assert_eq!(
+            reopen.render_png(None, 2, None).unwrap(),
+            doc.render_png(None, 2, None).unwrap()
+        );
+        doc.edit(&[json!({"op":"set","id":"group","visible":false})])
+            .unwrap();
+        assert!(!doc.svg().unwrap().contains("#123456"));
+        assert!(!doc.svg().unwrap().contains("Gradient"));
+    }
+
+    #[test]
+    fn gradients_render_through_animation_and_reject_destructive_booleans() {
+        let mut doc = Document::new(30, 24).unwrap();
+        doc.edit(&[
+            rect("moving"),
+            rect("under"),
+            json!({"op":"set","id":"moving","gradient":linear()}),
+            json!({"op":"set_timeline","fps":3,"frames":2}),
+            json!({"op":"set_key","id":"moving","frame":0,"x":0}),
+            json!({"op":"set_key","id":"moving","frame":1,"x":7}),
+        ])
+        .unwrap();
+        let first = doc.at_frame(0).unwrap().render_png(None, 1, None).unwrap();
+        let second = doc.at_frame(1).unwrap().render_png(None, 1, None).unwrap();
+        assert_ne!(first, second);
+        let apng = doc.render_apng(AnimationOptions::default(), 0).unwrap();
+        assert!(apng.windows(4).any(|bytes| bytes == b"acTL"));
+        doc.edit(&[
+            json!({"op":"remove_key","id":"moving","frame":0}),
+            json!({"op":"remove_key","id":"moving","frame":1}),
+        ])
+        .unwrap();
+        let before = doc.inspect();
+        let error = doc
+            .edit(&[
+                json!({"op":"boolean","id":"result","mode":"union","members":["moving","under"]}),
+            ])
+            .unwrap_err();
+        assert!(error.contains("gradient"));
+        assert_eq!(doc.inspect(), before);
+    }
+}

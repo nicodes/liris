@@ -1,0 +1,754 @@
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::{self, Read},
+    path::Path,
+};
+
+use liris::{
+    Document, OBJ_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile,
+    SCULPT_PNG_MAX_DIMENSION, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION,
+    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SculptRenderOptions, Snapshot,
+    is_valid_sculpt_material_name,
+};
+use serde_json::{Value, json};
+
+use crate::Result;
+
+pub(super) const VERBS: &[&str] = &[
+    "import",
+    "place",
+    "inspect",
+    "mesh",
+    "set-mesh",
+    "remove-mesh",
+    "export",
+    "render",
+    "set-texture",
+    "create-texture",
+    "paint-texture",
+    "add-texture-layer",
+    "set-texture-layer",
+    "duplicate-texture-layer",
+    "remove-texture-layer",
+    "flatten-texture",
+    "add-texture-mask",
+    "set-texture-mask",
+    "paint-texture-mask",
+    "invert-texture-mask",
+    "clear-texture-mask",
+    "remove-texture-mask",
+    "export-texture-mask",
+    "fill-texture-channel",
+    "paint-texture-channel",
+    "remove-texture-channel",
+    "export-texture-channel",
+    "remove-texture",
+    "export-texture",
+    "apply",
+    "undo",
+    "redo",
+    "describe",
+    "help",
+];
+pub(super) const TRANSFORM_OPTIONS: &[(&str, &str)] = &[
+    ("x", "x"),
+    ("y", "y"),
+    ("z", "z"),
+    ("scale", "scale"),
+    ("rotate-x", "rotate_x"),
+    ("rotate-y", "rotate_y"),
+    ("rotate-z", "rotate_z"),
+];
+pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_mesh","x":3,"scale":2,"rotate_z":90}]"#;
+pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Use embedded PNG textures for base color. GLB interchange supports evaluated geometry, material groups, and embedded base-color, roughness, and metallic textures.";
+
+#[derive(Clone, Copy)]
+pub(crate) enum MeshInput {
+    Obj,
+    Glb,
+}
+
+impl MeshInput {
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            Self::Obj => ".obj",
+            Self::Glb => ".glb",
+        }
+    }
+
+    pub(crate) fn maximum(self) -> usize {
+        match self {
+            Self::Obj => OBJ_IMPORT_MAX_BYTES,
+            Self::Glb => liris::GLB_MAX_BYTES,
+        }
+    }
+
+    pub(crate) fn open(self, bytes: &[u8]) -> Result<Document> {
+        match self {
+            Self::Obj => Document::from_obj(bytes),
+            Self::Glb => Document::from_glb(bytes),
+        }
+    }
+
+    pub(crate) fn place(
+        self,
+        bytes: &[u8],
+    ) -> std::result::Result<ProjectEdit, liris::ProjectError> {
+        match self {
+            Self::Obj => ProjectEdit::place_obj(bytes),
+            Self::Glb => ProjectEdit::place_glb(bytes),
+        }
+    }
+}
+
+pub(super) fn mesh_import_help() -> Value {
+    json!({
+        "formats":["obj","glb"],
+        "detection":"CLI detects binary glTF by its glTF magic bytes. Other input is parsed as OBJ.",
+        "glb_scope":"Static binary glTF 2.0 with one identity mesh node and triangle primitives. Embedded PNG maps on UV0 import as tile 1001. Base-color and metallic-roughness PNGs must match dimensions when both are present. A standalone metallic-roughness PNG uses the base color factor for a uniform base. Metallic-roughness factors are applied when a map is present. Factors alone do not create editable scalar channels. Its green channel restores editable roughness, blue restores editable metallic. Normal, occlusion and emissive maps are omitted. External resources are refused.",
+        "maximum_obj_bytes":OBJ_IMPORT_MAX_BYTES,"maximum_glb_bytes":liris::GLB_MAX_BYTES,
+        "texture_pixel_budget":liris::SCULPT_TEXTURE_MAX_PIXELS,
+        "glb_media_type":GLB_MEDIA_TYPE,
+        "glb_import":"POST /import-glb",
+        "glb_place":"POST [PROJECT_PREFIX]/place-glb?revision=N"
+    })
+}
+
+pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
+    let [source] = args else {
+        return Err("Expected liris sculpt import PROJECT SOURCE.obj|SOURCE.glb|-".into());
+    };
+    project
+        .check_new_destination()
+        .map_err(|error| error.to_string())?;
+    let (format, bytes) = read_mesh(source)?;
+    format.open(&bytes)
+}
+
+pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
+    let [source] = args else {
+        return Err(
+            "Expected liris sculpt place PROJECT SOURCE.obj|SOURCE.glb|- [--if-revision N]".into(),
+        );
+    };
+    let (format, bytes) = read_mesh(source)?;
+    format.place(&bytes).map_err(|error| error.to_string())
+}
+
+fn read_mesh(source: &str) -> Result<(MeshInput, Vec<u8>)> {
+    fn read(mut source: impl Read) -> Result<(MeshInput, Vec<u8>)> {
+        let mut bytes = Vec::new();
+        source
+            .by_ref()
+            .take(4)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        let format = if bytes.starts_with(b"glTF") {
+            MeshInput::Glb
+        } else {
+            MeshInput::Obj
+        };
+        let maximum = format.maximum();
+        source
+            .take((maximum + 1 - bytes.len()) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() > maximum {
+            return Err(match format {
+                MeshInput::Obj => "OBJ input exceeds 8 MiB".into(),
+                MeshInput::Glb => format!("GLB input exceeds {maximum} bytes"),
+            });
+        }
+        Ok((format, bytes))
+    }
+    if source == "-" {
+        read(io::stdin().lock())
+    } else {
+        let file = File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
+        read(file)
+    }
+}
+
+pub(super) fn set_mesh(args: &[String]) -> Result<Value> {
+    if args.is_empty() || !args.len().is_multiple_of(2) {
+        return Err("Expected at least one mesh transform option and value".into());
+    }
+    let mut change = json!({});
+    for pair in args.chunks_exact(2) {
+        let name = pair[0].strip_prefix("--").unwrap_or_default();
+        let (_, key) = TRANSFORM_OPTIONS
+            .iter()
+            .find(|(flag, _)| *flag == name)
+            .ok_or_else(|| format!("Unknown mesh option {}", pair[0]))?;
+        if change.get(key).is_some() {
+            return Err(format!("Repeated mesh option {}", pair[0]));
+        }
+        let value = pair[1]
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| format!("Expected a finite number for {}", pair[0]))?;
+        if *key == "scale" && value <= 0.0 {
+            return Err("Mesh scale must be positive".into());
+        }
+        change[key] = json!(value);
+    }
+    Ok(change)
+}
+
+pub(super) const GLB_MEDIA_TYPE: &str = "model/gltf-binary";
+
+pub(super) fn glb_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/export.glb?revision=N",
+        "media_type":GLB_MEDIA_TYPE,
+        "maximum_output_bytes":liris::GLB_MAX_BYTES,
+        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":16_777_216,"includes_all_maps":true},
+        "file_response":["revision","output","bytes","format"],
+        "scope":"Exports transformed mesh geometry with material groups and embedded PNG atlases. Base-color alpha is baked over the fallback material color for opaque output. Roughness and metallic are exported as linear data in the green and blue channels of a packed PNG when a scalar channel is present.",
+        "formats":"A .glb filename selects binary glTF. Raw stdout defaults to OBJ. Use --format glb with - for binary glTF on stdout. Existing destinations are protected."
+    })
+}
+
+pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let (target, explicit) = match args {
+        [target] => (target, None),
+        [target, flag, format]
+            if flag == "--format" && matches!(format.as_str(), "glb" | "obj") =>
+        {
+            (target, Some(format.as_str()))
+        }
+        _ => {
+            return Err(
+                "Expected OUTPUT.obj, OUTPUT.glb or - with optional --format glb|obj".into(),
+            );
+        }
+    };
+    let path = Path::new(target);
+    let known_extension = path.extension().and_then(|ext| {
+        ["obj", "glb"]
+            .into_iter()
+            .find(|format| ext.eq_ignore_ascii_case(format))
+    });
+    if explicit
+        .zip(known_extension)
+        .is_some_and(|(requested, inferred)| requested != inferred)
+    {
+        return Err("--format conflicts with the output extension".into());
+    }
+    let glb = explicit.or(known_extension) == Some("glb");
+    if target == "-" {
+        return if glb {
+            crate::write_binary_stdout(&snapshot.document.export_glb()?)
+        } else {
+            crate::write_binary_stdout(snapshot.document.export_obj()?.as_bytes())
+        };
+    }
+    let bytes = if glb {
+        snapshot.write_glb(path)
+    } else {
+        snapshot.write_obj(path)
+    }
+    .map_err(|error| error.to_string())?;
+    let mut result = json!({"revision":snapshot.revision,"output":target,"bytes":bytes});
+    if glb {
+        result["format"] = json!("glb");
+    }
+    Ok(Some(result))
+}
+
+pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv|material|roughness|metallic] [--projection ortho|perspective] [--width N] [--height N] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--background #RRGGBB|transparent]";
+
+pub(super) fn material_preview_help() -> Value {
+    json!({
+        "material":"Deterministic studio lighting with physically based shading, using the saved base color, roughness and metallic maps.",
+        "roughness":"Unlit grayscale. Unpainted roughness defaults to 0.5.",
+        "metallic":"Unlit grayscale. Unpainted metallic defaults to 0.",
+        "scope":"Camera, projection and shared texture layer settings apply to these views."
+    })
+}
+
+pub(super) fn render_option_help() -> Vec<Value> {
+    let defaults = SculptRenderOptions::default();
+    vec![
+        json!({"name":"--view","type":"enum","required":false,"values":["shaded","color","wire","uv","material","roughness","metallic"],"default":defaults.view}),
+        json!({"name":"--projection","type":"enum","required":false,"values":["ortho","perspective"],"default":defaults.projection}),
+        json!({"name":"--width","type":"integer","required":false,"minimum":1,"maximum":SCULPT_PNG_MAX_DIMENSION,"default":defaults.width}),
+        json!({"name":"--height","type":"integer","required":false,"minimum":1,"maximum":SCULPT_PNG_MAX_DIMENSION,"default":defaults.height}),
+        json!({"name":"--yaw","type":"number","unit":"degrees","required":false,"minimum":-36000,"maximum":36000,"default":defaults.yaw}),
+        json!({"name":"--pitch","type":"number","unit":"degrees","required":false,"minimum":-90,"maximum":90,"default":defaults.pitch}),
+        json!({"name":"--zoom","type":"number","required":false,"minimum":0.25,"maximum":12,"default":defaults.zoom}),
+        json!({"name":"--background","type":"hex-rgb-or-transparent","required":false,"default":defaults.background}),
+    ]
+}
+
+pub(super) fn render_options<'a>(
+    pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<SculptRenderOptions> {
+    let mut options = SculptRenderOptions::default();
+    let mut seen = HashSet::new();
+    for (key, value) in pairs {
+        if !seen.insert(key) {
+            return Err(format!("Repeated Sculpt render option {key}"));
+        }
+        match key {
+            "width" | "height" => {
+                let dimension = value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+                    .ok_or_else(|| format!("Expected an integer for {key}"))?;
+                if key == "width" {
+                    options.width = dimension;
+                } else {
+                    options.height = dimension;
+                }
+            }
+            "yaw" | "pitch" | "zoom" => {
+                let number = value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|number| number.is_finite())
+                    .ok_or_else(|| format!("Expected a finite number for {key}"))?;
+                match key {
+                    "yaw" => options.yaw = number,
+                    "pitch" => options.pitch = number,
+                    _ => options.zoom = number,
+                }
+            }
+            "view" => options.view = value.into(),
+            "projection" => options.projection = value.into(),
+            "background" => options.background = value.into(),
+            _ => return Err(format!("Unknown Sculpt render option {key}")),
+        }
+    }
+    options.validate()?;
+    Ok(options)
+}
+
+pub(super) fn render(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err(format!(
+            "Expected liris sculpt render PROJECT {RENDER_SYNTAX}"
+        ));
+    };
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each Sculpt render option".into());
+    }
+    let options = render_options(flags.chunks_exact(2).map(|pair| {
+        (
+            pair[0].strip_prefix("--").unwrap_or_default(),
+            pair[1].as_str(),
+        )
+    }))?;
+    if target == "-" {
+        return crate::write_binary_stdout(&snapshot.document.render_mesh_png(&options)?);
+    }
+    let bytes = snapshot
+        .write_mesh_png(Path::new(target), &options)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(json!({
+        "revision":snapshot.revision,
+        "output":target,
+        "bytes":bytes,
+        "width":options.width,
+        "height":options.height,
+        "view":options.view,
+        "projection":options.projection,
+    })))
+}
+
+pub(super) const TEXTURE_SLOT: &str = "--material NAME --tile UDIM";
+
+pub(super) fn texture_limits() -> Value {
+    json!({
+        "maximum_input_bytes": PNG_IMPORT_MAX_BYTES,
+        "maximum_textures": SCULPT_TEXTURE_MAX_COUNT,
+        "maximum_side": SCULPT_TEXTURE_MAX_DIMENSION,
+        "maximum_total_decoded_pixels": SCULPT_TEXTURE_MAX_PIXELS,
+        "minimum_tile": 1001,
+        "maximum_tile": SCULPT_TEXTURE_MAX_TILE,
+    })
+}
+
+pub(super) fn texture_tile(value: &str) -> Result<u32> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|tile| {
+            (1001..=SCULPT_TEXTURE_MAX_TILE).contains(tile)
+                && value.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .ok_or_else(|| {
+            format!("Expected an integer UDIM tile number from 1001 to {SCULPT_TEXTURE_MAX_TILE}")
+        })
+}
+
+fn texture_slot(flags: &[String]) -> Result<(&str, u32)> {
+    let [first, first_value, second, second_value] = flags else {
+        return Err(format!("Expected {TEXTURE_SLOT}"));
+    };
+    let (material, tile) = match (first.as_str(), second.as_str()) {
+        ("--material", "--tile") => (first_value, second_value),
+        ("--tile", "--material") => (second_value, first_value),
+        _ => return Err(format!("Expected {TEXTURE_SLOT}")),
+    };
+    validated_texture_slot(material, tile)
+}
+
+fn validated_texture_slot<'a>(material: &'a str, tile: &str) -> Result<(&'a str, u32)> {
+    if !is_valid_sculpt_material_name(material) {
+        return Err("Invalid Sculpt material name".into());
+    }
+    Ok((material, texture_tile(tile)?))
+}
+
+pub(super) fn texture_edit_help() -> Value {
+    json!({
+        "create_texture":{"op":"create_texture","material":"Stone","tile":1001,"width":64,"height":64,"background":"transparent"},
+        "paint_texture":{"op":"paint_texture","material":"Stone","tile":1001,"points":[[12.5,20.5],[16.5,20.5,0.6]],"size":8,"color":"#cb8255","pressure":"both"},
+        "coordinates":"Use source texture pixels with the origin at the top-left. Pixel centers are at half coordinates. Size is brush diameter in pixels, spacing is a fraction of diameter, and point pressure defaults to 1.",
+        "behavior":"Create an unoccupied texture on an eligible UDIM tile. The default background is transparent. Paint or erase on the embedded base-color texture with linear-light sRGB blending and smooth brush edges. Other slots retain their textures."
+    })
+}
+
+pub(super) fn edit_texture(verb: &str, args: &[String]) -> Result<Value> {
+    if !args.len().is_multiple_of(2) {
+        return Err(format!("Expected a value for each {verb} option"));
+    }
+    let mut material = None;
+    let mut tile = None;
+    let mut fields = Vec::new();
+    for pair in args.chunks_exact(2) {
+        let (flag, value) = (pair[0].as_str(), pair[1].as_str());
+        match flag {
+            "--material" if material.is_none() => material = Some(value),
+            "--tile" if tile.is_none() => tile = Some(value),
+            "--material" | "--tile" => return Err(format!("Repeated {verb} option {flag}")),
+            _ => fields.push((flag, value)),
+        }
+    }
+    let (material, tile) = validated_texture_slot(
+        material.ok_or("Expected --material NAME")?,
+        tile.ok_or("Expected --tile UDIM")?,
+    )?;
+    let mut change = match verb {
+        "paint-texture" | "paint-texture-mask" | "paint-texture-channel" => {
+            texture_stroke(verb, fields)?
+        }
+        "create-texture" => create_texture_fields(fields)?,
+        _ => texture_layer_fields(verb, fields)?,
+    };
+    change["material"] = json!(material);
+    change["tile"] = json!(tile);
+    Ok(change)
+}
+
+fn texture_stroke(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> {
+    let mut brush = Vec::new();
+    let mut options = json!({});
+    for (flag, value) in fields {
+        let (key, parsed) = match flag {
+            "--layer" => ("layer", json!(value)),
+            "--channel" if verb == "paint-texture-channel" => {
+                ("channel", json!(texture_channel(value)?))
+            }
+            "--value" if verb != "paint-texture" => (
+                "value",
+                json!(
+                    value
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|n| (0.0..=1.0).contains(n))
+                        .ok_or("--value requires a number from 0 through 1")?
+                ),
+            ),
+            _ => {
+                brush.push((flag, value));
+                continue;
+            }
+        };
+        if options.get(key).is_some() {
+            return Err(format!("Repeated {verb} option {flag}"));
+        }
+        options[key] = parsed;
+    }
+    if verb != "paint-texture" && options.get("layer").is_none() {
+        return Err("Provide --layer ID".into());
+    }
+    let mut change = crate::photo::stamp_fields(verb, brush)?;
+    if verb == "paint-texture-channel" {
+        if options.get("channel").is_none() {
+            return Err("Provide --channel roughness or metallic".into());
+        }
+        if options.get("value").is_none() && change["mode"] != "erase" {
+            return Err("Provide --value for channel paint".into());
+        }
+    }
+    change
+        .as_object_mut()
+        .unwrap()
+        .append(options.as_object_mut().unwrap());
+    Ok(change)
+}
+
+fn texture_layer_fields(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> {
+    let mut change = json!({});
+    for (flag, value) in fields {
+        let parsed = match (verb, flag) {
+            (_, "--layer") if verb != "flatten-texture" => json!(value),
+            (
+                "fill-texture-channel" | "remove-texture-channel" | "export-texture-channel",
+                "--channel",
+            ) => json!(texture_channel(value)?),
+            ("fill-texture-channel", "--value") => json!(
+                value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| (0.0..=1.0).contains(n))
+                    .ok_or("--value requires a number from 0 through 1")?
+            ),
+            ("add-texture-layer" | "set-texture-layer" | "duplicate-texture-layer", "--name")
+            | ("add-texture-layer", "--background")
+            | ("duplicate-texture-layer", "--new-layer") => json!(value),
+            ("add-texture-mask" | "set-texture-mask", "--background")
+                if matches!(value, "black" | "white") =>
+            {
+                json!(value)
+            }
+            ("set-texture-mask", "--enabled") => json!(
+                value
+                    .parse::<bool>()
+                    .map_err(|_| "--enabled requires true or false")?
+            ),
+            ("set-texture-layer", "--visible") => json!(
+                value
+                    .parse::<bool>()
+                    .map_err(|_| "--visible requires true or false")?
+            ),
+            ("set-texture-layer", "--opacity") => json!(
+                value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| (0.0..=1.0).contains(n))
+                    .ok_or("--opacity requires a number from 0 through 1")?
+            ),
+            ("set-texture-layer", "--blend")
+                if matches!(value, "normal" | "multiply" | "screen" | "add") =>
+            {
+                json!(value)
+            }
+            ("set-texture-layer", "--index") => json!(
+                value
+                    .parse::<u32>()
+                    .map_err(|_| "Expected a zero-based layer index")?
+            ),
+            _ => return Err(format!("Unknown option or value {flag} for {verb}")),
+        };
+        let key = flag[2..].replace('-', "_");
+        if change.get(&key).is_some() {
+            return Err(format!("Repeated {verb} option {flag}"));
+        }
+        change[key] = parsed;
+    }
+    if verb.ends_with("-texture-channel") && change.get("channel").is_none() {
+        return Err("Provide --channel roughness or metallic".into());
+    }
+    if verb == "fill-texture-channel" && change.get("value").is_none() {
+        return Err("Provide --value for channel fill".into());
+    }
+    if !matches!(verb, "flatten-texture" | "export-texture-channel")
+        && change.get("layer").is_none()
+    {
+        return Err("Provide --layer ID".into());
+    }
+    if verb == "duplicate-texture-layer" && change.get("new_layer").is_none() {
+        return Err("Provide --new-layer NEW_ID".into());
+    }
+    if verb == "add-texture-mask" && change.get("background").is_none() {
+        return Err("Provide --background black or white".into());
+    }
+    if verb == "set-texture-mask"
+        && change.get("enabled").is_none()
+        && change.get("background").is_none()
+    {
+        return Err("Provide --enabled or --background".into());
+    }
+    if verb == "set-texture-layer" && change.as_object().is_some_and(|fields| fields.len() == 1) {
+        return Err("Provide at least one texture layer setting".into());
+    }
+    Ok(change)
+}
+
+pub(super) fn texture_layer_help() -> Value {
+    json!({
+        "state":"sculpt.textures[].layers in bottom-to-top order",
+        "limits":{"layers_per_tile":liris::SCULPT_TEXTURE_MAX_LAYERS,"id_ascii_bytes":64,"name_characters":128},
+        "defaults":{"blend":"normal","visible":true,"opacity":1},
+        "blends":["normal","multiply","screen","add"],
+        "behavior":"Plain textures have an implicit base layer named Base. Use --layer for painting a layered texture. Hidden layers cannot be painted. Flatten saves the composite as a plain texture.",
+        "add_texture_layer":{"op":"add_texture_layer","material":"Stone","tile":1001,"layer":"ink"},
+        "set_texture_layer":{"op":"set_texture_layer","material":"Stone","tile":1001,"layer":"ink","opacity":0.5},
+        "duplicate_texture_layer":{"op":"duplicate_texture_layer","material":"Stone","tile":1001,"layer":"ink","new_layer":"copy"},
+        "remove_texture_layer":{"op":"remove_texture_layer","material":"Stone","tile":1001,"layer":"ink"},
+        "flatten_texture":{"op":"flatten_texture","material":"Stone","tile":1001}
+    })
+}
+
+fn create_texture_fields(fields: Vec<(&str, &str)>) -> Result<Value> {
+    let mut change = json!({});
+    for (flag, value) in fields {
+        let parsed = match flag {
+            "--width" | "--height" => {
+                let side = value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|side| {
+                        value.bytes().all(|byte| byte.is_ascii_digit())
+                            && (1..=SCULPT_TEXTURE_MAX_DIMENSION).contains(side)
+                    })
+                    .ok_or_else(|| {
+                        format!("Expected {flag} from 1 to {SCULPT_TEXTURE_MAX_DIMENSION}")
+                    })?;
+                json!(side)
+            }
+            "--background" => json!(value),
+            _ => return Err(format!("Unknown create-texture option {flag}")),
+        };
+        let key = &flag[2..];
+        if change.get(key).is_some() {
+            return Err(format!("Repeated create-texture option {flag}"));
+        }
+        change[key] = parsed;
+    }
+    if change.get("width").is_none() || change.get("height").is_none() {
+        return Err("Create texture requires --width and --height".into());
+    }
+    Ok(change)
+}
+
+pub(super) fn set_texture(args: &[String]) -> Result<ProjectEdit> {
+    let [source, flags @ ..] = args else {
+        return Err(format!(
+            "Expected liris sculpt set-texture PROJECT PNG|- {TEXTURE_SLOT}"
+        ));
+    };
+    let (material, tile) = texture_slot(flags)?;
+    let bytes = crate::photo::read_png(source)?;
+    ProjectEdit::set_texture(&bytes, material, tile).map_err(|error| error.to_string())
+}
+
+pub(super) fn remove_texture(args: &[String]) -> Result<Value> {
+    let (material, tile) = texture_slot(args)?;
+    Ok(json!({"material":material,"tile":tile}))
+}
+
+pub(super) fn export_texture(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err(format!(
+            "Expected liris sculpt export-texture PROJECT PNG|- {TEXTURE_SLOT}"
+        ));
+    };
+    let (material, tile) = texture_slot(flags)?;
+    if target == "-" {
+        return crate::write_binary_stdout(snapshot.document.texture_png(material, tile)?);
+    }
+    let bytes = snapshot
+        .write_texture_png(Path::new(target), material, tile)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(json!({
+        "revision":snapshot.revision,"output":target,"bytes":bytes,"material":material,"tile":tile
+    })))
+}
+
+pub(super) fn texture_mask_help() -> Value {
+    json!({
+        "state":"sculpt.textures[].layers[].mask",
+        "limits":{"layers_per_tile":liris::SCULPT_TEXTURE_MAX_LAYERS,"mask_pixels_count_against_texture_budget":true,"texture_pixel_budget":liris::SCULPT_TEXTURE_MAX_PIXELS},
+        "behavior":"A texture layer has at most one editable mask. Painting adds a scalar amount of white. Erase removes coverage and exposes the background. Disabled masks and hidden layers cannot be painted.",
+        "inversion":"Inversion changes painted values and the background in one edit. Clear removes painted coverage while keeping the background.",
+        "export":"Exports the evaluated whole tile as 16-bit grayscale PNG, including outside UV coverage. Disabled masks cannot be exported.",
+        "route":"GET [PROJECT_PREFIX]/texture-mask.png?revision=N&material=NAME&tile=UDIM&layer=ID",
+        "paint_example":{"op":"paint_texture_mask","material":"Stone","tile":1001,"layer":"base","points":[[4.5,4.5]],"value":0.5}
+    })
+}
+
+pub(super) fn export_texture_scalar(
+    snapshot: &Snapshot,
+    verb: &str,
+    args: &[String],
+) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err("Expected OUTPUT.png or - with material, tile and layer options".into());
+    };
+    let fields = edit_texture(verb, flags)?;
+    let material = fields["material"].as_str().unwrap();
+    let tile = fields["tile"].as_u64().unwrap() as u32;
+    let layer = fields["layer"].as_str();
+    let channel = fields["channel"].as_str();
+    if target == "-" {
+        let bytes = if let Some(channel) = channel {
+            snapshot
+                .document
+                .texture_channel_png(material, tile, channel, layer)?
+        } else {
+            snapshot
+                .document
+                .texture_mask_png(material, tile, layer.unwrap())?
+        };
+        return crate::write_binary_stdout(&bytes);
+    }
+    let path = Path::new(target);
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    {
+        return Err("Expected a .png output path or - for stdout".into());
+    }
+    let bytes = if let Some(channel) = channel {
+        snapshot.write_texture_channel_png(path, material, tile, channel, layer)
+    } else {
+        snapshot.write_texture_mask_png(path, material, tile, layer.unwrap())
+    }
+    .map_err(|error| error.to_string())?;
+    let mut result = json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"material":material,"tile":tile});
+    if let Some(layer) = layer {
+        result["layer"] = json!(layer);
+    }
+    if let Some(channel) = channel {
+        result["channel"] = json!(channel);
+    }
+    Ok(Some(result))
+}
+
+pub(crate) fn texture_channel(raw: &str) -> Result<&str> {
+    match raw {
+        "roughness" | "metallic" => Ok(raw),
+        _ => Err("Expected channel roughness or metallic".into()),
+    }
+}
+
+pub(super) fn texture_channel_help() -> Value {
+    json!({
+        "state":"sculpt.textures[].layers[].roughness and metallic",
+        "behavior":"Paint independent linear scalar channels. Roughness defaults to 0.5 and metallic to 0. Fill replaces the channel with a value at full coverage. Erase requires an existing channel. Layers share opacity, blend, visibility, order and masks. Flatten retains scalar composites. GLB interchange bakes scalar composites and restores them as editable base-layer channels. The material preview uses both channels, and the roughness and metallic views show each channel as unlit grayscale.",
+        "route":"GET [PROJECT_PREFIX]/texture-channel.png?material=NAME&tile=UDIM&channel=NAME&revision=N[&layer=ID]",
+        "export":"Exports a 16-bit grayscale composite. Specify a layer to export its scalar paint over the default, without layer properties.",
+        "fill_texture_channel":{"op":"fill_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"roughness","value":0.3},
+        "paint_texture_channel":{"op":"paint_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"metallic","points":[[4.5,4.5]],"value":0.75},
+        "remove_texture_channel":{"op":"remove_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"roughness"}
+    })
+}
+
+pub(super) fn texture_mask_example(verb: &str) -> Value {
+    let mut example =
+        json!({"op":verb.replace('-',"_"),"material":"Stone","tile":1001,"layer":"base"});
+    match verb {
+        "add-texture-mask" => example["background"] = json!("white"),
+        "set-texture-mask" => example["enabled"] = json!(false),
+        "paint-texture-mask" => return texture_mask_help()["paint_example"].clone(),
+        _ => {}
+    }
+    example
+}

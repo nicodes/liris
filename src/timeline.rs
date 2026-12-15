@@ -1,0 +1,1782 @@
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
+
+mod cuts;
+mod keep_area;
+mod lanes;
+mod motion_path;
+pub(crate) use motion_path::MotionPathEdit;
+mod shape;
+pub(crate) use lanes::VideoLane;
+pub(crate) use shape::{HintEdit, HintSide};
+pub(super) use shape::{ShapeCache, ShapeKey};
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RippleEdge {
+    In,
+    Out,
+}
+
+/// Inclusive timeline frames and their corresponding half-open PCM sample range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct VideoAudioRange {
+    pub from: u32,
+    pub to: u32,
+    pub start: u32,
+    pub end: u32,
+    pub sample_rate: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Timeline {
+    pub(super) fps: f64,
+    pub(super) frames: u32,
+}
+
+pub(super) const MAX_TIMELINE_FRAMES: u32 = 1_000_000;
+
+impl Timeline {
+    pub(super) fn validate(self) -> Result<(), String> {
+        if !(1.0..=240.0).contains(&self.fps) {
+            return Err("timeline fps must be finite and between 1 and 240".into());
+        }
+        if !(1..=MAX_TIMELINE_FRAMES).contains(&self.frames) {
+            return Err("timeline frame count must be between 1 and 1,000,000".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_frame(self, frame: u32) -> Result<(), String> {
+        if frame >= self.frames {
+            return Err(format!(
+                "frame {frame} is outside the timeline (0–{})",
+                self.frames - 1
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LayerSpan {
+    pub(super) start: u32,
+    pub(super) end: u32,
+}
+
+impl LayerSpan {
+    pub(crate) fn validate(self, timeline: Timeline) -> Result<(), String> {
+        if self.start >= self.end || self.end > timeline.frames {
+            return Err(format!(
+                "layer span must have start < end within 0..={}",
+                timeline.frames
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn contains(self, frame: u32) -> bool {
+        self.start <= frame && frame < self.end
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub(super) enum TimingCurve {
+    Preset(EasingPreset),
+    Cubic([f64; 4]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum EasingPreset {
+    Linear,
+    Hold,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+}
+
+impl TimingCurve {
+    fn is_linear_preset(self) -> bool {
+        self == Self::Preset(EasingPreset::Linear)
+    }
+
+    pub(super) fn is_hold(self) -> bool {
+        self == Self::Preset(EasingPreset::Hold)
+    }
+
+    fn controls(self) -> Option<[f64; 4]> {
+        match self {
+            Self::Preset(EasingPreset::Linear | EasingPreset::Hold) => None,
+            Self::Preset(EasingPreset::EaseIn) => Some([1.0 / 3.0, 0.0, 5.0 / 6.0, 5.0 / 6.0]),
+            Self::Preset(EasingPreset::EaseOut) => Some([1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0, 1.0]),
+            Self::Preset(EasingPreset::EaseInOut) => Some([1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0]),
+            Self::Cubic(controls) => Some(controls),
+        }
+    }
+
+    fn eased(self, time: f64) -> Option<f64> {
+        let [x1, y1, x2, y2] = self.controls()?;
+        if x1 == y1 && x2 == y2 {
+            return None;
+        }
+        let cubic = |t: f64, a: f64, b: f64| {
+            let u = 1.0 - t;
+            t * (3.0 * u * (u * a + t * b) + t * t)
+        };
+        // Unit-square controls yield a monotone time coordinate even if x1 > x2.
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..52 {
+            let mid = (lo + hi) * 0.5;
+            let x = cubic(mid, x1, x2);
+            if x == time {
+                return Some(cubic(mid, y1, y2));
+            }
+            if x < time {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(cubic((lo + hi) * 0.5, y1, y2))
+    }
+}
+
+fn omit_curve(value: &Option<TimingCurve>) -> bool {
+    value.is_none_or(TimingCurve::is_linear_preset)
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct KeyEasing {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    x: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    y: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    opacity: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    rotation: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    scale_x: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    scale_y: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    anchor_x: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    anchor_y: Option<TimingCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_curve"
+    )]
+    shape: Option<TimingCurve>,
+}
+
+fn omit_easing(easing: &Option<Box<KeyEasing>>) -> bool {
+    easing.as_deref().is_none_or(|easing| {
+        KeyProperty::ALL
+            .into_iter()
+            .all(|property| omit_curve(property.curve(easing)))
+            && omit_curve(&easing.shape)
+    })
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Keyframe {
+    pub(super) frame: u32,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) x: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) y: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) opacity: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) rotation: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) scale_x: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) scale_y: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) anchor_x: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) anchor_y: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) shape: Option<ShapeKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) hints: Vec<shape::Hint>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) motion_path: Option<motion_path::MotionPath>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "omit_easing"
+    )]
+    pub(super) easing: Option<Box<KeyEasing>>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum KeyProperty {
+    X,
+    Y,
+    Opacity,
+    Rotation,
+    ScaleX,
+    ScaleY,
+    AnchorX,
+    AnchorY,
+    Shape,
+}
+
+impl KeyProperty {
+    pub(super) const ALL: [Self; 8] = [
+        Self::X,
+        Self::Y,
+        Self::Opacity,
+        Self::Rotation,
+        Self::ScaleX,
+        Self::ScaleY,
+        Self::AnchorX,
+        Self::AnchorY,
+    ];
+
+    const MOTION: [Self; 5] = [
+        Self::Rotation,
+        Self::ScaleX,
+        Self::ScaleY,
+        Self::AnchorX,
+        Self::AnchorY,
+    ];
+
+    pub(super) fn get(self, key: &Keyframe) -> Option<f64> {
+        match self {
+            Self::X => key.x,
+            Self::Y => key.y,
+            Self::Opacity => key.opacity,
+            Self::Rotation => key.rotation,
+            Self::ScaleX => key.scale_x,
+            Self::ScaleY => key.scale_y,
+            Self::AnchorX => key.anchor_x,
+            Self::AnchorY => key.anchor_y,
+            Self::Shape => None,
+        }
+    }
+
+    fn curve(self, easing: &KeyEasing) -> &Option<TimingCurve> {
+        match self {
+            Self::X => &easing.x,
+            Self::Y => &easing.y,
+            Self::Opacity => &easing.opacity,
+            Self::Rotation => &easing.rotation,
+            Self::ScaleX => &easing.scale_x,
+            Self::ScaleY => &easing.scale_y,
+            Self::AnchorX => &easing.anchor_x,
+            Self::AnchorY => &easing.anchor_y,
+            Self::Shape => &easing.shape,
+        }
+    }
+
+    fn curve_mut(self, easing: &mut KeyEasing) -> &mut Option<TimingCurve> {
+        match self {
+            Self::X => &mut easing.x,
+            Self::Y => &mut easing.y,
+            Self::Opacity => &mut easing.opacity,
+            Self::Rotation => &mut easing.rotation,
+            Self::ScaleX => &mut easing.scale_x,
+            Self::ScaleY => &mut easing.scale_y,
+            Self::AnchorX => &mut easing.anchor_x,
+            Self::AnchorY => &mut easing.anchor_y,
+            Self::Shape => &mut easing.shape,
+        }
+    }
+
+    pub(super) fn easing(self, key: &Keyframe) -> Option<TimingCurve> {
+        key.easing.as_deref().and_then(|easing| *self.curve(easing))
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Y => "y",
+            Self::Opacity => "opacity",
+            Self::Rotation => "rotation",
+            Self::ScaleX => "scale_x",
+            Self::ScaleY => "scale_y",
+            Self::AnchorX => "anchor_x",
+            Self::AnchorY => "anchor_y",
+            Self::Shape => "shape",
+        }
+    }
+
+    fn target(self, key: &mut Keyframe) -> &mut Option<f64> {
+        match self {
+            Self::X => &mut key.x,
+            Self::Y => &mut key.y,
+            Self::Opacity => &mut key.opacity,
+            Self::Rotation => &mut key.rotation,
+            Self::ScaleX => &mut key.scale_x,
+            Self::ScaleY => &mut key.scale_y,
+            Self::AnchorX => &mut key.anchor_x,
+            Self::AnchorY => &mut key.anchor_y,
+            Self::Shape => unreachable!("shape is not a numeric channel"),
+        }
+    }
+}
+
+impl Keyframe {
+    fn is_empty(&self) -> bool {
+        self.shape.is_none()
+            && self.motion_path.is_none()
+            && KeyProperty::ALL
+                .iter()
+                .all(|property| property.get(self).is_none())
+    }
+
+    fn validate(&self, layer: &Layer) -> Result<(), String> {
+        if self.is_empty() {
+            return Err("a keyframe must set at least one supported property".into());
+        }
+        if self.shape.is_some()
+            && (matches!(layer.kind, Shape::Raster)
+                || layer.typography.is_some()
+                || layer.gradient.is_some())
+        {
+            return Err(
+                "shape keys require an ordinary vector layer without gradient or editable text"
+                    .into(),
+            );
+        }
+        for property in KeyProperty::ALL.into_iter().chain([KeyProperty::Shape]) {
+            if let Some(curve) = property.easing(self) {
+                let name = property.name();
+                let missing = if matches!(property, KeyProperty::Shape) {
+                    self.shape.is_none()
+                } else {
+                    property.get(self).is_none()
+                };
+                if missing {
+                    return Err(format!("keyframe easing requires an existing {name} key"));
+                }
+                if curve.controls().is_some_and(|controls| {
+                    controls
+                        .into_iter()
+                        .any(|value| !(0.0..=1.0).contains(&value))
+                }) {
+                    return Err(format!(
+                        "keyframe {name} easing controls must be finite and between 0 and 1"
+                    ));
+                }
+            }
+        }
+        for (name, value) in [
+            ("rotation", self.rotation),
+            ("scale_x", self.scale_x),
+            ("scale_y", self.scale_y),
+            ("anchor_x", self.anchor_x),
+            ("anchor_y", self.anchor_y),
+        ] {
+            if value.is_some_and(|value| !value.is_finite()) {
+                return Err(format!("keyframe {name} must be finite"));
+            }
+        }
+        if self
+            .opacity
+            .is_some_and(|opacity| !(0.0..=1.0).contains(&opacity))
+        {
+            return Err("keyframe opacity must be between 0 and 1".into());
+        }
+        for (property, value, length) in [("x", self.x, layer.width), ("y", self.y, layer.height)] {
+            if let Some(value) = value {
+                let end = value + length;
+                if !value.is_finite()
+                    || !end.is_finite()
+                    || (matches!(layer.kind, Shape::Raster) && end <= value)
+                {
+                    return Err(format!(
+                        "keyframe {property} exceeds the layer coordinate range"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn merge(&mut self, incoming: Self) {
+        for property in KeyProperty::ALL {
+            if let Some(value) = property.get(&incoming) {
+                *property.target(self) = Some(value);
+            }
+            if let Some(curve) = property.easing(&incoming) {
+                let easing = self.easing.get_or_insert_with(Default::default);
+                *property.curve_mut(easing) = Some(curve);
+            }
+        }
+        if let Some(curve) = KeyProperty::Shape.easing(&incoming) {
+            self.easing.get_or_insert_with(Default::default).shape = Some(curve);
+        }
+        if incoming.shape.is_some() {
+            self.shape = incoming.shape;
+        }
+    }
+
+    fn clear_linear_easing(&mut self) {
+        if let Some(easing) = &mut self.easing {
+            for property in KeyProperty::ALL.into_iter().chain([KeyProperty::Shape]) {
+                let curve = property.curve_mut(easing);
+                if omit_curve(curve) {
+                    *curve = None;
+                }
+            }
+        }
+        if omit_easing(&self.easing) {
+            self.easing = None;
+        }
+    }
+
+    fn remove(&mut self, property: KeyProperty) -> Result<(), String> {
+        let name = property.name();
+        let missing = if matches!(property, KeyProperty::Shape) {
+            self.shape.take().is_none()
+        } else {
+            property.target(self).take().is_none()
+        };
+        if missing {
+            return Err(format!("keyframe {} has no {name} key", self.frame));
+        }
+        if let Some(easing) = &mut self.easing {
+            *property.curve_mut(easing) = None;
+        }
+        if omit_easing(&self.easing) {
+            self.easing = None;
+        }
+        Ok(())
+    }
+}
+
+impl Document {
+    /// Resolves inclusive video frame indices to a PCM sample range for WAV export.
+    pub fn video_audio_range(
+        &self,
+        from: Option<u32>,
+        to: Option<u32>,
+    ) -> Result<VideoAudioRange, String> {
+        let timeline = self.timeline.ok_or("document has no timeline")?;
+        let sample_rate = self
+            .audio
+            .as_ref()
+            .ok_or("document has no audio session")?
+            .sample_rate;
+        let from = from.unwrap_or(0);
+        let to = to.unwrap_or(timeline.frames - 1);
+        timeline.require_frame(from)?;
+        timeline.require_frame(to)?;
+        if from > to {
+            return Err("video audio range must start at or before its last frame".into());
+        }
+        let boundary = |frame| frame_sample(i64::from(frame), sample_rate, timeline.fps).floor();
+        let end = boundary(to + 1);
+        if end > f64::from(AUDIO_MAX_END) {
+            return Err(format!(
+                "video audio range exceeds the WAV limit of {AUDIO_MAX_END} samples"
+            ));
+        }
+        Ok(VideoAudioRange {
+            from,
+            to,
+            start: boundary(from) as u32,
+            end: end as u32,
+            sample_rate,
+        })
+    }
+
+    pub(super) fn require_timeline(&self) -> Result<Timeline, String> {
+        self.timeline
+            .ok_or_else(|| "document has no timeline".into())
+    }
+
+    pub(super) fn set_timeline(&mut self, timeline: Timeline) -> Result<(), String> {
+        timeline.validate()?;
+        if self
+            .timeline
+            .is_some_and(|previous| previous.fps != timeline.fps)
+            && self.has_audio_links()
+        {
+            return Err(
+                "cannot change timeline frame rate while audio is linked to picture".into(),
+            );
+        }
+        for layer in &self.layers {
+            if let Some(span) = layer.span {
+                span.validate(timeline).map_err(|error| {
+                    format!(
+                        "timeline would exclude span on layer {:?}: {error}",
+                        layer.id
+                    )
+                })?;
+            }
+            if let Some(last) = layer.keyframes.last()
+                && last.frame >= timeline.frames
+            {
+                return Err(format!(
+                    "timeline would exclude keyframe {} on layer {:?}",
+                    last.frame, layer.id
+                ));
+            }
+        }
+        self.timeline = Some(timeline);
+        Ok(())
+    }
+
+    pub(super) fn clear_span(&mut self, id: &str) -> Result<(), String> {
+        let index = self.unlocked_index(id)?;
+        let timeline = self.require_timeline()?;
+        let span = if let Some(sequence) = layer_sequence(&self.layers[index]) {
+            let (start, end) = sequence.bounds()?;
+            let clip = |frame: i64| frame.clamp(0, i64::from(timeline.frames)) as u32;
+            let span = LayerSpan {
+                start: clip(start),
+                end: clip(end),
+            };
+            span.validate(timeline)?;
+            Some(span)
+        } else {
+            None
+        };
+        let edit = self.plan_linked_audio(index, span, None)?;
+        self.layers[index].span = span;
+        self.apply_linked_audio(edit);
+        Ok(())
+    }
+
+    pub(super) fn split_layer(
+        &mut self,
+        id: &str,
+        new_id: String,
+        frame: u32,
+    ) -> Result<(), String> {
+        self.require_root_layer(id, "split")?;
+        let index = self.unlocked_index(id)?;
+        let timeline = self.require_timeline()?;
+        let span = effective_span(&self.layers[index], timeline);
+        if frame <= span.start || frame >= span.end {
+            return Err(format!(
+                "split frame must be strictly inside layer span {}..{}",
+                span.start, span.end
+            ));
+        }
+        let mut right = self.layers[index].clone();
+        right.span = Some(LayerSpan {
+            start: frame,
+            end: span.end,
+        });
+        right.id = new_id.clone();
+        self.append(right)?;
+        self.split_linked_audio(index, frame, &new_id)?;
+        self.layers[index].span = Some(LayerSpan {
+            start: span.start,
+            end: frame,
+        });
+        self.layers[index + 1..].rotate_right(1);
+        self.selection = Some(new_id);
+        Ok(())
+    }
+
+    pub(super) fn set_keep_area(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        self.require_timeline()?;
+        let index = self.unlocked_index(id)?;
+        self.layers[index].keep_area = enabled;
+        Ok(())
+    }
+
+    pub(super) fn set_key(&mut self, id: &str, key: Keyframe) -> Result<(), String> {
+        let index = self.unlocked_index(id)?;
+        self.require_timeline()?.require_frame(key.frame)?;
+        let layer = &mut self.layers[index];
+        if key.is_empty()
+            && KeyProperty::ALL
+                .into_iter()
+                .chain([KeyProperty::Shape])
+                .all(|property| property.easing(&key).is_none())
+        {
+            return Err(
+                "a keyframe edit must set at least one supported property or easing".into(),
+            );
+        }
+        if key.shape.is_some() {
+            shape::protect_hinted_endpoints(&layer.keyframes, key.frame, key.shape.as_ref())?;
+        }
+        match layer
+            .keyframes
+            .binary_search_by_key(&key.frame, |key| key.frame)
+        {
+            Ok(index) => {
+                let mut merged = layer.keyframes[index].clone();
+                merged.merge(key);
+                merged.validate(layer)?;
+                merged.clear_linear_easing();
+                layer.keyframes[index] = merged;
+            }
+            Err(index) => {
+                let mut key = key;
+                key.validate(layer)?;
+                key.clear_linear_easing();
+                layer.keyframes.insert(index, key);
+            }
+        }
+        layer.shape_cache.clear();
+        Ok(())
+    }
+
+    pub(super) fn remove_key(
+        &mut self,
+        id: &str,
+        frame: u32,
+        property: Option<KeyProperty>,
+    ) -> Result<(), String> {
+        let index = self.unlocked_index(id)?;
+        self.require_timeline()?.require_frame(frame)?;
+        let layer = &mut self.layers[index];
+        layer.shape_cache.clear();
+        let keys = &mut layer.keyframes;
+        let index = keys
+            .binary_search_by_key(&frame, |key| key.frame)
+            .map_err(|_| format!("layer {id:?} has no keyframe at {frame}"))?;
+        if keys[index].shape.is_some() && matches!(property, None | Some(KeyProperty::Shape)) {
+            shape::protect_hinted_endpoints(keys, frame, None)?;
+        }
+        if let Some(property) = property {
+            keys[index].remove(property)?;
+            if !keys[index].is_empty() {
+                return Ok(());
+            }
+        }
+        keys.remove(index);
+        Ok(())
+    }
+
+    pub(super) fn validate_timeline(&self) -> Result<(), String> {
+        if let Some(timeline) = self.timeline {
+            timeline.validate()?;
+        }
+        let (mut shape_keys, mut contour_cost) = (0, 0);
+        for layer in self.layers.iter().filter(|layer| {
+            layer.span.is_some() || !layer.keyframes.is_empty() || layer_sequence(layer).is_some()
+        }) {
+            let timeline = self.require_timeline()?;
+            if let Some(sequence) = layer_sequence(layer) {
+                let span = layer.span.ok_or_else(|| {
+                    format!(
+                        "PNG sequence layer {:?} requires an explicit span",
+                        layer.id
+                    )
+                })?;
+                sequence
+                    .contains(span)
+                    .map_err(|error| format!("span on layer {:?}: {error}", layer.id))?;
+            }
+            if let Some(span) = layer.span {
+                span.validate(timeline)
+                    .map_err(|error| format!("span on layer {:?}: {error}", layer.id))?;
+            }
+            let mut previous = None;
+            for key in &layer.keyframes {
+                if previous.is_some_and(|previous| previous >= key.frame) {
+                    return Err(format!(
+                        "keyframes on layer {:?} must have strictly increasing frames",
+                        layer.id
+                    ));
+                }
+                timeline.require_frame(key.frame)?;
+                key.validate(layer).map_err(|error| {
+                    format!("keyframe {} on layer {:?}: {error}", key.frame, layer.id)
+                })?;
+                if let Some(shape) = &key.shape {
+                    shape_keys += 1;
+                    contour_cost += shape.cost();
+                    if shape_keys > shape::MAX_SHAPE_KEYS
+                        || contour_cost > shape::MAX_SHAPE_SEGMENTS
+                    {
+                        return Err("document exceeds the total shape tween geometry budget".into());
+                    }
+                }
+                previous = Some(key.frame);
+            }
+        }
+        if let Some(timeline) = self.timeline {
+            motion_path::validate(&self.layers, timeline)?;
+        }
+        shape::validate_hints(&self.layers)?;
+        self.validate_audio_links()
+    }
+
+    /// Evaluates the zero-based frame of an explicit timeline.
+    ///
+    /// Each keyed channel interpolates independently and holds its endpoint
+    /// values. The returned document keeps the timeline and keyframes.
+    pub fn at_frame(&self, frame: u32) -> Result<Self, String> {
+        self.evaluate_frame(frame, false)
+            .map(|(document, _)| document)
+    }
+
+    /// Returns the evaluated inspection state with sampled motion channels beside their layer.
+    pub fn sample_frame(&self, frame: u32) -> Result<Value, String> {
+        let (evaluated, motions) = self.evaluate_frame(frame, true)?;
+        let mut state = evaluated.inspect();
+        for (index, motion) in motions {
+            state["layers"][index]["motion"] = serde_json::to_value(motion)
+                .expect("validated motion values are JSON serializable");
+        }
+        Ok(state)
+    }
+
+    fn evaluate_frame(
+        &self,
+        frame: u32,
+        report_motion: bool,
+    ) -> Result<(Self, Vec<(usize, Motion)>), String> {
+        self.require_timeline()?.require_frame(frame)?;
+        for layer in &self.layers {
+            layer.prepare_shape_keys()?;
+        }
+        let clips = self
+            .groups
+            .iter()
+            .filter_map(|group| group.clip.as_deref())
+            .collect::<HashSet<_>>();
+        let mut evaluated = self.clone();
+        let mut absent = HashSet::new();
+        let mut motions = Vec::new();
+        for (index, layer) in evaluated.layers.iter_mut().enumerate() {
+            if let Some(raster) = &mut layer.raster {
+                raster.sampled_frame = None;
+            }
+            if layer.span.is_some_and(|span| !span.contains(frame)) {
+                layer.visible = false;
+                absent.insert(index);
+                continue;
+            }
+            if let Some(raster) = &mut layer.raster
+                && let Some(sequence) = &raster.sequence
+            {
+                raster.sampled_frame = Some(sequence.index_at(frame).ok_or_else(|| {
+                    format!(
+                        "frame {frame} exceeds the PNG sequence source on layer {:?}",
+                        layer.id
+                    )
+                })?);
+            }
+            if layer.keyframes.is_empty() {
+                continue;
+            }
+            let clip_only = layer.fill == "none" && clips.contains(layer.id.as_str());
+            layer.apply_shape_key(frame)?;
+            if clip_only && layer.fill != "none" {
+                layer.fill = "none".into();
+            }
+            let sample = layer.animation_sample(frame);
+            layer.x = sample.x;
+            layer.y = sample.y;
+            layer.opacity = sample.opacity;
+            if let Some(motion) = sample.motion {
+                if motion.collapsed() {
+                    layer.visible = false;
+                    absent.insert(index);
+                } else {
+                    motion
+                        .apply(layer)
+                        .map_err(|error| format!("frame {frame} layer {:?}: {error}", layer.id))?;
+                }
+                if report_motion {
+                    motions.push((index, motion));
+                }
+            }
+        }
+        if !absent.is_empty() {
+            let absent: HashSet<_> = absent
+                .into_iter()
+                .map(|index| evaluated.layers[index].id.as_str())
+                .collect();
+            for group in &mut evaluated.groups {
+                if group.clip.as_deref().is_some_and(|id| absent.contains(id)) {
+                    group.visible = false;
+                }
+            }
+        }
+        evaluated.validate()?;
+        Ok((evaluated, motions))
+    }
+}
+
+pub(crate) fn frame_sample(frame: i64, sample_rate: u32, fps: f64) -> f64 {
+    let value = legacy_frame_sample(frame, sample_rate, fps);
+    let nearest = value.round();
+    if (value - nearest).abs() <= 2.0 * f64::EPSILON * value.abs() {
+        nearest
+    } else {
+        value
+    }
+}
+
+pub(crate) fn legacy_frame_sample(frame: i64, sample_rate: u32, fps: f64) -> f64 {
+    (frame as f64) * f64::from(sample_rate) / fps
+}
+
+fn layer_sequence(layer: &Layer) -> Option<&crate::raster::Sequence> {
+    layer.raster.as_ref()?.sequence.as_ref()
+}
+
+fn effective_span(layer: &Layer, timeline: Timeline) -> LayerSpan {
+    layer.span.unwrap_or(LayerSpan {
+        start: 0,
+        end: timeline.frames,
+    })
+}
+
+pub(crate) struct AnimationSample {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) opacity: f64,
+    pub(crate) motion: Option<Motion>,
+}
+
+impl Layer {
+    pub(crate) fn animation_sample(&self, frame: u32) -> AnimationSample {
+        let split = self.keyframes.partition_point(|key| key.frame <= frame);
+        let (before, after) = self.keyframes.split_at(split);
+        let value = |property: KeyProperty| sample(before, after, frame, property, self.keep_area);
+        let opacity = value(KeyProperty::Opacity).unwrap_or(self.opacity);
+        let mut motion = Motion::sampled(value, self.width, self.height);
+        if self.keep_area
+            && let Some(motion) = &mut motion
+        {
+            keep_area::compensate(motion, &self.keyframes);
+        }
+        if let Some([pivot_x, pivot_y, turn]) = Self::motion_path_sample(before, frame) {
+            let mut motion = motion.unwrap_or(Motion {
+                rotation: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                anchor_x: self.width * 0.5,
+                anchor_y: self.height * 0.5,
+            });
+            motion.rotation += turn;
+            return AnimationSample {
+                x: pivot_x - motion.anchor_x,
+                y: pivot_y - motion.anchor_y,
+                opacity,
+                motion: Some(motion),
+            };
+        }
+        AnimationSample {
+            x: value(KeyProperty::X).unwrap_or(self.x),
+            y: value(KeyProperty::Y).unwrap_or(self.y),
+            opacity,
+            motion,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) struct Motion {
+    pub(crate) rotation: f64,
+    pub(crate) scale_x: f64,
+    pub(crate) scale_y: f64,
+    pub(crate) anchor_x: f64,
+    pub(crate) anchor_y: f64,
+}
+
+impl Motion {
+    fn sampled(
+        value: impl Fn(KeyProperty) -> Option<f64>,
+        width: f64,
+        height: f64,
+    ) -> Option<Self> {
+        let channels = KeyProperty::MOTION.map(value);
+        if channels.iter().all(Option::is_none) {
+            return None;
+        }
+        let [rotation, scale_x, scale_y, anchor_x, anchor_y] = channels;
+        Some(Self {
+            rotation: rotation.unwrap_or(0.0),
+            scale_x: scale_x.unwrap_or(1.0),
+            scale_y: scale_y.unwrap_or(1.0),
+            anchor_x: anchor_x.unwrap_or(width * 0.5),
+            anchor_y: anchor_y.unwrap_or(height * 0.5),
+        })
+    }
+
+    pub(crate) fn collapsed(self) -> bool {
+        self.scale_x == 0.0 || self.scale_y == 0.0
+    }
+
+    fn apply(self, layer: &mut Layer) -> Result<(), String> {
+        // Keep unwrapped channel values in state. Reduce only for trigonometry.
+        let (sin, cos) = match self.rotation % 360.0 {
+            0.0 => (0.0, 1.0),
+            90.0 | -270.0 => (1.0, 0.0),
+            180.0 | -180.0 => (0.0, -1.0),
+            270.0 | -90.0 => (-1.0, 0.0),
+            angle => angle.to_radians().sin_cos(),
+        };
+        if sin == 0.0 && cos == 1.0 && self.scale_x == 1.0 && self.scale_y == 1.0 {
+            return Ok(());
+        }
+        let (x, y) = (layer.x + self.anchor_x, layer.y + self.anchor_y);
+        if !x.is_finite() || !y.is_finite() {
+            return Err("sampled motion anchor exceeds the layer coordinate range".into());
+        }
+        let (a, b, c, d) = (
+            self.scale_x * cos,
+            self.scale_x * sin,
+            -self.scale_y * sin,
+            self.scale_y * cos,
+        );
+        let local = Matrix([
+            a,
+            b,
+            c,
+            d,
+            (1.0 - a).mul_add(x, -c * y),
+            (1.0 - d).mul_add(y, -b * x),
+        ]);
+        let transform = layer.transform.unwrap_or(Matrix::IDENTITY).compose(local)?;
+        layer.transform = (transform != Matrix::IDENTITY).then_some(transform);
+        Ok(())
+    }
+}
+
+fn sample(
+    before: &[Keyframe],
+    after: &[Keyframe],
+    frame: u32,
+    property: KeyProperty,
+    keep_area: bool,
+) -> Option<f64> {
+    let previous = before.iter().rev().find_map(|key| {
+        property
+            .get(key)
+            .map(|value| (key.frame, value, property.easing(key)))
+    });
+    if let Some((last, value, _)) = previous
+        && last == frame
+    {
+        return Some(value);
+    }
+    let next = after
+        .iter()
+        .find_map(|key| property.get(key).map(|value| (key.frame, value)));
+    match (previous, next) {
+        (Some((from, a, curve)), Some((to, b))) => {
+            if a == b || curve.is_some_and(TimingCurve::is_hold) {
+                return Some(a);
+            }
+            let t = f64::from(frame - from) / f64::from(to - from);
+            let eased = curve.and_then(|curve| curve.eased(t));
+            let t = eased.unwrap_or(t);
+            if keep_area
+                && matches!(property, KeyProperty::ScaleX | KeyProperty::ScaleY)
+                && a != 0.0
+                && b != 0.0
+                && a.is_sign_negative() == b.is_sign_negative()
+            {
+                return Some(keep_area::geometric(a, b, t));
+            }
+            // Opposite-signed values may have a nonrepresentable difference.
+            let value = if a.is_sign_negative() == b.is_sign_negative() {
+                (b - a).mul_add(t, a)
+            } else if eased.is_some() {
+                a.mul_add(1.0 - t, b * t)
+            } else {
+                // Integer distance weights preserve exact zero crossings such as 1 → -2.
+                let left = a * f64::from(to - frame);
+                let right = b * f64::from(frame - from);
+                if left.is_finite() && right.is_finite() {
+                    (left + right) / f64::from(to - from)
+                } else {
+                    a.mul_add(1.0 - t, b * t)
+                }
+            };
+            Some(value.clamp(a.min(b), a.max(b)))
+        }
+        (Some((_, value, _)), None) | (None, Some((_, value))) => Some(value),
+        (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use resvg::tiny_skia::Pixmap;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    #[test]
+    fn video_audio_uses_adjacent_half_open_boundaries_and_stored_fps() {
+        for (rate, fps, boundaries) in [
+            (44_100, 12.0, [3675, 7350, 11025, 14700]),
+            (44_100, 23.976, [1839, 3678, 5518, 7357]),
+            (44_100, 29.97, [1471, 2942, 4414, 5885]),
+            (44_100, 30.0, [1470, 2940, 4410, 5880]),
+            (48_000, 12.0, [4000, 8000, 12000, 16000]),
+            (48_000, 23.976, [2002, 4004, 6006, 8008]),
+            (48_000, 29.97, [1601, 3203, 4804, 6406]),
+            (48_000, 30.0, [1600, 3200, 4800, 6400]),
+        ] {
+            let wav = crate::audio::tests::tone(2, rate, 80);
+            let mut doc = Document::from_wav(&wav, "tone").unwrap();
+            doc.edit(&[json!({"op":"set_timeline","fps":fps,"frames":4})])
+                .unwrap();
+            let mut start = 0;
+            for (i, end) in boundaries.into_iter().enumerate() {
+                let frame = i as u32;
+                assert_eq!(
+                    doc.video_audio_range(Some(frame), Some(frame)).unwrap(),
+                    VideoAudioRange {
+                        from: frame,
+                        to: frame,
+                        start,
+                        end,
+                        sample_rate: rate
+                    }
+                );
+                start = end;
+            }
+            let full = doc.video_audio_range(None, None).unwrap();
+            assert_eq!(
+                (full.from, full.to, full.start, full.end),
+                (0, 3, 0, boundaries[3])
+            );
+        }
+    }
+
+    #[test]
+    fn video_audio_requires_session_and_timeline_and_checks_bounds() {
+        let mut visual = document();
+        visual.edit(&[timeline()]).unwrap();
+        assert!(
+            visual
+                .video_audio_range(None, None)
+                .unwrap_err()
+                .contains("no audio")
+        );
+        let wav = crate::audio::tests::tone(1, 48_000, 80);
+        let mut doc = Document::from_wav(&wav, "tone").unwrap();
+        assert!(
+            doc.video_audio_range(None, None)
+                .unwrap_err()
+                .contains("no timeline")
+        );
+        doc.edit(&[json!({"op":"set_timeline","fps":1,"frames":1_000_000})])
+            .unwrap();
+        for (from, to) in [
+            (Some(3), Some(2)),
+            (None, Some(1_000_000)),
+            (Some(u32::MAX), None),
+            (None, None),
+            (Some(174), Some(174)),
+        ] {
+            assert!(doc.video_audio_range(from, to).is_err());
+        }
+        let last = doc.video_audio_range(Some(173), Some(173)).unwrap();
+        assert_eq!(last.end, 8_352_000);
+        doc.edit(&[json!({"op":"remove_clip","id":"tone"})])
+            .unwrap();
+        let wav = doc.bounce_wav(Some(last.start), Some(last.end)).unwrap();
+        assert_eq!(wav.len(), 44 + 4 * 48_000);
+        assert!(wav[44..].iter().all(|&byte| byte == 0));
+    }
+
+    fn rectangle(id: &str) -> Value {
+        json!({"op":"create","id":id,"kind":"rectangle","x":2,"y":4,"width":16,"height":12,"fill":"#ff6535"})
+    }
+
+    fn document() -> Document {
+        let mut doc = Document::new(144, 96).unwrap();
+        doc.edit(&[rectangle("badge")]).unwrap();
+        doc
+    }
+
+    fn timeline() -> Value {
+        json!({"op":"set_timeline","fps":12,"frames":24})
+    }
+
+    #[test]
+    fn matches_the_reference_sampled_motion_and_opacity_in_png() {
+        let mut doc = document();
+        let static_svg = doc.svg().unwrap();
+        doc.edit(&[
+            timeline(),
+            json!({"op":"set_key","id":"badge","frame":15,"x":104,"y":60,"opacity":0.25}),
+            json!({"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1}),
+        ])
+        .unwrap();
+        let source = doc.inspect();
+        assert_eq!(doc.inspect()["timeline"], json!({"fps":12.0,"frames":24}));
+        assert_eq!(doc.inspect()["layers"][0]["keyframes"][0]["frame"], 3);
+        assert_eq!(doc.svg().unwrap(), static_svg);
+        for (frame, x, y, opacity) in [
+            (0, 8, 12, 1.0),
+            (3, 8, 12, 1.0),
+            (6, 32, 24, 0.8125),
+            (9, 56, 36, 0.625),
+            (12, 80, 48, 0.4375),
+            (15, 104, 60, 0.25),
+            (18, 104, 60, 0.25),
+            (23, 104, 60, 0.25),
+        ] {
+            let sampled = doc.at_frame(frame).unwrap();
+            let state = sampled.inspect();
+            assert_eq!(state["layers"][0]["opacity"], opacity);
+            assert_eq!(
+                state["layers"][0]["keyframes"],
+                source["layers"][0]["keyframes"]
+            );
+            assert_eq!(state["timeline"], source["timeline"]);
+            let raster = Pixmap::decode_png(&sampled.render_png(None, 1, None).unwrap()).unwrap();
+            assert_eq!((raster.width(), raster.height()), (144, 96));
+            for py in 0..raster.height() {
+                for px in 0..raster.width() {
+                    let p = raster.pixel(px, py).unwrap();
+                    if (x..x + 16).contains(&px) && (y..y + 12).contains(&py) {
+                        for (actual, original) in [p.red(), p.green(), p.blue(), p.alpha()]
+                            .into_iter()
+                            .zip([255, 101, 53, 255])
+                        {
+                            let expected = (f64::from(original) * opacity).round() as u8;
+                            assert!(
+                                actual.abs_diff(expected) <= 1,
+                                "frame {frame} pixel {px},{py}"
+                            );
+                        }
+                    } else {
+                        assert_eq!(p.alpha(), 0, "frame {frame} pixel {px},{py}");
+                    }
+                }
+            }
+        }
+        assert!(doc.at_frame(24).is_err());
+        assert_eq!(doc.inspect(), source);
+    }
+
+    #[test]
+    fn channels_interpolate_independently_and_keys_merge_or_remove_by_property() {
+        let mut doc = document();
+        doc.edit(&[timeline(), json!({"op":"select","id":"badge"})])
+            .unwrap();
+        doc.edit(&[
+            json!({"op":"set_key","id":"@selection","frame":3,"x":10}),
+            json!({"op":"set_key","id":"@selection","frame":9,"opacity":0.25}),
+            json!({"op":"set_key","id":"@selection","frame":15,"x":22}),
+            json!({"op":"set_key","id":"@selection","frame":3,"y":40}),
+            json!({"op":"set_key","id":"@selection","frame":3,"x":12}),
+            json!({"op":"transform","id":"badge","matrix":[0,1,-1,0,80,4]}),
+        ])
+        .unwrap();
+        let frame = doc.at_frame(9).unwrap();
+        let state = frame.inspect();
+        assert_eq!(state["layers"][0]["x"], 17.0);
+        assert_eq!(state["layers"][0]["y"], 40.0);
+        assert_eq!(state["layers"][0]["opacity"], 0.25);
+        assert_eq!(frame.bounds("badge").unwrap().x, 28.0);
+        assert_eq!(frame.bounds("badge").unwrap().y, 21.0);
+        assert_eq!(state["layers"][0]["keyframes"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            state["layers"][0]["keyframes"][0],
+            json!({"frame":3,"x":12.0,"y":40.0})
+        );
+        doc.edit(&[
+            json!({"op":"remove_key","id":"badge","frame":3,"property":"y"}),
+            json!({"op":"remove_key","id":"badge","frame":9,"property":"opacity"}),
+            json!({"op":"remove_key","id":"badge","frame":15}),
+        ])
+        .unwrap();
+        let edited = doc.at_frame(22).unwrap().inspect();
+        assert_eq!(
+            edited["layers"][0]["keyframes"],
+            json!([{"frame":3,"x":12.0}])
+        );
+        assert_eq!(edited["layers"][0]["x"], 12.0);
+        assert_eq!(edited["layers"][0]["y"], 4.0);
+        assert_eq!(edited["layers"][0]["opacity"], 1.0);
+        doc.edit(&[json!({"op":"remove_key","id":"badge","frame":3})])
+            .unwrap();
+        assert!(doc.inspect()["layers"][0].get("keyframes").is_none());
+    }
+
+    #[test]
+    fn locks_selection_and_animated_booleans_are_checked_atomically() {
+        let mut doc = document();
+        let source = doc.inspect();
+        assert!(doc.at_frame(0).unwrap_err().contains("no timeline"));
+        assert!(
+            doc.edit(&[json!({"op":"set_key","id":"badge","frame":0,"x":2})])
+                .is_err()
+        );
+        assert_eq!(doc.inspect(), source);
+        doc.edit(&[
+            timeline(),
+            rectangle("other"),
+            json!({"op":"select","id":"badge"}),
+            json!({"op":"set_key","id":"badge","frame":20,"x":6}),
+        ])
+        .unwrap();
+        let source = doc.inspect();
+        for invalid in [
+            json!({"op":"set_timeline","fps":12,"frames":20}),
+            json!({"op":"set_timeline","fps":0,"frames":24}),
+            json!({"op":"set_timeline","fps":241,"frames":24}),
+            json!({"op":"set_timeline","fps":24,"frames":0}),
+            json!({"op":"set_timeline","fps":24,"frames":1_000_001}),
+            json!({"op":"set_key","id":"badge","frame":24,"x":6}),
+            json!({"op":"set_key","id":"badge","frame":2,"opacity":-0.1}),
+            json!({"op":"set_key","id":"badge","frame":2,"opacity":1.1}),
+            json!({"op":"set_key","id":"badge","frame":2,"width":12}),
+            json!({"op":"set_key","id":"badge","frame":2}),
+            json!({"op":"set_key","id":"badge","frame":2,"x":null}),
+            json!({"op":"remove_key","id":"badge","frame":20,"property":"y"}),
+            json!({"op":"remove_key","id":"badge","frame":20,"property":"width"}),
+            json!({"op":"remove_key","id":"badge","frame":20,"property":null}),
+            json!({"op":"remove_key","id":"badge","frame":21}),
+            json!({"op":"boolean","id":"combined","mode":"union","members":["badge","other"]}),
+        ] {
+            assert!(
+                doc.edit(&[
+                    json!({"op":"set_key","id":"@selection","frame":2,"x":8}),
+                    invalid.clone(),
+                ])
+                .is_err(),
+                "{invalid}"
+            );
+            assert_eq!(doc.inspect(), source);
+        }
+        doc.edit(&[
+            json!({"op":"select","id":"other"}),
+            json!({"op":"set_key","id":"@selection","frame":3,"y":8}),
+            json!({"op":"duplicate","id":"badge","new_id":"copy"}),
+            json!({"op":"set","id":"badge","locked":true}),
+        ])
+        .unwrap();
+        let state = doc.inspect();
+        assert_eq!(
+            state["layers"][0]["keyframes"],
+            state["layers"][2]["keyframes"]
+        );
+        assert!(state["layers"][1].get("keyframes").is_none());
+        assert!(
+            doc.edit(&[json!({"op":"set_key","id":"badge","frame":10,"x":2})])
+                .unwrap_err()
+                .contains("locked")
+        );
+        assert!(
+            doc.edit(&[json!({"op":"remove_key","id":"badge","frame":3})])
+                .unwrap_err()
+                .contains("locked")
+        );
+        assert_eq!(doc.inspect(), state);
+        doc.edit(&[
+            json!({"op":"delete","id":"copy"}),
+            json!({"op":"set","id":"badge","locked":false}),
+            json!({"op":"remove_key","id":"badge","frame":20}),
+            json!({"op":"set_timeline","fps":240,"frames":4}),
+        ])
+        .unwrap();
+        assert_eq!(doc.at_frame(3).unwrap().inspect()["layers"][0]["y"], 8.0);
+    }
+
+    #[test]
+    fn rejects_corrupt_serialized_keys_without_changing_legacy_schema() {
+        let mut doc = document();
+        let old = doc.inspect();
+        assert!(old.get("timeline").is_none());
+        assert!(old["layers"][0].get("keyframes").is_none());
+        let legacy: Document = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(legacy.inspect(), old);
+
+        doc.edit(&[
+            timeline(),
+            json!({"op":"set_key","id":"badge","frame":5,"y":8}),
+        ])
+        .unwrap();
+        let saved = doc.inspect();
+        for malformed in [
+            json!(null),
+            json!([{"frame":3,"x":2},{"frame":1,"y":1}]),
+            json!([{"frame":3,"x":2},{"frame":3,"y":1}]),
+            json!([{"frame":3}]),
+            json!([{"frame":3,"x":null,"y":4}]),
+            json!([{"frame":24,"x":2}]),
+            json!([{"frame":-1,"x":2}]),
+            json!([{"frame":0.5,"x":2}]),
+            json!([{"frame":3,"opacity":2}]),
+            json!([{"frame":3,"x":2,"width":8}]),
+        ] {
+            let mut corrupt = saved.clone();
+            corrupt["layers"][0]["keyframes"] = malformed.clone();
+            assert!(
+                serde_json::from_value::<Document>(corrupt).is_err(),
+                "{malformed}"
+            );
+        }
+        for malformed in [
+            json!({"fps":12,"frames":5}),
+            json!({"fps":0,"frames":24}),
+            json!({"fps":12,"frames":24,"id":"bad"}),
+            json!(null),
+        ] {
+            let mut corrupt = saved.clone();
+            corrupt["timeline"] = malformed.clone();
+            assert!(
+                serde_json::from_value::<Document>(corrupt).is_err(),
+                "{malformed}"
+            );
+        }
+        let mut untimed = saved.clone();
+        untimed.as_object_mut().unwrap().remove("timeline");
+        assert!(serde_json::from_value::<Document>(untimed).is_err());
+        let reopened: Document = serde_json::from_value(saved).unwrap();
+        assert_eq!(
+            reopened.at_frame(3).unwrap().inspect()["layers"][0]["y"],
+            8.0
+        );
+    }
+
+    #[test]
+    fn fractional_fps_round_trips_through_the_saved_document() {
+        let mut doc = document();
+        doc.edit(&[json!({"op":"set_timeline","fps":29.97,"frames":60})])
+            .unwrap();
+        let saved = serde_json::to_string(&doc).unwrap();
+        assert!(saved.contains("\"fps\":29.97"));
+        let restored: Document = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            restored.inspect()["timeline"],
+            json!({"fps":29.97,"frames":60})
+        );
+        assert_eq!(restored.at_frame(59).unwrap().inspect(), doc.inspect());
+        for fps in [0.99, 240.01, -1.25] {
+            assert!(
+                doc.edit(&[json!({"op":"set_timeline","fps":fps,"frames":60})])
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn interpolation_handles_opposite_extreme_coordinates() {
+        let mut doc = document();
+        doc.edit(&[
+            timeline(),
+            json!({"op":"set_key","id":"badge","frame":0,"x":-1e308}),
+            json!({"op":"set_key","id":"badge","frame":2,"x":1e308}),
+        ])
+        .unwrap();
+        assert_eq!(doc.at_frame(1).unwrap().inspect()["layers"][0]["x"], 0.0);
+    }
+
+    #[test]
+    fn outgoing_easing_matches_sampled_reference_positions() {
+        for (curve, positions) in [
+            (
+                json!("ease-in"),
+                [26.916079925513657, 50.84191940389838, 81.18650548902977],
+            ),
+            (
+                json!("ease-out"),
+                [46.81349451097021, 77.15808059610163, 101.08392007448634],
+            ),
+            (json!("ease-in-out"), [31.0, 64.0, 97.0]),
+            (json!("hold"), [16.0, 16.0, 16.0]),
+            (
+                json!([0.7, 0, 0.85, 1]),
+                [20.587619569169437, 37.08872461082512, 71.65329002274514],
+            ),
+        ] {
+            let mut doc = document();
+            doc.edit(&[
+                timeline(),
+                json!({"op":"set_key","id":"badge","frame":3,"x":8,"scale_x":1,"easing":{"x":curve}}),
+                json!({"op":"set_key","id":"badge","frame":7,"y":20}),
+                json!({"op":"set_key","id":"badge","frame":15,"x":104,"scale_x":-2}),
+            ]).unwrap();
+            for (frame, expected) in [6, 9, 12].into_iter().zip(positions) {
+                let layer = &doc.sample_frame(frame).unwrap()["layers"][0];
+                let x = layer["x"].as_f64().unwrap();
+                assert!(
+                    (x + 8.0 - expected).abs() < 1e-8,
+                    "{curve}: frame {frame}: {x}"
+                );
+                assert_eq!(layer["y"], 20.0);
+            }
+            let layer = &doc.sample_frame(7).unwrap()["layers"][0];
+            assert_eq!(layer["motion"]["scale_x"], 0.0);
+            assert_eq!(layer["visible"], false);
+            assert_eq!(doc.sample_frame(0).unwrap()["layers"][0]["x"], 8.0);
+            assert_eq!(doc.sample_frame(15).unwrap()["layers"][0]["x"], 104.0);
+        }
+    }
+
+    #[test]
+    fn easing_edits_merge_remove_and_validate_atomically() {
+        let mut doc = document();
+        doc.edit(&[
+            timeline(),
+            json!({"op":"set_key","id":"badge","frame":3,"x":8,"y":9,"easing":{"x":"ease-in","y":"ease-out"}}),
+            json!({"op":"set_key","id":"badge","frame":3,"x":10}),
+            json!({"op":"set_key","id":"badge","frame":3,"easing":{"y":"hold"}}),
+        ]).unwrap();
+        let saved = doc.inspect();
+        assert_eq!(
+            saved["layers"][0]["keyframes"][0],
+            json!({"frame":3,"x":10.0,"y":9.0,"easing":{"x":"ease-in","y":"hold"}})
+        );
+        let reopened: Document = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(reopened.inspect(), saved);
+        for (frame, easing) in [
+            (3, json!({"x":"unknown"})),
+            (3, json!({"x":[0,0,1.01,1]})),
+            (3, json!({"x":[0,0,1]})),
+            (3, json!({"x":null})),
+            (3, json!(null)),
+            (3, json!({"width":"hold"})),
+            (3, json!({"rotation":"linear"})),
+            (4, json!({"x":"hold"})),
+        ] {
+            assert!(
+                doc.edit(&[
+                    json!({"op":"set_key","id":"badge","frame":3,"x":11}),
+                    json!({"op":"set_key","id":"badge","frame":frame,"easing":easing}),
+                ])
+                .is_err(),
+                "{easing}"
+            );
+            assert_eq!(doc.inspect(), saved);
+        }
+        let mut malformed = saved.clone();
+        malformed["layers"][0]["keyframes"][0]["easing"]["scale_x"] = json!("hold");
+        assert!(serde_json::from_value::<Document>(malformed).is_err());
+        doc.edit(&[
+            json!({"op":"remove_key","id":"badge","frame":3,"property":"y"}),
+            json!({"op":"set_key","id":"badge","frame":3,"easing":{"x":"linear"}}),
+        ])
+        .unwrap();
+        assert_eq!(
+            doc.inspect()["layers"][0]["keyframes"][0],
+            json!({"frame":3,"x":10.0})
+        );
+    }
+
+    #[test]
+    fn motion_uses_sampled_pivot_and_unwrapped_rotation_before_base_transform() {
+        let mut doc = Document::new(48, 48).unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"badge","kind":"rectangle","x":0,"y":0,"width":8,"height":6}),
+            json!({"op":"transform","id":"badge","matrix":[2,0,0,1,3,-2]}),
+            timeline(),
+            json!({"op":"set_key","id":"badge","frame":3,"x":8,"y":18,"rotation":-90,"scale_x":2}),
+            json!({"op":"set_key","id":"badge","frame":15,"x":12,"y":22,"rotation":270,"scale_y":-0.5}),
+            json!({"op":"set_key","id":"badge","frame":9,"anchor_x":2}),
+        ]).unwrap();
+        let original = doc.inspect();
+        let sampled = doc.sample_frame(9).unwrap();
+        let layer = &sampled["layers"][0];
+        assert_eq!(layer["x"], 10.0);
+        assert_eq!(layer["y"], 20.0);
+        assert_eq!(
+            layer["motion"],
+            json!({"rotation":90.0,"scale_x":2.0,"scale_y":-0.5,"anchor_x":2.0,"anchor_y":3.0})
+        );
+        assert_eq!(layer["transform"], json!([0.0, 2.0, 1.0, 0.0, 4.0, -3.0]));
+        assert_eq!(
+            doc.sample_frame(23).unwrap()["layers"][0]["motion"]["rotation"],
+            270.0
+        );
+        let reopened: Document = serde_json::from_value(original.clone()).unwrap();
+        assert_eq!(reopened.sample_frame(9).unwrap(), sampled);
+        assert!(
+            doc.edit(&[json!({"op":"set_key","id":"badge","frame":9,"rotation":null})])
+                .is_err()
+        );
+        assert_eq!(doc.inspect(), original);
+    }
+
+    #[test]
+    fn exact_non_midpoint_scale_crossing_collapses_clip_and_its_contents() {
+        let mut doc = Document::new(48, 48).unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"mask","kind":"rectangle","x":12,"y":12,"width":16,"height":16}),
+            json!({"op":"create","id":"art","kind":"rectangle","x":0,"y":0,"width":48,"height":48,"fill":"#ff6535"}),
+            json!({"op":"group","id":"group","members":["mask","art"]}),
+            json!({"op":"clip","id":"group","mask":"mask"}),
+            timeline(),
+            json!({"op":"set_key","id":"mask","frame":3,"scale_x":1}),
+            json!({"op":"set_key","id":"mask","frame":15,"scale_x":-2}),
+        ]).unwrap();
+        let collapsed = doc.sample_frame(7).unwrap();
+        assert_eq!(collapsed["layers"][0]["motion"]["scale_x"], 0.0);
+        assert_eq!(collapsed["layers"][0]["visible"], false);
+        assert_eq!(collapsed["groups"][0]["visible"], false);
+        for frame in [6, 7, 8] {
+            let png = doc
+                .at_frame(frame)
+                .unwrap()
+                .render_png(None, 1, None)
+                .unwrap();
+            let pixmap = Pixmap::decode_png(&png).unwrap();
+            assert_eq!(
+                pixmap.pixels().iter().any(|pixel| pixel.alpha() > 0),
+                frame != 7
+            );
+        }
+        assert!(doc.groups[0].visible);
+    }
+
+    #[test]
+    fn spans_trim_and_move_whole_key_tracks_atomically() {
+        let mut doc = document();
+        doc.edit(&[json!({"op":"select","id":"badge"})]).unwrap();
+        doc.edit(&[
+            json!({"op":"set_timeline","fps":24,"frames":24}),
+            json!({"op":"set_key","id":"badge","frame":2,"x":6,"easing":{"x":"hold"}}),
+            json!({"op":"set_key","id":"badge","frame":17,"x":25}),
+            json!({"op":"set_span","id":"@selection","start":5,"end":16}),
+        ])
+        .unwrap();
+        let base = doc.inspect();
+        for (frame, active) in [
+            (0, false),
+            (4, false),
+            (5, true),
+            (15, true),
+            (16, false),
+            (23, false),
+        ] {
+            let value = doc.sample_frame(frame).unwrap();
+            assert_eq!(value["layers"][0]["visible"], active);
+            assert_eq!(value["layers"][0]["span"], json!({"start":5,"end":16}));
+            assert_eq!(
+                value["layers"][0]["keyframes"],
+                base["layers"][0]["keyframes"]
+            );
+        }
+        assert_eq!(base["layers"][0]["visible"], true);
+        for invalid in [
+            json!({"op":"move_span","id":"badge","start":2}),
+            json!({"op":"move_span","id":"badge","start":12}),
+            json!({"op":"clear_span","id":"badge","unexpected":true}),
+            json!({"op":"set_span","id":"badge","start":8,"end":8}),
+            json!({"op":"set_span","id":"badge","start":0,"end":25}),
+            json!({"op":"set_timeline","fps":24,"frames":17}),
+        ] {
+            assert!(doc.edit(&[invalid]).is_err());
+            assert_eq!(doc.inspect(), base);
+        }
+        doc.edit(&[json!({"op":"move_span","id":"badge","start":8})])
+            .unwrap();
+        let moved = doc.inspect();
+        assert_eq!(moved["layers"][0]["span"], json!({"start":8,"end":19}));
+        assert_eq!(
+            moved["layers"][0]["keyframes"][0],
+            json!({"frame":5,"x":6.0,"easing":{"x":"hold"}})
+        );
+        assert_eq!(moved["layers"][0]["keyframes"][1]["frame"], 20);
+        assert!(
+            doc.edit(&[json!({"op":"set_timeline","fps":24,"frames":20})])
+                .is_err()
+        );
+        doc.edit(&[json!({"op":"clear_span","id":"badge"})])
+            .unwrap();
+        assert!(doc.inspect()["layers"][0].get("span").is_none());
+        assert_eq!(doc.sample_frame(0).unwrap()["layers"][0]["visible"], true);
+    }
+
+    #[test]
+    fn spans_are_checked_in_saved_state_and_cannot_edit_locked_artwork() {
+        let mut doc = document();
+        assert!(
+            doc.edit(&[json!({"op":"set_span","id":"badge","start":0,"end":2})])
+                .is_err()
+        );
+        doc.edit(&[
+            json!({"op":"set_timeline","fps":24,"frames":24}),
+            json!({"op":"set_span","id":"badge","start":20,"end":24}),
+            json!({"op":"set","id":"badge","locked":true}),
+        ])
+        .unwrap();
+        let saved = serde_json::to_value(&doc).unwrap();
+        for invalid in [
+            json!({"op":"set_span","id":"badge","start":1,"end":5}),
+            json!({"op":"clear_span","id":"badge"}),
+            json!({"op":"move_span","id":"badge","start":2}),
+            json!({"op":"split_layer","id":"badge","new_id":"part","frame":21}),
+            json!({"op":"set_timeline","fps":24,"frames":23}),
+        ] {
+            assert!(doc.edit(&[invalid]).is_err());
+            assert_eq!(serde_json::to_value(&doc).unwrap(), saved);
+        }
+        let loaded: Document = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(loaded.inspect(), doc.inspect());
+        for span in [
+            json!(null),
+            json!({"start":5,"end":5}),
+            json!({"start":0,"end":25}),
+            json!({"start":0,"end":2,"extra":0}),
+        ] {
+            let mut malformed = saved.clone();
+            malformed["layers"][0]["span"] = span;
+            assert!(serde_json::from_value::<Document>(malformed).is_err());
+        }
+        let mut no_timeline = saved;
+        no_timeline.as_object_mut().unwrap().remove("timeline");
+        assert!(serde_json::from_value::<Document>(no_timeline).is_err());
+    }
+
+    #[test]
+    fn split_keeps_root_paint_order_and_continuity() {
+        let mut doc = document();
+        doc.edit(&[
+            json!({"op":"create","id":"above","kind":"rectangle","x":80,"y":4,"width":3,"height":3,"fill":"#21a39b"}),
+            json!({"op":"set_timeline","fps":24,"frames":12}),
+            json!({"op":"set_key","id":"badge","frame":3,"x":6}),
+            json!({"op":"set_key","id":"badge","frame":10,"x":25}),
+        ]).unwrap();
+        let base = doc.clone();
+        for invalid in [
+            json!({"op":"split_layer","id":"badge","new_id":"part","frame":0}),
+            json!({"op":"split_layer","id":"badge","new_id":"part","frame":12}),
+            json!({"op":"split_layer","id":"badge","new_id":"above","frame":6}),
+            json!({"op":"split_layer","id":"badge","new_id":"@selection","frame":6}),
+        ] {
+            assert!(doc.edit(&[invalid]).is_err());
+            assert_eq!(doc.inspect(), base.inspect());
+        }
+        doc.edit(&[json!({"op":"split_layer","id":"badge","new_id":"part","frame":6})])
+            .unwrap();
+        let view = doc.inspect();
+        assert_eq!(view["selection"], "part");
+        assert_eq!(view["layers"][0]["id"], "badge");
+        assert_eq!(view["layers"][1]["id"], "part");
+        assert_eq!(view["layers"][2]["id"], "above");
+        assert_eq!(view["layers"][0]["span"], json!({"start":0,"end":6}));
+        assert_eq!(view["layers"][1]["span"], json!({"start":6,"end":12}));
+        assert_eq!(
+            view["layers"][0]["keyframes"],
+            view["layers"][1]["keyframes"]
+        );
+        for frame in 0..12 {
+            let rendered = |source: &Document| {
+                source
+                    .at_frame(frame)
+                    .unwrap()
+                    .render_png(None, 1, None)
+                    .unwrap()
+            };
+            assert_eq!(rendered(&doc), rendered(&base));
+        }
+    }
+
+    #[test]
+    fn inactive_masks_hide_their_nested_group_without_changing_base_visibility() {
+        let mut doc = document();
+        doc.edit(&[
+            json!({"op":"create","id":"mask","kind":"rectangle","x":8,"y":12,"width":16,"height":12}),
+            json!({"op":"create","id":"outerfill","kind":"rectangle","x":80,"y":12,"width":8,"height":8,"fill":"#ff0000"}),
+            json!({"op":"group","id":"inside","members":["mask","badge"]}),
+            json!({"op":"clip","id":"inside","mask":"mask"}),
+            json!({"op":"group","id":"outside","members":["inside","outerfill"]}),
+            json!({"op":"set_timeline","fps":24,"frames":12}),
+            json!({"op":"set_span","id":"mask","start":2,"end":7}),
+        ]).unwrap();
+        assert!(
+            doc.edit(&[json!({"op":"split_layer","id":"badge","new_id":"bad","frame":5})])
+                .is_err()
+        );
+        for (frame, active) in [(1, false), (2, true), (6, true), (7, false)] {
+            let sample = doc.at_frame(frame).unwrap();
+            let pixels = Pixmap::decode_png(&sample.render_png(None, 1, None).unwrap()).unwrap();
+            assert_eq!(pixels.pixel(10, 14).unwrap().alpha() > 0, active);
+            assert_eq!(pixels.pixel(82, 14).unwrap().alpha(), 255);
+        }
+        assert!(doc.groups.iter().all(|group| group.visible));
+    }
+}

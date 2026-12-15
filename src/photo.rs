@@ -1,0 +1,591 @@
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::Path,
+};
+
+use liris::{
+    Document, JPEG_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile,
+    Snapshot,
+};
+use serde_json::{Value, json};
+
+use crate::{Result, finite_number, numbers, props};
+
+pub(super) const VERBS: &[&str] = &[
+    "new",
+    "import",
+    "place",
+    "add-layer",
+    "add-mask",
+    "set-mask",
+    "remove-mask",
+    "apply-mask",
+    "adjust",
+    "paint",
+    "clone",
+    "heal",
+    "repair",
+    "inspect",
+    "bounds",
+    "select",
+    "selection",
+    "move",
+    "set",
+    "transform",
+    "duplicate",
+    "delete",
+    "reorder",
+    "group",
+    "ungroup",
+    "apply",
+    "undo",
+    "redo",
+    "render",
+    "export",
+    "describe",
+    "help",
+];
+
+pub(super) const ADJUST_FLAGS: &[&str] = &[
+    "--exposure",
+    "--posterize",
+    "--threshold",
+    "--desaturate",
+    "--invert",
+    "--reset",
+];
+pub(super) const MAX_EXPOSURE_STOPS: f64 = 20.0;
+pub(super) const MIN_POSTERIZE_LEVELS: u32 = 2;
+pub(super) const MAX_POSTERIZE_LEVELS: u32 = 255;
+pub(super) const MIN_THRESHOLD_LEVEL: u32 = 1;
+pub(super) const MAX_THRESHOLD_LEVEL: u32 = 255;
+
+pub(super) const DEFAULT_ID: &str = "image-1";
+pub(super) const BATCH_EXAMPLE: &str =
+    r#"[{"op":"move","id":"image-1","x":4,"y":6},{"op":"set","id":"image-1","opacity":0.8}]"#;
+
+pub(super) const JPEG_SCOPE: &str = "Imports 8-bit grayscale and three-channel baseline or progressive JPEG, applying EXIF orientations 1–8. Layers store normalized PNG pixels. CMYK, YCCK and embedded ICC profiles are unsupported. Source metadata is discarded.";
+
+#[derive(Clone, Copy)]
+pub(super) enum RasterInput {
+    Png,
+    Jpeg,
+}
+
+impl RasterInput {
+    pub(super) fn document(self, bytes: &[u8], id: &str) -> Result<Document> {
+        match self {
+            Self::Png => Document::from_png(bytes, id),
+            Self::Jpeg => Document::from_jpeg(bytes, id),
+        }
+    }
+
+    pub(super) fn edit(
+        self,
+        bytes: &[u8],
+        id: &str,
+        x: f64,
+        y: f64,
+    ) -> std::result::Result<ProjectEdit, liris::ProjectError> {
+        match self {
+            Self::Png => ProjectEdit::place_png(bytes, id, x, y),
+            Self::Jpeg => ProjectEdit::place_jpeg(bytes, id, x, y),
+        }
+    }
+
+    fn read(self, source: &str) -> Result<Vec<u8>> {
+        match self {
+            Self::Png => read_png(source),
+            Self::Jpeg => read_input(source, JPEG_IMPORT_MAX_BYTES, "JPEG"),
+        }
+    }
+}
+
+pub(super) const ORA_SCOPE: &str = "OpenRaster preserves supported raster layers and groups with integer offsets, names, opacity, visibility, and blend modes. Export requires native-size raster layers and a single origin-zero artboard with whole-pixel dimensions. Masks, group transforms, and affine raster transforms other than integer translation are outside the export scope.";
+
+pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
+    let [source, flags @ ..] = args else {
+        return Err(
+            "Expected liris photo import PROJECT INPUT|- [--format png|jpeg|jpg|ora] [--id ID]"
+                .into(),
+        );
+    };
+    let (format, rest) = extract_format(flags)?;
+    let input = input_format(source, format.as_deref(), true)?;
+    project
+        .check_new_destination()
+        .map_err(|error| error.to_string())?;
+    let Some(input) = input else {
+        if !rest.is_empty() {
+            return Err(
+                "--id and other raster import options are unavailable for OpenRaster".into(),
+            );
+        }
+        return Document::from_ora(&read_input(source, ORA_MAX_BYTES, "OpenRaster")?);
+    };
+    let id = match rest.as_slice() {
+        [] => DEFAULT_ID,
+        [flag, id] if flag == "--id" => id,
+        _ => {
+            return Err(
+                "Expected liris photo import PROJECT IMAGE|- [--format png|jpeg|jpg] [--id ID]"
+                    .into(),
+            );
+        }
+    };
+    input.document(&input.read(source)?, id)
+}
+
+pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err("Expected liris photo export PROJECT OUTPUT|- [--format svg|ora]".into());
+    };
+    let (format, rest) = extract_format(flags)?;
+    if crate::jpeg_cli::has_jpeg_extension(target)
+        || matches!(format.as_deref(), Some("jpeg" | "jpg"))
+    {
+        return Err("Use liris photo render for JPEG output".into());
+    }
+    if !is_ora(target, format.as_deref(), "svg")? {
+        let mut svg_args = vec![target.clone()];
+        svg_args.extend(rest);
+        return crate::canvas::export(snapshot, &svg_args);
+    }
+    if !rest.is_empty() {
+        return Err(
+            "--board, --range and other SVG export options are unavailable for OpenRaster".into(),
+        );
+    }
+    if target == "-" {
+        return crate::write_binary_stdout(&snapshot.document.export_ora()?);
+    }
+    let bytes = snapshot
+        .write_ora(Path::new(target))
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":target,"format":"ora","bytes":bytes}),
+    ))
+}
+
+fn extract_format(flags: &[String]) -> Result<(Option<String>, Vec<String>)> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each Photo option".into());
+    }
+    let mut format = None;
+    let mut rest = Vec::new();
+    for pair in flags.chunks_exact(2) {
+        if pair[0] == "--format" {
+            if format.replace(pair[1].clone()).is_some() {
+                return Err("Repeated --format".into());
+            }
+        } else {
+            rest.extend_from_slice(pair);
+        }
+    }
+    Ok((format, rest))
+}
+
+fn is_ora(path: &str, format: Option<&str>, default: &str) -> Result<bool> {
+    let extension = Path::new(path).extension().and_then(|extension| {
+        ["ora", "png", "svg"]
+            .into_iter()
+            .find(|name| extension.eq_ignore_ascii_case(name))
+    });
+    if let Some(format) = format {
+        if format != "ora" && format != default {
+            return Err(format!("Expected --format {default} or ora"));
+        }
+        if let Some(extension) = extension
+            && extension != format
+        {
+            return Err(format!(
+                "--format {format} conflicts with .{extension} extension"
+            ));
+        }
+        Ok(format == "ora")
+    } else {
+        Ok(extension == Some("ora"))
+    }
+}
+
+fn input_format(path: &str, format: Option<&str>, allow_ora: bool) -> Result<Option<RasterInput>> {
+    let extension = Path::new(path).extension().and_then(|extension| {
+        ["ora", "png", "jpg", "jpeg", "svg"]
+            .into_iter()
+            .find(|name| extension.eq_ignore_ascii_case(name))
+    });
+    let canonical = |name| if name == "jpg" { "jpeg" } else { name };
+    let format = format.map(canonical);
+    let extension = extension.map(canonical);
+    if let (Some(format), Some(extension)) = (format, extension)
+        && format != extension
+    {
+        return Err(format!(
+            "--format {format} conflicts with .{extension} extension"
+        ));
+    }
+    match format
+        .or(extension.filter(|extension| *extension != "svg"))
+        .unwrap_or("png")
+    {
+        "png" => Ok(Some(RasterInput::Png)),
+        "jpeg" => Ok(Some(RasterInput::Jpeg)),
+        "ora" if allow_ora => Ok(None),
+        _ if allow_ora => Err("Expected --format png, jpeg, jpg, or ora".into()),
+        _ => Err("Expected --format png, jpeg, or jpg".into()),
+    }
+}
+
+pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
+    let [id, source, flags @ ..] = args else {
+        return Err(
+            "Expected liris photo place PROJECT ID IMAGE|- --x X --y Y [--format png|jpeg|jpg]"
+                .into(),
+        );
+    };
+    let (format, coordinates) = extract_format(flags)?;
+    let input =
+        input_format(source, format.as_deref(), false)?.ok_or("Expected a PNG or JPEG image")?;
+    let fields = props(&coordinates)?;
+    if coordinates.len() != 4 {
+        return Err("Provide --x and --y for image placement".into());
+    }
+    let x = fields["x"].as_f64().ok_or("Expected a number for --x")?;
+    let y = fields["y"].as_f64().ok_or("Expected a number for --y")?;
+    input
+        .edit(&input.read(source)?, id, x, y)
+        .map_err(|error| error.to_string())
+}
+
+pub(super) const BLANK_ID: &str = "image";
+pub(super) const RASTER_LAYER_DEFAULTS: &str = "Creates a selected raster layer. The target defaults to the first artboard. Dimensions default to its size rounded to the nearest pixel, with halves rounded up. Position defaults to the artboard origin and the background defaults to transparent.";
+
+fn raster_options(flags: &[String], new_project: bool) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each raster layer option".into());
+    }
+    let mut options = json!({});
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let value = &pair[1];
+        let parsed = match flag {
+            "--width" | "--height" if new_project => json!(finite_number(value, flag)?),
+            "--width" | "--height" => json!(
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|number| *number > 0 && value.bytes().all(|byte| byte.is_ascii_digit()))
+                    .ok_or_else(|| format!("{flag} requires a positive integer"))?
+            ),
+            "--x" | "--y" if !new_project => json!(finite_number(value, flag)?),
+            "--background" => json!(value),
+            "--id" if new_project => json!(value),
+            "--board" if !new_project => json!(value),
+            _ => return Err(format!("Unknown raster layer option {flag}")),
+        };
+        let key = &flag[2..];
+        if options.get(key).is_some() {
+            return Err(format!("Repeated {flag}"));
+        }
+        options[key] = parsed;
+    }
+    Ok(options)
+}
+
+pub(super) fn new_document(project: &ProjectFile, flags: &[String]) -> Result<Document> {
+    let options = raster_options(flags, true)?;
+    let size = |key: &str| {
+        options[key]
+            .as_f64()
+            .ok_or_else(|| format!("Provide --{key}"))
+    };
+    let (width, height) = (size("width")?, size("height")?);
+    if let Some(background) = options["background"].as_str() {
+        project
+            .check_new_destination()
+            .map_err(|error| error.to_string())?;
+        Document::new_photo(
+            width,
+            height,
+            background,
+            options["id"].as_str().unwrap_or(BLANK_ID),
+        )
+    } else if options.get("id").is_none() {
+        Document::new_sized(width, height)
+    } else {
+        Err("--id requires --background for photo new".into())
+    }
+}
+
+pub(super) fn add_layer(id: &str, flags: &[String]) -> Result<Value> {
+    let mut options = raster_options(flags, false)?;
+    options["op"] = json!("add_raster");
+    options["id"] = json!(id);
+    Ok(options)
+}
+
+pub(super) const MASK_FROM: &[&str] = &["reveal", "hide", "alpha"];
+
+pub(super) fn mask_help() -> Value {
+    json!({
+        "layer":"An unlocked still raster can have one mask. The raster.mask object reports asset, enabled, density, feather, and feather_asset when feather is positive.",
+        "paint":"Use paint --target mask to modify the mask in source-image pixels. Erase reveals with white. Paint and other raster tools edit underlying pixels by default.",
+        "add_mask":{"op":"add_mask","id":"@selection","from":"alpha"},
+        "set_mask":{"op":"set_mask","id":"@selection","enabled":true,"density":0.5,"feather":2.5},
+        "feather":{"minimum":0,"maximum":liris::MASK_FEATHER_MAX,"default":0,"unit":"source pixels",
+            "behavior":"Softens mask edges while retaining the editable original mask asset. Painting updates the feathered preview. Disabling preserves settings. Applying an enabled mask bakes feather and density, and removal discards the mask and its feather."},
+        "paint_mask":{"op":"paint","id":"@selection","target":"mask","points":[[18.5,20.5,0.7]],"size":12,"pressure":"opacity"},
+        "remove_mask":{"op":"remove_mask","id":"@selection"},
+        "apply_mask":{"op":"apply_mask","id":"@selection"},
+        "alpha":"Alpha initializes the mask from the underlying alpha, sets underlying alpha to opaque, and preserves original RGB including hidden colors.",
+        "export":"SVG and native projects retain hidden pixel data. OpenRaster export requires masks to be applied or removed first.",
+        "reset":"Alpha extraction and applying an enabled mask set a new baseline for Reset to original. Editing, removing or applying a disabled mask keeps the previous baseline. Undo restores the earlier state."
+    })
+}
+
+pub(super) fn mask_edit(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
+    let mut change = json!({"id":id});
+    match (verb, flags) {
+        ("add-mask", []) | ("remove-mask" | "apply-mask", []) => (),
+        ("add-mask", [flag, value]) if flag == "--from" && MASK_FROM.contains(&value.as_str()) => {
+            change["from"] = json!(value);
+        }
+        ("add-mask", _) => return Err("Expected add-mask ID [--from reveal|hide|alpha]".into()),
+        ("set-mask", flags) if !flags.is_empty() && flags.len().is_multiple_of(2) => {
+            for pair in flags.chunks_exact(2) {
+                let flag = pair[0].as_str();
+                let value = &pair[1];
+                match flag {
+                    "--enabled" if change.get("enabled").is_none() => {
+                        change["enabled"] = json!(
+                            value
+                                .parse::<bool>()
+                                .map_err(|_| "Mask enabled must be true or false")?
+                        );
+                    }
+                    "--density" if change.get("density").is_none() => {
+                        let density = finite_number(value, flag)?;
+                        if !(0.0..=1.0).contains(&density) {
+                            return Err("Mask density must be between 0 and 1".into());
+                        }
+                        change["density"] = json!(density);
+                    }
+                    "--feather" if change.get("feather").is_none() => {
+                        let feather = finite_number(value, flag)?;
+                        if !(0.0..=liris::MASK_FEATHER_MAX).contains(&feather) {
+                            return Err(format!(
+                                "Mask feather must be between 0 and {} source pixels",
+                                liris::MASK_FEATHER_MAX
+                            ));
+                        }
+                        change["feather"] = json!(feather);
+                    }
+                    "--enabled" | "--density" | "--feather" => {
+                        return Err(format!("Repeated mask option {flag}"));
+                    }
+                    _ => return Err(format!("Unknown mask option {flag}")),
+                }
+            }
+        }
+        ("set-mask", _) => {
+            return Err("Specify --enabled true|false, --density N, or --feather N".into());
+        }
+        _ => return Err(format!("Expected {verb} ID")),
+    }
+    Ok(change)
+}
+
+pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
+    let mut options = vec![
+        json!({"name":"--points","type":"json-array","required":true,"minimum_items":1,"maximum_items":8192,
+         "item":"[x,y] or [x,y,pressure]","pressure_minimum":0,"pressure_maximum":1,"pressure_default":1}),
+        json!({"name":"--size","type":"number","minimum":0.5,"maximum":5000,"default":20}),
+        json!({"name":"--hardness","type":"number","minimum":0,"maximum":1,"default":1}),
+        json!({"name":"--opacity","type":"number","minimum":0,"maximum":1,"default":1}),
+        json!({"name":"--flow","type":"number","minimum":0,"maximum":1,"default":1}),
+        json!({"name":"--spacing","type":"number","minimum":0,"maximum":10,"default":0.1}),
+    ];
+    if matches!(verb, "clone" | "heal") {
+        options.extend([
+            json!({"name":"--source","type":"comma-separated-number-pair","required":false}),
+            json!({"name":"--offset","type":"comma-separated-number-pair","required":false}),
+            json!({"name":"--source-layer","type":"raster-layer-id","required":false,"default":"target layer"}),
+        ]);
+    } else if matches!(
+        verb,
+        "paint" | "paint-texture" | "paint-texture-mask" | "paint-texture-channel"
+    ) {
+        if verb == "paint" {
+            options.push(json!({"name":"--target","type":"enum","values":["pixels","mask"],"default":"pixels"}));
+        }
+        if matches!(verb, "paint" | "paint-texture") {
+            options.push(json!({"name":"--color","type":"hex-rgb","default":"#000000"}));
+        }
+        options.push(
+            json!({"name":"--mode","type":"enum","values":["normal","erase"],"default":"normal"}),
+        );
+    }
+    options.push(json!({"name":"--pressure","type":"enum","values":["none","size","opacity","both"],"default":"none"}));
+    options
+}
+
+pub(super) fn paint_example() -> Value {
+    json!({"op":"paint","id":"@selection","points":[[10.5,12.5],[24.5,20.5,0.6]],"size":12,
+           "hardness":0.8,"color":"#224477","pressure":"both"})
+}
+
+pub(super) const REPAIR_BEHAVIOR: &str = "Automatically repairs blemishes using nearby clean texture and structure from the active raster layer. Use @selection for the active target. The target must be unlocked. Each stroke is one undoable edit.";
+
+pub(super) fn repair_example() -> Value {
+    json!({"op":"repair","id":"@selection","points":[[20.5,20.5]],"size":12})
+}
+
+pub(super) fn sampled_stamp_example(verb: &str) -> Value {
+    json!({"op":verb,"id":"retouch","points":[[25.5,30.5],[39.5,30.5]],"source":[15.5,30.5],
+        "source_layer":"scan","size":12})
+}
+
+pub(super) const HEAL_BEHAVIOR: &str = "Samples a source raster and blends sampled detail toward the surrounding tones of an unlocked target. A source or offset is required. The source defaults to the target and may be locked for reading. Use @selection for the active target. Each stroke is one undoable edit.";
+
+pub(super) const PAINT_COORDINATES: &str = "Use continuous source-image pixel coordinates, independent of the layer position, scale and rotation. Pixel centers are at half coordinates. Brush size is a diameter in source pixels, and spacing is a fraction of the diameter. Point pressure defaults to 1.";
+
+pub(super) fn stamp(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err(format!("Expected a value for each {verb} option"));
+    }
+    let mut change = stamp_fields(
+        verb,
+        flags
+            .chunks_exact(2)
+            .map(|pair| (pair[0].as_str(), pair[1].as_str())),
+    )?;
+    change["id"] = json!(id);
+    Ok(change)
+}
+
+pub(super) fn stamp_fields<'a>(
+    verb: &str,
+    flags: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<Value> {
+    let sampled = matches!(verb, "clone" | "heal");
+    let mut change = json!({});
+    for (flag, value) in flags {
+        let parsed = match flag {
+            "--points" => {
+                let points: Value = serde_json::from_str(value)
+                    .map_err(|error| format!("Invalid --points JSON: {error}"))?;
+                if !points.is_array() {
+                    return Err("--points requires a JSON array of [x,y] or [x,y,pressure]".into());
+                }
+                points
+            }
+            "--size" | "--hardness" | "--opacity" | "--flow" | "--spacing" => {
+                json!(finite_number(value, flag)?)
+            }
+            "--pressure" => json!(value),
+            "--color" if matches!(verb, "paint" | "paint-texture") => json!(value),
+            "--mode"
+                if matches!(
+                    verb,
+                    "paint" | "paint-texture" | "paint-texture-mask" | "paint-texture-channel"
+                ) =>
+            {
+                json!(value)
+            }
+            "--target" if verb == "paint" => {
+                if !matches!(value, "pixels" | "mask") {
+                    return Err("Paint target must be pixels or mask".into());
+                }
+                json!(value)
+            }
+            "--source" | "--offset" if sampled => json!(numbers::<2>(value, flag)?),
+            "--source-layer" if sampled => json!(value),
+            _ => return Err(format!("Unknown {verb} option {flag}")),
+        };
+        let key = if flag == "--source-layer" {
+            "source_layer"
+        } else {
+            &flag[2..]
+        };
+        if change.get(key).is_some() {
+            return Err(format!("Repeated {verb} option {flag}"));
+        }
+        change[key] = parsed;
+    }
+    if change.get("points").is_none() {
+        return Err("Specify --points with a JSON array of [x,y] or [x,y,pressure]".into());
+    }
+    if sampled && (change.get("source").is_some() == change.get("offset").is_some()) {
+        return Err("Specify exactly one of --source X,Y or --offset DX,DY".into());
+    }
+    Ok(change)
+}
+
+pub(super) fn adjustment(flags: &[String]) -> Result<Value> {
+    match flags {
+        [flag] if matches!(flag.as_str(), "--desaturate" | "--invert" | "--reset") => {
+            Ok(json!({"kind": &flag[2..]}))
+        }
+        [flag, value] if flag == "--exposure" => {
+            let stops = finite_number(value, flag)?;
+            if !(-MAX_EXPOSURE_STOPS..=MAX_EXPOSURE_STOPS).contains(&stops) {
+                return Err(format!(
+                    "Exposure stops must be from -{MAX_EXPOSURE_STOPS} to {MAX_EXPOSURE_STOPS}"
+                ));
+            }
+            Ok(json!({"kind":"exposure","stops":stops}))
+        }
+        [flag, value] if flag == "--posterize" => {
+            let levels =
+                adjustment_integer(value, MIN_POSTERIZE_LEVELS, MAX_POSTERIZE_LEVELS, flag)?;
+            Ok(json!({"kind":"posterize","levels":levels}))
+        }
+        [flag, value] if flag == "--threshold" => {
+            let level = adjustment_integer(value, MIN_THRESHOLD_LEVEL, MAX_THRESHOLD_LEVEL, flag)?;
+            Ok(json!({"kind":"threshold","level":level}))
+        }
+        _ => Err(format!(
+            "Provide exactly one of {}",
+            ADJUST_FLAGS.join(", ")
+        )),
+    }
+}
+
+fn adjustment_integer(value: &str, min: u32, max: u32, flag: &str) -> Result<u32> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|number| {
+            value.bytes().all(|byte| byte.is_ascii_digit()) && (min..=max).contains(number)
+        })
+        .ok_or_else(|| format!("{flag} requires an integer from {min} to {max}"))
+}
+
+pub(super) fn read_png(source: &str) -> Result<Vec<u8>> {
+    read_input(source, PNG_IMPORT_MAX_BYTES, "PNG")
+}
+
+fn read_input(source: &str, limit: usize, kind: &str) -> Result<Vec<u8>> {
+    fn read(source: impl Read, limit: usize, kind: &str) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        source
+            .take((limit + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() > limit {
+            return Err(format!(
+                "{kind} input exceeds {} MiB",
+                limit / (1024 * 1024)
+            ));
+        }
+        Ok(bytes)
+    }
+
+    if source == "-" {
+        read(io::stdin().lock(), limit, kind)
+    } else {
+        let file = File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
+        read(file, limit, kind)
+    }
+}

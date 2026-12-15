@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Liris Draw</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main id="studio" class="studio"><p class="loading" role="status">Opening project…</p></main>
+<dialog id="guide"></dialog>
+<dialog id="new-project" aria-labelledby="new-project-heading">
+  <form>
+    <h2 id="new-project-heading">New project</h2>
+    <div class="project-fields">
+      <label for="project-title">Project name</label>
+      <input id="project-title" name="name" value="Untitled drawing" maxlength="96" required autofocus>
+      <label for="project-preset">Artboard preset</label>
+      <select id="project-preset">
+        <option value="1080x1080">Square · 1080 × 1080</option>
+        <option value="1920x1080">Full HD · 1920 × 1080</option>
+        <option value="1080x1920">Portrait · 1080 × 1920</option>
+        <option value="custom">Custom</option>
+      </select>
+      <div class="pair project-dimensions">
+        <label>Width (px)<input name="width" type="number" value="1080" min="1" max="4294967295" step="any" inputmode="decimal" required></label>
+        <label>Height (px)<input name="height" type="number" value="1080" min="1" max="4294967295" step="any" inputmode="decimal" required></label>
+      </div>
+    </div>
+    <fieldset id="photo-project-background" class="photo-background-fields" hidden disabled>
+      <label for="project-background">Image background</label>
+      <select id="project-background" name="background">
+        <option value="transparent">Transparent</option><option value="white">White</option><option value="custom">Custom color</option>
+      </select>
+      <label for="project-background-color" data-background-color hidden>Color</label>
+      <input id="project-background-color" name="background_color" type="color" value="#ffffff" data-background-color hidden disabled>
+    </fieldset>
+    <p id="new-project-error" role="alert" hidden></p>
+    <div class="project-form-actions">
+      <button id="cancel-new-project" type="button">Cancel</button>
+      <button type="submit" class="cta">Create project</button>
+    </div>
+  </form>
+</dialog>
+<div id="toast" hidden role="status"></div>
+</body>
+</html>

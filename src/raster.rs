@@ -1,0 +1,1316 @@
+mod mask;
+pub use mask::MASK_FEATHER_MAX;
+pub(crate) use mask::MaskOrigin;
+use mask::RasterMask;
+mod repair;
+pub(crate) use repair::RepairStroke;
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt::Write,
+    io::{BufReader, Cursor},
+    sync::Arc,
+};
+
+use base64::{Engine, display::Base64Display, engine::general_purpose::STANDARD};
+use png::{BitDepth, ColorType, Info, Reader, Transformations};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
+use sha2::{Digest, Sha256};
+
+use super::{Document, FillRule, Layer, Shape, valid_layer_id};
+use crate::{
+    PNG_MAX_DIMENSION, PNG_MAX_PIXELS,
+    png_render::encode_png,
+    sculpt::{Sculpt, validate_texture_dimensions},
+};
+
+mod adjust;
+mod brush;
+mod clone_stamp;
+pub(crate) use brush::{
+    MaskDeposit, Stroke, TextureChannelStroke, TextureMaskStroke, TextureStroke,
+};
+pub(crate) use clone_stamp::{CloneStroke, SampleMode};
+mod jpeg;
+mod sequence;
+pub(crate) use adjust::Adjustment;
+pub use jpeg::JPEG_IMPORT_MAX_BYTES;
+pub use sequence::{
+    SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
+};
+pub(crate) use sequence::{Sequence, SequencePlacement};
+
+/// Maximum compressed size for a PNG accepted by Photo.
+pub const PNG_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_RASTER_EDIT_PIXELS: u64 = 36_000_000;
+const MAX_ASSETS: usize = 128;
+const MAX_ASSET_PIXELS: u64 = 72_000_000;
+pub(super) const RENDER_ASSET_PREFIX: &str = "liris-raster:";
+#[derive(Default)]
+pub(super) struct RasterIds {
+    images: BTreeMap<String, String>,
+    masks: BTreeMap<String, String>,
+    native_layers: BTreeMap<String, String>,
+}
+
+/// PNGs composed in source space for a single native render plan.
+#[derive(Default)]
+pub(super) struct NativeRasterAssets {
+    images: BTreeMap<String, Image>,
+    pub(super) encoded_bytes: u64,
+}
+
+impl NativeRasterAssets {
+    fn masked_asset(
+        &mut self,
+        document: &Document,
+        raster: &Raster,
+        mask: &RasterMask,
+    ) -> Result<String, String> {
+        // Private resolver key only. Include every input to the composed image.
+        let key = format!(
+            "masked-{}-{}-{:016x}-{:016x}",
+            raster.display_asset(),
+            mask.asset,
+            mask.feather.to_bits(),
+            mask.density.to_bits()
+        );
+        if !self.images.contains_key(&key) {
+            let bytes_per_pixel = if mask.feather > 0.0 { 12 } else { 8 };
+            if self.encoded_bytes + raster.pixels() * bytes_per_pixel > super::PNG_MAX_SURFACE_BYTES
+            {
+                return Err("PNG composition exceeds the native mask scratch limit".into());
+            }
+            let (image, newly_encoded) = document.masked_render_image(raster, mask)?;
+            if newly_encoded {
+                let total = self.encoded_bytes + image.png.len() as u64;
+                if total > super::MAX_FILE_BYTES {
+                    return Err("PNG composition exceeds the 32 MiB source PNG cache limit".into());
+                }
+                self.encoded_bytes = total;
+            }
+            self.images.insert(key.clone(), image);
+        }
+        Ok(key)
+    }
+
+    pub(super) fn png(&self, key: &str) -> Option<Arc<Vec<u8>>> {
+        self.images.get(key).map(|image| Arc::clone(&image.png))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Raster {
+    pub(super) asset: String,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    original: Option<String>,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) sequence: Option<Sequence>,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) mask: Option<RasterMask>,
+    #[serde(skip)]
+    pub(super) sampled_frame: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Image {
+    pub(super) png: Arc<Vec<u8>>,
+    white_rgb: bool,
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Assets(BTreeMap<String, Image>);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AssetRecord {
+    asset: String,
+    png: String,
+}
+
+struct EncodedPng<'a>(&'a [u8]);
+
+impl Serialize for EncodedPng<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&Base64Display::new(self.0, &STANDARD))
+    }
+}
+
+impl Serialize for Assets {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Record<'a> {
+            asset: &'a str,
+            png: EncodedPng<'a>,
+        }
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for (asset, image) in &self.0 {
+            seq.serialize_element(&Record {
+                asset,
+                png: EncodedPng(&image.png),
+            })?;
+        }
+        seq.end()
+    }
+}
+
+impl Assets {
+    pub(super) fn from_records(records: Vec<AssetRecord>) -> Result<Self, String> {
+        if records.len() > MAX_ASSETS {
+            return Err("project exceeds the embedded PNG asset count limit".into());
+        }
+        let mut assets = Self::default();
+        let mut pixels = 0;
+        for AssetRecord { asset, png } in records {
+            if !valid_digest(&asset) || assets.0.contains_key(&asset) {
+                return Err(format!("invalid or duplicate PNG asset {asset:?}"));
+            }
+            if png.len() > base64::encoded_len(PNG_IMPORT_MAX_BYTES, true).unwrap() {
+                return Err("embedded PNG exceeds the asset byte limit".into());
+            }
+            let png = STANDARD
+                .decode(png)
+                .map_err(|error| format!("invalid embedded PNG encoding: {error}"))?;
+            if digest(&png) != asset {
+                return Err(format!("PNG asset {asset:?} does not match its digest"));
+            }
+            let mut reader = open_png(&png, true)?;
+            let (width, height) = (reader.info().width, reader.info().height);
+            pixels += pixel_count(width, height);
+            if pixels > MAX_ASSET_PIXELS {
+                return Err("project exceeds the embedded PNG pixel limit".into());
+            }
+            // Native stored PNGs are non-interlaced. Read one row at a time to
+            // verify the entire compressed stream without a decoded canvas.
+            let mut rows = 0;
+            let mut white_rgb = true;
+            while let Some(row) = reader.next_row().map_err(decode_error)? {
+                rows += 1;
+                white_rgb &= is_white_rgb(row.data());
+            }
+            if rows != height {
+                return Err("embedded PNG did not contain all rows".into());
+            }
+            reader.finish().map_err(decode_error)?;
+            assets.0.insert(
+                asset,
+                Image {
+                    png: Arc::new(png),
+                    white_rgb,
+                    width,
+                    height,
+                },
+            );
+        }
+        Ok(assets)
+    }
+
+    pub(super) fn referenced_by(
+        &self,
+        layers: &[Layer],
+        sculpt: Option<&Sculpt>,
+    ) -> Result<Self, String> {
+        let mut referenced = BTreeMap::new();
+        let (mut feather_masks, mut feather_pixels) = (0, 0);
+        for raster in layers.iter().filter_map(|layer| layer.raster.as_ref()) {
+            if raster.mask.as_ref().is_some_and(|mask| mask.feather > 0.0) {
+                feather_masks += 1;
+                feather_pixels += raster.pixels();
+                if feather_masks > MAX_ASSETS || feather_pixels > MAX_RASTER_EDIT_PIXELS {
+                    return Err("document exceeds the feathered mask pixel or count budget".into());
+                }
+            }
+            for asset in raster.references() {
+                let image = self
+                    .0
+                    .get(asset)
+                    .ok_or_else(|| format!("missing raster asset {asset:?}"))?;
+                if (raster.width, raster.height) != (image.width, image.height) {
+                    return Err(format!("raster dimensions do not match asset {asset:?}"));
+                }
+                if raster.mask.as_ref().is_some_and(|mask| mask.asset == asset) && !image.white_rgb
+                {
+                    return Err(format!(
+                        "raster mask asset {asset:?} must have white RGB samples"
+                    ));
+                }
+                if !referenced.contains_key(asset) {
+                    referenced.insert(asset.to_owned(), image.clone());
+                }
+            }
+        }
+        for (asset, width, height) in sculpt.into_iter().flat_map(Sculpt::texture_assets) {
+            let image = self
+                .0
+                .get(asset)
+                .ok_or_else(|| format!("missing Sculpt texture asset {asset:?}"))?;
+            if (width, height) != (image.width, image.height) {
+                return Err(format!(
+                    "Sculpt texture dimensions do not match asset {asset:?}"
+                ));
+            }
+            referenced
+                .entry(asset.to_owned())
+                .or_insert_with(|| image.clone());
+        }
+        Ok(Self(referenced))
+    }
+
+    pub(super) fn add_ora_png(&mut self, bytes: &[u8]) -> Result<Raster, String> {
+        let image = normalized_png(bytes)?;
+        let raster = Raster {
+            asset: digest(&image.png),
+            original: None,
+            mask: None,
+            sequence: None,
+            sampled_frame: None,
+            width: image.width,
+            height: image.height,
+        };
+        self.insert(raster.asset.clone(), image);
+        if !self.within_limits() || self.field_bytes() > super::MAX_FILE_BYTES as usize {
+            return Err("OpenRaster exceeds the embedded PNG asset budget".into());
+        }
+        Ok(raster)
+    }
+
+    pub(super) fn image(&self, asset: &str) -> Option<&Image> {
+        self.0.get(asset)
+    }
+
+    pub(super) fn insert(&mut self, id: String, image: Image) {
+        self.0.entry(id).or_insert(image);
+    }
+
+    pub(super) fn merge(&mut self, other: &Self) {
+        for (id, image) in &other.0 {
+            if !self.0.contains_key(id) {
+                self.0.insert(id.clone(), image.clone());
+            }
+        }
+    }
+
+    pub(super) fn within_limits(&self) -> bool {
+        self.0.len() <= MAX_ASSETS
+            && self
+                .0
+                .values()
+                .map(|image| pixel_count(image.width, image.height))
+                .sum::<u64>()
+                <= MAX_ASSET_PIXELS
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn field_bytes(&self) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
+        b",\"assets\":[]".len() + self.0.len() - 1
+            + self
+                .0
+                .iter()
+                .map(|(id, image)| {
+                    b"{\"asset\":\"\",\"png\":\"\"}".len()
+                        + id.len()
+                        + base64::encoded_len(image.png.len(), true).expect("bounded PNG length")
+                })
+                .sum::<usize>()
+    }
+}
+
+pub(super) fn digest(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+pub(super) fn valid_digest(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(super) fn pixel_count(width: u32, height: u32) -> u64 {
+    u64::from(width) * u64::from(height)
+}
+
+fn validate_dimensions(width: u32, height: u32) -> Result<(), String> {
+    if !(1..=PNG_MAX_DIMENSION).contains(&width)
+        || !(1..=PNG_MAX_DIMENSION).contains(&height)
+        || pixel_count(width, height) > PNG_MAX_PIXELS
+    {
+        return Err(format!(
+            "PNG dimensions must fit {PNG_MAX_DIMENSION} pixels per axis and {PNG_MAX_PIXELS} pixels total"
+        ));
+    }
+    Ok(())
+}
+
+impl Raster {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        validate_dimensions(self.width, self.height)?;
+        if self.references().any(|asset| !valid_digest(asset)) {
+            return Err("invalid raster asset digest".into());
+        }
+        if let Some(mask) = &self.mask {
+            mask.validate()?;
+        }
+        if let Some(sequence) = &self.sequence {
+            if !(SEQUENCE_MIN_FRAMES..=SEQUENCE_MAX_FRAMES).contains(&sequence.frames.len())
+                || sequence.frames.first() != Some(&self.asset)
+                || self.original.is_some()
+                || self.mask.is_some()
+                || self.pixels() * sequence.frames.len() as u64 > SEQUENCE_MAX_PIXELS
+            {
+                return Err("invalid PNG sequence raster metadata".into());
+            }
+            sequence.bounds()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn into_layer(self, id: String, x: f64, y: f64) -> Layer {
+        Layer {
+            kind: Shape::Raster,
+            id,
+            name: None,
+            blend: super::Blend::Normal,
+            x,
+            y,
+            width: f64::from(self.width),
+            height: f64::from(self.height),
+            fill: "none".into(),
+            fill_token: None,
+            stroke_token: None,
+            gradient: None,
+            fill_rule: FillRule::Nonzero,
+            stroke: "none".into(),
+            stroke_width: 1.0,
+            stroke_style: super::StrokeStyle::default(),
+            d: None,
+            view_width: None,
+            view_height: None,
+            raster: Some(self),
+            typography: None,
+            shape_cache: Default::default(),
+            keyframes: Vec::new(),
+            span: None,
+            transform: None,
+            opacity: 1.0,
+            visible: true,
+            onion: true,
+            keep_area: false,
+            locked: false,
+        }
+    }
+
+    fn references(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.asset.as_str())
+            .chain(self.original.as_deref())
+            .chain(self.mask.as_ref().map(|mask| mask.asset.as_str()))
+            .chain(
+                self.sequence
+                    .iter()
+                    .flat_map(|sequence| sequence.frames.iter().map(String::as_str)),
+            )
+    }
+
+    pub(super) fn display_asset(&self) -> &str {
+        self.sampled_frame
+            .and_then(|index| self.sequence.as_ref()?.frames.get(index))
+            .map_or(self.asset.as_str(), String::as_str)
+    }
+
+    fn require_editable_pixels(&self) -> Result<(), String> {
+        if self.sequence.is_some() {
+            return Err("PNG sequence frames cannot be edited as individual raster pixels".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn pixels(&self) -> u64 {
+        pixel_count(self.width, self.height)
+    }
+}
+
+fn decode_error(error: png::DecodingError) -> String {
+    format!("invalid PNG: {error}")
+}
+
+fn check_chunks(bytes: &[u8], stored: bool) -> Result<(), String> {
+    if bytes.len() > PNG_IMPORT_MAX_BYTES {
+        return Err("PNG exceeds the 16 MiB asset byte limit".into());
+    }
+    let mut chunks = bytes
+        .strip_prefix(b"\x89PNG\r\n\x1a\n")
+        .ok_or("invalid PNG signature")?;
+    while chunks.len() >= 12 {
+        let len = u32::from_be_bytes(chunks[..4].try_into().unwrap()) as usize;
+        let kind = &chunks[4..8];
+        if len > chunks.len() - 12 {
+            return Err("invalid PNG chunk length".into());
+        }
+        chunks = &chunks[len + 12..];
+        match kind {
+            b"IEND" if len == 0 && chunks.is_empty() => return Ok(()),
+            b"IEND" => return Err("invalid PNG end or trailing data".into()),
+            b"acTL" | b"fcTL" | b"fdAT" => return Err("animated PNG is unsupported".into()),
+            b"iCCP" | b"cICP" => {
+                return Err("PNG color profile is unsupported; supply sRGB PNG".into());
+            }
+            b"IHDR" | b"sRGB" | b"IDAT" => {}
+            _ if stored => return Err("embedded PNG contains unexpected chunks".into()),
+            _ => {}
+        }
+    }
+    Err("PNG has no complete IEND chunk".into())
+}
+
+fn validate_color(info: &Info<'_>) -> Result<(), String> {
+    if info.srgb.is_some() {
+        return Ok(());
+    }
+    let chromaticities = info.chrm_chunk.map(|chrm| {
+        [chrm.white, chrm.red, chrm.green, chrm.blue]
+            .map(|(x, y)| [x.into_scaled(), y.into_scaled()])
+    });
+    if info
+        .gama_chunk
+        .is_some_and(|gamma| gamma.into_scaled() != 45455)
+        || chromaticities.is_some_and(|chrm| {
+            chrm != [
+                [31270, 32900],
+                [64000, 33000],
+                [30000, 60000],
+                [15000, 6000],
+            ]
+        })
+    {
+        return Err("PNG color profile is unsupported; supply sRGB PNG".into());
+    }
+    Ok(())
+}
+
+fn open_png(bytes: &[u8], stored: bool) -> Result<Reader<BufReader<Cursor<&[u8]>>>, String> {
+    open_png_limited(bytes, stored, |width, height| {
+        if stored && validate_texture_dimensions(width, height).is_ok() {
+            Ok(())
+        } else {
+            validate_dimensions(width, height)
+        }
+    })
+}
+
+fn open_png_limited(
+    bytes: &[u8],
+    stored: bool,
+    dimensions: impl FnOnce(u32, u32) -> Result<(), String>,
+) -> Result<Reader<BufReader<Cursor<&[u8]>>>, String> {
+    check_chunks(bytes, stored)?;
+    let mut decoder = png::Decoder::new_with_limits(
+        BufReader::new(Cursor::new(bytes)),
+        png::Limits {
+            bytes: 16 * 1024 * 1024,
+        },
+    );
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_transformations(Transformations::EXPAND);
+    let info = decoder.read_header_info().map_err(decode_error)?;
+    dimensions(info.width, info.height)?;
+    if info.bit_depth != BitDepth::Eight
+        || !matches!(info.color_type, ColorType::Rgb | ColorType::Rgba)
+    {
+        return Err("PNG must use 8-bit RGB or RGBA pixels".into());
+    }
+    let reader = decoder.read_info().map_err(decode_error)?;
+    let info = reader.info();
+    validate_color(info)?;
+    if stored && (info.color_type != ColorType::Rgba || info.interlaced || info.srgb.is_none()) {
+        return Err("embedded PNG must be normalized sRGBA".into());
+    }
+    Ok(reader)
+}
+
+pub(crate) fn png_is_opaque(bytes: &[u8]) -> Result<bool, String> {
+    let mut reader = open_png(bytes, true)?;
+    while let Some(row) = reader.next_row().map_err(decode_error)? {
+        if row.data().chunks_exact(4).any(|pixel| pixel[3] != 255) {
+            return Ok(false);
+        }
+    }
+    reader.finish().map_err(decode_error)?;
+    Ok(true)
+}
+
+fn decode_rgba(bytes: &[u8], stored: bool) -> Result<(u32, u32, Vec<u8>), String> {
+    decode_pixels(open_png(bytes, stored)?)
+}
+
+fn decode_pixels(
+    mut reader: Reader<BufReader<Cursor<&[u8]>>>,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let (width, height) = (reader.info().width, reader.info().height);
+    let pixels = pixel_count(width, height) as usize;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(4 * pixels)
+        .map_err(|error| format!("cannot allocate PNG pixels: {error}"))?;
+    rgba.resize(4 * pixels, 0);
+    let decoded = reader.next_frame(&mut rgba).map_err(decode_error)?;
+    reader.finish().map_err(decode_error)?;
+    if decoded.color_type == ColorType::Rgb {
+        for index in (0..pixels).rev() {
+            let rgb = [
+                rgba[3 * index],
+                rgba[3 * index + 1],
+                rgba[3 * index + 2],
+                255,
+            ];
+            rgba[4 * index..4 * index + 4].copy_from_slice(&rgb);
+        }
+    }
+    Ok((width, height, rgba))
+}
+
+pub(super) fn decode_linear_texture_png(
+    bytes: &[u8],
+    dimensions: impl FnOnce(u32, u32) -> Result<(), String>,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    check_chunks(bytes, false)?;
+    let mut decoder = png::Decoder::new_with_limits(
+        BufReader::new(Cursor::new(bytes)),
+        png::Limits {
+            bytes: 16 * 1024 * 1024,
+        },
+    );
+    decoder.set_ignore_text_chunk(true);
+    let info = decoder.read_header_info().map_err(decode_error)?;
+    validate_texture_dimensions(info.width, info.height)?;
+    dimensions(info.width, info.height)?;
+    if info.bit_depth != BitDepth::Eight
+        || !matches!(info.color_type, ColorType::Rgb | ColorType::Rgba)
+    {
+        return Err("GLB metallic-roughness PNG must use 8-bit RGB or RGBA pixels".into());
+    }
+    decode_pixels(decoder.read_info().map_err(decode_error)?)
+}
+
+pub(super) fn normalize_texture_png(bytes: &[u8]) -> Result<Image, String> {
+    normalize_texture_png_checked(bytes, |_, _| Ok(()))
+}
+
+pub(super) fn normalize_texture_png_checked(
+    bytes: &[u8],
+    dimensions: impl FnOnce(u32, u32) -> Result<(), String>,
+) -> Result<Image, String> {
+    let reader = open_png_limited(bytes, false, |width, height| {
+        validate_texture_dimensions(width, height)?;
+        dimensions(width, height)
+    })?;
+    let (width, height, rgba) = decode_pixels(reader)?;
+    encode_image(width, height, rgba)
+}
+
+pub(super) fn decode_texture_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let reader = open_png_limited(bytes, true, validate_texture_dimensions)?;
+    decode_pixels(reader).map(|(_, _, rgba)| rgba)
+}
+
+fn normalized_png(bytes: &[u8]) -> Result<Image, String> {
+    let (width, height, rgba) = decode_rgba(bytes, false)?;
+    encode_image(width, height, rgba)
+}
+
+fn is_white_rgb(rgba: &[u8]) -> bool {
+    rgba.chunks_exact(4).all(|pixel| pixel[..3] == [255; 3])
+}
+
+pub(super) fn encode_image(width: u32, height: u32, rgba: Vec<u8>) -> Result<Image, String> {
+    let white_rgb = is_white_rgb(&rgba);
+    let png = encode_png(width, height, rgba)?;
+    if png.len() > PNG_IMPORT_MAX_BYTES {
+        return Err("normalized PNG exceeds the 16 MiB asset byte limit".into());
+    }
+    Ok(Image {
+        png: Arc::new(png),
+        white_rgb,
+        width,
+        height,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BlankRaster {
+    id: String,
+    #[serde(default, deserialize_with = "super::present")]
+    background: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    board: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    width: Option<u32>,
+    #[serde(default, deserialize_with = "super::present")]
+    height: Option<u32>,
+    #[serde(default, deserialize_with = "super::present")]
+    x: Option<f64>,
+    #[serde(default, deserialize_with = "super::present")]
+    y: Option<f64>,
+}
+
+pub(super) fn blank_fill(background: &str) -> Result<[u8; 4], String> {
+    if background == "transparent" {
+        return Ok([0; 4]);
+    }
+    let hex = background
+        .strip_prefix('#')
+        .filter(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("raster background must be transparent or #RRGGBB")?;
+    let rgb = u32::from_str_radix(hex, 16)
+        .map_err(|_| "raster background must be transparent or #RRGGBB")?;
+    let [_, r, g, b] = rgb.to_be_bytes();
+    Ok([r, g, b, 255])
+}
+
+/// Prepared PNG or JPEG raster placement.
+pub struct Placement {
+    id: String,
+    x: f64,
+    y: f64,
+    raster: Raster,
+    image: Image,
+}
+
+impl Placement {
+    pub(super) fn new(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, String> {
+        Self::from_encoded(bytes, id, x, y, "PNG", normalized_png)
+    }
+
+    pub(super) fn jpeg(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, String> {
+        Self::from_encoded(bytes, id, x, y, "JPEG", jpeg::normalized_jpeg)
+    }
+
+    fn from_encoded(
+        bytes: &[u8],
+        id: &str,
+        x: f64,
+        y: f64,
+        format: &str,
+        normalize: impl FnOnce(&[u8]) -> Result<Image, String>,
+    ) -> Result<Self, String> {
+        if !valid_layer_id(id) || !x.is_finite() || !y.is_finite() {
+            return Err(format!(
+                "{format} placement requires a valid layer ID and finite origin"
+            ));
+        }
+        let image = normalize(bytes)?;
+        if x + f64::from(image.width) <= x || y + f64::from(image.height) <= y {
+            return Err(format!(
+                "{format} placement exceeds the coordinate precision"
+            ));
+        }
+        let raster = Raster {
+            asset: digest(&image.png),
+            original: None,
+            mask: None,
+            sequence: None,
+            sampled_frame: None,
+            width: image.width,
+            height: image.height,
+        };
+        Ok(Self {
+            id: id.into(),
+            x,
+            y,
+            raster,
+            image,
+        })
+    }
+}
+
+impl Document {
+    /// Creates a Photo project with one selected, native-size blank raster layer.
+    pub fn new_photo(width: f64, height: f64, background: &str, id: &str) -> Result<Self, String> {
+        let mut document = Self::new_sized(width, height)?;
+        document.add_blank_raster(
+            BlankRaster {
+                id: id.into(),
+                background: Some(background.into()),
+                board: None,
+                width: None,
+                height: None,
+                x: None,
+                y: None,
+            },
+            &mut 0,
+        )?;
+        Ok(document)
+    }
+
+    pub(super) fn add_blank_raster(
+        &mut self,
+        options: BlankRaster,
+        processed_pixels: &mut u64,
+    ) -> Result<(), String> {
+        let (width, height, x, y) = {
+            let boards = self.artboards();
+            let board = match options.board.as_deref() {
+                None => &boards[0],
+                Some(id) => boards
+                    .iter()
+                    .find(|board| board.id == id)
+                    .ok_or_else(|| format!("unknown artboard {id:?}"))?,
+            };
+            (
+                options.width.unwrap_or_else(|| board.width.round() as u32),
+                options
+                    .height
+                    .unwrap_or_else(|| board.height.round() as u32),
+                options.x.unwrap_or(board.x),
+                options.y.unwrap_or(board.y),
+            )
+        };
+        validate_dimensions(width, height)?;
+        let fill = blank_fill(options.background.as_deref().unwrap_or("transparent"))?;
+        let pixels = pixel_count(width, height);
+        let next = *processed_pixels + pixels;
+        if next > MAX_RASTER_EDIT_PIXELS {
+            return Err(format!(
+                "raster creation exceeds the {MAX_RASTER_EDIT_PIXELS} pixel batch limit"
+            ));
+        }
+        let placement = Placement::from_encoded(&[], &options.id, x, y, "raster", |_| {
+            encode_image(width, height, fill.repeat(pixels as usize))
+        })?;
+        self.apply_raster(placement)?;
+        *processed_pixels = next;
+        Ok(())
+    }
+
+    /// Creates a native-size document containing one selected raster layer.
+    pub fn from_png(bytes: &[u8], id: &str) -> Result<Self, String> {
+        Self::from_raster(Placement::new(bytes, id, 0.0, 0.0)?)
+    }
+
+    /// Imports a native-size JPEG as one selected raster layer with normalized orientation.
+    pub fn from_jpeg(bytes: &[u8], id: &str) -> Result<Self, String> {
+        Self::from_raster(Placement::jpeg(bytes, id, 0.0, 0.0)?)
+    }
+
+    fn from_raster(placement: Placement) -> Result<Self, String> {
+        let mut document = Self::new(placement.image.width, placement.image.height)?;
+        document.apply_raster(placement)?;
+        Ok(document)
+    }
+
+    /// Returns normalized PNG bytes only for an asset referenced in this document.
+    pub fn asset_png(&self, asset: &str) -> Option<&[u8]> {
+        self.raster_image(asset).map(|image| image.png.as_slice())
+    }
+
+    pub(super) fn raster_png(&self, asset: &str) -> Option<Arc<Vec<u8>>> {
+        self.assets.0.get(asset).map(|image| Arc::clone(&image.png))
+    }
+
+    fn raster_image(&self, asset: &str) -> Option<&Image> {
+        self.assets.0.get(asset).or_else(|| {
+            if !valid_digest(asset) {
+                return None;
+            }
+            self.layers
+                .iter()
+                .filter_map(|layer| layer.raster.as_ref()?.mask.as_ref())
+                .find_map(|mask| {
+                    let source = self.assets.0.get(&mask.asset)?;
+                    let feathered = mask.feathered(source).ok()??;
+                    (feathered.asset == asset).then_some(&feathered.image)
+                })
+        })
+    }
+
+    pub(super) fn inspected_feather_asset<'a>(&'a self, mask: &'a RasterMask) -> Option<&'a str> {
+        let source = self.assets.0.get(&mask.asset)?;
+        Some(mask.feathered(source).ok()??.asset.as_str())
+    }
+
+    pub(super) fn apply_raster(&mut self, placement: Placement) -> Result<(), String> {
+        let Placement {
+            id,
+            x,
+            y,
+            raster,
+            image,
+        } = placement;
+        let key = raster.asset.clone();
+        self.append(raster.into_layer(id.clone(), x, y))?;
+        self.assets.0.entry(key).or_insert(image);
+        if !self.assets.within_limits() {
+            return Err("document exceeds the embedded PNG asset limit".into());
+        }
+        self.selection = Some(id);
+        Ok(())
+    }
+
+    fn install_raster_image(&mut self, index: usize, image: Image) -> String {
+        let raster = self.layers[index]
+            .raster
+            .as_mut()
+            .expect("checked raster layer");
+        let asset = digest(&image.png);
+        self.assets.0.entry(asset.clone()).or_insert(image);
+        let previous = std::mem::replace(&mut raster.asset, asset);
+        raster.original.get_or_insert_with(|| previous.clone());
+        previous
+    }
+
+    fn prune_raster_asset(&mut self, previous: &str) {
+        // Drop a superseded intermediate before running the next batch step.
+        if !self
+            .layers
+            .iter()
+            .filter_map(|layer| layer.raster.as_ref())
+            .any(|raster| raster.references().any(|asset| asset == previous))
+            && !self
+                .sculpt
+                .iter()
+                .flat_map(Sculpt::texture_assets)
+                .any(|(asset, _, _)| asset == previous)
+        {
+            self.assets.0.remove(previous);
+        }
+    }
+
+    pub(super) fn write_raster_defs(
+        &self,
+        output: &mut String,
+        visible: &HashSet<&str>,
+        mut native_assets: Option<&mut NativeRasterAssets>,
+    ) -> Result<RasterIds, String> {
+        let embedded = native_assets.is_none();
+        let ids: HashSet<_> = self
+            .layers
+            .iter()
+            .map(|layer| layer.id.as_str())
+            .chain(self.groups.iter().map(|group| group.id.as_str()))
+            .collect();
+        let mut bindings = RasterIds::default();
+        let mut masks = Vec::new();
+        let mut derivatives = BTreeMap::new();
+        for (index, (layer, raster)) in self
+            .layers
+            .iter()
+            .filter(|layer| visible.contains(layer.id.as_str()))
+            .filter_map(|layer| Some((layer, layer.raster.as_ref()?)))
+            .enumerate()
+        {
+            let bind_image =
+                |images: &mut BTreeMap<String, String>, asset: &str, mut id: String| {
+                    while ids.contains(id.as_str()) {
+                        id.push('_');
+                    }
+                    images.entry(asset.to_owned()).or_insert(id);
+                };
+            if let Some(native) = native_assets.as_deref_mut()
+                && let Some(mask) = raster.mask.as_ref().filter(|mask| mask.active())
+            {
+                let key = native.masked_asset(self, raster, mask)?;
+                bind_image(&mut bindings.images, &key, format!("_liris_raster_{index}"));
+                bindings.native_layers.insert(layer.id.clone(), key);
+                continue;
+            }
+            bind_image(
+                &mut bindings.images,
+                raster.display_asset(),
+                format!("_liris_raster_{index}"),
+            );
+            if let Some(mask) = raster.mask.as_ref().filter(|mask| mask.active()) {
+                let source = self
+                    .assets
+                    .0
+                    .get(&mask.asset)
+                    .ok_or("missing raster mask asset")?;
+                let asset = if let Some(feathered) = mask.feathered(source)? {
+                    derivatives.insert(feathered.asset.as_str(), &feathered.image);
+                    feathered.asset.as_str()
+                } else {
+                    &mask.asset
+                };
+                bind_image(
+                    &mut bindings.images,
+                    asset,
+                    format!("_liris_mask_image_{index}"),
+                );
+                let mut id = format!("_liris_alpha_mask_{index}");
+                while ids.contains(id.as_str()) {
+                    id.push('_');
+                }
+                bindings.masks.insert(layer.id.clone(), id);
+                masks.push((layer.id.as_str(), raster, mask, asset));
+            }
+        }
+        if bindings.images.is_empty() {
+            return Ok(bindings);
+        }
+        output.push_str("  <defs>\n");
+        for (digest, id) in &bindings.images {
+            let image = native_assets
+                .as_deref()
+                .and_then(|native| native.images.get(digest))
+                .or_else(|| derivatives.get(digest.as_str()).copied())
+                .or_else(|| self.assets.0.get(digest))
+                .ok_or("missing raster SVG asset")?;
+            write!(
+                output,
+                "  <image id=\"{id}\" width=\"{}\" height=\"{}\" href=\"",
+                image.width, image.height
+            )
+            .expect("writing to a String is infallible");
+            if embedded {
+                write!(
+                    output,
+                    "data:image/png;base64,{}",
+                    Base64Display::new(&image.png, &STANDARD)
+                )
+                .expect("writing to a String is infallible");
+            } else {
+                write!(output, "{RENDER_ASSET_PREFIX}{digest}")
+                    .expect("writing to a String is infallible");
+            }
+            output.push_str("\"/>\n");
+        }
+        for (layer, raster, mask, asset) in masks {
+            mask.write_svg(
+                output,
+                &bindings.masks[layer],
+                &bindings.images[asset],
+                raster.width,
+                raster.height,
+            );
+        }
+        output.push_str("  </defs>\n");
+        Ok(bindings)
+    }
+}
+
+impl Layer {
+    pub(super) fn write_raster_svg(&self, output: &mut String, ids: &RasterIds) {
+        let raster = self.raster.as_ref().expect("validated raster layer");
+        let asset = ids
+            .native_layers
+            .get(&self.id)
+            .map_or(raster.display_asset(), String::as_str);
+        let image_id = &ids.images[asset];
+        write!(
+            output,
+            "  <use id=\"{}\" href=\"#{image_id}\" opacity=\"{}\" transform=\"",
+            self.id, self.opacity
+        )
+        .expect("writing to a String is infallible");
+        if let Some(matrix) = self.transform {
+            matrix.write_svg(output);
+            output.push(' ');
+        }
+        let (sx, sy) = (
+            self.width / f64::from(raster.width),
+            self.height / f64::from(raster.height),
+        );
+        write!(
+            output,
+            "translate({} {}) scale({sx} {sy})\"",
+            self.x, self.y
+        )
+        .expect("writing to a String is infallible");
+        if let Some(mask_id) = ids.masks.get(&self.id) {
+            write!(output, " mask=\"url(#{mask_id})\"").expect("writing to a String is infallible");
+        }
+        super::presentation::write_name(self.name.as_deref(), output);
+        self.blend.write_layer(output);
+        output.push_str("/>\n");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use resvg::tiny_skia::Pixmap;
+    use serde_json::json;
+
+    use super::*;
+
+    fn png(color: ColorType, width: u32, height: u32, data: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(color);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(data).unwrap();
+        writer.finish().unwrap();
+        bytes
+    }
+
+    fn asset_id(document: &Document) -> String {
+        document.inspect()["layers"][0]["raster"]["asset"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+
+    #[test]
+    fn normalizes_rgb_and_straight_rgba_and_exposes_only_metadata_in_inspection() {
+        let rgb = png(ColorType::Rgb, 2, 1, &[0x23, 0x52, 0xab, 32, 17, 81]);
+        let rgba = png(
+            ColorType::Rgba,
+            2,
+            1,
+            &[0x23, 0x52, 0xab, 255, 32, 17, 81, 255],
+        );
+        let mut doc = Document::from_png(&rgb, "tile").unwrap();
+        let asset = asset_id(&doc);
+        assert_eq!(
+            asset,
+            asset_id(&Document::from_png(&rgba, "another").unwrap())
+        );
+        let state = doc.inspect();
+        assert!(state.get("assets").is_none());
+        assert_eq!(state["layers"][0]["kind"], "raster");
+        assert_eq!(
+            state["layers"][0]["raster"],
+            json!({"asset":asset,"width":2,"height":1})
+        );
+        assert_eq!(state["selection"], "tile");
+        assert_eq!(state["width"], 2);
+        let bytes = doc.asset_png(&asset).unwrap();
+        let mut reader = open_png(bytes, true).unwrap();
+        let mut decoded = [0; 8];
+        reader.next_frame(&mut decoded).unwrap();
+        assert_eq!(decoded, [0x23, 0x52, 0xab, 255, 32, 17, 81, 255]);
+
+        let stored = serde_json::to_value(&doc).unwrap();
+        assert_eq!(stored["assets"].as_array().unwrap().len(), 1);
+        let reopened: Document = serde_json::from_value(stored).unwrap();
+        assert_eq!(reopened.inspect(), doc.inspect());
+        assert_eq!(reopened.asset_png(&asset), doc.asset_png(&asset));
+
+        doc.edit(&[
+            json!({"op":"duplicate","id":"tile","new_id":"copy"}),
+            json!({"op":"delete","id":"tile"}),
+        ])
+        .unwrap();
+        assert!(doc.asset_png(&asset).is_some());
+        doc.edit(&[json!({"op":"delete","id":"copy"})]).unwrap();
+        assert!(doc.asset_png(&asset).is_none());
+        assert!(serde_json::to_value(&doc).unwrap().get("assets").is_none());
+    }
+
+    #[test]
+    fn composites_raster_layers_with_vector_artwork_and_retains_transforms() {
+        let mut doc = Document::new(8, 6).unwrap();
+        doc.edit(&[json!({"op":"create","id":"background","kind":"rectangle","x":0,"y":0,"width":8,"height":6,"fill":"#ffffff"})])
+            .unwrap();
+        let image = png(ColorType::Rgba, 2, 1, &[220, 20, 40, 255, 10, 190, 80, 0]);
+        doc.apply_raster(Placement::new(&image, "tile", 1.0, 0.0).unwrap())
+            .unwrap();
+        doc.edit(&[
+            json!({"op":"set","id":"tile","width":4,"height":2,"opacity":0.5}),
+            json!({"op":"transform","id":"tile","matrix":[1,0,0,1,1,1]}),
+            json!({"op":"duplicate","id":"tile","new_id":"copy"}),
+            json!({"op":"move","id":"copy","x":1,"y":3}),
+        ])
+        .unwrap();
+        let svg = doc.svg().unwrap();
+        assert_eq!(svg.matches("data:image/png;base64,").count(), 1);
+        assert!(svg.contains("id=\"tile\""));
+        assert!(svg.contains("matrix(1 0 0 1 1 1) translate(1 0) scale(2 2)"));
+        assert_eq!(doc.bounds("tile").unwrap().width, 4.0);
+        let image = Pixmap::decode_png(&doc.render_png(None, 1, None).unwrap()).unwrap();
+        let pixel = |x, y| {
+            let color = image.pixel(x, y).unwrap();
+            [color.red(), color.green(), color.blue(), color.alpha()]
+        };
+        assert_eq!(pixel(0, 0), [255, 255, 255, 255]);
+        for actual in [pixel(2, 1), pixel(2, 4)] {
+            for (value, nominal) in actual.into_iter().zip([237_u8, 137, 147, 255]) {
+                assert!(value.abs_diff(nominal) <= 5, "{actual:?}");
+            }
+        }
+        assert_eq!(pixel(5, 1), [255, 255, 255, 255]);
+
+        doc.edit(&[
+            json!({"op":"set","id":"tile","locked":true}),
+            json!({"op":"set","id":"copy","visible":false}),
+        ])
+        .unwrap();
+        let before = doc.inspect();
+        for edit in [
+            json!({"op":"move","id":"tile","x":2,"y":4}),
+            json!({"op":"set","id":"copy","fill":"#aaa"}),
+            json!({"op":"set","id":"copy","stroke_width":1}),
+            json!({"op":"set","id":"copy","fill_rule":"evenodd"}),
+            json!({"op":"create","id":"raw","kind":"raster","x":0,"y":0,"width":8,"height":6}),
+            json!({"op":"boolean","id":"merged","mode":"union","members":["background","copy"]}),
+        ] {
+            assert!(doc.edit(&[edit]).is_err());
+            assert_eq!(doc.inspect(), before);
+        }
+    }
+
+    #[test]
+    fn raster_content_can_be_clipped_by_vector_geometry() {
+        let image = png(ColorType::Rgb, 4, 3, &[255, 0, 0].repeat(12));
+        let mut doc = Document::from_png(&image, "pixels").unwrap();
+        doc.edit(&[
+            json!({"op":"create","id":"clip","kind":"rectangle","x":1,"y":0,"width":2,"height":3}),
+            json!({"op":"group","id":"group","members":["clip","pixels"]}),
+        ])
+        .unwrap();
+        assert!(
+            doc.edit(&[json!({"op":"clip","id":"group","mask":"pixels"})])
+                .unwrap_err()
+                .contains("raster layers")
+        );
+        doc.edit(&[json!({"op":"clip","id":"group","mask":"clip"})])
+            .unwrap();
+        let pixmap = Pixmap::decode_png(&doc.render_png(None, 1, None).unwrap()).unwrap();
+        assert_eq!(pixmap.pixel(0, 1).unwrap().alpha(), 0);
+        assert_eq!(pixmap.pixel(1, 1).unwrap().red(), 255);
+        assert_eq!(pixmap.pixel(2, 1).unwrap().red(), 255);
+        assert_eq!(pixmap.pixel(3, 1).unwrap().alpha(), 0);
+    }
+
+    #[test]
+    fn expands_truecolor_transparency_to_straight_rgba() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+        encoder.set_color(ColorType::Rgb);
+        encoder.set_trns(vec![0, 1, 0, 2, 0, 3]);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[1, 2, 3, 9, 8, 7]).unwrap();
+        writer.finish().unwrap();
+        let doc = Document::from_png(&bytes, "alpha").unwrap();
+        let mut reader = open_png(doc.asset_png(&asset_id(&doc)).unwrap(), true).unwrap();
+        let mut decoded = [0; 8];
+        reader.next_frame(&mut decoded).unwrap();
+        assert_eq!(decoded, [1, 2, 3, 0, 9, 8, 7, 255]);
+    }
+
+    #[test]
+    fn rejects_invalid_pngs_and_corrupted_asset_metadata() {
+        let rgba = png(ColorType::Rgba, 1, 1, &[70, 12, 245, 128]);
+        let grayscale = png(ColorType::Grayscale, 1, 1, &[12]);
+        assert!(
+            Document::from_png(&grayscale, "gray")
+                .unwrap_err()
+                .contains("8-bit RGB or RGBA")
+        );
+        assert!(Document::from_png(&rgba[..rgba.len() - 1], "cut").is_err());
+        assert!(Document::from_png(&[0; 12], "bad").is_err());
+        assert!(Document::from_png(&rgba, "@selection").is_err());
+        let mut extra = rgba.clone();
+        extra.push(0);
+        assert!(Document::from_png(&extra, "extra").is_err());
+        let doc = Document::from_png(&rgba, "ok").unwrap();
+        let asset = asset_id(&doc);
+        let bytes = doc.asset_png(&asset).unwrap();
+        let mut reader = open_png(bytes, true).unwrap();
+        let mut decoded = [0; 4];
+        reader.next_frame(&mut decoded).unwrap();
+        assert_eq!(decoded, [70, 12, 245, 128]);
+
+        let stored = serde_json::to_value(doc).unwrap();
+        let mut invalid = stored.clone();
+        invalid["layers"][0]["raster"]["width"] = json!(2);
+        assert!(
+            serde_json::from_value::<Document>(invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("dimensions")
+        );
+        let mut invalid = stored.clone();
+        invalid["assets"][0]["png"] = json!("YWJj");
+        assert!(
+            serde_json::from_value::<Document>(invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("digest")
+        );
+        let mut invalid = stored;
+        let assets = invalid["assets"].as_array_mut().unwrap();
+        assets.push(assets[0].clone());
+        assert!(
+            serde_json::from_value::<Document>(invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate")
+        );
+    }
+    #[test]
+    fn blank_rasters_follow_board_origin_rounding_and_overrides() {
+        let mut doc = Document::new_photo(12.5, 8.49, "#345678", "photo").unwrap();
+        assert_eq!(doc.artboards()[0].width, 12.5);
+        let first = &doc.inspect()["layers"][0];
+        assert_eq!(
+            (
+                first["raster"]["width"].as_u64(),
+                first["raster"]["height"].as_u64()
+            ),
+            (Some(13), Some(8))
+        );
+        assert_eq!(
+            decode_rgba(
+                doc.asset_png(first["raster"]["asset"].as_str().unwrap())
+                    .unwrap(),
+                true
+            )
+            .unwrap()
+            .2,
+            [52, 86, 120, 255].repeat(104)
+        );
+        doc.edit(&[
+            serde_json::json!({"op":"add_board","id":"small","name":"Small","x":-2.25,"y":5.5,"width":7.5,"height":8.75}),
+            serde_json::json!({"op":"add_raster","id":"paper","board":"small","x":9.75,"height":2}),
+            serde_json::json!({"op":"add_raster","id":"same","board":"small","height":2}),
+        ]).unwrap();
+        let state = doc.inspect();
+        let paper = &state["layers"][1];
+        let same = &state["layers"][2];
+        assert_eq!(paper["raster"], same["raster"]);
+        assert_eq!(paper["raster"]["width"], 8);
+        assert_eq!(paper["raster"]["height"], 2);
+        assert_eq!(paper["x"], 9.75);
+        assert_eq!(same["x"], -2.25);
+        assert_eq!(same["y"], 5.5);
+        assert_eq!(state["selection"], "same");
+        let asset = same["raster"]["asset"].as_str().unwrap();
+        assert_eq!(
+            decode_rgba(doc.asset_png(asset).unwrap(), true).unwrap().2,
+            vec![0; 64]
+        );
+        assert!(
+            doc.edit(&[serde_json::json!({"op":"add_raster","id":"invalid","width":2.5})])
+                .is_err()
+        );
+        assert!(
+            doc.edit(&[serde_json::json!({"op":"add_raster","id":"invalid","board":"missing"})])
+                .is_err()
+        );
+        assert!(
+            doc.edit(&[serde_json::json!({"op":"add_raster","id":"invalid","width":0})])
+                .is_err()
+        );
+        assert_eq!(doc.inspect(), state);
+        let loaded: Document = serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+        assert_eq!(loaded.inspect(), state);
+    }
+}

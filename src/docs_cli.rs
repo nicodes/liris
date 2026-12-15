@@ -1,0 +1,1052 @@
+use std::{collections::BTreeMap, io, path::Path};
+
+use liris::{
+    DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, Document, GRID_MAX_CELLS,
+    GRID_MAX_COLUMNS, GRID_MAX_INPUT_BYTES, GRID_MAX_ROWS, GRID_MAX_SHEETS,
+    GRID_MAX_TOTAL_INPUT_BYTES, MergeFormat, ProjectEdit, ProjectFile, SlideGifOptions, Snapshot,
+    TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
+};
+use serde_json::{Value, json};
+
+use crate::{Result, read_source};
+
+pub(super) const VERBS: &[&str] = &[
+    "new",
+    "import",
+    "import-sheet",
+    "inspect",
+    "add-paragraph",
+    "set-paragraph",
+    "format-text",
+    "move-paragraph",
+    "remove-paragraph",
+    "slides",
+    "export-slides",
+    "render-slide",
+    "preview-outline",
+    "import-outline",
+    "add-slide",
+    "set-slide",
+    "duplicate-slide",
+    "move-slide",
+    "remove-slide",
+    "set-slide-theme",
+    "add-sheet",
+    "rename-sheet",
+    "remove-sheet",
+    "set-cell",
+    "set-range",
+    "clear-range",
+    "format-range",
+    "read-range",
+    "preview-merge",
+    "merge",
+    "export",
+    "apply",
+    "undo",
+    "redo",
+    "describe",
+    "help",
+];
+pub(super) const DOCX_SCOPE: &str = "DOCX interchange preserves paragraph text, supported paragraph styles, and direct bold, italic, single underline, and strikethrough. Page layout is outside its scope. Export creates a fresh DOCX package.";
+pub(super) const INLINE_MARKS: &[&str] = &["bold", "italic", "underline", "strike"];
+
+pub(super) fn inline_format_help() -> Value {
+    json!({
+        "offsets":"Zero-based Unicode scalar offsets. Start is inclusive and end is exclusive.",
+        "marks":INLINE_MARKS,
+        "values":"true turns a mark on, false turns it off, and an absent mark inherits the paragraph style.",
+        "runs":"Runs are nonempty and non-overlapping in ascending order. Adjacent runs with equal marks merge.",
+        "runs_example":[{"start":0,"end":5,"bold":true,"underline":false}],
+        "maximum_runs_per_paragraph":2048,
+        "maximum_runs_per_document":16384,
+        "export":"DOCX preserves direct marks. TXT and paragraph-style Markdown omit them."
+    })
+}
+
+pub(super) const STYLES: &[&str] = &["normal", "heading-1", "heading-2", "heading-3", "quote"];
+pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"add_paragraph","id":"title","text":"Morning light","style":"heading-1"},{"op":"add_paragraph","id":"opening","text":"The ridge glows.","after":"title"}]"#;
+
+pub(super) fn spreadsheet_help() -> Value {
+    json!({
+        "grid":"A1:IV65536",
+        "maximum_columns":GRID_MAX_COLUMNS,
+        "maximum_rows":GRID_MAX_ROWS,
+        "maximum_sheets":GRID_MAX_SHEETS,
+        "maximum_populated_or_spill_cells":GRID_MAX_CELLS,
+        "maximum_cells_per_range":GRID_MAX_CELLS,
+        "maximum_cell_input_utf8_bytes":GRID_MAX_INPUT_BYTES,
+        "maximum_total_input_utf8_bytes":GRID_MAX_TOTAL_INPUT_BYTES,
+        "input":"Use strings for text, numbers, booleans or formulas beginning with =. Prefix an apostrophe to force literal text, including a leading = or another apostrophe. An empty string clears a cell. Accepted range values are strings, numbers, booleans and null.",
+        "functions":["SUM","AVERAGE","MIN","MAX","COUNT","IF","IFERROR","SEQUENCE"],
+        "references":"Use A1 or absolute $ references on the current sheet. Refer to another sheet by its name, for example Source!A1 or 'Mira''s Café'!$B$2. Quote names with spaces or dashes and double apostrophes within quoted names. Plain names with underscores can remain unquoted. Sheet qualification also works for ranges and A1# spill references.",
+        "formatting":sheet_format_help(),
+        "computed_values":"Inspect docs.sheets to find sheets and their sparse cell maps. Use read-range for rectangular rows with null for blank cells. The range limit counts every cell in the rectangle, including blanks. Computed errors have null value and an error code. Spill children have spill_from and omit input."
+    })
+}
+
+pub(super) const SHEET_FORMAT_FLAGS: &[(&str, &str)] = &[
+    ("bold", "true|false"),
+    ("italic", "true|false"),
+    ("underline", "true|false"),
+    ("strike", "true|false"),
+    ("color", "#RRGGBB|auto"),
+    ("fill", "#RRGGBB|auto"),
+    ("align", "auto|left|center|right"),
+    ("number-format", "general|number|percent|currency"),
+    ("decimals", "integer-0-through-9"),
+    ("clear", "true"),
+];
+
+pub(super) fn sheet_format_help() -> Value {
+    json!({
+        "operation":"format_range",
+        "behavior":"Patches the specified style fields on each cell in the range, including blank cells. Use clear:true alone to restore defaults. Style edits leave inputs and calculated values intact.",
+        "state":"Inspect docs.sheets[].styles or read-range.styles for sparse nondefault styles keyed by address. Formatted numeric cells also expose display text alongside value.",
+        "decimals":"0 through 9, default 2. Specifying decimals on a general cell applies number formatting.",
+        "xlsx_limits":{"maximum_distinct_nondefault_cell_styles":4095,"maximum_distinct_custom_fills":4094},
+        "interchange":"Formatting is stored in the native project and preserved on XLSX export. CSV and TSV omit it.",
+        "example":{"op":"format_range","sheet":"budget","range":"B2:B4","bold":true,"number_format":"currency","decimals":0}
+    })
+}
+
+fn format_range(sheet: &str, range: &str, flags: &[String]) -> Result<Value> {
+    if flags.is_empty() || !flags.len().is_multiple_of(2) {
+        return Err("format-range requires at least one style flag and value".into());
+    }
+    let mut data = json!({"sheet":sheet,"range":range});
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let value = pair[1].as_str();
+        let key = flag.strip_prefix("--").unwrap_or(flag).replace('-', "_");
+        if data.get(&key).is_some() {
+            return Err(format!("Duplicate {flag}"));
+        }
+        let parsed = match flag {
+            "--bold" | "--italic" | "--underline" | "--strike" => match value {
+                "true" => json!(true),
+                "false" => json!(false),
+                _ => return Err(format!("{flag} requires true or false")),
+            },
+            "--clear" if value == "true" && flags.len() == 2 => json!(true),
+            "--clear" => {
+                return Err("--clear requires true and cannot be combined with style flags".into());
+            }
+            "--color" | "--fill"
+                if value == "auto"
+                    || (value.len() == 7
+                        && value.starts_with('#')
+                        && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)) =>
+            {
+                json!(value)
+            }
+            "--align" if matches!(value, "auto" | "left" | "center" | "right") => json!(value),
+            "--number-format" if matches!(value, "general" | "number" | "percent" | "currency") => {
+                json!(value)
+            }
+            "--decimals" => {
+                let decimals = value
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|n| *n <= 9)
+                    .ok_or("--decimals requires an integer from 0 through 9")?;
+                json!(decimals)
+            }
+            _ => return Err(format!("Invalid style flag or value for {flag}")),
+        };
+        data[key] = parsed;
+    }
+    Ok(data)
+}
+
+pub(super) fn sheet_change(verb: &str, args: &[String]) -> Result<Value> {
+    match (verb, args) {
+        ("add-sheet" | "remove-sheet", [id]) => Ok(json!({"id":id})),
+        ("add-sheet" | "rename-sheet", [id, flag, name]) if flag == "--name" => {
+            Ok(json!({"id":id,"name":name}))
+        }
+        ("set-cell", [sheet, cell, flag, input]) if flag == "--input" => {
+            Ok(json!({"sheet":sheet,"cell":cell,"input":input}))
+        }
+        ("set-range", [sheet, start, flag, values]) if flag == "--values" => {
+            let stdin;
+            let source = if values == "-" {
+                stdin = crate::data(io::stdin().lock())?;
+                stdin.as_slice()
+            } else {
+                values.as_bytes()
+            };
+            let values: Value = serde_json::from_slice(source)
+                .map_err(|error| format!("Invalid --values JSON: {error}"))?;
+            if !values.is_array() {
+                return Err("--values requires a rectangular JSON array of rows".into());
+            }
+            Ok(json!({"sheet":sheet,"start":start,"values":values}))
+        }
+        ("format-range", [sheet, range, flags @ ..]) => format_range(sheet, range, flags),
+        ("clear-range", [sheet, range]) => Ok(json!({"sheet":sheet,"range":range})),
+        _ => Err(format!("Invalid arguments. Run liris docs {verb} --help")),
+    }
+}
+
+pub(super) fn read_range(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let [sheet, range] = args else {
+        return Err("Expected liris docs read-range PROJECT SHEET RANGE".into());
+    };
+    let mut result = snapshot.document.sheet_range(sheet, range)?;
+    result["revision"] = json!(snapshot.revision);
+    Ok(result)
+}
+
+pub(super) const MERGE_FORMATS: &[&str] = &["docx", "txt", "md"];
+pub(super) const MERGE_SCOPE: &str = "Merge saved Docs paragraphs with the calculated values of a sheet. The first nonblank row supplies field names for {{Name}} tokens. Record numbers start at 1 and skip blank rows. Range endpoints are inclusive. Preview and export leave the project unchanged.";
+
+pub(super) fn record_number(value: &str) -> Result<usize> {
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|record| *record > 0 && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .ok_or_else(|| "Expected a positive, one-based merge record number".into())
+}
+
+fn merge_options<'a>(flags: &'a [String], allowed: &[&str]) -> Result<BTreeMap<&'a str, &'a str>> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each merge option".into());
+    }
+    let mut options = BTreeMap::new();
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let key = flag
+            .strip_prefix("--")
+            .filter(|key| allowed.contains(key))
+            .ok_or_else(|| format!("Unknown merge option {flag}"))?;
+        if options.insert(key, pair[1].as_str()).is_some() {
+            return Err(format!("Repeated {flag}"));
+        }
+    }
+    if options.get("sheet").is_none_or(|sheet| sheet.is_empty()) {
+        return Err("Provide --sheet ID".into());
+    }
+    Ok(options)
+}
+
+pub(super) fn preview_merge(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let options = merge_options(args, &["sheet", "record"])?;
+    let sheet = options["sheet"];
+    let record = options
+        .get("record")
+        .copied()
+        .map(record_number)
+        .transpose()?
+        .unwrap_or(1);
+    let mut preview = snapshot.document.preview_merge(sheet, record)?;
+    preview["revision"] = json!(snapshot.revision);
+    Ok(preview)
+}
+
+pub(super) fn merge(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err("Expected liris docs merge PROJECT OUTPUT|- --sheet ID".into());
+    };
+    let options = merge_options(flags, &["sheet", "from", "to", "format"])?;
+    let explicit = options.get("format").copied();
+    let suffix = extension(target);
+    let format_name = explicit
+        .or(suffix)
+        .ok_or("Specify --format docx, txt, or md")?;
+    if explicit.is_some() && suffix.is_some_and(|suffix| suffix != format_name) {
+        return Err(format!(
+            "--format {format_name} conflicts with the output extension"
+        ));
+    }
+    let format = MergeFormat::parse(format_name)?;
+    let sheet = options["sheet"];
+    let from = options
+        .get("from")
+        .copied()
+        .map(record_number)
+        .transpose()?;
+    let to = options.get("to").copied().map(record_number).transpose()?;
+    if target == "-" {
+        let bytes = snapshot.document.export_merge(sheet, from, to, format)?;
+        return crate::write_binary_stdout(&bytes);
+    }
+    let bytes = snapshot
+        .write_merge(Path::new(target), sheet, from, to, format)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":target,"format":format_name,"sheet":sheet,"bytes":bytes}),
+    ))
+}
+
+pub(super) fn new(args: &[String]) -> Result<Document> {
+    if !args.is_empty() {
+        return Err("Expected liris docs new PROJECT".into());
+    }
+    Document::new_docs()
+}
+
+pub(super) const IMPORT_FORMATS: &[&str] = &["txt", "docx", "csv", "tsv", "xlsx", "pptx"];
+pub(super) const EXPORT_FORMATS: &[&str] = &["txt", "md", "docx", "csv", "tsv", "xlsx"];
+pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Macros and external workbook resources are outside XLSX interchange.";
+pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
+pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
+pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";
+
+fn delimiter(format: &str) -> Option<Delimiter> {
+    match format {
+        "csv" => Some(Delimiter::Csv),
+        "tsv" => Some(Delimiter::Tsv),
+        _ => None,
+    }
+}
+
+fn extension(path: &str) -> Option<&'static str> {
+    let ext = Path::new(path).extension()?;
+    EXPORT_FORMATS
+        .iter()
+        .copied()
+        .chain(std::iter::once("pptx"))
+        .find(|format| ext.eq_ignore_ascii_case(format))
+}
+
+fn check_structured_extension(path: &str, format: &str) -> Result<()> {
+    if let Some(extension) = extension(path)
+        && extension != format
+        && (matches!(extension, "csv" | "tsv" | "xlsx" | "pptx")
+            || matches!(format, "csv" | "tsv" | "xlsx" | "pptx"))
+    {
+        return Err(format!(
+            "--format {format} conflicts with the .{extension} extension"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
+    let (source, format) = match args {
+        [source] => (
+            source,
+            extension(source)
+                .filter(|format| IMPORT_FORMATS.contains(format))
+                .unwrap_or("txt"),
+        ),
+        [source, flag, format]
+            if flag == "--format" && IMPORT_FORMATS.contains(&format.as_str()) =>
+        {
+            (source, format.as_str())
+        }
+        _ => {
+            return Err(
+                "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|csv|tsv|xlsx|pptx]"
+                    .into(),
+            );
+        }
+    };
+    check_structured_extension(source, format)?;
+    project
+        .check_new_destination()
+        .map_err(|error| error.to_string())?;
+    let limit = match format {
+        "docx" => DOCX_IMPORT_MAX_BYTES,
+        "xlsx" => XLSX_IMPORT_MAX_BYTES,
+        "pptx" => liris::PPTX_IMPORT_MAX_BYTES,
+        "txt" => TXT_IMPORT_MAX_BYTES,
+        _ => DELIMITED_IMPORT_MAX_BYTES,
+    };
+    let bytes = read_source(source, limit, format)?;
+    if let Some(delimiter) = delimiter(format) {
+        Document::from_delimited(&bytes, delimiter, FIRST_SHEET_NAME)
+    } else {
+        match format {
+            "docx" => Document::from_docx(&bytes),
+            "xlsx" => Document::from_xlsx(&bytes),
+            "pptx" => Document::from_pptx(&bytes),
+            _ => Document::from_txt(&bytes),
+        }
+    }
+}
+
+pub(super) fn import_sheet(project: &ProjectFile, args: &[String]) -> Result<Value> {
+    let [id, source, flags @ ..] = args else {
+        return Err("Expected liris docs import-sheet PROJECT ID FILE|-".into());
+    };
+    let mut format = None;
+    let mut name = None;
+    let mut revision = None;
+    let mut as_text = false;
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        let mut value = || {
+            flags
+                .next()
+                .map(String::as_str)
+                .ok_or_else(|| format!("Missing value for {flag}"))
+        };
+        match flag.as_str() {
+            "--format" if format.is_none() => format = Some(value()?),
+            "--name" if name.is_none() => name = Some(value()?),
+            "--if-revision" if revision.is_none() => {
+                let input = value()?;
+                revision = input
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|_| input.bytes().all(|byte| byte.is_ascii_digit()));
+                if revision.is_none() {
+                    return Err("Invalid revision".into());
+                }
+            }
+            "--as-text" if !as_text => as_text = true,
+            _ => return Err(format!("Unknown or repeated import-sheet option {flag}")),
+        }
+    }
+    let format = format
+        .or_else(|| extension(source))
+        .ok_or("Specify --format csv or tsv for this input")?;
+    let delimiter = delimiter(format).ok_or("Sheet import supports --format csv or tsv")?;
+    check_structured_extension(source, format)?;
+    let bytes = read_source(source, DELIMITED_IMPORT_MAX_BYTES, format)?;
+    let edit = ProjectEdit::import_sheet(&bytes, delimiter, id, name, as_text)
+        .map_err(|error| error.to_string())?;
+    let snapshot = project
+        .update(revision, edit)
+        .map_err(|error| error.to_string())?;
+    Ok(json!({"revision":snapshot.revision,"action":"import-sheet","sheet":id}))
+}
+
+pub(super) fn paragraph_fields(id: &str, flags: &[String], adding: bool) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each paragraph option".into());
+    }
+    let mut fields = json!({"id":id});
+    for pair in flags.chunks_exact(2) {
+        let key = match pair[0].as_str() {
+            "--text" => "text",
+            "--style" => "style",
+            "--runs" => "runs",
+            "--after" if adding => "after",
+            flag => return Err(format!("Unknown paragraph option {flag}")),
+        };
+        if fields.get(key).is_some() {
+            return Err(format!("Repeated paragraph option {}", pair[0]));
+        }
+        fields[key] = if key == "runs" {
+            let runs: Value = serde_json::from_str(&pair[1])
+                .map_err(|error| format!("Invalid --runs JSON: {error}"))?;
+            if !runs.is_array() {
+                return Err("--runs requires a JSON array".into());
+            }
+            runs
+        } else {
+            json!(pair[1])
+        };
+    }
+    if adding && fields.get("text").is_none() {
+        return Err("Adding a paragraph requires --text".into());
+    }
+    Ok(fields)
+}
+
+pub(super) fn format_fields(id: &str, flags: &[String]) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each format-text option".into());
+    }
+    let mut fields = json!({"id":id});
+    for pair in flags.chunks_exact(2) {
+        let key = pair[0].strip_prefix("--").unwrap_or_default();
+        if fields.get(key).is_some() {
+            return Err(format!("Repeated format-text option {}", pair[0]));
+        }
+        fields[key] = match key {
+            "start" | "end" => json!(decimal_offset(&pair[1]).ok_or_else(|| format!(
+                "Expected a zero-based Unicode scalar offset for {}",
+                pair[0]
+            ))?),
+            "clear" | "bold" | "italic" | "underline" | "strike" => json!(
+                pair[1]
+                    .parse::<bool>()
+                    .map_err(|_| format!("Expected true or false for {}", pair[0]))?
+            ),
+            _ => return Err(format!("Unknown format-text option {}", pair[0])),
+        };
+    }
+    let start = fields["start"]
+        .as_u64()
+        .ok_or("format-text requires --start N")?;
+    let end = fields["end"]
+        .as_u64()
+        .ok_or("format-text requires --end N")?;
+    if start >= end {
+        return Err("format-text requires start < end".into());
+    }
+    let has_marks = INLINE_MARKS.iter().any(|mark| fields.get(mark).is_some());
+    match fields["clear"].as_bool() {
+        Some(true) if !has_marks => {}
+        Some(_) => return Err("--clear requires true and excludes all mark options".into()),
+        None if !has_marks => {
+            return Err("format-text requires a mark option or --clear true".into());
+        }
+        None => {}
+    }
+    Ok(fields)
+}
+
+fn decimal_offset(value: &str) -> Option<u32> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+pub(super) fn paragraph_index(value: &str) -> Result<u32> {
+    decimal_offset(value).ok_or_else(|| "Expected a zero-based paragraph index".into())
+}
+
+pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let syntax = "Expected liris docs export PROJECT OUTPUT|- [--format txt|md|docx|csv|tsv|xlsx] [--sheet ID]";
+    let [target, flags @ ..] = args else {
+        return Err(syntax.into());
+    };
+    if !flags.len().is_multiple_of(2) {
+        return Err(syntax.into());
+    }
+    let mut format = None;
+    let mut sheet = None;
+    for pair in flags.chunks_exact(2) {
+        match pair[0].as_str() {
+            "--format" if format.is_none() && EXPORT_FORMATS.contains(&pair[1].as_str()) => {
+                format = Some(pair[1].as_str());
+            }
+            "--sheet" if sheet.is_none() => sheet = Some(pair[1].as_str()),
+            _ => return Err(syntax.into()),
+        }
+    }
+    if extension(target) == Some("pptx") {
+        return Err("Use liris docs export-slides for PPTX output".into());
+    }
+    let format = format
+        .or_else(|| extension(target).filter(|name| matches!(*name, "csv" | "tsv" | "xlsx")))
+        .ok_or(syntax)?;
+    check_structured_extension(target, format)?;
+    let delimited = delimiter(format);
+    if sheet.is_some() && delimited.is_none() {
+        return Err("--sheet applies only to CSV and TSV output".into());
+    }
+
+    if target == "-" {
+        let bytes = if let Some(delimiter) = delimited {
+            snapshot.document.export_delimited(delimiter, sheet)?
+        } else {
+            match format {
+                "docx" => snapshot.document.export_docx()?,
+                "xlsx" => snapshot.document.export_xlsx()?,
+                "md" => snapshot.document.export_md()?.into_bytes(),
+                _ => snapshot.document.export_txt()?.into_bytes(),
+            }
+        };
+        return crate::write_binary_stdout(&bytes);
+    }
+
+    let path = Path::new(target);
+    let bytes = if let Some(delimiter) = delimited {
+        snapshot.write_delimited(path, delimiter, sheet)
+    } else {
+        match format {
+            "docx" => snapshot.write_docx(path),
+            "xlsx" => snapshot.write_xlsx(path),
+            "md" => snapshot.write_md(path),
+            _ => snapshot.write_txt(path),
+        }
+    }
+    .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":target,"format":format,"bytes":bytes}),
+    ))
+}
+
+pub(super) const SLIDE_LAYOUTS: &[&str] = &[
+    "title",
+    "content",
+    "section",
+    "two-column",
+    "title-only",
+    "blank",
+];
+pub(super) const SLIDE_THEMES: &[&str] = &["paper", "midnight", "citrus"];
+
+pub(super) fn slide_help() -> Value {
+    json!({
+        "state":"docs.deck",
+        "layouts":SLIDE_LAYOUTS, "themes":SLIDE_THEMES,
+        "defaults":{"layout":"content","theme":"paper"},
+        "limits":{"slides":liris::MAX_SLIDES,"title_utf8_bytes":liris::MAX_SLIDE_TITLE_BYTES,"body_utf8_bytes":liris::MAX_SLIDE_FIELD_BYTES,"secondary_utf8_bytes":liris::MAX_SLIDE_FIELD_BYTES,"notes_utf8_bytes":liris::MAX_SLIDE_FIELD_BYTES,"total_text_utf8_bytes":liris::MAX_DECK_TEXT_BYTES},
+        "order":"Add appends unless --after is given. Duplicate inserts after its source. Move takes a zero-based final index.",
+        "visible":"--visible excludes hidden slides and speaker notes.",
+        "example":{"op":"add_slide","id":"opening","layout":"title","title":"Morning light"}
+    })
+}
+
+pub(super) fn slide_change(verb: &str, args: &[String]) -> Result<Value> {
+    match (verb, args) {
+        ("duplicate-slide", [id, new_id]) => Ok(json!({"id":id,"new_id":new_id})),
+        ("move-slide", [id, index]) => Ok(
+            json!({"id":id,"index":decimal_offset(index).ok_or("Expected a zero-based slide index")?}),
+        ),
+        ("remove-slide", [id]) => Ok(json!({"id":id})),
+        ("set-slide-theme", [theme]) if SLIDE_THEMES.contains(&theme.as_str()) => {
+            Ok(json!({"theme":theme}))
+        }
+        ("add-slide" | "set-slide", [id, flags @ ..]) => {
+            if !flags.len().is_multiple_of(2) || (verb == "set-slide" && flags.is_empty()) {
+                return Err("Provide a value for each slide option".into());
+            }
+            let mut change = json!({"id":id});
+            for pair in flags.chunks_exact(2) {
+                let flag = pair[0].as_str();
+                let raw = pair[1].as_str();
+                let value = match flag {
+                    "--layout" if SLIDE_LAYOUTS.contains(&raw) => json!(raw),
+                    "--layout" => {
+                        return Err(format!(
+                            "Slide layout must be one of {}",
+                            SLIDE_LAYOUTS.join(", ")
+                        ));
+                    }
+                    "--title" | "--body" | "--secondary" | "--notes" => json!(raw),
+                    "--after" if verb == "add-slide" => json!(raw),
+                    "--hidden" => json!(
+                        raw.parse::<bool>()
+                            .map_err(|_| "--hidden requires true or false")?
+                    ),
+                    _ => return Err(format!("Unknown slide option {flag}")),
+                };
+                let key = &flag[2..];
+                if change.get(key).is_some() {
+                    return Err(format!("Duplicate slide option {flag}"));
+                }
+                change[key] = value;
+            }
+            Ok(change)
+        }
+        _ => Err(format!("Invalid arguments. Run liris docs {verb} --help")),
+    }
+}
+
+pub(super) fn slides(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let visible = match args {
+        [] => false,
+        [flag] if flag == "--visible" => true,
+        _ => return Err("Expected liris docs slides PROJECT [--visible]".into()),
+    };
+    let mut view = snapshot.document.slides(visible);
+    view["revision"] = json!(snapshot.revision);
+    Ok(view)
+}
+
+pub(super) const PPTX_MEDIA_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+pub(super) fn slide_import_help() -> Value {
+    json!({
+        "route":"POST /import-pptx",
+        "media_type":PPTX_MEDIA_TYPE,
+        "maximum_input_bytes":liris::PPTX_IMPORT_MAX_BYTES,
+        "scope":"Opens a fresh Docs deck with editable text in six supported widescreen layouts, speaker notes, hidden flags, and Liris themes. Unknown themes use Paper. Formatting and positions are omitted. Unsupported slide objects, external resources, animations and media are refused.",
+        "stdin":"Use docs import PROJECT - --format pptx for stdin."
+    })
+}
+
+pub(super) fn slide_export_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/slides.pptx?revision=N&visible=true|false",
+        "media_type":PPTX_MEDIA_TYPE,
+        "maximum_output_bytes":liris::PPTX_MAX_BYTES,
+        "scope":"Exports editable text from the active layout of each slide. By default hidden slides and speaker notes are retained. Use --visible to omit hidden slides and speaker notes.",
+        "output":"Use .pptx, .gif or .pdf to infer format. Stdout defaults to PPTX. File export refuses existing destinations.",
+        "file_response":["revision","output","bytes","format","visible"],
+        "gif":slide_gif_help(),
+        "pdf":slide_pdf_help()
+    })
+}
+
+pub(super) fn slide_gif_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/slides.gif?revision=N[&width=N][&seconds_per_slide=S][&once=true][&slides=1-3,5][&include_hidden=true]",
+        "media_type":"image/gif",
+        "defaults":{"width":960,"seconds_per_slide":5,"once":false,"include_hidden":false},
+        "width":{"minimum":liris::SLIDE_GIF_MIN_WIDTH,"maximum":liris::SLIDE_GIF_MAX_WIDTH,"presets":{"small":640,"medium":960,"large":1280,"extra-large":1920}},
+        "seconds_per_slide":{"minimum":liris::SLIDE_GIF_MIN_SECONDS,"maximum":liris::SLIDE_GIF_MAX_SECONDS,"rounding":"nearest centisecond"},
+        "scope":"Exports animated slide artwork without notes. Hidden slides are omitted unless requested. The GIF loops indefinitely unless --once is used.",
+        "selection":"Ranges are one-based and inclusive across the whole saved deck. Repeated slide indices keep their first occurrence.",
+        "file_response":["revision","output","bytes","format","width","height","frames","delay_centiseconds","seconds_per_slide","once","include_hidden"]
+    })
+}
+
+pub(crate) fn slide_gif_width(raw: &str) -> Result<u32> {
+    let value = match raw {
+        "small" => Some(640),
+        "medium" => Some(960),
+        "large" => Some(1280),
+        "extra-large" => Some(1920),
+        _ if raw.bytes().all(|byte| byte.is_ascii_digit()) => raw.parse::<u32>().ok(),
+        _ => None,
+    };
+    value
+        .filter(|value| (liris::SLIDE_GIF_MIN_WIDTH..=liris::SLIDE_GIF_MAX_WIDTH).contains(value))
+        .ok_or_else(|| "Slide GIF width must be 16 through 3840 pixels or a named size".into())
+}
+
+pub(crate) fn slide_gif_seconds(raw: &str) -> Result<f64> {
+    raw.parse::<f64>()
+        .ok()
+        .filter(|value| {
+            (liris::SLIDE_GIF_MIN_SECONDS..=liris::SLIDE_GIF_MAX_SECONDS).contains(value)
+        })
+        .ok_or_else(|| "Seconds per slide must be from 0.1 through 600".into())
+}
+
+pub(super) fn slide_pdf_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/slides.pdf?revision=N[&layout=slides|handouts|notes][&slides=1-3,5][&include_hidden=true][&text_layer=false][&paper=letter|legal|a4|a3][&orientation=portrait|landscape][&per_page=1|2|3|4|6|9][&frame=false]",
+        "media_type":"application/pdf",
+        "maximum_output_bytes":liris::PDF_MAX_BYTES,
+        "scope":"Slides mode uses one 960 by 540 point page per slide. Handouts use a page grid. Only notes mode includes speaker notes. Searchable text is included by default.",
+        "selection":"One-based inclusive ranges across the whole deck. Keep first occurrence of repeats. Hidden slides are omitted unless requested.",
+        "defaults":{"layout":"slides","text_layer":true,"include_hidden":false,"paper":"letter","orientation":"portrait","per_page":6,"frame":true},
+        "constraints":"Paper, orientation and frame options require notes or handouts. Per-page requires handouts.",
+        "file_response":["revision","output","bytes","format","layout","slides","pages","width","height"]
+    })
+}
+
+pub(crate) fn slide_pdf_option(
+    options: &mut liris::SlidePdfOptions<'_>,
+    key: &str,
+    raw: &str,
+) -> Result<()> {
+    use liris::{SlidePaper, SlidePdfLayout};
+    match (key, raw) {
+        ("layout", "slides") => options.layout = SlidePdfLayout::Slides,
+        ("layout", "handouts") => options.layout = SlidePdfLayout::Handouts,
+        ("layout", "notes") => options.layout = SlidePdfLayout::Notes,
+        ("paper", "letter") => options.paper = SlidePaper::Letter,
+        ("paper", "legal") => options.paper = SlidePaper::Legal,
+        ("paper", "a4") => options.paper = SlidePaper::A4,
+        ("paper", "a3") => options.paper = SlidePaper::A3,
+        ("orientation", "portrait") => options.landscape = false,
+        ("orientation", "landscape") => options.landscape = true,
+        ("per_page", "1" | "2" | "3" | "4" | "6" | "9") => {
+            options.per_page = raw.parse().map_err(|_| "Invalid PDF per_page")?
+        }
+        ("text_layer", _) => {
+            options.text_layer = raw
+                .parse()
+                .map_err(|_| "text_layer requires true or false")?
+        }
+        ("frame", _) => options.frame = raw.parse().map_err(|_| "frame requires true or false")?,
+        _ => return Err(format!("Invalid slide PDF option or value for {key}")),
+    }
+    Ok(())
+}
+
+pub(crate) fn check_slide_pdf_options(
+    layout: &liris::SlidePdfLayout,
+    paper_options: bool,
+    per_page: bool,
+) -> Result<()> {
+    if paper_options && matches!(layout, liris::SlidePdfLayout::Slides) {
+        return Err("Paper, orientation and frame options require handouts or notes".into());
+    }
+    if per_page && !matches!(layout, liris::SlidePdfLayout::Handouts) {
+        return Err("Per-page requires handouts".into());
+    }
+    Ok(())
+}
+
+pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err("Expected OUTPUT.pptx, OUTPUT.gif, OUTPUT.pdf or - for stdout".into());
+    };
+    let mut flags = flags.iter();
+    let mut visible = false;
+    let mut gif = SlideGifOptions::default();
+    let mut pdf = liris::SlidePdfOptions::default();
+    let mut explicit = None;
+    let mut seen = std::collections::HashSet::new();
+    while let Some(flag) = flags.next() {
+        if !seen.insert(flag.as_str()) {
+            return Err(format!("Duplicate slide export option {flag}"));
+        }
+        let mut argument = || {
+            flags
+                .next()
+                .map(String::as_str)
+                .ok_or_else(|| format!("Missing value for {flag}"))
+        };
+        match flag.as_str() {
+            "--format" => {
+                explicit = Some(match argument()? {
+                    "pptx" => "pptx",
+                    "gif" => "gif",
+                    "pdf" => "pdf",
+                    _ => return Err("--format requires gif, pdf or pptx".into()),
+                })
+            }
+            "--visible" => visible = true,
+            "--width" => gif.width = slide_gif_width(argument()?)?,
+            "--seconds-per-slide" => gif.seconds_per_slide = slide_gif_seconds(argument()?)?,
+            "--once" => gif.once = true,
+            "--slides" => {
+                gif.slides = Some(argument()?);
+                pdf.slides = gif.slides;
+            }
+            "--include-hidden" => {
+                gif.include_hidden = true;
+                pdf.include_hidden = true;
+            }
+            "--layout" | "--paper" | "--orientation" => {
+                slide_pdf_option(&mut pdf, &flag[2..], argument()?)?
+            }
+            "--per-page" => slide_pdf_option(&mut pdf, "per_page", argument()?)?,
+            "--no-frame" => pdf.frame = false,
+            "--no-text-layer" => pdf.text_layer = false,
+            _ => return Err(format!("Unknown slide export option {flag}")),
+        }
+    }
+    let path = Path::new(target);
+    let format = if target == "-" {
+        explicit.unwrap_or("pptx")
+    } else {
+        let inferred = match path.extension() {
+            Some(ext) if ext.eq_ignore_ascii_case("pptx") => "pptx",
+            Some(ext) if ext.eq_ignore_ascii_case("gif") => "gif",
+            Some(ext) if ext.eq_ignore_ascii_case("pdf") => "pdf",
+            _ => return Err("Expected a .pptx, .gif or .pdf output path".into()),
+        };
+        if explicit.is_some_and(|format| format != inferred) {
+            return Err("--format conflicts with the output extension".into());
+        }
+        inferred
+    };
+    let gif_options = ["--width", "--seconds-per-slide", "--once"]
+        .iter()
+        .any(|flag| seen.contains(flag));
+    let paper_options = ["--paper", "--orientation", "--no-frame"]
+        .iter()
+        .any(|flag| seen.contains(flag));
+    let pdf_options = paper_options
+        || ["--layout", "--per-page", "--no-text-layer"]
+            .iter()
+            .any(|flag| seen.contains(flag));
+    if gif_options && format != "gif" {
+        return Err("Width, seconds per slide and once require GIF".into());
+    }
+    if pdf_options && format != "pdf" {
+        return Err("Layout, paper and text-layer options require PDF".into());
+    }
+    if format == "pptx" {
+        if seen
+            .iter()
+            .any(|flag| !matches!(*flag, "--format" | "--visible"))
+        {
+            return Err("Slide selection requires GIF or PDF".into());
+        }
+        if target == "-" {
+            return crate::write_binary_stdout(&snapshot.document.export_pptx(visible)?);
+        }
+        let bytes = snapshot
+            .write_pptx(path, visible)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(
+            json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,"visible":visible}),
+        ));
+    }
+    if visible {
+        return Err("--visible is only available for PPTX".into());
+    }
+    if format == "pdf" {
+        check_slide_pdf_options(&pdf.layout, paper_options, seen.contains("--per-page"))?;
+        if target == "-" {
+            return crate::write_binary_stdout(&snapshot.document.export_slides_pdf(pdf)?);
+        }
+        let info = snapshot.document.slide_pdf_info(pdf)?;
+        let layout = match pdf.layout {
+            liris::SlidePdfLayout::Slides => "slides",
+            liris::SlidePdfLayout::Handouts => "handouts",
+            liris::SlidePdfLayout::Notes => "notes",
+        };
+        let bytes = snapshot
+            .write_slides_pdf(path, pdf)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(
+            json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,
+            "layout":layout,"slides":info.slides,"pages":info.pages,"width":info.width,"height":info.height}),
+        ));
+    }
+    if target == "-" {
+        return crate::write_binary_stdout(&snapshot.document.export_slides_gif(gif)?);
+    }
+    let info = snapshot.document.slide_gif_info(gif)?;
+    let bytes = snapshot
+        .write_slides_gif(path, gif)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,
+        "width":info.width,"height":info.height,"frames":info.frames,"delay_centiseconds":info.delay_centiseconds,
+        "seconds_per_slide":gif.seconds_per_slide,"once":gif.once,"include_hidden":gif.include_hidden}),
+    ))
+}
+
+pub(super) const OUTLINE_FORMATS: &[&str] = &["auto", "markdown", "text"];
+
+pub(super) fn outline_help() -> Value {
+    json!({
+        "formats":OUTLINE_FORMATS,
+        "default_format":"auto",
+        "maximum_input_bytes":liris::OUTLINE_MAX_BYTES,
+        "scope":"Imports editable content slides in one undoable edit. Markdown uses ATX headings and flattens lists. Plain text uses unindented titles with body lines indented by two spaces or a tab.",
+        "order":"Append by default or insert after a specified slide. IDs use the first available slide-1, slide-2, and so on.",
+        "preview":"POST [PROJECT_PREFIX]/preview-outline",
+        "request":{"revision":0,"text":"# Intro\n- A first point","format":"auto"},
+        "response":["revision","slides","format","added"],
+        "apply":{"op":"import_outline","text":"# Intro\n- A first point","format":"auto"}
+    })
+}
+
+struct OutlineInput<'a> {
+    text: String,
+    format: &'a str,
+    after: Option<&'a str>,
+}
+
+fn outline_input(args: &[String]) -> Result<OutlineInput<'_>> {
+    let [source, flags @ ..] = args else {
+        return Err("Expected outline INPUT or - for stdin".into());
+    };
+    if !flags.len().is_multiple_of(2) {
+        return Err("Provide a value for each slide outline option".into());
+    }
+    let mut format = None;
+    let mut after = None;
+    for pair in flags.chunks_exact(2) {
+        let raw = pair[1].as_str();
+        match pair[0].as_str() {
+            "--format" if format.is_none() && OUTLINE_FORMATS.contains(&raw) => format = Some(raw),
+            "--after" if after.is_none() => after = Some(raw),
+            flag => return Err(format!("Invalid or repeated outline option {flag}")),
+        }
+    }
+    let bytes = read_source(source, liris::OUTLINE_MAX_BYTES, "slide outline")?;
+    let text = String::from_utf8(bytes).map_err(|_| "Slide outline input must be UTF-8")?;
+    Ok(OutlineInput {
+        text,
+        format: format.unwrap_or("auto"),
+        after,
+    })
+}
+
+pub(super) fn import_outline(args: &[String]) -> Result<Value> {
+    let input = outline_input(args)?;
+    let mut change = json!({"text":input.text,"format":input.format});
+    if let Some(after) = input.after {
+        change["after"] = json!(after);
+    }
+    Ok(change)
+}
+
+pub(crate) fn preview_outline(
+    snapshot: &Snapshot,
+    text: &str,
+    format: &str,
+    after: Option<&str>,
+) -> Result<Value> {
+    let mut preview = snapshot.document.preview_outline(text, format, after)?;
+    preview["revision"] = json!(snapshot.revision);
+    Ok(preview)
+}
+
+pub(super) fn outline_preview_args(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let input = outline_input(args)?;
+    preview_outline(snapshot, &input.text, input.format, input.after)
+}
+
+pub(super) fn slide_render_help() -> Value {
+    json!({
+        "routes":["GET [PROJECT_PREFIX]/slide.png?revision=N&id=ID[&scale=N][&transparent=true|false]","GET [PROJECT_PREFIX]/slide.jpg?revision=N&id=ID[&scale=N]"],
+        "formats":["png","jpeg"],"base_dimensions":[960,540],"maximum_scale":liris::SLIDE_IMAGE_MAX_SCALE,"default_scale":1,"jpeg_quality":liris::JPEG_DEFAULT_QUALITY,
+        "scope":"Renders one slide by ID, including hidden slides when named explicitly. Uses text in the active layout and omits speaker notes.",
+        "output":"Infer PNG or JPEG from .png, .jpg or .jpeg, or use --format for stdout. Stdout defaults to PNG. Use --transparent for PNG with no slide background. File output refuses existing destinations.",
+        "file_response":["revision","id","output","bytes","format","scale","transparent"]
+    })
+}
+
+pub(crate) fn slide_scale(raw: &str) -> Result<u32> {
+    match raw {
+        "1" => Ok(1),
+        "2" => Ok(2),
+        "3" => Ok(3),
+        "4" => Ok(4),
+        _ => Err("Slide scale must be 1, 2, 3 or 4".into()),
+    }
+}
+
+pub(super) fn render_slide(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    use liris::SlideImageFormat::{Jpeg, Png, TransparentPng};
+
+    let [id, target, flags @ ..] = args else {
+        return Err("Expected slide ID and OUTPUT.png, OUTPUT.jpg or -".into());
+    };
+    let mut format = None;
+    let mut scale = None;
+    let mut transparent = false;
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        match flag.as_str() {
+            "--format" if format.is_none() => {
+                format = Some(match flags.next().map(String::as_str) {
+                    Some("png") => Png,
+                    Some("jpeg") => Jpeg,
+                    _ => return Err("--format requires png or jpeg".into()),
+                })
+            }
+            "--scale" if scale.is_none() => {
+                scale = Some(slide_scale(flags.next().ok_or("Missing --scale value")?)?)
+            }
+            "--transparent" if !transparent => transparent = true,
+            flag => return Err(format!("Unknown or repeated slide render option {flag}")),
+        }
+    }
+    let scale = scale.unwrap_or(1);
+    let path = Path::new(target);
+    let chosen = if target == "-" {
+        format.unwrap_or(Png)
+    } else {
+        let inferred = match path.extension() {
+            Some(ext) if ext.eq_ignore_ascii_case("png") => Png,
+            Some(ext) if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") => {
+                Jpeg
+            }
+            _ => return Err("Expected a .png, .jpg or .jpeg output path".into()),
+        };
+        if let Some(explicit) = format
+            && !matches!((explicit, &inferred), (Png, Png) | (Jpeg, Jpeg))
+        {
+            return Err("--format conflicts with the output extension".into());
+        }
+        inferred
+    };
+    let (format, name) = match (chosen, transparent) {
+        (Jpeg, true) => return Err("--transparent is only available for PNG".into()),
+        (Jpeg, false) => (Jpeg, "jpeg"),
+        (_, true) => (TransparentPng, "png"),
+        (_, false) => (Png, "png"),
+    };
+    if target == "-" {
+        return crate::write_binary_stdout(&snapshot.document.render_slide(id, scale, format)?);
+    }
+    let bytes = snapshot
+        .write_slide(path, id, scale, format)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"id":id,"output":target,"bytes":bytes,"scale":scale,"format":name,"transparent":transparent}),
+    ))
+}

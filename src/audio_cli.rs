@@ -1,0 +1,616 @@
+pub(crate) mod beat_export;
+pub(crate) mod midi_import;
+
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::Path,
+};
+
+use liris::{
+    AIFF_IMPORT_MAX_BYTES, Document, ProjectEdit, ProjectFile, Snapshot, WAV_IMPORT_MAX_BYTES,
+    WavDepth,
+};
+use serde_json::{Value, json};
+
+use crate::Result;
+
+pub(super) const VERBS: &[&str] = &[
+    "new",
+    "import",
+    "place-midi",
+    "midi-info",
+    "place",
+    "inspect",
+    "move-clip",
+    "trim-clip",
+    "split-clip",
+    "fade-clip",
+    "set-clip",
+    "remove-clip",
+    "set-tempo",
+    "add-pattern",
+    "set-pattern",
+    "remove-pattern",
+    "add-note",
+    "set-note",
+    "remove-note",
+    "place-pattern",
+    "set-placement",
+    "remove-placement",
+    "bounce",
+    "export-midi",
+    "export-stems",
+    "apply",
+    "undo",
+    "redo",
+    "describe",
+    "help",
+];
+pub(super) const FADE_SIDES: &[&str] = &["in", "out"];
+pub(super) const FADE_SHAPES: &[&str] = &[
+    "linear",
+    "equal-power",
+    "s-curve",
+    "exponential",
+    "logarithmic",
+];
+pub(super) const DEFAULT_ID: &str = "clip-1";
+pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"move_clip","id":"clip-1","start":2400},{"op":"trim_clip","id":"clip-1","start":3600,"end":12000},{"op":"set_clip","id":"clip-1","gain_db":-6,"muted":false}]"#;
+
+pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
+    let [source, flags @ ..] = args else {
+        return Err(
+            "Expected liris audio import PROJECT SOURCE.wav|SOURCE.aiff|SOURCE.mid|-".into(),
+        );
+    };
+    let mut options = midi_import::parse_flags(flags)?;
+    let split_requested = options.contains_key("--split");
+    let split = midi_import::extract_split(&mut options)?;
+    let id = options.remove("--id");
+    if !options.is_empty() {
+        return Err("audio import accepts only --id for recordings or --split for MIDI".into());
+    }
+    project
+        .check_new_destination()
+        .map_err(|error| error.to_string())?;
+    let bytes = read_input(
+        source,
+        WAV_IMPORT_MAX_BYTES.max(AIFF_IMPORT_MAX_BYTES),
+        true,
+    )?;
+    if bytes.starts_with(b"MThd") {
+        if id.is_some() {
+            return Err(
+                "--id is for WAV or AIFF import. Use place-midi for a MIDI ID prefix".into(),
+            );
+        }
+        Document::from_midi(&bytes, split)
+    } else {
+        if split_requested {
+            return Err("--split requires Standard MIDI input".into());
+        }
+        Document::from_audio(&bytes, id.unwrap_or(DEFAULT_ID))
+    }
+}
+
+pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
+    let [id, source, flag, start] = args else {
+        return Err(
+            "Expected liris audio place PROJECT ID SOURCE.wav|SOURCE.aiff|- --start N".into(),
+        );
+    };
+    if flag != "--start" {
+        return Err("Audio placement requires --start N".into());
+    }
+    let start = sample_frame(start)?;
+    ProjectEdit::place_audio(&read_audio(source)?, id, start).map_err(|error| error.to_string())
+}
+
+pub(super) fn fade(id: &str, flags: &[String]) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each fade option".into());
+    }
+    let mut side = None;
+    let mut length = None;
+    let mut shape = None;
+    for pair in flags.chunks_exact(2) {
+        let value = pair[1].as_str();
+        match pair[0].as_str() {
+            "--side" if side.is_none() => {
+                if !FADE_SIDES.contains(&value) {
+                    return Err("Fade side must be in or out".into());
+                }
+                side = Some(value);
+            }
+            "--length" if length.is_none() => length = Some(sample_frame(value)?),
+            "--shape" if shape.is_none() => {
+                if !FADE_SHAPES.contains(&value) {
+                    return Err(format!(
+                        "Fade shape must be one of {}",
+                        FADE_SHAPES.join(", ")
+                    ));
+                }
+                shape = Some(value);
+            }
+            flag @ ("--side" | "--length" | "--shape") => {
+                return Err(format!("Repeated fade option {flag}"));
+            }
+            flag => return Err(format!("Unknown fade option {flag}")),
+        }
+    }
+    let (Some(side), Some(length)) = (side, length) else {
+        return Err("Provide --side and --length for the fade".into());
+    };
+    Ok(json!({"id":id,"side":side,"length":length,"shape":shape.unwrap_or("linear")}))
+}
+
+pub(super) const WAV_DEPTHS: [WavDepth; 3] = [WavDepth::Pcm16, WavDepth::Pcm24, WavDepth::Float32];
+
+pub(super) fn depth_option() -> Value {
+    json!({"name":"--bit-depth","type":"enum","required":false,
+        "values":WAV_DEPTHS.map(|depth| depth.as_str()),"default":"16"})
+}
+
+pub(super) fn depth_frame_limits() -> Value {
+    Value::Object(
+        WAV_DEPTHS
+            .into_iter()
+            .map(|depth| (depth.as_str().to_owned(), json!(depth.max_frames())))
+            .collect(),
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AudioFormat {
+    Wav,
+    Aiff,
+}
+
+impl AudioFormat {
+    fn infer(target: &str) -> Self {
+        if Path::new(target).extension().is_some_and(|suffix| {
+            ["aif", "aiff", "aifc"]
+                .iter()
+                .any(|extension| suffix.eq_ignore_ascii_case(extension))
+        }) {
+            Self::Aiff
+        } else {
+            Self::Wav
+        }
+    }
+
+    pub(crate) fn media_type(self) -> &'static str {
+        match self {
+            Self::Wav => "audio/wav",
+            Self::Aiff => "audio/aiff",
+        }
+    }
+
+    pub(crate) fn suffix(self) -> &'static str {
+        match self {
+            Self::Wav => ".wav",
+            Self::Aiff => ".aiff",
+        }
+    }
+
+    pub(crate) fn render(
+        self,
+        document: &Document,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+    ) -> Result<Vec<u8>> {
+        match self {
+            Self::Wav => document.bounce_wav_with_depth(start, end, depth),
+            Self::Aiff => document.bounce_aiff_with_depth(start, end, depth),
+        }
+    }
+}
+
+pub(crate) fn aiff_depth_frame_limits() -> Value {
+    Value::Object(
+        WAV_DEPTHS
+            .into_iter()
+            .map(|depth| (depth.as_str().to_owned(), json!(depth.max_aiff_frames())))
+            .collect(),
+    )
+}
+
+pub(crate) fn aiff_help() -> Value {
+    json!({
+        "input":"Import and place accept WAV or AIFF/AIFF-C by container signature. AIFF assets are normalized to embedded WAV in the project.",
+        "maximum_input_bytes":AIFF_IMPORT_MAX_BYTES,
+        "output":"Audio bounce chooses AIFF for .aif, .aiff or .aifc filenames, or use --format aiff. Other filenames and stdout default to WAV. PCM16 and PCM24 use AIFF, and 32f uses AIFF-C.",
+        "maximum_output_bytes":liris::MAX_FILE_BYTES,
+        "maximum_output_sample_frames_by_bit_depth":aiff_depth_frame_limits()
+    })
+}
+
+pub(super) struct BounceOptions {
+    pub start: Option<u32>,
+    pub end: Option<u32>,
+    pub depth: Option<WavDepth>,
+    format: Option<AudioFormat>,
+}
+
+pub(super) fn bounce_options(
+    flags: &[String],
+    first: &str,
+    last: &str,
+    boundary: fn(&str) -> Result<u32>,
+) -> Result<BounceOptions> {
+    parse_bounce(flags, first, last, boundary, false)
+}
+
+fn parse_bounce(
+    flags: &[String],
+    first: &str,
+    last: &str,
+    boundary: fn(&str) -> Result<u32>,
+    allow_format: bool,
+) -> Result<BounceOptions> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each bounce option".into());
+    }
+    let mut options = BounceOptions {
+        start: None,
+        end: None,
+        depth: None,
+        format: None,
+    };
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        if flag == "--bit-depth" {
+            if options.depth.is_some() {
+                return Err("Repeated bounce option --bit-depth".into());
+            }
+            options.depth = Some(WavDepth::parse(&pair[1])?);
+            continue;
+        }
+        if allow_format && flag == "--format" {
+            if options.format.is_some() {
+                return Err("Repeated bounce option --format".into());
+            }
+            options.format = Some(match pair[1].as_str() {
+                "wav" => AudioFormat::Wav,
+                "aiff" => AudioFormat::Aiff,
+                _ => return Err("Bounce format must be wav or aiff".into()),
+            });
+            continue;
+        }
+        let field = match flag {
+            flag if flag == first => &mut options.start,
+            flag if flag == last => &mut options.end,
+            flag => return Err(format!("Unknown bounce option {flag}")),
+        };
+        if field.is_some() {
+            return Err(format!("Repeated bounce option {flag}"));
+        }
+        *field = Some(boundary(&pair[1])?);
+    }
+    Ok(options)
+}
+
+pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err(
+            "Expected liris audio bounce PROJECT OUTPUT.wav|OUTPUT.aiff|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff]".into(),
+        );
+    };
+    let options = parse_bounce(flags, "--start", "--end", sample_frame, true)?;
+    let format = options.format.unwrap_or_else(|| AudioFormat::infer(target));
+    bounce_output_as(
+        snapshot,
+        target,
+        options.start,
+        options.end,
+        options.depth,
+        format,
+    )
+}
+
+pub(super) fn bounce_output(
+    snapshot: &Snapshot,
+    target: &str,
+    start: Option<u32>,
+    end: Option<u32>,
+    depth: Option<WavDepth>,
+) -> Result<Option<Value>> {
+    bounce_output_as(snapshot, target, start, end, depth, AudioFormat::Wav)
+}
+
+fn bounce_output_as(
+    snapshot: &Snapshot,
+    target: &str,
+    start: Option<u32>,
+    end: Option<u32>,
+    depth: Option<WavDepth>,
+    format: AudioFormat,
+) -> Result<Option<Value>> {
+    let output_depth = depth.unwrap_or(WavDepth::Pcm16);
+    if target == "-" {
+        let data = format.render(&snapshot.document, start, end, output_depth)?;
+        return crate::write_binary_stdout(&data);
+    }
+
+    let path = Path::new(target);
+    let bytes = match format {
+        AudioFormat::Wav => snapshot.write_wav_bounce_with_depth(path, start, end, output_depth),
+        AudioFormat::Aiff => snapshot.write_aiff_bounce_with_depth(path, start, end, output_depth),
+    }
+    .map_err(|error| error.to_string())?;
+    let mut output = json!({"revision":snapshot.revision,"output":target,"bytes":bytes});
+    if matches!(format, AudioFormat::Aiff) {
+        output["format"] = json!("aiff");
+    }
+    if let Some(start) = start {
+        output["start"] = json!(start);
+    }
+    if let Some(end) = end {
+        output["end"] = json!(end);
+    }
+    if let Some(depth) = depth {
+        output["bit_depth"] = json!(depth.as_str());
+    }
+    Ok(Some(output))
+}
+
+pub(super) fn sample_frame(value: &str) -> Result<u32> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+        .ok_or_else(|| "Expected an integer sample frame".into())
+}
+
+fn read_audio(source: &str) -> Result<Vec<u8>> {
+    read_input(
+        source,
+        WAV_IMPORT_MAX_BYTES.max(AIFF_IMPORT_MAX_BYTES),
+        false,
+    )
+}
+
+fn read_input(source: &str, maximum: usize, detect_midi: bool) -> Result<Vec<u8>> {
+    fn read(mut source: impl Read, maximum: usize, detect_midi: bool) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        let maximum = if detect_midi {
+            source
+                .by_ref()
+                .take(4)
+                .read_to_end(&mut data)
+                .map_err(|error| error.to_string())?;
+            if data == b"MThd" {
+                liris::MIDI_IMPORT_MAX_BYTES
+            } else {
+                maximum
+            }
+        } else {
+            maximum
+        };
+        source
+            .take((maximum + 1 - data.len()) as u64)
+            .read_to_end(&mut data)
+            .map_err(|error| error.to_string())?;
+        if data.len() > maximum {
+            return Err(format!(
+                "Audio input exceeds {} MiB",
+                maximum / (1024 * 1024)
+            ));
+        }
+        Ok(data)
+    }
+    if source == "-" {
+        read(io::stdin().lock(), maximum, detect_midi)
+    } else {
+        let file = File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
+        read(file, maximum, detect_midi)
+    }
+}
+
+type OptionSpec = (&'static str, &'static str, bool);
+
+pub(super) struct SequenceCommand {
+    positions: &'static [&'static str],
+    options: Vec<OptionSpec>,
+    syntax: &'static str,
+    example: &'static str,
+    requires_option: bool,
+}
+
+pub(super) fn sequence_command(verb: &str) -> Option<SequenceCommand> {
+    let pattern_opts = [
+        ("name", "string", false),
+        ("bars", "integer-1-through-16", false),
+    ];
+    let note_opts = |required| {
+        [
+            ("voice", "kick|snare|hat|bass|keys", required),
+            ("start", "tick", required),
+            ("length", "positive-ticks", false),
+            ("key", "midi-key-0-through-127", false),
+            ("velocity", "number-0-through-1", false),
+            ("pan", "number-minus-1-through-1", false),
+        ]
+    };
+    let placement_opts = |required| {
+        [
+            ("pattern", "pattern-id", required),
+            ("start", "tick", required),
+            ("track", "integer-0-through-15", false),
+            ("muted", "true|false", false),
+        ]
+    };
+    let (positions, options, syntax, example, requires_option): (
+        &[&str],
+        Vec<OptionSpec>,
+        _,
+        _,
+        _,
+    ) = match verb {
+        "set-tempo" => (
+            &[],
+            vec![
+                ("bpm", "number-10-through-522", false),
+                ("swing", "number-0-through-1", false),
+            ],
+            "[--bpm N] [--swing N]",
+            "--bpm 108 --swing 0.25",
+            true,
+        ),
+        "add-pattern" => (
+            &["id"],
+            pattern_opts.to_vec(),
+            "ID [--name NAME] [--bars N]",
+            "intro --name Intro --bars 2",
+            false,
+        ),
+        "set-pattern" => (
+            &["id"],
+            pattern_opts.to_vec(),
+            "ID [--name NAME] [--bars N]",
+            "intro --bars 4",
+            true,
+        ),
+        "remove-pattern" => (&["id"], vec![], "ID", "intro", false),
+        "add-note" => (
+            &["pattern", "id"],
+            note_opts(true).to_vec(),
+            "PATTERN ID --voice VOICE --start TICK [--length TICKS] [--key N] [--velocity N] [--pan N]",
+            "intro hit --voice kick --start 0",
+            false,
+        ),
+        "set-note" => (
+            &["pattern", "id"],
+            note_opts(false).to_vec(),
+            "PATTERN ID [--voice VOICE] [--start TICK] [--length TICKS] [--key N] [--velocity N] [--pan N]",
+            "intro hit --velocity 0.7",
+            true,
+        ),
+        "remove-note" => (&["pattern", "id"], vec![], "PATTERN ID", "intro hit", false),
+        "place-pattern" => (
+            &["id"],
+            placement_opts(true).to_vec(),
+            "ID --pattern PATTERN --start TICK [--track N] [--muted BOOL]",
+            "opening --pattern intro --start 0",
+            false,
+        ),
+        "set-placement" => (
+            &["id"],
+            placement_opts(false).to_vec(),
+            "ID [--pattern PATTERN] [--start TICK] [--track N] [--muted BOOL]",
+            "opening --muted true",
+            true,
+        ),
+        "remove-placement" => (&["id"], vec![], "ID", "opening", false),
+        _ => return None,
+    };
+    Some(SequenceCommand {
+        positions,
+        options,
+        syntax,
+        example,
+        requires_option,
+    })
+}
+
+impl SequenceCommand {
+    pub(super) fn position_count(&self) -> usize {
+        self.positions.len()
+    }
+
+    pub(super) fn describe(&self) -> (Vec<Value>, Vec<Value>, &'static str, String) {
+        (
+            self.positions
+                .iter()
+                .map(|&name| crate::argument(name, "sequencer-id", true))
+                .collect(),
+            self.options
+                .iter()
+                .map(|&(name, kind, required)| crate::option(name, kind, required))
+                .collect(),
+            self.syntax,
+            format!("song.json {}", self.example),
+        )
+    }
+
+    pub(super) fn edit(&self, args: &[String]) -> Result<Value> {
+        let (positionals, flags) = args
+            .split_at_checked(self.position_count())
+            .ok_or("Missing sequencer ID")?;
+        if !flags.len().is_multiple_of(2) || (self.requires_option && flags.is_empty()) {
+            return Err("Provide a value for each sequence edit option".into());
+        }
+        let mut edit = json!({});
+        for (&name, value) in self.positions.iter().zip(positionals) {
+            edit[name] = json!(value);
+        }
+        for pair in flags.chunks_exact(2) {
+            let flag = pair[0].strip_prefix("--").unwrap_or_default();
+            let raw = pair[1].as_str();
+            if !self.options.iter().any(|&(option, _, _)| option == flag)
+                || edit.get(flag).is_some()
+            {
+                return Err(format!("Unknown or duplicate option {}", pair[0]));
+            }
+            edit[flag] = match flag {
+                "bpm" | "swing" | "velocity" | "pan" => {
+                    let value = raw
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or_else(|| format!("--{flag} requires a finite number"))?;
+                    json!(value)
+                }
+                "bars" | "start" | "length" | "key" | "track" => json!(
+                    raw.parse::<u32>()
+                        .map_err(|_| format!("--{flag} requires a nonnegative integer"))?
+                ),
+                "muted" => json!(
+                    raw.parse::<bool>()
+                        .map_err(|_| "--muted requires true or false")?
+                ),
+                _ => json!(raw),
+            };
+        }
+        for &(flag, _, required) in &self.options {
+            if required && edit.get(flag).is_none() {
+                return Err(format!("Missing --{flag}"));
+            }
+        }
+        Ok(edit)
+    }
+}
+
+pub(super) fn sequence_help() -> Value {
+    json!({
+        "state":"audio.sequence",
+        "operations":["set_tempo","add_pattern","set_pattern","remove_pattern","add_note","set_note","remove_note","place_pattern","set_placement","remove_placement"],
+        "ticks_per_quarter":liris::SEQUENCE_TICKS_PER_QUARTER,
+        "ticks_per_bar":liris::SEQUENCE_TICKS_PER_BAR,
+        "defaults":{"sample_rate":48000,"bpm":120,"swing":0,"bars":1,"length":24,"key":60,"velocity":0.78,"pan":0,"track":0,"muted":false},
+        "limits":{
+            "bpm":[10,522], "swing":[0,1], "bars":[1,liris::SEQUENCE_MAX_BARS],
+            "key":[0,127], "velocity":[0,1], "pan":[-1,1], "track":[0,15],
+            "maximum_patterns":liris::SEQUENCE_MAX_PATTERNS,
+            "maximum_notes_total":liris::SEQUENCE_MAX_NOTES,
+            "maximum_placements":liris::SEQUENCE_MAX_PLACEMENTS,
+            "maximum_name_utf8_bytes":liris::SEQUENCE_MAX_NAME_BYTES,
+            "maximum_expanded_events":liris::SEQUENCE_MAX_EXPANDED_EVENTS,
+            "maximum_total_event_sample_frames":liris::SEQUENCE_MAX_EVENT_FRAMES,
+            "maximum_sample_endpoint":liris::AUDIO_MAX_END
+        },
+        "work_budget":"Counts nonzero-velocity notes in unmuted placements or in the auditioned pattern. Sums their rendered lengths in sample frames, including overlaps.",
+        "voices":["kick","snare","hat","bass","keys"],
+        "pitch":"Kick, snare, and hat use fixed drum timbres. Bass and keys use MIDI key to set pitch.",
+        "swing":"Pattern-local ticks at 24 modulo 48 delay by round(8 × swing) ticks. Swing can carry the end of a note past a placement boundary, up to the end of the arrangement.",
+        "bounce":"Without placements, bounce auditions the first pattern. With placements, bounce mixes all unmuted placements plus sample clips, retaining the duration of muted placements.",
+        "batch_example":[
+            {"op":"set_tempo","bpm":108,"swing":0.25},
+            {"op":"add_pattern","id":"intro","bars":2},
+            {"op":"add_note","pattern":"intro","id":"first","voice":"kick","start":0},
+            {"op":"place_pattern","id":"opening","pattern":"intro","start":0,"track":0}
+        ]
+    })
+}

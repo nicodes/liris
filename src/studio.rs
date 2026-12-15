@@ -1,0 +1,4022 @@
+use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
+use crate::photo::RasterInput;
+use crate::sculpt_cli::MeshInput;
+mod library;
+
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    convert::Infallible,
+    io::{self, Write},
+    net::Ipv4Addr,
+    num::NonZeroU16,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Bytes, Incoming},
+    header::{
+        CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HOST, HeaderMap,
+        HeaderName, HeaderValue, IF_NONE_MATCH, ORIGIN, TRANSFER_ENCODING, X_CONTENT_TYPE_OPTIONS,
+    },
+    server::conn::http1,
+    service::service_fn,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use liris::{
+    AnimationOptions, Artboard, DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter,
+    Document, EditBatch, JPEG_IMPORT_MAX_BYTES, MAX_FILE_BYTES, MergeFormat, OBJ_IMPORT_MAX_BYTES,
+    ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile,
+    SculptRenderOptions, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES, WavDepth,
+    XLSX_IMPORT_MAX_BYTES,
+};
+use percent_encoding::percent_decode_str;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::{
+    net::TcpListener,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::spawn_blocking,
+    time::timeout,
+};
+
+use library::{
+    Library, ProjectInfo, absolute_target, checked_title, imported_title,
+    imported_title_with_extensions, require_project,
+};
+
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const TEXTURE_READ_WAIT: Duration = Duration::from_secs(2);
+const MAX_CONNECTIONS: usize = 64;
+const IMPORT_LIMIT: usize = 4 * 1024 * 1024;
+const EDIT_LIMIT: usize = MAX_FILE_BYTES as usize;
+const NEW_LIMIT: usize = 4096;
+const MAX_FILENAME_BYTES: usize = 255;
+const JSON: &str = "application/json";
+const TXT: &str = "text/plain";
+const CSV: &str = "text/csv";
+const TSV: &str = "text/tab-separated-values";
+const CSV_UTF8: &str = "text/csv; charset=utf-8";
+const TSV_UTF8: &str = "text/tab-separated-values; charset=utf-8";
+const TXT_UTF8: &str = "text/plain; charset=utf-8";
+const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const MARKDOWN: &str = "text/markdown; charset=utf-8";
+const ORA: &str = "image/openraster";
+const OBJ: &str = "model/obj";
+const SVG: &str = "image/svg+xml";
+const PNG: &str = "image/png";
+const JPEG: &str = "image/jpeg";
+const APNG: &str = "image/apng";
+const GIF: &str = "image/gif";
+const MOV: &str = "video/quicktime";
+const WAV: &str = "audio/wav";
+const HTML: &str = "text/html; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+const INDEX: &[u8] = include_bytes!("../studio/index.html");
+type Reply = Response<Full<Bytes>>;
+type ApiResult<T> = Result<T, ApiError>;
+
+struct Options {
+    project: PathBuf,
+    port: u16,
+    library: Option<PathBuf>,
+    title: Option<String>,
+    progress_port: Option<NonZeroU16>,
+}
+
+struct Studio {
+    project: PathBuf,
+    info: ProjectInfo,
+    library: Library,
+    executable: PathBuf,
+    demo: bool,
+    progress_port: Option<NonZeroU16>,
+    authority: String,
+    localhost: String,
+    uploads: Arc<Semaphore>,
+    png_exports: Arc<Semaphore>,
+    asset_reads: Arc<Semaphore>,
+    wav_bounces: Arc<Semaphore>,
+    docs_exports: Arc<Semaphore>,
+    mesh_reads: Arc<Semaphore>,
+}
+
+struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, message: impl ToString) -> Self {
+        Self {
+            status,
+            message: message.to_string(),
+        }
+    }
+
+    fn invalid(message: impl ToString) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    fn not_found(message: impl ToString) -> Self {
+        Self::new(StatusCode::NOT_FOUND, message)
+    }
+
+    fn unavailable(message: impl ToString) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, message)
+    }
+
+    fn edit(error: ProjectError) -> Self {
+        let status = match error {
+            ProjectError::Conflict { .. } => StatusCode::CONFLICT,
+            ProjectError::Storage { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            _ => StatusCode::UNPROCESSABLE_ENTITY,
+        };
+        Self::new(status, error)
+    }
+
+    fn into_reply(self) -> Reply {
+        json_reply(self.status, json!({"error":self.message}))
+    }
+}
+
+fn wav_bounce_capabilities() -> Value {
+    json!({
+        "bit_depths":crate::audio::WAV_DEPTHS.map(|depth| depth.as_str()),
+        "default_bit_depth":"16",
+        "maximum_output_sample_frames_by_bit_depth":crate::audio::depth_frame_limits(),
+        "maximum_sample_endpoint":liris::AUDIO_MAX_END,
+        "maximum_output_bytes":MAX_FILE_BYTES
+    })
+}
+
+fn spreadsheet_edits_help() -> Value {
+    json!({
+        "route":"POST [PROJECT_PREFIX]/apply",
+        "state":"GET [PROJECT_PREFIX]/state",
+        "capabilities":crate::docs_cli::spreadsheet_help(),
+        "add_example":{"op":"add_sheet","id":"budget","name":"Trip budget"},
+        "set_example":{"op":"set_cell","sheet":"budget","cell":"D2","input":"=B2*C2"},
+        "formatting":crate::docs_cli::sheet_format_help(),
+        "range_example":{"op":"set_range","sheet":"budget","start":"A1","values":[["Item","Qty"],["Pass",3]]}
+    })
+}
+
+fn merge_routes_help() -> Value {
+    json!({
+        "preview":"GET [PROJECT_PREFIX]/merge.json?revision=N&sheet=ID[&record=N]",
+        "docx":"GET [PROJECT_PREFIX]/merge.docx?revision=N&sheet=ID[&from=N][&to=N]",
+        "txt":"GET [PROJECT_PREFIX]/merge.txt?revision=N&sheet=ID[&from=N][&to=N]",
+        "markdown":"GET [PROJECT_PREFIX]/merge.md?revision=N&sheet=ID[&from=N][&to=N]",
+        "scope":crate::docs_cli::MERGE_SCOPE
+    })
+}
+
+fn quicktime_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/export.mov?revision=N[&from=N&to=N&scale=N&board=ID&background=%23RRGGBB&quality=N&audio=auto|none]",
+        "options":crate::video::quicktime::help()
+    })
+}
+
+fn cut_preview_help() -> Value {
+    json!({
+        "route":"POST [PROJECT_PREFIX]/preview-edit",
+        "maximum_json_bytes":EDIT_LIMIT,
+        "request":{"revision":"integer","change":{"op":"slip","id":"layer","frames":2}},
+        "ripple_request":{"revision":4,"change":{"op":"ripple","id":"layer","edge":"out","frames":-2}},
+        "scope":crate::video::cut_help(),
+        "span_preview":crate::video::span_preview_help(),
+        "linked_clips":crate::video::link_help()
+    })
+}
+
+fn sequence_upload_help() -> Value {
+    json!({
+        "route":"POST [PROJECT_PREFIX]/place-sequence",
+        "maximum_json_bytes":crate::video::sequence::UPLOAD_MAX_BYTES,
+        "media_type":JSON,
+        "request":{"revision":"integer","id":"new-layer-id","start":0,"x":0,"y":0,
+                   "frames":[{"name":"frame_00001.png","png":"standard padded base64 PNG"}]},
+        "scope":crate::video::sequence::help()
+    })
+}
+
+fn docs_routes_help() -> Value {
+    json!({
+        "import":"POST /import-txt",
+        "text":"GET [PROJECT_PREFIX]/export.txt?revision=N",
+        "markdown":"GET [PROJECT_PREFIX]/export.md?revision=N",
+        "maximum_upload_bytes":TXT_IMPORT_MAX_BYTES,
+        "import_docx":"POST /import-docx",
+        "export_docx":"GET [PROJECT_PREFIX]/export.docx?revision=N",
+        "import_csv":"POST /import-csv",
+        "import_tsv":"POST /import-tsv",
+        "import_sheet_csv":"POST [PROJECT_PREFIX]/import-sheet.csv?id=ID&revision=N[&name=NAME][&as_text=true]",
+        "import_sheet_tsv":"POST [PROJECT_PREFIX]/import-sheet.tsv?id=ID&revision=N[&name=NAME][&as_text=true]",
+        "import_sheet_scope":crate::docs_cli::IMPORT_SHEET_SCOPE,
+        "import_sheet_response":["revision","action","sheet"],
+        "export_csv":"GET [PROJECT_PREFIX]/export.csv?revision=N[&sheet=ID]",
+        "export_tsv":"GET [PROJECT_PREFIX]/export.tsv?revision=N[&sheet=ID]",
+        "csv_media_type":CSV,
+        "tsv_media_type":TSV,
+        "maximum_delimited_upload_bytes":DELIMITED_IMPORT_MAX_BYTES,
+        "delimited_scope":crate::docs_cli::DELIMITED_SCOPE,
+        "docx_media_type":DOCX,
+        "maximum_docx_upload_bytes":DOCX_IMPORT_MAX_BYTES,
+        "docx_scope":crate::docs_cli::DOCX_SCOPE,
+        "import_xlsx":"POST /import-xlsx",
+        "export_xlsx":"GET [PROJECT_PREFIX]/export.xlsx?revision=N",
+        "xlsx_media_type":XLSX,
+        "maximum_xlsx_upload_bytes":XLSX_IMPORT_MAX_BYTES,
+        "xlsx_scope":crate::docs_cli::XLSX_SCOPE,
+        "inline_formatting":crate::docs_cli::inline_format_help(),
+        "format_text":{"op":"format_text","id":"title","start":0,"end":5,"bold":true}
+    })
+}
+
+pub(super) fn help() -> Value {
+    let mut help = json!({
+        "usage":"liris studio PROJECT [--port N] [--library DIR] [--title NAME] [--progress-port N]",
+        "arguments":[{"name":"project","type":"existing-project-file","required":true}],
+        "options":[
+            {"name":"--port","type":"port","default":0,"description":"Port 0 selects a free local port."},
+            {"name":"--library","type":"directory","description":"Local project library. Defaults to PROJECT.studio-projects."},
+            {"name":"--title","type":"string","description":"Display title. Defaults to the project filename stem."},
+            {"name":"--progress-port","type":"nonzero-port","description":"Show a link to the progress board on localhost. Off by default."}
+        ],
+        "startup_output":{"url":"http://127.0.0.1:PORT/","project":"ABSOLUTE_PATH","library":"ABSOLUTE_PATH"},
+        "licenses":"/licenses",
+        "new_project":{
+            "route":"POST /new",
+            "dimensions":{"type":"number","minimum":1,"maximum":u32::MAX},
+            "background":{"type":"transparent-or-hex-rgb","required":false,"initial_raster_id":crate::photo::BLANK_ID}
+        },
+        "layer_edits":{
+            "route":"POST [PROJECT_PREFIX]/apply",
+            "example":{"op":"set","id":"mark","name":"Foreground wash","blend":"multiply"},
+            "maximum_name_utf8_bytes":liris::MAX_DISPLAY_NAME_BYTES,
+            "layer_blend_modes":liris::BLEND_MODES,
+            "group_only_blend_modes":["pass-through"],
+            "gradient_fill":crate::gradient_help(),
+            "stroke_style":crate::stroke_style_help()
+        },
+        "type_edits":{
+            "route":"POST [PROJECT_PREFIX]/apply",
+            "capabilities":crate::typography_cli::capabilities(),
+            "add_example":{"op":"add_text","id":"heading","text":"Tide charts","font":"EXISTING_FONT_ID","x":16,"y":24},
+            "set_example":{"op":"set_text","id":"heading","size":48},
+            "path_example":{"op":"text_on_path","id":"arc","text":"Tide charts","font":"EXISTING_FONT_ID","align":"center"},
+            "baseline":crate::typography_cli::baseline_capabilities(),
+            "baseline_example":{"op":"set_text","id":"arc","baseline":{"d":"M0 40 Q50 0 100 40","start":0,"end":1,"offset":0}},
+            "outline_example":{"op":"outline_text","id":"heading"}
+        },
+        "arrangement_edits":{
+            "route":"POST [PROJECT_PREFIX]/apply",
+            "align_example":{"op":"align","ids":["one","two"],"horizontal":"left"},
+            "distribute_example":{"op":"distribute","ids":["one","two","three"],"vertical":"gap"},
+            "cli_describe":["liris draw describe align","liris canvas describe distribute"]
+        },
+        "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N]",
+        "jpeg_export":{
+            "route":"GET [PROJECT_PREFIX]/export.jpg?revision=N[&quality=N&board=ID&scale=N&background=%23RRGGBB&frame=N]",
+            "media_type":JPEG,
+            "quality":crate::jpeg_cli::quality_info(),
+            "default_background":"#ffffff",
+            "maximum_bytes":liris::JPEG_MAX_BYTES
+        },
+        "sequence_upload":sequence_upload_help(),
+        "cut_preview":cut_preview_help(),
+        "timeline_edits":{
+            "route":"POST [PROJECT_PREFIX]/apply",
+            "set_key_example":{"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6},
+            "remove_key_example":{"op":"remove_key","id":"badge","frame":15,"property":"anchor_x"},
+            "easing_example":{"op":"set_key","id":"badge","frame":3,"easing":{"rotation":"ease-in-out","x":[0.7,0,0.85,1]}},
+            "easing":crate::video::easing_help(),
+            "layer_timing":crate::video::span_help()
+        },
+        "video_audio_export":"GET [PROJECT_PREFIX]/video.wav?revision=N[&from=N][&to=N][&bit_depth=16|24|32f]",
+        "animation_export":"GET [PROJECT_PREFIX]/export.apng?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
+        "wav_bounce":wav_bounce_capabilities(),
+        "gif_export":"GET [PROJECT_PREFIX]/export.gif?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
+        "gif_limits":{
+            "maximum_bytes":liris::GIF_MAX_BYTES,
+            "maximum_playback_fps":liris::GIF_MAX_FPS,
+            "minimum_frame_delay_centiseconds":2,
+            "maximum_plays":liris::GIF_MAX_LOOPS,
+            "maximum_frames":liris::ANIMATION_MAX_FRAMES,
+            "maximum_total_pixels":liris::ANIMATION_MAX_PIXELS
+        },
+        "audio_routes":{
+            "import":"POST /import-wav",
+            "place":"POST [PROJECT_PREFIX]/place-wav?id=ID&start=N&revision=N",
+            "asset":"GET [PROJECT_PREFIX]/assets/SHA256.wav",
+            "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N[&start=N][&end=N][&bit_depth=16|24|32f]",
+            "media_type":"audio/wav",
+            "maximum_upload_bytes":WAV_IMPORT_MAX_BYTES
+        },
+        "sculpt_routes":{
+            "import":"POST /import-obj",
+            "place":"POST [PROJECT_PREFIX]/place-obj?revision=N",
+            "mesh":"GET [PROJECT_PREFIX]/mesh.json?revision=N",
+            "export":"GET [PROJECT_PREFIX]/export.obj?revision=N",
+            "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv|material|roughness|metallic&projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&background=transparent|%23RRGGBB]",
+            "png_media_type":PNG,
+            "set_texture":"POST [PROJECT_PREFIX]/set-texture?revision=N&material=NAME&tile=UDIM",
+            "remove_texture":{"op":"remove_texture","material":"NAME","tile":1001},
+            "texture_asset":"GET [PROJECT_PREFIX]/assets/SHA256.png",
+            "texture_upload_media_type":PNG,
+            "texture_limits":crate::sculpt_cli::texture_limits(),
+            "maximum_png_pixels":liris::SCULPT_PNG_MAX_PIXELS,
+            "png_options":crate::sculpt_cli::render_option_help(),
+            "upload_media_type":TXT,
+            "export_media_type":OBJ,
+            "maximum_upload_bytes":OBJ_IMPORT_MAX_BYTES,
+            "scope":crate::sculpt_cli::SCOPE
+        },
+        "spreadsheet_edits":spreadsheet_edits_help(),
+        "docs_routes":docs_routes_help(),
+        "merge_routes":merge_routes_help(),
+        "paint_edits":{
+            "route":"POST [PROJECT_PREFIX]/apply",
+            "example":crate::photo::paint_example(),
+            "add_layer_example":{"op":"add_raster","id":"retouch","background":"transparent"},
+            "add_layer_defaults":crate::photo::RASTER_LAYER_DEFAULTS,
+            "coordinates":crate::photo::PAINT_COORDINATES,
+            "cli_describe":"liris photo describe paint"
+        },
+        "photo_routes":{
+            "import_ora":"POST /import-ora",
+            "export_ora":"GET [PROJECT_PREFIX]/export.ora?revision=N",
+            "ora_media_type":ORA,
+            "maximum_ora_bytes":ORA_MAX_BYTES,
+            "ora_scope":crate::photo::ORA_SCOPE,
+            "import":"POST /import-png",
+            "place":"POST [PROJECT_PREFIX]/place-png?id=ID&revision=N&x=X&y=Y",
+            "import_jpeg":"POST /import-jpeg",
+            "place_jpeg":"POST [PROJECT_PREFIX]/place-jpeg?id=ID&revision=N&x=X&y=Y",
+            "jpeg_media_type":JPEG,
+            "maximum_jpeg_bytes":JPEG_IMPORT_MAX_BYTES,
+            "jpeg_scope":crate::photo::JPEG_SCOPE,
+            "asset":"GET [PROJECT_PREFIX]/assets/SHA256.png",
+            "media_type":"image/png",
+            "maximum_upload_bytes":PNG_IMPORT_MAX_BYTES
+        },
+        "examples":["liris studio drawing.json", "liris studio drawing.json --port 4391 --title Drawing"]
+    });
+    help["png_export"] = json!(
+        "GET [PROJECT_PREFIX]/export.png with optional revision, board, frame, scale and background query options. A supplied revision must match the current project revision."
+    );
+    help["slides"] = crate::docs_cli::slide_help();
+    help["glb_export"] = crate::sculpt_cli::glb_help();
+    help["mesh_import"] = crate::sculpt_cli::mesh_import_help();
+    help["slide_export"] = crate::docs_cli::slide_export_help();
+    help["slide_render"] = crate::docs_cli::slide_render_help();
+    help["slide_import"] = crate::docs_cli::slide_import_help();
+    help["slide_outline"] = crate::docs_cli::outline_help();
+    help["color_tokens"] = crate::canvas::color_help();
+    help["palette_export"] = crate::canvas::palette_help();
+    help["palette_import"] = crate::canvas::palette_import_help();
+    help["prototype"] = crate::canvas::prototype_help();
+    help["prototype_export"] = crate::canvas::prototype_export_help();
+    help["linked_clips"] = json!({
+        "route":"POST [PROJECT_PREFIX]/apply",
+        "inspection":"GET [PROJECT_PREFIX]/state",
+        "scope":crate::video::link_help()
+    });
+    help["timeline_edits"]["shape_key"] = crate::video::shape_key_help();
+    help["sculpt_routes"]["material_preview"] = crate::sculpt_cli::material_preview_help();
+    help["sculpt_routes"]["texture_edits"] = json!({
+        "route":"POST [PROJECT_PREFIX]/apply",
+        "scope":crate::sculpt_cli::texture_edit_help(),
+        "layers":crate::sculpt_cli::texture_layer_help(),
+        "masks":crate::sculpt_cli::texture_mask_help(),
+        "channels":crate::sculpt_cli::texture_channel_help()
+    });
+    help["midi_import"] = midi_import::help();
+    help["audio_exports"] = json!({
+        "midi":BeatExport::Midi.help(),
+        "stems":BeatExport::Stems.help()
+    });
+    help["audio_sequencer"] = json!({
+        "edits":"POST [PROJECT_PREFIX]/apply",
+        "state":"GET [PROJECT_PREFIX]/state",
+        "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N",
+        "scope":crate::audio::sequence_help()
+    });
+    help["aiff_routes"] = json!({
+        "import":"POST /import-aiff",
+        "place":"POST [PROJECT_PREFIX]/place-aiff?id=ID&start=N&revision=N",
+        "bounce":"GET [PROJECT_PREFIX]/bounce.aiff?revision=N[&start=N][&end=N][&bit_depth=16|24|32f]",
+        "media_type":AudioFormat::Aiff.media_type(),
+        "scope":crate::audio::aiff_help()
+    });
+    help["onion"] = json!({
+        "route":"GET [PROJECT_PREFIX]/onion.png?revision=N&frame=N[&board=ID][&scale=N][&before=N][&after=N][&opacity=A][&tint=BOOL][&fade=BOOL][&outlines=BOOL][&keys_only=BOOL][&before_color=%23RRGGBB][&after_color=%23RRGGBB][&overlay_only=BOOL]",
+        "edits":"POST [PROJECT_PREFIX]/apply",
+        "scope":crate::video::onion::help()
+    });
+    help["lottie_export"] = json!({
+        "route":"GET [PROJECT_PREFIX]/export.lottie.json?revision=N[&board=ID][&scale=N][&background=%23RRGGBB][&from=N][&to=N][&lottie_mode=vector|frames]",
+        "scope":crate::video::lottie::help()
+    });
+    help["sprite_sheet_export"] = json!({
+        "route":"GET [PROJECT_PREFIX]/export.sprite-sheet.zip?revision=N[&board=ID][&scale=N][&background=%23RRGGBB][&from=N][&to=N][&columns=N][&padding=N]",
+        "media_type":crate::video::INTERCHANGE_MEDIA_TYPE,
+        "scope":crate::video::sprite_sheet::help()
+    });
+    help["timeline_lanes"] = json!({
+        "route":"GET [PROJECT_PREFIX]/video-lanes[?revision=N]",
+        "scope":crate::video::lanes_help()
+    });
+    help["otio_export"] = json!({
+        "route":"GET [PROJECT_PREFIX]/export.otio.zip?revision=N",
+        "scope":crate::video::InterchangeFormat::Otio.help()
+    });
+    help["fcpxml_export"] = json!({
+        "route":"GET [PROJECT_PREFIX]/export.fcpxml.zip?revision=N",
+        "scope":crate::video::InterchangeFormat::Fcpxml.help()
+    });
+    help["quicktime_export"] = quicktime_help();
+    help["quicktime_placement"] = json!({
+        "route":"POST [PROJECT_PREFIX]/place-mov?revision=N&id=ID[&start=N][&from=N][&to=N][&silent=true]",
+        "options":crate::video::movie_import::placement_help()
+    });
+    help["timeline_import"] = json!({
+        "route":"POST /import-timeline",
+        "filename_header":"X-Liris-Filename",
+        "scope":crate::video::movie_import::timeline_import_help()
+    });
+    help["layer_mask"] = json!({
+        "route":"POST [PROJECT_PREFIX]/apply",
+        "asset_route":"GET [PROJECT_PREFIX]/assets/SHA256.png",
+        "scope":crate::photo::mask_help()
+    });
+    help["repair_edits"] = json!({
+        "route":"POST [PROJECT_PREFIX]/apply",
+        "behavior":crate::photo::REPAIR_BEHAVIOR,
+        "example":crate::photo::repair_example(),
+        "coordinates":crate::photo::PAINT_COORDINATES,
+        "cli_describe":"liris photo describe repair"
+    });
+    help["heal_edits"] = json!({
+        "route":"POST [PROJECT_PREFIX]/apply",
+        "behavior":crate::photo::HEAL_BEHAVIOR,
+        "example":crate::photo::sampled_stamp_example("heal"),
+        "cli_describe":"liris photo describe heal"
+    });
+    help["otio_import"] = json!({
+        "route":"POST /import-otio",
+        "filename_header":"X-Liris-Filename",
+        "scope":crate::video::movie_import::otio_import_help()
+    });
+    help["quicktime_import"] = json!({
+        "route":"POST /import-mov",
+        "media_type":crate::video::movie_import::MEDIA_TYPE,
+        "filename_header":"X-Liris-Filename",
+        "options":crate::video::movie_import::help()
+    });
+    help
+}
+
+pub(super) fn run(args: &[String]) -> Result<Option<Value>, String> {
+    if args.is_empty() || matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        return Ok(Some(help()));
+    }
+    let options = parse_options(args)?;
+    let (studio, port) = Studio::open(options).map_err(|error| error.message)?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(4)
+        .build()
+        .map_err(|error| error.to_string())?
+        .block_on(serve(studio, port))
+        .map_err(|error| error.to_string())?;
+    Ok(None)
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let Some((project, flags)) = args.split_first() else {
+        return Err("Expected liris studio PROJECT. Run liris studio --help".into());
+    };
+    if project.starts_with("--") || !flags.len().is_multiple_of(2) {
+        return Err("Expected liris studio PROJECT [options]. Run liris studio --help".into());
+    }
+    let mut options = Options {
+        project: project.into(),
+        port: 0,
+        library: None,
+        title: None,
+        progress_port: None,
+    };
+    let mut port_set = false;
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let value = &pair[1];
+        match flag {
+            "--port" if !port_set => {
+                options.port = value
+                    .parse()
+                    .map_err(|_| "Expected a port from 0 to 65,535")?;
+                port_set = true;
+            }
+            "--library" if options.library.is_none() => options.library = Some(value.into()),
+            "--title" if options.title.is_none() => options.title = Some(value.clone()),
+            "--progress-port" if options.progress_port.is_none() => {
+                options.progress_port = Some(
+                    value
+                        .parse()
+                        .map_err(|_| "Expected a progress port from 1 to 65,535")?,
+                );
+            }
+            "--port" | "--library" | "--title" | "--progress-port" => {
+                return Err(format!("Repeated {flag}"));
+            }
+            _ => {
+                return Err(format!(
+                    "Unknown Studio option {flag}. Run liris studio --help"
+                ));
+            }
+        }
+    }
+    Ok(options)
+}
+
+impl Studio {
+    fn open(options: Options) -> ApiResult<(Self, u16)> {
+        let project = absolute_target(&options.project)?;
+        require_project(&project)?;
+        ProjectFile::new(&project)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        let demo = options.title.as_deref() == Some("Alpine Lake")
+            && project
+                .file_name()
+                .is_some_and(|name| name == "alpine.json");
+        let title = match options.title {
+            Some(name) => checked_title(&name)?,
+            None => project
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| checked_title(stem).ok())
+                .unwrap_or_else(|| "Drawing".into()),
+        };
+        let library = match options.library {
+            Some(path) => absolute_target(&path)?,
+            None => {
+                let mut path = project.clone().into_os_string();
+                path.push(".studio-projects");
+                PathBuf::from(path)
+            }
+        };
+        Ok((
+            Self {
+                info: ProjectInfo::new(String::new(), title),
+                project,
+                library: Library::open(library)?,
+                executable: std::env::current_exe().map_err(ApiError::unavailable)?,
+                demo,
+                progress_port: options.progress_port,
+                authority: String::new(),
+                localhost: String::new(),
+                uploads: Arc::new(Semaphore::new(2)),
+                png_exports: Arc::new(Semaphore::new(1)),
+                asset_reads: Arc::new(Semaphore::new(4)),
+                wav_bounces: Arc::new(Semaphore::new(1)),
+                docs_exports: Arc::new(Semaphore::new(1)),
+                mesh_reads: Arc::new(Semaphore::new(1)),
+            },
+            options.port,
+        ))
+    }
+
+    fn map_project(&self, id: Option<&str>) -> ApiResult<(ProjectInfo, PathBuf)> {
+        match id {
+            Some(id) => self.library.project(id),
+            None => {
+                require_project(&self.project)?;
+                Ok((self.info.clone(), self.project.clone()))
+            }
+        }
+    }
+
+    fn get(
+        &self,
+        path: &str,
+        query: Option<&str>,
+        if_none_match: Option<&str>,
+        docx_slot: Option<OwnedSemaphorePermit>,
+    ) -> ApiResult<Reply> {
+        if path == "/projects" {
+            return Ok(json_reply(StatusCode::OK, self.library.list(&self.info)?));
+        }
+        let (id, endpoint) = project_route(path);
+        if !matches!(
+            endpoint,
+            "" | "state"
+                | "setup"
+                | "video-lanes"
+                | "export.svg"
+                | "export.txt"
+                | "export.md"
+                | "export.docx"
+                | "export.xlsx"
+        ) {
+            return Err(ApiError::not_found("Unknown route"));
+        }
+        let (info, path) = self.map_project(id)?;
+        match endpoint {
+            "" => Ok(response(StatusCode::OK, HTML, INDEX)),
+            "setup" => {
+                let is_demo = id.is_none() && self.demo;
+                let mut out = json!({
+                    "cli":self.executable.to_string_lossy(), "project":path.to_string_lossy(),
+                    "id":info.id,"name":info.name,"filename":info.filename,"url":info.url,
+                    "demo":is_demo, "wav_bounce":wav_bounce_capabilities(),
+                    "aiff_bounce":crate::audio::aiff_help()
+                });
+                if let Some(port) = self.progress_port {
+                    out["progress_url"] = json!(format!("http://localhost:{port}/"));
+                }
+                Ok(json_reply(StatusCode::OK, out))
+            }
+            "state" => self.state(&path, if_none_match),
+            "video-lanes" => {
+                let revision = query
+                    .map(|query| required_revision(Some(query), "Video lanes"))
+                    .transpose()?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision.is_some_and(|revision| revision != snapshot.revision) {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let lanes = crate::video::lanes(&snapshot).map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, lanes))
+            }
+            "export.txt" | "export.md" | "export.docx" | "export.xlsx" => {
+                let revision = required_revision(query, "Docs export")?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let document = &snapshot.document;
+                let (body, media, extension) = match endpoint {
+                    "export.docx" | "export.xlsx" => {
+                        let slot = docx_slot.ok_or_else(|| {
+                            ApiError::unavailable("Document export slot unavailable")
+                        })?;
+                        let (bytes, media, extension) = if endpoint == "export.xlsx" {
+                            (document.export_xlsx().map_err(render_error)?, XLSX, ".xlsx")
+                        } else {
+                            (document.export_docx().map_err(render_error)?, DOCX, ".docx")
+                        };
+                        (
+                            Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
+                            media,
+                            extension,
+                        )
+                    }
+                    "export.md" => (
+                        document.export_md().map_err(render_error)?.into(),
+                        MARKDOWN,
+                        ".md",
+                    ),
+                    _ => (
+                        document.export_txt().map_err(render_error)?.into(),
+                        TXT_UTF8,
+                        ".txt",
+                    ),
+                };
+                let filename = export_filename(&info.filename, None, extension);
+                attachment(media, body, &filename)
+            }
+            "export.svg" => {
+                let board = requested_board(query)?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                let document = &snapshot.document;
+                let (svg, filename) = if let Some(board) = board {
+                    require_export_board(document, &board)?;
+                    (
+                        document.svg_for_board(&board),
+                        export_filename(&info.filename, Some(&board), ".svg"),
+                    )
+                } else {
+                    (document.svg(), info.filename)
+                };
+                attachment(SVG, svg.map_err(ApiError::unavailable)?, &filename)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn state(&self, path: &Path, if_none_match: Option<&str>) -> ApiResult<Reply> {
+        let before = project_etag(path);
+        if let Some(tag) = &before
+            && if_none_match.is_some_and(|candidate| candidate.as_bytes() == tag.as_bytes())
+        {
+            let mut reply = response(StatusCode::NOT_MODIFIED, JSON, Bytes::new());
+            reply.headers_mut().insert(ETAG, tag.clone());
+            return Ok(reply);
+        }
+
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        let mut document = snapshot.document.inspect();
+        document["revision"] = json!(snapshot.revision);
+        let mut reply = json_reply(StatusCode::OK, document);
+        // Commits replace the project atomically. Publish a validator only
+        // when the observed file remained the same throughout this read.
+        if let Some(tag) = before
+            && project_etag(path).as_ref() == Some(&tag)
+        {
+            reply.headers_mut().insert(ETAG, tag);
+        }
+        Ok(reply)
+    }
+
+    fn export_onion(
+        &self,
+        project: Option<&str>,
+        query: Option<&str>,
+        slot: OwnedSemaphorePermit,
+        cancelled: &AtomicBool,
+    ) -> ApiResult<Reply> {
+        let query = query
+            .ok_or_else(|| ApiError::invalid("Onion rendering requires revision and frame"))?;
+        let mut fields = Vec::new();
+        let mut revision = None;
+        for pair in query.split('&') {
+            let (key, value) = pair
+                .split_once('=')
+                .ok_or_else(|| ApiError::invalid("Expected onion query keys and values"))?;
+            let key = percent_decode_str(key)
+                .decode_utf8()
+                .map_err(|_| ApiError::invalid("Invalid onion query key"))?;
+            let value = percent_decode_str(value)
+                .decode_utf8()
+                .map_err(|_| ApiError::invalid("Invalid onion query value"))?;
+            if key == "revision" {
+                if revision.is_some() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(ApiError::invalid(
+                        "Expected exactly one nonnegative onion revision",
+                    ));
+                }
+                revision = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| ApiError::invalid("Invalid onion revision"))?,
+                );
+            } else {
+                fields.push((key, value));
+            }
+        }
+        let revision =
+            revision.ok_or_else(|| ApiError::invalid("Onion rendering requires revision"))?;
+        let options = crate::video::onion::parse(
+            fields
+                .iter()
+                .map(|(key, value)| (key.as_ref(), value.as_ref())),
+        )
+        .map_err(ApiError::invalid)?;
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        if let Some(board) = options.board {
+            require_export_board(&snapshot.document, board)?;
+        }
+        let board = options.board;
+        let bytes = snapshot
+            .document
+            .render_onion_with_cancel(options, || cancelled.load(Ordering::Relaxed))
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            PNG,
+            body,
+            &export_filename(&info.filename, board, "-onion.png"),
+        )
+    }
+
+    fn export_image(
+        &self,
+        project: Option<&str>,
+        options: ImageOptions,
+        slot: OwnedSemaphorePermit,
+        cancelled: Option<&AtomicBool>,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        let expected_revision = match options.source {
+            ImageSource::Frame { revision, .. } => revision,
+            ImageSource::Animation { revision, .. } => Some(revision),
+        };
+        if expected_revision.is_some_and(|revision| revision != snapshot.revision) {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let board = options.board.as_deref();
+        if let Some(board) = board {
+            require_export_board(&snapshot.document, board)?;
+        }
+        let background = options.background.as_deref();
+        let (media, extension, bytes) = match options.source {
+            ImageSource::Frame {
+                frame,
+                jpeg_quality,
+                ..
+            } => {
+                let document = match frame {
+                    Some(frame) => snapshot.document.at_frame(frame).map_err(render_error)?,
+                    None => snapshot.document,
+                };
+                if let Some(quality) = jpeg_quality {
+                    (
+                        JPEG,
+                        ".jpg",
+                        document
+                            .render_jpeg(board, options.scale, background, quality)
+                            .map_err(render_error)?,
+                    )
+                } else {
+                    (
+                        PNG,
+                        ".png",
+                        document
+                            .render_png(board, options.scale, background)
+                            .map_err(render_error)?,
+                    )
+                }
+            }
+            ImageSource::Animation {
+                render, from, to, ..
+            } => {
+                let animation = AnimationOptions {
+                    board,
+                    scale: options.scale,
+                    background,
+                    from,
+                    to,
+                };
+                let cancelled = || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed));
+                let document = &snapshot.document;
+                match render {
+                    AnimationRender::Apng(loops) => (
+                        APNG,
+                        ".png",
+                        document
+                            .render_apng_cancellable(animation, loops, cancelled)
+                            .map_err(render_error)?,
+                    ),
+                    AnimationRender::Gif(loops) => (
+                        GIF,
+                        ".gif",
+                        document
+                            .render_gif_cancellable(animation, loops, cancelled)
+                            .map_err(render_error)?,
+                    ),
+                    AnimationRender::Lottie(mode) => (
+                        JSON,
+                        ".lottie.json",
+                        document
+                            .render_lottie_cancellable(animation, mode, cancelled)
+                            .map_err(render_error)?,
+                    ),
+                    AnimationRender::SpriteSheet { columns, padding } => (
+                        crate::video::INTERCHANGE_MEDIA_TYPE,
+                        ".sprite-sheet.zip",
+                        document
+                            .render_sprite_sheet_zip_cancellable(
+                                liris::SpriteSheetOptions {
+                                    animation,
+                                    columns,
+                                    padding,
+                                },
+                                cancelled,
+                            )
+                            .map_err(render_error)?,
+                    ),
+                    AnimationRender::Mov {
+                        quality,
+                        include_audio,
+                    } => (
+                        MOV,
+                        ".mov",
+                        document
+                            .render_mov_cancellable(animation, quality, include_audio, cancelled)
+                            .map_err(render_error)?,
+                    ),
+                }
+            }
+        };
+        let filename = export_filename(&info.filename, board, extension);
+        // Keep the slot through response transmission so slow clients cannot
+        // accumulate rendered image buffers while another export renders.
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(media, body, &filename)
+    }
+
+    fn merge_document(
+        &self,
+        project: Option<&str>,
+        request: MergeQuery,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if request.revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        match request.output {
+            MergeOutput::Preview { record } => {
+                let mut preview = snapshot
+                    .document
+                    .preview_merge(&request.sheet, record)
+                    .map_err(render_error)?;
+                preview["revision"] = json!(snapshot.revision);
+                let bytes = serde_json::to_vec(&preview).map_err(ApiError::unavailable)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                Ok(response(StatusCode::OK, JSON, body))
+            }
+            MergeOutput::File { format, from, to } => {
+                let bytes = snapshot
+                    .document
+                    .export_merge(&request.sheet, from, to, format)
+                    .map_err(render_error)?;
+                let (media, extension) = match format {
+                    MergeFormat::Docx => (DOCX, "-merge.docx"),
+                    MergeFormat::Txt => (TXT_UTF8, "-merge.txt"),
+                    MergeFormat::Md => (MARKDOWN, "-merge.md"),
+                };
+                let filename = export_filename(&info.filename, None, extension);
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                attachment(media, body, &filename)
+            }
+        }
+    }
+
+    fn export_delimited(
+        &self,
+        project: Option<&str>,
+        format: Delimiter,
+        revision: u64,
+        sheet: Option<&str>,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let (media, extension) = match format {
+            Delimiter::Csv => (CSV_UTF8, ".csv"),
+            Delimiter::Tsv => (TSV_UTF8, ".tsv"),
+        };
+        let bytes = snapshot
+            .document
+            .export_delimited(format, sheet)
+            .map_err(render_error)?;
+        // Query validation gives an ASCII sheet ID. Bound the suffix independently of its stored length.
+        let sheet_suffix = sheet.map(|id| &id[..id.len().min(96)]);
+        let filename = export_filename(&info.filename, sheet_suffix, extension);
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(media, body, &filename)
+    }
+
+    fn render_slide(
+        &self,
+        project: Option<&str>,
+        options: SlideRender,
+        format: liris::SlideImageFormat,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != options.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let (media, suffix) = match format {
+            liris::SlideImageFormat::Png | liris::SlideImageFormat::TransparentPng => {
+                (PNG, "-slide.png")
+            }
+            liris::SlideImageFormat::Jpeg => (JPEG, "-slide.jpg"),
+        };
+        let bytes = snapshot
+            .document
+            .render_slide(&options.id, options.scale, format)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(media, body, &export_filename(&info.filename, None, suffix))
+    }
+
+    fn export_slides_pdf(
+        &self,
+        project: Option<&str>,
+        request: SlidePdfRequest,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != request.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let options = liris::SlidePdfOptions {
+            slides: request.slides.as_deref(),
+            ..request.options
+        };
+        let bytes = snapshot
+            .document
+            .export_slides_pdf(options)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        let suffix = match options.layout {
+            liris::SlidePdfLayout::Slides => "-slides.pdf",
+            liris::SlidePdfLayout::Handouts => "-handouts.pdf",
+            liris::SlidePdfLayout::Notes => "-speaker-notes.pdf",
+        };
+        attachment(
+            "application/pdf",
+            body,
+            &export_filename(&info.filename, None, suffix),
+        )
+    }
+
+    fn export_slides_gif(
+        &self,
+        project: Option<&str>,
+        request: SlideGifRequest,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != request.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let options = liris::SlideGifOptions {
+            slides: request.slides.as_deref(),
+            ..request.options
+        };
+        let bytes = snapshot
+            .document
+            .export_slides_gif(options)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            "image/gif",
+            body,
+            &export_filename(&info.filename, None, "-slides.gif"),
+        )
+    }
+
+    fn export_slides(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        visible: bool,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = snapshot
+            .document
+            .export_pptx(visible)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            crate::docs_cli::PPTX_MEDIA_TYPE,
+            body,
+            &export_filename(
+                &info.filename,
+                None,
+                if visible {
+                    "-visible-slides.pptx"
+                } else {
+                    "-full-deck.pptx"
+                },
+            ),
+        )
+    }
+
+    fn export_colors(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        collection: Option<&str>,
+        format: liris::ColorFormat,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let (media, suffix) = match format {
+            liris::ColorFormat::Dtcg => (JSON, "-colors.json"),
+            liris::ColorFormat::Css => (CSS, "-colors.css"),
+        };
+        let bytes = snapshot
+            .document
+            .export_colors(
+                format,
+                collection.unwrap_or(crate::canvas::DEFAULT_COLLECTION),
+            )
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(media, body, &export_filename(&info.filename, None, suffix))
+    }
+
+    fn export_prototype_html(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        start: Option<&str>,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        if let Some(start) = start {
+            require_export_board(&snapshot.document, start)?;
+        }
+        let bytes = snapshot
+            .document
+            .export_prototype_html(start)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            HTML,
+            body,
+            &export_filename(&info.filename, None, "-prototype.html"),
+        )
+    }
+
+    fn export_interchange(
+        &self,
+        format: crate::video::InterchangeFormat,
+        project: Option<&str>,
+        revision: u64,
+        slot: OwnedSemaphorePermit,
+        cancelled: &AtomicBool,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = format
+            .export_cancellable(&snapshot, || cancelled.load(Ordering::Relaxed))
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            crate::video::INTERCHANGE_MEDIA_TYPE,
+            body,
+            &export_filename(&info.filename, None, format.extension()),
+        )
+    }
+
+    fn export_ora(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        slot: OwnedSemaphorePermit,
+        cancelled: &AtomicBool,
+    ) -> ApiResult<Reply> {
+        let check_cancelled = || {
+            if cancelled.load(Ordering::Relaxed) {
+                Err(ApiError::unavailable("OpenRaster export cancelled"))
+            } else {
+                Ok(())
+            }
+        };
+        check_cancelled()?;
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        check_cancelled()?;
+        let bytes = snapshot.document.export_ora().map_err(render_error)?;
+        check_cancelled()?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(ORA, body, &export_filename(&info.filename, None, ".ora"))
+    }
+
+    fn sculpt_png(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        options: &SculptRenderOptions,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = snapshot
+            .document
+            .render_mesh_png(options)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(PNG, body, &export_filename(&info.filename, None, ".png"))
+    }
+
+    fn texture_scalar(
+        &self,
+        project: Option<&str>,
+        request: TextureUpload,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != request.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let (bytes, suffix) = if let Some(channel) = request.channel.as_deref() {
+            (
+                snapshot
+                    .document
+                    .texture_channel_png(
+                        &request.material,
+                        request.tile,
+                        channel,
+                        request.layer.as_deref(),
+                    )
+                    .map_err(render_error)?,
+                if channel == "roughness" {
+                    "-roughness.png"
+                } else {
+                    "-metallic.png"
+                },
+            )
+        } else {
+            let layer = request
+                .layer
+                .as_deref()
+                .ok_or_else(|| ApiError::invalid("Texture mask layer is required"))?;
+            (
+                snapshot
+                    .document
+                    .texture_mask_png(&request.material, request.tile, layer)
+                    .map_err(render_error)?,
+                "-texture-mask.png",
+            )
+        };
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(PNG, body, &export_filename(&info.filename, None, suffix))
+    }
+
+    fn mesh(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        output: MeshOutput,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = match output {
+            MeshOutput::Obj => snapshot
+                .document
+                .export_obj()
+                .map_err(render_error)?
+                .into_bytes(),
+            MeshOutput::Glb => snapshot.document.export_glb().map_err(render_error)?,
+            MeshOutput::Json => {
+                let mesh = snapshot.document.mesh_json().map_err(render_error)?;
+                serde_json::to_vec(&mesh).map_err(|_| {
+                    ApiError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Could not encode the mesh",
+                    )
+                })?
+            }
+        };
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        let (media, extension) = match output {
+            MeshOutput::Obj => (OBJ, ".obj"),
+            MeshOutput::Glb => (crate::sculpt_cli::GLB_MEDIA_TYPE, ".glb"),
+            MeshOutput::Json => return Ok(response(StatusCode::OK, JSON, body)),
+        };
+        attachment(
+            media,
+            body,
+            &export_filename(&info.filename, None, extension),
+        )
+    }
+
+    fn asset(
+        &self,
+        project: Option<&str>,
+        id: &str,
+        media: &'static str,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (_, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        let bytes = match media {
+            PNG => snapshot.document.asset_png(id),
+            WAV => snapshot.document.asset_wav(id),
+            _ => None,
+        }
+        .ok_or_else(|| ApiError::not_found("Project asset not found"))?;
+        let body = Bytes::from_owner(SlottedBody {
+            bytes: bytes.to_vec(),
+            _slot: slot,
+        });
+        Ok(response(StatusCode::OK, media, body))
+    }
+
+    fn export_beat(
+        &self,
+        project: Option<&str>,
+        format: BeatExport,
+        query: BeatQuery,
+        slot: OwnedSemaphorePermit,
+        cancelled: &AtomicBool,
+    ) -> ApiResult<Reply> {
+        let fields = query
+            .fields
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let options = format.options(fields).map_err(ApiError::invalid)?;
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if query.revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = options
+            .render(&snapshot, || cancelled.load(Ordering::Relaxed))
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            format.media_type(),
+            body,
+            &export_filename(&info.filename, None, format.extension()),
+        )
+    }
+
+    fn bounce_audio(
+        &self,
+        project: Option<&str>,
+        options: AudioBounce,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if options.revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let (start, end, suffix) = match options.range {
+            BounceRange::Samples { start, end } => (start, end, options.format.suffix()),
+            BounceRange::Frames { from, to } => {
+                let range = snapshot
+                    .document
+                    .video_audio_range(from, to)
+                    .map_err(render_error)?;
+                (Some(range.start), Some(range.end), "-video.wav")
+            }
+        };
+        let bytes = options
+            .format
+            .render(&snapshot.document, start, end, options.depth)
+            .map_err(render_error)?;
+        let filename = export_filename(&info.filename, None, suffix);
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(options.format.media_type(), body, &filename)
+    }
+
+    fn post(&self, action: Post, body: Bytes, filename: &str) -> ApiResult<Reply> {
+        match action {
+            Post::New => {
+                let payload: NewProject =
+                    decode(&body, "Provide a project name, width, and height")?;
+                let name = checked_title(&payload.name)?;
+                let document = match payload.background {
+                    Some(background) => Document::new_photo(
+                        payload.width,
+                        payload.height,
+                        &background,
+                        crate::photo::BLANK_ID,
+                    ),
+                    None => Document::new_sized(payload.width, payload.height),
+                }
+                .map_err(ApiError::invalid)?;
+                Ok(json_reply(
+                    StatusCode::CREATED,
+                    self.library.create(name, document)?,
+                ))
+            }
+            Post::ImportSvg => {
+                let svg = std::str::from_utf8(&body).map_err(ApiError::invalid)?;
+                let document = Document::from_svg(svg)
+                    .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
+                let name = imported_title(filename, ".svg");
+                Ok(json_reply(
+                    StatusCode::CREATED,
+                    self.library.create(name, document)?,
+                ))
+            }
+            Post::ImportOra => {
+                let document = Document::from_ora(&body).map_err(render_error)?;
+                let info = self
+                    .library
+                    .create(imported_title(filename, ".ora"), document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::ImportRaster(format) => {
+                let document = format
+                    .document(&body, crate::photo::DEFAULT_ID)
+                    .map_err(render_error)?;
+                let name = match format {
+                    RasterInput::Png => imported_title(filename, ".png"),
+                    RasterInput::Jpeg => {
+                        imported_title_with_extensions(filename, &[".jpg", ".jpeg"])
+                    }
+                };
+                Ok(json_reply(
+                    StatusCode::CREATED,
+                    self.library.create(name, document)?,
+                ))
+            }
+            Post::PlaceMov(project, options) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = ProjectEdit::place_mov(
+                    &body,
+                    &options.id,
+                    options.start,
+                    options.from,
+                    options.to,
+                    options.silent,
+                )
+                .map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(options.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"place-mov"}),
+                ))
+            }
+            Post::PlaceSequence(project) => {
+                let upload: crate::video::sequence::Upload =
+                    decode(&body, "Expected PNG sequence placement details")?;
+                let revision = upload.revision;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = upload.edit().map_err(render_error)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"place-sequence"}),
+                ))
+            }
+            Post::PlaceRaster(format, project, options) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = format
+                    .edit(&body, &options.id, options.x, options.y)
+                    .map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(options.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"place"}),
+                ))
+            }
+            Post::ImportSheet(format, project, options) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = ProjectEdit::import_sheet(
+                    &body,
+                    format,
+                    &options.id,
+                    options.name.as_deref(),
+                    options.as_text,
+                )
+                .map_err(ApiError::edit)?;
+                let snapshot = ProjectFile::new(path)
+                    .update(Some(options.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({
+                        "revision":snapshot.revision,"action":"import-sheet","sheet":options.id
+                    }),
+                ))
+            }
+            Post::ImportDelimited(format) => {
+                let suffix = match format {
+                    Delimiter::Csv => ".csv",
+                    Delimiter::Tsv => ".tsv",
+                };
+                let document =
+                    Document::from_delimited(&body, format, crate::docs_cli::FIRST_SHEET_NAME)
+                        .map_err(render_error)?;
+                let info = self
+                    .library
+                    .create(imported_title(filename, suffix), document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::ImportTxt | Post::ImportDocx | Post::ImportXlsx | Post::ImportPptx => {
+                let (document, suffix) = match action {
+                    Post::ImportDocx => (Document::from_docx(&body), ".docx"),
+                    Post::ImportXlsx => (Document::from_xlsx(&body), ".xlsx"),
+                    Post::ImportPptx => (Document::from_pptx(&body), ".pptx"),
+                    _ => (Document::from_txt(&body), ".txt"),
+                };
+                let info = self.library.create(
+                    imported_title(filename, suffix),
+                    document.map_err(render_error)?,
+                )?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::SetTexture(project, request) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = ProjectEdit::set_texture(&body, &request.material, request.tile)
+                    .map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(request.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"set-texture"}),
+                ))
+            }
+            Post::ImportMesh(format) => {
+                let document = format.open(&body).map_err(render_error)?;
+                let info = self
+                    .library
+                    .create(imported_title(filename, format.extension()), document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::PlaceMesh(format, project, revision) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = format.place(&body).map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"place"}),
+                ))
+            }
+            Post::ImportTimeline => {
+                let document = Document::from_timeline_zip(&body).map_err(render_error)?;
+                let title =
+                    imported_title_with_extensions(filename, &[".fcpxml.zip", ".otio.zip", ".zip"]);
+                let info = self.library.create(title, document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::ImportOtio => {
+                let document = Document::from_otio(&body).map_err(render_error)?;
+                let title = imported_title_with_extensions(filename, &[".otio.zip", ".zip"]);
+                let info = self.library.create(title, document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::ImportMov => {
+                let document = Document::from_mov(&body, crate::video::movie_import::DEFAULT_ID)
+                    .map_err(render_error)?;
+                let info = self
+                    .library
+                    .create(imported_title(filename, ".mov"), document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::ImportMidi(split) => {
+                let document = Document::from_midi(&body, split).map_err(render_error)?;
+                let info = self.library.create(
+                    imported_title_with_extensions(filename, &[".midi", ".mid"]),
+                    document,
+                )?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::MidiInfo(split) => {
+                let import = liris::MidiImport::new(&body, split).map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, import.summary()))
+            }
+            Post::PlaceMidi(project, placement) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit =
+                    ProjectEdit::place_midi(&body, &placement.id, placement.start, placement.split)
+                        .map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(placement.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"place-midi"}),
+                ))
+            }
+            Post::ImportAudio(format) => {
+                let document = match format {
+                    AudioFormat::Wav => Document::from_wav(&body, crate::audio::DEFAULT_ID),
+                    AudioFormat::Aiff => Document::from_aiff(&body, crate::audio::DEFAULT_ID),
+                }
+                .map_err(render_error)?;
+                let title = match format {
+                    AudioFormat::Wav => imported_title(filename, ".wav"),
+                    AudioFormat::Aiff => {
+                        imported_title_with_extensions(filename, &[".aiff", ".aif", ".aifc"])
+                    }
+                };
+                let info = self.library.create(title, document)?;
+                Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::PlaceAudio(format, project, options) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = match format {
+                    AudioFormat::Wav => ProjectEdit::place_wav(&body, &options.id, options.start),
+                    AudioFormat::Aiff => ProjectEdit::place_aiff(&body, &options.id, options.start),
+                }
+                .map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(options.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"place"}),
+                ))
+            }
+            Post::PreviewOutline(project) => {
+                let request: PreviewOutline = decode(&body, "Invalid slide outline preview")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let preview = crate::docs_cli::preview_outline(
+                    &snapshot,
+                    &request.text,
+                    request.format.as_deref().unwrap_or("auto"),
+                    request.after.as_deref(),
+                )
+                .map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, preview))
+            }
+            Post::PreviewColors(project) => {
+                let request: PreviewColors = decode(&body, "Invalid color import preview")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let preview = crate::canvas::preview_color_import(&snapshot, &request.json)
+                    .map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, preview))
+            }
+            Post::Prototype(project) => {
+                let request: PrototypeRequest = decode(&body, "Invalid prototype request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let output = crate::canvas::preview_prototype(
+                    &snapshot,
+                    request.start.as_deref(),
+                    &request.clicks,
+                )
+                .map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, output))
+            }
+            Post::PreviewEdit(project) => {
+                let request: PreviewEdit = decode(&body, "Invalid cut preview body")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut preview = snapshot
+                    .document
+                    .preview_edit(request.change)
+                    .map_err(render_error)?;
+                preview["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, preview))
+            }
+            Post::Edit(id, operation) => {
+                let (_, path) = self.map_project(id.as_deref())?;
+                let (revision, edit, action) = match operation {
+                    Edit::Apply => {
+                        let payload: Apply = decode(&body, "Invalid edit body")?;
+                        let batch = EditBatch::try_from(payload.changes).map_err(ApiError::edit)?;
+                        (payload.revision, ProjectEdit::Batch(batch), "apply")
+                    }
+                    Edit::Undo | Edit::Redo => {
+                        let payload: Revision = decode(&body, "Invalid edit body")?;
+                        let (edit, name) = match operation {
+                            Edit::Undo => (ProjectEdit::Undo, "undo"),
+                            Edit::Redo => (ProjectEdit::Redo, "redo"),
+                            Edit::Apply => unreachable!(),
+                        };
+                        (payload.revision, edit, name)
+                    }
+                };
+                let saved = ProjectFile::new(path)
+                    .update(Some(revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":action}),
+                ))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewProject {
+    name: String,
+    width: f64,
+    height: f64,
+    #[serde(default, deserialize_with = "present_string")]
+    background: Option<String>,
+}
+
+fn present_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Apply {
+    revision: u64,
+    changes: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revision {
+    revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewEdit {
+    revision: u64,
+    change: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrototypeRequest {
+    revision: u64,
+    start: Option<String>,
+    clicks: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewColors {
+    revision: u64,
+    json: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewOutline {
+    revision: u64,
+    text: String,
+    #[serde(default, deserialize_with = "present_string")]
+    format: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    after: Option<String>,
+}
+
+fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResult<T> {
+    serde_json::from_slice(body).map_err(|error| ApiError::invalid(format!("{message}: {error}")))
+}
+
+enum Post {
+    New,
+    ImportSvg,
+    ImportOra,
+    ImportRaster(RasterInput),
+    PlaceRaster(RasterInput, Option<String>, PlaceOptions),
+    PlaceSequence(Option<String>),
+    PlaceMov(Option<String>, MovPlacement),
+    PreviewEdit(Option<String>),
+    Prototype(Option<String>),
+    PreviewColors(Option<String>),
+    PreviewOutline(Option<String>),
+    ImportAudio(AudioFormat),
+    ImportMidi(liris::MidiSplitMode),
+    MidiInfo(liris::MidiSplitMode),
+    PlaceMidi(Option<String>, MidiPlacement),
+    ImportMov,
+    ImportOtio,
+    ImportTimeline,
+    ImportTxt,
+    ImportDocx,
+    ImportPptx,
+    ImportXlsx,
+    ImportDelimited(Delimiter),
+    ImportSheet(Delimiter, Option<String>, SheetImport),
+    ImportMesh(MeshInput),
+    PlaceMesh(MeshInput, Option<String>, u64),
+    SetTexture(Option<String>, TextureUpload),
+    PlaceAudio(AudioFormat, Option<String>, WavPlacement),
+    Edit(Option<String>, Edit),
+}
+
+enum Edit {
+    Apply,
+    Undo,
+    Redo,
+}
+
+impl Post {
+    fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
+        match path {
+            "/new" => Ok(Self::New),
+            "/import" => Ok(Self::ImportSvg),
+            "/import-ora" if query.is_none() => Ok(Self::ImportOra),
+            "/import-ora" => Err(ApiError::invalid(
+                "OpenRaster import does not take query options",
+            )),
+            "/import-png" if query.is_none() => Ok(Self::ImportRaster(RasterInput::Png)),
+            "/import-jpeg" if query.is_none() => Ok(Self::ImportRaster(RasterInput::Jpeg)),
+            "/import-jpeg" => Err(ApiError::invalid("JPEG import does not take query options")),
+            "/import-png" => Err(ApiError::invalid("PNG import does not take query options")),
+            "/import-txt" if query.is_none() => Ok(Self::ImportTxt),
+            "/import-txt" => Err(ApiError::invalid("TXT import does not take query options")),
+            "/import-csv" if query.is_none() => Ok(Self::ImportDelimited(Delimiter::Csv)),
+            "/import-tsv" if query.is_none() => Ok(Self::ImportDelimited(Delimiter::Tsv)),
+            "/import-csv" | "/import-tsv" => Err(ApiError::invalid(
+                "Delimited import does not take query options",
+            )),
+            "/import-xlsx" if query.is_none() => Ok(Self::ImportXlsx),
+            "/import-xlsx" => Err(ApiError::invalid("XLSX import does not take query options")),
+            "/import-pptx" if query.is_none() => Ok(Self::ImportPptx),
+            "/import-pptx" => Err(ApiError::invalid("PPTX import does not take query options")),
+            "/import-docx" if query.is_none() => Ok(Self::ImportDocx),
+            "/import-docx" => Err(ApiError::invalid("DOCX import does not take query options")),
+            "/import-glb" if query.is_none() => Ok(Self::ImportMesh(MeshInput::Glb)),
+            "/import-glb" => Err(ApiError::invalid("GLB import does not take query options")),
+            "/import-obj" if query.is_none() => Ok(Self::ImportMesh(MeshInput::Obj)),
+            "/import-obj" => Err(ApiError::invalid("OBJ import does not take query options")),
+            "/import-midi" | "/midi-info" => {
+                let mut fields = midi_query(query)?;
+                let split = midi_split(&mut fields)?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid(
+                        "MIDI import and preview accept only split",
+                    ));
+                }
+                Ok(if path == "/import-midi" {
+                    Self::ImportMidi(split)
+                } else {
+                    Self::MidiInfo(split)
+                })
+            }
+            "/import-wav" if query.is_none() => Ok(Self::ImportAudio(AudioFormat::Wav)),
+            "/import-aiff" if query.is_none() => Ok(Self::ImportAudio(AudioFormat::Aiff)),
+            "/import-mov" if query.is_none() => Ok(Self::ImportMov),
+            "/import-otio" if query.is_none() => Ok(Self::ImportOtio),
+            "/import-timeline" if query.is_none() => Ok(Self::ImportTimeline),
+            "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
+            _ => {
+                let (id, operation) = project_route(path);
+                if operation == "set-texture" {
+                    return Ok(Self::SetTexture(
+                        id.map(str::to_owned),
+                        parse_texture_query(query, TextureQueryKind::Upload)?,
+                    ));
+                }
+                if let Some((format, label)) = match operation {
+                    "place-obj" => Some((MeshInput::Obj, "OBJ placement")),
+                    "place-glb" => Some((MeshInput::Glb, "GLB placement")),
+                    _ => None,
+                } {
+                    return Ok(Self::PlaceMesh(
+                        format,
+                        id.map(str::to_owned),
+                        required_revision(query, label)?,
+                    ));
+                }
+                if let Some(format) = match operation {
+                    "place-png" => Some(RasterInput::Png),
+                    "place-jpeg" => Some(RasterInput::Jpeg),
+                    _ => None,
+                } {
+                    return Ok(Self::PlaceRaster(
+                        format,
+                        id.map(str::to_owned),
+                        parse_place_query(query)?,
+                    ));
+                }
+                if let Some(format) = match operation {
+                    "import-sheet.csv" => Some(Delimiter::Csv),
+                    "import-sheet.tsv" => Some(Delimiter::Tsv),
+                    _ => None,
+                } {
+                    return Ok(Self::ImportSheet(
+                        format,
+                        id.map(str::to_owned),
+                        parse_import_sheet_query(query)?,
+                    ));
+                }
+                if operation == "preview-outline" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Slide outline preview takes JSON options",
+                        ));
+                    }
+                    return Ok(Self::PreviewOutline(id.map(str::to_owned)));
+                }
+                if operation == "preview-colors" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Color import preview takes JSON options"));
+                    }
+                    return Ok(Self::PreviewColors(id.map(str::to_owned)));
+                }
+                if operation == "prototype" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Prototype preview takes JSON options"));
+                    }
+                    return Ok(Self::Prototype(id.map(str::to_owned)));
+                }
+                if operation == "preview-edit" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Cut preview takes JSON options"));
+                    }
+                    return Ok(Self::PreviewEdit(id.map(str::to_owned)));
+                }
+                if operation == "place-mov" {
+                    return Ok(Self::PlaceMov(
+                        id.map(str::to_owned),
+                        parse_mov_placement(query)?,
+                    ));
+                }
+                if operation == "place-sequence" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Sequence placement takes JSON options"));
+                    }
+                    return Ok(Self::PlaceSequence(id.map(str::to_owned)));
+                }
+                if operation == "place-midi" {
+                    let mut fields = midi_query(query)?;
+                    let split = midi_split(&mut fields)?;
+                    let id_field = fields.remove("id").filter(|id| !id.is_empty());
+                    let start = fields
+                        .remove("start")
+                        .map(|start| midi_import::tick(&start))
+                        .transpose()
+                        .map_err(ApiError::invalid)?;
+                    let revision = fields.remove("revision").and_then(|value| {
+                        value
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit())
+                            .then(|| value.parse().ok())
+                            .flatten()
+                    });
+                    let (Some(prefix), Some(start), Some(revision)) = (id_field, start, revision)
+                    else {
+                        return Err(ApiError::invalid(
+                            "MIDI placement requires id, start and revision",
+                        ));
+                    };
+                    if !fields.is_empty() {
+                        return Err(ApiError::invalid("Unknown MIDI placement query option"));
+                    }
+                    return Ok(Self::PlaceMidi(
+                        id.map(str::to_owned),
+                        MidiPlacement {
+                            id: prefix,
+                            start,
+                            revision,
+                            split,
+                        },
+                    ));
+                }
+                if matches!(operation, "place-wav" | "place-aiff") {
+                    let format = if operation == "place-aiff" {
+                        AudioFormat::Aiff
+                    } else {
+                        AudioFormat::Wav
+                    };
+                    let options = parse_audio_query(query, WavOperation::Place, format)?;
+                    let (Some(clip_id), Some(start)) = (options.id, options.start) else {
+                        return Err(ApiError::invalid("Audio placement requires id and start"));
+                    };
+                    return Ok(Self::PlaceAudio(
+                        format,
+                        id.map(str::to_owned),
+                        WavPlacement {
+                            id: clip_id,
+                            start,
+                            revision: options.revision,
+                        },
+                    ));
+                }
+                let edit = match operation {
+                    "apply" => Edit::Apply,
+                    "undo" => Edit::Undo,
+                    "redo" => Edit::Redo,
+                    _ => return Err(ApiError::not_found("Unknown route")),
+                };
+                Ok(Self::Edit(id.map(str::to_owned), edit))
+            }
+        }
+    }
+}
+
+struct MovPlacement {
+    revision: u64,
+    id: String,
+    start: u32,
+    from: u32,
+    to: Option<u32>,
+    silent: bool,
+}
+
+fn parse_mov_placement(query: Option<&str>) -> ApiResult<MovPlacement> {
+    let missing = || ApiError::invalid("MOV placement requires revision and id");
+    let mut revision = None;
+    let mut id = None;
+    let mut start = None;
+    let mut from = None;
+    let mut to = None;
+    let mut silent = false;
+    let frame = |value: &str| crate::video::frame_number(value).map_err(ApiError::invalid);
+    for pair in query.ok_or_else(missing)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(missing)?;
+        let key = percent_decode_str(key)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid MOV placement query key"))?;
+        let value = percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid MOV placement query value"))?;
+        match key.as_ref() {
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(
+                    value
+                        .parse()
+                        .map_err(|_| ApiError::invalid("Invalid revision"))?,
+                );
+            }
+            "id" if id.is_none() && !value.is_empty() => id = Some(value.into_owned()),
+            "start" if start.is_none() => start = Some(frame(&value)?),
+            "from" if from.is_none() => from = Some(frame(&value)?),
+            "to" if to.is_none() => to = Some(frame(&value)?),
+            "silent" if !silent && value == "true" => silent = true,
+            _ => {
+                return Err(ApiError::invalid(format!(
+                    "Unknown, repeated, or invalid MOV placement query key {key:?}"
+                )));
+            }
+        }
+    }
+    Ok(MovPlacement {
+        revision: revision.ok_or_else(missing)?,
+        id: id.ok_or_else(missing)?,
+        start: start.unwrap_or(0),
+        from: from.unwrap_or(0),
+        to,
+        silent,
+    })
+}
+
+struct MidiPlacement {
+    id: String,
+    start: u32,
+    revision: u64,
+    split: liris::MidiSplitMode,
+}
+
+fn midi_query(query: Option<&str>) -> ApiResult<BTreeMap<String, String>> {
+    let mut fields = BTreeMap::new();
+    for pair in query.into_iter().flat_map(|query| query.split('&')) {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| ApiError::invalid("Expected MIDI query keys and values"))?;
+        let key = decode_form_query_field(key, "MIDI")?;
+        let value = decode_form_query_field(value, "MIDI")?;
+        if fields.insert(key, value).is_some() {
+            return Err(ApiError::invalid("Duplicate MIDI query option"));
+        }
+    }
+    Ok(fields)
+}
+
+fn midi_split(fields: &mut BTreeMap<String, String>) -> ApiResult<liris::MidiSplitMode> {
+    fields
+        .remove("split")
+        .map(|value| midi_import::split_mode(&value))
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(ApiError::invalid)
+}
+
+struct WavPlacement {
+    id: String,
+    start: u32,
+    revision: u64,
+}
+
+struct BeatQuery {
+    revision: u64,
+    fields: BTreeMap<String, String>,
+}
+
+struct SlideRender {
+    revision: u64,
+    id: String,
+    scale: u32,
+    transparent: bool,
+}
+
+struct SlideGifRequest {
+    revision: u64,
+    options: liris::SlideGifOptions<'static>,
+    slides: Option<String>,
+}
+
+fn slide_export_query(
+    query: Option<&str>,
+    operation: &str,
+) -> ApiResult<(u64, BTreeMap<String, String>)> {
+    let invalid = || {
+        ApiError::invalid(format!(
+            "{operation} requires revision=N and recognized optional arguments"
+        ))
+    };
+    let mut fields = BTreeMap::new();
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = decode_form_query_field(key, operation)?;
+        let value = decode_form_query_field(value, operation)?;
+        if fields.insert(key, value).is_some() {
+            return Err(ApiError::invalid(format!(
+                "Duplicate {operation} query option"
+            )));
+        }
+    }
+    let revision = fields
+        .remove("revision")
+        .filter(|raw| raw.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|raw| raw.parse().ok())
+        .ok_or_else(invalid)?;
+    Ok((revision, fields))
+}
+
+fn parse_slide_gif(query: Option<&str>) -> ApiResult<SlideGifRequest> {
+    let (revision, mut fields) = slide_export_query(query, "Slide GIF")?;
+    let slides = fields.remove("slides");
+    let mut options = liris::SlideGifOptions::default();
+    for (key, value) in fields {
+        match key.as_str() {
+            "width" => {
+                options.width =
+                    crate::docs_cli::slide_gif_width(&value).map_err(ApiError::invalid)?
+            }
+            "seconds_per_slide" => {
+                options.seconds_per_slide =
+                    crate::docs_cli::slide_gif_seconds(&value).map_err(ApiError::invalid)?
+            }
+            "once" => {
+                options.once = value
+                    .parse()
+                    .map_err(|_| ApiError::invalid("once requires true or false"))?
+            }
+            "include_hidden" => {
+                options.include_hidden = value
+                    .parse()
+                    .map_err(|_| ApiError::invalid("include_hidden requires true or false"))?
+            }
+            _ => return Err(ApiError::invalid(format!("Unknown Slide GIF option {key}"))),
+        }
+    }
+    Ok(SlideGifRequest {
+        revision,
+        options,
+        slides,
+    })
+}
+
+struct SlidePdfRequest {
+    revision: u64,
+    options: liris::SlidePdfOptions<'static>,
+    slides: Option<String>,
+}
+
+fn parse_slide_pdf(query: Option<&str>) -> ApiResult<SlidePdfRequest> {
+    let (revision, mut fields) = slide_export_query(query, "Slide PDF")?;
+    let slides = fields.remove("slides");
+    let paper_options = ["paper", "orientation", "frame"]
+        .iter()
+        .any(|key| fields.contains_key(*key));
+    let per_page = fields.contains_key("per_page");
+    let mut options = liris::SlidePdfOptions::default();
+    for (key, value) in fields {
+        if key == "include_hidden" {
+            options.include_hidden = value
+                .parse()
+                .map_err(|_| ApiError::invalid("include_hidden requires true or false"))?;
+        } else {
+            crate::docs_cli::slide_pdf_option(&mut options, &key, &value)
+                .map_err(ApiError::invalid)?;
+        }
+    }
+    crate::docs_cli::check_slide_pdf_options(&options.layout, paper_options, per_page)
+        .map_err(ApiError::invalid)?;
+    Ok(SlidePdfRequest {
+        revision,
+        options,
+        slides,
+    })
+}
+
+fn parse_slide_render(query: Option<&str>, png: bool) -> ApiResult<SlideRender> {
+    let invalid =
+        || ApiError::invalid("Slide render requires revision=N and id=ID with optional scale=N");
+    let mut revision = None;
+    let mut id = None;
+    let mut scale = None;
+    let mut transparent = None;
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = decode_form_query_field(key, "slide render")?;
+        let value = decode_form_query_field(value, "slide render")?;
+        match key.as_str() {
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(value.parse().map_err(|_| invalid())?);
+            }
+            "id" if id.is_none() && !value.is_empty() => id = Some(value),
+            "scale" if scale.is_none() => {
+                scale = Some(crate::docs_cli::slide_scale(&value).map_err(ApiError::invalid)?)
+            }
+            "transparent" if png && transparent.is_none() => {
+                transparent =
+                    Some(value.parse::<bool>().map_err(|_| {
+                        ApiError::invalid("Slide transparency must be true or false")
+                    })?);
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(SlideRender {
+        revision: revision.ok_or_else(invalid)?,
+        id: id.ok_or_else(invalid)?,
+        scale: scale.unwrap_or(1),
+        transparent: transparent.unwrap_or(false),
+    })
+}
+
+fn parse_named_export(
+    query: Option<&str>,
+    operation: &str,
+    option: &str,
+) -> ApiResult<(u64, Option<String>)> {
+    let invalid = || {
+        ApiError::invalid(format!(
+            "{operation} requires revision=N and accepts optional {option}"
+        ))
+    };
+    let mut revision = None;
+    let mut named = None;
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = decode_form_query_field(key, operation)?;
+        let value = decode_form_query_field(value, operation)?;
+        match key.as_str() {
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(value.parse().map_err(|_| invalid())?);
+            }
+            key if key == option && named.is_none() && !value.is_empty() => named = Some(value),
+            _ => return Err(invalid()),
+        }
+    }
+    Ok((revision.ok_or_else(invalid)?, named))
+}
+
+fn parse_beat_query(query: Option<&str>) -> ApiResult<BeatQuery> {
+    let mut fields = BTreeMap::new();
+    for pair in query.into_iter().flat_map(|query| query.split('&')) {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| ApiError::invalid("Expected audio export query keys and values"))?;
+        let key = decode_form_query_field(key, "audio export")?;
+        let value = decode_form_query_field(value, "audio export")?;
+        if fields.insert(key, value).is_some() {
+            return Err(ApiError::invalid("Duplicate audio export option"));
+        }
+    }
+    let revision = fields
+        .remove("revision")
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| ApiError::invalid("Expected a revision for audio export"))?;
+    Ok(BeatQuery { revision, fields })
+}
+
+struct AudioBounce {
+    format: AudioFormat,
+    range: BounceRange,
+    revision: u64,
+    depth: WavDepth,
+}
+
+enum BounceRange {
+    Samples {
+        start: Option<u32>,
+        end: Option<u32>,
+    },
+    Frames {
+        from: Option<u32>,
+        to: Option<u32>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WavOperation {
+    Place,
+    Bounce,
+    Video,
+}
+
+struct WavQuery {
+    id: Option<String>,
+    start: Option<u32>,
+    end: Option<u32>,
+    revision: u64,
+    depth: WavDepth,
+}
+
+fn parse_audio_query(
+    query: Option<&str>,
+    operation: WavOperation,
+    format: AudioFormat,
+) -> ApiResult<WavQuery> {
+    let kind = match format {
+        AudioFormat::Wav => "WAV",
+        AudioFormat::Aiff => "AIFF",
+    };
+    let placing = operation == WavOperation::Place;
+    let (first, last) = match operation {
+        WavOperation::Place => ("start", None),
+        WavOperation::Bounce => ("start", Some("end")),
+        WavOperation::Video => ("from", Some("to")),
+    };
+    let mut id = None;
+    let mut start = None;
+    let mut end = None;
+    let mut revision = None;
+    let mut depth = None;
+    for pair in query.into_iter().flat_map(|query| query.split('&')) {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| ApiError::invalid(format!("Expected {kind} query keys and values")))?;
+        let key = percent_decode_str(key)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid(format!("Invalid {kind} query key")))?;
+        let value = percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid(format!("Invalid {kind} query value")))?;
+        match key.as_ref() {
+            "id" if placing && id.is_none() => {
+                if value.is_empty() {
+                    return Err(ApiError::invalid("Expected a clip ID"));
+                }
+                id = Some(value.into_owned());
+            }
+            key if key == first && start.is_none() => {
+                start = Some(wav_boundary(&value, operation)?);
+            }
+            key if Some(key) == last && end.is_none() => {
+                end = Some(wav_boundary(&value, operation)?);
+            }
+            "bit_depth" if !placing && depth.is_none() => {
+                depth = Some(WavDepth::parse(&value).map_err(ApiError::invalid)?);
+            }
+            "revision" if revision.is_none() => {
+                revision = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+                        .ok_or_else(|| {
+                            ApiError::invalid("Expected a nonnegative integer revision")
+                        })?,
+                );
+            }
+            key if key == "revision"
+                || key == first
+                || Some(key) == last
+                || (key == "id" && placing)
+                || (key == "bit_depth" && !placing) =>
+            {
+                return Err(ApiError::invalid(format!(
+                    "Repeated {kind} query key {key:?}"
+                )));
+            }
+            _ => {
+                return Err(ApiError::invalid(format!(
+                    "Unknown {kind} query key {key:?}"
+                )));
+            }
+        }
+    }
+    Ok(WavQuery {
+        id,
+        start,
+        end,
+        depth: depth.unwrap_or(WavDepth::Pcm16),
+        revision: revision
+            .ok_or_else(|| ApiError::invalid(format!("{kind} requests require revision")))?,
+    })
+}
+
+fn wav_boundary(value: &str, operation: WavOperation) -> ApiResult<u32> {
+    if operation == WavOperation::Video {
+        value
+            .parse::<u32>()
+            .ok()
+            .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| ApiError::invalid("Expected a nonnegative integer frame"))
+    } else {
+        crate::audio::sample_frame(value).map_err(ApiError::invalid)
+    }
+}
+
+struct PlaceOptions {
+    id: String,
+    revision: u64,
+    x: f64,
+    y: f64,
+}
+
+fn parse_place_query(query: Option<&str>) -> ApiResult<PlaceOptions> {
+    let missing = || ApiError::invalid("Image placement requires id, revision, x, and y");
+    let mut id = None;
+    let mut revision = None;
+    let mut x = None;
+    let mut y = None;
+    for pair in query.ok_or_else(missing)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(missing)?;
+        let key = percent_decode_str(key)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid Image placement query key"))?;
+        let value = percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid Image placement query value"))?;
+        match key.as_ref() {
+            "id" if id.is_none() => {
+                if value.is_empty() {
+                    return Err(ApiError::invalid("Expected a layer ID"));
+                }
+                id = Some(value.into_owned());
+            }
+            "revision" if revision.is_none() => {
+                revision = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+                        .ok_or_else(|| ApiError::invalid("Invalid revision"))?,
+                );
+            }
+            "x" if x.is_none() => x = Some(placement_coordinate(&value, "x")?),
+            "y" if y.is_none() => y = Some(placement_coordinate(&value, "y")?),
+            "id" | "revision" | "x" | "y" => {
+                return Err(ApiError::invalid(format!(
+                    "Repeated Image placement query key {key:?}"
+                )));
+            }
+            _ => {
+                return Err(ApiError::invalid(format!(
+                    "Unknown Image placement query key {key:?}"
+                )));
+            }
+        }
+    }
+    let (Some(id), Some(revision), Some(x), Some(y)) = (id, revision, x, y) else {
+        return Err(missing());
+    };
+    Ok(PlaceOptions { id, revision, x, y })
+}
+
+fn placement_coordinate(value: &str, coordinate: &str) -> ApiResult<f64> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| ApiError::invalid(format!("Expected a finite {coordinate} coordinate")))
+}
+
+#[cfg(unix)]
+fn project_etag(path: &Path) -> Option<HeaderValue> {
+    use std::os::unix::fs::MetadataExt;
+
+    let file = path.symlink_metadata().ok()?;
+    if !file.is_file() {
+        return None;
+    }
+    HeaderValue::from_str(&format!(
+        r#"W/"{:x}-{:x}-{:x}-{:x}-{:x}-{:x}-{:x}""#,
+        file.dev(),
+        file.ino(),
+        file.len(),
+        file.ctime(),
+        file.ctime_nsec(),
+        file.mtime(),
+        file.mtime_nsec(),
+    ))
+    .ok()
+}
+
+#[cfg(not(unix))]
+fn project_etag(_: &Path) -> Option<HeaderValue> {
+    None
+}
+
+fn asset_request(name: &str) -> ApiResult<(&str, &'static str)> {
+    let asset = name
+        .strip_suffix(".png")
+        .map(|hash| (hash, PNG))
+        .or_else(|| name.strip_suffix(".wav").map(|hash| (hash, WAV)));
+    asset
+        .filter(|(hash, _)| {
+            hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .ok_or_else(|| ApiError::not_found("Project asset not found"))
+}
+
+fn required_revision(query: Option<&str>, operation: &str) -> ApiResult<u64> {
+    let invalid = || {
+        ApiError::invalid(format!(
+            "{operation} requires exactly one nonnegative revision=N"
+        ))
+    };
+    let (key, value) = query
+        .and_then(|query| query.split_once('='))
+        .ok_or_else(invalid)?;
+    let key = percent_decode_str(key)
+        .decode_utf8()
+        .map_err(|_| invalid())?;
+    let value = percent_decode_str(value)
+        .decode_utf8()
+        .map_err(|_| invalid())?;
+    if key != "revision" || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    value.parse().map_err(|_| invalid())
+}
+
+enum MergeOutput {
+    Preview {
+        record: usize,
+    },
+    File {
+        format: MergeFormat,
+        from: Option<usize>,
+        to: Option<usize>,
+    },
+}
+
+struct MergeQuery {
+    revision: u64,
+    sheet: String,
+    output: MergeOutput,
+}
+
+fn merge_query(query: Option<&str>, format: Option<MergeFormat>) -> ApiResult<MergeQuery> {
+    let invalid = || {
+        ApiError::invalid(
+            "Expected unique mail merge query options including revision=N and sheet=ID",
+        )
+    };
+    let mut revision = None;
+    let mut sheet = None;
+    let mut record = None;
+    let mut from = None;
+    let mut to = None;
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = percent_decode_str(key)
+            .decode_utf8()
+            .map_err(|_| invalid())?;
+        let value = percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| invalid())?;
+        let number = || crate::docs_cli::record_number(&value).map_err(ApiError::invalid);
+        match key.as_ref() {
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(value.parse().map_err(|_| invalid())?);
+            }
+            "sheet" if sheet.is_none() => {
+                let mut bytes = value.bytes();
+                if !bytes
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                    || !bytes.all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+                {
+                    return Err(invalid());
+                }
+                sheet = Some(value.into_owned());
+            }
+            "record" if format.is_none() && record.is_none() => record = Some(number()?),
+            "from" if format.is_some() && from.is_none() => from = Some(number()?),
+            "to" if format.is_some() && to.is_none() => to = Some(number()?),
+            _ => return Err(invalid()),
+        }
+    }
+    let output = match format {
+        Some(format) => MergeOutput::File { format, from, to },
+        None => MergeOutput::Preview {
+            record: record.unwrap_or(1),
+        },
+    };
+    Ok(MergeQuery {
+        revision: revision.ok_or_else(invalid)?,
+        sheet: sheet.ok_or_else(invalid)?,
+        output,
+    })
+}
+
+fn delimited_query(query: Option<&str>) -> ApiResult<(u64, Option<String>)> {
+    let invalid = || ApiError::invalid("Expected revision=N and an optional sheet=ID");
+    let mut revision = None;
+    let mut sheet = None;
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = percent_decode_str(key)
+            .decode_utf8()
+            .map_err(|_| invalid())?;
+        let value = percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| invalid())?;
+        match key.as_ref() {
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(value.parse().map_err(|_| invalid())?);
+            }
+            "sheet" if sheet.is_none() => {
+                let mut bytes = value.bytes();
+                if !bytes
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                    || !bytes.all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+                {
+                    return Err(invalid());
+                }
+                sheet = Some(value.into_owned());
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok((revision.ok_or_else(invalid)?, sheet))
+}
+
+fn requested_board(query: Option<&str>) -> ApiResult<Option<Cow<'_, str>>> {
+    let Some(query) = query else { return Ok(None) };
+    let value = query
+        .strip_prefix("board=")
+        .ok_or_else(|| ApiError::invalid("Expected one board=ID query parameter"))?;
+    let id = percent_decode_str(value)
+        .decode_utf8()
+        .map_err(|_| ApiError::invalid("Invalid artboard ID"))?;
+    if !Artboard::is_valid_id(&id) {
+        return Err(ApiError::invalid("Invalid artboard ID"));
+    }
+    Ok(Some(id))
+}
+
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+enum MeshOutput {
+    Json,
+    Obj,
+    Glb,
+}
+
+struct SlottedBody {
+    bytes: Vec<u8>,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for SlottedBody {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnimatedImage {
+    Apng,
+    Gif,
+    Mov,
+    SpriteSheet,
+    Lottie,
+}
+
+impl AnimatedImage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Apng => "APNG",
+            Self::Gif => "GIF",
+            Self::Mov => "QuickTime",
+            Self::SpriteSheet => "Sprite sheet",
+            Self::Lottie => "Lottie",
+        }
+    }
+}
+
+enum AnimationRender {
+    Apng(u32),
+    Gif(u32),
+    SpriteSheet { columns: Option<u32>, padding: u32 },
+    Lottie(liris::LottieMode),
+    Mov { quality: u8, include_audio: bool },
+}
+
+enum ImageSource {
+    Frame {
+        frame: Option<u32>,
+        revision: Option<u64>,
+        jpeg_quality: Option<u8>,
+    },
+    Animation {
+        render: AnimationRender,
+        revision: u64,
+        from: Option<u32>,
+        to: Option<u32>,
+    },
+}
+
+struct ImageOptions {
+    board: Option<String>,
+    source: ImageSource,
+    scale: u32,
+    background: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextureQueryKind {
+    Upload,
+    Mask,
+    Channel,
+}
+
+struct TextureUpload {
+    revision: u64,
+    material: String,
+    tile: u32,
+    layer: Option<String>,
+    channel: Option<String>,
+}
+
+struct SheetImport {
+    id: String,
+    revision: u64,
+    name: Option<String>,
+    as_text: bool,
+}
+
+fn parse_import_sheet_query(query: Option<&str>) -> ApiResult<SheetImport> {
+    let invalid = || {
+        ApiError::invalid(
+            "Sheet import requires id=ID and revision=N, with optional name and as_text=true|false",
+        )
+    };
+    let mut id = None;
+    let mut revision = None;
+    let mut name = None;
+    let mut as_text = None;
+    for pair in query.ok_or_else(invalid)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        let key = decode_form_query_field(key, "sheet import")?;
+        let value = decode_form_query_field(value, "sheet import")?;
+        match key.as_str() {
+            "id" if id.is_none() => {
+                let mut chars = value.bytes();
+                if !chars
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                    || !chars.all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                    })
+                {
+                    return Err(invalid());
+                }
+                id = Some(value);
+            }
+            "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                revision = Some(value.parse().map_err(|_| invalid())?);
+            }
+            "name" if name.is_none() => name = Some(value),
+            "as_text" if as_text.is_none() => {
+                as_text = Some(value.parse().map_err(|_| invalid())?);
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(SheetImport {
+        id: id.ok_or_else(invalid)?,
+        revision: revision.ok_or_else(invalid)?,
+        name,
+        as_text: as_text.unwrap_or(false),
+    })
+}
+
+fn decode_form_query_field(field: &str, context: &str) -> ApiResult<String> {
+    if field.split('%').skip(1).any(|escape| {
+        !escape
+            .as_bytes()
+            .get(..2)
+            .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+    }) {
+        return Err(ApiError::invalid(format!(
+            "Invalid percent escape in {context} query"
+        )));
+    }
+    let encoded = field.replace('+', " ");
+    percent_decode_str(&encoded)
+        .decode_utf8()
+        .map(Cow::into_owned)
+        .map_err(|_| ApiError::invalid(format!("Expected UTF-8 {context} query parameters")))
+}
+
+fn parse_texture_query(query: Option<&str>, kind: TextureQueryKind) -> ApiResult<TextureUpload> {
+    let required = || {
+        ApiError::invalid(match kind {
+            TextureQueryKind::Upload => "Texture upload requires revision, material and tile",
+            TextureQueryKind::Mask => {
+                "Texture mask export requires revision, material, tile and layer"
+            }
+            TextureQueryKind::Channel => {
+                "Texture channel export requires revision, material, tile and channel"
+            }
+        })
+    };
+    let mut revision = None;
+    let mut material = None;
+    let mut tile = None;
+    let mut layer = None;
+    let mut channel = None;
+    for pair in query.ok_or_else(required)?.split('&') {
+        let (name, value) = pair.split_once('=').ok_or_else(required)?;
+        let name = decode_form_query_field(name, "texture")?;
+        let value = decode_form_query_field(value, "texture")?;
+        match name.as_str() {
+            "revision" if revision.is_none() => {
+                revision = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+                        .ok_or_else(|| {
+                            ApiError::invalid("Expected a nonnegative integer revision")
+                        })?,
+                );
+            }
+            "material" if material.is_none() => {
+                if !liris::is_valid_sculpt_material_name(&value) {
+                    return Err(ApiError::invalid("Invalid Sculpt material name"));
+                }
+                material = Some(value);
+            }
+            "tile" if tile.is_none() => {
+                tile = Some(crate::sculpt_cli::texture_tile(&value).map_err(ApiError::invalid)?);
+            }
+            "layer" if kind != TextureQueryKind::Upload && layer.is_none() && !value.is_empty() => {
+                layer = Some(value)
+            }
+            "channel" if kind == TextureQueryKind::Channel && channel.is_none() => {
+                channel = Some(
+                    crate::sculpt_cli::texture_channel(&value)
+                        .map_err(ApiError::invalid)?
+                        .to_owned(),
+                );
+            }
+            _ => {
+                return Err(ApiError::invalid(format!(
+                    "Unknown or repeated texture query parameter {name}"
+                )));
+            }
+        }
+    }
+    if (kind == TextureQueryKind::Mask && layer.is_none())
+        || (kind == TextureQueryKind::Channel && channel.is_none())
+    {
+        return Err(required());
+    }
+    Ok(TextureUpload {
+        revision: revision.ok_or_else(required)?,
+        material: material.ok_or_else(required)?,
+        tile: tile.ok_or_else(required)?,
+        layer,
+        channel,
+    })
+}
+
+fn parse_sculpt_png_query(query: Option<&str>) -> ApiResult<(u64, SculptRenderOptions)> {
+    let mut revision = None;
+    let mut options = Vec::new();
+    let query = query.ok_or_else(|| ApiError::invalid("Sculpt PNG requires revision=N"))?;
+    for pair in query.split('&') {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| ApiError::invalid("Expected Sculpt PNG query keys and values"))?;
+        let key = percent_decode_str(key)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid Sculpt PNG query key"))?;
+        let value = percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| ApiError::invalid("Invalid Sculpt PNG query value"))?;
+        if key == "revision" {
+            if revision.is_some() {
+                return Err(ApiError::invalid("Repeated Sculpt PNG revision"));
+            }
+            revision = Some(
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+                    .ok_or_else(|| ApiError::invalid("Expected a nonnegative integer revision"))?,
+            );
+        } else {
+            options.push((key, value));
+        }
+    }
+    let revision = revision.ok_or_else(|| ApiError::invalid("Sculpt PNG requires revision=N"))?;
+    let options = crate::sculpt_cli::render_options(
+        options
+            .iter()
+            .map(|(key, value)| (key.as_ref(), value.as_ref())),
+    )
+    .map_err(ApiError::invalid)?;
+    Ok((revision, options))
+}
+
+fn parse_image_query(
+    query: Option<&str>,
+    animation: Option<AnimatedImage>,
+    jpeg: bool,
+) -> ApiResult<ImageOptions> {
+    let animated = animation.is_some();
+    let mov = animation == Some(AnimatedImage::Mov);
+    let sprite_sheet = animation == Some(AnimatedImage::SpriteSheet);
+    let lottie = animation == Some(AnimatedImage::Lottie);
+    let media = if jpeg {
+        "JPEG"
+    } else {
+        animation.map_or("PNG", AnimatedImage::name)
+    };
+    let mut board = None;
+    let mut frame = None;
+    let mut scale = None;
+    let mut background = None;
+    let mut revision = None;
+    let mut from = None;
+    let mut to = None;
+    let mut loops = None;
+    let mut quality = None;
+    let mut include_audio = None;
+    let mut columns = None;
+    let mut padding = None;
+    let mut lottie_mode = None;
+    if let Some(query) = query {
+        for pair in query.split('&') {
+            let (key, value) = pair.split_once('=').ok_or_else(|| {
+                ApiError::invalid(format!("Expected {media} query keys and values"))
+            })?;
+            let key = percent_decode_str(key)
+                .decode_utf8()
+                .map_err(|_| ApiError::invalid(format!("Invalid {media} query key")))?;
+            let value = percent_decode_str(value)
+                .decode_utf8()
+                .map_err(|_| ApiError::invalid(format!("Invalid {media} query value")))?;
+            match key.as_ref() {
+                "board" if board.is_none() => {
+                    if !Artboard::is_valid_id(&value) {
+                        return Err(ApiError::invalid("Invalid artboard ID"));
+                    }
+                    board = Some(value.into_owned());
+                }
+                "scale" if scale.is_none() => {
+                    scale = value.parse::<u32>().ok().filter(|parsed| {
+                        value.bytes().all(|byte| byte.is_ascii_digit())
+                            && (1..=PNG_MAX_SCALE).contains(parsed)
+                    });
+                    if scale.is_none() {
+                        return Err(ApiError::invalid(format!(
+                            "{media} scale must be an integer from 1 to {PNG_MAX_SCALE}"
+                        )));
+                    }
+                }
+                "background" if background.is_none() => {
+                    if !value.strip_prefix('#').is_some_and(|hex| {
+                        hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    }) {
+                        return Err(ApiError::invalid(format!(
+                            "{media} background must use #RRGGBB"
+                        )));
+                    }
+                    background = Some(value.into_owned());
+                }
+                "frame" if !animated && frame.is_none() => {
+                    frame = Some(crate::video::frame_number(&value).map_err(ApiError::invalid)?);
+                }
+                "revision" if revision.is_none() => {
+                    revision = Some(
+                        value
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+                            .ok_or_else(|| {
+                                ApiError::invalid("Expected a nonnegative integer revision")
+                            })?,
+                    );
+                }
+                "quality" if (jpeg || mov) && quality.is_none() => {
+                    quality = Some(crate::jpeg_cli::quality(&value).map_err(ApiError::invalid)?);
+                }
+                "audio" if mov && include_audio.is_none() => {
+                    include_audio =
+                        Some(crate::video::quicktime::audio(&value).map_err(ApiError::invalid)?);
+                }
+                "lottie_mode" if lottie && lottie_mode.is_none() => {
+                    lottie_mode =
+                        Some(crate::video::lottie::mode(&value).map_err(ApiError::invalid)?);
+                }
+                "lottie_mode" if lottie => {
+                    return Err(ApiError::invalid("Repeated Lottie query key lottie_mode"));
+                }
+                "loop" if mov || sprite_sheet || lottie => {
+                    return Err(ApiError::invalid(format!(
+                        "{media} export does not accept loop"
+                    )));
+                }
+                "columns" if sprite_sheet && columns.is_none() => {
+                    columns = Some(
+                        crate::video::sprite_sheet::columns(&value).map_err(ApiError::invalid)?,
+                    );
+                }
+                "padding" if sprite_sheet && padding.is_none() => {
+                    padding = Some(
+                        crate::video::sprite_sheet::padding(&value).map_err(ApiError::invalid)?,
+                    );
+                }
+                "columns" | "padding" if sprite_sheet => {
+                    return Err(ApiError::invalid(format!(
+                        "Repeated {media} query key {key:?}"
+                    )));
+                }
+                "revision" | "quality" if key == "revision" || jpeg || mov => {
+                    return Err(ApiError::invalid(format!(
+                        "Repeated {media} query key {key:?}"
+                    )));
+                }
+                "audio" if mov => {
+                    return Err(ApiError::invalid("Repeated QuickTime query key audio"));
+                }
+                "from" if animated && from.is_none() => {
+                    from = Some(crate::video::frame_number(&value).map_err(ApiError::invalid)?);
+                }
+                "to" if animated && to.is_none() => {
+                    to = Some(crate::video::frame_number(&value).map_err(ApiError::invalid)?);
+                }
+                "loop" if animated && loops.is_none() => {
+                    loops = Some(crate::video::loop_count(&value).map_err(ApiError::invalid)?);
+                }
+                "frame" if animated => {
+                    return Err(ApiError::invalid(format!(
+                        "{media} exports use from and to instead of frame",
+                    )));
+                }
+                "board" | "scale" | "background" | "frame" => {
+                    return Err(ApiError::invalid(format!(
+                        "Repeated {media} query key {key:?}"
+                    )));
+                }
+                "revision" | "from" | "to" | "loop" if animated => {
+                    return Err(ApiError::invalid(format!(
+                        "Repeated {media} query key {key:?}"
+                    )));
+                }
+                _ => {
+                    return Err(ApiError::invalid(format!(
+                        "Unknown {media} query key {key:?}"
+                    )));
+                }
+            }
+        }
+    }
+    let require_revision =
+        || revision.ok_or_else(|| ApiError::invalid(format!("{media} export requires revision")));
+    let source = if let Some(format) = animation {
+        let render = match format {
+            AnimatedImage::Apng => AnimationRender::Apng(loops.unwrap_or(0)),
+            AnimatedImage::Gif => AnimationRender::Gif(
+                crate::video::gif_loop_count(loops.unwrap_or(0)).map_err(ApiError::invalid)?,
+            ),
+            AnimatedImage::SpriteSheet => AnimationRender::SpriteSheet {
+                columns,
+                padding: padding.unwrap_or(0),
+            },
+            AnimatedImage::Lottie => AnimationRender::Lottie(lottie_mode.unwrap_or_default()),
+            AnimatedImage::Mov => AnimationRender::Mov {
+                quality: quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY),
+                include_audio: include_audio.unwrap_or(true),
+            },
+        };
+        ImageSource::Animation {
+            render,
+            revision: require_revision()?,
+            from,
+            to,
+        }
+    } else {
+        ImageSource::Frame {
+            frame,
+            revision: if jpeg {
+                Some(require_revision()?)
+            } else {
+                revision
+            },
+            jpeg_quality: jpeg.then(|| quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY)),
+        }
+    };
+    Ok(ImageOptions {
+        board,
+        source,
+        scale: scale.unwrap_or(1),
+        background,
+    })
+}
+
+fn render_error(error: String) -> ApiError {
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error)
+}
+
+fn require_export_board(document: &Document, board: &str) -> ApiResult<()> {
+    if document
+        .artboards()
+        .iter()
+        .any(|candidate| candidate.id == board)
+    {
+        Ok(())
+    } else {
+        Err(ApiError::not_found(format!("unknown artboard {board:?}")))
+    }
+}
+
+fn export_filename(project_filename: &str, board: Option<&str>, extension: &str) -> String {
+    // ProjectInfo supplies an ASCII slug and Artboard validates optional IDs.
+    let stem = project_filename
+        .strip_suffix(".svg")
+        .expect("project SVG filename");
+    let available = MAX_FILENAME_BYTES - extension.len() - board.map_or(0, |id| 1 + id.len());
+    let stem = stem[..stem.len().min(available)].trim_end_matches('-');
+    match board {
+        Some(board) => format!("{stem}-{board}{extension}"),
+        None => format!("{stem}{extension}"),
+    }
+}
+
+fn attachment(media: &'static str, bytes: impl Into<Bytes>, filename: &str) -> ApiResult<Reply> {
+    let mut reply = response(StatusCode::OK, media, bytes);
+    let header = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
+        .map_err(ApiError::unavailable)?;
+    reply.headers_mut().insert(CONTENT_DISPOSITION, header);
+    Ok(reply)
+}
+
+fn project_route(path: &str) -> (Option<&str>, &str) {
+    if let Some(path) = path.strip_prefix("/projects/") {
+        let (id, endpoint) = path.split_once('/').unwrap_or((path, ""));
+        (Some(id), endpoint)
+    } else {
+        (None, path.trim_start_matches('/'))
+    }
+}
+
+fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
+    Some(match path {
+        "/" => (INDEX, HTML),
+        "/app.js" => (
+            include_bytes!("../studio/app.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/style.css" => (include_bytes!("../studio/style.css"), CSS),
+        "/icons.svg" => (include_bytes!("../studio/icons.svg"), SVG),
+        "/inter.woff2" => (include_bytes!("../studio/inter.woff2"), "font/woff2"),
+        "/mono.woff2" => (include_bytes!("../studio/mono.woff2"), "font/woff2"),
+        "/licenses" => (
+            include_bytes!("../studio/NOTICE"),
+            "text/plain; charset=utf-8",
+        ),
+        _ => return None,
+    })
+}
+
+fn response(status: StatusCode, media: &'static str, bytes: impl Into<Bytes>) -> Reply {
+    let mut reply = Response::new(Full::new(bytes.into()));
+    *reply.status_mut() = status;
+    let headers = reply.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(media));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert("content-security-policy", HeaderValue::from_static(
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    ));
+    reply
+}
+
+fn json_reply(status: StatusCode, value: impl serde::Serialize) -> Reply {
+    match serde_json::to_vec(&value) {
+        Ok(bytes) => response(status, JSON, bytes),
+        Err(_) => response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            JSON,
+            r#"{"error":"Could not encode Studio response"}"#,
+        ),
+    }
+}
+
+fn single_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let first = values
+        .next()
+        .map(HeaderValue::to_str)
+        .transpose()
+        .map_err(|_| ())?;
+    if values.next().is_some() {
+        return Err(());
+    }
+    Ok(first)
+}
+
+fn permitted(studio: &Studio, headers: &HeaderMap, mutates: bool) -> bool {
+    let Ok(Some(host)) = single_header(headers, HOST) else {
+        return false;
+    };
+    if host != studio.authority && host != studio.localhost {
+        return false;
+    }
+    match single_header(headers, ORIGIN) {
+        Ok(None) => !mutates,
+        Ok(Some(origin)) => origin.strip_prefix("http://") == Some(host),
+        Err(()) => false,
+    }
+}
+
+async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> ApiResult<Bytes> {
+    // Empty text and delimited files produce an empty paragraph or sheet.
+    let minimum = usize::from(!matches!(
+        action,
+        Post::ImportTxt | Post::ImportDelimited(_) | Post::ImportSheet(..)
+    ));
+    let (media, limit, error) = match action {
+        Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
+        Post::ImportSvg => (SVG, IMPORT_LIMIT, "Choose an SVG file of at most 4 MiB"),
+        Post::ImportTxt => (
+            TXT,
+            TXT_IMPORT_MAX_BYTES,
+            "Choose a UTF-8 TXT file of at most 1 MiB",
+        ),
+        Post::ImportDelimited(format) | Post::ImportSheet(format, ..) => (
+            if *format == Delimiter::Csv { CSV } else { TSV },
+            DELIMITED_IMPORT_MAX_BYTES,
+            "Choose a UTF-8 CSV or TSV file of at most 4 MiB",
+        ),
+        Post::ImportMesh(MeshInput::Obj) | Post::PlaceMesh(MeshInput::Obj, ..) => (
+            TXT,
+            OBJ_IMPORT_MAX_BYTES,
+            "Choose an OBJ file of at most 8 MiB",
+        ),
+        Post::ImportMesh(MeshInput::Glb) | Post::PlaceMesh(MeshInput::Glb, ..) => (
+            crate::sculpt_cli::GLB_MEDIA_TYPE,
+            MeshInput::Glb.maximum(),
+            "Choose a GLB file of at most 32 MiB",
+        ),
+        Post::ImportPptx => (
+            crate::docs_cli::PPTX_MEDIA_TYPE,
+            liris::PPTX_IMPORT_MAX_BYTES,
+            "Choose a PPTX file of at most 32 MiB",
+        ),
+        Post::ImportDocx => (
+            DOCX,
+            DOCX_IMPORT_MAX_BYTES,
+            "Choose a DOCX file of at most 16 MiB",
+        ),
+        Post::ImportXlsx => (
+            XLSX,
+            XLSX_IMPORT_MAX_BYTES,
+            "Choose an XLSX file of at most 16 MiB",
+        ),
+        Post::ImportOra => (
+            ORA,
+            ORA_MAX_BYTES,
+            "Choose an OpenRaster file of at most 32 MiB",
+        ),
+        Post::ImportRaster(RasterInput::Jpeg) | Post::PlaceRaster(RasterInput::Jpeg, ..) => (
+            JPEG,
+            JPEG_IMPORT_MAX_BYTES,
+            "Choose a valid JPEG upload within the input byte limit",
+        ),
+        Post::ImportRaster(RasterInput::Png)
+        | Post::PlaceRaster(RasterInput::Png, ..)
+        | Post::SetTexture(..) => (
+            PNG,
+            PNG_IMPORT_MAX_BYTES,
+            "Choose a valid PNG upload within the input byte limit",
+        ),
+        Post::ImportTimeline => (
+            crate::video::INTERCHANGE_MEDIA_TYPE,
+            liris::INTERCHANGE_MAX_BYTES,
+            "Choose a timeline ZIP package of at most 64 MiB",
+        ),
+        Post::ImportOtio => (
+            crate::video::INTERCHANGE_MEDIA_TYPE,
+            liris::OTIO_MAX_BYTES,
+            "Choose an OpenTimelineIO ZIP package of at most 64 MiB",
+        ),
+        Post::ImportMov | Post::PlaceMov(..) => (
+            crate::video::movie_import::MEDIA_TYPE,
+            liris::MOV_IMPORT_MAX_BYTES,
+            "Choose a QuickTime file of at most 32 MiB",
+        ),
+        Post::ImportMidi(..) | Post::MidiInfo(..) | Post::PlaceMidi(..) => (
+            midi_import::MIME,
+            liris::MIDI_IMPORT_MAX_BYTES,
+            "Choose a Standard MIDI file of at most 8 MiB",
+        ),
+        Post::ImportAudio(format) | Post::PlaceAudio(format, ..) => (
+            format.media_type(),
+            match format {
+                AudioFormat::Wav => WAV_IMPORT_MAX_BYTES,
+                AudioFormat::Aiff => liris::AIFF_IMPORT_MAX_BYTES,
+            },
+            match format {
+                AudioFormat::Wav => "Choose a valid WAV upload within the input byte limit",
+                AudioFormat::Aiff => "Choose a valid AIFF upload within the input byte limit",
+            },
+        ),
+        Post::PlaceSequence(..) => (
+            JSON,
+            crate::video::sequence::UPLOAD_MAX_BYTES,
+            "Expected PNG sequence JSON of at most 24 MiB",
+        ),
+        Post::PreviewOutline(..)
+        | Post::PreviewColors(..)
+        | Post::Prototype(..)
+        | Post::PreviewEdit(..)
+        | Post::Edit(..) => (JSON, EDIT_LIMIT, "Expected a JSON body of at most 32 MiB"),
+    };
+    let content_type = single_header(headers, CONTENT_TYPE)
+        .ok()
+        .flatten()
+        .map(|value| value.split(';').next().unwrap_or("").trim());
+    let length = single_header(headers, CONTENT_LENGTH)
+        .ok()
+        .flatten()
+        .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|length| (minimum..=limit).contains(length));
+    let Some(length) = length else {
+        return Err(ApiError::invalid(error));
+    };
+    if headers.contains_key(TRANSFER_ENCODING)
+        || !content_type.is_some_and(|value| value.eq_ignore_ascii_case(media))
+    {
+        return Err(ApiError::invalid(error));
+    }
+    let collected = timeout(IO_TIMEOUT, Limited::new(body, length).collect())
+        .await
+        .map_err(|_| ApiError::new(StatusCode::REQUEST_TIMEOUT, "Request body timed out"))?
+        .map_err(|_| ApiError::invalid("Request body was incomplete"))?;
+    let bytes = collected.to_bytes();
+    if bytes.len() != length {
+        return Err(ApiError::invalid("Request body was incomplete"));
+    }
+    Ok(bytes)
+}
+
+async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<Reply> {
+    let (parts, body) = request.into_parts();
+    let is_post = parts.method == Method::POST;
+    if !permitted(&studio, &parts.headers, is_post) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            format!("Open Studio at http://{}", studio.authority),
+        ));
+    }
+    let path = parts.uri.path();
+    if parts.uri.authority().is_some()
+        || parts.uri.scheme().is_some()
+        || !path.starts_with('/')
+        || path.starts_with("//")
+    {
+        return Err(ApiError::invalid("Invalid request target"));
+    }
+    match parts.method {
+        Method::GET => {
+            if let Some((bytes, media)) = asset(path) {
+                return Ok(response(StatusCode::OK, media, bytes));
+            }
+            let (project, endpoint) = project_route(path);
+            if matches!(endpoint, "texture-mask.png" | "texture-channel.png") {
+                let kind = if endpoint == "texture-mask.png" {
+                    TextureQueryKind::Mask
+                } else {
+                    TextureQueryKind::Channel
+                };
+                let request = parse_texture_query(parts.uri.query(), kind)?;
+                let slot = timeout(
+                    TEXTURE_READ_WAIT,
+                    Arc::clone(&studio.mesh_reads).acquire_owned(),
+                )
+                .await
+                .map_err(|_| ApiError::unavailable("Studio is serving another mesh. Try again."))?
+                .map_err(ApiError::unavailable)?;
+                let project = project.map(str::to_owned);
+                return blocking(move || studio.texture_scalar(project.as_deref(), request, slot))
+                    .await;
+            }
+            if let Some(output) = match endpoint {
+                "mesh.json" => Some(MeshOutput::Json),
+                "export.obj" => Some(MeshOutput::Obj),
+                "export.glb" => Some(MeshOutput::Glb),
+                _ => None,
+            } {
+                let revision = required_revision(parts.uri.query(), "Mesh read")?;
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.mesh_reads)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is serving another mesh. Try again.")
+                    })?;
+                return blocking(move || studio.mesh(project.as_deref(), revision, output, slot))
+                    .await;
+            }
+            if let Some(format) = match endpoint {
+                "slide.png" => Some(liris::SlideImageFormat::Png),
+                "slide.jpg" => Some(liris::SlideImageFormat::Jpeg),
+                _ => None,
+            } {
+                let options = parse_slide_render(parts.uri.query(), endpoint == "slide.png")?;
+                let format = if options.transparent {
+                    liris::SlideImageFormat::TransparentPng
+                } else {
+                    format
+                };
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.render_slide(project.as_deref(), options, format, slot)
+                })
+                .await;
+            }
+            if endpoint == "slides.pdf" {
+                let request = parse_slide_pdf(parts.uri.query())?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.export_slides_pdf(project.as_deref(), request, slot)
+                })
+                .await;
+            }
+            if endpoint == "slides.gif" {
+                let request = parse_slide_gif(parts.uri.query())?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.export_slides_gif(project.as_deref(), request, slot)
+                })
+                .await;
+            }
+            if endpoint == "slides.pptx" {
+                let (revision, visible) =
+                    parse_named_export(parts.uri.query(), "Slide export", "visible")?;
+                let visible = match visible.as_deref() {
+                    Some("true") => true,
+                    Some("false") => false,
+                    _ => {
+                        return Err(ApiError::invalid(
+                            "Slide export requires visible=true or false",
+                        ));
+                    }
+                };
+                let slot = Arc::clone(&studio.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another document. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.export_slides(project.as_deref(), revision, visible, slot)
+                })
+                .await;
+            }
+            if let Some(format) = match endpoint {
+                "colors.json" => Some(liris::ColorFormat::Dtcg),
+                "colors.css" => Some(liris::ColorFormat::Css),
+                _ => None,
+            } {
+                let (revision, collection) =
+                    parse_named_export(parts.uri.query(), "Color export", "collection")?;
+                let slot = Arc::clone(&studio.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another document. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.export_colors(
+                        project.as_deref(),
+                        revision,
+                        collection.as_deref(),
+                        format,
+                        slot,
+                    )
+                })
+                .await;
+            }
+            if endpoint == "prototype.html" {
+                let (revision, start) =
+                    parse_named_export(parts.uri.query(), "Prototype export", "start")?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.export_prototype_html(
+                        project.as_deref(),
+                        revision,
+                        start.as_deref(),
+                        slot,
+                    )
+                })
+                .await;
+            }
+            if let Some((format, operation)) = match endpoint {
+                "export.otio.zip" => Some((
+                    crate::video::InterchangeFormat::Otio,
+                    "OpenTimelineIO export",
+                )),
+                "export.fcpxml.zip" => {
+                    Some((crate::video::InterchangeFormat::Fcpxml, "FCPXML export"))
+                }
+                _ => None,
+            } {
+                let revision = required_revision(parts.uri.query(), operation)?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    studio.export_interchange(
+                        format,
+                        project.as_deref(),
+                        revision,
+                        slot,
+                        &cancelled,
+                    )
+                })
+                .await;
+            }
+            if endpoint == "export.ora" {
+                let revision = required_revision(parts.uri.query(), "OpenRaster export")?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another image. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    studio.export_ora(project.as_deref(), revision, slot, &cancelled)
+                })
+                .await;
+            }
+            if endpoint == "onion.png" {
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another PNG. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                let query = parts.uri.query().map(str::to_owned);
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    studio.export_onion(project.as_deref(), query.as_deref(), slot, &cancelled)
+                })
+                .await;
+            }
+            if endpoint == "sculpt.png" {
+                let (revision, options) = parse_sculpt_png_query(parts.uri.query())?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another PNG. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.sculpt_png(project.as_deref(), revision, &options, slot)
+                })
+                .await;
+            }
+            if matches!(
+                endpoint,
+                "export.png"
+                    | "export.apng"
+                    | "export.gif"
+                    | "export.jpg"
+                    | "export.mov"
+                    | "export.sprite-sheet.zip"
+                    | "export.lottie.json"
+            ) {
+                let animation = match endpoint {
+                    "export.apng" => Some(AnimatedImage::Apng),
+                    "export.gif" => Some(AnimatedImage::Gif),
+                    "export.mov" => Some(AnimatedImage::Mov),
+                    "export.sprite-sheet.zip" => Some(AnimatedImage::SpriteSheet),
+                    "export.lottie.json" => Some(AnimatedImage::Lottie),
+                    _ => None,
+                };
+                let options =
+                    parse_image_query(parts.uri.query(), animation, endpoint == "export.jpg")?;
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another PNG. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                let cancelled = animation.map(|_| Arc::new(AtomicBool::new(false)));
+                // Dropping the HTTP handler does not stop a running blocking
+                // task. Signal the renderer to stop at its next frame boundary.
+                let _cancel_on_drop = cancelled
+                    .as_ref()
+                    .map(|flag| CancelOnDrop(Arc::clone(flag)));
+                return blocking(move || {
+                    studio.export_image(project.as_deref(), options, slot, cancelled.as_deref())
+                })
+                .await;
+            }
+            if let Some(format) = match endpoint {
+                "export.mid" => Some(BeatExport::Midi),
+                "stems.zip" => Some(BeatExport::Stems),
+                _ => None,
+            } {
+                let query = parse_beat_query(parts.uri.query())?;
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.wav_bounces)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable(
+                            "Studio is rendering another audio export. Try again.",
+                        )
+                    })?;
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    studio.export_beat(project.as_deref(), format, query, slot, &cancelled)
+                })
+                .await;
+            }
+            if matches!(endpoint, "bounce.wav" | "bounce.aiff" | "video.wav") {
+                let operation = if endpoint == "video.wav" {
+                    WavOperation::Video
+                } else {
+                    WavOperation::Bounce
+                };
+                let format = if endpoint == "bounce.aiff" {
+                    AudioFormat::Aiff
+                } else {
+                    AudioFormat::Wav
+                };
+                let options = parse_audio_query(parts.uri.query(), operation, format)?;
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.wav_bounces)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is bouncing another mix. Try again.")
+                    })?;
+                let bounce = AudioBounce {
+                    format,
+                    range: if operation == WavOperation::Video {
+                        BounceRange::Frames {
+                            from: options.start,
+                            to: options.end,
+                        }
+                    } else {
+                        BounceRange::Samples {
+                            start: options.start,
+                            end: options.end,
+                        }
+                    },
+                    revision: options.revision,
+                    depth: options.depth,
+                };
+                return blocking(move || studio.bounce_audio(project.as_deref(), bounce, slot))
+                    .await;
+            }
+            if let Some(name) = endpoint.strip_prefix("assets/") {
+                let (hash, media) = asset_request(name)?;
+                let hash = hash.to_owned();
+                let project = project.map(str::to_owned);
+                let slot = timeout(IO_TIMEOUT, Arc::clone(&studio.asset_reads).acquire_owned())
+                    .await
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is serving other assets. Try again.")
+                    })?
+                    .map_err(ApiError::unavailable)?;
+                return blocking(move || studio.asset(project.as_deref(), &hash, media, slot))
+                    .await;
+            }
+            if let Some(suffix) = endpoint.strip_prefix("merge.")
+                && matches!(suffix, "json" | "docx" | "txt" | "md")
+            {
+                let format = (suffix != "json")
+                    .then(|| MergeFormat::parse(suffix))
+                    .transpose()
+                    .map_err(ApiError::invalid)?;
+                let request = merge_query(parts.uri.query(), format)?;
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another document. Try again.")
+                    })?;
+                return blocking(move || studio.merge_document(project.as_deref(), request, slot))
+                    .await;
+            }
+            if matches!(endpoint, "export.csv" | "export.tsv") {
+                let format = if endpoint == "export.csv" {
+                    Delimiter::Csv
+                } else {
+                    Delimiter::Tsv
+                };
+                let (revision, sheet) = delimited_query(parts.uri.query())?;
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another document. Try again.")
+                    })?;
+                return blocking(move || {
+                    studio.export_delimited(
+                        project.as_deref(),
+                        format,
+                        revision,
+                        sheet.as_deref(),
+                        slot,
+                    )
+                })
+                .await;
+            }
+            let docx_slot = if matches!(endpoint, "export.docx" | "export.xlsx") {
+                Some(
+                    Arc::clone(&studio.docs_exports)
+                        .try_acquire_owned()
+                        .map_err(|_| {
+                            ApiError::unavailable(
+                                "Studio is exporting another document. Try again.",
+                            )
+                        })?,
+                )
+            } else {
+                None
+            };
+            let path = path.to_owned();
+            let query = parts.uri.query().map(str::to_owned);
+            let if_none_match = single_header(&parts.headers, IF_NONE_MATCH)
+                .ok()
+                .flatten()
+                .map(str::to_owned);
+            blocking(move || {
+                studio.get(&path, query.as_deref(), if_none_match.as_deref(), docx_slot)
+            })
+            .await
+        }
+        Method::POST => {
+            let action = Post::from_path(path, parts.uri.query())?;
+            let filename =
+                single_header(&parts.headers, HeaderName::from_static("x-liris-filename"))
+                    .map_err(|_| ApiError::invalid("Invalid filename header"))?
+                    .unwrap_or_default()
+                    .to_owned();
+            let upload = Arc::clone(&studio.uploads)
+                .try_acquire_owned()
+                .map_err(|_| ApiError::unavailable("Studio is handling other edits. Try again."))?;
+            let body = bounded_body(&action, &parts.headers, body).await?;
+            blocking(move || {
+                let _upload = upload;
+                studio.post(action, body, &filename)
+            })
+            .await
+        }
+        _ => Err(ApiError::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Use GET or POST",
+        )),
+    }
+}
+
+async fn blocking(
+    operation: impl FnOnce() -> ApiResult<Reply> + Send + 'static,
+) -> ApiResult<Reply> {
+    spawn_blocking(operation)
+        .await
+        .map_err(ApiError::unavailable)?
+}
+
+async fn serve(mut studio: Studio, port: u16) -> io::Result<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let port = listener.local_addr()?.port();
+    studio.authority = format!("127.0.0.1:{port}");
+    studio.localhost = format!("localhost:{port}");
+    {
+        let mut stdout = io::stdout().lock();
+        writeln!(
+            stdout,
+            "{}",
+            json!({
+                "url":format!("http://{}/", studio.authority),
+                "project":studio.project.to_string_lossy(),
+                "library":studio.library.path().to_string_lossy()
+            })
+        )?;
+        stdout.flush()?;
+    }
+    let studio = Arc::new(studio);
+    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    loop {
+        let permit = Arc::clone(&connections)
+            .acquire_owned()
+            .await
+            .map_err(io::Error::other)?;
+        let (stream, _) = listener.accept().await?;
+        let studio = Arc::clone(&studio);
+        tokio::spawn(async move {
+            let service = service_fn(move |request| {
+                let studio = Arc::clone(&studio);
+                async move {
+                    let reply = dispatch(studio, request)
+                        .await
+                        .unwrap_or_else(ApiError::into_reply);
+                    Ok::<_, Infallible>(reply)
+                }
+            });
+            let _ = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(IO_TIMEOUT)
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+            drop(permit);
+        });
+    }
+}

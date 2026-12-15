@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-__LIRIS_HASH__'; base-uri 'none'; form-action 'none'">
+<title>Prototype player</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;font:15px/1.45 system-ui,sans-serif;background:#141621;color:#f0eff8}
+body{margin:0;height:100vh;height:100dvh;min-height:180px;display:grid;grid-template-rows:auto minmax(120px,1fr) auto}
+header,footer{padding:12px clamp(12px,3vw,28px);background:#1b1d29}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:1px solid #34364c}
+h1,p{margin:0}
+h1{font-size:clamp(16px,3vw,22px);font-weight:650;overflow-wrap:anywhere}
+.controls{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+button{font:inherit;color:inherit}
+.controls button{border:1px solid #565675;background:#292b3b;border-radius:7px;padding:6px 11px;min-height:34px;cursor:pointer}
+.controls label{display:flex;align-items:center;gap:5px;color:#ccc9de}
+.controls input{accent-color:#b6a0ff}
+button:disabled{opacity:.48;cursor:default}
+button:focus-visible,input:focus-visible{outline:2px solid #c3b1ff;outline-offset:2px}
+main{min-width:0;min-height:0;display:grid;place-items:center;overflow:hidden;padding:8px}
+#sheet{position:relative;background:#fff;border-radius:3px;overflow:hidden;box-shadow:0 0 0 1px #3e4055,0 9px 32px #080913a0}
+#sheet[hidden]{display:none}
+#art,#hotspots{position:absolute;inset:0;width:100%;height:100%}
+.hotspot{position:absolute;border:1px solid #6744c9;background:#9271ff34;padding:0;border-radius:0;cursor:pointer}
+.hotspot:disabled{opacity:.35}
+#hotspots:not(.show) .hotspot{border-color:transparent;background:transparent}
+#hotspots .hotspot:is(:hover,:focus-visible):enabled{outline:2px solid #8158f3;outline-offset:-2px;background:#9271ff48}
+footer{border-top:1px solid #34364c;color:#c7c4d9;font-size:13px}
+@media(max-height:430px){header,footer{padding-block:6px}}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="screen" tabindex="-1">Prototype</h1>
+  <div class="controls" aria-label="Preview controls">
+    <label><input id="show" type="checkbox" checked> Hotspots</label>
+    <button id="back" type="button" disabled>Back</button>
+    <button id="restart" type="button">Restart</button>
+  </div>
+</header>
+<main id="stage">
+  <div id="sheet" hidden>
+    <img id="art" alt="">
+    <div id="hotspots" class="show" role="group" aria-label="Artboard hotspots"></div>
+  </div>
+</main>
+<footer><p id="status" role="status">Loading prototype…</p></footer>
+<script id="prototype-data" type="application/json">__LIRIS_DATA__</script>
+<script>
+(() => {
+  'use strict'
+  const get = id => document.getElementById(id)
+  const stage = get('stage'), sheet = get('sheet'), art = get('art'), hotspots = get('hotspots')
+  const screen = get('screen'), status = get('status'), back = get('back')
+  let data
+  try { data = JSON.parse(get('prototype-data').textContent) }
+  catch { status.textContent = 'Could not read this prototype file.'; return }
+  if (!Array.isArray(data?.boards)) { status.textContent = 'This file contains no artboards.'; return }
+  const boards = new Map(data.boards.filter(board =>
+    typeof board?.id === 'string' && typeof board.name === 'string' &&
+    Number.isFinite(board.width) && board.width > 0 && Number.isFinite(board.height) && board.height > 0 &&
+    typeof board.image === 'string' && board.image.startsWith('data:image/png;base64,') &&
+    Array.isArray(board.hotspots)).map(board => [board.id, board]))
+  if (!boards.has(data.start)) { status.textContent = 'The starting artboard is missing.'; return }
+
+  const history = []
+  let current
+  function fit() {
+    if (!current) return
+    const style = getComputedStyle(stage)
+    const width = stage.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    const height = stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+    const scale = Math.min(width / current.width, height / current.height)
+    if (scale <= 0) return
+    sheet.style.width = current.width * scale + 'px'
+    sheet.style.height = current.height * scale + 'px'
+  }
+
+  function showBoard(id, focus = true) {
+    const board = boards.get(id)
+    if (!board) return
+    if (board !== current) art.src = board.image
+    current = board
+    screen.textContent = board.name
+    document.title = board.name + ' · Prototype'
+    art.alt = 'Artwork for ' + board.name
+    back.disabled = history.length === 0
+    hotspots.replaceChildren()
+    let count = 0, unavailableBack = false
+    for (const hit of board.hotspots) {
+      if (typeof hit?.id !== 'string' || ![hit.x,hit.y,hit.width,hit.height].every(Number.isFinite) ||
+        hit.width <= 0 || hit.height <= 0) continue
+      const isBack = hit.action === 'back', target = hit.action === 'navigate' && boards.get(hit.target)
+      if (!isBack && !target) continue
+      const action = isBack ? 'Go back' : 'Go to ' + target.name
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'hotspot'
+      button.dataset.hotspot = hit.id
+      button.title = action
+      button.setAttribute('aria-label', action + ' (' + hit.id + ')')
+      button.disabled = isBack && !history.length
+      if (button.disabled) {
+        unavailableBack = true
+        button.title = 'Back needs a previous artboard'
+      } else count++
+      Object.assign(button.style, {
+        left: 100 * hit.x / board.width + '%', top: 100 * hit.y / board.height + '%',
+        width: 100 * hit.width / board.width + '%', height: 100 * hit.height / board.height + '%',
+      })
+      button.addEventListener('click', () => {
+        if (isBack) goBack()
+        else {
+          history.push(current.id)
+          showBoard(target.id)
+        }
+      })
+      hotspots.append(button)
+    }
+    status.textContent = count ? count + ' clickable ' + (count === 1 ? 'area' : 'areas')
+      : unavailableBack ? 'Back is available after visiting another artboard.' : 'No clickable areas on this artboard.'
+    sheet.hidden = false
+    fit()
+    if (focus) screen.focus({preventScroll: true})
+  }
+
+  function goBack() {
+    if (history.length) showBoard(history.pop())
+  }
+  back.addEventListener('click', goBack)
+  get('restart').addEventListener('click', () => {
+    history.length = 0
+    showBoard(data.start)
+  })
+  get('show').addEventListener('input', event => hotspots.classList.toggle('show', event.target.checked))
+  art.addEventListener('error', () => { status.textContent = 'Could not open this artboard image.' })
+  new ResizeObserver(fit).observe(stage)
+  showBoard(data.start, false)
+})()
+</script>
+</body>
+</html>

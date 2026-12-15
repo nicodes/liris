@@ -1,0 +1,4 @@
+/.artifacts/
+/dist/
+/target/
+*.liris-lock

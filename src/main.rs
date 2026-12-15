@@ -1,0 +1,3951 @@
+mod arrange_cli;
+mod audio_cli;
+mod canvas;
+mod docs_cli;
+mod jpeg_cli;
+mod photo;
+mod sculpt_cli;
+mod studio;
+mod typography_cli;
+mod video;
+
+use audio_cli as audio;
+use audio_cli::beat_export::Format as BeatExport;
+
+use liris::{
+    ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
+    AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, AnimationOptions, BLEND_MODES, DOCX_IMPORT_MAX_BYTES,
+    Document, EditBatch, MAX_DISPLAY_NAME_BYTES, MAX_FILE_BYTES, OBJ_IMPORT_MAX_BYTES,
+    ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE,
+    PNG_MAX_SURFACE_BYTES, ProjectEdit, ProjectFile, SCULPT_PNG_MAX_DIMENSION,
+    SCULPT_PNG_MAX_PIXELS, Snapshot, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES,
+};
+use serde_json::{Value, json};
+use std::{
+    env,
+    fs::File,
+    io::{self, Read, Write},
+    path::Path,
+    process::ExitCode,
+};
+
+type Result<T> = std::result::Result<T, String>;
+
+const WORKSPACES: &[(&str, &str, &str)] = &[
+    (
+        "canvas",
+        "partial",
+        "Graphic design, UI design, layout, and typography",
+    ),
+    ("draw", "partial", "Illustration and 2D animation"),
+    (
+        "photo",
+        "partial",
+        "Photo editing, RAW development, and retouching",
+    ),
+    ("video", "partial", "Video editing, compositing, and VFX"),
+    (
+        "audio",
+        "partial",
+        "Audio editing, music production, and mixing",
+    ),
+    (
+        "sculpt",
+        "partial",
+        "3D modeling and materials, CAD, and fabrication",
+    ),
+    (
+        "docs",
+        "partial",
+        "Documents, spreadsheets, presentations, and PDF",
+    ),
+];
+
+const DRAW_VERBS: &[&str] = &[
+    "new",
+    "import",
+    "create",
+    "select",
+    "selection",
+    "inspect",
+    "bounds",
+    "move",
+    "points",
+    "move-point",
+    "set",
+    "duplicate",
+    "delete",
+    "reorder",
+    "group",
+    "ungroup",
+    "transform",
+    "clip",
+    "unclip",
+    "combine",
+    "add-text",
+    "text-on-path",
+    "set-text",
+    "outline-text",
+    "align",
+    "distribute",
+    "set-timeline",
+    "set-onion",
+    "set-keep-area",
+    "onion",
+    "set-key",
+    "set-span",
+    "clear-span",
+    "move-span",
+    "split-layer",
+    "remove-key",
+    "add-hint",
+    "move-hint",
+    "remove-hint",
+    "clear-hints",
+    "set-motion-path",
+    "clear-motion-path",
+    "sample",
+    "apply",
+    "undo",
+    "redo",
+    "export",
+    "render",
+    "describe",
+    "help",
+];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Workspace {
+    Draw,
+    Canvas,
+    Photo,
+    Video,
+    Audio,
+    Docs,
+    Sculpt,
+}
+
+impl Workspace {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Draw => "draw",
+            Self::Canvas => "canvas",
+            Self::Photo => "photo",
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::Docs => "docs",
+            Self::Sculpt => "sculpt",
+        }
+    }
+
+    fn verbs(self) -> &'static [&'static str] {
+        match self {
+            Self::Draw => DRAW_VERBS,
+            Self::Canvas => canvas::VERBS,
+            Self::Photo => photo::VERBS,
+            Self::Video => video::VERBS,
+            Self::Audio => audio::VERBS,
+            Self::Docs => docs_cli::VERBS,
+            Self::Sculpt => sculpt_cli::VERBS,
+        }
+    }
+
+    fn supports_timeline(self) -> bool {
+        matches!(self, Self::Draw | Self::Video)
+    }
+
+    fn unknown_verb(self, verb: &str) -> String {
+        let name = self.name();
+        let title = match self {
+            Self::Draw => "Draw",
+            Self::Canvas => "Canvas",
+            Self::Photo => "Photo",
+            Self::Video => "Video",
+            Self::Audio => "Audio",
+            Self::Docs => "Docs",
+            Self::Sculpt => "Sculpt",
+        };
+        format!("Unknown {title} verb {verb}. Run liris {name} help")
+    }
+}
+
+const BOOLEAN_MODES: &[&str] = &[
+    "union",
+    "intersect",
+    "exclude",
+    "subtract",
+    "reverse-subtract",
+];
+
+const BATCH_EXAMPLE: &str = r##"[{"op":"create","kind":"path","id":"mark","x":4,"y":6,"width":12,"height":10,"d":"M 0 0 L 12 0 Q 10 8 0 10 Z","fill":"none","stroke":"#aa2244","stroke_width":2},{"op":"set","id":"mark","stroke":"#003344","stroke_width":3},{"op":"move_point","id":"mark","segment":1,"point":0,"x":5,"y":6}]"##;
+
+fn argument(name: &str, kind: &str, required: bool) -> Value {
+    json!({"name": name, "type": kind, "required": required})
+}
+
+fn option(name: &str, kind: &str, required: bool) -> Value {
+    argument(&format!("--{name}"), kind, required)
+}
+
+fn gradient_help() -> Value {
+    json!({
+        "linear":{"kind":"linear","x1":0,"y1":0,"x2":1,"y2":0,
+            "stops":[{"offset":0,"color":"#012345"},{"offset":1,"color":"#ffffff","opacity":0.75}]},
+        "radial":{"kind":"radial","cx":0.5,"cy":0.5,"r":0.5,"fx":0.5,"fy":0.5,
+            "stops":[{"offset":0,"color":"#ffffff"},{"offset":1,"color":"#012345"}]},
+        "units":{"values":["objectBoundingBox","userSpaceOnUse"],"default":"objectBoundingBox"},
+        "spread":{"values":["pad","repeat","reflect"],"default":"pad"},
+        "transform":{"type":"svg-matrix","length":6},
+        "radial_focal_point":"Omitted fx and fy default to cx and cy.",
+        "stops":{"minimum_count":2,"maximum_count":liris::MAX_GRADIENT_STOPS,"offset_interval":[0,1],
+            "order":"nondecreasing with equal offsets allowed","color":"#RGB or #RRGGBB",
+            "opacity_interval":[0,1],"default_opacity":1},
+    })
+}
+
+fn stroke_style_help() -> Value {
+    json!({
+        "example":{"cap":"round","join":"bevel","miter_limit":4,"dashes":[5,3],"dash_offset":-2},
+        "cap":{"values":["butt","round","square"],"default":"butt"},
+        "join":{"values":["miter","round","bevel"],"default":"miter"},
+        "miter_limit":{"type":"number","minimum":1,"default":4},
+        "dashes":{"type":"array","items":{"type":"number","minimum":0},"default":[],
+            "maximum_normalized_count":liris::MAX_STROKE_DASHES,"normalization":"Repeat an odd list once. A nonempty list must contain a positive entry."},
+        "dash_offset":{"type":"number","default":0},
+    })
+}
+
+fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if !workspace.verbs().contains(&verb) {
+        return Err(workspace.unknown_verb(verb));
+    }
+    let namespace = workspace.name();
+    let paragraph = || argument("id", "paragraph-id", true);
+    let style =
+        || json!({"name":"--style","type":"enum","values":docs_cli::STYLES,"required":false});
+    let layer = || argument("id", "layer-id", true);
+    let board = || argument("id", "board-id", true);
+    let group = || argument("group_id", "group-id", true);
+    let clip = || argument("id", "clip-id", true);
+    let sample = |name, required| option(name, "sample-frame", required);
+    let frame = |required| option("frame", "zero-based-frame", required);
+    let x = || option("x", "number", true);
+    let y = || option("y", "number", true);
+    let appearance = || {
+        vec![
+            option("fill", "paint", false),
+            option("gradient", "gradient-json-object", false),
+            json!({"name":"--fill-rule","type":"enum","values":["nonzero","evenodd"],"required":false}),
+            option("stroke", "paint", false),
+            option("stroke-width", "positive-number", false),
+            option("stroke-style", "stroke-style-json-object", false),
+            option("opacity", "unit-interval", false),
+            option("visible", "boolean", false),
+            option("locked", "boolean", false),
+        ]
+    };
+    let dimension = |name: &str, required| json!({"name":format!("--{name}"),"type":"number","required":required,"minimum":1,"maximum":u32::MAX});
+    let board_options = |required| {
+        vec![
+            option("name", "string", required),
+            option("x", "number", required),
+            option("y", "number", required),
+            dimension("width", required),
+            dimension("height", required),
+        ]
+    };
+    let path_data = || json!({"name":"--d", "type":"svg-path-data", "required":false, "allowed_for":{"kind":"path"}});
+    let (arguments, mut options, syntax, example) = match verb {
+        "import" | "place" if workspace == Workspace::Sculpt => (
+            vec![argument("source", "obj-glb-file-or-stdin", true)],
+            vec![],
+            "SOURCE.obj|SOURCE.glb|-",
+            "scene.json fold.obj".into(),
+        ),
+        "create-texture" | "paint-texture" => {
+            let mut options = vec![option("material","exact-material-name",true),option("tile","udim-integer",true)];
+            if verb == "create-texture" {
+                options.extend([
+                    json!({"name":"--width","type":"integer","minimum":1,"maximum":liris::SCULPT_TEXTURE_MAX_DIMENSION,"required":true}),
+                    json!({"name":"--height","type":"integer","minimum":1,"maximum":liris::SCULPT_TEXTURE_MAX_DIMENSION,"required":true}),
+                    json!({"name":"--background","type":"transparent-or-hex-rgb","default":"transparent","required":false}),
+                ]);
+                (vec![], options, "--material NAME --tile UDIM --width W --height H [--background #RRGGBB|transparent]",
+                    "scene.json --material Stone --tile 1001 --width 64 --height 64".into())
+            } else {
+                options.extend(photo::stamp_options(verb));
+                options.push(option("layer","texture-layer-id",false));
+                (vec![], options, "--material NAME --tile UDIM --points JSON [--layer ID] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--color #RRGGBB] [--mode normal|erase] [--pressure none|size|opacity|both]",
+                    "scene.json --material Stone --tile 1001 --points '[[12.5,20.5]]' --size 8".into())
+            }
+        }
+        "add-texture-layer" | "set-texture-layer" | "duplicate-texture-layer" | "remove-texture-layer" | "flatten-texture" => {
+            let mut options = vec![option("material","exact-material-name",true),option("tile","udim-integer",true)];
+            if verb != "flatten-texture" { options.push(option("layer","texture-layer-id",true)); }
+            let syntax = match verb {
+                "add-texture-layer" => {
+                    options.extend([option("name","string",false),option("background","transparent-or-hex-rgb",false)]);
+                    "--material NAME --tile UDIM --layer ID [--name NAME] [--background COLOR]"
+                }
+                "set-texture-layer" => {
+                    options.extend([option("name","string",false),option("visible","true|false",false),option("opacity","number-0-through-1",false),option("blend","normal|multiply|screen|add",false),option("index","zero-based-final-index",false)]);
+                    "--material NAME --tile UDIM --layer ID [--name NAME] [--visible BOOL] [--opacity N] [--blend MODE] [--index N]"
+                }
+                "duplicate-texture-layer" => {
+                    options.extend([option("new-layer","new-texture-layer-id",true),option("name","string",false)]);
+                    "--material NAME --tile UDIM --layer ID --new-layer NEW_ID [--name NAME]"
+                }
+                "remove-texture-layer" => "--material NAME --tile UDIM --layer ID",
+                _ => "--material NAME --tile UDIM",
+            };
+            let example = match verb {
+                "set-texture-layer" => " --layer ink --opacity 0.5",
+                "duplicate-texture-layer" => " --layer ink --new-layer copy",
+                "flatten-texture" => "",
+                _ => " --layer ink",
+            };
+            (vec![], options, syntax, format!("scene.json --material Stone --tile 1001{example}"))
+        }
+        "fill-texture-channel" | "paint-texture-channel" | "remove-texture-channel" | "export-texture-channel" => {
+            let export=verb=="export-texture-channel";
+            let mut options=vec![option("material","exact-material-name",true),option("tile","udim-integer",true),option("layer","texture-layer-id",!export),option("channel","roughness|metallic",true)];
+            let (syntax, example)=match verb {
+                "fill-texture-channel" => {
+                    options.push(option("value","number-0-through-1",true));
+                    ("--material NAME --tile UDIM --layer ID --channel NAME --value N"," --layer base --value 0.3")
+                }
+                "paint-texture-channel" => {
+                    options.extend(photo::stamp_options(verb));
+                    options.push(json!({"name":"--value","type":"number-0-through-1","required_unless":"--mode erase"}));
+                    ("--material NAME --tile UDIM --layer ID --channel NAME --points JSON [--value N] [--mode normal|erase] [BRUSH_OPTIONS]"," --layer base --points '[[4.5,4.5]]' --value 0.5")
+                }
+                "export-texture-channel" => ("OUTPUT.png|- --material NAME --tile UDIM --channel NAME [--layer ID]",""),
+                _ => ("--material NAME --tile UDIM --layer ID --channel NAME"," --layer base"),
+            };
+            let (args, output) = if export {(vec![argument("output","png-file-or-stdout",true)]," roughness.png")} else {(vec![],"")};
+            (args, options, syntax,format!("scene.json{output} --material Stone --tile 1001 --channel roughness{example}"))
+        }
+        "add-texture-mask" | "set-texture-mask" | "paint-texture-mask" | "invert-texture-mask"
+        | "clear-texture-mask" | "remove-texture-mask" | "export-texture-mask" => {
+            let mut options = vec![option("material","exact-material-name",true),option("tile","udim-integer",true),option("layer","texture-layer-id",true)];
+            let mut args = vec![];
+            let syntax = match verb {
+                "add-texture-mask" | "set-texture-mask" => {
+                    options.push(option("background","black|white",verb == "add-texture-mask"));
+                    if verb == "set-texture-mask" { options.push(option("enabled","true|false",false)); }
+                    if verb == "add-texture-mask" { "--material NAME --tile UDIM --layer ID --background black|white" }
+                    else { "--material NAME --tile UDIM --layer ID [--background black|white] [--enabled BOOL]" }
+                }
+                "paint-texture-mask" => {
+                    options.extend(photo::stamp_options(verb));
+                    options.push(option("value","number-0-through-1",false));
+                    "--material NAME --tile UDIM --layer ID --points JSON [--value N] [--mode normal|erase] [--size N] [--opacity N] [--flow N] [--spacing N] [--hardness N] [--pressure MODE]"
+                }
+                "export-texture-mask" => {
+                    args.push(argument("output","png-file-or-stdout",true));
+                    "OUTPUT.png|- --material NAME --tile UDIM --layer ID"
+                }
+                _ => "--material NAME --tile UDIM --layer ID",
+            };
+            let (prefix, suffix) = match verb {
+                "add-texture-mask" | "set-texture-mask" => (""," --background white"),
+                "paint-texture-mask" => (""," --points '[[4.5,4.5]]' --value 0.5"),
+                "export-texture-mask" => (" mask.png",""),
+                _ => ("",""),
+            };
+            (args,options,syntax,format!("scene.json{prefix} --material Stone --tile 1001 --layer base{suffix}"))
+        }
+        "set-texture" | "remove-texture" | "export-texture" => {
+            let (arguments, syntax, example) = match verb {
+                "set-texture" => (
+                    vec![argument("source", "png-file-or-stdin", true)],
+                    "PNG|- --material NAME --tile UDIM",
+                    "scene.json color.png --material Stone --tile 1001",
+                ),
+                "export-texture" => (
+                    vec![argument("output", "png-file-or-stdout", true)],
+                    "PNG|- --material NAME --tile UDIM",
+                    "scene.json color-copy.png --material Stone --tile 1001",
+                ),
+                _ => (
+                    vec![],
+                    sculpt_cli::TEXTURE_SLOT,
+                    "scene.json --material Stone --tile 1001",
+                ),
+            };
+            (
+                arguments,
+                vec![
+                    option("material", "exact-material-name", true),
+                    option("tile", "udim-integer", true),
+                ],
+                syntax,
+                example.into(),
+            )
+        }
+        "inspect" | "mesh" | "remove-mesh" if workspace == Workspace::Sculpt => {
+            (vec![], vec![], "", "scene.json".into())
+        }
+        "set-mesh" => (
+            vec![],
+            sculpt_cli::TRANSFORM_OPTIONS
+                .iter()
+                .map(|(name, _)| {
+                    option(
+                        name,
+                        if *name == "scale" {
+                            "positive-number"
+                        } else {
+                            "number"
+                        },
+                        false,
+                    )
+                })
+                .collect(),
+            "[--x X] [--y Y] [--z Z] [--scale S] [--rotate-x RX] [--rotate-y RY] [--rotate-z RZ]",
+            "scene.json --x 3 --scale 2 --rotate-z 90".into(),
+        ),
+        "export" if workspace == Workspace::Sculpt => (
+            vec![argument("output", "obj-glb-file-or-stdout", true)],
+            vec![option("format","glb|obj",false),option("if-revision","nonnegative-integer",false)],
+            "OUTPUT.obj|OUTPUT.glb|- [--format glb|obj]",
+            "scene.json evaluated.obj".into(),
+        ),
+        "new" if workspace == Workspace::Docs => (vec![], vec![], "", "story.json".into()),
+        "import" if workspace == Workspace::Docs => (
+            vec![argument("source", "txt-docx-csv-tsv-xlsx-pptx-file-or-stdin", true)],
+            vec![json!({"name":"--format","type":"enum","values":docs_cli::IMPORT_FORMATS,"required":false})],
+            "SOURCE|- [--format txt|docx|csv|tsv|xlsx|pptx]",
+            "story.json draft.txt".into(),
+        ),
+        "inspect" if workspace == Workspace::Docs => (
+            vec![argument("id", "paragraph-id", false)],
+            vec![],
+            "[ID]",
+            "story.json p-1".into(),
+        ),
+        "add-sheet" | "rename-sheet" => (
+            vec![argument("id", "sheet-id", true)],
+            vec![option("name", "sheet-name", verb == "rename-sheet")],
+            if verb == "rename-sheet" { "ID --name NAME" } else { "ID [--name NAME]" },
+            "story.json budget --name 'Trip budget'".into(),
+        ),
+        "import-sheet" => (
+            vec![argument("id","new-sheet-id",true), argument("source","csv-tsv-file-or-stdin",true)],
+            vec![
+                json!({"name":"--format","type":"enum","values":["csv","tsv"],"required":false,"required_for_stdin":true}),
+                option("name","sheet-name",false),
+                json!({"name":"--as-text","type":"flag","required":false,"default":false}),
+            ],
+            "ID FILE|- [--format csv|tsv] [--name NAME] [--as-text]",
+            "story.json contacts contacts.csv --name Contacts --as-text".into(),
+        ),
+        "remove-sheet" => (
+            vec![argument("id", "sheet-id", true)],
+            vec![],
+            "ID",
+            "story.json budget".into(),
+        ),
+        "set-cell" => (
+            vec![argument("sheet", "sheet-id", true), argument("cell", "cell-address", true)],
+            vec![option("input", "cell-input-string", true)],
+            "SHEET CELL --input TEXT",
+            "story.json budget D2 --input '=B2*C2'".into(),
+        ),
+        "set-range" => (
+            vec![argument("sheet", "sheet-id", true), argument("start", "cell-address", true)],
+            vec![option("values", "cell-rows-json-or-stdin", true)],
+            "SHEET START --values JSON|-",
+            "story.json budget A1 --values '[[\"Item\",\"Qty\"],[\"Pass\",3]]'".into(),
+        ),
+        "format-range" => (
+            vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
+            docs_cli::SHEET_FORMAT_FLAGS.iter().map(|(name, typ)| option(name, typ, false)).collect(),
+            "SHEET RANGE [--bold BOOL] [--italic BOOL] [--underline BOOL] [--strike BOOL] [--color COLOR] [--fill COLOR] [--align ALIGN] [--number-format FORMAT] [--decimals N] [--clear true]",
+            "story.json budget B2:B4 --number-format currency --bold true".into(),
+        ),
+        "clear-range" | "read-range" => (
+            vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
+            vec![],
+            "SHEET RANGE",
+            "story.json budget A1:D4".into(),
+        ),
+        "preview-merge" => (
+            vec![],
+            vec![option("sheet", "sheet-id", true),
+                 json!({"name":"--record","type":"one-based-record","required":false,"default":1})],
+            "--sheet ID [--record N]",
+            "template.json --sheet contacts --record 2".into(),
+        ),
+        "merge" => (
+            vec![argument("output", "docx-txt-md-file-or-stdout", true)],
+            vec![
+                option("sheet", "sheet-id", true),
+                json!({"name":"--format","type":"enum","values":docs_cli::MERGE_FORMATS,"required":false,"required_for_stdout":true}),
+                option("from", "one-based-record", false),
+                option("to", "one-based-record", false),
+            ],
+            "OUTPUT|- --sheet ID [--format docx|txt|md] [--from N] [--to N]",
+            "template.json letters.docx --sheet contacts --from 2 --to 5".into(),
+        ),
+        "add-paragraph" => (
+            vec![argument("id", "new-paragraph-id", true)],
+            vec![
+                option("text", "paragraph-text", true),
+                style(),
+                option("after", "paragraph-id", false),
+                option("runs", "inline-runs-json-array", false),
+            ],
+            "ID --text TEXT [--style STYLE] [--after OTHER_ID] [--runs JSON]",
+            "story.json title --text 'Morning light' --style heading-1".into(),
+        ),
+        "set-paragraph" => (
+            vec![paragraph()],
+            vec![
+                option("text", "paragraph-text", false),
+                style(),
+                option("runs", "inline-runs-json-array", false),
+            ],
+            "ID [--text TEXT] [--style STYLE] [--runs JSON]",
+            "story.json title --text 'Morning at the lake'".into(),
+        ),
+        "format-text" => (
+            vec![paragraph()],
+            vec![
+                option("start", "unicode-scalar-offset", true),
+                option("end", "unicode-scalar-offset", true),
+                option("bold", "boolean", false),
+                option("italic", "boolean", false),
+                option("underline", "boolean", false),
+                option("strike", "boolean", false),
+                json!({"name":"--clear","type":"boolean","required":false,"values":[true]}),
+            ],
+            "ID --start N --end N [--bold BOOL] [--italic BOOL] [--underline BOOL] [--strike BOOL] or ID --start N --end N --clear true",
+            "story.json title --start 0 --end 5 --bold true".into(),
+        ),
+        "move-paragraph" => (
+            vec![paragraph()],
+            vec![option("index", "nonnegative-integer", true)],
+            "ID --index N",
+            "story.json title --index 0".into(),
+        ),
+        "preview-outline" | "import-outline" => (
+            vec![argument("input","utf8-outline-file-or-stdin",true)],
+            vec![json!({"name":"--format","type":"enum","values":docs_cli::OUTLINE_FORMATS,"default":"auto","required":false}),option("after","slide-id",false)],
+            "INPUT|- [--format auto|markdown|text] [--after ID]","story.json outline.md --after intro".into(),
+        ),
+        "render-slide" => (
+            vec![argument("id","slide-id",true),argument("output","png-jpeg-file-or-stdout",true)],
+            vec![option("format","png|jpeg",false),option("scale","integer-1-through-4",false),json!({"name":"--transparent","type":"switch","required":false})],
+            "ID OUTPUT.png|OUTPUT.jpg|- [--format png|jpeg] [--scale 1|2|3|4] [--transparent]",
+            "story.json intro slide.png --scale 2".into(),
+        ),
+        "export-slides" => (
+            vec![argument("output","pptx-gif-pdf-file-or-stdout",true)],
+            vec![
+                option("format","pptx|gif|pdf",false),option("width","pixels-or-named-size",false),
+                option("seconds-per-slide","number-0.1-through-600",false),option("slides","one-based-ordinal-ranges",false),
+                option("layout","slides|handouts|notes",false),option("paper","letter|legal|a4|a3",false),
+                option("orientation","portrait|landscape",false),option("per-page","1|2|3|4|6|9",false),
+                json!({"name":"--no-frame","type":"switch","required":false,"format":"pdf"}),
+                json!({"name":"--no-text-layer","type":"switch","required":false,"format":"pdf"}),
+                json!({"name":"--visible","type":"switch","required":false,"format":"pptx"}),
+                json!({"name":"--once","type":"switch","required":false,"format":"gif"}),
+                json!({"name":"--include-hidden","type":"switch","required":false,"formats":["gif","pdf"]}),
+            ],
+            "OUTPUT.pptx|OUTPUT.gif|OUTPUT.pdf|- [--format pptx|gif|pdf] [--visible] [--width WIDTH] [--seconds-per-slide S] [--once] [--slides RANGE] [--include-hidden] [--layout LAYOUT] [--paper PAPER] [--orientation ORIENTATION] [--per-page N] [--no-frame] [--no-text-layer]",
+            "story.json slides.gif --width small --seconds-per-slide 2.5 --slides 1-3".into(),
+        ),
+        "slides" => (
+            vec![],vec![json!({"name":"--visible","type":"switch","required":false})],
+            "[--visible]","story.json --visible".into(),
+        ),
+        "add-slide" | "set-slide" => {
+            let mut flags = vec![json!({"name":"--layout","type":"enum","values":docs_cli::SLIDE_LAYOUTS,"required":false})];
+            flags.extend(["title","body","secondary","notes"].into_iter().map(|name| option(name,"string",false)));
+            flags.push(option("hidden","true|false",false));
+            let syntax = if verb == "add-slide" {
+                flags.push(option("after","slide-id",false));
+                "ID [--layout LAYOUT] [--title TEXT] [--body TEXT] [--secondary TEXT] [--notes TEXT] [--hidden BOOL] [--after ID]"
+            } else {
+                "ID [--layout LAYOUT] [--title TEXT] [--body TEXT] [--secondary TEXT] [--notes TEXT] [--hidden BOOL]"
+            };
+            (vec![argument("id","slide-id",true)],flags,syntax,"story.json intro --title 'Morning light'".into())
+        }
+        "duplicate-slide" => (vec![argument("id","slide-id",true),argument("new_id","new-slide-id",true)],vec![],"ID NEW_ID","story.json intro copy".into()),
+        "move-slide" => (vec![argument("id","slide-id",true),argument("index","zero-based-final-index",true)],vec![],"ID INDEX","story.json intro 0".into()),
+        "remove-slide" => (vec![argument("id","slide-id",true)],vec![],"ID","story.json intro".into()),
+        "set-slide-theme" => (vec![json!({"name":"theme","type":"enum","values":docs_cli::SLIDE_THEMES,"required":true})],vec![],"THEME","story.json midnight".into()),
+        "remove-paragraph" => (vec![paragraph()], vec![], "ID", "story.json title".into()),
+        "export" if workspace == Workspace::Docs => (
+            vec![argument("output", "file-or-stdout", true)],
+            vec![
+                json!({"name":"--format","type":"enum","values":docs_cli::EXPORT_FORMATS,"required":false,"required_unless":"output filename ends in .csv, .tsv, or .xlsx"}),
+                option("sheet", "sheet-id", false),
+            ],
+            "OUTPUT|- [--format txt|md|docx|csv|tsv|xlsx] [--sheet ID]",
+            "story.json story.md --format md".into(),
+        ),
+        "new" if workspace == Workspace::Audio => (
+            vec![],
+            vec![dimension("width", false), dimension("height", false)],
+            "[--width N --height N]",
+            "song.json".into(),
+        ),
+        "new" if workspace == Workspace::Photo => (
+            vec![],
+            vec![dimension("width", true), dimension("height", true),
+                option("background", "transparent-or-hex-rgb", false),
+                json!({"name":"--id","type":"new-layer-id","required":false,"default":photo::BLANK_ID,"requires":"--background"})],
+            "--width N --height N [--background transparent|#RRGGBB [--id ID]]",
+            "drawing.json --width 192.5 --height 96.25 --background transparent".into(),
+        ),
+        "new" => (
+            vec![],
+            vec![dimension("width", true), dimension("height", true)],
+            "--width N --height N",
+            "drawing.json --width 192.5 --height 96.25".into(),
+        ),
+        "import" if workspace == Workspace::Audio => (
+            vec![argument("source", "wav-aiff-midi-file-or-stdin", true)],
+            vec![
+                json!({"name":"--id","type":"new-clip-id","required":false,"default":audio::DEFAULT_ID,"scope":"WAV or AIFF"}),
+                option("split", "track|channel|single", false),
+            ],
+            "SOURCE.wav|SOURCE.aiff|SOURCE.mid|- [--id ID | --split track|channel|single]",
+            "sound.json voice.wav --id voice".into(),
+        ),
+        "place" if workspace == Workspace::Audio => (
+            vec![
+                argument("id", "new-clip-id", true),
+                argument("source", "wav-aiff-file-or-stdin", true),
+            ],
+            vec![sample("start", true)],
+            "ID SOURCE.wav|SOURCE.aiff|- --start N",
+            "sound.json voice voice.wav --start 4800".into(),
+        ),
+        "midi-info" => (
+            vec![argument("source", "midi-file-or-stdin", true)],
+            vec![option("split", "track|channel|single", false)],
+            "SOURCE.mid|- [--split track|channel|single]",
+            "notes.mid --split channel".into(),
+        ),
+        "place-midi" => (
+            vec![argument("id", "new-pattern-id-prefix", true), argument("source", "midi-file-or-stdin", true)],
+            vec![option("start", "sequence-tick", true), option("split", "track|channel|single", false)],
+            "ID SOURCE.mid|- --start TICK [--split track|channel|single]",
+            "song.json intro notes.mid --start 384".into(),
+        ),
+        "move-clip" => (
+            vec![clip()],
+            vec![sample("start", true)],
+            "ID --start N",
+            "sound.json voice --start 2400".into(),
+        ),
+        "trim-clip" => (
+            vec![clip()],
+            vec![sample("start", true), sample("end", true)],
+            "ID --start N --end N",
+            "sound.json voice --start 3600 --end 12000".into(),
+        ),
+        "split-clip" => (
+            vec![clip(), argument("new_id", "new-clip-id", true)],
+            vec![sample("at", true)],
+            "ID NEW_ID --at N",
+            "sound.json voice tail --at 8200".into(),
+        ),
+        "fade-clip" => (
+            vec![clip()],
+            vec![
+                json!({"name":"--side","type":"enum","values":audio::FADE_SIDES,"required":true}),
+                sample("length", true),
+                json!({"name":"--shape","type":"enum","values":audio::FADE_SHAPES,"required":false,"default":"linear"}),
+            ],
+            "ID --side in|out --length N [--shape linear|equal-power|s-curve|exponential|logarithmic]",
+            "sound.json voice --side in --length 2400 --shape equal-power".into(),
+        ),
+        "set-clip" => (
+            vec![clip()],
+            vec![
+                json!({"name":"--gain-db","type":"number","minimum":AUDIO_MIN_GAIN_DB,"maximum":AUDIO_MAX_GAIN_DB,"required":false}),
+                option("muted", "boolean", false),
+                option("locked", "boolean", false),
+            ],
+            "ID [--gain-db DB] [--muted BOOL] [--locked BOOL]",
+            "sound.json voice --gain-db -6 --muted false".into(),
+        ),
+        "remove-clip" => (vec![clip()], vec![], "ID", "sound.json voice".into()),
+        "bounce" if workspace == Workspace::Video => (
+            vec![argument("output", "wav-file-or-stdout", true)],
+            vec![
+                option("from", "zero-based-frame", false),
+                option("to", "zero-based-frame", false),
+                audio::depth_option(),
+            ],
+            "OUTPUT.wav|- [--from FIRST] [--to LAST] [--bit-depth 16|24|32f]",
+            "scene.json sound.wav --from 6 --to 9".into(),
+        ),
+        "bounce" => (
+            vec![argument("output", "wav-aiff-file-or-stdout", true)],
+            vec![
+                sample("start", false),
+                sample("end", false),
+                audio::depth_option(),
+                json!({"name":"--format","type":"enum","values":["wav","aiff"],"required":false}),
+            ],
+            "OUTPUT.wav|OUTPUT.aiff|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff]",
+            "sound.json mix.wav --start 3600 --end 12000".into(),
+        ),
+        "import" if workspace == Workspace::Photo => (
+            vec![argument("source", "png-jpeg-or-ora-file-or-stdin", true)],
+            vec![
+                json!({"name":"--id","type":"new-layer-id","required":false,"default":photo::DEFAULT_ID,"formats":["png","jpeg","jpg"]}),
+                json!({"name":"--format","type":"enum","values":["png","jpeg","jpg","ora"],"required":false}),
+            ],
+            "INPUT.png|INPUT.jpg|INPUT.jpeg|INPUT.ora|- [--format png|jpeg|jpg|ora] [--id ID]",
+            "drawing.json scan.png --id scan".into(),
+        ),
+        "place" => (
+            vec![
+                argument("id", "new-layer-id", true),
+                argument("source", "png-or-jpeg-file-or-stdin", true),
+            ],
+            vec![
+                x(),
+                y(),
+                json!({"name":"--format","type":"enum","values":["png","jpeg","jpg"],"required":false}),
+            ],
+            "ID IMAGE.png|IMAGE.jpg|IMAGE.jpeg|- --x X --y Y [--format png|jpeg|jpg]",
+            "drawing.json decal decal.png --x 12 --y 6".into(),
+        ),
+        "import" if workspace == Workspace::Video => (
+            vec![argument("source", "mov-timeline-zip-or-svg-file-or-stdin", true)],
+            vec![
+                json!({"name":"--format","type":"enum","values":["mov","otio","fcpxml","svg"],"required":false}),
+                json!({"name":"--id","type":"new-layer-id","required":false,"default":video::movie_import::DEFAULT_ID,"formats":["mov"]}),
+            ],
+            video::movie_import::SYNTAX,
+            "scene.json footage.mov --id source".into(),
+        ),
+        "import" => (
+            vec![argument("source", "svg-file-or-stdin", true)],
+            vec![],
+            "SOURCE.svg or - for stdin",
+            "drawing.json drawing.svg".into(),
+        ),
+        "add-layer" => (
+            vec![argument("id", "new-layer-id", true)],
+            vec![
+                json!({"name":"--background","type":"transparent-or-hex-rgb","required":false,"default":"transparent"}),
+                option("board", "artboard-id", false),
+                option("width", "positive-integer", false),
+                option("height", "positive-integer", false),
+                option("x", "number", false),
+                option("y", "number", false),
+            ],
+            "ID [--background transparent|#RRGGBB] [--board ID] [--width W] [--height H] [--x X] [--y Y]",
+            "drawing.json retouch --board main --background transparent".into(),
+        ),
+        "add-text" => (
+            vec![argument("id", "new-layer-id", true)],
+            typography_cli::options(verb),
+            "ID --text TEXT (--font-file FONT_FILE|- | --font ID) --x N --y N [--size N] [--tracking N] [--leading N] [--align left|center|right] [--fill COLOR]",
+            "drawing.json heading --text 'Tide charts' --font-file captions.ttf --x 16 --y 24".into(),
+        ),
+        "text-on-path" => (
+            vec![argument("id", "existing-path-layer-id", true)],
+            typography_cli::options(verb),
+            "ID --text TEXT (--font-file FONT_FILE|- | --font ID) [--size PX] [--tracking N] [--align left|center|right] [--fill COLOR] [--start FRACTION] [--end FRACTION] [--offset PX]",
+            "drawing.json arc --text 'Tide charts' --font-file captions.ttf --align center --start 0.1 --end 0.9".into(),
+        ),
+        "set-text" => (
+            vec![argument("id", "text-layer-id", true)],
+            typography_cli::options(verb),
+            "ID [--text TEXT] [--font-file FONT_FILE|- | --font ID] [--size N] [--tracking N] [--leading N] [--align left|center|right] [--baseline JSON]",
+            "drawing.json heading --text 'Evening tide' --tracking 40".into(),
+        ),
+        "outline-text" => (
+            vec![argument("id", "text-layer-id", true)],
+            vec![],
+            "ID",
+            "drawing.json heading".into(),
+        ),
+        "add-mask" => (
+            vec![argument("id", "raster-layer-id", true)],
+            vec![json!({"name":"--from","type":"enum","values":photo::MASK_FROM,"required":false,"default":"reveal"})],
+            "ID [--from reveal|hide|alpha]",
+            "drawing.json image-1 --from alpha".into(),
+        ),
+        "set-mask" => (
+            vec![argument("id", "raster-layer-id", true)],
+            vec![
+                option("enabled","boolean",false),
+                json!({"name":"--density","type":"number","minimum":0,"maximum":1,"required":false}),
+                json!({"name":"--feather","type":"number","minimum":0,"maximum":liris::MASK_FEATHER_MAX,"unit":"source pixels","required":false}),
+            ],
+            "ID [--enabled true|false] [--density N] [--feather N]",
+            "drawing.json image-1 --density 0.5 --feather 2.5".into(),
+        ),
+        "remove-mask" | "apply-mask" => (
+            vec![argument("id", "raster-layer-id", true)],
+            vec![],
+            "ID",
+            "drawing.json image-1".into(),
+        ),
+        "paint" => (
+            vec![argument("id", "raster-layer-id", true)],
+            photo::stamp_options(verb),
+            "ID --points JSON [--target pixels|mask] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--color #RRGGBB] [--mode normal|erase] [--pressure none|size|opacity|both]",
+            "drawing.json image-1 --points '[[10.5,12.5],[24.5,20.5,0.6]]' --size 12 --color '#224477' --pressure both".into(),
+        ),
+        "repair" => (
+            vec![argument("id", "raster-layer-id", true)],
+            photo::stamp_options(verb),
+            "ID --points JSON [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
+            "drawing.json image-1 --points '[[20.5,20.5]]' --size 12".into(),
+        ),
+        "clone" | "heal" => (
+            vec![argument("id", "raster-layer-id", true)],
+            photo::stamp_options(verb),
+            "ID --points JSON (--source X,Y | --offset DX,DY) [--source-layer ID] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
+            "drawing.json retouch --points '[[25.5,30.5],[39.5,30.5]]' --source 15.5,30.5 --source-layer scan --size 12".into(),
+        ),
+        "adjust" => (
+            vec![layer()],
+            vec![
+                json!({"name":"--exposure","type":"number","required":false,"minimum":-photo::MAX_EXPOSURE_STOPS,"maximum":photo::MAX_EXPOSURE_STOPS}),
+                json!({"name":"--posterize","type":"integer","required":false,"minimum":photo::MIN_POSTERIZE_LEVELS,"maximum":photo::MAX_POSTERIZE_LEVELS}),
+                json!({"name":"--threshold","type":"integer","required":false,"minimum":photo::MIN_THRESHOLD_LEVEL,"maximum":photo::MAX_THRESHOLD_LEVEL}),
+                option("desaturate", "switch", false),
+                option("invert", "switch", false),
+                option("reset", "switch", false),
+            ],
+            "ID (--exposure STOPS | --posterize LEVELS | --threshold LEVEL | --desaturate | --invert | --reset)",
+            "drawing.json @selection --exposure 1".into(),
+        ),
+        "create" => {
+            let mut options = vec![
+                x(),
+                y(),
+                option("width", "positive-number", true),
+                option("height", "positive-number", true),
+            ];
+            options.extend(appearance());
+            let mut path = path_data();
+            path["required_when"] = json!({"kind":"path"});
+            options.push(path);
+            (
+                vec![
+                    json!({"name":"kind","type":"enum","values":["rectangle","ellipse","path"],"required":true}),
+                    argument("id", "new-layer-id", true),
+                ],
+                options,
+                "rectangle|ellipse|path ID --x X --y Y --width W --height H [--d SVG_PATH] [--fill PAINT | --gradient JSON] [--stroke-style JSON] [other paint options]",
+                "drawing.json path mark --x 4 --y 6 --width 12 --height 10 --d 'M 0 0 L 12 0 Q 10 8 0 10 Z' --fill none --stroke '#aa2244' --stroke-width 2".into(),
+            )
+        }
+        "select" => (vec![layer()], vec![], "ID", "drawing.json mark".into()),
+        "selection" => (vec![], vec![], "", "drawing.json".into()),
+        "inspect" if workspace == Workspace::Audio => (
+            vec![argument("id", "clip-id", false)],
+            vec![],
+            "[ID]",
+            "sound.json".into(),
+        ),
+        "inspect" => (
+            vec![argument("id", "layer-or-group-id", false)],
+            vec![],
+            "[ID]",
+            "drawing.json".into(),
+        ),
+        "bounds" => (
+            vec![argument("id", "layer-or-group-id", true)],
+            vec![],
+            "ID",
+            "drawing.json mark".into(),
+        ),
+        "move" => (
+            vec![layer()],
+            vec![x(), y()],
+            "ID --x X --y Y",
+            "drawing.json mark --x 20 --y 12".into(),
+        ),
+        "points" => (vec![layer()], vec![], "ID", "drawing.json mark".into()),
+        "move-point" => (
+            vec![layer()],
+            vec![
+                option("segment", "nonnegative-integer", true),
+                option("point", "nonnegative-integer", true),
+                x(),
+                y(),
+            ],
+            "ID --segment N --point N --x X --y Y",
+            "drawing.json mark --segment 1 --point 0 --x 5 --y 6".into(),
+        ),
+        "set" => {
+            let mut options = vec![
+                option("width", "positive-number", false),
+                option("height", "positive-number", false),
+                json!({"name":"--name","type":"string","required":false,"maximum_utf8_bytes":MAX_DISPLAY_NAME_BYTES,"empty":"clear"}),
+                json!({"name":"--blend","type":"enum","required":false,"values":BLEND_MODES.iter().copied().chain(["pass-through"]).collect::<Vec<_>>(),"group_only":["pass-through"],"default":{"layer":"normal","group":"pass-through"}}),
+            ];
+            options.extend(appearance());
+            options.push(path_data());
+            (
+                vec![argument("id", "layer-or-group-id", true)],
+                options,
+                "ID [--name TEXT] [--blend MODE] [--width W] [--height H] [--d SVG_PATH] [--fill PAINT | --gradient JSON] [--stroke-style JSON] [other paint options]",
+                "drawing.json mark --name 'Foreground wash' --blend multiply".into(),
+            )
+        }
+        "duplicate" => (
+            vec![layer(), argument("new_id", "new-layer-id", true)],
+            vec![],
+            "ID NEW_ID",
+            "drawing.json mark copy".into(),
+        ),
+        "delete" => (vec![layer()], vec![], "ID", "drawing.json mark".into()),
+        "reorder" => (
+            vec![layer()],
+            vec![option("index", "nonnegative-integer", true)],
+            "ID --index N",
+            "drawing.json mark --index 0".into(),
+        ),
+        "group" => (
+            vec![
+                argument("group_id", "new-group-id", true),
+                json!({"name":"members","type":"layer-or-group-id","required":true,"variadic":true,"minimum":2}),
+            ],
+            vec![],
+            "GROUP_ID MEMBER MEMBER [MEMBER ...]",
+            "drawing.json logo mark label".into(),
+        ),
+        "ungroup" | "unclip" => (
+            vec![group()],
+            vec![],
+            "GROUP_ID",
+            "drawing.json logo".into(),
+        ),
+        "transform" => (
+            vec![argument("id", "layer-or-group-id", true)],
+            vec![
+                option("matrix", "comma-separated-affine-matrix", false),
+                option("translate", "comma-separated-coordinate-pair", false),
+                option("rotate", "degrees", false),
+                option("scale", "comma-separated-coordinate-pair", false),
+                option("origin", "comma-separated-coordinate-pair", false),
+            ],
+            "ID (--matrix A,B,C,D,E,F | --translate X,Y | --rotate DEGREES [--origin X,Y] | --scale X,Y [--origin X,Y])",
+            "drawing.json logo --rotate 30 --origin 40,20".into(),
+        ),
+        "clip" => (
+            vec![group(), argument("mask_id", "direct-child-layer-id", true)],
+            vec![],
+            "GROUP_ID MASK_ID",
+            "drawing.json logo mask".into(),
+        ),
+        "combine" => (
+            vec![
+                argument("result", "new-layer-id", true),
+                argument("first", "layer-id", true),
+                argument("second", "layer-id", true),
+            ],
+            vec![json!({"name":"--mode","type":"enum","values":BOOLEAN_MODES,"required":true})],
+            "RESULT FIRST SECOND --mode union|intersect|exclude|subtract|reverse-subtract",
+            "drawing.json badge background foreground --mode subtract".into(),
+        ),
+        "align" | "distribute" => {
+            let (horizontal, vertical) = arrange_cli::axis_options(verb == "distribute");
+            let mut options = vec![
+                json!({"name":"--horizontal","type":"enum","required":false,"values":horizontal}),
+                json!({"name":"--vertical","type":"enum","required":false,"values":vertical}),
+                option("board", "artboard-id", false),
+                option("key", "layer-or-group-id", false),
+            ];
+            let (syntax, example) = if verb == "distribute" {
+                options.push(option("spacing", "number", false));
+                (
+                    "ID... [--horizontal left|center|right|gap] [--vertical top|center|bottom|gap] [--board ID | --key ID] [--spacing N]",
+                    "drawing.json one two three --horizontal gap",
+                )
+            } else {
+                (
+                    "ID... [--horizontal left|center|right] [--vertical top|center|bottom] [--board ID | --key ID]",
+                    "drawing.json one two --horizontal left --vertical center",
+                )
+            };
+            (
+                vec![
+                    json!({"name":"ids","type":"layer-or-group-id","required":true,"variadic":true}),
+                ],
+                options,
+                syntax,
+                example.into(),
+            )
+        }
+        "boards" => (vec![], vec![], "", "drawing.json".into()),
+        "add-board" => (
+            vec![argument("id", "new-board-id", true)],
+            board_options(true),
+            "ID --name NAME --x X --y Y --width W --height H",
+            "drawing.json cover --name 'Front cover' --x 192 --y 0 --width 320 --height 200".into(),
+        ),
+        "set-board" => {
+            let mut options = board_options(false);
+            options.push(option("locked", "boolean", false));
+            (
+                vec![board()],
+                options,
+                "ID [--name NAME] [--x X] [--y Y] [--width W] [--height H] [--locked BOOL]",
+                "drawing.json cover --name 'First page' --locked true".into(),
+            )
+        }
+        "remove-board" => (vec![board()], vec![], "ID", "drawing.json cover".into()),
+        "reorder-board" => (
+            vec![board()],
+            vec![option("index", "nonnegative-integer", true)],
+            "ID --index N",
+            "drawing.json cover --index 0".into(),
+        ),
+        "fit-board" => (
+            vec![board()],
+            vec![option("target", "layer-or-group-id", false)],
+            "BOARD_ID [--target ID|@selection]",
+            "drawing.json main --target @selection".into(),
+        ),
+        "add-frame" | "set-frame" => {
+            let adding = verb == "add-frame";
+            let args = if adding {
+                vec![
+                    argument("id", "new-group-id", true),
+                    json!({"name":"members","type":"layer-or-group-id","required":true,"variadic":true,"minimum":2}),
+                ]
+            } else {
+                vec![group()]
+            };
+            let options = canvas::FRAME_FLAGS.iter().map(|(name, kind)| {
+                option(name, kind, adding && matches!(*name, "x" | "y" | "width" | "height"))
+            }).collect();
+            let syntax = if adding {
+                "ID MEMBER... --x X --y Y --width W --height H [--direction DIR] [--gap N] [--padding N|T,R,B,L] [--justify MODE] [--align MODE] [--hug-width BOOL] [--hug-height BOOL] [--wrap BOOL] [--line-gap N] [--lines packed|between] [--columns N] [--rows N] [--column-tracks LIST|none] [--row-tracks LIST|none]"
+            } else {
+                "ID [--x X] [--y Y] [--width W] [--height H] [--direction DIR] [--gap N] [--padding N|T,R,B,L] [--justify MODE] [--align MODE] [--hug-width BOOL] [--hug-height BOOL] [--wrap BOOL] [--line-gap N] [--lines packed|between] [--columns N] [--rows N] [--column-tracks LIST|none] [--row-tracks LIST|none]"
+            };
+            let example = if adding {
+                "drawing.json cards first second --x 32 --y 24 --width 320 --height 80 --gap 16"
+            } else {
+                "drawing.json cards --padding 8,12,8,12 --gap 16"
+            };
+            (args, options, syntax, example.into())
+        }
+        "clear-frame" => (vec![group()], vec![], "ID", "drawing.json cards".into()),
+        "set-frame-item" => (
+            vec![argument("child", "frame-child-id-or-selection", true)],
+            canvas::FRAME_ITEM_FLAGS.iter().map(|(name, kind)| option(name, kind, false)).collect(),
+            "CHILD_ID [--fill-width BOOL] [--fill-height BOOL] [--min-width N|none] [--max-width N|none] [--min-height N|none] [--max-height N|none] [--absolute BOOL] [--column N|auto] [--row N|auto] [--column-span N] [--row-span N] [--horizontal start|center|end|auto] [--vertical start|center|end|auto]",
+            "drawing.json card --fill-width true --min-width 40 --max-width 160".into(),
+        ),
+        "clear-frame-item" => (
+            vec![argument("child", "frame-child-id-or-selection", true)],
+            vec![], "CHILD_ID", "drawing.json card".into(),
+        ),
+        "set-interaction" => (
+            vec![layer()],
+            vec![option("board","board-id",true),option("trigger","click",false),option("target","board-id",false),json!({"name":"--back","type":"switch","required":false})],
+            "ID --board BOARD [--trigger click] (--target BOARD | --back)",
+            "drawing.json open --board main --target detail".into(),
+        ),
+        "clear-interaction" => (
+            vec![layer()], vec![option("board","board-id",true)],
+            "ID --board BOARD", "drawing.json open --board main".into(),
+        ),
+        "preview" => (
+            vec![],
+            vec![option("start","board-id",false),json!({"name":"--click","type":"layer-id","required":false,"repeatable":true,"maximum_count":liris::PROTOTYPE_MAX_CLICKS})],
+            "[--start BOARD] [--click ID]...",
+            "drawing.json --start main --click open --click home".into(),
+        ),
+        "export-prototype" => (
+            vec![argument("output","html-file-or-stdout",true)],
+            vec![option("start","board-id",false)],
+            "OUTPUT.html|- [--start BOARD]",
+            "drawing.json preview.html --start main".into(),
+        ),
+        "preview-colors" => (
+            vec![argument("input","dtcg-json-file-or-stdin",true)],
+            vec![], "INPUT.json|-", "drawing.json palette.json".into(),
+        ),
+        "import-colors" => (
+            vec![argument("input","dtcg-json-file-or-stdin",true)],
+            vec![json!({"name":"--update","type":"switch","required":false})],
+            "INPUT.json|- [--update]","drawing.json palette.json --update".into(),
+        ),
+        "export-colors" => (
+            vec![argument("output","json-css-file-or-stdout",true)],
+            vec![option("format","dtcg|css",false),option("collection","string",false)],
+            "OUTPUT.json|OUTPUT.css|- [--format dtcg|css] [--collection NAME]",
+            "drawing.json palette.css --collection Project".into(),
+        ),
+        "colors" => (vec![],vec![],"","drawing.json".into()),
+        "add-color" => (
+            vec![argument("id","new-color-token-id",true)],
+            vec![option("value","#RGB|#RRGGBB",true),option("name","string",false)],
+            "ID --value HEX [--name NAME]","drawing.json accent --value '#3167ab' --name Accent".into(),
+        ),
+        "set-color" => (
+            vec![argument("id","color-token-id",true)],
+            vec![option("value","#RGB|#RRGGBB",false),option("name","string",false),option("mode","color-mode-id",false)],
+            "ID [--name NAME] [--value HEX [--mode ID]]","drawing.json accent --value '#369'".into(),
+        ),
+        "remove-color" => (
+            vec![argument("id","color-token-id",true)],vec![],"ID","drawing.json accent".into(),
+        ),
+        "bind-color" => (
+            vec![layer()],
+            vec![option("field","fill|stroke",true),option("token","color-token-id",true)],
+            "LAYER --field fill|stroke --token ID","drawing.json button --field fill --token accent".into(),
+        ),
+        "unbind-color" => (
+            vec![layer()],vec![option("field","fill|stroke",true)],
+            "LAYER --field fill|stroke","drawing.json button --field fill".into(),
+        ),
+        "add-color-mode" => (
+            vec![argument("id","new-color-mode-id",true)],
+            vec![option("name","string",false),option("from","color-mode-id",false)],
+            "ID [--name NAME] [--from ID]", "drawing.json dark --name Dark --from base".into(),
+        ),
+        "rename-color-mode" => (
+            vec![argument("id","color-mode-id",true)],vec![option("name","string",true)],
+            "ID --name NAME","drawing.json dark --name Night".into(),
+        ),
+        "remove-color-mode" | "use-color-mode" => (
+            vec![argument("id","color-mode-id",true)],vec![],"ID","drawing.json dark".into(),
+        ),
+        "set-keep-area" => (
+            vec![layer()],
+            vec![option("enabled","boolean",true)],
+            "ID --enabled true|false",
+            "scene.json badge --enabled true".into(),
+        ),
+        "set-onion" => (
+            vec![layer()],
+            vec![option("enabled","boolean",false),json!({"name":"--solo","type":"switch","required":false})],
+            "ID [--enabled true|false | --solo]",
+            "drawing.json mark --solo".into(),
+        ),
+        "onion" => (
+            vec![argument("output","png-file-or-stdout",true)],
+            video::onion::options_help(),
+            video::onion::SYNTAX,
+            "drawing.json ghosts.png --frame 5 --before 2 --after 1".into(),
+        ),
+        "set-timeline" => (
+            vec![],
+            vec![
+                json!({"name":"--fps","type":"number","required":true,"minimum":1,"maximum":video::MAX_FPS}),
+                json!({"name":"--frames","type":"integer","required":true,"minimum":1,"maximum":video::MAX_FRAMES}),
+            ],
+            "--fps FPS --frames N",
+            "scene.json --fps 12 --frames 24".into(),
+        ),
+        "place-mov" => (
+            vec![argument("id","new-layer-id",true),argument("source","quicktime-file-or-stdin",true)],
+            vec![
+                json!({"name":"--start","type":"zero-based-frame","required":false,"default":0}),
+                json!({"name":"--from","type":"zero-based-frame","required":false,"default":0}),
+                option("to","inclusive-source-frame",false),
+                json!({"name":"--silent","type":"switch","required":false,"default":false}),
+            ],
+            video::movie_import::PLACE_SYNTAX,
+            "scene.json footage clip.mov --start 12 --from 3 --to 10".into(),
+        ),
+        "place-sequence" => (
+            vec![argument("id","new-layer-id",true),argument("directory","png-sequence-directory",true)],
+            vec![
+                json!({"name":"--start","type":"zero-based-frame","required":false,"default":0}),
+                json!({"name":"--x","type":"number","required":false,"default":0}),
+                json!({"name":"--y","type":"number","required":false,"default":0}),
+            ],
+            "ID DIRECTORY [--start N] [--x X] [--y Y]",
+            "scene.json walk walk-frames --start 12 --x 16 --y 24".into(),
+        ),
+        "link" => (
+            vec![argument("layer", "layer-id", true), argument("clip", "clip-id", true)],
+            vec![],
+            "LAYER CLIP",
+            "scene.json video soundtrack".into(),
+        ),
+        "unlink" => (
+            vec![argument("layer", "layer-id", true)],
+            vec![],
+            "LAYER",
+            "scene.json video".into(),
+        ),
+        "ripple" => (
+            vec![layer()],
+            vec![
+                json!({"name":"--edge","type":"enum","values":["in","out"],"required":true}),
+                option("frames","signed-frame-delta",true),
+            ],
+            "ID --edge in|out --frames N",
+            "scene.json middle --edge out --frames -2".into(),
+        ),
+        "slip" => (
+            vec![layer()],
+            vec![option("frames","signed-frame-delta",true)],
+            "ID --frames N",
+            "scene.json middle --frames 2".into(),
+        ),
+        "roll" => (
+            vec![argument("left","layer-id",true),argument("right","layer-id",true)],
+            vec![option("frames","signed-frame-delta",true)],
+            "LEFT RIGHT --frames N",
+            "scene.json left middle --frames -2".into(),
+        ),
+        "slide" => (
+            vec![argument("left","layer-id",true),layer(),argument("right","layer-id",true)],
+            vec![option("frames","signed-frame-delta",true)],
+            "LEFT ID RIGHT --frames N",
+            "scene.json left middle right --frames 2".into(),
+        ),
+        "lanes" => (vec![], vec![], "", "scene.json".into()),
+        "preview-edit" => (
+            vec![argument("change","cut-edit-json-object",true)],
+            vec![],
+            "JSON",
+            r#"scene.json '{"op":"slide","left":"left","id":"middle","right":"right","frames":2}'"#.into(),
+        ),
+        "set-span" => (
+            vec![layer()],
+            vec![option("start","zero-based-frame",true),option("end","exclusive-end-frame",true)],
+            "ID --start N --end N",
+            "scene.json badge --start 2 --end 9".into(),
+        ),
+        "clear-span" => (
+            vec![layer()],
+            vec![],
+            "ID",
+            "scene.json badge".into(),
+        ),
+        "move-span" => (
+            vec![layer()],
+            vec![option("start","zero-based-frame",true)],
+            "ID --start N",
+            "scene.json badge --start 4".into(),
+        ),
+        "split-layer" => (
+            vec![layer(),argument("new_id","new-layer-id",true)],
+            vec![frame(true)],
+            "ID NEW_ID --frame N",
+            "scene.json badge badge-tail --frame 7".into(),
+        ),
+        "set-key" => {
+            let mut options = vec![frame(true)];
+            options.extend(video::KEY_PROPERTIES.iter().map(|&property| {
+                option(
+                    property,
+                    match property {
+                        "opacity" => "unit-interval",
+                        "shape" => "tween-shape-json-object",
+                        _ => "number",
+                    },
+                    false,
+                )
+            }));
+            options.push(option("ease", "preset-or-cubic-bezier", false));
+            options.push(option("easing", "channel-easing-json-object", false));
+            (
+                vec![layer()],
+                options,
+                "ID --frame N [--x X] [--y Y] [--opacity 0..1] [--rotation DEGREES] [--scale-x RATIO] [--scale-y RATIO] [--anchor-x X] [--anchor-y Y] [--shape JSON] [--ease CURVE | --easing JSON]",
+                "scene.json badge --frame 3 --x 8 --y 12 --rotation 90 --scale-x -1 --ease ease-out".into(),
+            )
+        }
+        "remove-key" => (
+            vec![layer()],
+            vec![
+                frame(true),
+                json!({"name":"--property","type":"enum","required":false,
+                    "values":video::KEY_PROPERTIES.iter().copied().chain(video::KEY_PROPERTY_ALIASES.iter().map(|&(_, field)| field)).collect::<Vec<_>>(),
+                    "canonical_json_names":video::KEY_PROPERTY_ALIASES.iter().copied().collect::<std::collections::BTreeMap<_,_>>() }),
+            ],
+            "ID --frame N [--property x|y|opacity|rotation|scale-x|scale-y|anchor-x|anchor-y|shape]",
+            "scene.json badge --frame 15 --property scale-x".into(),
+        ),
+        "set-motion-path" => (
+            vec![layer()],
+            vec![
+                option("from","zero-based-frame",true),option("to","inclusive-end-frame",true),
+                option("d","absolute-svg-contour",true),option("orient","boolean",false),
+                option("ease","preset-or-cubic-bezier",false),option("pins","motion-path-pin-array",false),
+            ],
+            "ID --from N --to N --d PATH [--orient true|false] [--ease CURVE] [--pins JSON]",
+            "scene.json badge --from 2 --to 10 --d 'M2 4 L10 4 L10 12' --orient true".into(),
+        ),
+        "clear-motion-path" => (
+            vec![layer()],
+            vec![option("from","zero-based-frame",true)],
+            "ID --from N",
+            "scene.json badge --from 2".into(),
+        ),
+        "add-hint" => (
+            vec![layer()],
+            vec![frame(true),option("start","json-number-pair",false),option("end","json-number-pair",false)],
+            "ID --frame N [--start '[x,y]'] [--end '[x,y]']",
+            "scene.json badge --frame 3 --start '[0,0]' --end '[24,12]'".into(),
+        ),
+        "move-hint" => (
+            vec![layer()],
+            vec![frame(true),option("hint","lowercase-hint-letter",true),
+                json!({"name":"--side","type":"enum","values":["start","end"],"required":true}),
+                option("x","number",true),option("y","number",true)],
+            "ID --frame N --hint a --side start|end --x X --y Y",
+            "scene.json badge --frame 3 --hint a --side start --x 0 --y 0".into(),
+        ),
+        "remove-hint" => (
+            vec![layer()],
+            vec![frame(true),option("hint","lowercase-hint-letter",true)],
+            "ID --frame N --hint a",
+            "scene.json badge --frame 3 --hint a".into(),
+        ),
+        "clear-hints" => (
+            vec![layer()],
+            vec![frame(true)],
+            "ID --frame N",
+            "scene.json badge --frame 3".into(),
+        ),
+        "sample" => (
+            vec![],
+            vec![frame(true)],
+            "--frame N",
+            "scene.json --frame 9".into(),
+        ),
+        "apply" => (
+            vec![argument("source", "json-array-or-stdin", true)],
+            vec![],
+            "JSON_ARRAY or - for stdin",
+            format!("drawing.json '{}'", batch_example(workspace)),
+        ),
+        "undo" | "redo" => (vec![], vec![], "", "drawing.json".into()),
+        "export-fcpxml" => (
+            vec![argument("output", "zip-file-or-stdout", true)],
+            vec![],
+            "FILE.zip|-",
+            "scene.json timeline.fcpxml.zip --if-revision 12".into(),
+        ),
+        "export-otio" => (
+            vec![argument("output", "zip-file-or-stdout", true)],
+            vec![],
+            "FILE.zip|-",
+            "scene.json timeline.otio.zip --if-revision 12".into(),
+        ),
+        "export" if workspace == Workspace::Photo => (
+            vec![argument(
+                "output",
+                "svg-or-ora-file-directory-or-stdout",
+                true,
+            )],
+            vec![
+                option("board", "board-id", false),
+                option("range", "one-based-board-range", false),
+                json!({"name":"--format","type":"enum","values":["svg","ora"],"required":false}),
+            ],
+            "OUTPUT.svg|- [--board ID] or DIRECTORY --range 1-3,5, optionally --format svg, or OUTPUT.ora|- [--format ora]",
+            "drawing.json drawing.svg".into(),
+        ),
+        "export" => (
+            vec![argument("output", "file-directory-or-stdout", true)],
+            vec![
+                option("board", "board-id", false),
+                option("range", "one-based-board-range", false),
+            ],
+            "OUTPUT.svg|- [--board ID] or DIRECTORY --range 1-3,5",
+            "drawing.json drawing.svg".into(),
+        ),
+        "render" if workspace == Workspace::Sculpt => (
+            vec![argument("output", "png-file-or-stdout", true)],
+            sculpt_cli::render_option_help(),
+            sculpt_cli::RENDER_SYNTAX,
+            "scene.json mesh.png --view shaded --projection perspective".into(),
+        ),
+        "render" => {
+            let mut options = vec![
+                option("board", "board-id", false),
+                json!({"name":"--scale","type":"integer","required":false,"minimum":1,"maximum":PNG_MAX_SCALE,"default":1}),
+                option("background", "hex-rgb", false),
+            ];
+            let syntax = if workspace.supports_timeline() {
+                let mut formats = vec!["apng", "gif", "sequence", "sprite-sheet", "lottie", "jpeg", "jpg"];
+                if workspace == Workspace::Video {
+                    formats.push("mov");
+                }
+                options.extend([
+                    frame(false),
+                    json!({"name":"--format","type":"enum","required":false,"values":formats}),
+                    option("from", "zero-based-frame", false),
+                    option("to", "zero-based-frame", false),
+                    json!({"name":"--loop","type":"nonnegative-integer","required":false,"default":0,"maximum":u32::MAX}),
+                ]);
+                if workspace == Workspace::Video {
+                    options.push(json!({"name":"--audio","type":"enum","values":video::quicktime::AUDIO_MODES,"required":false,"default":"auto","requires_format":"mov"}));
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie|mov] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--audio auto|none]"
+                } else {
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N]"
+                }
+            } else {
+                options.push(json!({"name":"--format","type":"enum","required":false,"values":["jpeg","jpg"]}));
+                "OUTPUT.png|OUTPUT.jpg|- [--board ID] [--scale N] [--background #RRGGBB] [--format jpeg|jpg] [--quality N]"
+            };
+            let mut quality = jpeg_cli::quality_info();
+            quality["name"] = json!("--quality");
+            quality["required"] = json!(false);
+            options.push(quality);
+            if workspace.supports_timeline() {
+                options.extend([
+                    json!({"name":"--columns","type":"integer","minimum":1,"maximum":ANIMATION_MAX_FRAMES,"requires_format":"sprite-sheet","required":false}),
+                    json!({"name":"--padding","type":"integer","minimum":0,"maximum":liris::SPRITE_SHEET_MAX_PADDING,"default":0,"requires_format":"sprite-sheet","required":false}),
+                    json!({"name":"--lottie-mode","type":"enum","values":video::lottie::MODES,"default":"vector","requires_format":"lottie","required":false}),
+                ]);
+            }
+            (
+                vec![argument(
+                    "output",
+                    if workspace.supports_timeline() {
+                        "image-file-directory-or-stdout"
+                    } else {
+                        "image-file-or-stdout"
+                    },
+                    true,
+                )],
+                options,
+                syntax,
+                "drawing.json drawing.png --scale 2 --background '#ffffff'".into(),
+            )
+        }
+        "export-midi" => BeatExport::Midi.describe(),
+        "export-stems" => BeatExport::Stems.describe(),
+        "describe" => (
+            vec![argument("verb", &format!("{namespace}-verb"), true)],
+            vec![],
+            "VERB",
+            match workspace {
+                Workspace::Canvas => "boards",
+                Workspace::Draw => "create",
+                Workspace::Photo => "import",
+                Workspace::Video => "set-timeline",
+                Workspace::Audio => "bounce",
+                Workspace::Docs => "add-paragraph",
+                Workspace::Sculpt => "set-mesh",
+            }
+            .into(),
+        ),
+        "help" => (vec![], vec![], "", String::new()),
+        _ => audio::sequence_command(verb)
+            .map(|command| command.describe())
+            .ok_or_else(|| workspace.unknown_verb(verb))?,
+    };
+    let mut positionals = Vec::new();
+    if !matches!(verb, "describe" | "help" | "midi-info") {
+        positionals.push(argument("file", "project-file", true));
+    }
+    positionals.extend(arguments);
+    if !matches!(
+        verb,
+        "new"
+            | "import"
+            | "selection"
+            | "inspect"
+            | "colors"
+            | "bounds"
+            | "points"
+            | "export"
+            | "export-texture"
+            | "mesh"
+            | "render"
+            | "onion"
+            | "sample"
+            | "bounce"
+            | "boards"
+            | "read-range"
+            | "midi-info"
+            | "describe"
+            | "help"
+    ) {
+        options.push(option("if-revision", "nonnegative-integer", false));
+    }
+    let example = format!("liris {namespace} {verb} {example}");
+    let mut description = json!({
+        "verb": verb,
+        "syntax": syntax,
+        "arguments": positionals,
+        "options": options,
+        "examples": [example.trim_end()],
+    });
+    if matches!(
+        verb,
+        "set"
+            | "set-board"
+            | "set-frame"
+            | "set-frame-item"
+            | "set-color"
+            | "set-clip"
+            | "set-paragraph"
+            | "set-slide"
+            | "set-mesh"
+            | "set-tempo"
+            | "set-pattern"
+            | "set-note"
+            | "set-placement"
+    ) {
+        description["minimum_edit_options"] = json!(1);
+    }
+    if matches!(verb, "create" | "set") {
+        description["mutually_exclusive"] = json!(["--fill", "--gradient"]);
+        description["gradient"] = gradient_help();
+        description["stroke_style"] = stroke_style_help();
+        description["stroke_style_behavior"] = json!(
+            "Provide a JSON object to replace the entire stroke style. Omitted properties use their defaults. Use {} to reset the style. Stroke color and width are set separately."
+        );
+        let stroke_style = description["stroke_style"]["example"].clone();
+        let example = if verb == "create" {
+            format!(
+                "liris {namespace} create drawing.json rectangle mark --x 4 --y 6 --width 12 --height 10 --fill none --stroke '#123456' --stroke-style '{stroke_style}'"
+            )
+        } else {
+            format!("liris {namespace} set drawing.json mark --stroke-style '{stroke_style}'")
+        };
+        description["examples"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(example));
+        description["gradient_behavior"] = json!(
+            "Set --gradient to an editable linear or radial fill. Inspection retains the first stop as fill while a gradient is present. Setting --fill replaces the gradient with solid paint or none."
+        );
+        let gradient = description["gradient"]["linear"].clone();
+        let example = if verb == "create" {
+            format!(
+                "liris {namespace} create drawing.json rectangle mark --x 4 --y 6 --width 12 --height 10 --gradient '{gradient}'"
+            )
+        } else {
+            format!("liris {namespace} set drawing.json mark --gradient '{gradient}'")
+        };
+        description["examples"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(example));
+    }
+    if verb == "bounce" {
+        description["bit_depth"] = json!(
+            "Defaults to signed 16-bit PCM. Select 24 for signed 24-bit PCM or 32f for IEEE float32. Float output preserves finite levels above full scale. Explicit --bit-depth adds a bit_depth string to file output metadata."
+        );
+    }
+    if matches!(verb, "add-paragraph" | "set-paragraph" | "format-text") {
+        description["inline_formatting"] = docs_cli::inline_format_help();
+    }
+    match verb {
+        "points" | "move-point" => {
+            description["coordinates"] = json!(
+                "Coordinates are local to the path. Segment indices count all commands including M and Z. Point indices count coordinate pairs in each command, with the anchor last. Both indices start at zero."
+            );
+        }
+        "bounds" => {
+            description["coordinates"] = json!(
+                "Axis-aligned bounds in document pixels, including hidden and locked geometry and excluding strokes. A clipped group uses its mask geometry. Query a child directly to measure its geometry before clipping."
+            );
+            description["response"] = json!(["revision", "id", "x", "y", "width", "height"]);
+        }
+        "create" => {
+            description["paint"] = json!(
+                "Use #RGB, #RRGGBB, or none. SVG path data uses absolute M, L, Q, C, and Z commands."
+            );
+            description["batch_example"] = serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap();
+        }
+        "set" => {
+            description["paint"] = json!(
+                "Use #RGB, #RRGGBB, or none. SVG path data uses absolute M, L, Q, C, and Z commands."
+            );
+            description["behavior"] = json!(
+                "Names are display text and leave IDs unchanged. An empty name restores the ID as the label. Groups accept --name, --blend, --opacity, and --visible. Pass-through lets children blend with the surrounding artwork. Normal isolates group contents."
+            );
+            description["batch_example"] = json!([
+                {"op":"set","id":"mark","name":"Foreground wash","blend":"multiply"},
+                {"op":"set","id":"logo","name":"Logo","blend":"normal","opacity":0.8},
+                {"op":"set","id":"mark","gradient":description["gradient"]["linear"]}
+            ]);
+        }
+        "group" => {
+            description["members"] = json!(
+                "Use at least two sibling layers or groups. The group retains their paint order and occupies the frontmost member's position."
+            );
+            description["batch_example"] =
+                json!([{"op":"group","id":"logo","members":["mark","label"]}]);
+        }
+        "ungroup" => {
+            description["behavior"] = json!(
+                "Unclip the group first if needed. Ungrouping composes the group transform into its direct members."
+            );
+            description["batch_example"] = json!([{"op":"ungroup","id":"logo"}]);
+        }
+        "unclip" => {
+            description["behavior"] =
+                json!("Releases the mask and preserves the group and member order.");
+            description["batch_example"] = json!([{"op":"unclip","id":"logo"}]);
+        }
+        "transform" => {
+            description["exactly_one_of"] =
+                json!(["--matrix", "--translate", "--rotate", "--scale"]);
+            description["origin_requires_one_of"] = json!(["--rotate", "--scale"]);
+            description["coordinates"] = json!(
+                "Transforms pre-multiply the current matrix in parent space. Matrix order is SVG a,b,c,d,e,f. Positive rotation is clockwise, and the default origin is 0,0."
+            );
+            description["batch_example"] =
+                json!([{"op":"transform","id":"logo","matrix":[1,0,0,1,20,12]}]);
+        }
+        "clip" => {
+            description["behavior"] = json!(
+                "Uses the geometry of a direct child layer as the mask. Clears its fill and stroke and moves it to the back. Fill added afterward paints below the clipped content. Stroke paints above it."
+            );
+            description["batch_example"] = json!([{"op":"clip","id":"logo","mask":"mask"}]);
+        }
+        "combine" => {
+            description["behavior"] = json!(
+                "Replaces two visible, unlocked top-level layers with a selected editable path. Paint order determines front and back independently of argument order. Subtract removes the front from the back and keeps back paint. Reverse subtract removes the back from the front and keeps front paint. Union, intersection, and exclusion keep front paint. Empty results fail."
+            );
+            description["geometry"] = json!(
+                "Use a rectangle, ellipse, or closed path. Areas come from the geometry, including closed outlines with a fill of none."
+            );
+            description["batch_example"] = json!([
+                {"op":"boolean","id":"badge","mode":"subtract","members":["background","foreground"]}
+            ]);
+        }
+        "align" | "distribute" => {
+            description["requires_at_least_one_of"] = json!(["--horizontal", "--vertical"]);
+            description["mutually_exclusive"] = json!(["--board", "--key"]);
+            description["geometry"] = json!(
+                "Moves layers or groups using world-space geometric bounds. Use @selection for the active layer ID. The default target is the combined bounds of the specified items. Use --board for an artboard or --key for a stationary item included in the ID list."
+            );
+            if verb == "align" {
+                description["minimum_items"] = json!({"combined":2,"board":1,"key":2});
+                description["batch_example"] = json!([
+                    {"op":"align","ids":["one","two"],"horizontal":"left","vertical":"center"}
+                ]);
+            } else {
+                description["minimum_items"] = json!({"combined":3,"board":2,"key":2});
+                description["behavior"] = json!(
+                    "Distributes reference lines evenly or uses gap for equal edge-to-edge spacing. Without a key, outer lines stay fixed or outer edges move to the board edges. With a key, --spacing is required and specifies a signed line separation or edge-to-edge gap in pixels."
+                );
+                description["batch_example"] = json!([
+                    {"op":"distribute","ids":["one","two","three"],"horizontal":"gap"}
+                ]);
+            }
+        }
+        "boards" => {
+            description["response"] = json!(["revision", "boards"]);
+            description["behavior"] = json!(
+                "Lists artboards in document order. A new or legacy project starts with the implicit main board at the origin."
+            );
+        }
+        "add-board" | "set-board" => {
+            description["coordinates"] = json!(
+                "Artboard origins use document coordinates. Width and height are pixels and may be fractional, with a minimum of 1 pixel."
+            );
+        }
+        "reorder-board" => {
+            description["behavior"] = json!("Index 0 places the board first.");
+        }
+        "add-frame" | "set-frame" | "clear-frame" => {
+            let help = canvas::frame_help();
+            let example = help["set_example"].clone();
+            description["frame"] = help;
+            description["behavior"] = json!(match verb {
+                "add-frame" =>
+                    "Groups two or more sibling members and applies a layout in one edit.",
+                "set-frame" =>
+                    "Patches an existing layout. A group without a layout requires all four geometry fields.",
+                _ => "Clears the layout and keeps the group and its current child positions.",
+            });
+            description["batch_example"] = match verb {
+                "add-frame" => {
+                    json!([{"op":"group","id":"cards","members":["first","second"]},example])
+                }
+                "clear-frame" => json!([{"op":"clear_frame","id":"cards"}]),
+                _ => json!([example]),
+            };
+        }
+        "set-frame-item" | "clear-frame-item" => {
+            let help = canvas::frame_item_help();
+            description["batch_example"] = if verb == "set-frame-item" {
+                json!([help["set_example"]])
+            } else {
+                json!([{"op":"clear_frame_item","id":"card"}])
+            };
+            description["frame_item"] = help;
+        }
+        "colors" | "add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color"
+        | "add-color-mode" | "rename-color-mode" | "remove-color-mode" | "use-color-mode" => {
+            description["color_tokens"] = canvas::color_help();
+        }
+        "export-colors" => description["palette_export"] = canvas::palette_help(),
+        "preview-colors" | "import-colors" => {
+            description["palette_import"] = canvas::palette_import_help();
+        }
+        "export-prototype" => {
+            description["prototype_export"] = canvas::prototype_export_help();
+        }
+        "set-interaction" | "clear-interaction" | "preview" => {
+            let help = canvas::prototype_help();
+            if verb == "set-interaction" {
+                description["batch_example"] =
+                    json!([help["navigate_example"], help["back_example"]]);
+                description["mutually_exclusive"] = json!(["--target", "--back"]);
+            } else if verb == "clear-interaction" {
+                description["batch_example"] =
+                    json!([{"op":"clear_interaction","id":"open","board":"main"}]);
+            }
+            description["prototype"] = help;
+        }
+        "fit-board" => {
+            description["behavior"] = json!(
+                "Fits an artboard to the full bounds of visible artwork overlapping its current viewport. Artwork entirely outside or only touching an edge is excluded. Specify a layer, group, or @selection with --target to fit artwork outside the viewport. Bounds account for strokes, masks, and transforms. The origin and dimensions retain fractional precision. Dimensions smaller than 1 pixel fit to 1 pixel. Artwork does not move."
+            );
+            description["batch_example"] = json!([{"op":"fit_board","id":"main"}]);
+            description["targeted_batch_example"] =
+                json!([{"op":"fit_board","id":"main","target":"@selection"}]);
+        }
+        "export-otio" => {
+            description["opentimelineio"] = video::InterchangeFormat::Otio.help();
+        }
+        "export-fcpxml" => {
+            description["fcpxml"] = video::InterchangeFormat::Fcpxml.help();
+        }
+        "export" if !matches!(workspace, Workspace::Docs | Workspace::Sculpt) => {
+            description["mutually_exclusive"] = json!(["--board", "--range"]);
+            description["behavior"] = json!(
+                "Default export uses the first artboard. Select one by ID with --board, or export one-based ordinals such as 1-3,5 into a new directory with --range. Range files follow document order and use ordinal-ID.svg filenames."
+            );
+            description["range_response"] = json!({"revision":"integer","output":"directory","boards":[{"id":"board-id","output":"svg-file","bytes":"integer"}]});
+            description["examples"] = json!([
+                example.trim_end(),
+                format!("liris {namespace} export drawing.json cover.svg --board cover"),
+                format!("liris {namespace} export drawing.json boards --range 1-3,5"),
+            ]);
+            if workspace == Workspace::Photo {
+                description["openraster"] = json!({
+                    "behavior":"A .ora suffix selects OpenRaster, case-insensitively. Use --format ora for binary stdout. --board and --range apply to SVG only. All file outputs refuse existing destinations.",
+                    "scope":photo::ORA_SCOPE,
+                    "maximum_output_bytes":ORA_MAX_BYTES,
+                    "file_response":["revision","output","format","bytes"]
+                });
+                description["examples"].as_array_mut().unwrap().extend([
+                    json!("liris photo export drawing.json drawing.ora"),
+                    json!("liris photo export drawing.json - --format ora"),
+                ]);
+            }
+        }
+        "add-layer" => {
+            description["behavior"] = json!(photo::RASTER_LAYER_DEFAULTS);
+            description["batch_example"] = json!([{"op":"add_raster","id":"retouch","board":"main","background":"transparent"}]);
+        }
+        "new" if workspace == Workspace::Photo => {
+            description["behavior"] = json!(
+                "Use --background transparent or #RRGGBB to create a selected raster layer ready for painting. Without --background the artboard starts empty. The destination must be new."
+            );
+        }
+        "add-text" | "text-on-path" | "set-text" | "outline-text" => {
+            description["typography"] = typography_cli::capabilities();
+            if verb != "add-text" {
+                description["selection_alias"] = json!("@selection");
+            }
+            match verb {
+                "add-text" => {
+                    description["exactly_one_of"] = json!(["--font-file", "--font"]);
+                    description["batch_example"] = json!([
+                        {"op":"add_text","id":"heading","text":"Tide charts","font":"EXISTING_FONT_ID","x":16,"y":24,"size":32}
+                    ]);
+                }
+                "text-on-path" => {
+                    description["exactly_one_of"] = json!(["--font-file", "--font"]);
+                    description["baseline"] = typography_cli::baseline_capabilities();
+                    description["behavior"] = json!(
+                        "Fits one line of editable text to an unlocked ordinary path with one open or closed contour. Conversion preserves layer position, view dimensions and transforms, and replaces the existing paint with a solid fill. Alignment follows the available baseline range."
+                    );
+                    description["batch_example"] = json!([
+                        {"op":"text_on_path","id":"arc","text":"Tide charts","font":"EXISTING_FONT_ID","align":"center","start":0.1,"end":0.9}
+                    ]);
+                }
+                "set-text" => {
+                    description["mutually_exclusive"] = json!(["--font-file", "--font"]);
+                    description["minimum_edit_options"] = json!(1);
+                    description["baseline"] = typography_cli::baseline_capabilities();
+                    description["batch_example"] = json!([
+                        {"op":"set_text","id":"heading","text":"Evening tide","tracking":40}
+                    ]);
+                    description["baseline_batch_example"] = json!([
+                        {"op":"set_text","id":"arc","baseline":{"d":"M0 40 Q50 0 100 40","start":0,"end":1,"offset":0}}
+                    ]);
+                    let baseline = r#"{"d":"M0 40 Q50 0 100 40","start":0,"end":1,"offset":0}"#;
+                    description["examples"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!(format!(
+                            "liris {namespace} set-text drawing.json arc --baseline '{baseline}'"
+                        )));
+                    description["behavior"] = json!(
+                        "Rebuilds the text outlines and updates supplied text properties. Keeps the layer's origin, transforms, and styling. Use --baseline to replace the baseline on a text-on-path layer. Omitted start, end and offset keep their previous values."
+                    );
+                }
+                _ => {
+                    description["batch_example"] = json!([{"op":"outline_text","id":"heading"}]);
+                    description["behavior"] = json!(
+                        "Converts editable text into an ordinary editable path. The visible outlines and layer styling are preserved."
+                    );
+                }
+            }
+        }
+        "add-mask" | "set-mask" | "remove-mask" | "apply-mask" => {
+            let help = photo::mask_help();
+            let operation = verb.replace('-', "_");
+            description["batch_example"] = json!([help[operation]]);
+            description["layer_mask"] = help;
+            description["behavior"] = json!(match verb {
+                "add-mask" =>
+                    "Adds one mask. The default reveals all pixels. Hide starts fully masked. Alpha copies the original transparency into the mask.",
+                "set-mask" =>
+                    "Changes mask density, feather, enabled state, or any combination. Density 0 reveals the underlying layer completely.",
+                "remove-mask" => "Removes the mask and keeps the underlying pixels.",
+                _ =>
+                    "Bakes the enabled mask, feather and density into pixel alpha and removes the mask. A disabled mask is removed without changing the pixels.",
+            });
+            description["selection_alias"] = json!("@selection");
+            if verb == "set-mask" {
+                description["minimum_edit_options"] = json!(1);
+            }
+        }
+        "paint" => {
+            description["behavior"] = json!(
+                "Paints or erases an unlocked raster layer in one undoable edit per stroke. Use @selection for the active raster layer. For long point lists, pass a batch on stdin with liris photo apply PROJECT -."
+            );
+            description["coordinates"] = json!(photo::PAINT_COORDINATES);
+            description["batch_example"] = json!([photo::paint_example()]);
+            description["layer_mask"] = photo::mask_help();
+        }
+        "repair" => {
+            description["behavior"] = json!(photo::REPAIR_BEHAVIOR);
+            description["coordinates"] = json!(photo::PAINT_COORDINATES);
+            description["batch_example"] = json!([photo::repair_example()]);
+        }
+        "clone" | "heal" => {
+            description["exactly_one_of"] = json!(["--source", "--offset"]);
+            description["behavior"] = json!(if verb == "heal" {
+                photo::HEAL_BEHAVIOR
+            } else {
+                "Samples the source raster as it was before the stroke and composites over the unlocked target. The source defaults to the target and can be locked when used for sampling. Transparent samples and samples outside the source leave the target unchanged. Each stroke is one undoable edit. Use @selection for the active target or pass long point lists via liris photo apply PROJECT -."
+            });
+            description["coordinates"] = json!(
+                "Points are continuous target-local pixel coordinates. Pixel centers lie at half coordinates. --source gives the source-local pixel sampled at the first point. --offset gives sample minus target. Each offset axis rounds to the nearest integer, with ties away from zero. Size is a diameter in source pixels. Spacing is a fraction of the diameter, and point pressure defaults to 1."
+            );
+            description["batch_example"] = json!([photo::sampled_stamp_example(verb)]);
+        }
+        "adjust" => {
+            description["exactly_one_of"] = json!(photo::ADJUST_FLAGS);
+            description["behavior"] = json!(
+                "Adjusts the pixels of an unlocked image and preserves alpha. Adjustments accumulate until --reset restores the original pixels. Each command is undoable. Use @selection for the active image."
+            );
+            description["adjustment_examples"] = json!([
+                {"kind":"exposure","stops":1},
+                {"kind":"posterize","levels":8},
+                {"kind":"threshold","level":128},
+                {"kind":"desaturate"},
+                {"kind":"invert"},
+                {"kind":"reset"}
+            ]);
+            description["batch_example"] = json!([
+                {"op":"adjust","id":"@selection","adjustment":{"kind":"exposure","stops":1}}
+            ]);
+        }
+        "import" | "place" if workspace == Workspace::Sculpt => {
+            description["behavior"] = if verb == "import" {
+                json!("Imports one OBJ or GLB mesh as a new project. Use - for stdin.")
+            } else {
+                json!(
+                    "Places one mesh in the existing project as a single edit. Placement requires a project without a mesh. Use - for stdin."
+                )
+            };
+            description["limits"] = json!({"maximum_input_bytes": OBJ_IMPORT_MAX_BYTES,"maximum_glb_input_bytes":liris::GLB_MAX_BYTES});
+            description["mesh_import"] = sculpt_cli::mesh_import_help();
+            description["scope"] = json!(sculpt_cli::SCOPE);
+        }
+        "create-texture" | "paint-texture" => {
+            let help = sculpt_cli::texture_edit_help();
+            let op = verb.replace('-', "_");
+            description["batch_example"] = json!([help[op]]);
+            description["texture_edit"] = help;
+            description["texture_layers"] = sculpt_cli::texture_layer_help();
+            description["limits"] = sculpt_cli::texture_limits();
+        }
+        "add-texture-layer"
+        | "set-texture-layer"
+        | "duplicate-texture-layer"
+        | "remove-texture-layer"
+        | "flatten-texture" => {
+            let help = sculpt_cli::texture_layer_help();
+            description["batch_example"] = json!([help[verb.replace('-', "_")]]);
+            description["texture_layers"] = help;
+        }
+        "add-texture-mask"
+        | "set-texture-mask"
+        | "paint-texture-mask"
+        | "invert-texture-mask"
+        | "clear-texture-mask"
+        | "remove-texture-mask"
+        | "export-texture-mask" => {
+            description["texture_masks"] = sculpt_cli::texture_mask_help();
+            if verb != "export-texture-mask" {
+                description["batch_example"] = json!([sculpt_cli::texture_mask_example(verb)]);
+            }
+        }
+        "fill-texture-channel"
+        | "paint-texture-channel"
+        | "remove-texture-channel"
+        | "export-texture-channel" => {
+            let help = sculpt_cli::texture_channel_help();
+            if verb != "export-texture-channel" {
+                description["batch_example"] = json!([help[verb.replace('-', "_")]]);
+            }
+            description["texture_channels"] = help;
+        }
+        "set-texture" => {
+            description["behavior"] = json!(
+                "Embeds a PNG as the base color for an exact material name and a UDIM tile covered by that material. Replaces a plain texture in the selected slot. Flatten a layered texture before replacing it. Use - for PNG stdin."
+            );
+            description["limits"] = sculpt_cli::texture_limits();
+        }
+        "remove-texture" => {
+            description["behavior"] = json!(
+                "Removes the explicit base color texture from the selected material and UDIM tile."
+            );
+            description["batch_example"] =
+                json!([{"op":"remove_texture","material":"Stone","tile":1001}]);
+        }
+        "export-texture" => {
+            description["behavior"] = json!(
+                "Exports the stored PNG for the selected material and tile. Use - for PNG stdout. File output refuses existing destinations."
+            );
+            description["file_response"] =
+                json!(["revision", "output", "bytes", "material", "tile"]);
+        }
+        "set-mesh" => {
+            description["behavior"] = json!(
+                "Sets absolute transform properties. Uniform scale and rotation pivot about the original bounds center. Rotation uses degrees and applies in X, Y, Z order before translation."
+            );
+            description["batch_example"] =
+                serde_json::from_str::<Value>(sculpt_cli::BATCH_EXAMPLE).unwrap();
+        }
+        "remove-mesh" => {
+            description["batch_example"] = json!([{"op":"remove_mesh"}]);
+        }
+        "mesh" => {
+            description["behavior"] = json!(
+                "Returns evaluated positions, normals, UVs, triangles, material indices, names and bounds. Indices start at zero."
+            );
+        }
+        "export" if workspace == Workspace::Sculpt => {
+            description["behavior"] = json!(
+                "Writes evaluated geometry as OBJ or binary glTF. Use .glb or --format glb for binary glTF. Stdout defaults to raw OBJ."
+            );
+            description["scope"] = json!(sculpt_cli::SCOPE);
+            description["file_response"] = json!(["revision", "output", "bytes"]);
+            description["glb"] = sculpt_cli::glb_help();
+        }
+        "new" if workspace == Workspace::Docs => {
+            description["behavior"] = json!(
+                "Creates a blank writing project with an empty paragraph list and an 816 × 1056 artboard."
+            );
+        }
+        "import" if workspace == Workspace::Docs => {
+            description["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
+            description["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
+            description["slide_import"] = docs_cli::slide_import_help();
+            description["behavior"] = json!(
+                "Creates a new project. The .docx, .csv, .tsv, .xlsx and .pptx extensions select their formats case-insensitively. Other names and stdin default to TXT. Use an explicit --format for CSV, TSV, XLSX or PPTX stdin. TXT uses one paragraph per line and preserves empty and trailing lines."
+            );
+            description["limits"] = json!({"maximum_input_bytes": TXT_IMPORT_MAX_BYTES, "maximum_docx_input_bytes": DOCX_IMPORT_MAX_BYTES,"maximum_delimited_input_bytes":liris::DELIMITED_IMPORT_MAX_BYTES,"maximum_xlsx_input_bytes":liris::XLSX_IMPORT_MAX_BYTES});
+            description["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
+            description["examples"] = json!([
+                example.trim_end(),
+                "liris docs import story.json draft.docx",
+                "liris docs import story.json - --format docx",
+                "liris docs import budget.json report.csv",
+                "liris docs import budget.json - --format tsv",
+                "liris docs import budget.json budget.xlsx",
+                "liris docs import story.json deck.pptx",
+                "liris docs import story.json - --format pptx"
+            ]);
+        }
+        "import-sheet" => {
+            description["behavior"] = json!(docs_cli::IMPORT_SHEET_SCOPE);
+            description["maximum_input_bytes"] = json!(liris::DELIMITED_IMPORT_MAX_BYTES);
+            description["response"] = json!(["revision", "action", "sheet"]);
+        }
+        "preview-merge" | "merge" => {
+            description["mail_merge"] = json!(docs_cli::MERGE_SCOPE);
+            if verb == "preview-merge" {
+                description["response"] = json!([
+                    "revision",
+                    "sheet",
+                    "fields",
+                    "records",
+                    "record",
+                    "row",
+                    "paragraphs"
+                ]);
+            } else {
+                description["behavior"] = json!(
+                    "Defaults to all records. The .docx, .txt and .md suffixes select format case-insensitively. Use an explicit --format for stdout. File output refuses existing destinations."
+                );
+                description["file_response"] =
+                    json!(["revision", "output", "format", "sheet", "bytes"]);
+            }
+        }
+        "add-paragraph" => {
+            description["behavior"] = json!(
+                "Appends a normal paragraph by default. Use --after to insert after an existing paragraph and --style to set its style. Use --runs JSON to supply direct formatting ranges."
+            );
+            description["batch_example"] = json!([{"op":"add_paragraph","id":"title","text":"Morning light","style":"heading-1"}]);
+        }
+        "set-paragraph" => {
+            description["behavior"] = json!(
+                "Changes the paragraph text, style, or direct runs. --runs replaces the run list. Use [] to clear it. Text edits without --runs retain formatting on the unchanged prefix and suffix. Inserted text inherits the preceding character’s marks, or the first replaced character’s marks at the start."
+            );
+            description["batch_example"] =
+                json!([{"op":"set_paragraph","id":"title","text":"Morning at the lake"}]);
+        }
+        "add-sheet" | "rename-sheet" | "remove-sheet" | "set-cell" | "set-range"
+        | "clear-range" | "format-range" | "read-range" => {
+            description["spreadsheet"] = docs_cli::spreadsheet_help();
+            match verb {
+                "add-sheet" => {
+                    description["behavior"] = json!(
+                        "Creates a sheet in the shared project. The display name defaults to its stable ID."
+                    );
+                    description["batch_example"] =
+                        json!([{"op":"add_sheet","id":"budget","name":"Trip budget"}]);
+                }
+                "rename-sheet" => {
+                    description["batch_example"] =
+                        json!([{"op":"rename_sheet","id":"budget","name":"Final budget"}]);
+                }
+                "remove-sheet" => {
+                    description["batch_example"] = json!([{"op":"remove_sheet","id":"budget"}]);
+                }
+                "set-cell" => {
+                    description["batch_example"] =
+                        json!([{"op":"set_cell","sheet":"budget","cell":"D2","input":"=B2*C2"}]);
+                }
+                "set-range" => {
+                    description["behavior"] = json!(
+                        "Writes a rectangular matrix starting at the address supplied. Use --values - for JSON on stdin. Null or empty strings clear cells."
+                    );
+                    description["batch_example"] = json!([{"op":"set_range","sheet":"budget","start":"A1","values":[["Item","Qty"],["Pass",3]]}]);
+                }
+                "format-range" => {
+                    description["batch_example"] =
+                        json!([docs_cli::sheet_format_help()["example"]]);
+                }
+                "clear-range" => {
+                    description["batch_example"] =
+                        json!([{"op":"clear_range","sheet":"budget","range":"A1:D4"}]);
+                }
+                _ => {
+                    description["response"] = json!({"revision":"integer","sheet":"sheet-id","range":"cell-range","rows":[["cell-object-or-null"]],"styles":"optional-sparse-map-by-cell-address"});
+                }
+            }
+        }
+        "preview-outline" | "import-outline" => {
+            description["slide_outline"] = docs_cli::outline_help()
+        }
+        "render-slide" => description["slide_render"] = docs_cli::slide_render_help(),
+        "export-slides" => description["slide_export"] = docs_cli::slide_export_help(),
+        "slides" | "add-slide" | "set-slide" | "duplicate-slide" | "move-slide"
+        | "remove-slide" | "set-slide-theme" => {
+            description["slides"] = docs_cli::slide_help();
+            description["behavior"] = json!(match verb {
+                "slides" =>
+                    "Reads all slides and speaker notes by default. Use --visible to exclude hidden slides and omit speaker notes.",
+                "add-slide" => "Appends a new slide or inserts it after the specified slide.",
+                "set-slide" =>
+                    "Updates only the supplied slide fields. Use empty text to clear a text field.",
+                "duplicate-slide" => "Copies a slide under a new ID immediately after the source.",
+                "move-slide" => "Moves a slide to its zero-based final position.",
+                "remove-slide" => "Removes the slide and its speaker notes.",
+                _ => "Changes the theme for the entire deck.",
+            });
+        }
+        "format-text" => {
+            description["behavior"] = json!(
+                "Changes the specified direct marks in the half-open range. Use --clear true by itself to restore inherited formatting on that range. An edit requires at least one mark or --clear true."
+            );
+            description["mutually_exclusive"] =
+                json!({"--clear":["--bold","--italic","--underline","--strike"]});
+            description["batch_example"] =
+                json!([{"op":"format_text","id":"title","start":0,"end":5,"bold":true}]);
+        }
+        "move-paragraph" => {
+            description["behavior"] = json!("Moves a paragraph to its zero-based final index.");
+            description["batch_example"] = json!([{"op":"move_paragraph","id":"title","index":0}]);
+        }
+        "remove-paragraph" => {
+            description["batch_example"] = json!([{"op":"remove_paragraph","id":"title"}]);
+        }
+        "export" if workspace == Workspace::Docs => {
+            description["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
+            description["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
+            description["delimited_limits"] =
+                json!({"maximum_cells":liris::GRID_MAX_CELLS,"maximum_bytes":MAX_FILE_BYTES});
+            description["behavior"] = json!(
+                "Writes UTF-8 text with CRLF line endings, paragraph-style Markdown with LF line endings, or a DOCX package with supported inline formatting. TXT and Markdown omit direct inline marks. Use CSV or TSV for sheet values and select the sheet with --sheet. A .csv, .tsv or .xlsx suffix selects that format. XLSX exports the entire workbook. Use - and an explicit --format for stdout. File output refuses existing destinations."
+            );
+            description["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
+            description["examples"] = json!([
+                example.trim_end(),
+                "liris docs export story.json story.docx --format docx",
+                "liris docs export budget.json report.csv --sheet sheet-1",
+                "liris docs export budget.json - --format tsv",
+                "liris docs export budget.json budget.xlsx"
+            ]);
+            description["file_response"] = json!(["revision", "output", "format", "bytes"]);
+        }
+        "new" if workspace == Workspace::Audio => {
+            description["behavior"] = json!(
+                "Creates a blank shared project. The artwork dimensions default to 1920 by 1080. The first sequencer edit creates an audio session at 48 kHz when no session exists."
+            );
+        }
+        "import" | "place" if workspace == Workspace::Audio => {
+            let recordings = "Mono or stereo signed PCM16, signed PCM24, or IEEE float32 WAV or AIFF/AIFF-C at 44.1 or 48 kHz";
+            description["format"] = if verb == "import" {
+                json!(format!("{recordings}, or Standard MIDI"))
+            } else {
+                json!(recordings)
+            };
+            description["aiff"] = audio::aiff_help();
+            description["limits"] = json!({
+                "maximum_input_bytes": WAV_IMPORT_MAX_BYTES,
+                "maximum_endpoint": AUDIO_MAX_END,
+                "maximum_clips": AUDIO_MAX_CLIPS
+            });
+            description["behavior"] = if verb == "import" {
+                json!(
+                    "Creates a new project with an empty 1920 × 1080 artboard. Recordings start at sample frame zero. MIDI creates editable patterns and uses the source tempo."
+                )
+            } else {
+                json!(
+                    "Places a clip at the given sample frame. The input must match the project's sample rate if one is set."
+                )
+            };
+        }
+        "move-clip" => {
+            description["behavior"] =
+                json!("Changes the clip start while retaining its source offset and length.");
+            description["batch_example"] = json!([{"op":"move_clip","id":"voice","start":2400}]);
+        }
+        "trim-clip" => {
+            description["behavior"] = json!(
+                "Updates both absolute timeline boundaries while preserving the source alignment. Start is inclusive and end is exclusive."
+            );
+            description["batch_example"] =
+                json!([{"op":"trim_clip","id":"voice","start":3600,"end":12000}]);
+        }
+        "split-clip" => {
+            description["behavior"] = json!(
+                "Splits at an absolute sample frame strictly inside the clip. The left clip keeps its ID and fade-in. The right clip gets NEW_ID and keeps the fade-out. Both retain the source and gain."
+            );
+            description["batch_example"] =
+                json!([{"op":"split_clip","id":"voice","new_id":"tail","at":8200}]);
+        }
+        "fade-clip" => {
+            description["behavior"] = json!(
+                "Sets a fade-in or fade-out in samples. A length of zero clears that side. The fade is capped at clip length, and overlapping fades multiply."
+            );
+            description["batch_example"] =
+                json!([{"op":"fade_clip","id":"voice","side":"in","length":2400,"shape":"linear"}]);
+        }
+        "set-clip" => {
+            description["behavior"] =
+                json!("Changes gain, mute, or lock. A locked clip accepts an unlock by itself.");
+            description["batch_example"] =
+                json!([{"op":"set_clip","id":"voice","gain_db":-6,"muted":false}]);
+        }
+        "remove-clip" => {
+            description["batch_example"] = json!([{"op":"remove_clip","id":"voice"}]);
+        }
+        "bounce" if workspace == Workspace::Video => {
+            description["behavior"] = json!(
+                "Mixes project audio into stereo WAV for an inclusive zero-based video frame range. Omitted bounds use the full timeline. Requires a saved timeline and audio session. Uses the stored frame rate, with silence outside clips. Use - for WAV bytes on stdout."
+            );
+            description["file_response"] = json!([
+                "revision",
+                "output",
+                "bytes",
+                "from",
+                "to",
+                "start",
+                "end",
+                "sample_rate"
+            ]);
+            description["sample_range"] =
+                json!("The reported sample start is inclusive and end is exclusive.");
+            description["limits"] = json!({"maximum_sample_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES, "maximum_output_sample_frames_by_bit_depth":audio::depth_frame_limits()});
+        }
+        "bounce" => {
+            description["aiff"] = audio::aiff_help();
+            description["behavior"] = json!(
+                "Mixes clips into stereo WAV or AIFF. Range boundaries are integer sample frames with an inclusive start and exclusive end. Defaults are zero and the last clip end. Explicit ranges may include tail silence. Use - for raw bytes on stdout."
+            );
+            description["limits"] = json!({"maximum_endpoint": AUDIO_MAX_END, "maximum_output_bytes": MAX_FILE_BYTES, "maximum_output_sample_frames_by_bit_depth":audio::depth_frame_limits()});
+        }
+        "import" if workspace == Workspace::Video => {
+            description["quicktime_import"] = video::movie_import::help();
+            description["otio_import"] = video::movie_import::otio_import_help();
+            description["timeline_import"] = video::movie_import::timeline_import_help();
+            description["examples"].as_array_mut().unwrap().extend([
+                json!("liris video import scene.json footage.otio.zip"),
+                json!("liris video import scene.json - --format otio"),
+                json!("liris video import scene.json - --format fcpxml"),
+            ]);
+        }
+        "import" | "place" if workspace == Workspace::Photo => {
+            description["format"] =
+                json!("8-bit RGB or RGBA PNG, or 8-bit grayscale or three-channel JPEG");
+            description["jpeg"] = json!({"scope":photo::JPEG_SCOPE,"maximum_input_bytes":liris::JPEG_IMPORT_MAX_BYTES});
+            description["examples"]
+                .as_array_mut()
+                .unwrap()
+                .push(if verb == "import" {
+                    json!("liris photo import drawing.json scan.jpg --id scan")
+                } else {
+                    json!("liris photo place drawing.json scan - --x 12 --y 6 --format jpeg")
+                });
+            description["limits"] = json!({
+                "maximum_input_bytes": PNG_IMPORT_MAX_BYTES,
+                "maximum_width": PNG_MAX_DIMENSION,
+                "maximum_height": PNG_MAX_DIMENSION,
+                "maximum_pixels": PNG_MAX_PIXELS
+            });
+            description["behavior"] = if verb == "import" {
+                json!(
+                    "Creates a revision-zero project from PNG, JPEG, or layered OpenRaster. Recognizes case-insensitive .jpg, .jpeg, and .ora suffixes. Stdin defaults to PNG. Use --format jpeg or --format ora for those stdin formats. The destination must be new."
+                )
+            } else {
+                json!(
+                    "Embeds an image at document coordinates and selects the new layer. Placement is one undoable edit. A .jpg or .jpeg suffix selects JPEG case-insensitively. Use --format jpeg for JPEG stdin."
+                )
+            };
+            if verb == "import" {
+                description["openraster"] =
+                    json!({"scope":photo::ORA_SCOPE,"maximum_input_bytes":ORA_MAX_BYTES});
+                description["examples"].as_array_mut().unwrap().extend([
+                    json!("liris photo import drawing.json drawing.ora"),
+                    json!("liris photo import drawing.json - --format ora"),
+                ]);
+            }
+        }
+        "set-keep-area" => {
+            let help = video::keep_area_help();
+            description["batch_example"] = json!([help["example"]]);
+            description["keep_area"] = help;
+            description["selection_alias"] = json!("@selection");
+        }
+        "set-onion" => {
+            description["behavior"] = json!(
+                "Toggles inclusion in onion previews by default. Explicit --enabled sets inclusion. --solo isolates the layer or restores inclusion for eligible layers when it is already solo."
+            );
+            description["mutually_exclusive"] = json!(["--enabled", "--solo"]);
+            description["selection_alias"] = json!("@selection");
+            description["batch_example"] = json!([video::onion::help()["set_example"]]);
+        }
+        "onion" => {
+            description["onion"] = video::onion::help();
+        }
+        "set-timeline" => {
+            description["behavior"] = json!("Sets the project frame rate and total frame count.");
+            description["batch_example"] = json!([{"op":"set_timeline","fps":12,"frames":24}]);
+        }
+        "place-mov" => {
+            description["quicktime_placement"] = video::movie_import::placement_help();
+        }
+        "place-sequence" => {
+            description["sequence"] = video::sequence::help();
+            description["directory_scope"] = json!(
+                "Reads only regular PNG files directly in the directory. Does not traverse subdirectories or follow symbolic links."
+            );
+            description["revision_behavior"] =
+                json!("Places and selects one layer in one undoable edit.");
+        }
+        "link" | "unlink" => {
+            let link = video::link_help();
+            description["batch_example"] = json!([link[verb]]);
+            description["selection_alias"] = json!("@selection");
+        }
+        "lanes" => {
+            description["timeline_lanes"] = video::lanes_help();
+        }
+        "slip" | "roll" | "slide" | "ripple" | "preview-edit" => {
+            let cut = video::cut_help();
+            if verb == "preview-edit" {
+                description["span_preview"] = video::span_preview_help();
+                description["behavior"] = json!(
+                    "Previews slip, roll, slide, ripple, move_span, or set_span without changing the project. Cut previews return requested and clamped deltas. Span previews validate the exact edit and report key shifts. Add --if-revision to check a saved revision."
+                );
+            } else {
+                let behavior = match verb {
+                    "ripple" => {
+                        "Trims or extends one sequence edge and shifts later timed layers and audio by the duration change."
+                    }
+                    "slip" => {
+                        "Shifts the source in and out frames together while the layer's timeline span and keys stay fixed."
+                    }
+                    "roll" => {
+                        "Moves the shared cut between adjacent layers while their outside edges and source origins stay fixed."
+                    }
+                    _ => {
+                        "Moves the middle layer, its source origin and its keys together. Adjusts the two adjacent cuts and preserves the outside edges."
+                    }
+                };
+                description["behavior"] = json!(behavior);
+                description["batch_example"] = json!([cut[verb]]);
+            }
+            description["cut_edit"] = cut;
+        }
+        "set-span" | "clear-span" | "move-span" | "split-layer" => {
+            let (example, behavior) = match verb {
+                "set-span" => (
+                    "set_example",
+                    "Sets the active frame span on an unlocked layer. Existing keys are preserved.",
+                ),
+                "clear-span" => (
+                    "clear_example",
+                    "Clears a span and preserves keys. Ordinary layers become active throughout the timeline. Sequences restore their available footage within the timeline.",
+                ),
+                "move-span" => (
+                    "move_example",
+                    "Shifts an unlocked layer’s span and its keys by the same number of frames. The span and every key must remain within the timeline.",
+                ),
+                _ => (
+                    "split_example",
+                    "Splits an unlocked root layer at a frame strictly inside its span. The halves are adjacent and retain the same keys. The later half takes the new ID and becomes selected.",
+                ),
+            };
+            if matches!(verb, "move-span" | "set-span") {
+                description["span_preview"] = video::span_preview_help();
+            }
+            let timing = video::span_help();
+            description["timing"] = timing["frames"].clone();
+            description["visibility"] = timing["visibility"].clone();
+            description["behavior"] = json!(behavior);
+            description["selection_alias"] = json!("@selection");
+            description["batch_example"] = json!([timing[example]]);
+        }
+        "set-key" => {
+            description["minimum_edit_options"] = json!(1);
+            description["mutually_exclusive"] = json!(["--ease", "--easing"]);
+            description["easing"] = video::easing_help();
+            description["shape_key"] = video::shape_key_help();
+            description["keep_area"] = video::keep_area_help();
+            description["key_properties"] = json!(
+                video::KEY_PROPERTIES
+                    .iter()
+                    .map(|name| format!("--{name}"))
+                    .collect::<Vec<_>>()
+            );
+            description["behavior"] = json!(
+                "Sets or merges properties on a zero-based frame. Positions use layer coordinates before the existing transform. Each channel uses the current key’s easing until its next key. Linear is the default. Before the first key and after the last key, values hold. Other channels use the base layer values."
+            );
+            description["motion"] = json!({
+                "rotation":"Unwrapped clockwise degrees. Default 0.",
+                "scale":"Signed ratios, where 1 is native size and 0 hides the sampled layer.",
+                "anchor":"Local offsets from the sampled x and y. Defaults to half the layer width and height.",
+                "order":"Scale then rotate around the anchor, then apply the existing base transform."
+            });
+            description["batch_example"] = json!([
+                {"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1,"easing":{"x":"ease-in","y":"hold"}},
+                {"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6},
+                video::shape_key_help()["set_example"]
+            ]);
+        }
+        "remove-key" => {
+            description["shape_key"] = video::shape_key_help();
+            description["behavior"] = json!(
+                "Removes the whole key at the frame unless --property names one channel. Scale and anchor property names accept hyphens or underscores. Removing a channel also removes its easing."
+            );
+            description["batch_example"] = json!([
+                {"op":"remove_key","id":"badge","frame":15,"property":"scale_x"},
+                video::shape_key_help()["remove_example"]
+            ]);
+        }
+        "set-motion-path" | "clear-motion-path" => {
+            let help = video::motion_path_help();
+            let operation = verb.replace('-', "_");
+            description["batch_example"] = json!([help[operation]]);
+            description["motion_path"] = help;
+            description["selection_alias"] = json!("@selection");
+        }
+        "add-hint" | "move-hint" | "remove-hint" | "clear-hints" => {
+            let help = video::hint_help();
+            let operation = verb.replace('-', "_");
+            description["batch_example"] = json!([help[operation]]);
+            description["shape_hints"] = help;
+            description["selection_alias"] = json!("@selection");
+        }
+        "sample" => {
+            description["keep_area"] = video::keep_area_help();
+            description["motion_path"] = video::motion_path_help();
+            description["sequence_assets"] = video::sequence::asset_help();
+            description["behavior"] = json!(
+                "Returns the evaluated layer properties along with timeline metadata, frame, and revision. A layer with transform keys also reports its sampled rotation, scale_x, scale_y, anchor_x, and anchor_y in motion. Requires an existing timeline and a frame below its frame count."
+            );
+        }
+        "inspect" if workspace.supports_timeline() => {
+            description["behavior"] = json!(
+                "Shows the base layer properties and any stored timeline keys. Use sample to evaluate a frame."
+            );
+        }
+        "render" if workspace == Workspace::Sculpt => {
+            description["material_preview"] = sculpt_cli::material_preview_help();
+            description["behavior"] = json!(
+                "Renders the saved mesh as a PNG. The camera and saved mesh transform apply to mesh views. Color shows unlit base colors and shaded uses standard lighting. Material uses physically based studio lighting. Roughness and metallic show the isolated scalar channels in unlit grayscale. The UV view uses UV coordinates and zoom. Use - to write raw PNG bytes to stdout. File output refuses existing destinations."
+            );
+            description["limits"] = json!({
+                "maximum_width": SCULPT_PNG_MAX_DIMENSION,
+                "maximum_height": SCULPT_PNG_MAX_DIMENSION,
+                "maximum_pixels": SCULPT_PNG_MAX_PIXELS
+            });
+            description["file_response"] = json!([
+                "revision",
+                "output",
+                "bytes",
+                "width",
+                "height",
+                "view",
+                "projection"
+            ]);
+        }
+        "render" => {
+            description["behavior"] = json!(
+                "Renders the first artboard or --board ID. PNG uses straight RGBA8. Fractional dimensions are multiplied by scale before rounding to the nearest pixel, with halves rounded up. PNG defaults to a transparent background. An opaque background uses #RRGGBB. Use - for image bytes on stdout. A file export refuses existing destinations."
+            );
+            description["limits"] = json!({
+                "maximum_width": PNG_MAX_DIMENSION,
+                "maximum_height": PNG_MAX_DIMENSION,
+                "maximum_pixels": PNG_MAX_PIXELS,
+                "maximum_raster_surface_bytes": PNG_MAX_SURFACE_BYTES,
+                "maximum_png_bytes": MAX_FILE_BYTES,
+            });
+            description["file_response"] = json!(["revision", "output", "bytes", "scale"]);
+            description["jpeg"] = json!({
+                "behavior":"Use a .jpg or .jpeg suffix, case-insensitively, or set --format jpeg or jpg. JPEG flattens to opaque RGB over white by default. Set --background for another color. --quality controls JPEG encoding. Animation options require an animated format.",
+                "quality":jpeg_cli::quality_info(),
+                "maximum_bytes":liris::JPEG_MAX_BYTES,
+                "file_response":["revision","output","bytes","scale","format","quality"]
+            });
+            description["examples"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!(
+                    "liris {namespace} render drawing.json - --format jpeg --quality 85"
+                )));
+            if workspace == Workspace::Video {
+                description["quicktime"] = video::quicktime::help();
+                description["examples"].as_array_mut().unwrap().push(json!(
+                    "liris video render scene.json movie.mov --from 4 --to 15 --quality 85 --audio none"
+                ));
+            }
+            if workspace.supports_timeline() {
+                description["sprite_sheet"] = video::sprite_sheet::help();
+                description["lottie"] = video::lottie::help();
+                description["frame_behavior"] = json!(
+                    "The default renders the base artwork. Supply --frame N to evaluate an existing timeline at a zero-based frame below the frame count."
+                );
+                description["animation_behavior"] = json!(
+                    "With --format apng, gif, or sequence, export the whole timeline or an inclusive zero-based range. Each frame uses the same fractional dimension rounding as PNG. APNG and GIF use --loop for total plays, with 0 repeating forever. Use - for APNG or GIF bytes on stdout. Sequences require a new directory and use one-based filenames such as frame_00001.png."
+                );
+                description["animation_limits"] = json!({
+                    "maximum_frames": ANIMATION_MAX_FRAMES,
+                    "maximum_total_pixels": ANIMATION_MAX_PIXELS,
+                    "maximum_apng_bytes": APNG_MAX_BYTES,
+                    "maximum_gif_bytes": liris::GIF_MAX_BYTES,
+                    "maximum_gif_playback_fps": liris::GIF_MAX_FPS,
+                    "maximum_gif_plays": liris::GIF_MAX_LOOPS
+                });
+                description["gif_behavior"] = json!(
+                    "GIF stores one image per source frame, with cumulative timing rounded to centiseconds. Timing uses at least two centiseconds per frame, so timelines above 50 fps play at 50 fps with all source frames included. File metadata reports that effective rate. Up to 65536 total plays are supported. On transparent backgrounds alpha below 128 becomes transparent. A supplied #RRGGBB background produces opaque frames."
+                );
+                description["examples"].as_array_mut().unwrap().extend([
+                    json!(format!("liris {namespace} render scene.json frame.png --frame 9")),
+                    json!(format!("liris {namespace} render scene.json animation.png --format apng --loop 0")),
+                    json!(format!("liris {namespace} render scene.json animation.gif --format gif --from 6 --to 9 --loop 2")),
+                    json!(format!("liris {namespace} render scene.json frames --format sequence --from 6 --to 9")),
+                    json!(format!("liris {namespace} render scene.json sprites.png --format sprite-sheet --columns 4 --padding 2")),
+                    json!(format!("liris {namespace} render scene.json animation.json --format lottie --lottie-mode frames")),
+                ]);
+            }
+        }
+        "apply" => {
+            description["operations"] = Value::from(vec![
+                "create",
+                "select",
+                "move",
+                "move_point",
+                "set",
+                "duplicate",
+                "delete",
+                "reorder",
+                "group",
+                "ungroup",
+                "transform",
+                "clip",
+                "unclip",
+                "adjust",
+                "paint",
+                "add_mask",
+                "set_mask",
+                "remove_mask",
+                "apply_mask",
+                "clone",
+                "heal",
+                "repair",
+                "add_raster",
+                "boolean",
+                "add_text",
+                "text_on_path",
+                "set_text",
+                "outline_text",
+                "add_board",
+                "set_board",
+                "remove_board",
+                "reorder_board",
+                "fit_board",
+                "set_frame",
+                "clear_frame",
+                "set_frame_item",
+                "clear_frame_item",
+                "set_interaction",
+                "clear_interaction",
+                "add_color",
+                "import_colors",
+                "set_color",
+                "remove_color",
+                "bind_color",
+                "unbind_color",
+                "add_color_mode",
+                "rename_color_mode",
+                "remove_color_mode",
+                "use_color_mode",
+                "align",
+                "distribute",
+                "set_timeline",
+                "set_onion",
+                "set_keep_area",
+                "set_key",
+                "set_span",
+                "clear_span",
+                "move_span",
+                "split_layer",
+                "link",
+                "unlink",
+                "slip",
+                "ripple",
+                "roll",
+                "slide",
+                "remove_key",
+                "add_hint",
+                "move_hint",
+                "remove_hint",
+                "clear_hints",
+                "set_motion_path",
+                "clear_motion_path",
+                "move_clip",
+                "trim_clip",
+                "split_clip",
+                "fade_clip",
+                "set_clip",
+                "remove_clip",
+                "set_tempo",
+                "add_pattern",
+                "set_pattern",
+                "remove_pattern",
+                "add_note",
+                "set_note",
+                "remove_note",
+                "place_pattern",
+                "set_placement",
+                "remove_placement",
+                "add_paragraph",
+                "set_paragraph",
+                "format_text",
+                "move_paragraph",
+                "remove_paragraph",
+                "add_slide",
+                "import_outline",
+                "set_slide",
+                "duplicate_slide",
+                "move_slide",
+                "remove_slide",
+                "set_slide_theme",
+                "add_sheet",
+                "rename_sheet",
+                "remove_sheet",
+                "set_cell",
+                "set_range",
+                "clear_range",
+                "format_range",
+                "set_mesh",
+                "remove_mesh",
+                "create_texture",
+                "paint_texture",
+                "add_texture_layer",
+                "set_texture_layer",
+                "duplicate_texture_layer",
+                "remove_texture_layer",
+                "flatten_texture",
+                "add_texture_mask",
+                "set_texture_mask",
+                "paint_texture_mask",
+                "invert_texture_mask",
+                "clear_texture_mask",
+                "remove_texture_mask",
+                "fill_texture_channel",
+                "paint_texture_channel",
+                "remove_texture_channel",
+                "remove_texture",
+            ]);
+            description["batch_example"] =
+                serde_json::from_str::<Value>(batch_example(workspace)).unwrap();
+        }
+        _ => {}
+    }
+    if (workspace == Workspace::Video && verb == "import")
+        || matches!(
+            verb,
+            "link"
+                | "unlink"
+                | "set-timeline"
+                | "set-span"
+                | "clear-span"
+                | "move-span"
+                | "split-layer"
+                | "slip"
+                | "ripple"
+                | "roll"
+                | "slide"
+                | "preview-edit"
+                | "delete"
+                | "move-clip"
+                | "trim-clip"
+                | "split-clip"
+                | "remove-clip"
+        )
+        || (matches!(workspace, Workspace::Video | Workspace::Audio)
+            && matches!(verb, "inspect" | "apply"))
+    {
+        description["linked_clips"] = video::link_help();
+    }
+    if workspace == Workspace::Audio
+        && (audio::sequence_command(verb).is_some()
+            || matches!(verb, "new" | "apply" | "inspect" | "bounce"))
+    {
+        description["sequencer"] = audio::sequence_help();
+    }
+    if workspace == Workspace::Audio && matches!(verb, "import" | "place-midi" | "midi-info") {
+        description["midi_import"] = audio::midi_import::help();
+    }
+    match verb {
+        "export-midi" => description["midi_export"] = BeatExport::Midi.help(),
+        "export-stems" => description["stem_export"] = BeatExport::Stems.help(),
+        _ => {}
+    }
+    Ok(description)
+}
+
+fn batch_example(workspace: Workspace) -> &'static str {
+    match workspace {
+        Workspace::Draw => BATCH_EXAMPLE,
+        Workspace::Canvas => canvas::BATCH_EXAMPLE,
+        Workspace::Photo => photo::BATCH_EXAMPLE,
+        Workspace::Video => video::BATCH_EXAMPLE,
+        Workspace::Audio => audio::BATCH_EXAMPLE,
+        Workspace::Docs => docs_cli::BATCH_EXAMPLE,
+        Workspace::Sculpt => sculpt_cli::BATCH_EXAMPLE,
+    }
+}
+
+fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
+    workspace
+        .verbs()
+        .iter()
+        .map(|verb| {
+            (
+                (*verb).into(),
+                describe(workspace, verb).unwrap()["syntax"].clone(),
+            )
+        })
+        .collect()
+}
+
+fn help(workspace: Workspace) -> Value {
+    let namespace = workspace.name();
+    let workspaces: Vec<Value> = WORKSPACES
+        .iter()
+        .map(|(name, status, scope)| json!({"name": name, "status": status, "scope": scope}))
+        .collect();
+    let mut help = json!({
+        "workspaces": workspaces,
+        "studio": studio::help(),
+        "usage":format!("liris {namespace} VERB FILE [arguments] or liris {namespace} describe VERB"),
+        "draw_aliases": ["vector"],
+        "commands": command_help(workspace),
+        "raster_options":"Use render for PNG or JPEG snapshots of individual artboards. See render --help for scales, backgrounds, quality, and size limits.",
+        "board_options":"Use liris canvas boards to list stable artboard IDs and dimensions, and fit-board to fit a viewport to artwork. Artboard dimensions can be fractional. Draw, Canvas, Photo, and Video export one artboard by ID or a range by ordinal.",
+        "example_batch":serde_json::from_str::<Value>(batch_example(workspace)).unwrap()
+    });
+    if workspace.verbs().contains(&"add-text") {
+        help["type_options"] = json!(
+            "Use add-text with an embedded static font with TrueType outlines (.ttf or .otf). Use text-on-path to shape one line along an existing path. Use set-text to revise content and layout, or outline-text to edit the resulting path. See describe add-text for the embedding requirements."
+        );
+    }
+    if workspace.verbs().contains(&"set") {
+        help["stroke_options"] = json!(
+            "Use create or set --stroke-style JSON for line caps, joins, miter limit, dashes and dash offset. Style edits replace the entire style. Use {} to reset it."
+        );
+        help["gradient_options"] = json!(
+            "Use create or set --gradient JSON for editable fills. See describe create or describe set for linear and radial examples. Use set --fill to replace a gradient."
+        );
+        help["layer_options"] = json!(
+            "Use set --name to rename a layer or group and set --blend to change its compositing mode. See set --help for modes and group settings."
+        );
+    }
+    if workspace.supports_timeline() {
+        help["layer_timing"] = video::span_help();
+        help["onion"] = video::onion::help();
+        help["keep_area"] = video::keep_area_help();
+        help["shape_hints"] = video::hint_help();
+        help["motion_path"] = video::motion_path_help();
+        help["timeline_options"] = json!(
+            "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale, anchor and shape. Add --ease or --easing to change interpolation independently by channel. Use sample or render --frame N to evaluate the result. Use render --format apng, gif, or sequence for a frame range. Default inspect and exports use the base artwork."
+        );
+    }
+    if workspace == Workspace::Video {
+        help["image_sequence"] = video::sequence::help();
+        help["cut_edit"] = video::cut_help();
+        help["opentimelineio"] = video::InterchangeFormat::Otio.help();
+        help["fcpxml"] = video::InterchangeFormat::Fcpxml.help();
+        help["span_preview"] = video::span_preview_help();
+        help["timeline_lanes"] = video::lanes_help();
+        help["linked_clips"] = video::link_help();
+        help["quicktime"] = video::quicktime::help();
+        help["quicktime_import"] = video::movie_import::help();
+        help["otio_import"] = video::movie_import::otio_import_help();
+        help["timeline_import"] = video::movie_import::timeline_import_help();
+        help["quicktime_placement"] = video::movie_import::placement_help();
+        help["sound_options"] = json!(
+            "Use bounce to export the project's audio mix for an inclusive video frame range. Choose 16-bit PCM, 24-bit PCM, or 32-bit float with --bit-depth."
+        );
+    }
+    if workspace == Workspace::Draw {
+        help["video_commands"] = json!(command_help(Workspace::Video));
+        help["audio_commands"] = json!(command_help(Workspace::Audio));
+        help["sculpt_commands"] = json!(command_help(Workspace::Sculpt));
+        help["docs_commands"] = json!(command_help(Workspace::Docs));
+        help["canvas_commands"] = json!(command_help(Workspace::Canvas));
+        help["photo_commands"] = json!(command_help(Workspace::Photo));
+        help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
+        help["paint_options"] = json!(
+            "--fill PAINT or --gradient JSON, plus --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --stroke-style JSON --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none."
+        );
+        help["path_options"] = json!(
+            "Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use liris draw points to inspect path points, liris draw move-point to edit a local coordinate pair, and liris draw set --d to replace path geometry."
+        );
+        help["group_options"] = json!(
+            "Use liris draw inspect for layer or group data and liris draw bounds for document-space geometry. A clip mask is a direct child layer of the group. Selection remains on layers."
+        );
+        help["combine_options"] = json!(
+            "Use liris draw combine to apply a Boolean operation to two top-level layers. Use liris draw describe combine for modes and a batch example."
+        );
+        help["edit_options"] =
+            json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
+    } else if workspace == Workspace::Canvas {
+        help["frames"] = canvas::frame_help();
+        help["frame_items"] = canvas::frame_item_help();
+        help["prototype"] = canvas::prototype_help();
+        help["prototype_export"] = canvas::prototype_export_help();
+        help["color_tokens"] = canvas::color_help();
+        help["palette_export"] = canvas::palette_help();
+        help["palette_import"] = canvas::palette_import_help();
+        help["coordinates"] =
+            json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
+        help["edit_options"] = json!("--if-revision N rejects stale writes.");
+    } else if workspace == Workspace::Sculpt {
+        help["mesh_scope"] = json!(sculpt_cli::SCOPE);
+        help["mesh_import"] = sculpt_cli::mesh_import_help();
+        help["glb"] = sculpt_cli::glb_help();
+        help["texture_layers"] = sculpt_cli::texture_layer_help();
+        help["texture_masks"] = sculpt_cli::texture_mask_help();
+        help["texture_channels"] = sculpt_cli::texture_channel_help();
+        help["texture_options"] = json!(
+            "Use create-texture and paint-texture for embedded UDIM base colors, or set-texture, remove-texture and export-texture to manage PNGs. Inspect the material names and their eligible UDIM tiles."
+        );
+        help["raster_options"] = json!(
+            "Use render for shaded, color, wireframe, UV, material, roughness or metallic PNG views. See render --help for camera options and image size limits."
+        );
+        help["edit_options"] = json!("--if-revision N rejects stale writes.");
+    } else if workspace == Workspace::Docs {
+        help["slides"] = docs_cli::slide_help();
+        help["slide_export"] = docs_cli::slide_export_help();
+        help["slide_render"] = docs_cli::slide_render_help();
+        help["slide_import"] = docs_cli::slide_import_help();
+        help["slide_outline"] = docs_cli::outline_help();
+        help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
+        help["inline_formatting"] = docs_cli::inline_format_help();
+        help["spreadsheet"] = docs_cli::spreadsheet_help();
+        help["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
+        help["import_sheet"] = json!(docs_cli::IMPORT_SHEET_SCOPE);
+        help["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
+        help["mail_merge"] = json!(docs_cli::MERGE_SCOPE);
+        help["paragraph_options"] = json!(
+            "Use paragraph IDs to inspect, insert, edit, move, or remove text. Use format-text to edit direct marks in a character range. Export to TXT, Markdown, or DOCX."
+        );
+        help["edit_options"] = json!("--if-revision N rejects stale writes.");
+    } else if workspace == Workspace::Audio {
+        help["sequencer"] = audio::sequence_help();
+        help["midi_import"] = audio::midi_import::help();
+        help["midi_export"] = BeatExport::Midi.help();
+        help["stem_export"] = BeatExport::Stems.help();
+        help["audio_options"] = json!(
+            "Use integer sample frames, with inclusive start and exclusive end. Imported recordings stay embedded as WAV. Use split-clip and fade-clip for clip boundaries and fades. For MIDI import, choose track, channel or single split and use midi-info for a preview. Place MIDI patterns at sequence ticks with place-midi. Bounce mixes to stereo WAV or AIFF with --bit-depth 16, 24 or 32f."
+        );
+        help["edit_options"] = json!("--if-revision N rejects stale writes.");
+    } else {
+        help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
+        if workspace == Workspace::Photo {
+            help["image_options"] = json!(
+                "Import opens a new project from PNG, JPEG or OpenRaster. Place adds an embedded PNG or JPEG. Export writes SVG or layered OpenRaster. Use describe import and describe export for formats and scope."
+            );
+            help["layer_mask"] = photo::mask_help();
+            help["paint_options"] = json!(
+                "Use new --background transparent or add-layer to create a blank raster layer. Use paint for round brush or eraser strokes in source-image pixels. Use clone to copy sampled pixels, heal to blend sampled detail toward nearby target tones, or repair for automatic spot correction. See each command’s --help for brush settings."
+            );
+        }
+        help["edit_options"] =
+            json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
+    }
+    help
+}
+
+fn import_svg(project: &ProjectFile, source: &str) -> Result<Document> {
+    project.check_new_destination().map_err(|e| e.to_string())?;
+    let bytes = if source == "-" {
+        data(std::io::stdin().lock())?
+    } else {
+        data(File::open(source).map_err(|e| format!("Cannot open {source}: {e}"))?)?
+    };
+    let svg = std::str::from_utf8(&bytes).map_err(|e| format!("Invalid SVG UTF-8: {e}"))?;
+    Document::from_svg(svg)
+}
+
+fn read_source(source: &str, limit: usize, format: &str) -> Result<Vec<u8>> {
+    let read = |source: &mut dyn Read| -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        source
+            .take((limit + 1) as u64)
+            .read_to_end(&mut data)
+            .map_err(|error| error.to_string())?;
+        if data.len() > limit {
+            return Err(format!(
+                "{} input exceeds {limit} bytes",
+                format.to_ascii_uppercase()
+            ));
+        }
+        Ok(data)
+    };
+    if source == "-" {
+        read(&mut io::stdin().lock())
+    } else {
+        let mut file =
+            File::open(source).map_err(|error| format!("Cannot open {source}: {error}"))?;
+        read(&mut file)
+    }
+}
+
+fn data<R: Read>(r: R) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    r.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_FILE_BYTES {
+        return Err("Input exceeds 32 MiB".into());
+    }
+    Ok(buf)
+}
+fn props(args: &[String]) -> Result<Value> {
+    if !args.len().is_multiple_of(2) {
+        return Err("Expected --property value pairs".into());
+    }
+    let mut p = json!({});
+    for pair in args.chunks_exact(2) {
+        let k = pair[0]
+            .strip_prefix("--")
+            .ok_or("Expected a named option")?;
+        let v = &pair[1];
+        let key = match k {
+            "fill-rule" => "fill_rule",
+            "stroke-width" => "stroke_width",
+            "stroke-style" => "stroke_style",
+            "gain-db" => "gain_db",
+            _ => video::key_field(k),
+        };
+        if p.get(key).is_some() {
+            return Err(format!("Repeated --{k}"));
+        }
+        p[key] = match k {
+            "fill" | "fill-rule" | "stroke" | "d" | "name" | "blend" | "property" | "ease" => {
+                json!(v)
+            }
+            "gradient" | "stroke-style" | "easing" | "shape" => {
+                let object = serde_json::from_str::<Value>(v)
+                    .map_err(|error| format!("Invalid --{k} JSON: {error}"))?;
+                if !object.is_object() {
+                    return Err(format!("--{k} requires a JSON object"));
+                }
+                object
+            }
+            "visible" | "locked" | "muted" => json!(
+                v.parse::<bool>()
+                    .map_err(|_| format!("Expected true or false for {k}"))?
+            ),
+            "index" | "segment" | "point" | "x" | "y" | "width" | "height" | "opacity"
+            | "stroke-width" | "fps" | "frames" | "frame" | "gain-db" | "start" | "end"
+            | "rotation" | "scale-x" | "scale-y" | "anchor-x" | "anchor-y" => {
+                let n = v
+                    .parse::<serde_json::Number>()
+                    .map_err(|_| format!("Expected a number for {k}"))?;
+                Value::Number(n)
+            }
+            _ => return Err(format!("Unknown option --{k}")),
+        }
+    }
+    if p.get("fill").is_some() && p.get("gradient").is_some() {
+        return Err("--fill and --gradient are mutually exclusive".into());
+    }
+    Ok(p)
+}
+fn find_entry<'a>(entries: &'a Value, id: &str) -> Option<&'a Value> {
+    entries.as_array()?.iter().find(|entry| entry["id"] == id)
+}
+fn resolve<'a>(doc: &'a Value, id: &'a str) -> Result<&'a str> {
+    if id == "@selection" {
+        doc["selection"]
+            .as_str()
+            .ok_or_else(|| "No layer selected".into())
+    } else {
+        Ok(id)
+    }
+}
+fn finite_number(value: &str, flag: &str) -> Result<f64> {
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| format!("Expected a finite number for {flag}"))
+}
+
+fn numbers<const N: usize>(value: &str, flag: &str) -> Result<[f64; N]> {
+    let mut parts = value.split(',');
+    let mut values = [0.0; N];
+    let wrong_count = || format!("Expected {N} comma-separated numbers for {flag}");
+    for value in &mut values {
+        *value = finite_number(parts.next().ok_or_else(wrong_count)?, flag)?;
+    }
+    if parts.next().is_some() {
+        return Err(wrong_count());
+    }
+    Ok(values)
+}
+
+fn transform_matrix(args: &[String]) -> Result<[f64; 6]> {
+    if !args.len().is_multiple_of(2) {
+        return Err("Expected a value for each transform option".into());
+    }
+    let mut matrix = None;
+    let mut origin = None;
+    let mut allows_origin = false;
+    for pair in args.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let value = &pair[1];
+        if flag == "--origin" {
+            if origin.is_some() {
+                return Err("Repeated --origin".into());
+            }
+            origin = Some(numbers::<2>(value, flag)?);
+            continue;
+        }
+        if matrix.is_some() {
+            return Err(
+                "Provide exactly one of --matrix, --translate, --rotate, or --scale".into(),
+            );
+        }
+        allows_origin = matches!(flag, "--scale" | "--rotate");
+        matrix = Some(match flag {
+            "--matrix" => numbers(value, flag)?,
+            "--translate" => {
+                let [x, y] = numbers(value, flag)?;
+                [1.0, 0.0, 0.0, 1.0, x, y]
+            }
+            "--rotate" => {
+                let degrees = finite_number(value, flag)?;
+                let (sin, cos) = (degrees % 360.0).to_radians().sin_cos();
+                [cos, sin, -sin, cos, 0.0, 0.0]
+            }
+            "--scale" => {
+                let [x, y] = numbers(value, flag)?;
+                [x, 0.0, 0.0, y, 0.0, 0.0]
+            }
+            _ => return Err(format!("Unknown transform option {flag}")),
+        });
+    }
+    let mut matrix =
+        matrix.ok_or("Provide exactly one of --matrix, --translate, --rotate, or --scale")?;
+    if let Some([x, y]) = origin {
+        if !allows_origin {
+            return Err("--origin requires --rotate or --scale".into());
+        }
+        matrix[4] = x - (matrix[0] * x + matrix[2] * y);
+        matrix[5] = y - (matrix[1] * x + matrix[3] * y);
+    }
+    if !matrix.iter().all(|entry| entry.is_finite()) {
+        return Err("Transform matrix must contain finite numbers".into());
+    }
+    Ok(matrix)
+}
+
+fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
+    let mut v = match (op, a) {
+        ("apply", [source]) => {
+            let input = if source == "-" {
+                data(std::io::stdin().lock())?
+            } else {
+                source.as_bytes().to_vec()
+            };
+            return serde_json::from_slice(&input).map_err(|e| e.to_string());
+        }
+        ("create", [kind, id, flags @ ..]) => {
+            let mut p = props(flags)?;
+            p["kind"] = json!(kind);
+            p["id"] = json!(id);
+            p
+        }
+        ("move" | "move-point" | "set" | "reorder", [id, flags @ ..]) if !flags.is_empty() => {
+            let mut p = props(flags)?;
+            p["id"] = json!(id);
+            p
+        }
+        ("delete" | "select" | "ungroup" | "unclip", [id]) => json!({"id":id}),
+        ("duplicate", [id, new_id]) => json!({"id":id,"new_id":new_id}),
+        ("group", [id, members @ ..]) if members.len() >= 2 => {
+            json!({"id":id,"members":members})
+        }
+        ("group", _) => return Err("Expected a group ID and at least two members".into()),
+        ("transform", [id, flags @ ..]) => json!({"id":id,"matrix":transform_matrix(flags)?}),
+        ("clip", [id, mask]) => json!({"id":id,"mask":mask}),
+        ("add-text" | "text-on-path" | "set-text", [id, flags @ ..]) => {
+            typography_cli::edit(op, id, flags)?
+        }
+        ("outline-text", [id]) => json!({"id":id}),
+        ("add-layer", [id, flags @ ..]) => return Ok(vec![photo::add_layer(id, flags)?]),
+        ("add-mask" | "set-mask" | "remove-mask" | "apply-mask", [id, flags @ ..]) => {
+            photo::mask_edit(op, id, flags)?
+        }
+        ("paint" | "clone" | "heal" | "repair", [id, flags @ ..]) => photo::stamp(op, id, flags)?,
+        ("adjust", [id, flags @ ..]) => {
+            json!({"id":id,"adjustment":photo::adjustment(flags)?})
+        }
+        ("combine", [id, first, second, flag, mode]) if flag == "--mode" => {
+            if !BOOLEAN_MODES.contains(&mode.as_str()) {
+                return Err(format!(
+                    "Unknown combine mode {mode:?}. Use {}",
+                    BOOLEAN_MODES.join(", ")
+                ));
+            }
+            return Ok(vec![
+                json!({"op":"boolean","id":id,"mode":mode,"members":[first,second]}),
+            ]);
+        }
+        ("combine", _) => {
+            return Err(
+                "Expected liris draw combine PROJECT RESULT FIRST SECOND --mode MODE".into(),
+            );
+        }
+        ("add-board" | "set-board" | "reorder-board", [id, flags @ ..]) if !flags.is_empty() => {
+            let mut properties = props(flags)?;
+            properties["id"] = json!(id);
+            properties
+        }
+        ("move-clip" | "trim-clip" | "set-clip", [id, flags @ ..]) => {
+            let mut properties = props(flags)?;
+            properties["id"] = json!(id);
+            properties
+        }
+        (
+            "add-sheet" | "rename-sheet" | "remove-sheet" | "set-cell" | "set-range"
+            | "clear-range" | "format-range",
+            _,
+        ) => docs_cli::sheet_change(op, a)?,
+        ("add-paragraph" | "set-paragraph", [id, flags @ ..]) => {
+            docs_cli::paragraph_fields(id, flags, op == "add-paragraph")?
+        }
+        ("format-text", [id, flags @ ..]) => docs_cli::format_fields(id, flags)?,
+        ("move-paragraph", [id, flag, index]) if flag == "--index" => {
+            json!({"id":id,"index":docs_cli::paragraph_index(index)?})
+        }
+        ("set-mesh", flags) => sculpt_cli::set_mesh(flags)?,
+        ("remove-mesh", []) => json!({}),
+        (
+            "add-texture-mask"
+            | "set-texture-mask"
+            | "paint-texture-mask"
+            | "invert-texture-mask"
+            | "clear-texture-mask"
+            | "remove-texture-mask",
+            flags,
+        ) => sculpt_cli::edit_texture(op, flags)?,
+        ("fill-texture-channel" | "paint-texture-channel" | "remove-texture-channel", flags) => {
+            sculpt_cli::edit_texture(op, flags)?
+        }
+        ("remove-texture", flags) => sculpt_cli::remove_texture(flags)?,
+        (
+            "create-texture"
+            | "paint-texture"
+            | "add-texture-layer"
+            | "set-texture-layer"
+            | "duplicate-texture-layer"
+            | "remove-texture-layer"
+            | "flatten-texture",
+            flags,
+        ) => sculpt_cli::edit_texture(op, flags)?,
+        (
+            "add-slide" | "set-slide" | "duplicate-slide" | "move-slide" | "remove-slide"
+            | "set-slide-theme",
+            _,
+        ) => docs_cli::slide_change(op, a)?,
+        ("remove-paragraph", [id]) => json!({"id":id}),
+        ("split-clip", [id, new_id, flag, at]) if flag == "--at" => {
+            json!({"id":id,"new_id":new_id,"at":audio::sample_frame(at)?})
+        }
+        ("split-clip", _) => {
+            return Err("Expected liris audio split-clip PROJECT ID NEW_ID --at N".into());
+        }
+        ("fade-clip", [id, flags @ ..]) => audio::fade(id, flags)?,
+        ("remove-clip", [id]) => json!({"id":id}),
+        ("set-timeline", flags) => props(flags)?,
+        ("set-onion", [id, flags @ ..]) => video::onion::edit(id, flags)?,
+        ("set-keep-area", [id, flags @ ..]) => video::keep_area(id, flags)?,
+        ("set-span" | "clear-span" | "move-span" | "split-layer", _) => video::span_edit(op, a)?,
+        ("slip" | "roll" | "slide", _) => video::cut_edit(op, a)?,
+        ("ripple", _) => video::ripple_edit(a)?,
+        ("link" | "unlink", _) => video::link_edit(op, a)?,
+        ("set-motion-path" | "clear-motion-path", [id, flags @ ..]) => {
+            video::motion_path_edit(op, id, flags)?
+        }
+        ("add-hint" | "move-hint" | "remove-hint" | "clear-hints", [id, flags @ ..]) => {
+            video::hint_edit(op, id, flags)?
+        }
+        ("set-key" | "remove-key", [id, flags @ ..]) => {
+            let mut properties = props(flags)?;
+            if op == "set-key" {
+                video::apply_ease_shorthand(&mut properties)?;
+            }
+            if op == "remove-key"
+                && let Some(property) = properties["property"].as_str()
+            {
+                properties["property"] = json!(video::key_field(property));
+            }
+            properties["id"] = json!(id);
+            properties
+        }
+        ("align" | "distribute", _) => arrange_cli::parse(op, a)?,
+        ("import-colors", _) => canvas::import_colors(a)?,
+        ("import-outline", _) => docs_cli::import_outline(a)?,
+        ("set-interaction" | "clear-interaction", _) => canvas::interaction(op, a)?,
+        (
+            "add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color"
+            | "add-color-mode" | "rename-color-mode" | "remove-color-mode" | "use-color-mode",
+            _,
+        ) => canvas::color_change(op, a)?,
+        ("fit-board", [id]) => json!({"id":id}),
+        ("fit-board", [id, flag, target]) if flag == "--target" => json!({"id":id,"target":target}),
+        ("fit-board", _) => {
+            return Err(
+                "Expected liris canvas fit-board PROJECT BOARD_ID [--target ID|@selection]".into(),
+            );
+        }
+        ("remove-board" | "clear-frame" | "clear-frame-item", [id]) => json!({"id":id}),
+        _ => {
+            let command = audio::sequence_command(op).ok_or_else(|| {
+                format!(
+                    "Unknown command or arguments for {op}. Run liris {} help",
+                    workspace.name()
+                )
+            })?;
+            command.edit(a)?
+        }
+    };
+    v["op"] = json!(op.replace('-', "_"));
+    Ok(vec![v])
+}
+#[derive(Clone, Copy)]
+enum AnimationFormat {
+    Apng,
+    Gif,
+    Sequence,
+}
+
+fn write_binary_stdout(data: &[u8]) -> Result<Option<Value>> {
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(data)
+        .and_then(|()| stdout.flush())
+        .map_err(|error| error.to_string())?;
+    Ok(None)
+}
+
+fn render_image(
+    workspace: Workspace,
+    mut snapshot: Snapshot,
+    args: &[String],
+) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err(format!(
+            "Expected an output path or -. Run liris {} render --help",
+            workspace.name()
+        ));
+    };
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each render option".into());
+    }
+    let mut scale = None;
+    let mut frame = None;
+    let mut animation = None;
+    let mut explicit_format = false;
+    let mut jpeg = jpeg_cli::has_jpeg_extension(target);
+    let mov_extension = video::quicktime::has_extension(target);
+    let mut mov = mov_extension;
+    let mut include_audio = None;
+    let mut quality = None;
+    let mut loops = None;
+    let mut sheet_columns = None;
+    let mut sheet_padding = None;
+    let mut sprite_sheet = false;
+    let mut lottie = false;
+    let mut lottie_mode = None;
+    let mut options = AnimationOptions::default();
+    let animated = workspace.supports_timeline();
+    for pair in flags.chunks_exact(2) {
+        let value = pair[1].as_str();
+        match pair[0].as_str() {
+            "--board" if options.board.is_none() => options.board = Some(value),
+            "--background" if options.background.is_none() => options.background = Some(value),
+            "--scale" if scale.is_none() => {
+                scale = Some(value.parse::<u32>().map_err(|_| {
+                    format!("PNG scale must be an integer from 1 to {PNG_MAX_SCALE}")
+                })?);
+            }
+            "--frame" if animated && frame.is_none() => frame = Some(video::frame_number(value)?),
+            "--from" if animated && options.from.is_none() => {
+                options.from = Some(video::frame_number(value)?)
+            }
+            "--to" if animated && options.to.is_none() => {
+                options.to = Some(video::frame_number(value)?)
+            }
+            "--loop" if animated && loops.is_none() => loops = Some(video::loop_count(value)?),
+            "--columns" if animated && sheet_columns.is_none() => {
+                sheet_columns = Some(video::sprite_sheet::columns(value)?)
+            }
+            "--padding" if animated && sheet_padding.is_none() => {
+                sheet_padding = Some(video::sprite_sheet::padding(value)?)
+            }
+            "--lottie-mode" if animated && lottie_mode.is_none() => {
+                lottie_mode = Some(video::lottie::mode(value)?)
+            }
+            "--format" if !explicit_format => {
+                explicit_format = true;
+                jpeg = matches!(value, "jpeg" | "jpg");
+                mov = value == "mov" && workspace == Workspace::Video;
+                sprite_sheet = animated && value == "sprite-sheet";
+                lottie = animated && value == "lottie";
+                if !jpeg && !mov && !sprite_sheet && !lottie {
+                    animation = Some(match value {
+                        "apng" if animated => AnimationFormat::Apng,
+                        "gif" if animated => AnimationFormat::Gif,
+                        "sequence" if animated => AnimationFormat::Sequence,
+                        _ if workspace == Workspace::Video => {
+                            return Err(
+                                "Render format must be jpeg, jpg, apng, gif, sequence, sprite-sheet, lottie, or mov"
+                                    .into(),
+                            );
+                        }
+                        _ if animated => {
+                            return Err(
+                                "Render format must be jpeg, jpg, apng, gif, sequence, sprite-sheet, or lottie".into()
+                            );
+                        }
+                        _ => return Err("Render format must be jpeg or jpg".into()),
+                    });
+                }
+            }
+            "--quality" if quality.is_none() => quality = Some(jpeg_cli::quality(value)?),
+            "--audio" if workspace == Workspace::Video && include_audio.is_none() => {
+                include_audio = Some(video::quicktime::audio(value)?);
+            }
+            "--audio" if workspace == Workspace::Video => {
+                return Err("Repeated render option --audio".into());
+            }
+            flag @ ("--board" | "--scale" | "--background" | "--quality" | "--format") => {
+                return Err(format!("Repeated render option {flag}"));
+            }
+            flag @ ("--frame" | "--from" | "--to" | "--loop" | "--columns" | "--padding"
+            | "--lottie-mode")
+                if animated =>
+            {
+                return Err(format!("Repeated render option {flag}"));
+            }
+            flag => return Err(format!("Unknown render option {flag}")),
+        }
+    }
+    options.scale = scale.unwrap_or(1);
+    if lottie {
+        if frame.is_some()
+            || loops.is_some()
+            || quality.is_some()
+            || include_audio.is_some()
+            || sheet_columns.is_some()
+            || sheet_padding.is_some()
+        {
+            return Err("Lottie export supports only --lottie-mode, --from, --to, --board, --scale, and --background".into());
+        }
+        return video::lottie::render(&snapshot, target, options, lottie_mode.unwrap_or_default());
+    }
+    if lottie_mode.is_some() {
+        return Err("--lottie-mode requires --format lottie".into());
+    }
+    if sprite_sheet {
+        if frame.is_some() || loops.is_some() || quality.is_some() || include_audio.is_some() {
+            return Err(
+                "Sprite sheet export accepts neither --frame, --loop, --quality, nor --audio"
+                    .into(),
+            );
+        }
+        return video::sprite_sheet::render(
+            &snapshot,
+            target,
+            liris::SpriteSheetOptions {
+                animation: options,
+                columns: sheet_columns,
+                padding: sheet_padding.unwrap_or(0),
+            },
+        );
+    }
+    if sheet_columns.is_some() || sheet_padding.is_some() {
+        return Err("--columns and --padding require --format sprite-sheet".into());
+    }
+    if mov {
+        if workspace != Workspace::Video {
+            return Err("QuickTime rendering is available in the Video workspace".into());
+        }
+        if frame.is_some() || loops.is_some() {
+            return Err("--frame and --loop are unavailable for QuickTime rendering".into());
+        }
+        return video::quicktime::render(&snapshot, target, options, quality, include_audio);
+    }
+    if mov_extension {
+        return Err("The .mov extension requires QuickTime rendering".into());
+    }
+    if include_audio.is_some() {
+        return Err("--audio is only available for QuickTime rendering".into());
+    }
+    jpeg_cli::check_extension(target, jpeg)?;
+    if !jpeg && quality.is_some() {
+        return Err("--quality applies only to JPEG rendering".into());
+    }
+    if let Some(format) = animation {
+        if frame.is_some() {
+            return Err("--frame cannot be combined with --format apng, gif, or sequence".into());
+        }
+        return render_animation(&snapshot, target, options, format, loops);
+    }
+    if options.from.is_some() || options.to.is_some() || loops.is_some() {
+        return Err("--from, --to, and --loop require an animated render format".into());
+    }
+    if let Some(frame) = frame {
+        snapshot.document = snapshot.document.at_frame(frame)?;
+    }
+    let quality = quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY);
+    let (board, scale, background) = (options.board, options.scale, options.background);
+    if target == "-" {
+        let data = if jpeg {
+            snapshot
+                .document
+                .render_jpeg(board, scale, background, quality)?
+        } else {
+            snapshot.document.render_png(board, scale, background)?
+        };
+        return write_binary_stdout(&data);
+    }
+
+    let path = Path::new(target);
+    let bytes = if jpeg {
+        snapshot.write_jpeg(path, board, scale, background, quality)
+    } else {
+        snapshot.write_png(path, board, scale, background)
+    }
+    .map_err(|error| error.to_string())?;
+    let mut result =
+        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"scale":scale});
+    if jpeg {
+        result["format"] = json!("jpeg");
+        result["quality"] = json!(quality);
+    }
+    if let Some(board) = options.board {
+        result["board"] = json!(board);
+    }
+    if let Some(frame) = frame {
+        result["frame"] = json!(frame);
+    }
+    Ok(Some(result))
+}
+
+fn render_animation(
+    snapshot: &Snapshot,
+    target: &str,
+    options: AnimationOptions<'_>,
+    format: AnimationFormat,
+    loops: Option<u32>,
+) -> Result<Option<Value>> {
+    let path = Path::new(target);
+    let (report, name) = match format {
+        AnimationFormat::Apng => {
+            if target == "-" {
+                let data = snapshot.document.render_apng(options, loops.unwrap_or(0))?;
+                return write_binary_stdout(&data);
+            }
+            (
+                snapshot.write_apng(path, options, loops.unwrap_or(0)),
+                "apng",
+            )
+        }
+        AnimationFormat::Gif => {
+            let loops = video::gif_loop_count(loops.unwrap_or(0))?;
+            if target == "-" {
+                let data = snapshot.document.render_gif(options, loops)?;
+                return write_binary_stdout(&data);
+            }
+            (snapshot.write_gif(path, options, loops), "gif")
+        }
+        AnimationFormat::Sequence => {
+            if loops.is_some() {
+                return Err("--loop applies only to APNG and GIF export".into());
+            }
+            if target == "-" {
+                return Err("A PNG sequence requires a new output directory".into());
+            }
+            (snapshot.write_png_sequence(path, options), "sequence")
+        }
+    };
+    let mut result = json!(report.map_err(|error| error.to_string())?);
+    result["revision"] = json!(snapshot.revision);
+    result["output"] = json!(target);
+    result["format"] = json!(name);
+    result["scale"] = json!(options.scale);
+    if let Some(board) = options.board {
+        result["board"] = json!(board);
+    }
+    if matches!(format, AnimationFormat::Apng | AnimationFormat::Gif) {
+        result["loop"] = json!(loops.unwrap_or(0));
+    }
+    Ok(Some(result))
+}
+fn run() -> Result<Option<Value>> {
+    let mut input = env::args().skip(1).collect::<Vec<_>>();
+    if input.first().is_some_and(|arg| arg == "studio") {
+        return studio::run(&input[1..]);
+    }
+    let workspace = match input.first().map(String::as_str) {
+        Some("canvas") => {
+            input.remove(0);
+            Workspace::Canvas
+        }
+        Some("photo") => {
+            input.remove(0);
+            Workspace::Photo
+        }
+        Some("video") => {
+            input.remove(0);
+            Workspace::Video
+        }
+        Some("audio") => {
+            input.remove(0);
+            Workspace::Audio
+        }
+        Some("sculpt") => {
+            input.remove(0);
+            Workspace::Sculpt
+        }
+        Some("docs") => {
+            input.remove(0);
+            Workspace::Docs
+        }
+        Some("draw" | "vector") => {
+            input.remove(0);
+            Workspace::Draw
+        }
+        None | Some("help" | "--help" | "-h" | "--version") => Workspace::Draw,
+        Some(namespace)
+            if WORKSPACES
+                .iter()
+                .any(|(name, status, _)| *name == namespace && *status == "planned") =>
+        {
+            return Err(format!(
+                "The {namespace} workspace is planned. Run liris help"
+            ));
+        }
+        Some(_) => return Err("Expected liris draw VERB. Run liris help".into()),
+    };
+    if input.is_empty() || matches!(input[0].as_str(), "help" | "--help" | "-h") {
+        return Ok(Some(help(workspace)));
+    }
+    if input == ["--version"] {
+        println!(
+            "liris {}",
+            option_env!("VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+        );
+        return Ok(None);
+    }
+    match input.as_slice() {
+        [verb, flag] if matches!(flag.as_str(), "--help" | "-h") => {
+            return Ok(Some(describe(workspace, verb)?));
+        }
+        [command, verb] if command == "describe" => return Ok(Some(describe(workspace, verb)?)),
+        [command, ..] if command == "describe" => {
+            return Err(format!("Expected liris {} describe VERB", workspace.name()));
+        }
+        [verb, ..] if !workspace.verbs().contains(&verb.as_str()) => {
+            return Err(workspace.unknown_verb(verb));
+        }
+        _ => {}
+    }
+    if workspace == Workspace::Audio && input[0] == "midi-info" {
+        return audio::midi_import::info(&input[1..]).map(Some);
+    }
+    if input.len() < 2 {
+        return Err("Expected a project file. Run liris help".into());
+    }
+    let op = input.remove(0);
+    let project = ProjectFile::new(input.remove(0));
+    if op == "import-sheet" {
+        return docs_cli::import_sheet(&project, &input).map(Some);
+    }
+    let mut expected = None;
+    let revision_index = if let Some(command) = audio::sequence_command(&op) {
+        (command.position_count()..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else if op == "add-frame" {
+        (canvas::frame_option_start(&input)..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else if matches!(op.as_str(), "align" | "distribute") {
+        (arrange_cli::option_start(&input)..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else if op == "render-slide" {
+        (2..input.len()).find(|&i| input[i] == "--if-revision")
+    } else if matches!(op.as_str(), "set-cell" | "set-range" | "format-range") {
+        (2..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else if matches!(
+        op.as_str(),
+        "set"
+            | "add-board"
+            | "set-board"
+            | "reorder-board"
+            | "fit-board"
+            | "set-frame"
+            | "set-frame-item"
+            | "add-color"
+            | "set-color"
+            | "add-color-mode"
+            | "rename-color-mode"
+            | "bind-color"
+            | "unbind-color"
+            | "add-paragraph"
+            | "set-paragraph"
+            | "add-slide"
+            | "set-slide"
+            | "merge"
+            | "add-sheet"
+            | "rename-sheet"
+            | "format-text"
+            | "paint"
+            | "clone"
+            | "heal"
+            | "repair"
+            | "add-layer"
+            | "add-mask"
+            | "set-mask"
+            | "remove-mask"
+            | "apply-mask"
+            | "add-text"
+            | "text-on-path"
+            | "set-text"
+            | "set-motion-path"
+            | "clear-motion-path"
+            | "set-texture"
+            | "export-texture"
+            | "export-texture-mask"
+            | "export-texture-channel"
+            | "export-midi"
+            | "export-stems"
+            | "export-prototype"
+            | "export-colors"
+            | "preview-outline"
+            | "import-outline"
+    ) {
+        // Option values may contain the literal text of a flag.
+        (1..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else if matches!(
+        op.as_str(),
+        "create-texture"
+            | "paint-texture"
+            | "remove-texture"
+            | "add-texture-layer"
+            | "set-texture-layer"
+            | "duplicate-texture-layer"
+            | "remove-texture-layer"
+            | "flatten-texture"
+            | "add-texture-mask"
+            | "set-texture-mask"
+            | "paint-texture-mask"
+            | "invert-texture-mask"
+            | "clear-texture-mask"
+            | "remove-texture-mask"
+            | "fill-texture-channel"
+            | "paint-texture-channel"
+            | "remove-texture-channel"
+            | "preview-merge"
+            | "preview"
+    ) {
+        (0..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else if op == "place-mov" {
+        (2..input.len()).find(|&i| input[i] == "--if-revision")
+    } else if matches!(op.as_str(), "place" | "place-sequence" | "place-midi") {
+        let start = if workspace == Workspace::Sculpt { 1 } else { 2 };
+        (start..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
+    } else {
+        input.iter().position(|arg| arg == "--if-revision")
+    };
+    if let Some(i) = revision_index {
+        expected = Some(
+            input
+                .get(i + 1)
+                .ok_or("Missing revision")?
+                .parse::<u64>()
+                .map_err(|_| "Invalid revision")?,
+        );
+        input.drain(i..i + 2);
+    }
+    let args = &input[..];
+    let merge_read = matches!(op.as_str(), "preview-merge" | "merge");
+    let revisioned_read = merge_read
+        || (workspace == Workspace::Sculpt && op == "export")
+        || matches!(
+            op.as_str(),
+            "export-prototype"
+                | "export-colors"
+                | "export-texture-mask"
+                | "export-texture-channel"
+                | "preview-colors"
+                | "slides"
+                | "export-slides"
+                | "render-slide"
+                | "preview-outline"
+                | "preview"
+                | "preview-edit"
+                | "lanes"
+                | "export-otio"
+                | "export-fcpxml"
+                | "export-midi"
+                | "export-stems"
+        );
+    let read_only = revisioned_read
+        || matches!(
+            op.as_str(),
+            "selection"
+                | "colors"
+                | "inspect"
+                | "bounds"
+                | "points"
+                | "export"
+                | "export-texture"
+                | "mesh"
+                | "render"
+                | "onion"
+                | "sample"
+                | "bounce"
+                | "boards"
+                | "read-range"
+        );
+    let creates_project = matches!(op.as_str(), "new" | "import");
+    if expected.is_some() && ((read_only && !revisioned_read) || creates_project) {
+        return Err("Revision checks apply to edits only".into());
+    }
+    if creates_project {
+        let document = if op == "new" && workspace == Workspace::Docs {
+            docs_cli::new(args)?
+        } else if op == "new" && workspace == Workspace::Audio && args.is_empty() {
+            Document::new(1920, 1080)?
+        } else if op == "new" && workspace == Workspace::Photo {
+            photo::new_document(&project, args)?
+        } else if op == "new" {
+            let p = props(args)?;
+            if args.len() != 4 {
+                return Err("Provide --width and --height".into());
+            }
+            let size = |k: &str| {
+                p[k].as_f64()
+                    .ok_or_else(|| format!("Expected a number for --{k}"))
+            };
+            Document::new_sized(size("width")?, size("height")?)?
+        } else if workspace == Workspace::Photo {
+            photo::import(&project, args)?
+        } else if workspace == Workspace::Audio {
+            audio::import(&project, args)?
+        } else if workspace == Workspace::Sculpt {
+            sculpt_cli::import(&project, args)?
+        } else if workspace == Workspace::Docs {
+            docs_cli::import(&project, args)?
+        } else if workspace == Workspace::Video {
+            video::movie_import::import(&project, args)?
+        } else {
+            let [source] = args else {
+                return Err(format!(
+                    "Expected liris {} import PROJECT SOURCE.svg or - for stdin",
+                    workspace.name()
+                ));
+            };
+            import_svg(&project, source)?
+        };
+        let saved = project.create(document).map_err(|e| e.to_string())?;
+        return Ok(Some(json!({"revision":saved.revision,"action":op})));
+    }
+    if read_only {
+        let snapshot = project.read().map_err(|e| e.to_string())?;
+        let revision = snapshot.revision;
+        if revisioned_read {
+            if let Some(expected) = expected
+                && expected != revision
+            {
+                return Err(liris::ProjectError::Conflict {
+                    current_revision: revision,
+                }
+                .to_string());
+            }
+            return match op.as_str() {
+                "export" => sculpt_cli::export(&snapshot, args),
+                "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
+                "preview" => canvas::prototype_args(&snapshot, args).map(Some),
+                "export-prototype" => canvas::export_prototype(&snapshot, args),
+                "export-colors" => canvas::export_colors(&snapshot, args),
+                "export-texture-mask" | "export-texture-channel" => {
+                    sculpt_cli::export_texture_scalar(&snapshot, &op, args)
+                }
+                "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
+                "slides" => docs_cli::slides(&snapshot, args).map(Some),
+                "export-slides" => docs_cli::export_slides(&snapshot, args),
+                "render-slide" => docs_cli::render_slide(&snapshot, args),
+                "preview-outline" => docs_cli::outline_preview_args(&snapshot, args).map(Some),
+                "export-otio" => video::InterchangeFormat::Otio.export(&snapshot, args),
+                "export-fcpxml" => video::InterchangeFormat::Fcpxml.export(&snapshot, args),
+                "export-midi" => BeatExport::Midi.export(&snapshot, args),
+                "export-stems" => BeatExport::Stems.export(&snapshot, args),
+                "lanes" if args.is_empty() => video::lanes(&snapshot).map(Some),
+                "lanes" => Err("Expected liris video lanes PROJECT [--if-revision N]".into()),
+                "preview-merge" => docs_cli::preview_merge(&snapshot, args).map(Some),
+                _ => docs_cli::merge(&snapshot, args),
+            };
+        }
+        if op == "onion" {
+            return video::onion::render(&snapshot, args);
+        }
+        if op == "read-range" {
+            return docs_cli::read_range(&snapshot, args).map(Some);
+        }
+        if op == "bounce" {
+            return if workspace == Workspace::Video {
+                video::bounce(&snapshot, args)
+            } else {
+                audio::bounce(&snapshot, args)
+            };
+        }
+        if op == "mesh" {
+            if !args.is_empty() {
+                return Err("Expected liris sculpt mesh PROJECT".into());
+            }
+            return snapshot.document.mesh_json().map(Some);
+        }
+        if op == "export" {
+            return match workspace {
+                Workspace::Sculpt => sculpt_cli::export(&snapshot, args),
+                Workspace::Docs => docs_cli::export(&snapshot, args),
+                Workspace::Photo => photo::export(&snapshot, args),
+                _ => canvas::export(&snapshot, args),
+            };
+        }
+        if op == "export-texture" {
+            return sculpt_cli::export_texture(&snapshot, args);
+        }
+        if op == "render" {
+            if workspace == Workspace::Sculpt {
+                return sculpt_cli::render(&snapshot, args);
+            }
+            return render_image(workspace, snapshot, args);
+        }
+        if op == "sample" {
+            let [flag, value] = args else {
+                return Err(format!(
+                    "Expected liris {} sample PROJECT --frame N",
+                    workspace.name()
+                ));
+            };
+            if flag != "--frame" {
+                return Err(format!("Unknown sample option {flag}"));
+            }
+            let frame = video::frame_number(value)?;
+            let mut sample = snapshot.document.sample_frame(frame)?;
+            sample["frame"] = json!(frame);
+            sample["revision"] = json!(revision);
+            return Ok(Some(sample));
+        }
+        if op == "boards" {
+            if !args.is_empty() {
+                return Err("Expected liris canvas boards PROJECT".into());
+            }
+            return Ok(Some(
+                json!({"revision":revision,"boards":snapshot.document.artboards()}),
+            ));
+        }
+        if op == "bounds" {
+            let [id] = args else {
+                return Err(format!(
+                    "Expected liris {} bounds PROJECT ID",
+                    workspace.name()
+                ));
+            };
+            let mut info = json!(snapshot.document.bounds(id)?);
+            info["revision"] = json!(revision);
+            return Ok(Some(info));
+        }
+        let document = snapshot.document.inspect();
+        return match (op.as_str(), args) {
+            ("colors", []) => Ok(Some(canvas::colors(&snapshot))),
+            ("inspect", []) => {
+                let mut info = document;
+                info["revision"] = json!(revision);
+                Ok(Some(info))
+            }
+            ("inspect", [_]) if workspace == Workspace::Sculpt => {
+                Err("Expected liris sculpt inspect PROJECT".into())
+            }
+            ("inspect", [id]) if workspace == Workspace::Docs => {
+                let paragraph = find_entry(&document["docs"]["paragraphs"], id)
+                    .ok_or_else(|| format!("Unknown paragraph {id}"))?;
+                Ok(Some(paragraph.clone()))
+            }
+            ("inspect", [id]) if workspace == Workspace::Audio => {
+                let clip = find_entry(&document["audio"]["clips"], id)
+                    .ok_or_else(|| format!("Unknown clip {id}"))?;
+                Ok(Some(clip.clone()))
+            }
+            ("inspect", [id]) => {
+                let id = resolve(&document, id)?;
+                let entry = find_entry(&document["layers"], id)
+                    .or_else(|| find_entry(&document["groups"], id))
+                    .ok_or_else(|| format!("Unknown layer or group {id}"))?;
+                Ok(Some(entry.clone()))
+            }
+            ("points", [id]) => {
+                let points = snapshot.document.points(resolve(&document, id)?)?;
+                Ok(Some(json!({"revision": revision, "points": points})))
+            }
+            ("selection", []) => Ok(Some(match document["selection"].as_str() {
+                Some(id) => find_entry(&document["layers"], id)
+                    .cloned()
+                    .ok_or_else(|| format!("Unknown layer {id}"))?,
+                None => Value::Null,
+            })),
+            _ => Err(format!("Invalid arguments for {op}")),
+        };
+    }
+    let edit = match (op.as_str(), args) {
+        ("undo", []) => ProjectEdit::Undo,
+        ("redo", []) => ProjectEdit::Redo,
+        ("set-texture", _) => sculpt_cli::set_texture(args)?,
+        ("place-sequence", _) => video::sequence::place(args)?,
+        ("add-frame", _) => ProjectEdit::Batch(
+            EditBatch::try_from(canvas::add_frame(args)?).map_err(|error| error.to_string())?,
+        ),
+        ("set-frame" | "set-frame-item", _) => {
+            let snapshot = project.read().map_err(|error| error.to_string())?;
+            if expected.is_some_and(|expected| expected != snapshot.revision) {
+                return Err(liris::ProjectError::Conflict {
+                    current_revision: snapshot.revision,
+                }
+                .to_string());
+            }
+            expected = Some(snapshot.revision);
+            let changes = if op == "set-frame" {
+                canvas::set_frame(&snapshot, args)?
+            } else {
+                canvas::set_frame_item(&snapshot, args)?
+            };
+            ProjectEdit::Batch(EditBatch::try_from(changes).map_err(|error| error.to_string())?)
+        }
+        ("place-mov", _) => video::movie_import::place(args)?,
+        ("place-midi", _) => audio::midi_import::place(args)?,
+        ("place", _) if workspace == Workspace::Sculpt => sculpt_cli::place(args)?,
+        ("place", _) if workspace == Workspace::Audio => audio::place(args)?,
+        ("place", _) => photo::place(args)?,
+        _ => ProjectEdit::Batch(
+            EditBatch::try_from(steps(workspace, &op, args)?).map_err(|e| e.to_string())?,
+        ),
+    };
+    let saved = project.update(expected, edit).map_err(|e| e.to_string())?;
+    Ok(Some(json!({"revision":saved.revision,"action":op})))
+}
+fn main() -> ExitCode {
+    match run() {
+        Ok(value) => {
+            if let Some(out) = value {
+                println!("{out}")
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{}", json!({"error":error}));
+            ExitCode::FAILURE
+        }
+    }
+}
