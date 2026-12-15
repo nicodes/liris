@@ -128,7 +128,10 @@ impl Studio {
         stream.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
         stream.write_all(head.as_bytes()).unwrap();
         stream.write_all(body).unwrap();
-        Reply::read(BufReader::new(stream)).expect("read complete Studio HTTP response")
+        Reply::read(BufReader::new(stream)).unwrap_or_else(|error| {
+            let request = head.lines().next().unwrap_or("unknown request");
+            panic!("read Studio response for {request}: {error}")
+        })
     }
 
     fn get(&self, path: &str) -> Reply {
@@ -5903,8 +5906,12 @@ fn studio_otio_and_fcpxml_download_match_guarded_cli_and_reject_invalid_requests
 #[test]
 fn disconnecting_otio_or_fcpxml_download_releases_the_shared_export_slot() {
     use base64::{Engine, engine::general_purpose::STANDARD};
+    // Keep enough frames to observe the active export while limiting the
+    // PNG decode work in the setup request on slower debug builds.
+    const SIDE: u32 = 192;
+    let side = SIDE.to_string();
     let workspace = Workspace::new();
-    workspace.draw(&["new", "main.json", "--width", "512", "--height", "512"]);
+    workspace.draw(&["new", "main.json", "--width", &side, "--height", &side]);
     let studio = workspace.serve(&["main.json"]);
     studio
         .post(
@@ -5915,11 +5922,13 @@ fn disconnecting_otio_or_fcpxml_download_releases_the_shared_export_slot() {
     let mut images = Vec::new();
     for color in [[30, 110, 210, 255], [170, 90, 40, 255]] {
         let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, 512, 512);
+        let mut encoder = png::Encoder::new(&mut bytes, SIDE, SIDE);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().unwrap();
-        writer.write_image_data(&color.repeat(512 * 512)).unwrap();
+        writer
+            .write_image_data(&color.repeat((SIDE * SIDE) as usize))
+            .unwrap();
         writer.finish().unwrap();
         images.push(STANDARD.encode(bytes));
     }
@@ -5948,7 +5957,7 @@ fn disconnecting_otio_or_fcpxml_download_releases_the_shared_export_slot() {
             response.assert_status(503);
             assert!(
                 Instant::now() < until,
-                "disconnected OTIO export still holds the render slot"
+                "disconnected timeline export still holds the render slot"
             );
             thread::sleep(Duration::from_millis(5));
         }
