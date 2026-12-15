@@ -172,6 +172,12 @@ fn write_shape(
     if !layer.blend.is_normal() {
         return Err(unsupported(layer, "non-normal blend modes"));
     }
+    if layer.stroke_style.scaling != crate::stroke_style::StrokeScaling::Transform
+        && layer.stroke != "none"
+        && layer.stroke_width > 0.0
+    {
+        return Err(unsupported(layer, "fixed-width or uniform strokes"));
+    }
     let tween = layer.has_shape_keys();
     if !tween && layer.fill == "none" && (layer.stroke == "none" || layer.stroke_width == 0.0) {
         return Ok(());

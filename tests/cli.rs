@@ -5732,6 +5732,7 @@ fn shared_stroke_style_flags_persist_replace_and_render_at_scale() {
             64
         );
         assert_eq!(info["stroke_style"]["miter_limit"]["default"], 4);
+        assert_eq!(info["stroke_style"]["scaling"]["default"], "transform");
     }
     let dashed = r#"{"join":"bevel","dashes":[4,4],"miter_limit":2}"#;
     let create = [
@@ -15992,4 +15993,267 @@ fn onion_fixed_ranges_match_relative_and_all_without_editing() {
     }
     assert!(!workspace.0.join("bad.png").exists());
     assert_eq!(workspace.inspect()["revision"], 1);
+}
+
+#[test]
+fn fixed_strokes_import_roundtrip_and_use_lottie_frames() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    fs::write(workspace.0.join("fixed.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24">
+      <rect id="fixed" x="4" y="6" width="6" height="10" fill="none" stroke="#112233"
+        stroke-width="2" stroke-dasharray="4 2" transform="scale(2 .5)" style="vector-effect:non-scaling-stroke"/>
+      <g id="parent" vector-effect="non-scaling-stroke">
+        <rect id="ordinary" x="20" y="4" width="5" height="6" stroke="#112233"/>
+        <rect id="inherited" x="20" y="12" width="5" height="6" stroke="#112233" vector-effect="inherit"/>
+      </g>
+    </svg>"##).unwrap();
+    fs::write(
+        workspace.0.join("bad.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24">
+          <rect width="8" height="6" vector-effect="non-scaling-size"/>
+        </svg>"#,
+    )
+    .unwrap();
+    workspace.fails(&["import", "bad.json", "bad.svg"]);
+    assert!(!workspace.0.join("bad.json").exists());
+
+    draw(&["import", PROJECT, "fixed.svg"]);
+    let fixed = draw(&["inspect", PROJECT, "fixed"]);
+    assert_eq!(fixed["width"].as_f64(), Some(12.0));
+    assert_eq!(fixed["height"].as_f64(), Some(5.0));
+    assert_eq!(fixed["stroke_width"].as_f64(), Some(2.0));
+    assert_eq!(fixed["stroke_style"]["dashes"][0].as_f64(), Some(4.0));
+    assert_eq!(fixed["stroke_style"]["scaling"], "fixed");
+    assert!(
+        draw(&["inspect", PROJECT, "ordinary"])
+            .get("stroke_style")
+            .is_none()
+    );
+    assert_eq!(
+        draw(&["inspect", PROJECT, "inherited"])["stroke_style"]["scaling"],
+        "fixed"
+    );
+    draw(&["export", PROJECT, "roundtrip.svg"]);
+    draw(&["import", "roundtrip.json", "roundtrip.svg"]);
+    assert_eq!(
+        draw(&["inspect", "roundtrip.json", "fixed"])["stroke_style"],
+        fixed["stroke_style"]
+    );
+
+    draw(&["set-timeline", PROJECT, "--fps", "12", "--frames", "2"]);
+    draw(&[
+        "set-key",
+        PROJECT,
+        "fixed",
+        "--frame",
+        "1",
+        "--scale-x",
+        "2",
+    ]);
+    let path = workspace.0.join(PROJECT);
+    let original = fs::read(&path).unwrap();
+    let failed = workspace.run(&["render", PROJECT, "editable.json", "--format", "lottie"]);
+    assert!(!failed.status.success());
+    let error = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        error.contains("fixed-width or uniform strokes") && error.contains("frames"),
+        "{error}"
+    );
+    assert!(!workspace.0.join("editable.json").exists());
+
+    draw(&[
+        "render",
+        PROJECT,
+        "frames.json",
+        "--format",
+        "lottie",
+        "--lottie-mode",
+        "frames",
+    ]);
+    let lottie: Value =
+        serde_json::from_slice(&fs::read(workspace.0.join("frames.json")).unwrap()).unwrap();
+    assert!(lottie["assets"].as_array().unwrap().iter().any(|asset| {
+        asset["p"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("data:image/png;base64,"))
+    }));
+    let invalid = workspace.run(&[
+        "set",
+        PROJECT,
+        "fixed",
+        "--stroke-style",
+        r#"{"scaling":true}"#,
+    ]);
+    assert!(!invalid.status.success());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    draw(&["set", PROJECT, "fixed", "--stroke-style", "{}"]);
+    assert!(
+        draw(&["inspect", PROJECT, "fixed"])
+            .get("stroke_style")
+            .is_none()
+    );
+    draw(&["undo", PROJECT]);
+    assert_eq!(
+        draw(&["inspect", PROJECT, "fixed"])["stroke_style"],
+        fixed["stroke_style"]
+    );
+}
+
+#[test]
+fn fixed_stroke_painted_clip_survives_svg_reimport() {
+    for scaling in ["fixed", "uniform"] {
+        check_painted_clip_stroke(scaling);
+    }
+}
+
+fn check_painted_clip_stroke(scaling: &str) {
+    let workspace = Workspace::new();
+    workspace.ok(&["new", PROJECT, "--width", "32", "--height", "24"]);
+    workspace.ok(&[
+        "apply",
+        PROJECT,
+        &r##"[
+            {"op":"create","id":"mask","kind":"rectangle","x":2,"y":2,"width":8,"height":8},
+            {"op":"create","id":"art","kind":"rectangle","x":3,"y":3,"width":8,"height":8},
+            {"op":"group","id":"bundle","members":["mask","art"]},
+            {"op":"clip","id":"bundle","mask":"mask"},
+            {"op":"set","id":"mask","stroke":"#112233","stroke_width":2,
+             "stroke_style":{"scaling":"SCALING","dashes":[2,1]}},
+            {"op":"transform","id":"bundle","matrix":[4,0,0,1,0,0]}
+        ]"##
+        .replace("SCALING", scaling),
+    ]);
+    workspace.ok(&["export", PROJECT, "mask.svg"]);
+    let svg = fs::read_to_string(workspace.0.join("mask.svg")).unwrap();
+    let xml = roxmltree::Document::parse(&svg).unwrap();
+    for name in ["rect", "use"] {
+        assert!(
+            xml.descendants().any(|node| {
+                node.has_tag_name(name)
+                    && node.attribute("vector-effect") == Some("non-scaling-stroke")
+            }),
+            "{svg}"
+        );
+    }
+    let use_node = xml
+        .descendants()
+        .find(|node| node.has_tag_name("use"))
+        .unwrap();
+    if scaling == "uniform" {
+        assert_eq!(use_node.attribute("data-liris-stroke-scale"), Some("2"));
+        assert_eq!(use_node.attribute("stroke-width"), Some("4"));
+        fs::write(
+            workspace.0.join("invalid.svg"),
+            svg.replace(
+                "data-liris-stroke-scale=\"2\"",
+                "data-liris-stroke-scale=\"0\"",
+            ),
+        )
+        .unwrap();
+        workspace.fails(&["import", "invalid.json", "invalid.svg"]);
+        assert!(!workspace.0.join("invalid.json").exists());
+    } else {
+        assert_eq!(use_node.attribute("stroke-width"), Some("2"));
+    }
+    workspace.ok(&["import", "mask.json", "mask.svg"]);
+    let mask = workspace.ok(&["inspect", "mask.json", "mask"]);
+    assert_eq!(mask["stroke_width"].as_f64(), Some(2.0));
+    assert_eq!(mask["stroke_style"]["scaling"], scaling);
+    assert_eq!(mask["stroke_style"]["dashes"][1].as_f64(), Some(1.0));
+}
+
+#[test]
+fn uniform_stroke_restores_base_width_and_transform_from_svg() {
+    let workspace = Workspace::new();
+    workspace.ok(&["new", PROJECT, "--width", "32", "--height", "24"]);
+    workspace.ok(&[
+        "apply",
+        PROJECT,
+        r##"[
+            {"op":"create","id":"mark","kind":"rectangle","x":2,"y":2,"width":4,"height":8,
+             "stroke":"#123456","stroke_width":2,
+             "stroke_style":{"scaling":"uniform","dashes":[3,1],"dash_offset":-2}},
+            {"op":"transform","id":"mark","matrix":[-4,0,0,1,30,0]}
+        ]"##,
+    ]);
+    workspace.ok(&["export", PROJECT, "uniform.svg"]);
+    let svg = fs::read_to_string(workspace.0.join("uniform.svg")).unwrap();
+    let xml = roxmltree::Document::parse(&svg).unwrap();
+    let mark = xml
+        .descendants()
+        .find(|node| node.attribute("id") == Some("mark"))
+        .unwrap();
+    assert_eq!(mark.attribute("data-liris-stroke-scale"), Some("2"));
+    assert_eq!(mark.attribute("stroke-width"), Some("4"));
+    assert_eq!(mark.attribute("stroke-dashoffset"), Some("-4"));
+    workspace.ok(&["import", "roundtrip.json", "uniform.svg"]);
+    let source = workspace.ok(&["inspect", PROJECT, "mark"]);
+    let reopened = workspace.ok(&["inspect", "roundtrip.json", "mark"]);
+    for field in [
+        "stroke_width",
+        "stroke_style",
+        "transform",
+        "width",
+        "height",
+    ] {
+        assert_eq!(source[field], reopened[field], "{field}");
+    }
+    workspace.ok(&["set-timeline", PROJECT, "--fps", "12", "--frames", "2"]);
+    workspace.fails(&["render", PROJECT, "uniform.json", "--format", "lottie"]);
+    assert!(!workspace.0.join("uniform.json").exists());
+}
+
+#[test]
+fn uniform_stroke_svg_roundtrip_preserves_transformed_path_pixels() {
+    for clipped in [false, true] {
+        let workspace = Workspace::new();
+        workspace.ok(&["new", PROJECT, "--width", "160", "--height", "112"]);
+        let mut changes = serde_json::json!([
+            {"op":"create","id":"badge","kind":"path","x":56,"y":36,"width":48,"height":40,
+             "d":"M0 20 Q24 -20 48 20 Q24 60 0 20 Z","fill":"#f98528","opacity":0.63},
+            {"op":"set","id":"badge","width":60,"height":32},
+            {"op":"transform","id":"badge","matrix":[2,0,0,0.5,-80,28]}
+        ]);
+        if clipped {
+            changes.as_array_mut().unwrap().extend([
+                serde_json::json!({"op":"create","id":"art","kind":"rectangle","x":10,"y":40,"width":100,"height":40,"fill":"#445566"}),
+                serde_json::json!({"op":"group","id":"frame","members":["badge","art"]}),
+                serde_json::json!({"op":"clip","id":"frame","mask":"badge"}),
+            ]);
+        }
+        changes.as_array_mut().unwrap().push(serde_json::json!({
+            "op":"set","id":"badge","stroke":"#1b2a4a","stroke_width":4,
+            "stroke_style":{"scaling":"uniform","cap":"square","join":"bevel",
+                "dashes":[4,6],"dash_offset":-1.25}
+        }));
+        workspace.ok(&["apply", PROJECT, &changes.to_string()]);
+        workspace.ok(&["export", PROJECT, "uniform-path.svg"]);
+        workspace.ok(&["import", "reopened.json", "uniform-path.svg"]);
+
+        let source = workspace.ok(&["inspect", PROJECT, "badge"]);
+        let reopened = workspace.ok(&["inspect", "reopened.json", "badge"]);
+        for field in ["x", "y", "transform", "stroke_style"] {
+            assert_eq!(source[field], reopened[field], "{field}, clipped={clipped}");
+        }
+        let render = |project| {
+            let output = workspace.run(&["render", project, "-"]);
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut reader = png::Decoder::new(std::io::Cursor::new(output.stdout))
+                .read_info()
+                .unwrap();
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut pixels).unwrap();
+            pixels
+        };
+        let pixels = render(PROJECT);
+        assert!(pixels.chunks_exact(4).any(|rgba| rgba[3] > 0));
+        assert!(
+            pixels == render("reopened.json"),
+            "pixel mismatch, clipped={clipped}"
+        );
+    }
 }

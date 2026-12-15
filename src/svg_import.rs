@@ -7,7 +7,7 @@ use super::{
     valid_layer_id,
 };
 
-use crate::stroke_style::{Cap, Join, StrokeStyle, normalize_dashes};
+use crate::stroke_style::{Cap, Join, StrokeScaling, StrokeStyle, normalize_dashes};
 use transform::{Transform, parse_transform};
 
 mod clipping;
@@ -515,7 +515,7 @@ fn viewport_transform(
     .map(|transform| (transform, None))
 }
 
-const PRESENTATION: [&str; 14] = [
+const PRESENTATION: [&str; 15] = [
     "fill",
     "fill-rule",
     "stroke",
@@ -525,6 +525,7 @@ const PRESENTATION: [&str; 14] = [
     "stroke-miterlimit",
     "stroke-dasharray",
     "stroke-dashoffset",
+    "vector-effect",
     "opacity",
     "visibility",
     "display",
@@ -563,6 +564,23 @@ impl Default for Paint {
     }
 }
 
+const STROKE_SCALE_ATTRIBUTE: &str = "data-liris-stroke-scale";
+
+fn parse_vector_effect(
+    value: Option<&str>,
+    inherited: StrokeScaling,
+) -> Result<StrokeScaling, String> {
+    match value.map(str::trim) {
+        None | Some("none") => Ok(StrokeScaling::Transform),
+        Some("inherit") => Ok(match inherited {
+            StrokeScaling::Uniform => StrokeScaling::Fixed,
+            scaling => scaling,
+        }),
+        Some("non-scaling-stroke") => Ok(StrokeScaling::Fixed),
+        Some(value) => Err(format!("unsupported SVG vector-effect {value:?}")),
+    }
+}
+
 impl Paint {
     fn for_node(node: Node<'_, '_>, parent: &Self) -> Result<Self, String> {
         let mut values = PRESENTATION.map(|name| node.attribute(name));
@@ -592,13 +610,14 @@ impl Paint {
             miter_limit,
             dashes,
             dash_offset,
+            vector_effect,
             opacity,
             visibility,
             display,
             blend,
             isolation,
         ] = values.map(|value| value.map(str::trim));
-        let paint = Self {
+        let mut paint = Self {
             fill: match fill {
                 None | Some("inherit") => parent.fill.clone(),
                 Some(value) => gradient::paint_value(value)?,
@@ -618,6 +637,7 @@ impl Paint {
                 Some(value) => length(value)?,
             },
             stroke_style: StrokeStyle {
+                scaling: parse_vector_effect(vector_effect, parent.stroke_style.scaling)?,
                 cap: match cap {
                     None | Some("inherit") => parent.stroke_style.cap,
                     Some("butt") => Cap::Butt,
@@ -676,6 +696,26 @@ impl Paint {
         };
         if paint.stroke_width < 0.0 {
             return Err("SVG stroke-width cannot be negative".into());
+        }
+        if let Some(scale) = node.attribute(STROKE_SCALE_ATTRIBUTE) {
+            let scale = finite_number(scale.trim())?;
+            if !(is_shape(node.tag_name().name()) || node.has_tag_name("use"))
+                || vector_effect != Some("non-scaling-stroke")
+                || scale <= 0.0
+                || stroke_width.is_none_or(|width| width == "inherit")
+                || (dashes.is_none_or(|dashes| dashes == "inherit")
+                    && !parent.stroke_style.dashes.is_empty())
+                || (dash_offset.is_none_or(|offset| offset == "inherit")
+                    && parent.stroke_style.dash_offset != 0.0)
+            {
+                return Err("invalid SVG uniform stroke scale metadata".into());
+            }
+            paint.stroke_width /= scale;
+            if !paint.stroke_width.is_finite() {
+                return Err("SVG uniform stroke width out of range".into());
+            }
+            paint.stroke_style.scale(scale.recip())?;
+            paint.stroke_style.scaling = StrokeScaling::Uniform;
         }
         paint.stroke_style.validate()?;
         Ok(paint)

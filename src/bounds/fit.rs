@@ -170,6 +170,23 @@ fn fit_extent(
 }
 
 fn stroke_extent(layer: &Layer, parent: Matrix) -> Result<Option<Extent>, String> {
+    if layer.uses_document_stroke() {
+        let stroke = layer.resolved_stroke(parent)?;
+        let mut path = layer.fixed_stroke_path(parent)?;
+        let origin = crate::stroke_style::fixed::elements_points(&path)
+            .next()
+            .unwrap_or_default();
+        path.apply_affine(kurbo::Affine::translate((-origin.x, -origin.y)));
+        let magnitude = crate::stroke_style::fixed::elements_points(&path)
+            .fold(stroke.width, |m, p| m.max(p.x.abs()).max(p.y.abs()));
+        let scale = fit_stroke_scale(magnitude);
+        if !scale.recip().is_finite() {
+            return Err("fixed stroke exceeds the fit precision".into());
+        }
+        path.apply_affine(kurbo::Affine::scale(scale.recip()));
+        let origin = Matrix([1.0, 0.0, 0.0, 1.0, origin.x, origin.y]);
+        return stroke_outline(&stroke, origin, scale, path.into_iter().collect());
+    }
     let world = parent.compose(layer.transform.unwrap_or(Matrix::IDENTITY))?;
     let radius = layer.stroke_width / 2.0;
     let mut extent = Extent::empty();
@@ -251,7 +268,12 @@ fn stroke_path(layer: &Layer, world: Matrix) -> Result<Option<Extent>, String> {
         };
         elements.push(element);
     }
-    stroke_outline(layer, geometry, scale, elements)
+    stroke_outline(
+        &layer.resolved_stroke(Matrix::IDENTITY)?,
+        geometry,
+        scale,
+        elements,
+    )
 }
 
 fn stroke_primitive(layer: &Layer, world: Matrix) -> Result<Option<Extent>, String> {
@@ -268,7 +290,12 @@ fn stroke_primitive(layer: &Layer, world: Matrix) -> Result<Option<Extent>, Stri
             .collect()
     };
     let geometry = world.compose(Matrix([1.0, 0.0, 0.0, 1.0, layer.x, layer.y]))?;
-    stroke_outline(layer, geometry, scale, elements)
+    stroke_outline(
+        &layer.resolved_stroke(Matrix::IDENTITY)?,
+        geometry,
+        scale,
+        elements,
+    )
 }
 
 fn fit_stroke_scale(magnitude: f64) -> f64 {
@@ -283,22 +310,22 @@ fn fit_stroke_scale(magnitude: f64) -> f64 {
 }
 
 fn stroke_outline(
-    layer: &Layer,
+    stroke: &crate::stroke_style::ResolvedStroke<'_>,
     geometry: Matrix,
     scale: f64,
     elements: Vec<PathEl>,
 ) -> Result<Option<Extent>, String> {
-    let width = layer.stroke_width / scale;
+    let width = stroke.width / scale;
     if width == 0.0
-        || layer
-            .stroke_style
+        || stroke
+            .style
             .dashes
             .iter()
             .any(|&dash| dash > 0.0 && dash / scale == 0.0)
     {
         return Err("stroke exceeds the fit precision".into());
     }
-    let style = layer.stroke_style.kurbo(width, scale);
+    let style = stroke.style.kurbo(width, scale);
     let stroked =
         std::panic::catch_unwind(|| kurbo::stroke(elements, &style, &StrokeOpts::default(), 1e-7))
             .map_err(|_| "path stroke bounds could not be measured")?;

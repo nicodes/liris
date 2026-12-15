@@ -39,18 +39,27 @@ impl Transform {
         if self.matrix == Matrix::IDENTITY {
             return Ok(());
         }
+        // A path keeps its original view size, so baking its local scale into
+        // width and height preserves the transform used for a uniform stroke.
         if !self.preserve
             && b == 0.0
             && c == 0.0
             && sx > 0.0
             && sy > 0.0
-            && (is_path || layer.stroke == "none" || sx == sy)
+            && (is_path || layer.stroke_style.scaling != super::StrokeScaling::Uniform)
+            && (is_path
+                || layer.stroke == "none"
+                || layer.stroke_style.scaling == super::StrokeScaling::Fixed
+                || sx == sy)
         {
             layer.x = x + sx * layer.x;
             layer.y = y + sy * layer.y;
             layer.width *= sx;
             layer.height *= sy;
-            if !is_path && layer.stroke != "none" {
+            if !is_path
+                && layer.stroke != "none"
+                && layer.stroke_style.scaling == super::StrokeScaling::Transform
+            {
                 layer.stroke_width *= sx;
                 layer.stroke_style.scale(sx)?;
             }

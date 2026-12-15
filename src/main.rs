@@ -211,6 +211,7 @@ fn stroke_style_help() -> Value {
         "dashes":{"type":"array","items":{"type":"number","minimum":0},"default":[],
             "maximum_normalized_count":liris::MAX_STROKE_DASHES,"normalization":"Repeat an odd list once. A nonempty list must contain a positive entry."},
         "dash_offset":{"type":"number","default":0},
+        "scaling":{"type":"string","default":"transform","values":["transform","fixed","uniform"],"behavior":"Transform scales the stroke with artwork. Fixed keeps width, dash lengths, and dash offset in document pixels. Uniform scales those measurements by the square root of the absolute determinant of the artwork transform, including reflections. Use Lottie frames mode for painted fixed or uniform strokes."},
     })
 }
 
@@ -2738,7 +2739,7 @@ fn help(workspace: Workspace) -> Value {
     }
     if workspace.verbs().contains(&"set") {
         help["stroke_options"] = json!(
-            "Use create or set --stroke-style JSON for line caps, joins, miter limit, dashes and dash offset. Style edits replace the entire style. Use {} to reset it."
+            "Use create or set --stroke-style JSON for line caps, joins, miter limit, dashes, dash offset and stroke scaling. Style edits replace the entire style. Use {} to reset it."
         );
         help["gradient_options"] = json!(
             "Use create or set --gradient JSON for editable fills. See describe create or describe set for linear and radial examples. Use set --fill to replace a gradient."

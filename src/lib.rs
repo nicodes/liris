@@ -1406,11 +1406,12 @@ impl Document {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"{x} {y} {width} {height}\">\n",
         );
         let visible = self.svg_visible_nodes()?;
+        let native = native_assets.is_some();
         let paints = SvgPaintIds {
             rasters: self.write_raster_defs(&mut output, &visible, native_assets)?,
             gradients: self.write_gradient_defs(&mut output, &visible),
         };
-        self.write_svg_layers(&mut output, &paints, &visible)?;
+        self.write_svg_layers(&mut output, &paints, &visible, native)?;
         output.push_str("</svg>\n");
         Ok(output)
     }
@@ -2240,10 +2241,17 @@ impl Layer {
         Ok(())
     }
 
-    fn write_svg(&self, output: &mut String, clip: bool, paints: &SvgPaintIds) {
+    fn write_svg_geometry(
+        &self,
+        output: &mut String,
+        clip: bool,
+        paints: &SvgPaintIds,
+        fill_pass: bool,
+        parent: Matrix,
+    ) -> Result<(), String> {
         if matches!(self.kind, Shape::Raster) {
             self.write_raster_svg(output, &paints.rasters);
-            return;
+            return Ok(());
         }
         let geometry = match self.kind {
             Shape::Rectangle => format!(
@@ -2291,28 +2299,38 @@ impl Layer {
         presentation::write_name(self.name.as_deref(), output);
         if clip {
             self.blend.write_mask_metadata(output);
+            if self.uses_document_stroke() {
+                output.push_str(" vector-effect=\"non-scaling-stroke\"");
+            }
             if matches!(self.fill_rule, FillRule::Evenodd) {
                 output.push_str(" clip-rule=\"evenodd\"");
             }
             output.push_str("/>\n");
-            return;
+            return Ok(());
         }
-        self.blend.write_layer(output);
+        if !fill_pass {
+            self.blend.write_layer(output);
+        }
         self.write_svg_fill(output, &paints.gradients);
-        write!(output, " opacity=\"{}\"", self.opacity).expect("writing to a String is infallible");
+        if !fill_pass {
+            write!(output, " opacity=\"{}\"", self.opacity)
+                .expect("writing to a String is infallible");
+        }
         if matches!(self.fill_rule, FillRule::Evenodd) {
             output.push_str(" fill-rule=\"evenodd\"");
         }
-        if self.stroke != "none" {
+        if !fill_pass && self.stroke != "none" {
+            let stroke = self.resolved_stroke(parent)?;
             write!(
                 output,
                 " stroke=\"{}\" stroke-width=\"{}\"",
-                self.stroke, self.stroke_width
+                self.stroke, stroke.width
             )
             .expect("writing to a String is infallible");
-            self.stroke_style.write_svg(output);
+            stroke.write_svg_style(output, true);
         }
         writeln!(output, "/>").expect("writing to a String is infallible");
+        Ok(())
     }
 }
 

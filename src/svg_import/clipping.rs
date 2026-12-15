@@ -153,10 +153,13 @@ fn parse_definition(
     {
         return Err("clipPath requires a single supported shape".into());
     }
-    // Clip silhouettes do not need paint. Refusing paint on the definition
-    // also keeps the native repaint <use> inheritance unambiguous.
+    // Clip silhouettes need only geometry and the vector effect carried into a
+    // repaint use. Uniform stroke metadata belongs to the painted use itself.
     for attribute in shape.attributes() {
-        if super::PRESENTATION.contains(&attribute.name()) || attribute.name() == "style" {
+        if attribute.name() != "vector-effect"
+            && (super::PRESENTATION.contains(&attribute.name())
+                || matches!(attribute.name(), "style" | super::STROKE_SCALE_ATTRIBUTE))
+        {
             return Err(format!(
                 "unsupported SVG clip geometry paint {:?}",
                 attribute.name()
@@ -168,6 +171,13 @@ fn parse_definition(
         .or_else(|| clip.attribute("clip-rule"));
     let paint = Paint {
         fill: "none".into(),
+        stroke_style: super::StrokeStyle {
+            scaling: super::parse_vector_effect(
+                shape.attribute("vector-effect"),
+                super::StrokeScaling::Transform,
+            )?,
+            ..super::StrokeStyle::default()
+        },
         fill_rule: match rule.map(str::trim) {
             None | Some("nonzero") => FillRule::Nonzero,
             Some("evenodd") => FillRule::Evenodd,
@@ -277,7 +287,7 @@ pub(super) fn native_pattern<'a, 'input>(
     if !valid_layer_id(&mask.id) || ids.get(mask.id.as_str()) != Some(&1) {
         return Err("ambiguous mask geometry referenced by SVG use".into());
     }
-    let read_paint = |node: Node<'_, '_>| {
+    let read_paint = |node: Node<'_, '_>| -> Result<Paint, String> {
         if node.tag_name().namespace() != group.tag_name().namespace() {
             return Err("foreign SVG use is unsupported".into());
         }
@@ -294,6 +304,8 @@ pub(super) fn native_pattern<'a, 'input>(
                 "stroke-miterlimit",
                 "stroke-dasharray",
                 "stroke-dashoffset",
+                "vector-effect",
+                super::STROKE_SCALE_ATTRIBUTE,
                 "opacity",
                 "style",
             ],
@@ -314,7 +326,11 @@ pub(super) fn native_pattern<'a, 'input>(
                 return Err("unsupported style on SVG clip use".into());
             }
         }
-        Paint::for_node(node, paint)
+        let mut paint = Paint::for_node(node, paint)?;
+        if paint.stroke_style.scaling == super::StrokeScaling::Transform {
+            paint.stroke_style.scaling = mask.stroke_style.scaling;
+        }
+        Ok(paint)
     };
     let behind = behind.map(read_paint).transpose()?;
     let above = above.map(read_paint).transpose()?;

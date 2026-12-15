@@ -715,7 +715,7 @@ function mount() {
   $('#active-board').addEventListener('change', event => {
     changeView(mode, event.target.value, 'pushState')
   })
-  new ResizeObserver(() => { if (doc) drawPathOverlay() }).observe($('#sheet'))
+  new ResizeObserver(() => { if (doc) { drawPathOverlay();updateFixedStrokes() } }).observe($('#sheet'))
 }
 
 function toggle(layer, key) {
@@ -2351,7 +2351,7 @@ const strokeCaps = ['butt', 'round', 'square']
 const strokeJoins = ['miter', 'round', 'bevel']
 const strokeDashTokens = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
 const strokeDashPreviewBudget = 131_072
-const strokeDefaults = {cap: 'butt', join: 'miter', miter_limit: 4, dashes: [], dash_offset: 0}
+const strokeDefaults = {cap: 'butt', join: 'miter', miter_limit: 4, dashes: [], dash_offset: 0, scaling: 'transform'}
 
 function strokeStyleFields(layer) {
   const style = {...strokeDefaults, ...layer.stroke_style}
@@ -2381,6 +2381,7 @@ function strokeStyleValue(fields) {
   if (miter !== 4) style.miter_limit = miter
   if (pattern.length) style.dashes = pattern
   if (offset !== 0) style.dash_offset = offset
+  if (['fixed','uniform'].includes(fields.scaling)) style.scaling=fields.scaling
   return {style}
 }
 
@@ -2422,21 +2423,21 @@ function strokeDashCost(style, measure) {
 
 const strokeSwatchMeasure = {length: 120, contours: 1}
 
-function strokeSvgStyle(style, measure, budget = {remaining: strokeDashPreviewBudget}) {
+function strokeSvgStyle(style, measure, budget = {remaining: strokeDashPreviewBudget}, unit = 1) {
   if (!style) return {}
   const attrs = {
     'stroke-linecap': style.cap ?? 'butt',
     'stroke-linejoin': style.join ?? 'miter',
     'stroke-miterlimit': style.miter_limit ?? 4,
   }
-  const cost = strokeDashCost(style, measure)
+  const cost = budget.remaining>0?strokeDashCost(style, measure):0
   if (cost > 0 && cost <= budget.remaining) {
     budget.remaining -= cost
     const pattern = style.dashes
     const period = pattern.reduce((sum, value) => sum + value, 0) * (pattern.length % 2 ? 2 : 1)
-    attrs['stroke-dasharray'] = pattern.join(' ')
-    if (style.dash_offset) attrs['stroke-dashoffset'] = Math.abs(style.dash_offset) / period > 65536
-      ? style.dash_offset % period : style.dash_offset
+    attrs['stroke-dasharray'] = pattern.map(length=>length*unit).join(' ')
+    if (style.dash_offset) attrs['stroke-dashoffset'] = unit*(Math.abs(style.dash_offset) / period > 65536
+      ? style.dash_offset % period : style.dash_offset)
   }
   return attrs
 }
@@ -2457,7 +2458,7 @@ function strokeSample(style) {
 }
 
 function strokeStyleForm(layer) {
-  const draft = strokeDrafts.get(layer.id)
+  const draft = strokeDrafts.get(layer.id), locked=lockedNodes.has(layer.id)
   const fields = {...strokeStyleFields(layer), ...draft?.fields}
   const stale = draft && draft.revision !== doc.revision
   const {style, error} = strokeStyleValue(fields)
@@ -2470,11 +2471,17 @@ function strokeStyleForm(layer) {
   const sample = Object.entries(strokeSample(style)).map(([key,value]) => `${key}="${value}"`).join(' ')
   return `<details class="stroke-controls" ${draft || layer.stroke_style ? 'open' : ''}>
     <summary>Stroke style</summary>
-    <form data-stroke-style="${layer.id}" data-revision="${draft?.revision ?? doc.revision}">
-      <fieldset ${layer.locked ? 'disabled' : ''}>
+    <form data-stroke-style="${escape(layer.id)}" data-revision="${draft?.revision ?? doc.revision}">
+      <fieldset ${locked ? 'disabled' : ''}>
         <svg class="stroke-sample" aria-hidden="true" viewBox="0 0 120 32" preserveAspectRatio="xMidYMid meet">
           <path data-stroke-sample fill="none" stroke="currentColor" stroke-width="3" d="M10 24 H51 L67 8 H110" ${sample}/>
         </svg>
+        <label class="stroke-field">Stroke scaling<select id="stroke-scaling" name="scaling" aria-describedby="stroke-scaling-help">
+          <option value="transform" ${fields.scaling==='transform'?'selected':''}>Transform</option>
+          <option value="fixed" ${fields.scaling==='fixed'?'selected':''}>Fixed</option>
+          <option value="uniform" ${fields.scaling==='uniform'?'selected':''}>Uniform</option>
+        </select></label>
+        <small id="stroke-scaling-help" class="muted">Transform follows each axis. Fixed keeps document-pixel widths and dashes. Uniform scales both by the square root of the area change.</small>
         ${select('cap', 'Cap', strokeCaps)}
         ${select('join', 'Join', strokeJoins)}
         <div class="stroke-numbers">
@@ -2492,23 +2499,23 @@ function strokeStyleForm(layer) {
       </fieldset>
       ${stale ? `<div class="stroke-conflict" role="status">
         The project changed while you were editing. Review to keep your edits and the latest values for untouched fields.
-        <button type="button" data-action="stroke-review" ${layer.locked ? 'disabled' : ''}>Review latest</button>
+        <button type="button" data-action="stroke-review" ${locked ? 'disabled' : ''}>Review latest</button>
       </div>` : ''}
       <p class="stroke-validation" data-stroke-error role="alert" ${error ? '' : 'hidden'}>${error ?? ''}</p>
       <p class="muted stroke-density" data-stroke-density role="status" ${dense ? '' : 'hidden'}>Dense dashes display as solid in the preview.</p>
       <div class="stroke-actions stroke-commit">
-        <button type="submit" class="cta" ${!draft || stale || error || layer.locked ? 'disabled' : ''}>Apply style</button>
+        <button type="submit" class="cta" ${!draft || stale || error || locked ? 'disabled' : ''}>Apply style</button>
         <button type="button" data-action="stroke-discard" ${draft ? '' : 'hidden'}>Discard</button>
-        <button type="button" data-action="stroke-reset" ${layer.locked || !layer.stroke_style && !draft ? 'disabled' : ''}>Reset style</button>
+        <button type="button" data-action="stroke-reset" ${locked || !layer.stroke_style && !draft ? 'disabled' : ''}>Reset style</button>
       </div>
     </form>
   </details>`
 }
 
 function strokeEditorLayer(form) {
-  if (mode !== 'draw' || busy || drag || pen) return null
-  const layer = displayedLayer()
-  return layer?.id === form?.dataset.strokeStyle && !layer.locked && layer.kind !== 'raster' ? layer : null
+  if (!['draw','video'].includes(mode) || busy || drag || pen) return null
+  const layer = mode==='video'?videoLayer():displayedLayer()
+  return layer?.id === form?.dataset.strokeStyle && !lockedNodes.has(layer.id) && layer.kind !== 'raster' ? layer : null
 }
 
 function beginStrokeDraft(layer) {
@@ -2543,8 +2550,9 @@ function rememberStrokeInput(input) {
   const saved = strokeStyleFields(layer)
   if (!Object.hasOwn(saved, input.name)) return true
   const draft = beginStrokeDraft(layer)
-  if (draft.revision === doc.revision && input.value === saved[input.name]) delete draft.fields[input.name]
-  else draft.fields[input.name] = input.value
+  const value=input.type==='checkbox'?input.checked:input.value
+  if (draft.revision === doc.revision && value === saved[input.name]) delete draft.fields[input.name]
+  else draft.fields[input.name] = value
   if (!Object.keys(draft.fields).length) strokeDrafts.delete(layer.id)
   syncStrokeEditor(form, layer)
   return true
@@ -2591,7 +2599,7 @@ async function applyStrokeStyle(form) {
   if (await apply([{op: 'set', id: layer.id, stroke_style: style}], draft.revision) && strokeDrafts.get(layer.id) === draft) {
     strokeDrafts.delete(layer.id)
   }
-  if (mode === 'draw') { panels(); draw() }
+  if (['draw','video'].includes(mode)) { panels(); draw() }
 }
 
 const supportsType = () => mode === 'draw' || mode === 'canvas'
@@ -7083,6 +7091,8 @@ function videoInspector() {
   const linked = audioClips().some(clip => clip.linked_layer)
   const draft = videoSettingsDraft
   const revision = draft?.revision ?? doc.revision
+  const layer=videoLayer()
+  const showStroke=layer && layer.kind!=='raster' && (layer.stroke && layer.stroke!=='none' || strokeDrafts.has(layer.id))
   return `<section class="block video-settings">
     <h3>Timeline</h3>
     <form data-video-settings data-revision="${revision}">
@@ -7097,7 +7107,7 @@ function videoInspector() {
     ${revision !== doc.revision ? '<p class="muted" role="status">Timeline changed while editing.</p><button type="button" data-action="video-review-settings">Use latest revision</button>' : ''}
     ${linked ? '<p id="video-linked-fps" class="muted">Unlink all paired clips to change the frame rate.</p>' : ''}
     <p class="muted">Animation is shown here. Draw, Canvas, and Photo show the original artwork.</p>
-  </section>${videoSpanInspector()}<div id="video-key-panel">${videoKeyInspector()}</div>`
+  </section>${videoSpanInspector()}<div id="video-key-panel">${videoKeyInspector()}</div>${showStroke?`<section class="block video-stroke-style">${strokeStyleForm(layer)}</section>`:''}`
 }
 
 const videoMotionProperties = ['rotation', 'scale_x', 'scale_y', 'anchor_x', 'anchor_y']
@@ -17661,14 +17671,60 @@ function artwork(layer, attributes = {}, dashBudget) {
     common['stroke-width'] = layer.stroke_width
   }
   Object.assign(common, attributes)
-  if (common.stroke && common.stroke !== 'none' && layer.stroke_style && !Object.hasOwn(attributes, 'stroke-dasharray')) {
-    const measure = layer.stroke_style.dashes?.length ? strokePathMeasure(layer) : null
-    Object.assign(common, strokeSvgStyle(layer.stroke_style, measure, dashBudget))
+  const style=layer.stroke_style
+  const fixed=Boolean(['fixed','uniform'].includes(style?.scaling) && common.stroke && common.stroke!=='none')
+  if (common.stroke && common.stroke!=='none' && style && !Object.hasOwn(attributes,'stroke-dasharray')) {
+    if (fixed) {
+      common['data-fixed-stroke']=style.scaling
+      common['vector-effect']='non-scaling-stroke'
+      Object.assign(common,strokeSvgStyle(style, null, {remaining:0}))
+    } else {
+      const measure=style.dashes?.length?strokePathMeasure(layer):null
+      Object.assign(common,strokeSvgStyle(style,measure,dashBudget))
+    }
   }
-  if (layer.kind === 'ellipse') return svgEl('ellipse', {...common, cx: x + width / 2, cy: y + height / 2, rx: width / 2, ry: height / 2})
-  if (layer.kind === 'path') return svgEl('path', {...common, d: layer.d, 'fill-rule': layer.fill_rule || 'nonzero',
-    transform: `translate(${x} ${y}) scale(${width / layer.view_width} ${height / layer.view_height})`})
-  return svgEl('rect', {...common, x, y, width, height})
+  const shape=layer.kind==='ellipse'?svgEl('ellipse',{...common,cx:x+width/2,cy:y+height/2,rx:width/2,ry:height/2})
+    :layer.kind==='path'?svgEl('path',{...common,d:layer.d,'fill-rule':layer.fill_rule || 'nonzero',
+      transform:`translate(${x} ${y}) scale(${width/layer.view_width} ${height/layer.view_height})`})
+      :svgEl('rect',{...common,x,y,width,height})
+  if (fixed && dashBudget?.fixed) dashBudget.fixed.push({shape,layer})
+  return shape
+}
+
+let fixedStrokeScene
+
+function updateFixedStrokes() {
+  const scene=fixedStrokeScene
+  if (!scene?.fixed.length) return
+  const art=$('#art'), root=art.getCTM()
+  if (!root) return
+  const unit=Math.hypot(root.a,root.b)
+  if (!Number.isFinite(unit) || unit<=0 || scene.unit===unit) return
+  scene.unit=unit
+  const inverse=DOMMatrix.fromMatrix(root).inverse(), budget={remaining:scene.remaining}
+  const editor=$('#inspector [data-stroke-style]')
+  let editorDense=false
+  for (const {shape,layer} of scene.fixed) {
+    const matrix=shape.getCTM()
+    if (!matrix) continue
+    const local=inverse.multiply(DOMMatrix.fromMatrix(matrix))
+    const scale=(Math.hypot(local.a+local.d,local.b-local.c)+Math.hypot(local.a-local.d,local.b+local.c))/2
+    const measure=layer.stroke_style.dashes?.length?strokePathMeasure(layer):{length:0,contours:0}
+    const style=layer.stroke_style
+    const determinant=local.a*local.d-local.b*local.c
+    const uniform=style.scaling==='uniform'?Math.sqrt(Math.abs(determinant)):1
+    const factor=Number.isFinite(uniform)?uniform:0
+    const attrs=strokeSvgStyle(style,{length:factor>0?measure.length*scale/factor:Infinity,contours:measure.contours},budget,unit*factor)
+    if (editor?.dataset.strokeStyle===layer.id && layer.stroke_style.dashes?.length)
+      editorDense ||= !Object.hasOwn(attrs,'stroke-dasharray') || strokePreviewIsDense(layer.stroke_style,layer)
+    shape.setAttribute('stroke-width',String(layer.stroke_width*unit*factor))
+    for (const attr of ['stroke-dasharray','stroke-dashoffset']) {
+      if (Object.hasOwn(attrs,attr)) shape.setAttribute(attr,attrs[attr])
+      else shape.removeAttribute(attr)
+    }
+  }
+  if (editor && scene.fixed.some(({layer})=>layer.id===editor.dataset.strokeStyle))
+    editor.querySelector('[data-stroke-density]').hidden=!editorDense
 }
 
 function scene(art, draft) {
@@ -17691,18 +17747,19 @@ function scene(art, draft) {
   const paintId = mode === 'draw' ? displayedLayer()?.id : null
   const paintDraft = gradientDrafts.get(paintId)
   const showPaintDraft = paintDraft && !gradientStatus(paintDraft)
-  const lineDraft = strokeDrafts.get(paintId)
-  const draftStroke = lineDraft && lineDraft.revision === doc.revision &&
-    strokeStyleValue({...strokeStyleFields(layers.get(paintId)), ...lineDraft.fields}).style
-  const dashBudget = {remaining: strokeDashPreviewBudget}
+  const lineId=mode==='video' && !playback?videoLayer()?.id:paintId
+  const lineDraft=strokeDrafts.get(lineId)
+  const draftStroke=lineDraft && lineDraft.revision===doc.revision &&
+    strokeStyleValue({...strokeStyleFields(layers.get(lineId)),...lineDraft.fields}).style
+  const dashBudget={remaining:strokeDashPreviewBudget,fixed:[]}
   const poseDraft = mode === 'video' && !playback ? currentVideoKeyDraft() : null
   const layerAtFrame = id => {
     let layer = draft?.id === id ? draft : layers.get(id)
     if (id === paintId) {
       if (showPaintDraft) layer = paintDraft.kind === 'solid' ? {...layer, fill: paintDraft.solid, gradient: undefined}
         : {...layer, gradient: paintDraft.gradient, fill: paintDraft.gradient.stops[0].color}
-      if (draftStroke) layer = {...layer, stroke_style: draftStroke}
     }
+    if (id===lineId && draftStroke) layer={...layer,stroke_style:draftStroke}
     if (mode !== 'video') return layer
     if (!videoSpanContains(layer, videoFrame)) {
       const sequence = layer.raster?.sequence
@@ -17812,6 +17869,7 @@ function scene(art, draft) {
   if (defs.childElementCount) nodes.unshift(defs)
   if (drag?.creating && draft) nodes.push(artwork(draft))
   art.replaceChildren(...nodes)
+  fixedStrokeScene=dashBudget
   return targets
 }
 
@@ -18093,6 +18151,7 @@ function view() {
   sheet.style.setProperty('--px', pan[0] + 'px')
   sheet.style.setProperty('--py', pan[1] + 'px')
   sheet.style.setProperty('--zoom', zoom)
+  updateFixedStrokes()
   $('.pct').textContent = Math.round(zoom * 100) + '%'
   drawPathOverlay()
   showPhotoBrushCursor()

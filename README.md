@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3d7553479ff1e00fd53f3e7407974d30c3a36717b4ed5cf5c2f7086b713135ac -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dfcadd621e4a47d733c8b6e76b17a202d4f4dbfa659ddf73666ebf33d699866d -->
 
 # Liris
 
@@ -97,7 +97,7 @@ Inspect `typography.baseline` for the guide and `typography.overflow` for letter
 
 ## Style a stroke
 
-Select an outlined shape in Draw and open **Stroke style**. Set the cap at the ends of open lines, choose a join for corners and enter dash lengths separated by spaces or commas. The preview updates while you edit. Choose **Apply style** to save the settings.
+Select an outlined shape in Draw or Video and open **Stroke style**. Set the cap at the ends of open lines, choose a join for corners and enter dash lengths separated by spaces or commas. The preview updates while you edit. Choose **Apply style** to save the settings.
 
 ```sh
 liris draw set imported.json ridge --stroke '#284333' --stroke-width 4 --stroke-style '{"cap":"round","join":"bevel","dashes":[12,6,2,6],"dash_offset":-3.5}'
@@ -107,7 +107,17 @@ liris draw set imported.json ridge --stroke-style '{}'
 
 Use `--stroke-style` with `create` or `set`. Each edit replaces the entire style. The empty object restores the defaults without changing stroke color or width. Set `cap` to `butt` (default), `round` or `square`. Set `join` to `miter` (default), `round` or `bevel`. The default `miter_limit` is 4. Values must be at least 1.
 
-The `dashes` array alternates painted lengths and gaps in local units. An empty array gives a solid stroke. For a dotted line, use a round cap and `[0,12]`. Lengths must be nonnegative and a nonempty pattern must have a positive total. Liris repeats an odd-length list twice and stores up to 64 lengths after expansion. Use `dash_offset` to shift the pattern in either direction. The default is zero.
+Choose **Stroke scaling** to control how the stroke follows changes in size. The same rule applies to the dash lengths and offset.
+
+| `scaling` | Behavior |
+| --- | --- |
+| `transform` | Follows both axes of the artwork. This is the default. |
+| `fixed` | Keeps the width in document pixels, even under a group transform. |
+| `uniform` | Multiplies the width by the square root of the change in area. Doubling both dimensions doubles the width. Doubling the width while halving the height leaves the stroke unchanged. |
+
+Zoom and raster output scale magnify the result in all three modes. Fixed and uniform strokes use SVG’s `non-scaling-stroke` vector effect. Liris includes the uniform scale factor in the SVG for reimport. Other SVG viewers can keep the stroke at screen width when zooming. To include either style in Lottie, choose **Rendered frames**.
+
+The `dashes` array alternates painted lengths and gaps. An empty array gives a solid stroke. For a dotted line, use a round cap and `[0,12]`. Lengths must be nonnegative and a nonempty pattern must have a positive total. Liris repeats an odd-length list twice and stores up to 64 lengths after expansion. Use `dash_offset` to shift the pattern in either direction. The default is zero.
 
 To limit rendering work, Liris estimates the number of dash intervals across the drawing from path lengths and control polygons. A project can use up to 131,072 estimated intervals.
 
@@ -696,11 +706,13 @@ liris video set-timeline stretch.json --frames 9 --fps 12
 liris video set-key stretch.json patch --frame 0 --scale-x 1
 liris video set-key stretch.json patch --frame 8 --scale-x 2
 liris draw set-keep-area stretch.json patch --enabled true
+liris draw set stretch.json patch --stroke '#1b2a4a' --stroke-width 2 --stroke-style '{"scaling":"uniform","join":"round"}'
+liris video render stretch.json uniform.png --frame 4
 liris video sample stretch.json --frame 4
 liris video set-keep-area stretch.json patch --enabled false
 ```
 
-At frame 4 the width is about 141.42% and the height is about 70.71%. Both return to ordinary interpolation when you turn the option off. The layer keeps its original keys. When both axes have multiple keys, their magnitudes interpolate geometrically after easing, so the area can change if their products or timings differ. Scale changes to or through zero use ordinary interpolation. At exactly zero the layer disappears. Strokes scale with the artwork.
+At frame 4 the width is about 141.42% and the height is about 70.71%. Both return to ordinary interpolation when you turn the option off. The layer keeps its original keys. When both axes have multiple keys, their magnitudes interpolate geometrically after easing, so the area can change if their products or timings differ. Scale changes to or through zero use ordinary interpolation. At exactly zero the layer disappears. Here the uniform stroke stays two pixels wide as long as the area stays constant.
 
 ### Control timing between keyframes
 

@@ -2186,3 +2186,5 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #onion-marker-track button:focus-visible{outline:2px solid var(--ink);outline-offset:-1px}
 #onion-range-status{color:#ffcc9a}
 #onion-relative-fields[hidden],#onion-fixed-fields[hidden],#onion-marker-track[hidden]{display:none}
+
+#stroke-scaling-help{display:block;font-size:11px;line-height:1.35}

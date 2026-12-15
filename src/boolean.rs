@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use super::{Document, Layer, PathData, Shape, valid_layer_id};
+use super::{Document, Layer, Matrix, PathData, Shape, valid_layer_id};
 
 mod geometry;
 
@@ -72,11 +72,17 @@ impl Document {
         } else {
             &self.layers[front]
         };
-        let stroke_width = geometry::baked_stroke_width(paint)?;
-        let mut stroke_style = paint.stroke_style.clone();
-        if paint.stroke != "none" {
-            stroke_style.scale(stroke_width / paint.stroke_width)?;
-        }
+        let (stroke_width, stroke_style) = if paint.uses_document_stroke() {
+            let stroke = paint.resolved_stroke(Matrix::IDENTITY)?;
+            (stroke.width, stroke.style.into_owned())
+        } else {
+            let width = geometry::baked_stroke_width(paint)?;
+            let mut style = paint.stroke_style.clone();
+            if paint.stroke != "none" {
+                style.scale(width / paint.stroke_width)?;
+            }
+            (width, style)
+        };
         let path = geometry::boolean_path(&self.layers[back], &self.layers[front], mode)?;
         let layer = Layer {
             kind: Shape::Path,

@@ -2932,7 +2932,8 @@ fn studio_stroke_style_batches_match_cli_scaled_previews_and_preserve_history() 
     let workspace = Workspace::new();
     workspace.new_project("main.json");
     let studio = workspace.serve(&["main.json"]);
-    let style = json!({"cap":"round","join":"bevel","dashes":[4,3,2],"dash_offset":-1});
+    let style =
+        json!({"cap":"round","join":"bevel","dashes":[4,3,2],"dash_offset":-1,"scaling":"fixed"});
     studio.post("/apply", json!({"revision":0,"changes":[
         {"op":"create","id":"line","kind":"path","x":8,"y":8,"width":24,"height":12,
         "d":"M 0 10 L 11 0 L 24 10","fill":"none","stroke":"#2f65a9","stroke_width":4,"stroke_style":style}
@@ -2940,6 +2941,7 @@ fn studio_stroke_style_batches_match_cli_scaled_previews_and_preserve_history() 
     let state = studio.get("/state").json();
     let saved = &state["layers"][0]["stroke_style"];
     assert_eq!(saved["cap"], "round");
+    assert_eq!(saved["scaling"], "fixed");
     assert_eq!(saved["join"], "bevel");
     assert_eq!(saved["dash_offset"].as_f64(), Some(-1.0));
     let values: Vec<f64> = saved["dashes"]
@@ -2958,6 +2960,7 @@ fn studio_stroke_style_batches_match_cli_scaled_previews_and_preserve_history() 
         .find(|node| node.attribute("id") == Some("line"))
         .unwrap();
     assert_eq!(path.attribute("stroke-linecap"), Some("round"));
+    assert_eq!(path.attribute("vector-effect"), Some("non-scaling-stroke"));
     assert_eq!(path.attribute("stroke-linejoin"), Some("bevel"));
     assert_eq!(path.attribute("stroke-dashoffset"), Some("-1"));
     assert!(path.attribute("stroke-dasharray").is_some());
@@ -2977,7 +2980,7 @@ fn studio_stroke_style_batches_match_cli_scaled_previews_and_preserve_history() 
             "/apply",
             json!({"revision":1,"changes":[
                 {"op":"set","id":"line","name":"would be renamed"},
-                {"op":"set","id":"line","stroke_style":{"dashes":[0,0],"join":"round"}}
+                {"op":"set","id":"line","stroke_style":{"scaling":true}}
             ]}),
         )
         .assert_status(422);

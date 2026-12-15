@@ -1,8 +1,13 @@
-use std::fmt::Write;
+use std::{borrow::Cow, fmt::Write};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Document, Layer, Shape};
+use super::{
+    Document, Layer, Shape,
+    bounds::parent_transform,
+    groups::{Hierarchy, Matrix},
+};
+pub(super) mod fixed;
 
 /// Maximum entries in a normalized, even-length dash pattern.
 pub const MAX_STROKE_DASHES: usize = 64;
@@ -26,6 +31,78 @@ pub(super) enum Join {
     Bevel,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum StrokeScaling {
+    #[default]
+    Transform,
+    Fixed,
+    Uniform,
+}
+
+impl StrokeScaling {
+    fn is_transform(&self) -> bool {
+        *self == Self::Transform
+    }
+}
+
+pub(super) struct ResolvedStroke<'a> {
+    pub(super) width: f64,
+    pub(super) style: Cow<'a, StrokeStyle>,
+    uniform_factor: Option<f64>,
+}
+
+impl ResolvedStroke<'_> {
+    pub(super) fn write_svg_style(&self, output: &mut String, public: bool) {
+        self.style.write_svg(output);
+        if public && !self.style.scaling.is_transform() {
+            output.push_str(" vector-effect=\"non-scaling-stroke\"");
+            if let Some(factor) = self.uniform_factor {
+                let _ = write!(output, " data-liris-stroke-scale=\"{factor}\"");
+            }
+        }
+    }
+}
+
+impl Layer {
+    pub(super) fn uses_document_stroke(&self) -> bool {
+        self.stroke != "none" && !self.stroke_style.scaling.is_transform()
+    }
+
+    pub(super) fn resolved_stroke(&self, parent: Matrix) -> Result<ResolvedStroke<'_>, String> {
+        let mut stroke = ResolvedStroke {
+            width: self.stroke_width,
+            style: Cow::Borrowed(&self.stroke_style),
+            uniform_factor: None,
+        };
+        if self.stroke_style.scaling == StrokeScaling::Uniform {
+            let [a, b, c, d, ..] = self.stroke_geometry_matrix(parent)?.0;
+            let x = a.abs().max(b.abs());
+            let y = c.abs().max(d.abs());
+            let determinant = ((a / x) * (d / y) - (b / x) * (c / y)).abs();
+            let factor = x.sqrt() * y.sqrt() * determinant.sqrt();
+            stroke.width *= factor;
+            if !(stroke.width.is_finite()
+                && stroke.width > 0.0
+                && factor > 0.0
+                && factor.is_finite())
+            {
+                return Err(format!(
+                    "uniform stroke exceeds the numeric range on layer {:?}",
+                    self.id
+                ));
+            }
+            if factor != 1.0
+                && (!self.stroke_style.dashes.is_empty() || self.stroke_style.dash_offset != 0.0)
+            {
+                stroke.style.to_mut().scale(factor)?;
+            }
+            stroke.uniform_factor = Some(factor);
+        }
+        Ok(stroke)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct StrokeStyle {
@@ -42,6 +119,8 @@ pub(super) struct StrokeStyle {
     pub(super) dashes: Vec<f64>,
     #[serde(skip_serializing_if = "is_zero")]
     pub(super) dash_offset: f64,
+    #[serde(skip_serializing_if = "StrokeScaling::is_transform")]
+    pub(super) scaling: StrokeScaling,
 }
 
 impl Default for StrokeStyle {
@@ -52,6 +131,7 @@ impl Default for StrokeStyle {
             miter_limit: 4.0,
             dashes: Vec::new(),
             dash_offset: 0.0,
+            scaling: StrokeScaling::Transform,
         }
     }
 }
@@ -218,16 +298,40 @@ impl StrokeStyle {
 impl Document {
     pub(super) fn validate_dash_work(&self) -> Result<(), String> {
         let mut work = 0.0;
+        let hierarchy = self
+            .layers
+            .iter()
+            .any(|layer| layer.uses_document_stroke() && !layer.stroke_style.dashes.is_empty())
+            .then(|| Hierarchy::new(self))
+            .transpose()?;
+        if let Some(hierarchy) = &hierarchy {
+            hierarchy.roots(self)?;
+        }
         for layer in &self.layers {
             if layer.stroke == "none" || layer.stroke_style.dashes.is_empty() {
                 continue;
             }
-            let (length, contours) = match layer.kind {
-                Shape::Rectangle | Shape::Ellipse => (2.0 * (layer.width + layer.height), 1),
-                Shape::Path => control_length(layer),
-                Shape::Raster => continue,
+            let (length, contours, period) = if layer.uses_document_stroke() {
+                let parent = hierarchy
+                    .as_ref()
+                    .map_or(Ok(Matrix::IDENTITY), |hierarchy| {
+                        parent_transform(self, hierarchy, &layer.id)
+                    })?;
+                let stroke = layer.resolved_stroke(parent)?;
+                let (length, contours) = fixed_control_length(layer, parent)?;
+                (length, contours, stroke.style.dashes.iter().sum::<f64>())
+            } else {
+                let (length, contours) = match layer.kind {
+                    Shape::Rectangle | Shape::Ellipse => (2.0 * (layer.width + layer.height), 1),
+                    Shape::Path => control_length(layer),
+                    Shape::Raster => continue,
+                };
+                (
+                    length,
+                    contours,
+                    layer.stroke_style.dashes.iter().sum::<f64>(),
+                )
             };
-            let period = layer.stroke_style.dashes.iter().sum::<f64>();
             let intervals = ((length / period).ceil() + contours as f64)
                 * layer.stroke_style.dashes.len() as f64;
             work += intervals;
@@ -240,6 +344,34 @@ impl Document {
         }
         Ok(())
     }
+}
+
+fn fixed_control_length(layer: &Layer, parent: Matrix) -> Result<(f64, usize), String> {
+    use kurbo::PathEl;
+    let path = layer.fixed_stroke_path(parent)?;
+    let mut length = 0.0;
+    let mut contours = 0;
+    let mut cursor = kurbo::Point::ORIGIN;
+    let mut start = cursor;
+    for element in path.elements() {
+        let points = match *element {
+            PathEl::MoveTo(p) => {
+                contours += 1;
+                cursor = p;
+                start = p;
+                [None, None, None]
+            }
+            PathEl::LineTo(p) => [Some(p), None, None],
+            PathEl::QuadTo(a, b) => [Some(a), Some(b), None],
+            PathEl::CurveTo(a, b, c) => [Some(a), Some(b), Some(c)],
+            PathEl::ClosePath => [Some(start), None, None],
+        };
+        for point in points.into_iter().flatten() {
+            length += cursor.distance(point);
+            cursor = point;
+        }
+    }
+    Ok((length, contours))
 }
 
 fn control_length(layer: &Layer) -> (f64, usize) {
@@ -435,3 +567,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod fixed_tests;

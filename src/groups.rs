@@ -11,6 +11,12 @@ use super::{
     presentation, valid_layer_id,
 };
 
+struct SvgRender<'a> {
+    paints: &'a SvgPaintIds,
+    visible: &'a HashSet<&'a str>,
+    native: bool,
+}
+
 const MAX_GROUP_DEPTH: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -673,6 +679,7 @@ impl Document {
         output: &mut String,
         paints: &SvgPaintIds,
         visible: &HashSet<&str>,
+        native: bool,
     ) -> Result<(), String> {
         if self.groups.is_empty() {
             for layer in self
@@ -680,14 +687,26 @@ impl Document {
                 .iter()
                 .filter(|layer| layer.visible && !layer.empty_path_text())
             {
-                layer.write_svg(output, false, paints);
+                layer.write_svg_rendered(output, paints, native, Matrix::IDENTITY)?;
             }
             return Ok(());
         }
         let hierarchy = Hierarchy::new(self)?;
         let mut clip_index = 1;
+        let render = SvgRender {
+            paints,
+            visible,
+            native,
+        };
         for root in hierarchy.roots(self)? {
-            self.write_svg_node(output, &hierarchy, root, &mut clip_index, paints, visible);
+            self.write_svg_node(
+                output,
+                &hierarchy,
+                root,
+                &mut clip_index,
+                &render,
+                Matrix::IDENTITY,
+            )?;
         }
         Ok(())
     }
@@ -698,21 +717,23 @@ impl Document {
         hierarchy: &Hierarchy<'_>,
         id: &str,
         clip_index: &mut usize,
-        paints: &SvgPaintIds,
-        visible: &HashSet<&str>,
-    ) {
-        if !visible.contains(id) {
-            return;
+        render: &SvgRender<'_>,
+        parent: Matrix,
+    ) -> Result<(), String> {
+        if !render.visible.contains(id) {
+            return Ok(());
         }
+        let paints = render.paints;
         match hierarchy.nodes[id] {
             Node::Layer(index) => {
                 let layer = &self.layers[index];
                 if layer.visible {
-                    layer.write_svg(output, false, paints);
+                    layer.write_svg_rendered(output, paints, render.native, parent)?;
                 }
             }
             Node::Group(index) => {
                 let group = &self.groups[index];
+                let world = parent.compose(group.transform)?;
                 write!(output, "  <g id=\"{id}\"").expect("writing to a String is infallible");
                 presentation::write_name(group.name.as_deref(), output);
                 group.blend.write_group(output);
@@ -748,10 +769,10 @@ impl Document {
                         ">\n  <defs><clipPath id=\"{clip_id}\" clipPathUnits=\"userSpaceOnUse\">"
                     )
                     .expect("writing to a String is infallible");
-                    mask.write_svg(output, true, paints);
+                    mask.write_svg_geometry(output, true, paints, false, world)?;
                     output.push_str("  </clipPath></defs>\n");
                     if painted_mask.is_some() {
-                        mask.write_mask_paint(output, false, &paints.gradients);
+                        mask.write_mask_paint(output, false, &paints.gradients, world)?;
                         writeln!(output, "  <g clip-path=\"url(#{clip_id})\">")
                             .expect("writing to a String is infallible");
                     }
@@ -760,20 +781,47 @@ impl Document {
                 }
                 for member in &group.members {
                     if Some(member) != group.clip.as_ref() {
-                        self.write_svg_node(output, hierarchy, member, clip_index, paints, visible);
+                        self.write_svg_node(output, hierarchy, member, clip_index, render, world)?;
                     }
                 }
                 if let Some(mask) = painted_mask {
                     output.push_str("  </g>\n");
-                    mask.write_mask_paint(output, true, &paints.gradients);
+                    if render.native && mask.uses_document_stroke() {
+                        mask.write_fixed_stroke(output, world, true)?;
+                    } else {
+                        mask.write_mask_paint(output, true, &paints.gradients, world)?;
+                    }
                 }
                 output.push_str("  </g>\n");
             }
         }
+        Ok(())
     }
 }
 
 impl Layer {
+    fn write_svg_rendered(
+        &self,
+        output: &mut String,
+        paints: &SvgPaintIds,
+        native: bool,
+        parent: Matrix,
+    ) -> Result<(), String> {
+        if !(native && self.uses_document_stroke()) {
+            self.write_svg_geometry(output, false, paints, false, parent)?;
+        } else if self.fill == "none" {
+            self.write_fixed_stroke(output, parent, true)?;
+        } else {
+            let _ = write!(output, "  <g opacity=\"{}\"", self.opacity);
+            self.blend.write_layer(output);
+            output.push_str(">\n");
+            self.write_svg_geometry(output, false, paints, true, parent)?;
+            self.write_fixed_stroke(output, parent, false)?;
+            output.push_str("  </g>\n");
+        }
+        Ok(())
+    }
+
     fn validate_world_transform(&self, ancestor: Matrix) -> Result<(), String> {
         let result = || {
             let local = self.transform.unwrap_or(Matrix::IDENTITY);
@@ -794,14 +842,21 @@ impl Layer {
         result().map_err(|error| format!("layer {:?}: {error}", self.id))
     }
 
-    fn write_mask_paint(&self, output: &mut String, stroke: bool, gradients: &GradientIds) {
+    fn write_mask_paint(
+        &self,
+        output: &mut String,
+        stroke: bool,
+        gradients: &GradientIds,
+        parent: Matrix,
+    ) -> Result<(), String> {
         if stroke && self.stroke != "none" {
+            let stroke = self.resolved_stroke(parent)?;
             write!(
                 output,
                 "  <use href=\"#{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" opacity=\"{}\"",
-                self.id, self.stroke, self.stroke_width, self.opacity
+                self.id, self.stroke, stroke.width, self.opacity
             ).expect("writing to a String is infallible");
-            self.stroke_style.write_svg(output);
+            stroke.write_svg_style(output, true);
             self.blend.write_layer(output);
             output.push_str("/>\n");
         } else if !stroke && self.fill != "none" {
@@ -816,6 +871,7 @@ impl Layer {
             self.blend.write_layer(output);
             output.push_str("/>\n");
         }
+        Ok(())
     }
 }
 
