@@ -16,7 +16,12 @@ use super::{
 
 mod baseline;
 use baseline::{Baseline, BaselinePatch, BaselinePlan};
+mod browser;
 mod glyf_limits;
+pub use browser::{
+    FONT_DEFAULT_SAMPLE, FONT_MAX_BYTES, FONT_SAMPLE_MAX_CHARS, inspect_font, preview_font,
+    validate_font_sample,
+};
 mod pool;
 pub(crate) use pool::{FontPool, FontRecord};
 
@@ -268,9 +273,16 @@ struct Layout {
 
 impl Layout {
     fn new(text: &Typography, fonts: &FontPool, work: &mut usize) -> Result<Self, String> {
+        Self::with_font(text, fonts.get(&text.font)?, work)
+    }
+
+    fn with_font(
+        text: &Typography,
+        font: &pool::EmbeddedFont,
+        work: &mut usize,
+    ) -> Result<Self, String> {
         text.validate()?;
         pay(work, text.text.len())?;
-        let font = fonts.get(&text.font)?;
         let face = FontRef::new(&font.bytes).map_err(|_| "cannot parse embedded font")?;
         let location = LocationRef::default();
         let metrics = face.metrics(Size::unscaled(), location);

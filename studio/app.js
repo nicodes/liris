@@ -2619,6 +2619,323 @@ const typePathFields = ['start', 'end', 'offset']
 const baselineFieldValue = (baseline, key) => key === 'offset' ? baseline.offset : Number((baseline[key] * 100).toPrecision(15))
 let typeDraft, typeOutlineTarget, typeWorking = false, typeOpener, typeGuideCache
 
+const fontBrowserDefaultSample = 'Liris 123'
+const fontBrowserLimits = {files:128, bytes:64*1024*1024}
+const fontBrowserFaces = new Map()
+let fontBrowserSelection = [], fontBrowserErrors = [], fontBrowserScan, fontBrowserPreview, fontBrowserTimer
+let fontBrowserDraft, fontBrowserBytes = 0, fontBrowserSampleEdited = false
+
+function fontBrowserDialog() {
+  return `<dialog id="font-browser-dialog" aria-labelledby="font-browser-title">
+    <header class="font-browser-header"><h2 id="font-browser-title">Local fonts</h2><button type="button" id="font-browser-close">Close</button></header>
+    <p class="font-browser-intro">Compare local fonts before choosing one for your text.</p>
+    <div class="font-browser-controls">
+      <button type="button" id="font-browser-choose-files">Choose files</button>
+      <button type="button" id="font-browser-choose-folder">Choose folder</button>
+      <input id="font-browser-files" type="file" accept=".ttf,.otf" multiple hidden>
+      <input id="font-browser-folder" type="file" webkitdirectory multiple hidden>
+      <button type="button" id="font-browser-clear" hidden>Clear catalog</button>
+    </div>
+    <div class="font-browser-search">
+      <label for="font-browser-filter">Filter fonts<input id="font-browser-filter" type="search" placeholder="Family or style" autocomplete="off"></label>
+      <label for="font-browser-sample">Comparison text<input id="font-browser-sample" type="text" value="${fontBrowserDefaultSample}" maxlength="256" autocomplete="off"></label>
+    </div>
+    <p id="font-browser-status" role="status" hidden></p>
+    <div class="font-browser-body">
+      <section class="font-browser-catalog" aria-label="Font families">
+        <div id="font-browser-results"></div>
+        <details id="font-browser-errors" hidden><summary></summary><ul></ul></details>
+      </section>
+      <section id="font-browser-compare" aria-label="Font comparison"></section>
+    </div>
+    <p class="font-browser-footnote">Static TrueType outlines can be embedded. Choose a font you have permission to embed. This catalog stays open for this page only.</p>
+  </dialog>`
+}
+
+function fontBrowserStatus(message='') {
+  const status=$('#font-browser-status')
+  status.textContent=message
+  status.hidden=!message
+}
+
+function fontBrowserSample() {
+  const text=$('#font-browser-sample').value
+  return [...text].length>0 && [...text].length<=128 && !/[\u0000-\u001f\u007f-\u009f]/u.test(text) ? text : ''
+}
+
+function fontBrowserRequest(path,file,sample,signal) {
+  return fetch(path,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Liris-Sample':encodeURIComponent(sample)},body:file,signal})
+}
+
+function fontBrowserCatalog() {
+  const results=$('#font-browser-results')
+  const focus=document.activeElement?.dataset.fontCompare
+  const filter=$('#font-browser-filter').value.trim().toLocaleLowerCase()
+  const families=new Map()
+  const sorted=[...fontBrowserFaces.values()].sort((a,b)=>a.info.family.localeCompare(b.info.family)
+    || a.info.weight-b.info.weight || a.info.style.localeCompare(b.info.style))
+  for (const face of sorted) {
+    const info=face.info
+    if (filter && ![info.family,info.style,info.postscript_name,...face.paths].some(value=>value?.toLocaleLowerCase().includes(filter))) continue
+    if (!families.has(info.family)) families.set(info.family,[])
+    families.get(info.family).push(face)
+  }
+  results.innerHTML=families.size?[...families].map(([family,faces])=>`<section class="font-browser-family">
+    <h3>${escape(family)}</h3>${faces.map(({info,paths})=>`<button type="button" class="font-browser-face" data-font-compare="${info.id}" aria-pressed="${fontBrowserSelection.includes(info.id)}">
+      <span><strong>${escape(info.style)}</strong><small>${escape(String(info.weight))} weight${info.italic?' · Italic':''}${paths.length>1?` · ${paths.length} files`:''}</small></span>
+      <span class="font-browser-face-state">${info.usable?'':'Metadata only'}</span>
+    </button>`).join('')}
+    </section>`).join(''):`<p class="font-browser-empty">${fontBrowserFaces.size?'No fonts match this filter.':'Choose TTF or OTF files, or scan a folder.'}</p>`
+  if (focus) results.querySelector(`[data-font-compare="${CSS.escape(focus)}"]`)?.focus({preventScroll:true})
+  $('#font-browser-clear').hidden=!fontBrowserFaces.size && !fontBrowserErrors.length
+  const details=$('#font-browser-errors')
+  details.hidden=!fontBrowserErrors.length
+  details.querySelector('summary').textContent=`${fontBrowserErrors.length} skipped ${fontBrowserErrors.length===1?'file':'files'}`
+  details.querySelector('ul').innerHTML=fontBrowserErrors.map(({path,error})=>`<li><strong>${escape(path)}</strong> ${escape(error)}</li>`).join('')
+}
+
+async function readFontBrowserInfo(file,sample,signal) {
+  const info=await jsonReply(await fontBrowserRequest('/inspect-font',file,sample,signal))
+  if (!/^[a-f0-9]{64}$/.test(info?.id) || typeof info.family!=='string' || typeof info.style!=='string' || !Array.isArray(info.coverage)) {
+    throw Error('Studio returned unreadable font details.')
+  }
+  return info
+}
+
+async function scanFontBrowserFiles(input) {
+  const files=[...input.files]; input.value=''
+  if (!files.length) return
+  if (files.length>4096) {fontBrowserStatus('Choose a folder containing at most 4,096 files.');return}
+  const fonts=files.filter(file=>/\.(ttf|otf)$/i.test(file.name))
+  if (!fonts.length) {fontBrowserStatus('No TTF or OTF files were selected.');return}
+  if (fonts.length>fontBrowserLimits.files || fonts.reduce((sum,file)=>sum+file.size,0)>fontBrowserLimits.bytes) {
+    fontBrowserStatus('Choose up to 128 font files totaling at most 64 MiB.');return
+  }
+  fontBrowserScan?.abort()
+  const scan=fontBrowserScan=new AbortController()
+  const {signal}=scan
+  const skipped=[]
+  fontBrowserStatus(`Reading ${fonts.length} ${fonts.length===1?'font':'fonts'}…`)
+  for (const file of fonts) {
+    const path=file.webkitRelativePath || file.name
+    try {
+      if (!file.size || file.size>typeMaxFontBytes) throw Error('Fonts must be nonempty and at most 4 MiB.')
+      const info=await readFontBrowserInfo(file,fontBrowserDefaultSample,signal)
+      if (signal.aborted) return
+      const prior=fontBrowserFaces.get(info.id)
+      if (prior) {
+        if (!prior.paths.includes(path) && prior.paths.length<fontBrowserLimits.files) prior.paths.push(path)
+        continue
+      }
+      if (fontBrowserFaces.size>=fontBrowserLimits.files || fontBrowserBytes+file.size>fontBrowserLimits.bytes)
+        throw Error('The session catalog is full. Clear it before adding more fonts.')
+      fontBrowserFaces.set(info.id,{file,info,paths:[path]})
+      fontBrowserBytes+=file.size
+    } catch (error) {
+      if (signal.aborted) return
+      skipped.push({path,error:error.message || 'Could not read this font.'})
+    }
+  }
+  if (fontBrowserScan!==scan || signal.aborted) return
+  fontBrowserScan=undefined
+  fontBrowserErrors=skipped
+  if (!fontBrowserSelection.length && fontBrowserFaces.size) fontBrowserSelection=[[...fontBrowserFaces.keys()][0]]
+  fontBrowserStatus(fontBrowserFaces.size?`${fontBrowserFaces.size} ${fontBrowserFaces.size===1?'face':'faces'} in this catalog.`:'No fonts could be read.')
+  fontBrowserCatalog()
+  scheduleFontBrowserPreview()
+}
+
+function clearFontBrowserPreview() {
+  clearTimeout(fontBrowserTimer)
+  if (fontBrowserPreview) {
+    fontBrowserPreview.controller.abort()
+    for (const url of fontBrowserPreview.urls) URL.revokeObjectURL(url)
+  }
+  fontBrowserPreview=undefined
+}
+
+function fontBrowserCard(face) {
+  const {info,paths}=face
+  return `<article class="font-browser-card" data-font-card="${info.id}">
+    <h3>${escape(info.family)}</h3><p class="font-browser-style">${escape(info.style)} · Weight ${escape(String(info.weight))}${info.italic?' · Italic':''}</p>
+    <div class="font-browser-ink"><img alt="" hidden><p>Preparing preview…</p></div>
+    <p class="font-browser-coverage" aria-live="polite"></p>
+    <details class="font-browser-glyphs" hidden><summary>Sample glyphs</summary><ul></ul></details>
+    <details><summary>Font details</summary><dl>
+      <dt>Glyphs</dt><dd>${escape(String(info.glyph_count))}</dd>
+      <dt>Width class</dt><dd>${escape(String(info.width))}</dd>
+      <dt>Units per em</dt><dd>${escape(String(info.units_per_em))}</dd>
+      ${info.postscript_name?`<dt>PostScript</dt><dd>${escape(info.postscript_name)}</dd>`:''}
+      ${info.axes?.length?`<dt>Variable axes</dt><dd>${info.axes.map(axis=>escape(`${axis.tag} ${axis.min}–${axis.max} (default ${axis.default})`)).join('<br>')}</dd>`:''}
+      <dt>Files</dt><dd>${paths.map(escape).join('<br>')}</dd>
+    </dl></details>
+    <button type="button" class="cta" data-font-use="${info.id}" ${info.usable?'':'disabled'}>Use font</button>
+  </article>`
+}
+
+function scheduleFontBrowserPreview() {
+  clearFontBrowserPreview()
+  const compare=$('#font-browser-compare'), sample=fontBrowserSample()
+  const faces=fontBrowserSelection.map(id=>fontBrowserFaces.get(id)).filter(Boolean)
+  const cards=faces.map(fontBrowserCard).join('')
+  compare.innerHTML=cards || '<p class="font-browser-empty">Select up to two faces to compare.</p>'
+  if (!sample) {
+    for (const status of compare.querySelectorAll('.font-browser-ink p')) status.textContent='Enter 1–128 characters without control characters.'
+    return
+  }
+  if (!faces.length) return
+  fontBrowserTimer=setTimeout(()=>renderFontBrowserPreviews(faces,sample),280)
+}
+
+function fitFontBrowserPreviews() {
+  const images=fontBrowserPreview?.images ?? []
+  if (!images.length) return
+  const scale=Math.min(...images.map(({image,width,height})=>{
+    const pane=image.parentElement, style=getComputedStyle(pane)
+    const availableWidth=pane.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)
+    const availableHeight=pane.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)
+    return Math.min(availableWidth/width,availableHeight/height)
+  }))
+  if (!(scale>0)) return
+  for (const {image,width,height} of images) {
+    image.style.width=`${width*scale}px`
+    image.style.height=`${height*scale}px`
+  }
+}
+
+async function renderFontBrowserPreviews(faces,sample) {
+  const job=fontBrowserPreview={controller:new AbortController(),urls:[],images:[]}
+  const {signal}=job.controller
+  for (const face of faces) {
+    const card=$(`[data-font-card="${face.info.id}"]`)
+    const status=card.querySelector('.font-browser-ink p'), coverage=card.querySelector('.font-browser-coverage')
+    try {
+      const info=sample===fontBrowserDefaultSample ? face.info : face.sample?.text===sample ? face.sample.info
+        : await readFontBrowserInfo(face.file,sample,signal)
+      if (signal.aborted || fontBrowserPreview!==job) return
+      face.sample={text:sample,info}
+      const label=glyph=>`${glyph.character===' '?'Space':glyph.character} (U+${glyph.codepoint.toString(16).toUpperCase().padStart(4,'0')})`
+      const missing=info.coverage.filter(glyph=>glyph.glyph_id===null)
+      coverage.textContent=missing.length
+        ? `Missing ${missing.length} of ${info.coverage.length} unique characters · ${missing.slice(0,3).map(label).join(', ')}${missing.length>3?'…':''}`
+        : `All ${info.coverage.length} unique characters available.`
+      const glyphs=card.querySelector('.font-browser-glyphs')
+      const list=glyphs.querySelector('ul')
+      for (const glyph of info.coverage) {
+        const item=document.createElement('li')
+        item.textContent=`${label(glyph)} · ${glyph.glyph_id===null?'Missing':`Glyph ${glyph.glyph_id}`}`
+        list.append(item)
+      }
+      glyphs.hidden=!info.coverage.length
+      if (!info.usable || missing.length) {
+        status.textContent=!info.usable ? info.reason || 'This font is available for inspection only.' : 'Preview requires every character in the sample.'
+        continue
+      }
+      const response=await fontBrowserRequest('/preview-font.svg',face.file,sample,signal)
+      if (!response.ok) await jsonReply(response)
+      if (response.headers.get('Content-Type')?.split(';')[0]!=='image/svg+xml') throw Error('Studio did not return an SVG preview.')
+      const blob=await response.blob()
+      if (signal.aborted || fontBrowserPreview!==job) return
+      if (!blob.size) throw Error('Studio returned an empty preview.')
+      // The viewBox keeps the original outline units even for previews whose intrinsic size was capped.
+      const svgHeader=await blob.slice(0,512).text()
+      if (signal.aborted || fontBrowserPreview!==job) return
+      const viewBox=svgHeader.match(/<svg[^>]*\bviewBox="([^"]+)"/)?.[1]?.trim().split(/\s+/).map(Number)
+      const hasDimensions=viewBox?.length===4 && viewBox.every(Number.isFinite) && viewBox[2]>0 && viewBox[3]>0
+      const image=card.querySelector('img')
+      const url=URL.createObjectURL(blob)
+      job.urls.push(url)
+      image.alt=`${info.family} ${info.style} preview of ${sample}`
+      image.onload=()=>{
+        if (signal.aborted || fontBrowserPreview!==job) return
+        const [width,height]=hasDimensions ? viewBox.slice(2) : [image.naturalWidth,image.naturalHeight]
+        if (!(width>0 && height>0)) return
+        job.images.push({image,width,height})
+        image.hidden=false
+        status.hidden=true
+        fitFontBrowserPreviews()
+      }
+      image.onerror=()=>{status.textContent='Could not display the outline preview.'}
+      image.src=url
+    } catch (error) {
+      if (signal.aborted || fontBrowserPreview!==job) return
+      status.textContent=error.message || 'Could not preview this font.'
+    }
+  }
+}
+
+function setupFontBrowser() {
+  const dialog=$('#font-browser-dialog'), open=$('#font-browser-open'), sample=$('#font-browser-sample')
+  new ResizeObserver(fitFontBrowserPreviews).observe(dialog)
+  open.addEventListener('click',()=>{
+    if (!typeDraft || typeWorking || dialog.open) return
+    fontBrowserDraft=typeDraft
+    const source=$('#type-content').value.trim().replace(/\s+/g,' ')
+    if (!fontBrowserSampleEdited) sample.value=[...source].slice(0,128).join('') || fontBrowserDefaultSample
+    fontBrowserStatus()
+    fontBrowserCatalog()
+    dialog.showModal()
+    $('#font-browser-choose-files').focus()
+    scheduleFontBrowserPreview()
+  })
+  const folder=$('#font-browser-folder')
+  $('#font-browser-choose-folder').hidden=!('webkitdirectory' in folder)
+  for (const kind of ['files','folder']) {
+    const input=$('#font-browser-'+kind)
+    $('#font-browser-choose-'+kind).addEventListener('click',()=>input.click())
+    input.addEventListener('change',()=>scanFontBrowserFiles(input))
+  }
+  $('#font-browser-close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('close',()=>{
+    fontBrowserScan?.abort()
+    fontBrowserScan=undefined
+    clearFontBrowserPreview()
+    $('#font-browser-compare').replaceChildren()
+    fontBrowserDraft=undefined
+    if ($('#type-editor').open) open.focus({preventScroll:true})
+  })
+  $('#font-browser-clear').addEventListener('click',()=>{
+    fontBrowserScan?.abort()
+    fontBrowserScan=undefined
+    fontBrowserFaces.clear()
+    fontBrowserSelection=[]
+    fontBrowserErrors=[]
+    fontBrowserBytes=0
+    fontBrowserStatus('Catalog cleared.')
+    fontBrowserCatalog()
+    scheduleFontBrowserPreview()
+    $('#font-browser-choose-files').focus()
+  })
+  $('#font-browser-filter').addEventListener('input',fontBrowserCatalog)
+  sample.addEventListener('input',()=>{fontBrowserSampleEdited=true;scheduleFontBrowserPreview()})
+  $('#font-browser-results').addEventListener('click',event=>{
+    const id=event.target.closest('[data-font-compare]')?.dataset.fontCompare
+    if (!id || !fontBrowserFaces.has(id)) return
+    fontBrowserSelection=fontBrowserSelection.includes(id) ? fontBrowserSelection.filter(key=>key!==id)
+      : [...fontBrowserSelection.slice(-1),id]
+    fontBrowserCatalog()
+    scheduleFontBrowserPreview()
+  })
+  $('#font-browser-compare').addEventListener('click',event=>{
+    const face=fontBrowserFaces.get(event.target.closest('[data-font-use]')?.dataset.fontUse)
+    if (!face?.info.usable || typeDraft!==fontBrowserDraft || !$('#type-editor').open || typeWorking) return
+    const fields=$('#type-form').elements
+    try {
+      const transfer=new DataTransfer()
+      transfer.items.add(face.file)
+      fields.font_file.files=transfer.files
+      if (fields.font_file.files[0]!==face.file && fields.font_file.files[0]?.name!==face.file.name)
+        throw Error('Could not load the selected file.')
+      fields.font.value=''
+      showTypeError('')
+      syncTypeDialog()
+      dialog.close()
+    } catch {
+      fontBrowserStatus('This browser could not transfer the file. Choose it directly in the text editor.')
+    }
+  })
+}
+
 function typeDialogs() {
   return `<dialog id="type-editor" aria-labelledby="type-heading">
     <form id="type-form" novalidate>
@@ -2629,6 +2946,7 @@ function typeDialogs() {
       <textarea id="type-content" name="text" rows="4" autofocus placeholder="Type your text"></textarea>
       <div class="type-fields">
         <label for="type-font">Font</label><select id="type-font" name="font"></select>
+        <button type="button" id="font-browser-open" aria-haspopup="dialog">Browse local fonts…</button>
         <label id="type-file-label" for="type-font-file">Font file</label>
         <input id="type-font-file" type="file" name="font_file" accept=".ttf,.otf,font/ttf,font/otf">
         <label for="type-size">Size (px)</label>
@@ -2675,7 +2993,8 @@ function typeDialogs() {
       <div class="type-actions"><button class="cta" type="submit">Convert to paths</button>
         <button type="button" data-action="type-cancel-outline">Cancel</button></div>
     </form>
-  </dialog>`
+  </dialog>
+  ${fontBrowserDialog()}`
 }
 
 function ordinaryPathTypeInspector(layer) {
@@ -2746,6 +3065,7 @@ function syncTypeDialog() {
   if (!saved.hidden) saved.textContent = 'Saved text\n' + latest.typography.text
   $('#type-review').hidden = !stale || missing || locked || typeWorking
   $('#type-save').disabled = Boolean(message) || typeWorking
+  $('#font-browser-open').disabled = typeWorking
   for (const input of fields) if (input.matches('input, textarea, select')) input.disabled = typeWorking
 }
 
@@ -2939,6 +3259,7 @@ function openTypeOutline(layer, opener) {
 }
 
 function setupType() {
+  setupFontBrowser()
   for (const dialog of [$('#type-editor'), $('#type-outline')]) {
     dialog.addEventListener('cancel', event => { if (typeWorking) event.preventDefault() })
     dialog.addEventListener('close', () => {
@@ -20510,6 +20831,9 @@ function cliCommands(cli, filePath, shell) {
   const command = (verb, ...args) => commandFor(mode, verb, filePath, ...args)
   const board = activeBoard()
   const typeExamples = supportsType() ? [
+    commandFor('canvas', 'scan-fonts', 'fonts', '--sample', 'Liris 123'),
+    commandFor('canvas', 'inspect-font', 'your-font.ttf', '--sample', 'Liris 123'),
+    commandFor('canvas', 'preview-font', 'your-font.ttf', 'sample.svg', '--sample', 'Liris 123'),
     command('add-text', uniqueLayerId('text'), '--text', 'Sample text', '--font-file', 'your-font.ttf',
       '--x', String(board.x + 12), '--y', String(board.y + 12), '--if-revision', String(doc.revision)),
   ] : []

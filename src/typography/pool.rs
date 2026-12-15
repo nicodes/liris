@@ -42,7 +42,7 @@ pub(crate) struct FontRecord {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FontPool(BTreeMap<String, EmbeddedFont>);
 
-fn fingerprint(bytes: &[u8]) -> String {
+pub(super) fn fingerprint(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -59,69 +59,86 @@ fn decode(encoded: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn label(face: &FontRef<'_>, ids: [StringId; 2], fallback: &str) -> String {
+pub(super) fn font_label(face: &FontRef<'_>, ids: &[StringId]) -> Option<String> {
     for id in ids {
         if let Some(name) = face
-            .localized_strings(id)
+            .localized_strings(*id)
             .map(|name| name.chars().take(257).collect::<String>())
             .map(|name| name.trim().to_owned())
             .find(|name| {
                 !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
             })
         {
-            return name;
+            return Some(name);
         }
     }
-    fallback.to_owned()
+    None
+}
+
+pub(super) fn open_face(bytes: &[u8]) -> Result<FontRef<'_>, String> {
+    if bytes.len() > FONT_IMPORT_MAX_BYTES {
+        return Err("font exceeds the 4 MiB input limit".into());
+    }
+    if !matches!(bytes.get(..4), Some(b"\0\x01\0\0" | b"OTTO" | b"true")) {
+        return Err("font must be a single TrueType or OpenType font".into());
+    }
+    validate_directory(bytes)?;
+    FontRef::new(bytes).map_err(|_| "invalid TrueType or OpenType font".into())
+}
+
+pub(super) fn check_editable(face: &FontRef<'_>) -> Result<(), String> {
+    if [b"fvar", b"gvar", b"VARC"]
+        .into_iter()
+        .any(|tag| face.table_data(Tag::new(tag)).is_some())
+    {
+        return Err("variable fonts are unsupported".into());
+    }
+    if face.table_data(Tag::new(b"OS/2")).is_some() {
+        let os2 = face
+            .os2()
+            .map_err(|_| "font has invalid embedding permissions")?;
+        let flags = os2.fs_type();
+        let kind = flags & 0x0f;
+        let editable = kind == 0 || kind == 8 || (os2.version() <= 2 && kind & 8 != 0);
+        if !editable || flags & 0x200 != 0 {
+            return Err("font does not permit editable outline embedding".into());
+        }
+    }
+    if face.glyf().is_err()
+        || [b"CFF ", b"CFF2", b"GLYF", b"LOCA"]
+            .into_iter()
+            .any(|tag| face.table_data(Tag::new(tag)).is_some())
+    {
+        return Err(
+            "font must contain static TrueType outlines; CFF outlines are unsupported".into(),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn family_and_style(face: &FontRef<'_>) -> (String, String) {
+    let family = font_label(
+        face,
+        &[StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME],
+    )
+    .unwrap_or_else(|| "Embedded Font".to_owned());
+    let style = font_label(
+        face,
+        &[
+            StringId::TYPOGRAPHIC_SUBFAMILY_NAME,
+            StringId::SUBFAMILY_NAME,
+        ],
+    )
+    .unwrap_or_else(|| "Regular".to_owned());
+    (family, style)
 }
 
 impl EmbeddedFont {
-    fn new(bytes: Vec<u8>) -> Result<Self, String> {
-        if !matches!(bytes.get(..4), Some(b"\0\x01\0\0" | b"OTTO" | b"true")) {
-            return Err("font must be a single static TrueType or OpenType font".into());
-        }
-        validate_directory(&bytes)?;
-        let face = FontRef::new(&bytes).map_err(|_| "invalid TrueType or OpenType font")?;
-        if [b"fvar", b"gvar", b"VARC"]
-            .into_iter()
-            .any(|tag| face.table_data(Tag::new(tag)).is_some())
-        {
-            return Err("variable fonts are unsupported".into());
-        }
-        if face.table_data(Tag::new(b"OS/2")).is_some() {
-            let os2 = face
-                .os2()
-                .map_err(|_| "font has invalid embedding permissions")?;
-            let flags = os2.fs_type();
-            let kind = flags & 0x0f;
-            let editable = kind == 0 || kind == 8 || (os2.version() <= 2 && kind & 8 != 0);
-            if !editable || flags & 0x200 != 0 {
-                return Err("font does not permit editable outline embedding".into());
-            }
-        }
-        if face.glyf().is_err()
-            || [b"CFF ", b"CFF2", b"GLYF", b"LOCA"]
-                .into_iter()
-                .any(|tag| face.table_data(Tag::new(tag)).is_some())
-        {
-            return Err(
-                "font must contain static TrueType outlines; CFF outlines are unsupported".into(),
-            );
-        }
+    pub(super) fn new(bytes: Vec<u8>) -> Result<Self, String> {
+        let face = open_face(&bytes)?;
+        check_editable(&face)?;
         let glyph_work = Arc::new(glyf_limits::validate(&face)?);
-        let family = label(
-            &face,
-            [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME],
-            "Embedded Font",
-        );
-        let style = label(
-            &face,
-            [
-                StringId::TYPOGRAPHIC_SUBFAMILY_NAME,
-                StringId::SUBFAMILY_NAME,
-            ],
-            "Regular",
-        );
+        let (family, style) = family_and_style(&face);
         let bytes = Arc::new(bytes);
         let source: Arc<dyn AsRef<[u8]> + Send + Sync> = bytes.clone();
         let shaper =

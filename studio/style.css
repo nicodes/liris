@@ -2310,3 +2310,59 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .sheet-pivot-cell:is(.sheet-pivot-header,.sheet-pivot-total):not(.sheet-selected,.sheet-custom-fill){background:#eadff4}
 .sheet-pivot-cell.sheet-selected:not(.sheet-active){box-shadow:inset 0 0 0 1px #7963a6}
 .sheet-pivot-cell.sheet-active{box-shadow:inset 0 0 0 2px #7963a6,inset 0 0 0 3px #faf5ff}
+
+#font-browser-open{grid-column:2;justify-self:start;min-height:30px}
+#font-browser-dialog{width:min(940px,calc(100vw - 22px));max-height:calc(100dvh - 22px);padding:16px}
+#font-browser-dialog[open]{display:flex;flex-direction:column;gap:10px;overflow:hidden}
+.font-browser-header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.font-browser-header h2{margin:0;font-size:19px}
+#font-browser-dialog button{min-height:33px}
+.font-browser-intro,.font-browser-footnote,#font-browser-status{font-size:12px;line-height:1.4;color:var(--muted);margin:0}
+.font-browser-controls{display:flex;flex-wrap:wrap;gap:6px}
+.font-browser-search{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.55fr);gap:9px}
+.font-browser-search label{display:grid;gap:4px;font-size:12px;color:var(--muted);min-width:0}
+.font-browser-search input{min-width:0;width:100%;height:34px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;color:var(--ink);background:var(--input);font:inherit}
+.font-browser-body{display:grid;grid-template-columns:minmax(125px,1fr) minmax(0,2.6fr);gap:11px;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.font-browser-catalog{min-width:0;display:grid;align-content:start;gap:8px}
+.font-browser-family h3,.font-browser-card h3{font-size:13px;margin:0;overflow-wrap:anywhere}
+.font-browser-family h3{margin:0 0 5px;color:var(--muted)}
+.font-browser-family+.font-browser-family{margin-top:10px}
+#font-browser-results .font-browser-face{width:100%;display:flex;justify-content:space-between;text-align:left;gap:5px;margin-bottom:4px;padding:5px 7px;border:1px solid transparent}
+.font-browser-face strong,.font-browser-face small{display:block;overflow-wrap:anywhere}
+.font-browser-face small,.font-browser-face-state{color:var(--muted);font-size:10px}
+#font-browser-results .font-browser-face[aria-pressed=true]{border-color:#9b80f2;background:#3c2f61;color:#fff}
+#font-browser-compare{--font-sample-height:98px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto auto var(--font-sample-height) auto auto auto auto;align-content:start;gap:8px}
+.font-browser-empty{font-size:12px;color:var(--muted);margin:0;padding:7px 1px}
+.font-browser-card{display:grid;grid-template-rows:subgrid;grid-row:span 7;align-content:start;gap:6px;min-width:0;padding:9px;background:#25242e;border:1px solid var(--line);border-radius:8px}
+.font-browser-card h3{font-size:15px;color:var(--ink)}
+.font-browser-style,.font-browser-coverage{margin:0;font-size:11px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
+.font-browser-ink{display:grid;place-items:center;overflow:hidden;background:#faf9f6;color:#343039;border-radius:5px;padding:8px}
+.font-browser-ink img{max-width:100%;max-height:100%;object-fit:contain}
+.font-browser-ink p{margin:0;color:#3d3944;font-size:11px;overflow:auto;max-height:100%;overflow-wrap:anywhere}
+.font-browser-card button{justify-self:start}
+.font-browser-card details,#font-browser-errors{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+.font-browser-card dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:3px;margin:5px 0}
+.font-browser-card dd{margin:0}
+#font-browser-errors ul,.font-browser-glyphs ul{margin:4px 0;padding-left:15px}
+.font-browser-glyphs ul{max-height:116px;overflow:auto;scrollbar-width:thin}
+.font-browser-footnote{font-size:11px}
+@media(max-width:620px){
+  #font-browser-dialog{padding:11px}
+  .font-browser-body{grid-template-columns:1fr}
+  .font-browser-catalog{max-height:155px;overflow:auto;scrollbar-width:thin}
+  #font-browser-compare{--font-sample-height:78px}
+  .font-browser-search{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+}
+@media(max-width:380px){
+  #font-browser-dialog button{font-size:11px}
+  .font-browser-card{padding:6px}
+  .font-browser-card h3{font-size:13px}
+}
+.font-browser-card>h3{grid-row:1}
+.font-browser-card>.font-browser-style{grid-row:2}
+.font-browser-card>.font-browser-ink{grid-row:3}
+.font-browser-card>.font-browser-coverage{grid-row:4}
+.font-browser-card>.font-browser-glyphs{grid-row:5}
+.font-browser-card>details:not(.font-browser-glyphs){grid-row:6}
+.font-browser-card>button{grid-row:7}
+#font-browser-compare:not(:has(.font-browser-card)){grid-template-rows:auto}

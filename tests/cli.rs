@@ -17131,3 +17131,116 @@ fn docs_pivot_reports_refresh_explicitly_and_keep_source_cells() {
     docs(&["redo", PROJECT]);
     workspace.workspace_fails("docs", &["read-pivot", PROJECT, "sales", "summary"]);
 }
+
+#[test]
+fn canvas_font_tools_scan_inspect_and_preview_without_a_project() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let catalog = workspace.0.join("fonts");
+    fs::create_dir_all(catalog.join("nested")).unwrap();
+    fs::create_dir_all(catalog.join(".hidden")).unwrap();
+    let font = support::synthetic_ttf();
+    fs::write(catalog.join("fixture.TTF"), &font).unwrap();
+    fs::write(catalog.join("nested/Faces.OTF"), &font).unwrap();
+    fs::write(catalog.join("nested/bad.ttf"), b"bad").unwrap();
+    fs::write(catalog.join(".hidden/ignored.ttf"), b"not scanned").unwrap();
+    fs::write(catalog.join("other.txt"), b"not scanned").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(catalog.join("fixture.TTF"), catalog.join("linked.ttf"))
+            .unwrap();
+        std::os::unix::fs::symlink(&catalog, workspace.0.join("linked")).unwrap();
+        workspace.workspace_fails("canvas", &["scan-fonts", "linked"]);
+        workspace.workspace_fails("canvas", &["scan-fonts", "linked/"]);
+    }
+
+    let help = canvas(&["describe", "inspect-font"]);
+    assert_eq!(help["arguments"].as_array().unwrap().len(), 1);
+    assert_eq!(help["arguments"][0]["name"], "font");
+    assert!(
+        !help["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["name"] == "--if-revision")
+    );
+    let info = canvas(&["inspect-font", "fonts/fixture.TTF", "--sample", "AØA"]);
+    assert_eq!(info["usable"], true);
+    assert_eq!(info["coverage"].as_array().unwrap().len(), 2);
+    assert_eq!(info["coverage"][0]["character"], "A");
+    assert!(info["coverage"][0]["glyph_id"].is_u64());
+    assert_eq!(info["coverage"][1]["codepoint"], 216);
+    assert!(info["coverage"][1]["glyph_id"].is_null());
+
+    let scanned = canvas(&["scan-fonts", "fonts", "--sample", "AØA"]);
+    let face = &scanned["families"][0]["faces"][0];
+    assert_eq!(scanned["families"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        face["paths"],
+        serde_json::json!(["fixture.TTF", "nested/Faces.OTF"])
+    );
+    assert_eq!(face["id"], info["id"]);
+    assert_eq!(face["coverage"], info["coverage"]);
+    assert_eq!(scanned["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(scanned["errors"][0]["path"], "nested/bad.ttf");
+    assert_eq!(canvas(&["scan-fonts", "fonts", "--sample", "AØA"]), scanned);
+
+    let mut stdin = workspace
+        .workspace_command("canvas", &["preview-font", "-", "-", "--sample", "AB"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    stdin.stdin.take().unwrap().write_all(&font).unwrap();
+    let preview = stdin.wait_with_output().unwrap();
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let svg = roxmltree::Document::parse(std::str::from_utf8(&preview.stdout).unwrap()).unwrap();
+    assert_eq!(svg.root_element().tag_name().name(), "svg");
+    assert!(svg.descendants().any(|node| node.has_tag_name("path")));
+    assert!(!svg.descendants().any(|node| node.has_tag_name("text")));
+    let output = [
+        "preview-font",
+        "fonts/fixture.TTF",
+        "lettering.svg",
+        "--sample",
+        "AB",
+    ];
+    assert_eq!(canvas(&output)["bytes"], preview.stdout.len());
+    workspace.workspace_fails("canvas", &output);
+    assert_eq!(
+        fs::read(workspace.0.join("lettering.svg")).unwrap(),
+        preview.stdout
+    );
+    workspace.workspace_fails(
+        "canvas",
+        &[
+            "preview-font",
+            "fonts/fixture.TTF",
+            "missing.svg",
+            "--sample",
+            "Ø",
+        ],
+    );
+    assert!(!workspace.0.join("missing.svg").exists());
+
+    fs::create_dir(workspace.0.join("empty")).unwrap();
+    workspace.workspace_fails("canvas", &["scan-fonts", "empty", "--sample", ""]);
+    assert_eq!(
+        canvas(&["scan-fonts", "empty"])["families"],
+        serde_json::json!([])
+    );
+    for i in 0..=128 {
+        fs::write(
+            workspace.0.join("empty").join(format!("{i:03}.ttf")),
+            b"bad",
+        )
+        .unwrap();
+    }
+    workspace.workspace_fails("canvas", &["scan-fonts", "empty"]);
+    assert!(!workspace.0.join(PROJECT).exists());
+}

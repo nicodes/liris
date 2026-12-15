@@ -2,6 +2,7 @@ mod arrange_cli;
 mod audio_cli;
 mod canvas;
 mod docs_cli;
+mod fonts_cli;
 mod jpeg_cli;
 mod photo;
 mod sculpt_cli;
@@ -695,6 +696,24 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![sample("start", true)],
             "ID SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|- --start N",
             "sound.json voice voice.wav --start 4800".into(),
+        ),
+        "scan-fonts" => (
+            vec![argument("directory", "local-directory", true)],
+            vec![option("sample", "sample-string", false)],
+            "DIRECTORY [--sample TEXT]",
+            "typefaces --sample 'Liris 123'".into(),
+        ),
+        "inspect-font" => (
+            vec![argument("font", "font-file-or-stdin", true)],
+            vec![option("sample", "sample-string", false)],
+            "FONT|- [--sample TEXT]",
+            "typefaces/regular.ttf --sample 'Liris 123'".into(),
+        ),
+        "preview-font" => (
+            vec![argument("font", "font-file-or-stdin", true), argument("output", "svg-file-or-stdout", true)],
+            vec![option("sample", "sample-string", false)],
+            "FONT|- OUTPUT.svg|- [--sample TEXT]",
+            "typefaces/regular.ttf comparison.svg --sample 'Liris 123'".into(),
         ),
         "midi-info" => (
             vec![argument("source", "midi-file-or-stdin", true)],
@@ -1535,31 +1554,34 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .ok_or_else(|| workspace.unknown_verb(verb))?,
     };
     let mut positionals = Vec::new();
-    if !matches!(verb, "describe" | "help" | "midi-info") {
+    let standalone_font = fonts_cli::VERBS.contains(&verb);
+    if !standalone_font && !matches!(verb, "describe" | "help" | "midi-info") {
         positionals.push(argument("file", "project-file", true));
     }
     positionals.extend(arguments);
-    if !matches!(
-        verb,
-        "new"
-            | "import"
-            | "selection"
-            | "inspect"
-            | "colors"
-            | "bounds"
-            | "points"
-            | "export"
-            | "export-texture"
-            | "mesh"
-            | "render"
-            | "sample"
-            | "bounce"
-            | "boards"
-            | "read-range"
-            | "midi-info"
-            | "describe"
-            | "help"
-    ) {
+    if !standalone_font
+        && !matches!(
+            verb,
+            "new"
+                | "import"
+                | "selection"
+                | "inspect"
+                | "colors"
+                | "bounds"
+                | "points"
+                | "export"
+                | "export-texture"
+                | "mesh"
+                | "render"
+                | "sample"
+                | "bounce"
+                | "boards"
+                | "read-range"
+                | "midi-info"
+                | "describe"
+                | "help"
+        )
+    {
         options.push(option("if-revision", "nonnegative-integer", false));
     }
     let example = format!("liris {namespace} {verb} {example}");
@@ -2850,6 +2872,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         description["sequencer"] = audio::sequence_help();
     }
+    if standalone_font {
+        description["fonts"] = fonts_cli::help();
+    }
     if workspace == Workspace::Audio && matches!(verb, "import" | "place-midi" | "midi-info") {
         description["midi_import"] = audio::midi_import::help();
     }
@@ -2968,6 +2993,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] =
             json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
     } else if workspace == Workspace::Canvas {
+        help["fonts"] = fonts_cli::help();
         help["frames"] = canvas::frame_help();
         help["frame_items"] = canvas::frame_item_help();
         help["prototype"] = canvas::prototype_help();
@@ -3747,6 +3773,9 @@ fn run() -> Result<Option<Value>> {
             return Err(workspace.unknown_verb(verb));
         }
         _ => {}
+    }
+    if workspace == Workspace::Canvas && fonts_cli::VERBS.contains(&input[0].as_str()) {
+        return fonts_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Audio && input[0] == "midi-info" {
         return audio::midi_import::info(&input[1..]).map(Some);

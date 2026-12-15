@@ -414,6 +414,15 @@ pub(super) fn help() -> Value {
         "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N",
         "scope":crate::audio::sequence_help()
     });
+    help["font_tools"] = json!({
+        "inspect":"POST /inspect-font",
+        "preview":"POST /preview-font.svg",
+        "input_media_type":"application/octet-stream",
+        "preview_media_type":SVG,
+        "sample_header":"X-Liris-Sample (percent-encoded UTF-8)",
+        "requires_same_origin":true,
+        "scope":crate::fonts_cli::help()
+    });
     help["sheet_pivots"] = json!({
         "edit":"POST [PROJECT_PREFIX]/apply",
         "state":"GET [PROJECT_PREFIX]/state",
@@ -1593,6 +1602,20 @@ impl Studio {
 
     fn post(&self, action: Post, body: Bytes, filename: &str) -> ApiResult<Reply> {
         match action {
+            Post::Font {
+                preview: false,
+                sample,
+            } => {
+                let info = liris::inspect_font(&body, &sample).map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, info))
+            }
+            Post::Font {
+                preview: true,
+                sample,
+            } => {
+                let svg = liris::preview_font(&body, &sample).map_err(render_error)?;
+                Ok(response(StatusCode::OK, SVG, svg))
+            }
             Post::New => {
                 let payload: NewProject =
                     decode(&body, "Provide a project name, width, and height")?;
@@ -2040,6 +2063,10 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResu
 
 enum Post {
     New,
+    Font {
+        preview: bool,
+        sample: String,
+    },
     ImportSvg,
     ImportOra,
     ImportRaster(RasterInput),
@@ -2084,6 +2111,13 @@ impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         match path {
             "/new" => Ok(Self::New),
+            "/inspect-font" | "/preview-font.svg" if query.is_none() => Ok(Self::Font {
+                preview: path == "/preview-font.svg",
+                sample: liris::FONT_DEFAULT_SAMPLE.to_owned(),
+            }),
+            "/inspect-font" | "/preview-font.svg" => Err(ApiError::invalid(
+                "Font endpoints take a sample header and no query options",
+            )),
             "/import" => Ok(Self::ImportSvg),
             "/import-ora" if query.is_none() => Ok(Self::ImportOra),
             "/import-ora" => Err(ApiError::invalid(
@@ -3599,6 +3633,28 @@ fn permitted(studio: &Studio, headers: &HeaderMap, mutates: bool) -> bool {
     }
 }
 
+fn font_sample_header(headers: &HeaderMap) -> ApiResult<String> {
+    let invalid = || ApiError::invalid("X-Liris-Sample must be percent-encoded UTF-8");
+    let sample = single_header(headers, HeaderName::from_static("x-liris-sample"))
+        .map_err(|_| invalid())?
+        .unwrap_or(liris::FONT_DEFAULT_SAMPLE);
+    if sample.len() > liris::FONT_SAMPLE_MAX_CHARS * 12
+        || sample.split('%').skip(1).any(|escape| {
+            !escape
+                .as_bytes()
+                .get(..2)
+                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+        })
+    {
+        return Err(invalid());
+    }
+    let sample = percent_decode_str(sample)
+        .decode_utf8()
+        .map_err(|_| invalid())?;
+    liris::validate_font_sample(&sample).map_err(ApiError::invalid)?;
+    Ok(sample.into_owned())
+}
+
 async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> ApiResult<Bytes> {
     // Empty text and delimited files produce an empty paragraph or sheet.
     let minimum = usize::from(!matches!(
@@ -3607,6 +3663,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
     ));
     let (media, limit, error) = match action {
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
+        Post::Font { .. } => (
+            "application/octet-stream",
+            liris::FONT_MAX_BYTES,
+            "Choose a font file of at most 4 MiB as application/octet-stream",
+        ),
         Post::ImportSvg => (SVG, IMPORT_LIMIT, "Choose an SVG file of at most 4 MiB"),
         Post::ImportTxt => (
             TXT,
@@ -4224,7 +4285,10 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
             .await
         }
         Method::POST => {
-            let action = Post::from_path(path, parts.uri.query())?;
+            let mut action = Post::from_path(path, parts.uri.query())?;
+            if let Post::Font { sample, .. } = &mut action {
+                *sample = font_sample_header(&parts.headers)?;
+            }
             let filename =
                 single_header(&parts.headers, HeaderName::from_static("x-liris-filename"))
                     .map_err(|_| ApiError::invalid("Invalid filename header"))?

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 987941588981623d2b1e6131b510feb91ed9b6a15df3b450e9921fe72f0d3c63 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2c8ba8550bfb049126bc8d367dd52acf1ab7f00dfa56403975566d75048cbc0b -->
 
 # Liris
 
@@ -77,6 +77,24 @@ The position is the top-left of the logical text box. Size is in pixels (0.1 to 
 Keep the Liris project for editable text. The layer uses vector outlines in `d` and stores the text and settings in `typography`. Use `set-text` to revise the lettering and `set` to change its fill, stroke or dimensions. **Outline text** converts it to an ordinary path for node editing. Undo restores the text layer. SVG exports the shapes of the letters. Opening the exported SVG gives you paths.
 
 Text can contain up to 1,024 Unicode characters and 64 lines with at least one visible glyph. Each font file may use up to 4 MiB. Up to 32 fonts can use a combined 16 MiB including history, subject to the project size limit. Complex outlines may reach the layout limit sooner. Variable fonts, font collections and CFF outlines are unsupported.
+
+### Compare local fonts
+
+Choose **Browse local fonts** in the Canvas or Draw text editor. Pick files or, if your browser supports it, a folder. Filter by family or style and select up to two faces. Enter comparison text and open **Sample glyphs** to check individual characters. **Use font** fills the text draft. Save the draft to embed the chosen font. Browsing leaves the project unchanged. The catalog lasts until you reload or leave the page.
+
+The Canvas font commands work without a project. Try them in a folder containing `lettering.ttf`.
+
+```sh
+liris canvas scan-fonts . --sample 'Liris 123'
+liris canvas inspect-font lettering.ttf --sample 'Café Ω'
+liris canvas preview-font lettering.ttf comparison.svg --sample 'Liris 123'
+```
+
+`scan-fonts` groups matching .ttf and .otf files by family and lists relative paths for each distinct face. It skips dot-prefixed entries, symbolic links and special files. Inspect `errors` for invalid candidates. A scan accepts up to 8 subdirectory levels, 4,096 directory entries, 128 font files and 64 MiB of font data. Each file can be up to 4 MiB. Exceeding these limits stops the command.
+
+`inspect-font` reports the SHA-256 ID, names, weight, width class, italic flag, units per em, glyph count and variable axes. The `usable` and `reason` fields describe editable text support. Each distinct sample character has a nominal glyph ID or `null` if unavailable. Actual text shaping can combine characters. The sample defaults to `Liris 123` and accepts 1–128 Unicode characters without control characters.
+
+`preview-font` writes a new SVG with outlined text. Supply a supported static font and a sample with visible glyphs. Use `-` for font input on either single-file command or for SVG output on `preview-font`. To embed a font for the first time, pass `--font-file` to `add-text` or `set-text`. After embedding you can reuse its ID with `--font` in the same project.
 
 ### Put text on a path
 

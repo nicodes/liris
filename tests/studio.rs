@@ -9609,3 +9609,95 @@ fn studio_pivots_share_cli_reports_and_rollback_failed_refreshes() {
         .assert_status(200);
     assert_eq!(state()["docs"], stale["docs"]);
 }
+
+#[test]
+fn studio_font_tools_use_guarded_bounded_uploads_without_saving_fonts() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let font = support::synthetic_ttf();
+    let original = fs::read(&studio.project).unwrap();
+    let request = |path: &str, headers: &str, media: &str, data: &[u8], length: usize| {
+        studio.raw(
+            &format!("POST {path} HTTP/1.1\r\nHost: {}\r\n{headers}Content-Type: {media}\r\nContent-Length: {length}\r\n\r\n",studio.authority),
+            data,
+        )
+    };
+    let origin = format!("Origin: http://{}\r\n", studio.authority);
+    let sample_header = |sample| format!("{origin}X-Liris-Sample: {sample}\r\n");
+    let binary = "application/octet-stream";
+    let inspection = request(
+        "/inspect-font",
+        &sample_header("A%C3%98A"),
+        binary,
+        &font,
+        font.len(),
+    );
+    inspection.assert_status(200);
+    let info = inspection.json();
+    assert_eq!(info["coverage"].as_array().unwrap().len(), 2);
+    assert_eq!(info["coverage"][1]["character"], "Ø");
+    assert!(info["coverage"][1]["glyph_id"].is_null());
+    let preview = request(
+        "/preview-font.svg",
+        &sample_header("AB"),
+        binary,
+        &font,
+        font.len(),
+    );
+    preview.assert_status(200);
+    assert!(preview.headers.contains("content-type: image/svg+xml"));
+    assert!(preview.headers.contains("x-content-type-options: nosniff"));
+    fs::write(workspace.0.join("face.ttf"), &font).unwrap();
+    let cli = workspace
+        .liris()
+        .args(["canvas", "preview-font", "face.ttf", "-", "--sample", "AB"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, preview.body);
+    request("/inspect-font", &origin, binary, b"broken", 6).assert_status(422);
+    request("/inspect-font", "", binary, &font, font.len()).assert_status(403);
+    request("/inspect-font", &origin, "font/ttf", &font, font.len()).assert_status(400);
+    request("/inspect-font", &origin, binary, b"", 4 * 1024 * 1024 + 1).assert_status(400);
+    request(
+        "/inspect-font?path=face.ttf",
+        &origin,
+        binary,
+        &font,
+        font.len(),
+    )
+    .assert_status(400);
+    for sample in ["%C3", "%zz", "A%0AB", ""] {
+        request(
+            "/inspect-font",
+            &sample_header(sample),
+            binary,
+            &font,
+            font.len(),
+        )
+        .assert_status(400);
+    }
+    request(
+        "/inspect-font",
+        &format!("{}X-Liris-Sample: B\r\n", sample_header("A")),
+        binary,
+        &font,
+        font.len(),
+    )
+    .assert_status(400);
+    request(
+        "/preview-font.svg",
+        &sample_header("%C3%98"),
+        binary,
+        &font,
+        font.len(),
+    )
+    .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), original);
+    assert_eq!(studio.get("/projects").json().as_array().unwrap().len(), 1);
+}

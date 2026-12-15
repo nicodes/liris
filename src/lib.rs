@@ -119,9 +119,12 @@ pub use sculpt::{
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use timeline::VideoAudioRange;
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
-pub use typography::FONT_IMPORT_MAX_BYTES;
 use typography::{
     AddText, FontPool, FontRecord, LayoutValidation, SetText, TextOnPath, Typography,
+};
+pub use typography::{
+    FONT_DEFAULT_SAMPLE, FONT_IMPORT_MAX_BYTES, FONT_MAX_BYTES, FONT_SAMPLE_MAX_CHARS,
+    inspect_font, preview_font, validate_font_sample,
 };
 
 #[derive(Clone, Debug, Deserialize)]
