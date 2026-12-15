@@ -224,6 +224,23 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a ZIP of selected slide images without replacing an existing file.
+    pub fn write_slides_images(
+        &self,
+        path: &Path,
+        options: crate::SlideImagesOptions<'_>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_slides_images(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a single slide image without replacing an existing file.
     pub fn write_slide(
         &self,

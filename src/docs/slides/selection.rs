@@ -8,6 +8,20 @@ impl Deck {
         selection: Option<&str>,
         include_hidden: bool,
     ) -> Result<Vec<&Slide>, String> {
+        self.selected_slide_indices(selection, include_hidden)
+            .map(|indices| {
+                indices
+                    .into_iter()
+                    .map(|index| &self.slides[index])
+                    .collect()
+            })
+    }
+
+    pub(super) fn selected_slide_indices(
+        &self,
+        selection: Option<&str>,
+        include_hidden: bool,
+    ) -> Result<Vec<usize>, String> {
         let mut selected = Vec::new();
         let mut seen = vec![false; self.slides.len()];
         if let Some(selection) = selection {
@@ -28,20 +42,17 @@ impl Deck {
                         (index, index)
                     }
                 };
-                for (slide, seen) in self.slides[first..=last]
-                    .iter()
-                    .zip(&mut seen[first..=last])
-                {
+                for (index, seen) in (first..=last).zip(&mut seen[first..=last]) {
                     if !std::mem::replace(seen, true) {
-                        selected.push(slide);
+                        selected.push(index);
                     }
                 }
             }
         } else {
-            selected.extend(&self.slides);
+            selected.extend(0..self.slides.len());
         }
         if !include_hidden {
-            selected.retain(|slide| !slide.hidden);
+            selected.retain(|&index| !self.slides[index].hidden);
         }
         if selected.is_empty() {
             return Err("slide selection is empty after filtering".into());

@@ -701,11 +701,35 @@ pub(super) fn slide_export_help() -> Value {
         "media_type":PPTX_MEDIA_TYPE,
         "maximum_output_bytes":liris::PPTX_MAX_BYTES,
         "scope":"Exports editable text from the active layout of each slide. By default hidden slides and speaker notes are retained. Use --visible to omit hidden slides and speaker notes.",
-        "output":"Use .pptx, .gif or .pdf to infer format. Stdout defaults to PPTX. File export refuses existing destinations.",
+        "output":"Use .pptx, .gif, .pdf or .zip to infer format. Stdout defaults to PPTX. File export refuses existing destinations.",
         "file_response":["revision","output","bytes","format","visible"],
         "gif":slide_gif_help(),
-        "pdf":slide_pdf_help()
+        "pdf":slide_pdf_help(),
+        "images_zip":slide_images_help()
     })
+}
+
+pub(super) fn slide_images_help() -> Value {
+    json!({
+        "route":"POST [PROJECT_PREFIX]/export-slides-images",
+        "request":{"revision":3,"format":"png","transparent":false,"scale":1,"include_hidden":false,"slides":"1-3,5"},
+        "media_type":"application/zip",
+        "maximum_output_bytes":liris::SLIDE_IMAGES_MAX_BYTES,
+        "maximum_pixels":liris::SLIDE_IMAGES_MAX_PIXELS,
+        "scope":"Exports slide artwork without notes as a flat ZIP of PNG or JPEG images. Defaults to visible slides, PNG and scale 1. Transparent backgrounds are available for PNG only.",
+        "selection":"Use one-based inclusive ranges across the saved deck. Repeated slide indices keep their first occurrence. Names use the original slide numbers, for example slide-01.png.",
+        "file_response":["revision","output","bytes","format","image_format","transparent","scale","include_hidden","slides"]
+    })
+}
+
+pub(crate) fn slide_images_format(raw: &str, transparent: bool) -> Result<liris::SlideImageFormat> {
+    match (raw, transparent) {
+        ("png", false) => Ok(liris::SlideImageFormat::Png),
+        ("png", true) => Ok(liris::SlideImageFormat::TransparentPng),
+        ("jpeg", false) => Ok(liris::SlideImageFormat::Jpeg),
+        ("jpeg", true) => Err("Transparent slide images require PNG".into()),
+        _ => Err("Slide image format must be png or jpeg".into()),
+    }
 }
 
 pub(super) fn slide_gif_help() -> Value {
@@ -803,12 +827,17 @@ pub(crate) fn check_slide_pdf_options(
 
 pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     let [target, flags @ ..] = args else {
-        return Err("Expected OUTPUT.pptx, OUTPUT.gif, OUTPUT.pdf or - for stdout".into());
+        return Err(
+            "Expected OUTPUT.pptx, OUTPUT.gif, OUTPUT.pdf, OUTPUT.zip or - for stdout".into(),
+        );
     };
     let mut flags = flags.iter();
     let mut visible = false;
     let mut gif = SlideGifOptions::default();
     let mut pdf = liris::SlidePdfOptions::default();
+    let mut images = liris::SlideImagesOptions::default();
+    let mut image_format = "png";
+    let mut transparent = false;
     let mut explicit = None;
     let mut seen = std::collections::HashSet::new();
     while let Some(flag) = flags.next() {
@@ -827,9 +856,13 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
                     "pptx" => "pptx",
                     "gif" => "gif",
                     "pdf" => "pdf",
-                    _ => return Err("--format requires gif, pdf or pptx".into()),
+                    "zip" => "zip",
+                    _ => return Err("--format requires gif, pdf, pptx or zip".into()),
                 })
             }
+            "--image-format" => image_format = argument()?,
+            "--transparent" => transparent = true,
+            "--scale" => images.scale = slide_scale(argument()?)?,
             "--visible" => visible = true,
             "--width" => gif.width = slide_gif_width(argument()?)?,
             "--seconds-per-slide" => gif.seconds_per_slide = slide_gif_seconds(argument()?)?,
@@ -837,10 +870,12 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
             "--slides" => {
                 gif.slides = Some(argument()?);
                 pdf.slides = gif.slides;
+                images.slides = gif.slides;
             }
             "--include-hidden" => {
                 gif.include_hidden = true;
                 pdf.include_hidden = true;
+                images.include_hidden = true;
             }
             "--layout" | "--paper" | "--orientation" => {
                 slide_pdf_option(&mut pdf, &flag[2..], argument()?)?
@@ -859,7 +894,8 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
             Some(ext) if ext.eq_ignore_ascii_case("pptx") => "pptx",
             Some(ext) if ext.eq_ignore_ascii_case("gif") => "gif",
             Some(ext) if ext.eq_ignore_ascii_case("pdf") => "pdf",
-            _ => return Err("Expected a .pptx, .gif or .pdf output path".into()),
+            Some(ext) if ext.eq_ignore_ascii_case("zip") => "zip",
+            _ => return Err("Expected a .pptx, .gif, .pdf or .zip output path".into()),
         };
         if explicit.is_some_and(|format| format != inferred) {
             return Err("--format conflicts with the output extension".into());
@@ -882,12 +918,19 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
     if pdf_options && format != "pdf" {
         return Err("Layout, paper and text-layer options require PDF".into());
     }
+    if format != "zip"
+        && ["--image-format", "--transparent", "--scale"]
+            .iter()
+            .any(|flag| seen.contains(flag))
+    {
+        return Err("Image format, transparency and scale require ZIP".into());
+    }
     if format == "pptx" {
         if seen
             .iter()
             .any(|flag| !matches!(*flag, "--format" | "--visible"))
         {
-            return Err("Slide selection requires GIF or PDF".into());
+            return Err("Slide selection requires GIF, PDF or ZIP".into());
         }
         if target == "-" {
             return crate::write_binary_stdout(&snapshot.document.export_pptx(visible)?);
@@ -901,6 +944,20 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
     }
     if visible {
         return Err("--visible is only available for PPTX".into());
+    }
+    if format == "zip" {
+        images.format = slide_images_format(image_format, transparent)?;
+        if target == "-" {
+            return crate::write_binary_stdout(&snapshot.document.export_slides_images(images)?);
+        }
+        let bytes = snapshot
+            .write_slides_images(path, images)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(json!({
+            "revision":snapshot.revision,"output":target,"bytes":bytes,"format":"zip",
+            "image_format":image_format,"transparent":transparent,"scale":images.scale,
+            "include_hidden":images.include_hidden,"slides":images.slides
+        })));
     }
     if format == "pdf" {
         check_slide_pdf_options(&pdf.layout, paper_options, seen.contains("--per-page"))?;

@@ -614,9 +614,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "story.json intro slide.png --scale 2".into(),
         ),
         "export-slides" if workspace == Workspace::Docs => (
-            vec![argument("output","pptx-gif-pdf-file-or-stdout",true)],
+            vec![argument("output","pptx-gif-pdf-zip-file-or-stdout",true)],
             vec![
-                option("format","pptx|gif|pdf",false),option("width","pixels-or-named-size",false),
+                option("format","pptx|gif|pdf|zip",false),option("width","pixels-or-named-size",false),
                 option("seconds-per-slide","number-0.1-through-600",false),option("slides","one-based-ordinal-ranges",false),
                 option("layout","slides|handouts|notes",false),option("paper","letter|legal|a4|a3",false),
                 option("orientation","portrait|landscape",false),option("per-page","1|2|3|4|6|9",false),
@@ -624,9 +624,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 json!({"name":"--no-text-layer","type":"switch","required":false,"format":"pdf"}),
                 json!({"name":"--visible","type":"switch","required":false,"format":"pptx"}),
                 json!({"name":"--once","type":"switch","required":false,"format":"gif"}),
-                json!({"name":"--include-hidden","type":"switch","required":false,"formats":["gif","pdf"]}),
+                json!({"name":"--include-hidden","type":"switch","required":false,"formats":["gif","pdf","zip"]}),
+                json!({"name":"--image-format","type":"enum","values":["png","jpeg"],"default":"png","required":false,"format":"zip"}),
+                json!({"name":"--scale","type":"integer","minimum":1,"maximum":4,"default":1,"required":false,"format":"zip"}),
+                json!({"name":"--transparent","type":"switch","required":false,"format":"zip"}),
             ],
-            "OUTPUT.pptx|OUTPUT.gif|OUTPUT.pdf|- [--format pptx|gif|pdf] [--visible] [--width WIDTH] [--seconds-per-slide S] [--once] [--slides RANGE] [--include-hidden] [--layout LAYOUT] [--paper PAPER] [--orientation ORIENTATION] [--per-page N] [--no-frame] [--no-text-layer]",
+            "OUTPUT.pptx|OUTPUT.gif|OUTPUT.pdf|OUTPUT.zip|- [--format pptx|gif|pdf|zip] [--visible] [--width WIDTH] [--seconds-per-slide S] [--once] [--slides RANGE] [--include-hidden] [--layout LAYOUT] [--paper PAPER] [--orientation ORIENTATION] [--per-page N] [--no-frame] [--no-text-layer] [--image-format png|jpeg] [--scale N] [--transparent]",
             "story.json slides.gif --width small --seconds-per-slide 2.5 --slides 1-3".into(),
         ),
         "slides" => (

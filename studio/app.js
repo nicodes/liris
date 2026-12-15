@@ -16987,6 +16987,7 @@ function slidesExportDialog() {
       <button id="slides-export-image" type="button" aria-pressed="false">Slide image</button>
       <button id="slides-export-gif" type="button" aria-pressed="false">Animated GIF</button>
       <button id="slides-export-pdf" type="button" aria-pressed="false">PDF</button>
+      <button id="slides-export-images" type="button" aria-pressed="false">Images ZIP</button>
     </div>
     <div class="slides-export-body" id="slides-export-pptx-panel">
       <p id="slides-export-help">Download an editable .pptx from the saved deck. The export uses the saved text fields for each slide’s layout.</p>
@@ -17006,10 +17007,12 @@ function slidesExportDialog() {
     ${slideRenderPanel()}
     ${slidesGifPanel()}
     ${slidesPdfPanel()}
+    ${slidesImagesPanel()}
     <footer class="slides-export-footer"><button id="slides-export-close" type="button">Close</button>
       <button class="cta" id="slide-render-save" type="button" hidden disabled>${icon('download')}Download image</button>
       <button class="cta" id="slides-gif-save" type="button" hidden disabled>${icon('download')}Download GIF</button>
       <button class="cta" id="slides-pdf-save" type="button" hidden disabled>${icon('download')}Download PDF</button>
+      <button class="cta" id="slides-images-save" type="button" hidden disabled>${icon('download')}Download ZIP</button>
     </footer>
   </dialog>`
 }
@@ -17038,6 +17041,96 @@ function slidesGifPanel() {
       <img id="slides-gif-image" alt="Animated slide preview">
     </figure>
   </div>`
+}
+
+let slidesImagesRequest, slidesImagesMessage=''
+
+function slidesImagesPanel() {
+  return `<form id="slides-images-panel" class="slides-export-body" hidden>
+    <p class="muted">Save selected slides as individual images in a ZIP. The export uses the saved deck and excludes speaker notes.</p>
+    <div class="slides-pdf-fields">
+      <label>Format<select id="slides-images-format"><option value="png">PNG</option><option value="transparent">Transparent PNG</option><option value="jpeg">JPEG</option></select></label>
+      <label>Scale<select id="slides-images-scale">${[1,2,3,4].map(scale=>`<option value="${scale}">${scale}×</option>`).join('')}</select></label>
+    </div>
+    <label>Slides<input id="slides-images-range" type="text" maxlength="8192" placeholder="All slides" aria-describedby="slides-images-range-help"></label>
+    <p id="slides-images-range-help" class="muted">Enter deck positions such as 1–3, 5. Filenames keep the original slide numbers.</p>
+    <div class="slides-pdf-checks"><label><input id="slides-images-include-hidden" type="checkbox"> Include hidden slides</label></div>
+    <p id="slides-images-count" class="muted"></p>
+    <p id="slides-images-status" role="status" hidden></p>
+  </form>`
+}
+
+function slidesImagesOptions() {
+  const selected=$('#slides-images-format').value, scale=Number($('#slides-images-scale').value)
+  const range=$('#slides-images-range').value.trim().replace(/[–—]/g,'-')
+  const includeHidden=$('#slides-images-include-hidden').checked, {count,error:selectionError}=slideExportSelection(range,includeHidden)
+  const width=960*scale,height=540*scale
+  const error=selectionError || (width*height*count>128_000_000?'The selection exceeds 128 million pixels. Choose fewer slides or a smaller scale.':'')
+  return {count,width,height,error,body:{format:selected==='jpeg'?'jpeg':'png',scale,include_hidden:includeHidden,
+    ...(selected==='transparent'?{transparent:true}:{}),...(range?{slides:range}:{})}}
+}
+
+function clearSlidesImages(message='') {
+  slidesImagesRequest?.controller.abort()
+  slidesImagesRequest=undefined
+  slidesImagesMessage=message
+}
+
+function syncSlidesImages() {
+  if (slidesExportView!=='images' || !$('#slides-export-dialog').open) return
+  if (slidesImagesRequest && slidesImagesRequest.revision!==doc.revision) {
+    clearSlidesImages('The project changed. Download the latest saved slides again.')
+  }
+  const {count,width,height,error}=slidesImagesOptions(), form=$('#slides-images-panel')
+  for (const control of form.elements) control.disabled=Boolean(slidesImagesRequest)
+  $('#slides-images-count').textContent=count?`${count} ${count===1?'image':'images'} · ${width.toLocaleString()} × ${height.toLocaleString()} px each`:''
+  const status=$('#slides-images-status')
+  status.textContent=slidesImagesMessage || error
+  status.hidden=!status.textContent
+  $('#slides-images-save').disabled=Boolean(error || !count || slidesImagesRequest)
+  if (slidesImagesRequest) $('#slides-export-close').textContent='Cancel download'
+}
+
+async function downloadSlidesImages() {
+  const dialog=$('#slides-export-dialog'), options=slidesImagesOptions()
+  if (!dialog.open || mode!=='docs' || docsView!=='slides' || slidesExportView!=='images' ||
+    slidesImagesRequest || options.error || !options.count || busy) return
+  const controller=new AbortController(), revision=doc.revision
+  const request=slidesImagesRequest={controller,revision}
+  const current=()=>slidesImagesRequest===request && !controller.signal.aborted && dialog.open &&
+    mode==='docs' && docsView==='slides' && slidesExportView==='images'
+  slidesImagesMessage='Preparing images…'
+  syncSlidesExport()
+  try {
+    const response=await fetch(projectPrefix+'/export-slides-images',{method:'POST',signal:controller.signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,...options.body})})
+    if (!response.ok) await jsonReply(response)
+    if (response.headers.get('Content-Type')?.split(';')[0]!=='application/zip') throw Error('Studio returned an unexpected export format.')
+    const blob=await response.blob()
+    const [p,k,third,fourth]=new Uint8Array(await blob.slice(0,4).arrayBuffer())
+    if (blob.size>64*1024*1024 || p!==80 || k!==75 || third!==3 || fourth!==4) throw Error('Studio did not return a valid image ZIP.')
+    if (!current()) return
+    const latest=await readState(stateTag)
+    if (!current()) return
+    if (latest && latest.next.revision>doc.revision) acceptState(latest)
+    if (!current()) return
+    if (doc.revision!==revision || latest && latest.next.revision!==revision) throw Error('The project changed. Download the latest saved slides again.')
+    const filename=response.headers.get('Content-Disposition')?.match(/^attachment; filename="([a-z0-9._-]+\.zip)"$/i)?.[1] ?? 'slide-images.zip'
+    saveDownload(blob,filename)
+    slidesImagesMessage='Image ZIP downloaded.'
+  } catch(error) {
+    if (current()) slidesImagesMessage=error.message || 'Could not download slide images.'
+  } finally {
+    if (slidesImagesRequest===request) {slidesImagesRequest=undefined;syncSlidesExport()}
+  }
+}
+
+function setupSlidesImages() {
+  const form=$('#slides-images-panel')
+  $('#slides-export-images').addEventListener('click',()=>setSlidesExportView('images'))
+  form.addEventListener('input',()=>{slidesImagesMessage='';syncSlidesImages()})
+  form.addEventListener('submit',event=>{event.preventDefault();downloadSlidesImages()})
+  $('#slides-images-save').addEventListener('click',downloadSlidesImages)
 }
 
 const slidePdfPaper={letter:[612,792],legal:[612,1008],a4:[595,842],a3:[842,1191]}
@@ -17526,6 +17619,7 @@ function setSlidesExportView(view) {
   if (view!=='image') clearSlideRender()
   if (view!=='gif') {clearSlidesGif();slidesGifMessage=''}
   if (view!=='pdf') clearSlidesPdf()
+  if (view!=='images') clearSlidesImages()
   if (view!=='pptx') {
     slidesExportRequest?.abort()
     slidesExportRequest=undefined
@@ -17543,6 +17637,7 @@ function openSlidesExport(opener,view) {
   slideRenderMessage=''
   slidesExportOpener=opener
   $('#slides-pdf-panel').reset()
+  $('#slides-images-panel').reset()
   dialog.showModal()
   setSlidesExportView(view)
   const first=view==='image'?$('#slide-render-format'):$('#slides-export-visible')
@@ -17564,13 +17659,16 @@ function syncSlidesExport() {
   availability.hidden=visible
   status.textContent=slidesExportMessage
   status.hidden=!slidesExportMessage
-  const image=slidesExportView==='image', gif=slidesExportView==='gif', pdf=slidesExportView==='pdf'
-  $('#slides-export-powerpoint').setAttribute('aria-pressed',String(!image&&!gif&&!pdf))
+  const image=slidesExportView==='image', gif=slidesExportView==='gif', pdf=slidesExportView==='pdf', images=slidesExportView==='images'
+  $('#slides-export-powerpoint').setAttribute('aria-pressed',String(!image&&!gif&&!pdf&&!images))
   $('#slides-export-image').setAttribute('aria-pressed',String(image))
   $('#slides-export-image').disabled=!savedSlide()
   $('#slides-export-gif').setAttribute('aria-pressed',String(gif))
   $('#slides-export-pdf').setAttribute('aria-pressed',String(pdf))
-  $('#slides-export-pptx-panel').hidden=image||gif||pdf
+  $('#slides-export-pptx-panel').hidden=image||gif||pdf||images
+  $('#slides-export-images').setAttribute('aria-pressed',String(images))
+  $('#slides-images-panel').hidden=$('#slides-images-save').hidden=!images
+  syncSlidesImages()
   $('#slides-pdf-panel').hidden=!pdf
   $('#slides-pdf-save').hidden=!pdf
   syncSlidesPdf()
@@ -17583,6 +17681,7 @@ function syncSlidesExport() {
 }
 
 function closeSlidesExport() {
+  clearSlidesImages()
   clearSlidesPdf()
   clearSlideRender()
   clearSlidesGif()
@@ -17633,6 +17732,7 @@ async function downloadSlidesPptx(visible) {
 function setupSlidesExport() {
   setupSlidesGif()
   setupSlidesPdf()
+  setupSlidesImages()
   const dialog=$('#slides-export-dialog')
   $('#slides-export').addEventListener('click',event=>openSlidesExport(event.currentTarget,'pptx'))
   $('#slides-export-powerpoint').addEventListener('click',()=>setSlidesExportView('pptx'))
@@ -23377,6 +23477,7 @@ function cliCommands(cli, filePath, shell) {
         command('export-slides','full-deck.pptx',...revision),
         command('export-slides','slides.gif','--width','960','--seconds-per-slide','5',...revision),
         command('export-slides','slides.pdf','--layout','slides',...revision),
+        command('export-slides','slide-images.zip','--format','zip','--image-format','png','--scale','1',...revision),
       ] : []),
       command('add-slide',nextSlideId(),'--title','A new slide',...revision),
       ...(slide?[command('set-slide',slide.id,'--notes','Speaker notes',...revision),

@@ -10590,3 +10590,68 @@ fn studio_photo_slides_validates_revision_options_and_matches_cli_pptx() {
     assert_eq!(export.body, cli.stdout);
     assert_eq!(fs::read(&studio.project).unwrap(), saved);
 }
+
+#[test]
+fn studio_slide_images_zip_matches_cli_and_pins_revision() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_slide","id":"first","title":"First"},
+                {"op":"add_slide","id":"hidden","title":"Second","hidden":true}
+            ]}),
+        )
+        .assert_status(200);
+    let saved = fs::read(&studio.project).unwrap();
+    let endpoint = "/export-slides-images";
+    for invalid in [
+        json!({"revision":1,"slides":null}),
+        json!({"revision":1,"format":"jpeg","transparent":true}),
+        json!({"revision":1,"scale":5}),
+        json!({"revision":1,"unknown":true}),
+    ] {
+        studio.post(endpoint, invalid).assert_status(400);
+    }
+    studio
+        .post(endpoint, json!({"revision":0}))
+        .assert_status(409);
+    let response = studio.post(
+        endpoint,
+        json!({"revision":1,"format":"jpeg","slides":"2,1","include_hidden":true}),
+    );
+    response.assert_status(200);
+    assert!(response.headers.contains("content-type: application/zip"));
+    assert!(response.headers.contains("-slide-images.zip"));
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(&response.body)).unwrap();
+    assert_eq!(
+        zip.file_names().map(Result::unwrap).collect::<Vec<_>>(),
+        ["slide-02.jpg", "slide-01.jpg"]
+    );
+    let cli = workspace
+        .liris()
+        .args([
+            "docs",
+            "export-slides",
+            "main.json",
+            "-",
+            "--format",
+            "zip",
+            "--image-format",
+            "jpeg",
+            "--slides",
+            "2,1",
+            "--include-hidden",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, response.body);
+    assert_eq!(fs::read(&studio.project).unwrap(), saved);
+}

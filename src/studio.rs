@@ -444,6 +444,7 @@ pub(super) fn help() -> Value {
         "maximum_preview_json_bytes":PHOTO_XMP_PREVIEW_LIMIT,
         "scope":crate::photo::sidecar::help()
     });
+    help["slide_images"] = crate::docs_cli::slide_images_help();
     help["photo_slides"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-photo-slides",
         "export":"POST [PROJECT_PREFIX]/export-photo-slides",
@@ -1658,7 +1659,13 @@ impl Studio {
         attachment(options.format.media_type(), body, &filename)
     }
 
-    fn post(&self, action: Post, body: Bytes, filename: &str) -> ApiResult<Reply> {
+    fn post(
+        &self,
+        action: Post,
+        body: Bytes,
+        filename: &str,
+        cancelled: &AtomicBool,
+    ) -> ApiResult<Reply> {
         match action {
             Post::Font {
                 preview: false,
@@ -2064,6 +2071,46 @@ impl Studio {
                     &export_filename(&info.filename, None, "-photo.xmp"),
                 )
             }
+            Post::ExportSlideImages(project) => {
+                let request: SlideImagesRequest = decode(&body, "Invalid slide images request")?;
+                let options = liris::SlideImagesOptions {
+                    slides: request.slides.as_deref(),
+                    include_hidden: request.include_hidden,
+                    format: crate::docs_cli::slide_images_format(
+                        &request.format,
+                        request.transparent,
+                    )
+                    .map_err(ApiError::invalid)?,
+                    scale: request.scale,
+                };
+                if !(1..=liris::SLIDE_IMAGE_MAX_SCALE).contains(&options.scale) {
+                    return Err(ApiError::invalid("Slide image scale must be 1 through 4"));
+                }
+                let (info, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let bytes = snapshot
+                    .document
+                    .export_slides_images_cancellable(options, || cancelled.load(Ordering::Relaxed))
+                    .map_err(render_error)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                attachment(
+                    "application/zip",
+                    body,
+                    &export_filename(&info.filename, None, "-slide-images.zip"),
+                )
+            }
             Post::PhotoSlides { project, export } => {
                 let request: PhotoSlidesRequest = decode(&body, "Invalid photo slideshow request")?;
                 let (info, path) = self.map_project(project.as_deref())?;
@@ -2321,6 +2368,30 @@ struct PhotoXmpExport {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SlideImagesRequest {
+    revision: u64,
+    #[serde(default = "default_slide_image_format")]
+    format: String,
+    #[serde(default)]
+    transparent: bool,
+    #[serde(default = "default_slide_image_scale")]
+    scale: u32,
+    #[serde(default)]
+    include_hidden: bool,
+    #[serde(default, deserialize_with = "present_photo_value")]
+    slides: Option<String>,
+}
+
+fn default_slide_image_format() -> String {
+    "png".into()
+}
+
+fn default_slide_image_scale() -> u32 {
+    1
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PhotoSlidesRequest {
     revision: u64,
     #[serde(default, deserialize_with = "present_photo_value")]
@@ -2425,6 +2496,7 @@ enum Post {
     ExportPhoto(Option<String>),
     PreviewXmp(Option<String>),
     ExportXmp(Option<String>),
+    ExportSlideImages(Option<String>),
     PhotoSlides {
         project: Option<String>,
         export: bool,
@@ -2617,6 +2689,12 @@ impl Post {
                     } else {
                         Self::ExportXmp(id)
                     });
+                }
+                if operation == "export-slides-images" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Slide image export takes JSON options"));
+                    }
+                    return Ok(Self::ExportSlideImages(id.map(str::to_owned)));
                 }
                 if matches!(operation, "preview-photo-slides" | "export-photo-slides") {
                     if query.is_some() {
@@ -4204,6 +4282,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             PHOTO_LIST_LIMIT,
             "Expected photo request JSON of at most 8 KiB",
         ),
+        Post::ExportSlideImages(..) => (
+            JSON,
+            PHOTO_LIST_LIMIT,
+            "Expected slide image options of at most 8 KiB",
+        ),
         Post::PreviewOutline(..)
         | Post::PreviewColors(..)
         | Post::Prototype(..)
@@ -4746,9 +4829,11 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 .try_acquire_owned()
                 .map_err(|_| ApiError::unavailable("Studio is handling other edits. Try again."))?;
             let body = bounded_body(&action, &parts.headers, body).await?;
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
             blocking(move || {
                 let _upload = upload;
-                studio.post(action, body, &filename)
+                studio.post(action, body, &filename, &cancelled)
             })
             .await
         }

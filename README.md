@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3957abcc8dc578c3ea57158a0e3f1447abbd4066ec876811180fcfa33bf136ad -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6118cb7d546286dc9daf130944ba93e280173ea5ded6053f3a845b81b7cf6135 -->
 
 # Liris
 
@@ -2002,6 +2002,18 @@ liris docs render-slide trails.json intro - --format png > title-slide.png
 ```
 
 Use `--scale` from 1 to 4 for output from 960 × 540 to 3840 × 2160 pixels. The filename selects the format. Standard output defaults to PNG. Use `--transparent` on PNG to omit the background for overlays. JPEG uses quality 90. The CLI and Studio use the same renderer with bundled DejaVu fonts. Line breaks and letter spacing can differ from the browser editor and PowerPoint. Shorten text that cannot fit or choose characters the export fonts support.
+
+### Save several slide images in one ZIP
+
+In **Docs → Slides → Export**, choose **Images ZIP**, then select a format, scale and slide range. Hidden slides are skipped unless you include them. The archive keeps the original slide numbers, so selecting slides 3 and 1 produces `slide-03.png` and `slide-01.png` in that order. Repeated slide numbers appear only once.
+
+```sh
+liris docs export-slides trails.json previews.zip --slides 3,1 --scale 2 --transparent
+liris docs export-slides trails.json reviews.zip --image-format jpeg --include-hidden
+liris docs export-slides trails.json - --format zip > slides.zip
+```
+
+PNG is the default. Use `--transparent` with PNG to omit the background. The pictures use the single-slide renderer and leave out speaker notes. Each export is limited to 128 million pixels in total and 64 MiB for the archive. Split a large deck into ranges or reduce the scale to fit.
 
 ### Export a slideshow as a GIF
 

@@ -13,6 +13,8 @@ pub use gif::{
     SLIDE_GIF_MAX_SECONDS, SLIDE_GIF_MAX_WIDTH, SLIDE_GIF_MIN_SECONDS, SLIDE_GIF_MIN_WIDTH,
     SlideGifInfo, SlideGifOptions,
 };
+mod images;
+pub use images::{SLIDE_IMAGES_MAX_BYTES, SLIDE_IMAGES_MAX_PIXELS, SlideImagesOptions};
 mod outline;
 mod pdf;
 mod pptx;

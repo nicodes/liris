@@ -30,8 +30,9 @@ pub use slides::{
     MAX_DECK_TEXT_BYTES, MAX_SLIDE_FIELD_BYTES, MAX_SLIDE_TITLE_BYTES, MAX_SLIDES,
     OUTLINE_MAX_BYTES, PDF_MAX_BYTES, PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES, PhotoSlideLayout,
     PhotoSlidesOptions, SLIDE_GIF_MAX_SECONDS, SLIDE_GIF_MAX_WIDTH, SLIDE_GIF_MIN_SECONDS,
-    SLIDE_GIF_MIN_WIDTH, SLIDE_IMAGE_MAX_SCALE, SlideGifInfo, SlideGifOptions, SlideImageFormat,
-    SlidePaper, SlidePdfInfo, SlidePdfLayout, SlidePdfOptions,
+    SLIDE_GIF_MIN_WIDTH, SLIDE_IMAGE_MAX_SCALE, SLIDE_IMAGES_MAX_BYTES, SLIDE_IMAGES_MAX_PIXELS,
+    SlideGifInfo, SlideGifOptions, SlideImageFormat, SlideImagesOptions, SlidePaper, SlidePdfInfo,
+    SlidePdfLayout, SlidePdfOptions,
 };
 pub(crate) use slides::{OutlineImport, SlidePatch, SlideTheme};
 

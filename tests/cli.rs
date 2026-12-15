@@ -14830,9 +14830,9 @@ fn docs_export_slides_filters_hidden_notes_and_protects_destinations() {
         "docs",
         &["export-slides", PROJECT, "bad.pptx", "--if-revision", "0"],
     );
-    workspace.workspace_fails("docs", &["export-slides", PROJECT, "bad.zip"]);
+    workspace.workspace_fails("docs", &["export-slides", PROJECT, "bad.7z"]);
     assert_eq!(fs::read(workspace.0.join("full.PPTX")).unwrap(), saved);
-    for file in ["empty.pptx", "bad.pptx", "bad.zip"] {
+    for file in ["empty.pptx", "bad.pptx", "bad.7z"] {
         assert!(!workspace.0.join(file).exists());
     }
 }
@@ -18520,4 +18520,79 @@ fn photo_slides_cli_previews_selected_album_and_exports_without_mutating() {
     workspace.workspace_fails("photo", &["preview-slides", PROJECT, "--layout", "3"]);
     assert!(!workspace.0.join("stale.pptx").exists());
     assert_eq!(fs::read(&saved_path).unwrap(), saved);
+}
+
+#[test]
+fn docs_slide_images_zip_uses_requested_order_and_guards_destinations() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&["add-slide", PROJECT, "first", "--title", "First"]);
+    docs(&["add-slide", PROJECT, "hidden", "--hidden", "true"]);
+    docs(&["add-slide", PROJECT, "third", "--title", "Third"]);
+    let path = workspace.0.join(PROJECT);
+    let initial = fs::read(&path).unwrap();
+    let args = [
+        "export-slides",
+        PROJECT,
+        "images.ZIP",
+        "--slides",
+        "3,2,1,3",
+        "--transparent",
+        "--if-revision",
+        "3",
+    ];
+    let result = docs(&args);
+    assert_eq!(result["transparent"], true);
+    assert_eq!(result["format"], "zip");
+    let bytes = fs::read(workspace.0.join("images.ZIP")).unwrap();
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    assert_eq!(
+        zip.file_names().map(Result::unwrap).collect::<Vec<_>>(),
+        ["slide-03.png", "slide-01.png"]
+    );
+    let stdout = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "export-slides",
+                PROJECT,
+                "-",
+                "--format",
+                "zip",
+                "--slides",
+                "3,2,1,3",
+                "--transparent",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        stdout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout.stderr)
+    );
+    assert_eq!(stdout.stdout, bytes);
+    workspace.workspace_fails("docs", &args);
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "export-slides",
+            PROJECT,
+            "bad.zip",
+            "--image-format",
+            "jpeg",
+            "--transparent",
+        ],
+    );
+    workspace.workspace_fails(
+        "docs",
+        &["export-slides", PROJECT, "bad.zip", "--if-revision", "2"],
+    );
+    workspace.workspace_fails(
+        "docs",
+        &["export-slides", PROJECT, "bad.pdf", "--scale", "2"],
+    );
+    assert!(!workspace.0.join("bad.zip").exists());
+    assert_eq!(fs::read(path).unwrap(), initial);
 }

@@ -188,29 +188,36 @@ impl Document {
             .and_then(|docs| docs.deck.as_ref())
             .ok_or("document has no slide deck")?;
         let slide = &deck.slides[deck.index(id)?];
-        let transparent = format == SlideImageFormat::TransparentPng;
-        let pixels = SlideRenderPlan::new(slide, deck.theme)?.render(scale, transparent)?;
-        let width = pixels.width();
-        let height = pixels.height();
-        let mut rgba = pixels.take();
-        // PNG stores unassociated alpha; tiny-skia's surface is premultiplied.
-        if transparent {
-            for pixel in rgba.chunks_exact_mut(4) {
-                let alpha = u16::from(pixel[3]);
-                if alpha > 0 && alpha < 255 {
-                    for value in &mut pixel[..3] {
-                        *value = ((u16::from(*value) * 255 + alpha / 2) / alpha) as u8;
-                    }
+        render_image(slide, deck.theme, scale, format)
+    }
+}
+
+pub(super) fn render_image(
+    slide: &Slide,
+    theme: SlideTheme,
+    scale: u32,
+    format: SlideImageFormat,
+) -> Result<Vec<u8>, String> {
+    let transparent = format == SlideImageFormat::TransparentPng;
+    let pixels = SlideRenderPlan::new(slide, theme)?.render(scale, transparent)?;
+    let width = pixels.width();
+    let height = pixels.height();
+    let mut rgba = pixels.take();
+    // PNG stores unassociated alpha; tiny-skia's surface is premultiplied.
+    if transparent {
+        for pixel in rgba.chunks_exact_mut(4) {
+            let alpha = u16::from(pixel[3]);
+            if alpha > 0 && alpha < 255 {
+                for value in &mut pixel[..3] {
+                    *value = ((u16::from(*value) * 255 + alpha / 2) / alpha) as u8;
                 }
             }
         }
-        match format {
-            SlideImageFormat::Png | SlideImageFormat::TransparentPng => {
-                encode_png(width, height, rgba)
-            }
-            SlideImageFormat::Jpeg => {
-                encode_jpeg(width, height, rgba, JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES)
-            }
+    }
+    match format {
+        SlideImageFormat::Png | SlideImageFormat::TransparentPng => encode_png(width, height, rgba),
+        SlideImageFormat::Jpeg => {
+            encode_jpeg(width, height, rgba, JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES)
         }
     }
 }
