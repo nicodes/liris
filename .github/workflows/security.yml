@@ -1,14 +1,16 @@
-# Generated cookbook caller. Change recipe data and regenerate.
 name: Security
 run-name: "Security · ${{ github.event.schedule || github.event_name }}"
-'on':
+on:
   schedule:
-    - cron: "38 2 * * *"
+    - cron: '38 2 * * *'
   workflow_dispatch:
+
 permissions: {}
+
 concurrency:
   group: security-${{ github.ref }}
   cancel-in-progress: false
+
 jobs:
   security:
     name: Security
@@ -17,28 +19,12 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      issues: write
     steps:
-      - name: Prepare
-        timeout-minutes: 20
-        uses: nicodes/cookbook/prepare@9f1459a777fe0b7cc6ec6aebb5e8a20dbdf6a933
+      - uses: actions/checkout@v7
         with:
-          cookbook-ref: 9f1459a777fe0b7cc6ec6aebb5e8a20dbdf6a933
-          source: ${{ github.sha }}
-          advisories: run
-          target: x86_64-unknown-linux-gnu
+          persist-credentials: false
+      - uses: ./.akros
+      - name: Setup
+        run: mise run setup
       - name: Audit
-        timeout-minutes: 30
-        uses: nicodes/cookbook/security@9f1459a777fe0b7cc6ec6aebb5e8a20dbdf6a933
-      - name: Finish
-        if: always()
-        timeout-minutes: 5
-        uses: nicodes/cookbook/finish@9f1459a777fe0b7cc6ec6aebb5e8a20dbdf6a933
-        with:
-          status: ${{ job.status }}
-      - name: Report failure
-        if: failure()
-        timeout-minutes: 5
-        run: python3 "$TOOLS_ROOT/helpers/report-failure.py"
-        env:
-          GH_TOKEN: ${{ github.token }}
+        run: mise run test:security

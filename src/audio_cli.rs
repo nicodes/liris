@@ -429,7 +429,7 @@ pub(super) fn sequence_command(verb: &str) -> Option<SequenceCommand> {
             ("voice", "kick|snare|hat|bass|keys", required),
             ("start", "tick", required),
             ("length", "positive-ticks", false),
-            ("key", "midi-key-0-through-127", false),
+            ("key", "midi-key-0-through-127", false), // gitleaks:allow MIDI note range
             ("velocity", "number-0-through-1", false),
             ("pan", "number-minus-1-through-1", false),
         ]

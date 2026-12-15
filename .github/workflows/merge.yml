@@ -1,0 +1,43 @@
+name: merge
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: merge-review
+  cancel-in-progress: false
+
+jobs:
+  review:
+    name: Review dependency updates
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion != 'skipped' &&
+      contains(fromJSON('["pull_request","push","workflow_dispatch"]'), github.event.workflow_run.event))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      actions: read
+      checks: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: ./.akros
+      - name: Install locked GitHub CLI
+        run: mise install --locked gh
+      - name: Report dependency status
+        run: mise exec -- akros merge
+        env:
+          GH_TOKEN: ${{ github.token }}

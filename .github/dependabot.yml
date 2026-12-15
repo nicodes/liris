@@ -1,0 +1,60 @@
+updates:
+- cooldown:
+    default-days: 3
+    exclude:
+    - nicodes/akros*
+  directories:
+  - /
+  - /.akros
+  groups:
+    akros:
+      patterns:
+      - nicodes/akros*
+    workflow-pins:
+      exclude-patterns:
+      - nicodes/akros*
+      patterns:
+      - "*"
+  package-ecosystem: github-actions
+  schedule:
+    interval: daily
+- cooldown:
+    default-days: 3
+  directories:
+  - /
+  groups:
+    routine-updates:
+      exclude-patterns:
+      - "*auth*"
+      - "*clerk*"
+      - "*crypto*"
+      - "*jsonwebtoken*"
+      - "*pocketbase*"
+      - "*sqlx*"
+      - "*postgres*"
+      - "*migration*"
+      - "*diesel*"
+      patterns:
+      - "*"
+      update-types:
+      - minor
+      - patch
+    security-fixes:
+      applies-to: security-updates
+      exclude-patterns:
+      - "*auth*"
+      - "*clerk*"
+      - "*crypto*"
+      - "*jsonwebtoken*"
+      - "*pocketbase*"
+      - "*sqlx*"
+      - "*postgres*"
+      - "*migration*"
+      - "*diesel*"
+      patterns:
+      - "*"
+  package-ecosystem: cargo
+  schedule:
+    day: monday
+    interval: weekly
+version: 2

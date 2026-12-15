@@ -1,0 +1,116 @@
+name: ci
+run-name: >-
+  ${{ inputs.head != '' && format('validate #{0} {1} {2}', inputs.pr, inputs.head, inputs.source) || 'ci' }}
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  push:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Expected main revision
+        type: string
+      pr:
+        description: Pull request number for proposed merge validation
+        type: string
+      head:
+        description: Expected dependency pull request head
+        type: string
+
+permissions: {}
+cache-mode: read
+
+concurrency:
+  group: ci-${{ inputs.head || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  source:
+    name: ${{ github.event.pull_request.draft == true && 'Draft - Source' || 'Source' }}
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.akros
+        with:
+          task: binary-only
+      - run: akros check
+
+  test:
+    name: ${{ github.event.pull_request.draft == true && 'Draft - ' || '' }}Build and test (${{ matrix.platform }})
+    if: >-
+      github.event.pull_request.draft != true &&
+      (github.event_name != 'pull_request' || github.event.action == 'ready_for_review' ||
+       github.event.action == 'labeled' && github.event.label.name == 'full-validation')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux-x86_64
+            runner: ubuntu-24.04
+            timeout: 60
+          - platform: Darwin-arm64
+            runner: macos-15
+            timeout: 45
+          - platform: Windows-x86_64
+            runner: windows-2025
+            timeout: 45
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ inputs.head != '' && '0' || '2' }}
+          persist-credentials: false
+      - name: Confirm pull request source
+        if: github.event_name == 'pull_request'
+        env:
+          AKROS_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          AKROS_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git show -s --format=%P HEAD)" = "$AKROS_PR_BASE $AKROS_PR_HEAD"
+      - name: Confirm dispatched source
+        if: github.event_name == 'workflow_dispatch' && inputs.source != ''
+        env:
+          AKROS_EXPECTED_SOURCE: ${{ inputs.source }}
+        run: test "$(git rev-parse HEAD)" = "$AKROS_EXPECTED_SOURCE"
+      - name: Prepare proposed dependency merge
+        id: merge
+        if: inputs.head != ''
+        env:
+          AKROS_BASE: ${{ inputs.source }}
+          AKROS_HEAD: ${{ inputs.head }}
+          AKROS_PR: ${{ inputs.pr }}
+          AKROS_MERGE_BASE_DATE: 'true'
+        uses: ./.akros
+        with:
+          task: prepare-merge
+      - uses: ./.akros
+        with:
+          cache: cargo
+      - name: Setup
+        run: mise run setup
+      - name: Build
+        run: mise run build
+      - name: Test
+        run: mise run test
+      - name: Validated tree ${{ steps.merge.outputs.tree }}
+        if: inputs.head != ''
+        env:
+          AKROS_TREE: ${{ steps.merge.outputs.tree }}
+        run: |
+          set -euo pipefail
+          test "$(git show -s --format=%T HEAD)" = "$AKROS_TREE"
+          git diff --quiet HEAD --
