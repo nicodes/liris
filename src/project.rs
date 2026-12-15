@@ -1579,12 +1579,14 @@ struct SequenceDirectory<'a> {
 
 impl<'a> SequenceDirectory<'a> {
     fn create(path: &'a Path) -> Result<Self, ProjectError> {
-        let mut builder = fs::DirBuilder::new();
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         builder.create(path).map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 ProjectError::AlreadyExists(path.to_owned())
