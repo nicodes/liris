@@ -26,7 +26,7 @@ pub(crate) fn help() -> Value {
         "defaults":{"kind":"column","by":"columns (rows for a single row)","title":"","legend":"bottom"},
         "headers":"Header flags are inferred from the source on creation or range changes when omitted. Set explicit booleans to override. Changing orientation alone preserves the header flags.",
         "values":"Charts use live calculated cells. Blank, nonnumeric and errored values appear as gaps.",
-        "export":"Export-chart produces standalone SVG. XLSX, CSV and TSV exports omit charts."
+        "export":"Export-chart produces standalone SVG. XLSX preserves supported editable column, bar, line and area charts. CSV and TSV contain cell values only."
     })
 }
 

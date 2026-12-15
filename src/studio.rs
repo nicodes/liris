@@ -233,7 +233,7 @@ fn docs_routes_help() -> Value {
         "docx_media_type":DOCX,
         "maximum_docx_upload_bytes":DOCX_IMPORT_MAX_BYTES,
         "docx_scope":crate::docs_cli::DOCX_SCOPE,
-        "import_xlsx":"POST /import-xlsx",
+        "import_xlsx":"POST /import-xlsx[?without_charts=true]",
         "export_xlsx":"GET [PROJECT_PREFIX]/export.xlsx?revision=N",
         "xlsx_media_type":XLSX,
         "maximum_xlsx_upload_bytes":XLSX_IMPORT_MAX_BYTES,
@@ -1706,10 +1706,11 @@ impl Studio {
                     .create(imported_title(filename, suffix), document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
-            Post::ImportTxt | Post::ImportDocx | Post::ImportXlsx | Post::ImportPptx => {
+            Post::ImportTxt | Post::ImportDocx | Post::ImportXlsx(_) | Post::ImportPptx => {
                 let (document, suffix) = match action {
                     Post::ImportDocx => (Document::from_docx(&body), ".docx"),
-                    Post::ImportXlsx => (Document::from_xlsx(&body), ".xlsx"),
+                    Post::ImportXlsx(true) => (Document::from_xlsx_without_charts(&body), ".xlsx"),
+                    Post::ImportXlsx(false) => (Document::from_xlsx(&body), ".xlsx"),
                     Post::ImportPptx => (Document::from_pptx(&body), ".pptx"),
                     _ => (Document::from_txt(&body), ".txt"),
                 };
@@ -2037,7 +2038,7 @@ enum Post {
     ImportTxt,
     ImportDocx,
     ImportPptx,
-    ImportXlsx,
+    ImportXlsx(bool),
     ImportDelimited(Delimiter),
     ImportSheet(Delimiter, Option<String>, SheetImport),
     ImportMesh(MeshInput),
@@ -2074,8 +2075,13 @@ impl Post {
             "/import-csv" | "/import-tsv" => Err(ApiError::invalid(
                 "Delimited import does not take query options",
             )),
-            "/import-xlsx" if query.is_none() => Ok(Self::ImportXlsx),
-            "/import-xlsx" => Err(ApiError::invalid("XLSX import does not take query options")),
+            "/import-xlsx" => match query {
+                None => Ok(Self::ImportXlsx(false)),
+                Some("without_charts=true") => Ok(Self::ImportXlsx(true)),
+                _ => Err(ApiError::invalid(
+                    "XLSX import accepts only without_charts=true",
+                )),
+            },
             "/import-pptx" if query.is_none() => Ok(Self::ImportPptx),
             "/import-pptx" => Err(ApiError::invalid("PPTX import does not take query options")),
             "/import-docx" if query.is_none() => Ok(Self::ImportDocx),
@@ -3593,7 +3599,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             DOCX_IMPORT_MAX_BYTES,
             "Choose a DOCX file of at most 16 MiB",
         ),
-        Post::ImportXlsx => (
+        Post::ImportXlsx(_) => (
             XLSX,
             XLSX_IMPORT_MAX_BYTES,
             "Choose an XLSX file of at most 16 MiB",

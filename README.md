@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 24ac9e67e1828edb1e799291792ea7a31c33878956fa016a211a7cc10bfb4409 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c7d1edc159045e440ac39cdbdb6cb7314592d4666f3764b8662df52193aa8bc2 -->
 
 # Liris
 
@@ -1580,7 +1580,7 @@ Choose `column`, `bar`, `line` or `area`. Use `--by rows` to plot each row as a 
 
 An atomic batch can trigger up to 16 intermediate recalculations for header detection after cell edits. Put all cell updates first or set both header flags to avoid repeated recalculation.
 
-A workbook supports 16 charts. Each uses a rectangular range on the same sheet with up to 8 series, 128 categories and a single-line title up to 256 UTF-8 bytes. Labels use up to 128 characters and can appear shorter in the image. Export writes an 800 × 480 SVG. Keep the project to edit the chart again. CSV, TSV and XLSX omit charts.
+A workbook supports 16 charts. Each uses a rectangular range on the same sheet with up to 8 series, 128 categories and a single-line title up to 256 UTF-8 bytes. Labels use up to 128 characters and can appear shorter in the image. Export writes an 800 × 480 SVG. Keep the project to edit the chart again. XLSX includes supported charts as editable workbook objects. CSV and TSV contain only cell values.
 
 ### Open CSV or TSV and export a sheet
 
@@ -1636,7 +1636,20 @@ A1 totals 18 before export. Renaming the source sheet updates the formula. Editi
 
 Open an XLSX file in Studio from the project menu or **Docs → Sheets**. The workbook opens as a new project with sheet IDs `sheet-1`, `sheet-2` and so on in workbook order. Choose **Export sheet → Download XLSX workbook** to write all saved sheets. On the CLI, use a file ending in `.xlsx` or pass `--format xlsx` when reading or writing a pipe. The `--sheet` option applies to CSV and TSV only.
 
-XLSX exchange covers sheet names, cell values and supported formulas. Liris expands ordinary shared formulas and recalculates from their inputs when opening a workbook. Direct cell formatting includes bold, italic, single underline, strikethrough, RGB text and solid fills, horizontal alignment and supported fixed decimal, percent and dollar formats. XLSX supports up to 4,095 distinct nondefault cell formats and 4,094 custom fills on export and 4,096 entries per style table on import. Theme colors, row and column styling, dates, other custom formats, charts and layout are omitted. Dates stored as numbers remain serial numbers. Workbooks with macros, external workbook links or unsupported formulas cannot be opened. Input is limited to 16 MiB compressed, 32 MiB expanded and the native grid limits. Export requires Excel-compatible sheet names of up to 31 UTF-16 units. Keep the original file when it contains features outside this scope.
+XLSX can carry live column, bar, line and area charts with a rectangular source on the same sheet. The file includes references to source cells and their current calculated results. Liris recalculates the series when opening a workbook. The chart title, series direction and source labels remain editable. A visible legend appears at the bottom. Positions, dimensions and styling use defaults.
+
+```sh
+liris docs export sales.json sales.xlsx
+liris docs import sales-copy.json sales.xlsx
+liris docs inspect sales-copy.json
+liris docs set-cell sales-copy.json sheet-1 B3 --input 50
+liris docs export sales-copy.json updated.xlsx
+liris docs import data-only.json sales.xlsx --without-charts
+```
+
+Use `docs inspect` to find the chart IDs on each imported sheet. If a chart cannot be represented, Studio offers **Open without charts**. That option and `--without-charts` omit every chart from the new project and keep supported cells, formatting and formulas. The original file stays untouched.
+
+XLSX exchange covers sheet names, cell values and supported formulas. Liris expands ordinary shared formulas and recalculates from their inputs when opening a workbook. Direct cell formatting includes bold, italic, single underline, strikethrough, RGB text and solid fills, horizontal alignment and supported fixed decimal, percent and dollar formats. XLSX supports up to 4,095 distinct nondefault cell formats and 4,094 custom fills on export and 4,096 entries per style table on import. Theme colors, row and column styling, dates, other custom formats and sheet layout are omitted. Dates stored as numbers remain serial numbers. Workbooks with macros, external workbook links or unsupported formulas cannot be opened. Input is limited to 16 MiB compressed, 32 MiB expanded and the native grid limits. Export requires Excel-compatible sheet names of up to 31 UTF-16 units. Keep the original file when it contains features outside this scope.
 
 ### Format part of a paragraph
 

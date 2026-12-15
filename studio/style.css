@@ -2228,3 +2228,8 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #sheet-chart-viewport.actual-size{overflow:auto;max-height:clamp(125px,38dvh,420px);overscroll-behavior:contain}
 #sheet-chart-viewport.actual-size #sheet-chart-image{width:800px;height:480px;max-width:none}
 #sheet-chart-viewport:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+#xlsx-chart-retry{width:min(430px,calc(100vw - 24px));padding:14px;max-height:calc(100dvh - 24px);overflow:auto}
+#xlsx-chart-retry h2{margin:0 0 8px}
+#xlsx-chart-retry p{margin:7px 0;font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+#xlsx-chart-retry .sheet-chart-preview-actions{justify-content:flex-end;margin-top:12px}

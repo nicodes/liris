@@ -10,6 +10,7 @@ use super::super::{
     validate_input,
 };
 
+mod charts;
 mod package;
 mod styles;
 mod worksheet;
@@ -21,8 +22,17 @@ const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const STRICT_NS: &str = "http://purl.oclc.org/ooxml/spreadsheetml/main";
 
 impl Document {
-    /// Opens an XLSX workbook as editable native cells and supported styles.
+    /// Opens an XLSX workbook as editable cells, styles and supported charts.
     pub fn from_xlsx(bytes: &[u8]) -> Result<Self, String> {
+        Self::open_xlsx(bytes, true)
+    }
+
+    /// Opens XLSX cells and styles without processing chart drawings.
+    pub fn from_xlsx_without_charts(bytes: &[u8]) -> Result<Self, String> {
+        Self::open_xlsx(bytes, false)
+    }
+
+    fn open_xlsx(bytes: &[u8], with_charts: bool) -> Result<Self, String> {
         let mut package = Package::open(bytes)?;
         let roots = package.relationships("")?;
         let mut main_parts = roots.values().filter(|part| part.kind == "officeDocument");
@@ -77,6 +87,7 @@ impl Document {
         let mut document = Self::new_docs()?;
         let mut seen_targets = HashSet::new();
         let mut totals = Totals::default();
+        let mut charts = charts::Charts::default();
         for (index, sheet) in sheets.children().filter(Node::is_element).enumerate() {
             if index == GRID_MAX_SHEETS {
                 return Err(format!("XLSX exceeds the {GRID_MAX_SHEETS} sheet limit"));
@@ -98,11 +109,16 @@ impl Document {
             }
             document.add_sheet(format!("sheet-{}", index + 1), Some(name.to_owned()))?;
             let source = package.read(&part.target, MAX_PART)?;
-            let imported = parse_sheet(&source, ns, &strings, &styles, &mut totals)
+            let imported = parse_sheet(&source, ns, &strings, &styles, &mut totals, with_charts)
                 .map_err(|error| format!("XLSX sheet {name:?}: {error}"))?;
             let sheet = &mut document.docs.as_mut().expect("new Docs project").sheets[index];
             sheet.cells = imported.cells;
             sheet.styles = imported.styles;
+            if let Some(drawing) = imported.drawing {
+                sheet.charts = charts
+                    .read_sheet(&mut package, &part.target, &drawing, name)
+                    .map_err(|error| format!("XLSX sheet {name:?}: {error}"))?;
+            }
         }
         if seen_targets.is_empty() {
             return Err("XLSX workbook contains no worksheets".into());
@@ -134,7 +150,7 @@ mod tests {
     use std::io::{Cursor, Write};
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-    fn workbook(cells: &str, shared: &str, macro_enabled: bool) -> Vec<u8> {
+    pub(super) fn workbook(cells: &str, shared: &str, macro_enabled: bool) -> Vec<u8> {
         workbook_with_styles(cells, shared, macro_enabled, None)
     }
 

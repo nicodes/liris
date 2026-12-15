@@ -4552,7 +4552,8 @@ fn studio_xlsx_routes_guard_and_round_trip_a_whole_workbook() {
                 {"op":"add_sheet","id":"numbers"},
                 {"op":"add_sheet","id":"other","name":"Other"},
                 {"op":"set_cell","sheet":"numbers","cell":"A1","input":"=SEQUENCE(2,2,1,1)"},
-                {"op":"set_cell","sheet":"other","cell":"A1","input":"=SUM(numbers!A1#)"}
+                {"op":"set_cell","sheet":"other","cell":"A1","input":"=SUM(numbers!A1#)"},
+                {"op":"add_chart","sheet":"numbers","id":"trend","range":"A1:B2","kind":"line","title":"Quarterly trend","header_row":false,"header_column":false}
             ]}),
         )
         .assert_status(200);
@@ -4577,19 +4578,19 @@ fn studio_xlsx_routes_guard_and_round_trip_a_whole_workbook() {
         .assert_status(400);
     studio.get("/export.xlsx").assert_status(400);
 
-    let upload = |media, body: &[u8]| {
+    let upload = |query, media, body: &[u8]| {
         studio.raw(&format!(
-        "POST /import-xlsx HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nX-Liris-Filename: Spring%20Copy.XLSX\r\nContent-Length: {1}\r\n\r\n",
+        "POST /import-xlsx{query} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {media}\r\nX-Liris-Filename: Spring%20Copy.XLSX\r\nContent-Length: {1}\r\n\r\n",
         studio.authority, body.len()
     ), body)
     };
-    upload("application/zip", &response.body).assert_status(400);
-    upload(XLSX, b"not an xlsx").assert_status(422);
+    upload("", "application/zip", &response.body).assert_status(400);
+    upload("", XLSX, b"not an xlsx").assert_status(422);
     studio.raw(&format!(
         "POST /import-xlsx HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {XLSX}\r\nContent-Length: 16777217\r\n\r\n",
         studio.authority
     ),b"").assert_status(400);
-    let imported = upload(XLSX, &response.body);
+    let imported = upload("", XLSX, &response.body);
     imported.assert_status(201);
     let info = imported.json();
     assert_eq!(info["name"], "Spring Copy");
@@ -4600,6 +4601,28 @@ fn studio_xlsx_routes_guard_and_round_trip_a_whole_workbook() {
         reopened["docs"]["sheets"][1]["cells"]["A1"]["value"].as_f64(),
         Some(10.0)
     );
+    let chart = &reopened["docs"]["sheets"][0]["charts"][0];
+    assert_eq!(chart["title"], "Quarterly trend");
+    assert_eq!(chart["range"], "A1:B2");
+    assert_eq!(chart["kind"], "line");
+    for query in [
+        "?without_charts=false",
+        "?without_charts=true&without_charts=true",
+        "?without_charts=true&extra=1",
+    ] {
+        upload(query, XLSX, &response.body).assert_status(400);
+    }
+    let cells_only = upload("?without_charts=true", XLSX, &response.body);
+    cells_only.assert_status(201);
+    let info = cells_only.json();
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let cells_only = studio.get(&format!("{prefix}/state")).json();
+    assert!(cells_only["docs"]["sheets"][0].get("charts").is_none());
+    assert_eq!(
+        cells_only["docs"]["sheets"][1]["cells"]["A1"]["value"].as_f64(),
+        Some(10.0)
+    );
+    upload("?without_charts=true", XLSX, b"not an xlsx").assert_status(422);
     assert_eq!(studio.get("/state").json()["revision"], 1);
 }
 

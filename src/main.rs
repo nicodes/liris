@@ -414,8 +414,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "new" if workspace == Workspace::Docs => (vec![], vec![], "", "story.json".into()),
         "import" if workspace == Workspace::Docs => (
             vec![argument("source", "txt-docx-csv-tsv-xlsx-pptx-file-or-stdin", true)],
-            vec![json!({"name":"--format","type":"enum","values":docs_cli::IMPORT_FORMATS,"required":false})],
-            "SOURCE|- [--format txt|docx|csv|tsv|xlsx|pptx]",
+            vec![
+                json!({"name":"--format","type":"enum","values":docs_cli::IMPORT_FORMATS,"required":false}),
+                json!({"name":"--without-charts","type":"flag","required":false,"default":false}),
+            ],
+            "SOURCE|- [--format txt|docx|csv|tsv|xlsx|pptx] [--without-charts]",
             "story.json draft.txt".into(),
         ),
         "inspect" if workspace == Workspace::Docs => (

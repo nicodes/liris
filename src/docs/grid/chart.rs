@@ -17,7 +17,7 @@ const MAX_HEADER_RECALCULATIONS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Kind {
+pub(in crate::docs::grid) enum Kind {
     #[default]
     Column,
     Bar,
@@ -27,7 +27,7 @@ enum Kind {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Direction {
+pub(in crate::docs::grid) enum Direction {
     #[default]
     Columns,
     Rows,
@@ -35,7 +35,7 @@ enum Direction {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Legend {
+pub(in crate::docs::grid) enum Legend {
     #[default]
     Bottom,
     None,
@@ -43,15 +43,15 @@ enum Legend {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Chart {
-    id: String,
-    range: String,
-    kind: Kind,
-    by: Direction,
-    title: String,
-    legend: Legend,
-    header_row: bool,
-    header_column: bool,
+pub(in crate::docs::grid) struct Chart {
+    pub(in crate::docs::grid) id: String,
+    pub(in crate::docs::grid) range: String,
+    pub(in crate::docs::grid) kind: Kind,
+    pub(in crate::docs::grid) by: Direction,
+    pub(in crate::docs::grid) title: String,
+    pub(in crate::docs::grid) legend: Legend,
+    pub(in crate::docs::grid) header_row: bool,
+    pub(in crate::docs::grid) header_column: bool,
 }
 
 #[derive(Deserialize)]
@@ -142,7 +142,7 @@ pub(super) fn validate(sheets: &[Sheet]) -> Result<(), String> {
 }
 
 impl Chart {
-    fn validate(&self) -> Result<(), String> {
+    pub(in crate::docs::grid) fn validate(&self) -> Result<(), String> {
         if !valid_layer_id(&self.id) {
             return Err(format!("invalid chart ID {:?}", self.id));
         }
@@ -186,7 +186,10 @@ impl Chart {
         }
     }
 
-    fn data(&self, calculated: &CalculatedCells) -> Result<ChartData, String> {
+    pub(in crate::docs::grid) fn data(
+        &self,
+        calculated: &CalculatedCells,
+    ) -> Result<ChartData, String> {
         let range = Range::parse(&self.range)?;
         let (series_count, category_count) = self.dimensions(range);
         let cell = |row, col| {
@@ -232,15 +235,15 @@ impl Chart {
 }
 
 #[derive(Serialize)]
-struct ChartData {
-    categories: Vec<String>,
-    series: Vec<Series>,
+pub(in crate::docs::grid) struct ChartData {
+    pub(in crate::docs::grid) categories: Vec<String>,
+    pub(in crate::docs::grid) series: Vec<Series>,
 }
 
 #[derive(Serialize)]
-struct Series {
-    name: String,
-    values: Vec<Option<f64>>,
+pub(in crate::docs::grid) struct Series {
+    pub(in crate::docs::grid) name: String,
+    pub(in crate::docs::grid) values: Vec<Option<f64>>,
 }
 
 fn valid_text_char(c: char) -> bool {

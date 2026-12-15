@@ -408,7 +408,7 @@ function mount() {
         <button type="button" data-action="sheet-export:csv">${icon('download')}Download CSV</button>
         <button type="button" data-action="sheet-export:tsv">${icon('download')}Download TSV</button>
         <button type="button" data-action="sheet-export:xlsx">${icon('download')}Download XLSX workbook</button>
-        <p class="muted">XLSX preserves sheets, supported formulas, text emphasis, horizontal alignment, RGB text and fill colors, and basic number formats. Charts and macros are omitted.</p>
+        <p class="muted">XLSX preserves sheets, supported formulas, cell formatting, and editable column, bar, line, and area charts. Chart positioning and visual styling are omitted.</p>
         <p id="sheet-export-note" class="muted">CSV and TSV export calculated values from the saved sheet.</p>
         <p id="sheet-export-status" role="status" hidden></p>
         <p id="sheet-export-error" role="alert" hidden></p>
@@ -11748,6 +11748,70 @@ function openDelimited() {
   $('#open-delimited-file').click()
 }
 
+let pendingXlsxRetry
+
+function xlsxChartRetryDialog() {
+  return `<dialog id="xlsx-chart-retry" aria-labelledby="xlsx-chart-retry-title">
+    <h2 id="xlsx-chart-retry-title">Open workbook without charts?</h2>
+    <p id="xlsx-chart-retry-example" role="status"></p>
+    <p class="muted">Retrying opens a new project with the workbook’s cells, formulas, and supported formatting. All charts are skipped.</p>
+    <div class="sheet-chart-preview-actions">
+      <button type="button" id="xlsx-chart-cancel" autofocus>Cancel</button>
+      <button type="button" id="xlsx-without-charts" class="cta">Open without charts</button>
+    </div>
+  </dialog>`
+}
+
+function setupXlsxChartRetry() {
+  const dialog=$('#xlsx-chart-retry')
+  $('#xlsx-chart-cancel').addEventListener('click',()=>dialog.close())
+  $('#xlsx-without-charts').addEventListener('click',()=>{
+    const file=pendingXlsxRetry
+    if (!file || busy || importing) return
+    if (hasMediaImportDrafts()) {
+      $('#xlsx-chart-retry-example').textContent='Save or discard your unsaved drafts before opening the workbook.'
+      return
+    }
+    dialog.close()
+    openDelimitedProject(file,'xlsx',true)
+  })
+  dialog.addEventListener('close',()=>{
+    pendingXlsxRetry=undefined
+    const toolbar=$('#sheet-open-toolbar')
+    ;(toolbar?.getClientRects().length ? toolbar : $('.project-name'))?.focus({preventScroll:true})
+  })
+}
+
+async function openDelimitedProject(file,format,withoutCharts=false) {
+  if (busy || importing) return
+  if (format==='xlsx' && hasMediaImportDrafts()) {
+    say('Save or discard your unsaved drafts before opening the workbook.')
+    return
+  }
+  importing = true
+  try {
+    const created = await request('/import-' + format + (withoutCharts?'?without_charts=true':''), {method: 'POST',
+      headers: {'Content-Type': delimitedTypes[format], 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file})
+    if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
+    if (format==='xlsx' && hasMediaImportDrafts()) {
+      say('The workbook is in Projects. Save or discard your unsaved drafts before switching.')
+      return
+    }
+    location.assign(created.url + '#workspace=docs&view=sheets' + (format === 'xlsx' ? '' : '&sheet=sheet-1'))
+  } catch (error) {
+    const retryHint = '; retry with --without-charts to recover worksheet data'
+    if (format==='xlsx' && !withoutCharts && error.message.endsWith(retryHint)) {
+      pendingXlsxRetry=file
+      const dialog=$('#xlsx-chart-retry')
+      const reason=error.message.slice(0, -retryHint.length)
+      $('#xlsx-chart-retry-example').textContent=reason
+      dialog.showModal()
+    } else say(error.message || 'Could not open the file.')
+  } finally {
+    importing = false
+  }
+}
+
 async function importDelimited(event) {
   const input = event.currentTarget, file = input.files[0]
   input.value = ''
@@ -11757,17 +11821,7 @@ async function importDelimited(event) {
   if (!format) { say('Choose a CSV, TSV or XLSX file.'); return }
   const maxBytes = format === 'xlsx' ? 16 * 1024 * 1024 : delimitedMaxBytes
   if (file.size > maxBytes) { say(`Choose a ${format.toUpperCase()} file of at most ${maxBytes / (1024 * 1024)} MiB.`); return }
-  importing = true
-  try {
-    const created = await request('/import-' + format, {method: 'POST',
-      headers: {'Content-Type': delimitedTypes[format], 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file})
-    if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
-    location.assign(created.url + '#workspace=docs&view=sheets' + (format === 'xlsx' ? '' : '&sheet=sheet-1'))
-  } catch (error) {
-    say(error.message || 'Could not open the file.')
-  } finally {
-    importing = false
-  }
+  await openDelimitedProject(file,format)
 }
 
 function syncSheetExport() {
@@ -11836,6 +11890,17 @@ async function exportSheet(format) {
       }
     }
     if (controller.signal.aborted || mode !== 'docs' || docsView !== 'sheets' || currentSheet()?.id !== id) return
+    if (format === 'xlsx') {
+      const latest = await readState(stateTag)
+      if (controller.signal.aborted || sheetDownload?.controller !== controller
+        || mode !== 'docs' || docsView !== 'sheets' || currentSheet()?.id !== id) return
+      if (latest && latest.next.revision > doc.revision) acceptState(latest)
+      if (controller.signal.aborted || sheetDownload?.controller !== controller
+        || mode !== 'docs' || docsView !== 'sheets' || currentSheet()?.id !== id) return
+      if (doc.revision !== revision || latest && latest.next.revision !== revision) {
+        throw new Error('The workbook changed. Download it again to include the latest saved edits.')
+      }
+    }
     const attachment = response.headers.get('Content-Disposition')?.match(/^attachment; filename="([a-z0-9._-]+)"$/i)?.[1]
     const filename = attachment?.endsWith('.' + format) ? attachment
       : project.filename.replace(/\.[^.]+$/, '').slice(0, 96) + (format === 'xlsx' ? '' : '-' + id.slice(0, 96)) + '.' + format
@@ -12270,7 +12335,7 @@ function sheetChartDialog() {
           <label>Header column<select id="sheet-chart-header-column" name="header_column"><option value="">Auto</option><option value="true">Yes</option><option value="false">No</option></select></label>
         </div>
         <label>Legend<select id="sheet-chart-legend" name="legend"><option value="bottom">Bottom</option><option value="none">None</option></select></label>
-        <p id="sheet-chart-range-help" class="muted">Charts use saved cells. XLSX exports cell data and formatting. Download charts separately as SVG.</p>
+        <p id="sheet-chart-range-help" class="muted">Charts use saved cells. XLSX includes editable charts. Download SVG for a standalone image.</p>
       </form>
     </div>
     <footer class="sheet-chart-actions">
@@ -13149,6 +13214,7 @@ function sheetAction(action, value) {
 function setupSheets() {
   setupSheetFormat()
   setupSheetCharts()
+  setupXlsxChartRetry()
   const grid = $('#sheet-grid'), formula = $('#sheet-formula'), address = $('#sheet-address')
   grid.addEventListener('scroll', queueSheetGrid, {passive: true})
   let viewport
@@ -14934,6 +15000,7 @@ function docsStage() {
     </div>
     ${sheetStage()}
     ${sheetChartDialog()}
+    ${xlsxChartRetryDialog()}
     ${slidesStage()}
     ${sheetAttachmentDialog()}
   </section>`
@@ -19945,6 +20012,7 @@ function cliCommands(cli, filePath, shell) {
       commandFor('docs', 'import', 'imported-sheet.json', 'source.csv'),
       command('import-sheet', 'new-sheet', 'source.csv', '--name', 'Imported sheet', '--if-revision', String(doc.revision)),
       commandFor('docs', 'import', 'imported-workbook.json', 'source.xlsx'),
+      commandFor('docs','import','cells-only.json','source.xlsx','--without-charts'),
       ...(sheet ? [
         command('read-range', sheet.id, selectedSheetRange()),
         command('format-range', sheet.id, selectedSheetRange(), '--bold', 'true', '--number-format', 'currency',

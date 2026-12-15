@@ -130,6 +130,22 @@ impl<'a> Package<'a> {
         &mut self,
         owner: &str,
     ) -> Result<HashMap<String, Relationship>, String> {
+        self.read_relationships(owner, None)
+    }
+
+    pub(super) fn drawing_relationships(
+        &mut self,
+        owner: &str,
+        kind: &str,
+    ) -> Result<HashMap<String, Relationship>, String> {
+        self.read_relationships(owner, Some(kind))
+    }
+
+    fn read_relationships(
+        &mut self,
+        owner: &str,
+        desired_kind: Option<&str>,
+    ) -> Result<HashMap<String, Relationship>, String> {
         let (dir, file) = owner.rsplit_once('/').unwrap_or(("", owner));
         let base = if dir.is_empty() {
             String::new()
@@ -144,49 +160,84 @@ impl<'a> Package<'a> {
             return Err("invalid XLSX relationships part".into());
         }
         let mut relations = HashMap::new();
+        let mut ids = HashSet::new();
         for node in root.children().filter(Node::is_element) {
             if !node.has_tag_name((RELS_NS, "Relationship")) {
                 return Err("invalid XLSX relationship".into());
             }
             let id = node.attribute("Id").ok_or("missing XLSX relationship ID")?;
-            let kind = node
+            let raw_kind = node
                 .attribute("Type")
                 .ok_or("missing XLSX relationship type")?;
+            if id.is_empty() || !ids.insert(id) {
+                return Err("empty or duplicate XLSX relationship ID".into());
+            }
+            let kind = [REL_NS, STRICT_REL_NS].into_iter().find_map(|ns| {
+                raw_kind
+                    .strip_prefix(ns)
+                    .and_then(|suffix| suffix.strip_prefix('/'))
+            });
+            if desired_kind.is_some() && kind != desired_kind {
+                continue;
+            }
             let target = node
                 .attribute("Target")
                 .ok_or("missing XLSX relationship target")?;
             if !matches!(node.attribute("TargetMode"), None | Some("Internal")) {
                 return Err("external XLSX relationship is unsupported".into());
             }
-            let target = match target.strip_prefix('/') {
-                Some(absolute) => absolute.to_owned(),
-                None => format!("{base}{target}"),
+            let target = if desired_kind.is_some() {
+                drawing_target(dir, target)?
+            } else {
+                let path = match target.strip_prefix('/') {
+                    Some(absolute) => absolute.to_owned(),
+                    None => format!("{base}{target}"),
+                };
+                if !valid_path(&path) {
+                    return Err("invalid XLSX relationship target".into());
+                }
+                path
             };
-            if !valid_path(&target) {
-                return Err("invalid XLSX relationship target".into());
-            }
-            let kind = [REL_NS, STRICT_REL_NS]
-                .into_iter()
-                .find_map(|ns| {
-                    kind.strip_prefix(ns)
-                        .and_then(|suffix| suffix.strip_prefix('/'))
-                })
-                .unwrap_or(kind);
-            if relations
-                .insert(
-                    id.to_owned(),
-                    Relationship {
-                        kind: kind.to_owned(),
-                        target,
-                    },
-                )
-                .is_some()
-            {
-                return Err("duplicate XLSX relationship ID".into());
-            }
+            relations.insert(
+                id.to_owned(),
+                Relationship {
+                    kind: kind.unwrap_or(raw_kind).to_owned(),
+                    target,
+                },
+            );
         }
         Ok(relations)
     }
+}
+
+fn drawing_target(dir: &str, target: &str) -> Result<String, String> {
+    if target.len() > 512 {
+        return Err("invalid XLSX drawing relationship target".into());
+    }
+    if let Some(path) = target.strip_prefix('/') {
+        return valid_path(path)
+            .then(|| path.to_owned())
+            .ok_or_else(|| "invalid XLSX drawing relationship target".into());
+    }
+    let mut parts: Vec<_> = dir
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    for segment in target.split('/') {
+        if segment == ".." {
+            if parts.pop().is_none() {
+                return Err("XLSX drawing relationship escapes the archive root".into());
+            }
+        } else if segment != "[Content_Types].xml" && valid_path(segment) {
+            parts.push(segment);
+        } else {
+            return Err("invalid XLSX drawing relationship target".into());
+        }
+    }
+    let path = parts.join("/");
+    valid_path(&path)
+        .then_some(path)
+        .ok_or_else(|| "invalid XLSX drawing relationship target".into())
 }
 
 fn valid_path(path: &str) -> bool {

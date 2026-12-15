@@ -1,3 +1,4 @@
+mod charts;
 mod styles;
 
 use std::{
@@ -45,24 +46,40 @@ impl Document {
         }
         workbook.push_str(r#"</sheets><calcPr calcId="191029"/></workbook>"#);
 
+        let mut types = format!(
+            r#"{XML}<Types xmlns="{CONTENT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{MIME}.sheet.main+xml"/>"#
+        );
         let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
         let mut has_dynamic = false;
         let mut styles = Styles::default();
+        let mut chart_count = 0;
         for (index, cells) in docs.calculated_grid()?.iter().enumerate() {
             let sheet = &docs.sheets[index];
-            let (sheet, dynamic) = worksheet(cells, &sheet.name, &sheet.styles, &mut styles)?;
+            let (worksheet, dynamic) = worksheet(
+                cells,
+                &sheet.name,
+                &sheet.styles,
+                &mut styles,
+                !sheet.charts.is_empty(),
+            )?;
             has_dynamic |= dynamic;
             entry(
                 &mut archive,
                 &format!("xl/worksheets/sheet{}.xml", index + 1),
-                &sheet,
+                &worksheet,
+            )?;
+            charts::write_parts(
+                &mut archive,
+                &mut types,
+                index + 1,
+                &sheet.name,
+                &sheet.charts,
+                cells,
+                &mut chart_count,
             )?;
         }
         entry(&mut archive, "xl/workbook.xml", &workbook)?;
 
-        let mut types = format!(
-            r#"{XML}<Types xmlns="{CONTENT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{MIME}.sheet.main+xml"/>"#
-        );
         let mut rels = format!(r#"{XML}<Relationships xmlns="{PACKAGE_REL}">"#);
         for number in 1..=count {
             write!(types, r#"<Override PartName="/xl/worksheets/sheet{number}.xml" ContentType="{MIME}.worksheet+xml"/>"#).unwrap();
@@ -138,8 +155,13 @@ fn worksheet<'a>(
     sheet_name: &str,
     styles: &'a BTreeMap<Address, CellStyle>,
     style_table: &mut Styles<'a>,
+    has_drawing: bool,
 ) -> Result<(String, bool), String> {
-    let mut xml = format!(r#"{XML}<worksheet xmlns="{MAIN}"><sheetData>"#);
+    let mut xml = if has_drawing {
+        format!(r#"{XML}<worksheet xmlns="{MAIN}" xmlns:r="{REL}"><sheetData>"#)
+    } else {
+        format!(r#"{XML}<worksheet xmlns="{MAIN}"><sheetData>"#)
+    };
     let mut previous_row = None;
     let mut any_dynamic = false;
     let addresses: BTreeSet<_> = cells.keys().chain(styles.keys()).copied().collect();
@@ -203,7 +225,11 @@ fn worksheet<'a>(
     if previous_row.is_some() {
         xml.push_str("</row>");
     }
-    xml.push_str("</sheetData></worksheet>");
+    xml.push_str("</sheetData>");
+    if has_drawing {
+        xml.push_str(r#"<drawing r:id="rId1"/>"#);
+    }
+    xml.push_str("</worksheet>");
     Ok((xml, any_dynamic))
 }
 

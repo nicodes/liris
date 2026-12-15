@@ -8454,6 +8454,143 @@ fn docs_delimited_import_export_preserves_literals_and_calculates_exports() {
 }
 
 #[test]
+fn docs_xlsx_charts_are_editable_and_can_be_explicitly_omitted() {
+    use std::io::Read;
+
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let import_help = docs(&["describe", "import"]);
+    assert!(
+        import_help["options"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!({
+                "name":"--without-charts","type":"flag","required":false,"default":false
+            }))
+    );
+    let chart_help = docs(&["describe", "add-chart"]);
+    assert_eq!(
+        chart_help["chart"]["export"],
+        "Export-chart produces standalone SVG. XLSX preserves supported editable column, bar, line and area charts. CSV and TSV contain cell values only."
+    );
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"add_sheet","id":"sales"},
+        {"op":"set_range","sheet":"sales","start":"A1","values":[["Month","Revenue"],["April",2],["May","=B2*3"]]},
+        {"op":"add_chart","sheet":"sales","id":"trend","kind":"bar","range":"A1:B3","title":"Revenue"}
+    ]"#,
+    ]);
+    docs(&["export", PROJECT, "charts.xlsx"]);
+    let file = fs::read(workspace.0.join("charts.xlsx")).unwrap();
+    let mut package = zip::ZipArchive::new(std::io::Cursor::new(&file)).unwrap();
+    let chart_index = package
+        .file_names()
+        .position(|name| {
+            name.is_ok_and(|name| name.starts_with("xl/charts/") && name.ends_with(".xml"))
+        })
+        .unwrap();
+    let mut chart_xml = String::new();
+    package
+        .by_index(chart_index)
+        .unwrap()
+        .read_to_string(&mut chart_xml)
+        .unwrap();
+    let chart = roxmltree::Document::parse(&chart_xml).unwrap();
+    assert!(
+        chart
+            .descendants()
+            .any(|node| node.has_tag_name("barChart"))
+    );
+    assert!(chart.descendants().any(|node| node.has_tag_name("numRef")));
+    docs(&["import", "charts.json", "charts.xlsx"]);
+    let reopened = docs(&["inspect", "charts.json"]);
+    let sheet = &reopened["docs"]["sheets"][0];
+    assert_eq!(sheet["charts"][0]["title"], "Revenue");
+    assert_eq!(sheet["charts"][0]["range"], "A1:B3");
+    assert_eq!(sheet["charts"][0]["kind"], "bar");
+    let id = sheet["id"].as_str().unwrap();
+    docs(&["set-cell", "charts.json", id, "B2", "--input", "5"]);
+    let chart_id = sheet["charts"][0]["id"].as_str().unwrap();
+    let refreshed = docs(&["read-chart", "charts.json", id, chart_id]);
+    assert_eq!(refreshed["series"][0]["values"][1].as_f64(), Some(15.0));
+    let changed = docs(&["inspect", "charts.json"]);
+    assert_eq!(
+        changed["docs"]["sheets"][0]["cells"]["B3"]["value"].as_f64(),
+        Some(15.0)
+    );
+    docs(&[
+        "import",
+        "data.json",
+        "charts.xlsx",
+        "--without-charts",
+        "--format",
+        "xlsx",
+    ]);
+    let data = docs(&["inspect", "data.json"]);
+    assert!(data["docs"]["sheets"][0].get("charts").is_none());
+    assert_eq!(data["docs"]["sheets"][0]["cells"]["B3"]["input"], "=B2*3");
+    let mut unsupported =
+        zip::ZipWriter::new(fs::File::create(workspace.0.join("pie.xlsx")).unwrap());
+    for index in 0..package.len() {
+        let entry = package.by_index(index).unwrap();
+        if index == chart_index {
+            unsupported
+                .start_file(
+                    entry.name().unwrap(),
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+            unsupported
+                .write_all(chart_xml.replace("barChart", "pieChart").as_bytes())
+                .unwrap();
+        } else {
+            unsupported.raw_copy_file(entry).unwrap();
+        }
+    }
+    unsupported.finish().unwrap();
+    let invalid = workspace
+        .workspace_command("docs", &["import", "pie.json", "pie.xlsx"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("; retry with --without-charts to recover worksheet data"),
+        "{error}"
+    );
+    assert!(!workspace.0.join("pie.json").exists());
+    docs(&["import", "pie.json", "pie.xlsx", "--without-charts"]);
+    let recovered = docs(&["inspect", "pie.json"]);
+    assert!(recovered["docs"]["sheets"][0].get("charts").is_none());
+    assert_eq!(
+        recovered["docs"]["sheets"][0]["cells"]["B3"]["input"],
+        "=B2*3"
+    );
+    let invalid = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "import",
+                "bad.json",
+                "charts.xlsx",
+                "--format",
+                "csv",
+                "--without-charts",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("only supported for XLSX"));
+}
+
+#[test]
 fn docs_xlsx_interchange_keeps_named_sheets_cached_values_and_live_formulas() {
     let workspace = Workspace::new();
     let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
