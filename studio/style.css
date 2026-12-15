@@ -2155,3 +2155,16 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #sculpt-bake-status{flex:none;max-height:20dvh;overflow:auto;overflow-wrap:anywhere;margin:6px 0 0}
 .sculpt-bake-footer{display:flex;flex:none;justify-content:flex-end;flex-wrap:wrap;gap:5px;margin-top:8px}
 .sculpt-bake-footer button{min-height:33px;padding-inline:7px;font-size:11px}
+
+.sculpt-mesh-maps{border-top:1px solid var(--line);padding-top:7px;margin-top:2px;min-width:0}
+.sculpt-mesh-maps h4{margin:0 0 4px;font-size:12px}
+.sculpt-mesh-maps p{margin:5px 0;overflow-wrap:anywhere}
+.sculpt-mesh-maps ul{list-style:none;margin:5px 0;padding:0}
+.sculpt-mesh-maps li{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:3px;padding:4px 0;font-size:11px}
+.sculpt-mesh-maps li small{color:var(--muted);font-size:10px;white-space:nowrap}
+.sculpt-mesh-maps button{min-height:30px;padding:4px 6px;font-size:11px}
+#sculpt-mesh-map-set,#sculpt-mesh-map-material-view,#sculpt-bake-apply{border:1px solid var(--line);background:var(--input)}
+#sculpt-bake-apply-hint{font-size:11px;line-height:1.35;margin:5px 0 0}
+@media(max-width:380px){
+  #sculpt-bake-form > .sculpt-bake-settings:first-child{grid-template-columns:minmax(0,1fr) 70px}
+}

@@ -25,6 +25,9 @@ pub(super) const VERBS: &[&str] = &[
     "export",
     "render",
     "bake",
+    "set-mesh-map",
+    "remove-mesh-map",
+    "export-mesh-map",
     "set-texture",
     "create-texture",
     "paint-texture",
@@ -849,4 +852,103 @@ pub(super) fn bake(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>
         receipt["distance"] = json!(options.distance);
     }
     Ok(Some(receipt))
+}
+
+pub(crate) struct MeshMapSlot<'a> {
+    pub(crate) material: &'a str,
+    pub(crate) tile: u32,
+    pub(crate) map: liris::SculptMeshMap,
+}
+
+impl<'a> MeshMapSlot<'a> {
+    pub(crate) fn parse(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self> {
+        let mut material = None;
+        let mut tile = None;
+        let mut map = None;
+        for (key, value) in pairs {
+            match key {
+                "material" if material.is_none() => material = Some(value),
+                "tile" if tile.is_none() => tile = Some(value),
+                "map" if map.is_none() => map = Some(liris::SculptMeshMap::parse(value)?),
+                _ => return Err(format!("Unknown or repeated mesh map option {key}")),
+            }
+        }
+        let (material, tile) = validated_texture_slot(
+            material.ok_or("Provide material NAME")?,
+            tile.ok_or("Provide tile UDIM")?,
+        )?;
+        Ok(Self {
+            material,
+            tile,
+            map: map.ok_or("Provide map normal or ambient-occlusion")?,
+        })
+    }
+
+    fn flags(flags: &'a [String]) -> Result<Self> {
+        if !flags.len().is_multiple_of(2) {
+            return Err("Provide a value for each mesh map option".into());
+        }
+        Self::parse(flags.chunks_exact(2).map(|pair| {
+            (
+                pair[0].strip_prefix("--").unwrap_or_default(),
+                pair[1].as_str(),
+            )
+        }))
+    }
+}
+
+pub(super) fn mesh_map_help() -> Value {
+    json!({
+        "state":"sculpt.mesh_maps",
+        "maps":["normal","ambient-occlusion"],
+        "limits":{"maximum_side_pixels":liris::SCULPT_MESH_MAP_MAX_DIMENSION,"maximum_upload_bytes":liris::SCULPT_MESH_MAP_MAX_BYTES,"maximum_map_count":liris::SCULPT_MESH_MAP_MAX_COUNT,"texture_pixel_budget":liris::SCULPT_TEXTURE_MAX_PIXELS},
+        "input":"Noninterlaced linear PNG without sRGB or color profiles. Tangent-space normals use RGB, ambient occlusion uses grayscale. Accepts 8- or 16-bit samples. World-normal bakes are standalone exports.",
+        "behavior":"Assignment replaces the map of the same kind for this material and tile. Maps are independent of color texture layers and affect the Material view. GLB and OBJ exports omit these maps.",
+        "output":"Exports stored samples as linear 16-bit PNG. File output refuses existing destinations.",
+        "upload":"POST [PROJECT_PREFIX]/set-mesh-map?revision=N&material=NAME&tile=UDIM&map=MAP",
+        "download":"GET [PROJECT_PREFIX]/mesh-map.png?revision=N&material=NAME&tile=UDIM&map=MAP",
+        "batch_example":[{"op":"remove_mesh_map","material":"Stone","tile":1001,"map":"normal"}]
+    })
+}
+
+pub(super) fn set_mesh_map(args: &[String]) -> Result<ProjectEdit> {
+    let [source, flags @ ..] = args else {
+        return Err("Provide a mesh map PNG input or - for stdin".into());
+    };
+    let slot = MeshMapSlot::flags(flags)?;
+    let bytes = crate::read_source(source, liris::SCULPT_MESH_MAP_MAX_BYTES, "mesh map PNG")?;
+    ProjectEdit::set_mesh_map(&bytes, slot.material, slot.tile, slot.map)
+        .map_err(|error| error.to_string())
+}
+
+pub(super) fn remove_mesh_map(args: &[String]) -> Result<Value> {
+    let slot = MeshMapSlot::flags(args)?;
+    Ok(json!({"material":slot.material,"tile":slot.tile,"map":slot.map.as_str()}))
+}
+
+pub(super) fn export_mesh_map(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [target, flags @ ..] = args else {
+        return Err("Provide a mesh map PNG output or - for stdout".into());
+    };
+    let slot = MeshMapSlot::flags(flags)?;
+    if target == "-" {
+        return crate::write_binary_stdout(&snapshot.document.mesh_map_png(
+            slot.material,
+            slot.tile,
+            slot.map,
+        )?);
+    }
+    let path = Path::new(target);
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    {
+        return Err("Expected a .png output path or - for stdout".into());
+    }
+    let bytes = snapshot
+        .write_mesh_map_png(path, slot.material, slot.tile, slot.map)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"material":slot.material,"tile":slot.tile,"map":slot.map.as_str()}),
+    ))
 }

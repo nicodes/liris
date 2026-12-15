@@ -234,7 +234,7 @@ impl Texture {
         Ok(())
     }
 
-    pub(super) fn pixel_cost(&self) -> u64 {
+    pub(in crate::sculpt) fn pixel_cost(&self) -> u64 {
         pixel_count(self.width, self.height)
             * (1 + self.layers.as_deref().map_or(0, stack_assets) as u64)
     }
@@ -307,7 +307,9 @@ impl Sculpt {
             .map(|(_, texture)| texture.pixel_cost())
             .sum::<u64>();
         let texture = &self.textures[index];
-        if other + pixel_count(texture.width, texture.height) * (1 + layers as u64)
+        if other
+            + self.mesh_map_pixels()
+            + pixel_count(texture.width, texture.height) * (1 + layers as u64)
             > SCULPT_TEXTURE_MAX_PIXELS
         {
             return Err(format!(

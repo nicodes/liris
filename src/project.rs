@@ -109,6 +109,25 @@ impl Snapshot {
         Ok(png.len())
     }
 
+    /// Writes the assigned linear mesh map PNG without replacing an existing file.
+    pub fn write_mesh_map_png(
+        &self,
+        path: &Path,
+        material: &str,
+        tile: u32,
+        map: crate::SculptMeshMap,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let png = self
+            .document
+            .mesh_map_png(material, tile, map)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &png, false)?;
+        Ok(png.len())
+    }
+
     /// Writes a 16-bit Sculpt scalar channel without replacing an existing file.
     pub fn write_texture_channel_png(
         &self,
@@ -706,6 +725,7 @@ pub enum ProjectEdit {
     PlaceObj(ObjPlacement),
     PlaceGlb(GlbPlacement),
     SetTexture(TexturePlacement),
+    SetMeshMap(crate::MeshMapPlacement),
     ImportSheet(SheetImport),
     Undo,
     Redo,
@@ -729,6 +749,18 @@ impl ProjectEdit {
     pub fn set_texture(bytes: &[u8], material: &str, tile: u32) -> Result<Self, ProjectError> {
         TexturePlacement::new(bytes, material, tile)
             .map(Self::SetTexture)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares a linear PNG mesh map assignment to one occupied Sculpt tile.
+    pub fn set_mesh_map(
+        bytes: &[u8],
+        material: &str,
+        tile: u32,
+        map: crate::SculptMeshMap,
+    ) -> Result<Self, ProjectError> {
+        crate::MeshMapPlacement::new(bytes, material, tile, map)
+            .map(Self::SetMeshMap)
             .map_err(ProjectError::InvalidEdit)
     }
 
@@ -1126,6 +1158,16 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_texture(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::SetMeshMap(placement) => {
+                let mut edited = project.document.clone();
+                edited
+                    .apply_mesh_map(placement)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past

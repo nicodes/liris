@@ -15,6 +15,11 @@ pub use bake::{
     SculptBakeMap, SculptBakeOptions,
 };
 mod glb;
+mod mesh_map;
+pub use mesh_map::{
+    MeshMapPlacement, SCULPT_MESH_MAP_MAX_BYTES, SCULPT_MESH_MAP_MAX_COUNT,
+    SCULPT_MESH_MAP_MAX_DIMENSION, SculptMeshMap,
+};
 mod obj;
 pub use glb::{GLB_MAX_BYTES, GlbPlacement};
 mod render;
@@ -244,6 +249,12 @@ pub(super) struct Sculpt {
     material_tiles: Option<MaterialTiles>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     textures: Vec<Texture>,
+    #[serde(
+        default,
+        deserialize_with = "mesh_map::deserialize_maps",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    mesh_maps: Vec<mesh_map::MeshMap>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     material_colors: Vec<Option<Point>>,
 }
@@ -392,6 +403,7 @@ impl Document {
             summary: (*asset.summary).clone(),
             material_tiles: Some(Arc::clone(&asset.material_tiles)),
             textures: Vec::new(),
+            mesh_maps: Vec::new(),
             material_colors: Vec::new(),
         });
         self.mesh_assets.0.insert(digest, asset);

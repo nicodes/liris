@@ -104,12 +104,14 @@ pub use raster::{
     SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
 };
 pub use sculpt::{
-    GLB_MAX_BYTES, GlbPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement, SCULPT_BAKE_DEFAULT_RAYS,
-    SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_MAX_DISTANCE, SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE,
-    SCULPT_BAKE_MIN_SIZE, SCULPT_BAKE_RAY_BUDGET, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS,
-    SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_LAYERS,
-    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SculptBakeMap, SculptBakeOptions,
-    SculptRenderOptions, TexturePlacement, is_valid_sculpt_material_name,
+    GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
+    SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_MAX_DISTANCE,
+    SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE, SCULPT_BAKE_RAY_BUDGET,
+    SCULPT_MESH_MAP_MAX_BYTES, SCULPT_MESH_MAP_MAX_COUNT, SCULPT_MESH_MAP_MAX_DIMENSION,
+    SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, SCULPT_TEXTURE_MAX_COUNT,
+    SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_LAYERS, SCULPT_TEXTURE_MAX_PIXELS,
+    SCULPT_TEXTURE_MAX_TILE, SculptBakeMap, SculptBakeOptions, SculptMeshMap, SculptRenderOptions,
+    TexturePlacement, is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use timeline::VideoAudioRange;
@@ -704,6 +706,11 @@ enum Change {
         layer: String,
     },
     PaintTexture(raster::TextureStroke),
+    RemoveMeshMap {
+        material: String,
+        tile: u32,
+        map: SculptMeshMap,
+    },
     RemoveTexture {
         material: String,
         tile: u32,
@@ -1078,6 +1085,7 @@ impl Change {
             | Self::RemoveTextureMask { .. }
             | Self::PaintTexture(_)
             | Self::RemoveTexture { .. }
+            | Self::RemoveMeshMap { .. }
             | Self::Roll { .. }
             | Self::SetTimeline { .. }
             | Self::Boolean { .. }
@@ -1812,6 +1820,11 @@ impl Document {
                 processed_pixels,
             )?,
             Change::PaintTexture(stroke) => self.paint_texture(stroke, processed_pixels)?,
+            Change::RemoveMeshMap {
+                material,
+                tile,
+                map,
+            } => self.remove_mesh_map(&material, tile, map)?,
             Change::RemoveTexture { material, tile } => self.remove_texture(&material, tile)?,
             Change::SetTimeline { fps, frames } => self.set_timeline(Timeline { fps, frames })?,
             Change::SetKey {

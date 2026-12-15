@@ -222,7 +222,7 @@ fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle>
         .iter()
         .zip(mesh.material_indices)
         .filter_map(|(&indices, &material)| {
-            Triangle::new(
+            let mut triangle = Triangle::new(
                 indices.map(|index| vertices[index as usize]),
                 if config.view == View::Material {
                     mesh.material_colors
@@ -236,7 +236,14 @@ fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle>
                     mesh.material_srgb(material as usize)
                 },
                 material as usize,
-            )
+            )?;
+            if config.view == View::Material && config.textures.has_normal_map(material as usize) {
+                triangle.tangents = super::bake::TangentFrame::new(
+                    indices.map(|index| mesh.positions[index as usize]),
+                    indices.map(|index| mesh.uvs[index as usize]),
+                );
+            }
+            Some(triangle)
         })
         .collect()
 }

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5479264e93fdc1a804a2eeed9b03d8e4f41c5040e355d95820a6632a2efb85a6 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9d962c4fcd198128f65ba0d3bf3add30315fcbc6f8b7cac86d8ec81fd59f1ce8 -->
 
 # Liris
 
@@ -1281,6 +1281,24 @@ All three outputs are linear 16-bit PNGs. Use `-` as the destination for standar
 Use `--size` from 16 to 1,024 for a square map, default 128. For ambient occlusion, choose 1 to 128 rays per covered pixel, default 64. The ray distance must be positive and at most 4. A distance of 1 reaches the longest side length of the transformed mesh's bounding box. Each bake allows up to 16,777,216 rays. For dense or overlapping meshes, lower the size or ray count if the work limit is exceeded.
 
 A tile must contain a covered pixel center. For overlapping UVs, the first triangle at that center wins. Uncovered pixels use an open sky or a normal pointing along positive Z. High-resolution source meshes and projection cages are unsupported.
+
+### Use normal and occlusion maps on a material
+
+After baking **Tangent-space normal** or **Ambient occlusion**, choose **Apply to material**, then **View material**. A world-space normal bake is available for download only. To bring in a PNG from another tool, open **Textures**, choose the material and tile, then select a map kind under **Mesh maps** and choose **Assign PNG**. Replacing or removing a map is undoable.
+
+```sh
+liris sculpt import mapped-panel.json panel.obj
+liris sculpt set-mesh-map mapped-panel.json panel-normal.png --map normal --material Default --tile 1001
+liris sculpt set-mesh-map mapped-panel.json panel-ao.png --map ambient-occlusion --material Default --tile 1001
+liris sculpt render mapped-panel.json applied.png --view material
+liris sculpt export-mesh-map mapped-panel.json stored-ao.png --map ambient-occlusion --material Default --tile 1001
+liris sculpt remove-mesh-map mapped-panel.json --map normal --material Default --tile 1001
+liris sculpt remove-mesh-map mapped-panel.json --map ambient-occlusion --material Default --tile 1001
+```
+
+Input and output accept `-` for standard streams. Use `--if-revision N` to pin the saved revision. Each material tile can have one tangent-space normal and one ambient occlusion map, independent of its color texture. Normal maps change the direction used for lighting. Ambient occlusion darkens the indirect light. Both affect **Material** previews and rendered PNGs. OBJ and GLB export omit these maps, so download them separately when sharing.
+
+Supply noninterlaced PNGs with linear 8-bit or 16-bit samples. Use RGB for tangent-space normals and grayscale for occlusion. Each side may be up to 1,024 pixels and each input may be up to 8 MiB. Export writes linear 16-bit samples. Each normal map counts as two images and each occlusion map as one against the shared texture pixel budget. A project can hold 32 mesh maps.
 
 ### Add color textures
 

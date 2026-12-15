@@ -1361,6 +1361,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "OUTPUT.svg|- [--board ID] or DIRECTORY --range 1-3,5",
             "drawing.json drawing.svg".into(),
         ),
+        "set-mesh-map" | "remove-mesh-map" | "export-mesh-map" => {
+            let (args, syntax, example) = match verb {
+                "set-mesh-map" => (vec![argument("input","png-file-or-stdin",true)],"INPUT.png|- --map MAP --material NAME --tile UDIM","scene.json baked.png"),
+                "export-mesh-map" => (vec![argument("output","png-file-or-stdout",true)],"OUTPUT.png|- --map MAP --material NAME --tile UDIM","scene.json saved.png"),
+                _ => (vec![],"--map MAP --material NAME --tile UDIM","scene.json"),
+            };
+            (args,vec![option("map","normal|ambient-occlusion",true),option("material","exact-material-name",true),option("tile","udim-integer",true)],
+                syntax,format!("{example} --map normal --material Stone --tile 1001"))
+        }
         "bake" => (
             vec![argument("output","png-file-or-stdout",true)],
             vec![option("material","exact-material-name",true),option("tile","udim-integer",true),
@@ -2416,6 +2425,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "Shows the base layer properties and any stored timeline keys. Use sample to evaluate a frame."
             );
         }
+        "set-mesh-map" | "remove-mesh-map" | "export-mesh-map" => {
+            let help = sculpt_cli::mesh_map_help();
+            if verb == "remove-mesh-map" {
+                description["batch_example"] = help["batch_example"].clone();
+            }
+            description["mesh_maps"] = help;
+        }
         "bake" => description["bake"] = sculpt_cli::bake_help(),
         "render" if workspace == Workspace::Sculpt => {
             description["material_preview"] = sculpt_cli::material_preview_help();
@@ -2625,6 +2641,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "paint_texture_channel",
                 "remove_texture_channel",
                 "remove_texture",
+                "remove_mesh_map",
             ]);
             description["batch_example"] =
                 serde_json::from_str::<Value>(batch_example(workspace)).unwrap();
@@ -2794,6 +2811,7 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Sculpt {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
         help["bake"] = sculpt_cli::bake_help();
+        help["mesh_maps"] = sculpt_cli::mesh_map_help();
         help["mesh_import"] = sculpt_cli::mesh_import_help();
         help["glb"] = sculpt_cli::glb_help();
         help["texture_layers"] = sculpt_cli::texture_layer_help();
@@ -3129,6 +3147,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("fill-texture-channel" | "paint-texture-channel" | "remove-texture-channel", flags) => {
             sculpt_cli::edit_texture(op, flags)?
         }
+        ("remove-mesh-map", flags) => sculpt_cli::remove_mesh_map(flags)?,
         ("remove-texture", flags) => sculpt_cli::remove_texture(flags)?,
         (
             "create-texture"
@@ -3622,6 +3641,8 @@ fn run() -> Result<Option<Value>> {
             | "export-texture-mask"
             | "export-texture-channel"
             | "bake"
+            | "set-mesh-map"
+            | "export-mesh-map"
             | "export-midi"
             | "export-stems"
             | "export-prototype"
@@ -3652,6 +3673,7 @@ fn run() -> Result<Option<Value>> {
             | "fill-texture-channel"
             | "paint-texture-channel"
             | "remove-texture-channel"
+            | "remove-mesh-map"
             | "preview-merge"
             | "preview"
     ) {
@@ -3689,6 +3711,7 @@ fn run() -> Result<Option<Value>> {
                 | "export-texture-mask"
                 | "export-texture-channel"
                 | "bake"
+                | "export-mesh-map"
                 | "preview-colors"
                 | "slides"
                 | "export-slides"
@@ -3778,6 +3801,7 @@ fn run() -> Result<Option<Value>> {
             return match op.as_str() {
                 "export" => sculpt_cli::export(&snapshot, args),
                 "bake" => sculpt_cli::bake(&snapshot, args),
+                "export-mesh-map" => sculpt_cli::export_mesh_map(&snapshot, args),
                 "preview-edit" => video::preview_edit(&snapshot, args).map(Some),
                 "preview" => canvas::prototype_args(&snapshot, args).map(Some),
                 "export-prototype" => canvas::export_prototype(&snapshot, args),
@@ -3916,6 +3940,7 @@ fn run() -> Result<Option<Value>> {
         ("undo", []) => ProjectEdit::Undo,
         ("redo", []) => ProjectEdit::Redo,
         ("set-texture", _) => sculpt_cli::set_texture(args)?,
+        ("set-mesh-map", _) => sculpt_cli::set_mesh_map(args)?,
         ("place-sequence", _) => video::sequence::place(args)?,
         ("add-frame", _) => ProjectEdit::Batch(
             EditBatch::try_from(canvas::add_frame(args)?).map_err(|error| error.to_string())?,

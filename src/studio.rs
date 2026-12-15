@@ -393,6 +393,7 @@ pub(super) fn help() -> Value {
         "scope":crate::video::link_help()
     });
     help["timeline_edits"]["shape_key"] = crate::video::shape_key_help();
+    help["sculpt_routes"]["mesh_maps"] = crate::sculpt_cli::mesh_map_help();
     help["sculpt_routes"]["bake"] = crate::sculpt_cli::bake_help();
     help["sculpt_routes"]["material_preview"] = crate::sculpt_cli::material_preview_help();
     help["sculpt_routes"]["texture_edits"] = json!({
@@ -1273,6 +1274,36 @@ impl Studio {
         attachment(ORA, body, &export_filename(&info.filename, None, ".ora"))
     }
 
+    fn mesh_map(
+        &self,
+        project: Option<&str>,
+        request: MeshMapRequest,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if snapshot.revision != request.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let bytes = snapshot
+            .document
+            .mesh_map_png(&request.material, request.tile, request.map)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        let material = filename_slug(&request.material, "material");
+        let suffix = format!(
+            "-{}-{}-{}.png",
+            material,
+            request.tile,
+            request.map.as_str()
+        );
+        attachment(PNG, body, &export_filename(&info.filename, None, &suffix))
+    }
+
     fn sculpt_bake(
         &self,
         project: Option<&str>,
@@ -1665,6 +1696,19 @@ impl Studio {
                 )?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
+            Post::SetMeshMap(project, request) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit =
+                    ProjectEdit::set_mesh_map(&body, &request.material, request.tile, request.map)
+                        .map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(request.revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"action":"set-mesh-map"}),
+                ))
+            }
             Post::SetTexture(project, request) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let edit = ProjectEdit::set_texture(&body, &request.material, request.tile)
@@ -1967,6 +2011,7 @@ enum Post {
     ImportMesh(MeshInput),
     PlaceMesh(MeshInput, Option<String>, u64),
     SetTexture(Option<String>, TextureUpload),
+    SetMeshMap(Option<String>, MeshMapRequest),
     PlaceAudio(AudioFormat, Option<String>, WavPlacement),
     Edit(Option<String>, Edit),
 }
@@ -2029,6 +2074,12 @@ impl Post {
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
+                if operation == "set-mesh-map" {
+                    return Ok(Self::SetMeshMap(
+                        id.map(str::to_owned),
+                        parse_mesh_map_request(query)?,
+                    ));
+                }
                 if operation == "set-texture" {
                     return Ok(Self::SetTexture(
                         id.map(str::to_owned),
@@ -3000,6 +3051,29 @@ fn decode_form_query_field(field: &str, context: &str) -> ApiResult<String> {
         .map_err(|_| ApiError::invalid(format!("Expected UTF-8 {context} query parameters")))
 }
 
+struct MeshMapRequest {
+    revision: u64,
+    material: String,
+    tile: u32,
+    map: liris::SculptMeshMap,
+}
+
+fn parse_mesh_map_request(query: Option<&str>) -> ApiResult<MeshMapRequest> {
+    let (revision, fields) = revision_query_fields(query, "Mesh map")?;
+    let slot = crate::sculpt_cli::MeshMapSlot::parse(
+        fields
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    )
+    .map_err(ApiError::invalid)?;
+    Ok(MeshMapRequest {
+        revision,
+        material: slot.material.to_owned(),
+        tile: slot.tile,
+        map: slot.map,
+    })
+}
+
 fn parse_texture_query(query: Option<&str>, kind: TextureQueryKind) -> ApiResult<TextureUpload> {
     let required = || {
         ApiError::invalid(match kind {
@@ -3483,6 +3557,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             JPEG_IMPORT_MAX_BYTES,
             "Choose a valid JPEG upload within the input byte limit",
         ),
+        Post::SetMeshMap(..) => (
+            PNG,
+            liris::SCULPT_MESH_MAP_MAX_BYTES,
+            "Choose a valid mesh map PNG within the input byte limit",
+        ),
         Post::ImportRaster(RasterInput::Png)
         | Post::PlaceRaster(RasterInput::Png, ..)
         | Post::SetTexture(..) => (
@@ -3584,6 +3663,18 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return Ok(response(StatusCode::OK, media, bytes));
             }
             let (project, endpoint) = project_route(path);
+            if endpoint == "mesh-map.png" {
+                let request = parse_mesh_map_request(parts.uri.query())?;
+                let slot = timeout(
+                    TEXTURE_READ_WAIT,
+                    Arc::clone(&studio.mesh_reads).acquire_owned(),
+                )
+                .await
+                .map_err(|_| ApiError::unavailable("Studio is serving another mesh. Try again."))?
+                .map_err(ApiError::unavailable)?;
+                let project = project.map(str::to_owned);
+                return blocking(move || studio.mesh_map(project.as_deref(), request, slot)).await;
+            }
             if matches!(endpoint, "texture-mask.png" | "texture-channel.png") {
                 let kind = if endpoint == "texture-mask.png" {
                     TextureQueryKind::Mask

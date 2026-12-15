@@ -8945,3 +8945,66 @@ fn studio_sculpt_bake_matches_cli_with_escaped_material_and_revision_guard() {
         .assert_status(400);
     assert_eq!(studio.get("/state").json()["revision"], 0);
 }
+
+#[test]
+fn studio_sculpt_mesh_map_upload_and_revisioned_get_match_cli() {
+    let workspace = Workspace::new();
+    let obj = std::str::from_utf8(support::TRIANGLE_OBJ)
+        .unwrap()
+        .replace("usemtl Stone", "usemtl Stone + Tile&Co");
+    fs::write(workspace.0.join("mesh.obj"), obj).unwrap();
+    let created = workspace
+        .liris()
+        .args(["sculpt", "import", "main.json", "mesh.obj"])
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+    let studio = workspace.serve(&["main.json"]);
+    let target = "material=Stone+%2B+Tile%26Co&tile=1001&map=normal";
+    let baked = studio.get(&format!("/sculpt-bake.png?revision=0&size=16&{target}"));
+    baked.assert_status(200);
+    let upload = |query: &str, body: &[u8]| {
+        studio.raw(&format!("POST /set-mesh-map?{query} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: image/png\r\nContent-Length: {1}\r\n\r\n",
+        studio.authority,body.len()),body)
+    };
+    upload(&format!("revision=1&{target}"), &baked.body).assert_status(409);
+    upload(&format!("revision=0&{target}"), b"invalid PNG").assert_status(422);
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+    let saved = upload(&format!("revision=0&{target}"), &baked.body);
+    saved.assert_status(200);
+    assert_eq!(saved.json()["revision"], 1);
+    let response = studio.get(&format!("/mesh-map.png?revision=1&{target}"));
+    response.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args([
+            "sculpt",
+            "export-mesh-map",
+            "main.json",
+            "-",
+            "--material",
+            "Stone + Tile&Co",
+            "--tile",
+            "1001",
+            "--map",
+            "normal",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(response.body, cli.stdout);
+    studio
+        .get(&format!("/mesh-map.png?revision=0&{target}"))
+        .assert_status(409);
+    studio
+        .get(&format!(
+            "/mesh-map.png?revision=1&{target}&map=ambient-occlusion"
+        ))
+        .assert_status(400);
+}

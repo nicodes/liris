@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::super::{
-    Document, EvaluatedMesh, Point, Uv,
+    Document, EvaluatedMesh, Point, SculptMeshMap, Uv,
     texture::{Channel, Texture},
 };
 use super::{View, material::Lighting};
@@ -10,6 +10,7 @@ use crate::raster::decode_texture_png;
 #[derive(Default)]
 pub(super) struct Sampler {
     images: Vec<Image>,
+    maps: Vec<MapImage>,
     slots: Vec<Vec<Slot>>,
     pub(super) lighting: Option<Box<Lighting>>,
 }
@@ -18,8 +19,22 @@ struct Slot {
     tile: u32,
     color: Option<usize>,
     planes: [Option<Vec<u16>>; 2],
+    maps: [Option<usize>; 2],
     width: usize,
     height: usize,
+}
+
+struct MapImage {
+    values: Vec<u16>,
+    width: usize,
+    height: usize,
+}
+
+pub(super) struct MaterialSample {
+    pub(super) color: Point,
+    pub(super) scalars: [f64; 2],
+    pub(super) normal: Option<Point>,
+    pub(super) ao: f64,
 }
 
 pub(in crate::sculpt) struct Image {
@@ -38,7 +53,7 @@ impl Sampler {
         let Some(sculpt) = document.sculpt.as_ref() else {
             return Ok(sampler);
         };
-        if sculpt.textures.is_empty() {
+        if sculpt.textures.is_empty() && (view != View::Material || sculpt.mesh_maps.is_empty()) {
             return Ok(sampler);
         }
         sampler.slots.resize_with(mesh.materials.len(), Vec::new);
@@ -80,9 +95,49 @@ impl Sampler {
                     tile: texture.tile,
                     color,
                     planes,
+                    maps: [None; 2],
                     width: texture.width as usize,
                     height: texture.height as usize,
                 });
+            }
+        }
+        if view == View::Material {
+            let mut maps = HashMap::new();
+            for map in &sculpt.mesh_maps {
+                let material = mesh
+                    .materials
+                    .iter()
+                    .position(|name| name == &map.material)
+                    .ok_or("Sculpt mesh map refers to an unknown material")?;
+                let key = (map.map, map.asset.as_str(), map.low_asset.as_deref());
+                let index = if let Some(&index) = maps.get(&key) {
+                    index
+                } else {
+                    let index = sampler.maps.len();
+                    sampler.maps.push(MapImage {
+                        values: map.samples(&document.assets)?,
+                        width: map.width as usize,
+                        height: map.height as usize,
+                    });
+                    maps.insert(key, index);
+                    index
+                };
+                let slots = &mut sampler.slots[material];
+                let slot = if let Some(index) = slots.iter().position(|slot| slot.tile == map.tile)
+                {
+                    &mut slots[index]
+                } else {
+                    slots.push(Slot {
+                        tile: map.tile,
+                        color: None,
+                        planes: [None, None],
+                        maps: [None; 2],
+                        width: 1,
+                        height: 1,
+                    });
+                    slots.last_mut().expect("new mesh map slot")
+                };
+                slot.maps[usize::from(map.map == SculptMeshMap::AmbientOcclusion)] = Some(index);
             }
         }
         for slots in &mut sampler.slots {
@@ -116,13 +171,27 @@ impl Sampler {
             })
     }
 
-    pub(super) fn material(&self, material: usize, uv: Uv, fallback: Point) -> (Point, [f64; 2]) {
-        self.slot_uv(material, uv)
-            .map_or((fallback, Slot::DEFAULT), |(slot, uv)| {
-                let table = &self.lighting.as_ref().expect("material lighting").linear;
-                let color = self.sample_color(slot, uv, fallback, |value| table[value as usize]);
-                (color, slot.scalars(uv))
-            })
+    pub(super) fn has_normal_map(&self, material: usize) -> bool {
+        self.slots
+            .get(material)
+            .is_some_and(|slots| slots.iter().any(|slot| slot.maps[0].is_some()))
+    }
+
+    pub(super) fn material(&self, material: usize, uv: Uv, fallback: Point) -> MaterialSample {
+        let mut result = MaterialSample {
+            color: fallback,
+            scalars: Slot::DEFAULT,
+            normal: None,
+            ao: 1.0,
+        };
+        if let Some((slot, uv)) = self.slot_uv(material, uv) {
+            let table = &self.lighting.as_ref().expect("material lighting").linear;
+            result.color = self.sample_color(slot, uv, fallback, |value| table[value as usize]);
+            result.scalars = slot.scalars(uv);
+            result.normal = slot.maps[0].map(|index| self.maps[index].normal(uv));
+            result.ao = slot.maps[1].map_or(1.0, |index| self.maps[index].occlusion(uv));
+        }
+        result
     }
 
     pub(super) fn scalar(&self, material: usize, uv: Uv, view: View) -> f64 {
@@ -143,6 +212,37 @@ impl Sampler {
         };
         let [r, g, b, a] = self.images[index].bilinear_with(u, v, transfer);
         std::array::from_fn(|axis| [r, g, b][axis] + fallback[axis] * (1.0 - a))
+    }
+}
+
+impl MapImage {
+    fn normal(&self, uv: Uv) -> Point {
+        let (indices, weights) = footprint(self.width, self.height, uv);
+        std::array::from_fn(|channel| {
+            let value: f64 = indices
+                .into_iter()
+                .zip(weights)
+                .map(|(i, w)| f64::from(self.values[i * 3 + channel]) * w)
+                .sum();
+            // Preserve neutral tangent components in both supported input depths.
+            if (value - 32768.0).abs() <= 1e-8 || (value - 32896.0).abs() <= 1e-8 {
+                0.0
+            } else {
+                value * (2.0 / 65535.0) - 1.0
+            }
+        })
+    }
+
+    fn occlusion(&self, uv: Uv) -> f64 {
+        let (indices, weights) = footprint(self.width, self.height, uv);
+        let anchor = f64::from(self.values[indices[0]]);
+        let delta: f64 = indices
+            .into_iter()
+            .zip(weights)
+            .skip(1)
+            .map(|(index, weight)| (f64::from(self.values[index]) - anchor) * weight)
+            .sum();
+        ((anchor + delta) / 65535.0).clamp(0.0, 1.0)
     }
 }
 
@@ -247,6 +347,7 @@ mod tests {
             tile: 1001,
             color: None,
             planes: [Some(vec![0, u16::MAX, u16::MAX, 0]), None],
+            maps: [None; 2],
             width: 2,
             height: 2,
         };

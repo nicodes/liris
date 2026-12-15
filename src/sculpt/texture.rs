@@ -91,7 +91,7 @@ impl TexturePlacement {
     }
 }
 
-fn validate_slot_name(material: &str, tile: u32) -> Result<(), String> {
+pub(super) fn validate_slot_name(material: &str, tile: u32) -> Result<(), String> {
     if !is_valid_sculpt_material_name(material) {
         return Err("invalid Sculpt material name".into());
     }
@@ -109,20 +109,27 @@ impl Sculpt {
     }
 
     pub(crate) fn texture_assets(&self) -> impl Iterator<Item = (&str, u32, u32)> {
-        self.textures.iter().flat_map(|texture| {
-            std::iter::once(texture.asset.as_str())
-                .chain(
-                    texture
-                        .layers
-                        .iter()
-                        .flatten()
-                        .flat_map(layers::Layer::assets),
-                )
-                .map(|asset| (asset, texture.width, texture.height))
-        })
+        self.textures
+            .iter()
+            .flat_map(|texture| {
+                std::iter::once(texture.asset.as_str())
+                    .chain(
+                        texture
+                            .layers
+                            .iter()
+                            .flatten()
+                            .flat_map(layers::Layer::assets),
+                    )
+                    .map(|asset| (asset, texture.width, texture.height))
+            })
+            .chain(
+                self.mesh_maps
+                    .iter()
+                    .flat_map(super::mesh_map::MeshMap::references),
+            )
     }
 
-    fn require_slot(&self, material: &str, tile: u32) -> Result<(), String> {
+    pub(super) fn require_slot(&self, material: &str, tile: u32) -> Result<(), String> {
         validate_slot_name(material, tile)?;
         let index = self
             .summary
@@ -149,7 +156,8 @@ impl Sculpt {
             ));
         }
         let mut slots = HashSet::new();
-        let mut pixels = 0;
+        self.validate_mesh_maps()?;
+        let mut pixels = self.mesh_map_pixels();
         for texture in &self.textures {
             self.require_slot(&texture.material, texture.tile)?;
             validate_texture_dimensions(texture.width, texture.height)?;
@@ -240,7 +248,7 @@ impl Document {
         self.refresh_texture_assets()
     }
 
-    fn refresh_texture_assets(&mut self) -> Result<(), String> {
+    pub(super) fn refresh_texture_assets(&mut self) -> Result<(), String> {
         self.assets = self
             .assets
             .referenced_by(&self.layers, self.sculpt.as_ref())?;
@@ -270,7 +278,9 @@ impl Document {
                 "Sculpt supports at most {SCULPT_TEXTURE_MAX_COUNT} textures"
             ));
         }
-        if pixels + sculpt.textures.iter().map(Texture::pixel_cost).sum::<u64>()
+        if pixels
+            + sculpt.mesh_map_pixels()
+            + sculpt.textures.iter().map(Texture::pixel_cost).sum::<u64>()
             > SCULPT_TEXTURE_MAX_PIXELS
         {
             return Err(format!(

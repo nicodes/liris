@@ -326,14 +326,23 @@ fn unit_sample(value: f64) -> u16 {
 
 struct FaceFrame {
     normal: Point,
+    tangents: TangentFrame,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TangentFrame {
     tangent: Point,
     bitangent: Point,
 }
 
-impl FaceFrame {
-    fn new(points: [Point; 3], uv: [Uv; 3]) -> Self {
+impl TangentFrame {
+    pub(super) fn new(points: [Point; 3], uv: [Uv; 3]) -> Option<Self> {
         let [a, b, c] = uv;
-        let det_sign = orient(a, b, c).signum();
+        let determinant = orient(a, b, c);
+        if determinant == 0.0 {
+            return None;
+        }
+        let det_sign = determinant.signum();
         let d1 = sub(points[1], points[0]);
         let d2 = sub(points[2], points[0]);
         let tangent = sub(
@@ -344,10 +353,45 @@ impl FaceFrame {
             scale(d2, (b[0] - a[0]) * det_sign),
             scale(d1, (c[0] - a[0]) * det_sign),
         );
+        Some(Self {
+            tangent: normalize(tangent)?,
+            bitangent: normalize(bitangent)?,
+        })
+    }
+
+    fn basis(&self, normal: Point) -> Option<(Point, Point)> {
+        let tangent = normalize(sub(self.tangent, scale(normal, dot(normal, self.tangent))))?;
+        let cross = cross(normal, tangent);
+        let bitangent = if dot(cross, self.bitangent) < 0.0 {
+            scale(cross, -1.0)
+        } else {
+            cross
+        };
+        Some((tangent, bitangent))
+    }
+
+    pub(super) fn perturb(&self, normal: Point, [x, y, z]: Point) -> Point {
+        if (x == 0.0 && y == 0.0 && z >= 0.0) || normal == [0.0; 3] {
+            return normal;
+        }
+        let Some((tangent, bitangent)) = self.basis(normal) else {
+            return normal;
+        };
+        normalize(std::array::from_fn(|i| {
+            tangent[i] * x + bitangent[i] * y + normal[i] * z
+        }))
+        .unwrap_or(normal)
+    }
+}
+
+impl FaceFrame {
+    fn new(points: [Point; 3], uv: [Uv; 3]) -> Self {
         Self {
             normal: face_normal(points),
-            tangent: normalize(tangent).unwrap_or([0.0; 3]),
-            bitangent: normalize(bitangent).unwrap_or([0.0; 3]),
+            tangents: TangentFrame::new(points, uv).unwrap_or(TangentFrame {
+                tangent: [0.0; 3],
+                bitangent: [0.0; 3],
+            }),
         }
     }
 
@@ -357,14 +401,10 @@ impl FaceFrame {
         } else {
             self.normal
         };
-        let tangent = normalize(sub(self.tangent, scale(normal, dot(normal, self.tangent))))
-            .unwrap_or_else(|| hemisphere_basis(normal).0);
-        let cross = cross(normal, tangent);
-        let bitangent = if dot(cross, self.bitangent) < 0.0 {
-            scale(cross, -1.0)
-        } else {
-            cross
-        };
+        let (tangent, bitangent) = self
+            .tangents
+            .basis(normal)
+            .unwrap_or_else(|| hemisphere_basis(normal));
         [dot(face, tangent), dot(face, bitangent), dot(face, normal)]
     }
 }

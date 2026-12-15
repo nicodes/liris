@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use super::{Config, Sampler, View};
-use crate::sculpt::{Point, dot, normalize};
+use crate::sculpt::{Point, bake::TangentFrame, dot, normalize};
 
 const BAND_HEIGHT: u32 = 32;
 const MAX_BAND_REFERENCES: usize = 2_000_000;
@@ -84,6 +84,7 @@ pub(super) struct Triangle {
     edge_scale: [f64; 3],
     color: Point,
     material: usize,
+    pub(super) tangents: Option<TangentFrame>,
 }
 
 impl Triangle {
@@ -109,6 +110,7 @@ impl Triangle {
             edge_scale,
             color,
             material,
+            tangents: None,
         })
     }
 }
@@ -170,13 +172,20 @@ impl RasterPrimitive for Triangle {
             let rgb = match view {
                 View::Roughness | View::Metallic => [textures.scalar(self.material, uv, view); 3],
                 View::Material => {
-                    let (base, scalars) = textures.material(self.material, uv, self.color);
+                    let material = textures.material(self.material, uv, self.color);
                     let normal = interpolated_normal(self.vertices, weights, self.facing);
+                    let normal = if let Some((frame, mapped)) =
+                        self.tangents.as_ref().zip(material.normal)
+                    {
+                        frame.perturb(normal, mapped)
+                    } else {
+                        normal
+                    };
                     textures
                         .lighting
                         .as_ref()
                         .expect("material lighting")
-                        .shade(point, normal, base, scalars)
+                        .shade(point, normal, material.color, material.scalars, material.ao)
                 }
                 _ => {
                     let base = textures.color(self.material, uv, self.color);

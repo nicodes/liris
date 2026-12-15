@@ -15836,3 +15836,97 @@ fn sculpt_bake_exports_linear_sixteen_bit_maps_without_editing() {
     assert!(!workspace.0.join("bad.png").exists());
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
 }
+
+#[test]
+fn sculpt_mesh_maps_assign_baked_data_with_revisioned_undo() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "mesh.obj"]);
+    let flags = [
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--map",
+        "ambient-occlusion",
+    ];
+    let command = |verb, head: &[&str], tail: &[&str]| {
+        let mut args = vec![verb, PROJECT];
+        args.extend_from_slice(head);
+        args.extend(flags);
+        args.extend_from_slice(tail);
+        sculpt(&args)
+    };
+    command("bake", &["baked.png"], &["--size", "16"]);
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "set-mesh-map",
+            PROJECT,
+            "baked.png",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--map",
+            "world-normal",
+        ],
+    );
+    command("set-mesh-map", &["baked.png"], &["--if-revision", "0"]);
+    let assigned = sculpt(&["inspect", PROJECT]);
+    assert_eq!(
+        assigned["sculpt"]["mesh_maps"][0]["map"],
+        "ambient-occlusion"
+    );
+    assert_eq!(assigned["sculpt"]["mesh_maps"][0]["width"], 16);
+    command("export-mesh-map", &["saved.PNG"], &["--if-revision", "1"]);
+    let png = fs::read(workspace.0.join("saved.PNG")).unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(&png))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(frame.color_type, png::ColorType::Grayscale);
+    assert_eq!(frame.bit_depth, png::BitDepth::Sixteen);
+    assert!(pixels.iter().all(|byte| *byte == 255));
+    for args in [
+        vec![
+            "export-mesh-map",
+            PROJECT,
+            "saved.PNG",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--map",
+            "ambient-occlusion",
+        ],
+        vec![
+            "remove-mesh-map",
+            PROJECT,
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--map",
+            "ambient-occlusion",
+            "--if-revision",
+            "0",
+        ],
+    ] {
+        workspace.workspace_fails("sculpt", &args);
+    }
+    command("remove-mesh-map", &[], &["--if-revision", "1"]);
+    assert!(
+        sculpt(&["inspect", PROJECT])["sculpt"]
+            .get("mesh_maps")
+            .is_none()
+    );
+    sculpt(&["undo", PROJECT]);
+    assert_eq!(
+        sculpt(&["inspect", PROJECT])["sculpt"]["mesh_maps"],
+        assigned["sculpt"]["mesh_maps"]
+    );
+    assert_eq!(fs::read(workspace.0.join("saved.PNG")).unwrap(), png);
+}

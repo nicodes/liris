@@ -90,13 +90,15 @@ impl Lighting {
         normal: Point,
         base: Point,
         [roughness, metallic]: [f64; 2],
+        occlusion: f64,
     ) -> Point {
         let view = self.view_direction(point);
         let nv = dot(normal, view).clamp(1e-6, 1.0);
         let alpha_squared = roughness.clamp(0.11, 1.0).powi(4);
         let dielectric = 1.0 - metallic;
         let f0 = base.map(|base| 0.04 * dielectric + base * metallic);
-        let mut radiance = base.map(|base| (0.16 * dielectric + 0.08 * metallic) * base + 0.006);
+        let mut radiance =
+            base.map(|base| ((0.16 * dielectric + 0.08 * metallic) * base + 0.006) * occlusion);
         let view_mask = (nv * nv * (1.0 - alpha_squared) + alpha_squared).sqrt();
         for light in &self.lights {
             let nl = dot(normal, light.direction).clamp(0.0, 1.0);

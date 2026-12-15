@@ -359,6 +359,7 @@ function mount() {
     <input id="open-wav-file" type="file" accept=".wav,.aif,.aiff,.aifc,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff" hidden>
     <input id="place-wav-file" type="file" accept=".wav,.aif,.aiff,.aifc,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff" hidden>
     <input id="sculpt-texture-file" type="file" accept=".png,image/png" hidden>
+    <input id="sculpt-mesh-map-file" type="file" accept=".png,image/png" hidden>
     <input id="open-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="place-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="open-pptx-file" type="file" accept=".pptx,${slidesPptxType}" hidden>
@@ -671,6 +672,7 @@ function mount() {
   $('#place-obj-file').addEventListener('change', event => importSculptMesh(event, true))
   setupSculptViewport()
   setupSculptBake()
+  setupSculptMeshMaps()
   setupCanvasFrames()
   setupSculptPng()
   let paperWidth
@@ -14659,16 +14661,16 @@ function sculptTextureSlot() {
 
 function sculptTextureInspector() {
   if (!doc.sculpt) return '<div class="block"><p class="muted">Open or place an OBJ or GLB to add material textures.</p></div>'
-  const {materials, tiles, tile, texture} = sculptTextureSlot()
+  const {materials, tiles, tile, material, texture} = sculptTextureSlot()
   const url = pngAssetPath(texture?.asset)
   const channels=sculptSavedChannels(texture?[texture]:[])
   const blocked = busy || sculptTextureBusy
   return `<section class="block sculpt-texture-inspector" aria-label="Material texture">
     <label for="sculpt-texture-material">Material</label>
-    <select id="sculpt-texture-material">${materials.map((name, index) =>
+    <select id="sculpt-texture-material" ${sculptMeshMapRequest?'disabled':''}>${materials.map((name, index) =>
       `<option value="${index}" ${index === sculptMaterial ? 'selected' : ''}>${escape(name)}</option>`).join('')}</select>
     <label for="sculpt-texture-tile">UV tile</label>
-    <select id="sculpt-texture-tile" ${tiles.length ? '' : 'disabled'}>${tiles.length ? tiles.map(id =>
+    <select id="sculpt-texture-tile" ${tiles.length && !sculptMeshMapRequest ? '' : 'disabled'}>${tiles.length ? tiles.map(id =>
       `<option value="${id}" ${id === tile ? 'selected' : ''}>${id}${sculptTextures().some(t => t.material === materials[sculptMaterial] && t.tile === id) ? ' · PNG' : ''}</option>`).join('') : '<option>No occupied tiles</option>'}</select>
     ${tiles.length ? `<div class="sculpt-texture-preview">
       ${url ? `<img src="${url}" alt="Texture thumbnail for tile ${tile}"><strong>${texture.width} × ${texture.height} px</strong>`
@@ -14687,12 +14689,185 @@ function sculptTextureInspector() {
     <p class="muted">${channels.length>1?'Remove roughness and metallic maps, then flatten before replacing the color PNG.':
       texture?.layers?.length?'Flatten this texture before replacing the color PNG.':'Color textures appear in Shaded and Color.'}</p>
     <button type="button" id="sculpt-bake-open" data-action="sculpt-bake" aria-haspopup="dialog" ${!Number.isInteger(tile)||blocked?'disabled':''}>Bake maps…</button>
+    ${sculptMeshMapControls(material,tile,blocked)}
     <p id="sculpt-texture-note" role="status" class="muted"${sculptTextureNote ? '' : ' hidden'}>${escape(sculptTextureNote)}</p>
   </section>`
 }
 
 let textureEditor
 const sculptTextureDimensions = {side: 4096, pixels: 16_777_216, slots: 16}
+
+const sculptMeshMapKinds={'normal':'Tangent-space normal','ambient-occlusion':'Ambient occlusion'}
+let sculptMeshMapKind='normal', sculptMeshMapFileTarget, sculptMeshMapRequest, sculptMeshMapStatus=''
+
+function sculptMeshMaps() {
+  return doc?.sculpt?.mesh_maps ?? []
+}
+
+function sculptAssignedMap(material,tile,map) {
+  return sculptMeshMaps().find(item=>item.material===material && item.tile===tile && item.map===map)
+}
+
+function sculptMeshMapControls(material,tile,blocked) {
+  if (!Number.isInteger(tile)) return ''
+  const maps=sculptMeshMaps().filter(item=>item.material===material && item.tile===tile)
+  const assigned=maps.find(item=>item.map===sculptMeshMapKind)
+  const disabled=Boolean(blocked || sculptMeshMapRequest)
+  return `<section class="sculpt-mesh-maps" aria-labelledby="sculpt-mesh-map-heading">
+    <h4 id="sculpt-mesh-map-heading">Mesh maps</h4>
+    ${maps.length?`<ul id="sculpt-mesh-map-list" aria-label="Assigned maps">${maps.map(item=>`<li><span>${sculptMeshMapKinds[item.map]}</span><small>${item.width} × ${item.height} px</small></li>`).join('')}</ul>`:
+      '<p class="muted">No maps assigned to this tile.</p>'}
+    <label class="sculpt-layer-field">Map kind<select id="sculpt-mesh-map-kind" ${disabled?'disabled':''}>
+      ${Object.entries(sculptMeshMapKinds).map(([value,label])=>`<option value="${value}" ${value===sculptMeshMapKind?'selected':''}>${label}</option>`).join('')}
+    </select></label>
+    <div class="sculpt-layer-actions">
+      <button type="button" id="sculpt-mesh-map-set" data-action="sculpt-mesh-map-set" ${disabled?'disabled':''}>${assigned?'Replace PNG…':'Assign PNG…'}</button>
+      <button type="button" id="sculpt-mesh-map-download" data-action="sculpt-mesh-map-download" ${disabled||!assigned?'disabled':''}>Download</button>
+      <button type="button" id="sculpt-mesh-map-remove" data-action="sculpt-mesh-map-remove" ${disabled||!assigned?'disabled':''}>Remove</button>
+    </div>
+    <p class="muted">Normal and AO maps affect Material lighting. They stay out of GLB exports.</p>
+    ${maps.length?`<button type="button" id="sculpt-mesh-map-material-view" data-action="sculpt-mesh-map-view">View material</button>`:''}
+    <p id="sculpt-mesh-map-status" role="status" ${sculptMeshMapStatus?'':'hidden'}>${escape(sculptMeshMapStatus)}</p>
+  </section>`
+}
+
+function sculptMeshMapQuery({material,tile,map,revision}) {
+  return new URLSearchParams({material,tile,map,revision})
+}
+
+function sculptMeshMapTarget() {
+  const {material,tile}=sculptTextureSlot()
+  return {material,tile,map:sculptMeshMapKind,revision:doc.revision,mesh:doc.sculpt?.asset}
+}
+
+function sculptMeshMapMatches(target) {
+  const slot=sculptTextureSlot()
+  return mode==='sculpt' && slot.material===target.material && slot.tile===target.tile && doc.sculpt?.asset===target.mesh
+}
+
+async function uploadSculptMeshMap(blob,target,signal) {
+  const response=await fetch(projectPrefix+'/set-mesh-map?'+sculptMeshMapQuery(target),
+    {method:'POST',headers:{'Content-Type':'image/png'},body:blob,signal})
+  if (response.status===409) throw Error('The project changed. Review the current maps and try again.')
+  return jsonReply(response)
+}
+
+async function editSculptMeshMap(action,target=sculptMeshMapTarget(),file) {
+  if (busy || sculptMeshMapRequest || !Number.isInteger(target.tile) || !target.mesh || !sculptMeshMapMatches(target)) return
+  const assigned=sculptAssignedMap(target.material,target.tile,target.map)
+  if (action!=='set' && !assigned) return
+  if (action==='remove' && !window.confirm('Remove this mesh map? Undo can restore it.')) return
+  if (target.revision!==doc.revision) {
+    sculptMeshMapStatus='The project changed while choosing the file. Review the slot and choose the PNG again.'
+    panels()
+    return
+  }
+  const controller=new AbortController()
+  sculptMeshMapRequest=controller
+  sculptMeshMapStatus=action==='download'?'Preparing map PNG…':'Saving mesh map…'
+  panels()
+  try {
+    if (action==='download') {
+      const current=()=>sculptMeshMapRequest===controller && !controller.signal.aborted && sculptMeshMapMatches(target) &&
+        sculptMeshMapKind===target.map
+      const response=await fetchSculptRender(projectPrefix+'/mesh-map.png?'+sculptMeshMapQuery(target),
+        controller.signal,()=>current() && doc.revision===target.revision)
+      if (response.status===409) throw Error('The project changed. Download again from the latest map.')
+      if (!response.ok) await jsonReply(response)
+      const blob=await response.blob()
+      if (!current()) return
+      const latest=await readState(stateTag)
+      if (!current()) return
+      if (latest && latest.next.revision>doc.revision) acceptState(latest)
+      if (latest && latest.next.revision!==target.revision || doc.revision!==target.revision)
+        throw Error('The project changed. Download again from the latest map.')
+      if (!blob.size || blob.type.split(';')[0]!=='image/png') throw Error('Studio did not return a map PNG.')
+      const disposition=response.headers.get('Content-Disposition') ?? ''
+      const filename=/filename="([a-z0-9][a-z0-9._-]*[.]png)"/i.exec(disposition)?.[1]
+      saveDownload(blob,filename || `${target.map}-${target.tile}.png`)
+      sculptMeshMapStatus='Download started.'
+    } else if (action==='set') {
+      busy=true
+      try {
+        await uploadSculptMeshMap(file,target,controller.signal)
+        sculptMeshMapStatus=`Mesh map saved on tile ${target.tile}.`
+      } finally {
+        try {await reloadState()}
+        finally {busy=false}
+      }
+    } else {
+      const {material,tile,map}=target
+      if (await apply([{op:'remove_mesh_map',material,tile,map}],target.revision,error=>{sculptMeshMapStatus=error}))
+        sculptMeshMapStatus='Mesh map removed.'
+    }
+  } catch(error) {
+    if (!controller.signal.aborted) sculptMeshMapStatus=error.message || 'The mesh map could not be saved.'
+  } finally {
+    if (sculptMeshMapRequest===controller) sculptMeshMapRequest=undefined
+    if (controller.signal.aborted && sculptMeshMapStatus==='Preparing map PNG…') sculptMeshMapStatus=''
+    if (mode==='sculpt') panels()
+  }
+}
+
+function selectSculptMaterialView() {
+  sculptView='material'
+  syncSculptStage()
+}
+
+function setupSculptMeshMaps() {
+  const input=$('#sculpt-mesh-map-file')
+  input.addEventListener('change',event=>{
+    const file=event.target.files[0], target=sculptMeshMapFileTarget
+    event.target.value=''
+    sculptMeshMapFileTarget=undefined
+    if (!file || !target || mode!=='sculpt') return
+    if (!/\.png$/i.test(file.name) || !file.size || file.size>8*1024*1024) {
+      sculptMeshMapStatus='Choose a nonempty linear PNG file of at most 8 MiB.'
+      panels()
+      return
+    }
+    if (!sculptMeshMapMatches(target) || target.map!==sculptMeshMapKind) {
+      sculptMeshMapStatus='The selected map slot changed. Choose the PNG again.'
+      panels()
+      return
+    }
+    editSculptMeshMap('set',target,file)
+  })
+}
+
+async function attachSculptBake() {
+  const session=sculptBake, map=session?.map
+  if (!session?.blob || !Object.hasOwn(sculptMeshMapKinds,map) || session.request || busy ||
+      session.revision!==doc.revision || sculptDraft || !sculptBakeMatches(session)) return
+  const controller=new AbortController()
+  session.request=controller
+  session.applying=true
+  session.message='Applying map to material…'
+  busy=true
+  syncSculptBake()
+  try {
+    await uploadSculptMeshMap(session.blob,{...session,map},controller.signal)
+    await reloadState()
+    if (sculptBake!==session) return
+    clearSculptBakeResult(session)
+    session.applied=true
+    session.message=`${sculptMeshMapKinds[map]} map saved on tile ${session.tile}.`
+    sculptMeshMapKind=map
+    sculptMeshMapStatus='Mesh map saved.'
+  } catch(error) {
+    if (sculptBake!==session) return
+    session.message=error.message || 'Could not apply the baked map.'
+    try {await reloadState()} catch {}
+  } finally {
+    busy=false
+    if (sculptBake===session) {
+      session.applying=false
+      session.request=undefined
+      syncSculptBake()
+    }
+    if (mode==='sculpt') panels()
+  }
+}
 
 const sculptBakeNames={normal:'Tangent-space normal','world-normal':'World-space normal','ambient-occlusion':'Ambient occlusion'}
 let sculptBake
@@ -14702,7 +14877,7 @@ function sculptBakeDialog() {
     <h2 id="sculpt-bake-heading">Bake mesh maps</h2>
     <div class="sculpt-bake-body">
       <p id="sculpt-bake-slot"></p>
-      <p class="muted">Render a 16-bit PNG from the saved mesh. Baking leaves the project and its textures unchanged.</p>
+      <p class="muted">Render a 16-bit PNG from the saved mesh. Preview and download leave the project unchanged.</p>
       <form id="sculpt-bake-form">
         <div class="sculpt-bake-settings">
           <label>Map<select id="sculpt-bake-map">${Object.entries(sculptBakeNames).map(([value,name])=>`<option value="${value}">${name}</option>`).join('')}</select></label>
@@ -14711,7 +14886,7 @@ function sculptBakeDialog() {
         <div id="sculpt-bake-ao" class="sculpt-bake-settings" hidden>
           <label>Rays per texel<input id="sculpt-bake-rays" type="number" min="1" max="128" step="1" value="64" required></label>
           <label>Ray distance<input id="sculpt-bake-distance" type="number" min="0" max="4" step="any" value="1" required></label>
-          <p class="muted">Distance is measured in longest sides of the mesh. At 1, rays reach one mesh length.</p>
+          <p class="muted">A distance of 1 covers the longest side of the mesh bounds.</p>
           <p id="sculpt-bake-budget" class="muted" hidden>Dense UV coverage may exceed the ray limit. If baking fails, reduce the size or ray count.</p>
         </div>
       </form>
@@ -14720,12 +14895,15 @@ function sculptBakeDialog() {
         <figcaption id="sculpt-bake-dimensions"></figcaption>
       </figure>
     </div>
+    <p id="sculpt-bake-apply-hint" class="muted" hidden></p>
     <p id="sculpt-bake-status" role="status" hidden></p>
     <footer class="sculpt-bake-footer">
       <button type="button" id="sculpt-bake-close">Close</button>
       <button type="button" id="sculpt-bake-cancel" hidden>Cancel bake</button>
       <button type="submit" form="sculpt-bake-form" id="sculpt-bake-preview" class="cta">Bake preview</button>
       <button type="button" id="sculpt-bake-download" class="cta" disabled>Download PNG</button>
+      <button type="button" id="sculpt-bake-apply" hidden>Apply to material</button>
+      <button type="button" id="sculpt-bake-material-view" class="cta" hidden>View material</button>
     </footer>
   </dialog>`
 }
@@ -14764,7 +14942,7 @@ function syncSculptBake() {
   const session=sculptBake
   if (!session) return
   const same=sculptBakeMatches(session), draft=Boolean(sculptDraft)
-  if ((session.revision!==undefined && session.revision!==doc.revision) || !same || draft) {
+  if (!session.applying && ((session.revision!==undefined && session.revision!==doc.revision) || !same || draft)) {
     if (session.revision!==undefined) {
       clearSculptBakeResult(session)
       session.message='The saved mesh or selection changed. Bake a new preview.'
@@ -14783,7 +14961,23 @@ function syncSculptBake() {
   status.hidden=!status.textContent
   $('#sculpt-bake-preview').disabled=!same || draft || Boolean(settings.error || session.request)
   $('#sculpt-bake-preview').classList.toggle('cta',!session.blob)
-  $('#sculpt-bake-cancel').hidden=!session.request
+  const canApply=session.blob && Object.hasOwn(sculptMeshMapKinds,session.map)
+  const replacement=canApply && sculptAssignedMap(session.material,session.tile,session.map)
+  $('#sculpt-bake-apply').textContent=replacement?'Replace material map':'Apply to material'
+  $('#sculpt-bake-apply').hidden=!canApply
+  $('#sculpt-bake-apply').disabled=!canApply || !same || draft || Boolean(session.request)
+  const applyHint=$('#sculpt-bake-apply-hint')
+  applyHint.textContent=session.map==='world-normal'?'World-space normals are for download. Use tangent-space normals to apply a normal map.':
+    replacement?'This replaces the assigned map for this tile. Undo restores the previous map.':
+      'Applies this PNG to the selected material and tile.'
+  applyHint.hidden=!session.blob
+  $('#sculpt-bake-material-view').hidden=!session.applied
+  $('#sculpt-bake-close').disabled=Boolean(session.applying)
+  for (const id of ['map','size','rays','distance']) {
+    const field=$('#sculpt-bake-'+id)
+    field.disabled=Boolean(session.applying) || (!ao && ['rays','distance'].includes(id))
+  }
+  $('#sculpt-bake-cancel').hidden=!session.request || Boolean(session.applying)
   $('#sculpt-bake-cancel').textContent=session.blob?'Cancel download':'Cancel bake'
   $('#sculpt-bake-download').disabled=!same || draft || !session.blob || Boolean(session.request)
   $('#sculpt-bake-image').hidden=!session.blob
@@ -14805,6 +14999,7 @@ async function previewSculptBake(event) {
   clearSculptBakeResult(session)
   const controller=new AbortController()
   session.request=controller
+  session.applied=false
   session.revision=doc.revision
   session.message='Baking the saved mesh…'
   syncSculptBake()
@@ -14833,6 +15028,7 @@ async function previewSculptBake(event) {
     session.filename=/filename="([a-z0-9][a-z0-9._-]*[.]png)"/i.exec(disposition)?.[1]
       || `${materialSlug}-${session.tile}-${settings.map}.png`
     session.blob=blob
+    session.map=settings.map
     image.alt=`${sculptBakeNames[settings.map]} preview`
     session.message=''
   } catch(error) {
@@ -14881,8 +15077,9 @@ function setupSculptBake() {
   const dialog=$('#sculpt-bake-dialog'), form=$('#sculpt-bake-form')
   form.addEventListener('submit',previewSculptBake)
   form.addEventListener('input',()=>{
-    if (!sculptBake) return
+    if (!sculptBake || sculptBake.applying) return
     clearSculptBakeResult(sculptBake)
+    sculptBake.applied=false
     sculptBake.message=''
     syncSculptBake()
   })
@@ -14894,7 +15091,10 @@ function setupSculptBake() {
     sculptBake.message='Canceled.'
     syncSculptBake()
   })
-  $('#sculpt-bake-close').addEventListener('click',()=>dialog.close())
+  $('#sculpt-bake-close').addEventListener('click',()=>{if(!sculptBake?.applying) dialog.close()})
+  dialog.addEventListener('cancel',event=>{if(sculptBake?.applying) event.preventDefault()})
+  $('#sculpt-bake-apply').addEventListener('click',attachSculptBake)
+  $('#sculpt-bake-material-view').addEventListener('click',()=>{dialog.close();selectSculptMaterialView()})
   $('#sculpt-bake-download').addEventListener('click',downloadSculptBake)
   dialog.addEventListener('close',()=>{
     if (sculptBake) clearSculptBakeResult(sculptBake)
@@ -15966,12 +16166,20 @@ function setupSculptTextureEditor() {
 }
 
 function sculptTextureChange(field) {
+  if (field.id==='sculpt-mesh-map-kind') {
+    if (Object.hasOwn(sculptMeshMapKinds,field.value)) sculptMeshMapKind=field.value
+    sculptMeshMapStatus=''
+    panels()
+    $('#sculpt-mesh-map-kind')?.focus({preventScroll:true})
+    return true
+  }
   if (field.id === 'sculpt-texture-material') {
     sculptMaterial = Number(field.value)
     sculptTile = undefined
   } else if (field.id === 'sculpt-texture-tile') sculptTile = Number(field.value)
   else return false
   sculptTextureNote = ''
+  sculptMeshMapStatus=''
   panels()
   return true
 }
@@ -16310,6 +16518,12 @@ async function sculptAction(action, value) {
   else if (action === 'sculpt-texture-remove') removeSculptTexture()
   else if (action === 'sculpt-texture-download') downloadSculptTexture()
   else if (action === 'sculpt-bake') openSculptBake()
+  else if (action === 'sculpt-mesh-map-set') {
+    sculptMeshMapFileTarget=sculptMeshMapTarget()
+    $('#sculpt-mesh-map-file').click()
+  } else if (action==='sculpt-mesh-map-download' || action==='sculpt-mesh-map-remove') {
+    editSculptMeshMap(action.slice('sculpt-mesh-map-'.length))
+  } else if (action==='sculpt-mesh-map-view') selectSculptMaterialView()
   else if (action === 'sculpt-view' && ['shaded', 'color', 'wire', 'uv'].includes(value)) {
     sculptView = value
     syncSculptStage()
@@ -19026,6 +19240,8 @@ function cliCommands(cli, filePath, shell) {
         const bake=sculptBakeSettings()
         const map=bake.error?'normal':bake.map
         return [
+          command('set-mesh-map','normal.png',...slot,'--map','normal','--if-revision',String(doc.revision)),
+          ...(sculptAssignedMap(material,tile,sculptMeshMapKind)?[command('export-mesh-map','mesh-map.png',...slot,'--map',sculptMeshMapKind,'--if-revision',String(doc.revision))]:[]),
           command('bake',map+'.png',...slot,'--map',map,'--size',String(bake.size ?? 128),
             ...(map==='ambient-occlusion'?['--rays',String(bake.rays),'--distance',String(bake.distance)]:[]),'--if-revision',String(doc.revision)),
           command('set-texture', 'source.png', ...slot, '--if-revision', String(doc.revision)),
