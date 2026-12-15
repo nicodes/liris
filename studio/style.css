@@ -2331,9 +2331,9 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .font-browser-face strong,.font-browser-face small{display:block;overflow-wrap:anywhere}
 .font-browser-face small,.font-browser-face-state{color:var(--muted);font-size:10px}
 #font-browser-results .font-browser-face[aria-pressed=true]{border-color:#9b80f2;background:#3c2f61;color:#fff}
-#font-browser-compare{--font-sample-height:98px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto auto var(--font-sample-height) auto auto auto auto;align-content:start;gap:8px}
+#font-browser-compare{--font-sample-height:98px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto auto var(--font-sample-height) auto auto auto auto auto;align-content:start;gap:8px}
 .font-browser-empty{font-size:12px;color:var(--muted);margin:0;padding:7px 1px}
-.font-browser-card{display:grid;grid-template-rows:subgrid;grid-row:span 7;align-content:start;gap:6px;min-width:0;padding:9px;background:#25242e;border:1px solid var(--line);border-radius:8px}
+.font-browser-card{display:grid;grid-template-rows:subgrid;grid-row:span 8;align-content:start;gap:6px;min-width:0;padding:9px;background:#25242e;border:1px solid var(--line);border-radius:8px}
 .font-browser-card h3{font-size:15px;color:var(--ink)}
 .font-browser-style,.font-browser-coverage{margin:0;font-size:11px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
 .font-browser-ink{display:grid;place-items:center;overflow:hidden;background:#faf9f6;color:#343039;border-radius:5px;padding:8px}
@@ -2363,6 +2363,25 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .font-browser-card>.font-browser-ink{grid-row:3}
 .font-browser-card>.font-browser-coverage{grid-row:4}
 .font-browser-card>.font-browser-glyphs{grid-row:5}
-.font-browser-card>details:not(.font-browser-glyphs){grid-row:6}
-.font-browser-card>button{grid-row:7}
+.font-browser-card>details:not(.font-browser-glyphs,.font-browser-axes){grid-row:6}
+.font-browser-card>.font-browser-axes{grid-row:7}
+.font-browser-card>button{grid-row:8}
 #font-browser-compare:not(:has(.font-browser-card)){grid-template-rows:auto}
+.font-browser-card:only-child{grid-column:1 / -1}
+
+
+#type-axes,.font-browser-axes{min-width:0;border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+#type-axes legend{padding-inline:4px;font-size:12px}
+#type-axes .font-axis-list,.font-browser-axes .font-axis-list{display:grid;gap:7px}
+.font-axis-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(70px,1fr);align-items:center;gap:7px}
+.font-axis-row label{display:flex;align-items:center;justify-content:space-between;gap:3px;min-width:0;overflow-wrap:anywhere}
+.font-axis-row input[type=number]{min-width:0;max-width:68px;width:55%;padding:4px;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:4px;font:inherit}
+.font-axis-row input[type=range]{width:100%;min-width:0;accent-color:#a892ff;margin:5px 0}
+.font-axis-row input[aria-invalid=true]{border-color:#ff988d}
+.font-axis-css{margin:5px 0;color:var(--muted);font:10px/1.35 var(--mono);overflow-wrap:anywhere}
+.font-browser-axes .font-axis-list{margin-top:5px}
+.font-browser-axes button,#type-axes-reset{font-size:11px}
+@media(max-width:540px){
+  .font-browser-axes .font-axis-row{grid-template-columns:minmax(0,1fr);gap:1px}
+  .font-browser-axes .font-axis-row input[type=number]{width:48%;max-width:55px}
+}

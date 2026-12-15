@@ -711,8 +711,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "preview-font" => (
             vec![argument("font", "font-file-or-stdin", true), argument("output", "svg-file-or-stdout", true)],
-            vec![option("sample", "sample-string", false)],
-            "FONT|- OUTPUT.svg|- [--sample TEXT]",
+            vec![option("sample", "sample-string", false), option("axes", "font-axis-overrides-json-object", false)],
+            "FONT|- OUTPUT.svg|- [--sample TEXT] [--axes JSON]",
             "typefaces/regular.ttf comparison.svg --sample 'Liris 123'".into(),
         ),
         "midi-info" => (
@@ -841,19 +841,19 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "add-text" => (
             vec![argument("id", "new-layer-id", true)],
             typography_cli::options(verb),
-            "ID --text TEXT (--font-file FONT_FILE|- | --font ID) --x N --y N [--size N] [--tracking N] [--leading N] [--align left|center|right] [--fill COLOR]",
+            "ID --text TEXT (--font-file FONT_FILE|- | --font ID) --x N --y N [--size N] [--tracking N] [--leading N] [--align left|center|right] [--fill COLOR] [--axes JSON]",
             "drawing.json heading --text 'Tide charts' --font-file captions.ttf --x 16 --y 24".into(),
         ),
         "text-on-path" => (
             vec![argument("id", "existing-path-layer-id", true)],
             typography_cli::options(verb),
-            "ID --text TEXT (--font-file FONT_FILE|- | --font ID) [--size PX] [--tracking N] [--align left|center|right] [--fill COLOR] [--start FRACTION] [--end FRACTION] [--offset PX]",
+            "ID --text TEXT (--font-file FONT_FILE|- | --font ID) [--size PX] [--tracking N] [--align left|center|right] [--fill COLOR] [--start FRACTION] [--end FRACTION] [--offset PX] [--axes JSON]",
             "drawing.json arc --text 'Tide charts' --font-file captions.ttf --align center --start 0.1 --end 0.9".into(),
         ),
         "set-text" => (
             vec![argument("id", "text-layer-id", true)],
             typography_cli::options(verb),
-            "ID [--text TEXT] [--font-file FONT_FILE|- | --font ID] [--size N] [--tracking N] [--leading N] [--align left|center|right] [--baseline JSON]",
+            "ID [--text TEXT] [--font-file FONT_FILE|- | --font ID] [--size N] [--tracking N] [--leading N] [--align left|center|right] [--baseline JSON] [--axes JSON]",
             "drawing.json heading --text 'Evening tide' --tracking 40".into(),
         ),
         "outline-text" => (
@@ -2929,7 +2929,7 @@ fn help(workspace: Workspace) -> Value {
     });
     if workspace.verbs().contains(&"add-text") {
         help["type_options"] = json!(
-            "Use add-text with an embedded static font with TrueType outlines (.ttf or .otf). Use text-on-path to shape one line along an existing path. Use set-text to revise content and layout, or outline-text to edit the resulting path. See describe add-text for the embedding requirements."
+            "Use add-text with an embedded static or supported variable font with TrueType outlines (.ttf or .otf). Use text-on-path to shape one line along an existing path. Use set-text to revise content and layout, or outline-text to edit the resulting path. See describe add-text for the embedding requirements."
         );
     }
     if workspace.verbs().contains(&"set") {

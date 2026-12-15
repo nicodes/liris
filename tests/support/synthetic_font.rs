@@ -5,6 +5,16 @@ pub fn synthetic_ttf() -> Vec<u8> {
 }
 
 pub fn synthetic_ttf_with_permissions(fs_type: Option<u16>) -> Vec<u8> {
+    make_ttf(fs_type, false)
+}
+
+// Width variation on A adds 100 font units to the two right contour
+// points and the right phantom point at the maximum axis location.
+pub fn synthetic_variable_ttf() -> Vec<u8> {
+    make_ttf(None, true)
+}
+
+fn make_ttf(fs_type: Option<u16>, variable: bool) -> Vec<u8> {
     fn words(values: &[u16]) -> Vec<u8> {
         values
             .iter()
@@ -124,6 +134,24 @@ pub fn synthetic_ttf_with_permissions(fs_type: Option<u16>) -> Vec<u8> {
             200,
         ]));
         tables.insert(0, (b"OS/2", os2));
+    }
+    if variable {
+        let mut fvar = words(&[1, 0, 16, 2, 1, 20, 0, 8]);
+        fvar.extend_from_slice(b"wdth");
+        fvar.extend(words(&[50, 0, 100, 0, 150, 0, 0, 256]));
+        let mut gvar = words(&[
+            1, 0, // version
+            1, 0, // axis count, shared tuple count
+            0, 30, // shared tuple offset
+            4, 0, // glyph count, short offsets
+            0, 30, // glyph variation data offset
+            0, 0, 0, 10, 10, // per-glyph offsets divided by two
+            1, 10, // one tuple, data offset
+            10, 0x8000, 0x4000, // tuple bytes and embedded +1.0 peak
+        ]);
+        gvar.extend([7, 0, 0, 100, 100, 0, 100, 0, 0, 0x87]);
+        tables.extend([(b"fvar", fvar), (b"gvar", gvar)]);
+        tables.sort_by_key(|(tag, _)| *tag);
     }
     let count = tables.len() as u16;
     let mut font = words(&[1, 0, count, 128, 3, (count - 8) * 16]);

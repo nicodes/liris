@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2c8ba8550bfb049126bc8d367dd52acf1ab7f00dfa56403975566d75048cbc0b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d0c25a5cb9be04df76b1d0345a85f5023fe862165c9042da79ab8e50932aa23e -->
 
 # Liris
 
@@ -55,7 +55,7 @@ The importer accepts UTF-8 SVG up to 4 MiB with whole or fractional viewport dim
 
 ## Add and edit text in Draw and Canvas
 
-Choose **Text** or press **T** and click the artboard. Enter the text, choose a static .ttf or .otf file with TrueType outlines, then apply. To reuse the same typeface, select an embedded font in the editor. Liris embeds the complete font in the project so another machine can edit the lettering without the original file. Use only fonts you have permission to embed and share.
+Choose **Text** or press **T** and click the artboard. Enter the text, choose a supported .ttf or .otf file with TrueType outlines, then apply. To reuse the same typeface, select an embedded font in the editor. Liris embeds the complete font in the project so another machine can edit the lettering without the original file. Use only fonts you have permission to embed and share.
 
 This example uses a local font named `lettering.ttf` in the current directory.
 
@@ -76,7 +76,7 @@ The position is the top-left of the logical text box. Size is in pixels (0.1 to 
 
 Keep the Liris project for editable text. The layer uses vector outlines in `d` and stores the text and settings in `typography`. Use `set-text` to revise the lettering and `set` to change its fill, stroke or dimensions. **Outline text** converts it to an ordinary path for node editing. Undo restores the text layer. SVG exports the shapes of the letters. Opening the exported SVG gives you paths.
 
-Text can contain up to 1,024 Unicode characters and 64 lines with at least one visible glyph. Each font file may use up to 4 MiB. Up to 32 fonts can use a combined 16 MiB including history, subject to the project size limit. Complex outlines may reach the layout limit sooner. Variable fonts, font collections and CFF outlines are unsupported.
+Text can contain up to 1,024 Unicode characters and 64 lines with at least one visible glyph. Each font file may use up to 4 MiB. Up to 32 fonts can use a combined 16 MiB including history, subject to the project size limit. Complex outlines may reach the layout limit sooner. Font collections and CFF or CFF2 outlines are unsupported.
 
 ### Compare local fonts
 
@@ -94,7 +94,25 @@ liris canvas preview-font lettering.ttf comparison.svg --sample 'Liris 123'
 
 `inspect-font` reports the SHA-256 ID, names, weight, width class, italic flag, units per em, glyph count and variable axes. The `usable` and `reason` fields describe editable text support. Each distinct sample character has a nominal glyph ID or `null` if unavailable. Actual text shaping can combine characters. The sample defaults to `Liris 123` and accepts 1–128 Unicode characters without control characters.
 
-`preview-font` writes a new SVG with outlined text. Supply a supported static font and a sample with visible glyphs. Use `-` for font input on either single-file command or for SVG output on `preview-font`. To embed a font for the first time, pass `--font-file` to `add-text` or `set-text`. After embedding you can reuse its ID with `--font` in the same project.
+`preview-font` writes a new SVG with outlined text. Supply a supported font and a sample with visible glyphs. Use `-` for font input on either single-file command or for SVG output on `preview-font`. To embed a font for the first time, pass `--font-file` to `add-text` or `set-text`. After embedding you can reuse its ID with `--font` in the same project.
+
+### Adjust a variable font
+
+In the font browser, select a supported variable TrueType face. Adjust its sliders or enter axis values. **Use font** copies those settings into the draft. You can adjust the axes again when you edit the text. A reset returns them to the font’s defaults.
+
+Start with `inspect-font` to find the four-character tags and ranges for your file. This example uses a variable font named `variable.ttf` with a width axis from 75 to 100 and a weight axis from 100 to 800.
+
+```sh
+liris canvas inspect-font variable.ttf
+liris canvas preview-font variable.ttf headline.svg --axes '{"wdth":75,"wght":797}'
+liris canvas new lettering.json --width 640 --height 240
+liris canvas add-text lettering.json headline --font-file variable.ttf --text 'Liris 123' --axes '{"wdth":75,"wght":797}' --x 24 --y 32 --size 64
+liris draw set-text lettering.json headline --axes '{"wdth":90,"wght":550}'
+liris canvas inspect lettering.json headline
+liris draw set-text lettering.json headline --axes '{}'
+```
+
+Use `--axes` on `canvas preview-font` and on the Canvas and Draw commands `add-text`, `set-text` and `text-on-path`. Pass `axes` as an object in a batch edit. Axis tags are case sensitive. Each value must be a finite number within the axis range. The object replaces the previous settings, so omitted tags use the font’s defaults. Omit the option to preserve the current settings when editing the same font. Selecting a different font clears the previous overrides. Each text layer can use its own settings while sharing an embedded font.
 
 ### Put text on a path
 

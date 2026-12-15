@@ -420,6 +420,7 @@ pub(super) fn help() -> Value {
         "input_media_type":"application/octet-stream",
         "preview_media_type":SVG,
         "sample_header":"X-Liris-Sample (percent-encoded UTF-8)",
+        "axes_header":"X-Liris-Axes (percent-encoded JSON, preview only)",
         "requires_same_origin":true,
         "scope":crate::fonts_cli::help()
     });
@@ -1605,6 +1606,7 @@ impl Studio {
             Post::Font {
                 preview: false,
                 sample,
+                ..
             } => {
                 let info = liris::inspect_font(&body, &sample).map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, info))
@@ -1612,8 +1614,10 @@ impl Studio {
             Post::Font {
                 preview: true,
                 sample,
+                axes,
             } => {
-                let svg = liris::preview_font(&body, &sample).map_err(render_error)?;
+                let svg =
+                    liris::preview_font_with_axes(&body, &sample, &axes).map_err(render_error)?;
                 Ok(response(StatusCode::OK, SVG, svg))
             }
             Post::New => {
@@ -2066,6 +2070,7 @@ enum Post {
     Font {
         preview: bool,
         sample: String,
+        axes: liris::FontAxes,
     },
     ImportSvg,
     ImportOra,
@@ -2114,9 +2119,10 @@ impl Post {
             "/inspect-font" | "/preview-font.svg" if query.is_none() => Ok(Self::Font {
                 preview: path == "/preview-font.svg",
                 sample: liris::FONT_DEFAULT_SAMPLE.to_owned(),
+                axes: liris::FontAxes::default(),
             }),
             "/inspect-font" | "/preview-font.svg" => Err(ApiError::invalid(
-                "Font endpoints take a sample header and no query options",
+                "Font endpoints take headers and no query options",
             )),
             "/import" => Ok(Self::ImportSvg),
             "/import-ora" if query.is_none() => Ok(Self::ImportOra),
@@ -3633,13 +3639,23 @@ fn permitted(studio: &Studio, headers: &HeaderMap, mutates: bool) -> bool {
     }
 }
 
-fn font_sample_header(headers: &HeaderMap) -> ApiResult<String> {
-    let invalid = || ApiError::invalid("X-Liris-Sample must be percent-encoded UTF-8");
-    let sample = single_header(headers, HeaderName::from_static("x-liris-sample"))
-        .map_err(|_| invalid())?
-        .unwrap_or(liris::FONT_DEFAULT_SAMPLE);
-    if sample.len() > liris::FONT_SAMPLE_MAX_CHARS * 12
-        || sample.split('%').skip(1).any(|escape| {
+fn decode_font_header<'a>(
+    headers: &'a HeaderMap,
+    name: &'static str,
+    encoded_limit: usize,
+) -> ApiResult<Option<Cow<'a, str>>> {
+    let invalid = || {
+        ApiError::invalid(format!(
+            "{name} must be a single percent-encoded UTF-8 header"
+        ))
+    };
+    let Some(value) =
+        single_header(headers, HeaderName::from_static(name)).map_err(|_| invalid())?
+    else {
+        return Ok(None);
+    };
+    if value.len() > encoded_limit
+        || value.split('%').skip(1).any(|escape| {
             !escape
                 .as_bytes()
                 .get(..2)
@@ -3648,11 +3664,25 @@ fn font_sample_header(headers: &HeaderMap) -> ApiResult<String> {
     {
         return Err(invalid());
     }
-    let sample = percent_decode_str(sample)
+    percent_decode_str(value)
         .decode_utf8()
-        .map_err(|_| invalid())?;
+        .map(Some)
+        .map_err(|_| invalid())
+}
+
+fn font_sample_header(headers: &HeaderMap) -> ApiResult<String> {
+    let sample = decode_font_header(headers, "x-liris-sample", liris::FONT_SAMPLE_MAX_CHARS * 12)?
+        .unwrap_or(Cow::Borrowed(liris::FONT_DEFAULT_SAMPLE));
     liris::validate_font_sample(&sample).map_err(ApiError::invalid)?;
     Ok(sample.into_owned())
+}
+
+fn font_axes_header(headers: &HeaderMap) -> ApiResult<liris::FontAxes> {
+    let encoded_limit = crate::typography_cli::AXES_JSON_MAX_BYTES * 3;
+    decode_font_header(headers, "x-liris-axes", encoded_limit)?
+        .map(|value| crate::typography_cli::parse_axes(&value).map_err(ApiError::invalid))
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
 async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> ApiResult<Bytes> {
@@ -4286,8 +4316,18 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
         }
         Method::POST => {
             let mut action = Post::from_path(path, parts.uri.query())?;
-            if let Post::Font { sample, .. } = &mut action {
+            if let Post::Font {
+                preview,
+                sample,
+                axes,
+            } = &mut action
+            {
                 *sample = font_sample_header(&parts.headers)?;
+                if *preview {
+                    *axes = font_axes_header(&parts.headers)?;
+                } else if parts.headers.contains_key("x-liris-axes") {
+                    return Err(ApiError::invalid("X-Liris-Axes is for font preview only"));
+                }
             }
             let filename =
                 single_header(&parts.headers, HeaderName::from_static("x-liris-filename"))

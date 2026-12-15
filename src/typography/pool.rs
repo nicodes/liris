@@ -7,7 +7,10 @@ use sha2::{Digest, Sha256};
 use harfrust::{Font, font::Blob};
 use skrifa::{FontRef, MetadataProvider, Tag, raw::TableProvider, string::StringId};
 
-use super::{FONT_IMPORT_MAX_BYTES, Layer, glyf_limits};
+use super::{
+    FONT_IMPORT_MAX_BYTES, Layer, glyf_limits,
+    variations::{self, Axis},
+};
 
 const MAX_FONTS: usize = 32;
 const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
@@ -16,6 +19,7 @@ const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
 pub(super) struct EmbeddedFont {
     pub(super) bytes: Arc<Vec<u8>>,
     pub(super) shaper: Font,
+    pub(super) axes: Arc<Vec<Axis>>,
     pub(super) glyph_work: Arc<Vec<usize>>,
     pub(super) family: String,
     pub(super) style: String,
@@ -87,11 +91,18 @@ pub(super) fn open_face(bytes: &[u8]) -> Result<FontRef<'_>, String> {
 }
 
 pub(super) fn check_editable(face: &FontRef<'_>) -> Result<(), String> {
-    if [b"fvar", b"gvar", b"VARC"]
+    let variable = face.table_data(Tag::new(b"fvar")).is_some();
+    if [b"VARC", b"gvaX"]
         .into_iter()
         .any(|tag| face.table_data(Tag::new(tag)).is_some())
+        || (variable
+            && [b"COLR", b"CBDT", b"sbix", b"SVG "]
+                .into_iter()
+                .any(|tag| face.table_data(Tag::new(tag)).is_some()))
     {
-        return Err("variable fonts are unsupported".into());
+        return Err(
+            "VARC, extended glyph variations and variable color fonts are unsupported".into(),
+        );
     }
     if face.table_data(Tag::new(b"OS/2")).is_some() {
         let os2 = face
@@ -109,8 +120,11 @@ pub(super) fn check_editable(face: &FontRef<'_>) -> Result<(), String> {
             .into_iter()
             .any(|tag| face.table_data(Tag::new(tag)).is_some())
     {
+        return Err("font must contain TrueType outlines; CFF outlines are unsupported".into());
+    }
+    if variable != face.table_data(Tag::new(b"gvar")).is_some() {
         return Err(
-            "font must contain static TrueType outlines; CFF outlines are unsupported".into(),
+            "editable variable TrueType fonts require matching fvar and gvar tables".into(),
         );
     }
     Ok(())
@@ -137,7 +151,12 @@ impl EmbeddedFont {
     pub(super) fn new(bytes: Vec<u8>) -> Result<Self, String> {
         let face = open_face(&bytes)?;
         check_editable(&face)?;
-        let glyph_work = Arc::new(glyf_limits::validate(&face)?);
+        let axes = Arc::new(variations::axes(&face)?);
+        let mut glyph_work = glyf_limits::validate(&face)?;
+        if !axes.is_empty() {
+            variations::check_gvar(&face, axes.len(), &mut glyph_work)?;
+        }
+        let glyph_work = Arc::new(glyph_work);
         let (family, style) = family_and_style(&face);
         let bytes = Arc::new(bytes);
         let source: Arc<dyn AsRef<[u8]> + Send + Sync> = bytes.clone();
@@ -147,6 +166,7 @@ impl EmbeddedFont {
             bytes,
             shaper,
             glyph_work,
+            axes,
             family,
             style,
         })

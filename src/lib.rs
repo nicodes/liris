@@ -123,8 +123,9 @@ use typography::{
     AddText, FontPool, FontRecord, LayoutValidation, SetText, TextOnPath, Typography,
 };
 pub use typography::{
-    FONT_DEFAULT_SAMPLE, FONT_IMPORT_MAX_BYTES, FONT_MAX_BYTES, FONT_SAMPLE_MAX_CHARS,
-    inspect_font, preview_font, validate_font_sample,
+    FONT_DEFAULT_SAMPLE, FONT_IMPORT_MAX_BYTES, FONT_MAX_BYTES, FONT_MAX_VARIATION_AXES,
+    FONT_SAMPLE_MAX_CHARS, FontAxes, inspect_font, preview_font, preview_font_with_axes,
+    validate_font_sample,
 };
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1392,6 +1393,9 @@ impl Document {
             {
                 state["layers"][index]["raster"]["frame_asset"] =
                     Value::String(raster.display_asset().to_owned());
+            }
+            if let Some(axes) = layer.available_font_axes(&self.font_assets) {
+                state["layers"][index]["typography"]["available_axes"] = axes;
             }
             if layer.empty_path_text() {
                 state["layers"][index]["typography"]["empty"] = Value::Bool(true);

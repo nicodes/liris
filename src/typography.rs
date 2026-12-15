@@ -18,14 +18,16 @@ mod baseline;
 use baseline::{Baseline, BaselinePatch, BaselinePlan};
 mod browser;
 mod glyf_limits;
+mod variations;
 pub use browser::{
     FONT_DEFAULT_SAMPLE, FONT_MAX_BYTES, FONT_SAMPLE_MAX_CHARS, inspect_font, preview_font,
-    validate_font_sample,
+    preview_font_with_axes, validate_font_sample,
 };
+pub use variations::{FONT_MAX_VARIATION_AXES, FontAxes};
 mod pool;
 pub(crate) use pool::{FontPool, FontRecord};
 
-/// Maximum size of an embedded static TrueType outline font.
+/// Maximum size of an embedded TrueType outline font.
 pub const FONT_IMPORT_MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TEXT_SCALARS: usize = 1024;
 const MAX_TEXT_LINES: usize = 64;
@@ -49,6 +51,8 @@ enum Align {
 pub(super) struct Typography {
     text: String,
     font: String,
+    #[serde(default, skip_serializing_if = "FontAxes::is_empty")]
+    axes: FontAxes,
     family: String,
     style: String,
     size: f64,
@@ -80,6 +84,8 @@ pub(super) struct AddText {
     font_data: Option<String>,
     #[serde(default, deserialize_with = "present")]
     font: Option<String>,
+    #[serde(default)]
+    axes: FontAxes,
     x: f64,
     y: f64,
     #[serde(default = "default_size")]
@@ -103,6 +109,8 @@ pub(super) struct TextOnPath {
     font_data: Option<String>,
     #[serde(default, deserialize_with = "present")]
     font: Option<String>,
+    #[serde(default)]
+    axes: FontAxes,
     #[serde(default = "default_size")]
     size: f64,
     #[serde(default)]
@@ -129,6 +137,8 @@ pub(super) struct SetText {
     font_data: Option<String>,
     #[serde(default, deserialize_with = "present")]
     font: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    axes: Option<FontAxes>,
     #[serde(default, deserialize_with = "present")]
     size: Option<f64>,
     #[serde(default, deserialize_with = "present")]
@@ -284,12 +294,19 @@ impl Layout {
         text.validate()?;
         pay(work, text.text.len())?;
         let face = FontRef::new(&font.bytes).map_err(|_| "cannot parse embedded font")?;
-        let location = LocationRef::default();
+        let normalized = text.axes.location(&face, &font.axes)?;
+        let location = LocationRef::new(normalized.coords());
         let metrics = face.metrics(Size::unscaled(), location);
         let scale = text.size / f64::from(metrics.units_per_em);
         let baseline = f64::from(metrics.ascent) * scale;
         let line_height = (f64::from(metrics.ascent) - f64::from(metrics.descent)) * scale;
-        let shaper = ShaperFont::new(&font.shaper);
+        let instance = (!normalized.coords().is_empty()).then(|| {
+            font.shaper
+                .instance_builder()
+                .normalized_coords(normalized.coords().iter().copied())
+                .build()
+        });
+        let shaper = ShaperFont::new(instance.as_ref().unwrap_or(&font.shaper));
         let outlines = face.outline_glyphs();
         if !scale.is_finite() || scale <= 0.0 || line_height <= 0.0 {
             return Err("font has invalid text metrics".into());
@@ -506,6 +523,11 @@ impl OutlinePen for Outline {
 }
 
 impl Layer {
+    pub(super) fn available_font_axes(&self, fonts: &FontPool) -> Option<serde_json::Value> {
+        let font = fonts.get(&self.typography.as_ref()?.font).ok()?;
+        (!font.axes.is_empty()).then(|| serde_json::json!(font.axes.as_slice()))
+    }
+
     pub(super) fn empty_path_text(&self) -> bool {
         self.typography
             .as_ref()
@@ -557,6 +579,7 @@ impl Document {
         let mut typography = Typography {
             text: args.text,
             font,
+            axes: args.axes,
             family: embedded.family.clone(),
             style: embedded.style.clone(),
             size: args.size,
@@ -630,6 +653,7 @@ impl Document {
         let mut text = Typography {
             text: args.text,
             font,
+            axes: args.axes,
             family: embedded.family.clone(),
             style: embedded.style.clone(),
             size: args.size,
@@ -672,14 +696,21 @@ impl Document {
             && args.leading.is_none()
             && args.align.is_none()
             && args.baseline.is_none()
+            && args.axes.is_none()
         {
             return Err("set_text requires at least one edited field".into());
         }
         if let Some(font) = self.typography_font(args.font_data, args.font)? {
             let embedded = self.font_assets.get(&font)?;
+            if text.font != font {
+                text.axes = FontAxes::default();
+            }
             text.font = font;
             text.family.clone_from(&embedded.family);
             text.style.clone_from(&embedded.style);
+        }
+        if let Some(axes) = args.axes {
+            text.axes = axes;
         }
         if let Some(value) = args.text {
             text.text = value;

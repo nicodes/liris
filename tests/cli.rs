@@ -17244,3 +17244,165 @@ fn canvas_font_tools_scan_inspect_and_preview_without_a_project() {
     workspace.workspace_fails("canvas", &["scan-fonts", "empty"]);
     assert!(!workspace.0.join(PROJECT).exists());
 }
+
+#[test]
+fn variable_font_cli_axes_change_and_restore_editable_outlines() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    fs::write(
+        workspace.0.join("variable.ttf"),
+        support::synthetic_font::synthetic_variable_ttf(),
+    )
+    .unwrap();
+    fs::write(workspace.0.join("static.ttf"), support::synthetic_ttf()).unwrap();
+    let metadata = canvas(&["inspect-font", "variable.ttf", "--sample", "AB"]);
+    assert_eq!(metadata["usable"], true);
+    assert_eq!(metadata["axes"][0]["tag"], "wdth");
+    assert_eq!(metadata["axes"][0]["min"].as_f64(), Some(50.0));
+    assert_eq!(metadata["axes"][0]["max"].as_f64(), Some(150.0));
+    for command in ["add-text", "set-text", "text-on-path", "preview-font"] {
+        let help = canvas(&["describe", command]);
+        assert!(
+            help["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["name"] == "--axes")
+        );
+    }
+    let preview = |args: &[&str]| {
+        let bytes = workspace
+            .workspace_command("canvas", args)
+            .output()
+            .unwrap();
+        assert!(
+            bytes.status.success(),
+            "{}",
+            String::from_utf8_lossy(&bytes.stderr)
+        );
+        bytes.stdout
+    };
+    let default_svg = preview(&["preview-font", "variable.ttf", "-", "--sample", "AB"]);
+    let varied_svg = preview(&[
+        "preview-font",
+        "variable.ttf",
+        "-",
+        "--axes",
+        r#"{"wdth":150}"#,
+        "--sample",
+        "AB",
+    ]);
+    assert_ne!(default_svg, varied_svg);
+
+    draw(&["new", PROJECT, "--width", "120", "--height", "80"]);
+    canvas(&[
+        "add-text",
+        PROJECT,
+        "label",
+        "--text",
+        "AB",
+        "--font-file",
+        "variable.ttf",
+        "--x",
+        "2",
+        "--y",
+        "3",
+        "--size",
+        "20",
+        "--axes",
+        r#"{"wdth":150}"#,
+    ]);
+    let inspect = |id| draw(&["inspect", PROJECT, id]);
+    let varied = inspect("label");
+    assert_eq!(varied["typography"]["font"], metadata["id"]);
+    assert_eq!(varied["typography"]["axes"]["wdth"].as_f64(), Some(150.0));
+    assert_eq!(varied["typography"]["available_axes"], metadata["axes"]);
+    assert_eq!(varied["view_width"].as_f64(), Some(28.0));
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    for axes in [
+        "null",
+        r#"{"wdth":151}"#,
+        r#"{"wdth":"150"}"#,
+        r#"{"WDTH":150}"#,
+        r#"{"wdth":100,"wdth":150}"#,
+    ] {
+        workspace.fails(&["set-text", PROJECT, "label", "--axes", axes]);
+        workspace.workspace_fails(
+            "canvas",
+            &[
+                "preview-font",
+                "variable.ttf",
+                "refused.svg",
+                "--sample",
+                "AB",
+                "--axes",
+                axes,
+            ],
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!workspace.0.join("refused.svg").exists());
+    }
+
+    draw(&[
+        "set-text",
+        PROJECT,
+        "label",
+        "--axes",
+        "{}",
+        "--if-revision",
+        "1",
+    ]);
+    let reset = inspect("label");
+    assert!(reset["typography"].get("axes").is_none());
+    assert_eq!(reset["view_width"].as_f64(), Some(26.0));
+    assert_ne!(reset["d"], varied["d"]);
+    draw(&["undo", PROJECT]);
+    assert_eq!(inspect("label")["d"], varied["d"]);
+    draw(&["redo", PROJECT]);
+    assert_eq!(inspect("label")["d"], reset["d"]);
+
+    draw(&[
+        "create",
+        PROJECT,
+        "path",
+        "baseline",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "100",
+        "--height",
+        "20",
+        "--d",
+        "M0 10 L100 10",
+    ]);
+    let id = metadata["id"].as_str().unwrap();
+    draw(&[
+        "text-on-path",
+        PROJECT,
+        "baseline",
+        "--text",
+        "AB",
+        "--font",
+        id,
+        "--size",
+        "20",
+        "--axes",
+        r#"{"wdth":150}"#,
+    ]);
+    let on_path = inspect("baseline");
+    assert_eq!(on_path["typography"]["font"], metadata["id"]);
+    assert_eq!(on_path["typography"]["axes"]["wdth"].as_f64(), Some(150.0));
+    draw(&["set-text", PROJECT, "baseline", "--tracking", "5"]);
+    assert_eq!(
+        inspect("baseline")["typography"]["axes"],
+        on_path["typography"]["axes"]
+    );
+    draw(&["set-text", PROJECT, "baseline", "--font-file", "static.ttf"]);
+    let changed = inspect("baseline");
+    assert!(changed["typography"].get("axes").is_none());
+    assert_ne!(changed["typography"]["font"], metadata["id"]);
+}

@@ -6,8 +6,8 @@ use std::{
 };
 
 use liris::{
-    FONT_DEFAULT_SAMPLE, FONT_MAX_BYTES, FONT_SAMPLE_MAX_CHARS, inspect_font, preview_font,
-    validate_font_sample,
+    FONT_DEFAULT_SAMPLE, FONT_MAX_BYTES, FONT_SAMPLE_MAX_CHARS, inspect_font,
+    preview_font_with_axes, validate_font_sample,
 };
 use serde_json::{Value, json};
 
@@ -21,8 +21,9 @@ const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) fn help() -> Value {
     json!({
-        "scope":"Read-only standalone commands. Preview outlines eligible static TrueType fonts. Inspect also describes valid unsupported faces and why they cannot be used. Use licensed fonts via Canvas add-text or set-text to embed the chosen face.",
+        "scope":"Read-only standalone commands. Preview outlines eligible static and variable TrueType fonts. Inspect also describes valid unsupported faces and why they cannot be used. Use licensed fonts via Canvas add-text or set-text to embed the chosen face.",
         "sample":{"default":FONT_DEFAULT_SAMPLE,"minimum_scalars":1,"maximum_scalars":FONT_SAMPLE_MAX_CHARS,"controls_allowed":false},
+        "preview_axes":crate::typography_cli::axes_help(),
         "limits":{"maximum_file_bytes":FONT_MAX_BYTES,"maximum_scan_bytes":MAX_TOTAL_BYTES,
             "maximum_files":MAX_FILES,"maximum_entries":MAX_ENTRIES,"maximum_subdirectory_depth":MAX_DEPTH},
         "scan":"Scans an explicit folder for .ttf and .otf, ignoring hidden entries, symbolic links and special files. Faces with identical bytes share one identity and list every matching path. Invalid candidates appear in errors; exceeding a scan limit stops the command.",
@@ -36,11 +37,21 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let (positionals, options) = args
         .split_at_checked(positional_count)
         .ok_or_else(|| format!("Run liris canvas {verb} --help for usage"))?;
-    let sample = match options {
-        [] => FONT_DEFAULT_SAMPLE,
-        [flag, sample] if flag == "--sample" => sample,
-        _ => return Err("Expected only optional --sample TEXT after paths".into()),
-    };
+    if !options.len().is_multiple_of(2) {
+        return Err(format!("Expected a value for each {verb} option"));
+    }
+    let mut sample = None;
+    let mut axes = None;
+    for pair in options.chunks_exact(2) {
+        match pair[0].as_str() {
+            "--sample" if sample.is_none() => sample = Some(pair[1].as_str()),
+            "--axes" if verb == "preview-font" && axes.is_none() => {
+                axes = Some(crate::typography_cli::parse_axes(&pair[1])?);
+            }
+            flag => return Err(format!("Unexpected or repeated option {flag} for {verb}")),
+        }
+    }
+    let sample = sample.unwrap_or(FONT_DEFAULT_SAMPLE);
     validate_font_sample(sample)?;
     let source = &positionals[0];
     if verb == "scan-fonts" {
@@ -68,7 +79,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     {
         return Err("Font preview output must be .svg or -".into());
     }
-    let svg = preview_font(&font, sample)?;
+    let svg = preview_font_with_axes(&font, sample, &axes.unwrap_or_default())?;
     if target == "-" {
         return crate::write_binary_stdout(svg.as_bytes());
     }

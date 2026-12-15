@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use kurbo::Shape as _;
 use serde_json::{Value, json};
 use skrifa::{
-    FontRef, MetadataProvider, Tag,
+    MetadataProvider, Tag,
     instance::{LocationRef, Size},
     raw::{
         TableProvider,
@@ -12,7 +12,10 @@ use skrifa::{
     string::StringId,
 };
 
-use super::{Align, FONT_IMPORT_MAX_BYTES, Layout, Typography, default_leading, glyf_limits, pool};
+use super::{
+    Align, FONT_IMPORT_MAX_BYTES, FontAxes, Layout, Typography, default_leading, glyf_limits, pool,
+    variations,
+};
 
 /// Maximum input size for font inspection and preview.
 pub const FONT_MAX_BYTES: usize = FONT_IMPORT_MAX_BYTES;
@@ -21,7 +24,6 @@ pub const FONT_SAMPLE_MAX_CHARS: usize = 128;
 /// Shared sample for callers that do not specify one.
 pub const FONT_DEFAULT_SAMPLE: &str = "Liris 123";
 
-const MAX_VARIATION_AXES: usize = 64;
 const MAX_METADATA_RECORDS: usize = 4096;
 const MAX_CMAP_RECORDS: usize = 512;
 
@@ -36,43 +38,6 @@ pub fn validate_font_sample(sample: &str) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-fn axes(face: &FontRef<'_>) -> Result<Vec<Value>, String> {
-    if face.table_data(Tag::new(b"fvar")).is_none() {
-        return Ok(Vec::new());
-    }
-    let fvar = face
-        .fvar()
-        .map_err(|_| "font has an invalid variation table")?;
-    let axes = face.axes();
-    if axes.is_empty()
-        || axes.len() > MAX_VARIATION_AXES
-        || fvar
-            .axes()
-            .map_err(|_| "font has invalid variation axes")?
-            .len()
-            != axes.len()
-    {
-        return Err("font has an invalid or excessive set of variation axes".into());
-    }
-    let mut tags = HashSet::new();
-    axes.iter()
-        .map(|axis| {
-            let tag = axis.tag().to_be_bytes();
-            let min = axis.min_value();
-            let default = axis.default_value();
-            let max = axis.max_value();
-            if !tags.insert(tag)
-                || !tag.iter().all(|b| (b' '..=b'~').contains(b))
-                || !(min..=max).contains(&default)
-            {
-                return Err("font has malformed variation axis records".into());
-            }
-            let tag = std::str::from_utf8(&tag).expect("printable ASCII font tag");
-            Ok(json!({"tag":tag,"min":min,"default":default,"max":max}))
-        })
-        .collect()
 }
 
 /// Reports the metadata and nominal glyph coverage of a single local font.
@@ -103,7 +68,7 @@ pub fn inspect_font(bytes: &[u8], sample: &str) -> Result<Value, String> {
         return Err("font has too many name records".into());
     }
     let charmap = face.charmap();
-    let axes = axes(&face)?;
+    let axes = variations::axes(&face)?;
     let (family, style) = pool::family_and_style(&face);
     let postscript_name = pool::font_label(&face, &[StringId::POSTSCRIPT_NAME]);
     let os2 = if face.table_data(Tag::new(b"OS/2")).is_some() {
@@ -149,7 +114,10 @@ pub fn inspect_font(bytes: &[u8], sample: &str) -> Result<Value, String> {
         .collect::<Vec<_>>();
 
     if face.table_data(Tag::new(b"glyf")).is_some() {
-        glyf_limits::validate(&face)?;
+        let mut glyph_work = glyf_limits::validate(&face)?;
+        if !axes.is_empty() && face.table_data(Tag::new(b"gvar")).is_some() {
+            variations::check_gvar(&face, axes.len(), &mut glyph_work)?;
+        }
     } else if face.table_data(Tag::new(b"CFF ")).is_some() {
         face.cff()
             .map_err(|_| "font has a malformed CFF outline table")?;
@@ -180,6 +148,15 @@ pub fn inspect_font(bytes: &[u8], sample: &str) -> Result<Value, String> {
 
 /// Shapes the sample with the editable text engine and returns standalone SVG outlines.
 pub fn preview_font(bytes: &[u8], sample: &str) -> Result<String, String> {
+    preview_font_with_axes(bytes, sample, &FontAxes::default())
+}
+
+/// Shapes and outlines a sample at the requested variable-font location.
+pub fn preview_font_with_axes(
+    bytes: &[u8],
+    sample: &str,
+    axes: &FontAxes,
+) -> Result<String, String> {
     validate_font_sample(sample)?;
     if bytes.len() > FONT_MAX_BYTES {
         return Err("font exceeds the 4 MiB input limit".into());
@@ -188,6 +165,7 @@ pub fn preview_font(bytes: &[u8], sample: &str) -> Result<String, String> {
     let sample = Typography {
         text: sample.to_owned(),
         font: String::new(),
+        axes: axes.clone(),
         family: font.family.clone(),
         style: font.style.clone(),
         size: 64.0,

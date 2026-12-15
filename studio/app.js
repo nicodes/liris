@@ -2619,6 +2619,62 @@ const typePathFields = ['start', 'end', 'offset']
 const baselineFieldValue = (baseline, key) => key === 'offset' ? baseline.offset : Number((baseline[key] * 100).toPrecision(15))
 let typeDraft, typeOutlineTarget, typeWorking = false, typeOpener, typeGuideCache
 
+const fontAxisNames={wght:'Weight',wdth:'Width',slnt:'Slant',ital:'Italic',opsz:'Optical size',GRAD:'Grade'}
+const fontAxisLabel=tag=>Object.hasOwn(fontAxisNames,tag)?fontAxisNames[tag]:tag
+const fontAxisTags=axes=>(axes ?? []).filter(axis=>/^[\x20-\x7e]{4}$/.test(axis.tag)
+  && [axis.min,axis.default,axis.max].every(Number.isFinite))
+
+function fontAxisInputs(axes,values) {
+  return axes.map(({tag,min,max,default:base})=>{
+    const label=fontAxisLabel(tag), value=Object.hasOwn(values,tag)?values[tag]:base
+    return `<div class="font-axis-row">
+      <label>${escape(label)} <input type="number" data-axis-number="${escape(tag)}" title="${min} to ${max}, default ${base}" value="${escape(String(value))}" min="${min}" max="${max}" step="any"></label>
+      <input type="range" data-axis-slider="${escape(tag)}" aria-label="${escape(label)} slider" title="${min} to ${max}, default ${base}" min="${min}" max="${max}" step="any" value="${escape(String(value))}">
+    </div>`
+  }).join('')
+}
+
+function fontAxisSettings(axes,values) {
+  return Object.fromEntries(axes.flatMap(axis=>{
+    const value=values[axis.tag]
+    return Number.isFinite(value) && value!==axis.default?[[axis.tag,value]]:[]
+  }))
+}
+
+function fontAxisControls(container,axes,values) {
+  const signature=JSON.stringify(axes)
+  const list=container.querySelector('.font-axis-list')
+  if (list.dataset.axes!==signature) {
+    list.innerHTML=fontAxisInputs(axes,values)
+    list.dataset.axes=signature
+  }
+  for (const input of list.querySelectorAll('input')) {
+    const axis=axes.find(axis=>axis.tag===(input.dataset.axisNumber ?? input.dataset.axisSlider))
+    const value=values[axis.tag]
+    const bad=Object.hasOwn(values,axis.tag) && (!Number.isFinite(value)||value<axis.min||value>axis.max)
+    if (input.type==='number') input.setAttribute('aria-invalid',String(bad))
+    if (input!==document.activeElement && (input.type==='number' || !bad)) {
+      const next=Object.hasOwn(values,axis.tag)?String(value):String(axis.default)
+      if (input.value!==next) input.value=next
+    }
+  }
+  const css=container.querySelector('.font-axis-css')
+  const location=fontAxisSettings(axes,values)
+  css.textContent=Object.keys(location).length
+    ? 'font-variation-settings: '+Object.entries(location).map(([tag,value])=>`${JSON.stringify(tag)} ${value}`).join(', ')
+    : 'Font defaults'
+}
+
+function fontAxesValid(axes,values) {
+  return axes.every(axis=>!Object.hasOwn(values,axis.tag)
+    || Number.isFinite(values[axis.tag])&&values[axis.tag]>=axis.min&&values[axis.tag]<=axis.max)
+}
+
+function sameFontAxes(first,second) {
+  const keys=Object.keys(first ?? {})
+  return keys.length===Object.keys(second ?? {}).length && keys.every(key=>first[key]===second[key])
+}
+
 const fontBrowserDefaultSample = 'Liris 123'
 const fontBrowserLimits = {files:128, bytes:64*1024*1024}
 const fontBrowserFaces = new Map()
@@ -2648,7 +2704,7 @@ function fontBrowserDialog() {
       </section>
       <section id="font-browser-compare" aria-label="Font comparison"></section>
     </div>
-    <p class="font-browser-footnote">Static TrueType outlines can be embedded. Choose a font you have permission to embed. This catalog stays open for this page only.</p>
+    <p class="font-browser-footnote">Supported TrueType fonts can be embedded. Choose a font you have permission to embed. This catalog stays open for this page only.</p>
   </dialog>`
 }
 
@@ -2663,8 +2719,10 @@ function fontBrowserSample() {
   return [...text].length>0 && [...text].length<=128 && !/[\u0000-\u001f\u007f-\u009f]/u.test(text) ? text : ''
 }
 
-function fontBrowserRequest(path,file,sample,signal) {
-  return fetch(path,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Liris-Sample':encodeURIComponent(sample)},body:file,signal})
+function fontBrowserRequest(path,file,sample,signal,axes) {
+  const headers={'Content-Type':'application/octet-stream','X-Liris-Sample':encodeURIComponent(sample)}
+  if (axes && Object.keys(axes).length) headers['X-Liris-Axes']=encodeURIComponent(JSON.stringify(axes))
+  return fetch(path,{method:'POST',headers,body:file,signal})
 }
 
 function fontBrowserCatalog() {
@@ -2729,7 +2787,7 @@ async function scanFontBrowserFiles(input) {
       }
       if (fontBrowserFaces.size>=fontBrowserLimits.files || fontBrowserBytes+file.size>fontBrowserLimits.bytes)
         throw Error('The session catalog is full. Clear it before adding more fonts.')
-      fontBrowserFaces.set(info.id,{file,info,paths:[path]})
+      fontBrowserFaces.set(info.id,{file,info,paths:[path],location:{}})
       fontBrowserBytes+=file.size
     } catch (error) {
       if (signal.aborted) return
@@ -2769,22 +2827,38 @@ function fontBrowserCard(face) {
       ${info.axes?.length?`<dt>Variable axes</dt><dd>${info.axes.map(axis=>escape(`${axis.tag} ${axis.min}–${axis.max} (default ${axis.default})`)).join('<br>')}</dd>`:''}
       <dt>Files</dt><dd>${paths.map(escape).join('<br>')}</dd>
     </dl></details>
-    <button type="button" class="cta" data-font-use="${info.id}" ${info.usable?'':'disabled'}>Use font</button>
+    ${info.usable && fontAxisTags(info.axes).length?`<details class="font-browser-axes">
+      <summary>Variations</summary>
+      <div class="font-axis-list"></div><p class="font-axis-css"></p>
+      <button type="button" data-axis-reset>Reset axes</button>
+    </details>`:''}
+    <button type="button" class="cta" data-font-use="${info.id}" ${info.usable && fontAxesValid(fontAxisTags(info.axes),face.location)?'':'disabled'}>Use font</button>
   </article>`
 }
 
-function scheduleFontBrowserPreview() {
+function scheduleFontBrowserPreview(rebuild=true) {
   clearFontBrowserPreview()
   const compare=$('#font-browser-compare'), sample=fontBrowserSample()
   const faces=fontBrowserSelection.map(id=>fontBrowserFaces.get(id)).filter(Boolean)
-  const cards=faces.map(fontBrowserCard).join('')
-  compare.innerHTML=cards || '<p class="font-browser-empty">Select up to two faces to compare.</p>'
-  if (!sample) {
-    for (const status of compare.querySelectorAll('.font-browser-ink p')) status.textContent='Enter 1–128 characters without control characters.'
-    return
+  for (const face of fontBrowserFaces.values()) if (!faces.includes(face)) face.outline=undefined
+  if (rebuild) {
+    const open=new Set([...compare.querySelectorAll('.font-browser-axes[open]')].map(details=>details.closest('[data-font-card]').dataset.fontCard))
+    compare.innerHTML=faces.map(fontBrowserCard).join('') || '<p class="font-browser-empty">Select up to two faces to compare.</p>'
+    for (const face of faces) {
+      const details=compare.querySelector(`[data-font-card="${face.info.id}"] .font-browser-axes`)
+      if (!details) continue
+      details.open=open.has(face.info.id)
+      fontAxisControls(details,fontAxisTags(face.info.axes),face.location)
+    }
   }
-  if (!faces.length) return
-  fontBrowserTimer=setTimeout(()=>renderFontBrowserPreviews(faces,sample),280)
+  for (const pane of compare.querySelectorAll('.font-browser-ink')) {
+    const image=pane.querySelector('img'), status=pane.querySelector('p')
+    image.hidden=true
+    image.removeAttribute('src')
+    status.hidden=false
+    status.textContent=sample?'Preparing preview…':'Enter 1–128 characters without control characters.'
+  }
+  if (sample && faces.length) fontBrowserTimer=setTimeout(()=>renderFontBrowserPreviews(faces,sample),280)
 }
 
 function fitFontBrowserPreviews() {
@@ -2821,6 +2895,7 @@ async function renderFontBrowserPreviews(faces,sample) {
         : `All ${info.coverage.length} unique characters available.`
       const glyphs=card.querySelector('.font-browser-glyphs')
       const list=glyphs.querySelector('ul')
+      list.replaceChildren()
       for (const glyph of info.coverage) {
         const item=document.createElement('li')
         item.textContent=`${label(glyph)} · ${glyph.glyph_id===null?'Missing':`Glyph ${glyph.glyph_id}`}`
@@ -2831,24 +2906,35 @@ async function renderFontBrowserPreviews(faces,sample) {
         status.textContent=!info.usable ? info.reason || 'This font is available for inspection only.' : 'Preview requires every character in the sample.'
         continue
       }
-      const response=await fontBrowserRequest('/preview-font.svg',face.file,sample,signal)
-      if (!response.ok) await jsonReply(response)
-      if (response.headers.get('Content-Type')?.split(';')[0]!=='image/svg+xml') throw Error('Studio did not return an SVG preview.')
-      const blob=await response.blob()
-      if (signal.aborted || fontBrowserPreview!==job) return
-      if (!blob.size) throw Error('Studio returned an empty preview.')
-      // The viewBox keeps the original outline units even for previews whose intrinsic size was capped.
-      const svgHeader=await blob.slice(0,512).text()
-      if (signal.aborted || fontBrowserPreview!==job) return
-      const viewBox=svgHeader.match(/<svg[^>]*\bviewBox="([^"]+)"/)?.[1]?.trim().split(/\s+/).map(Number)
-      const hasDimensions=viewBox?.length===4 && viewBox.every(Number.isFinite) && viewBox[2]>0 && viewBox[3]>0
+      const axes=fontAxisTags(info.axes)
+      if (!fontAxesValid(axes,face.location)) {
+        status.textContent='Enter variation values within the displayed ranges.'
+        continue
+      }
+      const location=fontAxisSettings(axes,face.location), key=JSON.stringify([sample,location])
+      let outline=face.outline
+      if (outline?.key!==key) {
+        const response=await fontBrowserRequest('/preview-font.svg',face.file,sample,signal,location)
+        if (!response.ok) await jsonReply(response)
+        if (response.headers.get('Content-Type')?.split(';')[0]!=='image/svg+xml') throw Error('Studio did not return an SVG preview.')
+        const blob=await response.blob()
+        if (!blob.size) throw Error('Studio returned an empty preview.')
+        // Native previews may cap intrinsic size while retaining their original outline coordinates.
+        const svgHeader=await blob.slice(0,512).text()
+        const viewBox=svgHeader.match(/<svg[^>]*\bviewBox="([^"]+)"/)?.[1]?.trim().split(/\s+/).map(Number)
+        const hasDimensions=viewBox?.length===4 && viewBox.every(Number.isFinite) && viewBox[2]>0 && viewBox[3]>0
+        if (signal.aborted || fontBrowserPreview!==job) return
+        outline={key,blob,dimensions:hasDimensions?viewBox.slice(2):undefined}
+        if (blob.size<=2*1024*1024) face.outline=outline
+      }
+      const {blob,dimensions}=outline
       const image=card.querySelector('img')
       const url=URL.createObjectURL(blob)
       job.urls.push(url)
       image.alt=`${info.family} ${info.style} preview of ${sample}`
       image.onload=()=>{
         if (signal.aborted || fontBrowserPreview!==job) return
-        const [width,height]=hasDimensions ? viewBox.slice(2) : [image.naturalWidth,image.naturalHeight]
+        const [width,height]=dimensions ?? [image.naturalWidth,image.naturalHeight]
         if (!(width>0 && height>0)) return
         job.images.push({image,width,height})
         image.hidden=false
@@ -2916,9 +3002,26 @@ function setupFontBrowser() {
     fontBrowserCatalog()
     scheduleFontBrowserPreview()
   })
-  $('#font-browser-compare').addEventListener('click',event=>{
+  const compare=$('#font-browser-compare')
+  function syncBrowserAxes(control,reset) {
+    const details=control.closest('.font-browser-axes')
+    if (!details) return
+    const face=fontBrowserFaces.get(details.closest('[data-font-card]').dataset.fontCard)
+    if (reset) face.location={}
+    else face.location[control.dataset.axisNumber ?? control.dataset.axisSlider]=control.value===''?'':control.valueAsNumber
+    const axes=fontAxisTags(face.info.axes)
+    fontAxisControls(details,axes,face.location)
+    const use=details.closest('[data-font-card]').querySelector('[data-font-use]')
+    use.disabled=!fontAxesValid(axes,face.location)
+    scheduleFontBrowserPreview(false)
+  }
+  compare.addEventListener('input',event=>{
+    if (event.target.matches('[data-axis-number],[data-axis-slider]')) syncBrowserAxes(event.target,false)
+  })
+  compare.addEventListener('click',event=>{
+    if (event.target.closest('[data-axis-reset]')) {syncBrowserAxes(event.target,true);return}
     const face=fontBrowserFaces.get(event.target.closest('[data-font-use]')?.dataset.fontUse)
-    if (!face?.info.usable || typeDraft!==fontBrowserDraft || !$('#type-editor').open || typeWorking) return
+    if (!face?.info.usable || !fontAxesValid(fontAxisTags(face.info.axes),face.location) || typeDraft!==fontBrowserDraft || !$('#type-editor').open || typeWorking) return
     const fields=$('#type-form').elements
     try {
       const transfer=new DataTransfer()
@@ -2927,6 +3030,7 @@ function setupFontBrowser() {
       if (fields.font_file.files[0]!==face.file && fields.font_file.files[0]?.name!==face.file.name)
         throw Error('Could not load the selected file.')
       fields.font.value=''
+      setTypeFontFile(fields.font_file.files[0],face.info,fontAxisSettings(fontAxisTags(face.info.axes),face.location))
       showTypeError('')
       syncTypeDialog()
       dialog.close()
@@ -2958,6 +3062,11 @@ function typeDialogs() {
         <label id="type-leading-label" for="type-leading">Line height (× size)</label>
         <input id="type-leading" type="number" name="leading" min=".5" max="10" step="any" value="1.2">
       </div>
+      <fieldset id="type-axes" hidden>
+        <legend>Font variations</legend>
+        <div class="font-axis-list"></div><p class="font-axis-css"></p>
+        <button type="button" id="type-axes-reset">Reset axes</button>
+      </fieldset>
       <fieldset id="type-path-fields" class="type-fields" hidden disabled>
         <legend>Baseline</legend>
         <label for="type-start">Start (%)</label>
@@ -2974,7 +3083,8 @@ function typeDialogs() {
         <textarea id="type-baseline" name="baseline" rows="3" spellcheck="false" autocapitalize="off" aria-describedby="type-baseline-help"></textarea>
         <p id="type-baseline-help" class="muted">Use one open or closed contour.</p>
       </details>
-      <p id="type-font-help" class="muted">Use static TrueType outlines (.ttf or .otf), up to 4 MiB. CFF outlines and variable fonts are unsupported. Choose a font you have permission to embed.</p>
+      <p id="type-font-status" class="muted" role="status" hidden></p>
+      <p id="type-font-help" class="muted">Use TrueType outlines (.ttf or .otf), up to 4 MiB. Supported variable fonts can use custom axis settings. CFF outlines are unsupported. Choose a font you have permission to embed.</p>
       <p id="type-conflict" class="muted" role="status" hidden></p>
       <p id="type-saved" hidden></p>
       <p id="type-error" role="alert" hidden></p>
@@ -3036,6 +3146,59 @@ function typeAvailableFonts() {
   return [...fonts].sort((a, b) => a[1].localeCompare(b[1]))
 }
 
+function typeFontAxes(font,draft) {
+  if (!font) return fontAxisTags(draft.fontInfo?.axes)
+  const typography=doc.layers.find(layer=>layer.typography?.font===font)?.typography
+  return fontAxisTags(typography?.available_axes ?? (font===draft.base.font?draft.base.available_axes:[]))
+}
+
+function setTypeFontFile(file,info,axes={}) {
+  if (!typeDraft) return
+  typeDraft.fontInspection?.abort()
+  typeDraft.fontInspection=undefined
+  typeDraft.fontFile=file
+  typeDraft.fontInfo=info
+  typeDraft.axisValues={...axes}
+  typeDraft.axisTouched=new Set(Object.keys(axes))
+}
+
+async function inspectTypeFontFile() {
+  const draft=typeDraft, fields=$('#type-form').elements
+  if (!draft || fields.font.value) return
+  const file=fields.font_file.files[0]
+  setTypeFontFile(file)
+  showTypeError('')
+  if (!file) {syncTypeDialog();return}
+  if (!file.size || file.size>typeMaxFontBytes || !/\.(ttf|otf)$/i.test(file.name)) {
+    showTypeError('Choose a TrueType font file of at most 4 MiB.')
+    syncTypeDialog()
+    return
+  }
+  const read=draft.fontInspection=new AbortController()
+  syncTypeDialog()
+  try {
+    const info=await readFontBrowserInfo(file,fontBrowserDefaultSample,read.signal)
+    if (read.signal.aborted || typeDraft!==draft || draft.fontInspection!==read) return
+    draft.fontInfo=info
+    if (!info.usable) showTypeError(info.reason || 'This font cannot be used in editable text.')
+  } catch (error) {
+    if (!read.signal.aborted && typeDraft===draft) showTypeError(error.message || 'Could not read this font.')
+  } finally {
+    if (typeDraft===draft && draft.fontInspection===read) {
+      draft.fontInspection=undefined
+      syncTypeDialog()
+    }
+  }
+}
+
+function syncTypeAxes(font,draft) {
+  const axes=typeFontAxes(font,draft), panel=$('#type-axes')
+  panel.hidden=!axes.length
+  panel.disabled=typeWorking
+  if (axes.length) fontAxisControls(panel,axes,draft.axisValues)
+  return axes
+}
+
 function syncTypeDialog() {
   if (!typeDraft || !$('#type-editor').open) return
   const fields = $('#type-form').elements, draft = typeDraft
@@ -3050,6 +3213,8 @@ function syncTypeDialog() {
   const local = fields.font.value === ''
   $('#type-file-label').hidden = fields.font_file.hidden = !local
   $('#type-font-help').hidden = !local
+  $('#type-font-status').textContent=local && draft.fontInspection ? 'Reading font…' : ''
+  $('#type-font-status').hidden=!$('#type-font-status').textContent
   const latest = draft.id && layers.get(draft.id)
   const missing = draft.id && (draft.converting ? !ordinaryTypePath(latest) : !latest?.typography)
   const locked = draft.id && lockedNodes.has(draft.id)
@@ -3064,7 +3229,9 @@ function syncTypeDialog() {
   saved.hidden = !stale || !latest?.typography
   if (!saved.hidden) saved.textContent = 'Saved text\n' + latest.typography.text
   $('#type-review').hidden = !stale || missing || locked || typeWorking
-  $('#type-save').disabled = Boolean(message) || typeWorking
+  const axes=syncTypeAxes(previous,draft)
+  $('#type-save').disabled = Boolean(message) || typeWorking || (local && Boolean(draft.fontInspection || draft.fontFile && !draft.fontInfo?.usable))
+    || !fontAxesValid(axes,draft.axisValues)
   $('#font-browser-open').disabled = typeWorking
   for (const input of fields) if (input.matches('input, textarea, select')) input.disabled = typeWorking
 }
@@ -3077,7 +3244,7 @@ function openTypeEditor(point, layer, opener = document.activeElement, convertin
   const base = layer?.typography ? {...layer.typography} : {...typeDefaults}
   if (converting) base.baseline = {...defaultTypeBaseline, d: layer.d}
   const path = Boolean(base.baseline)
-  typeDraft = {base, revision: doc.revision, id: layer?.id, point, converting}
+  typeDraft = {base, revision: doc.revision, id: layer?.id, point, converting, axisValues:{...base.axes},axisTouched:new Set()}
   typeOpener = opener
   form.reset()
   for (const key of Object.keys(typeDefaults)) {
@@ -3123,7 +3290,8 @@ function reviewTypeDraft() {
   if (converting) base.baseline.d = layer.d
   if (latest) {
     for (const key of Object.keys(typeDefaults)) {
-      if (fields[key].value === String(base[key]) && (key !== 'font' || !fields.font_file.files.length)) {
+      if (fields[key].value === String(base[key]) &&
+        (key !== 'font' || (!fields.font_file.files.length && (!typeDraft.axisTouched.size || latest.font===base.font)))) {
         if (key === 'font' && ![...fields.font.options].some(option => option.value === latest.font)) {
           fields.font.add(new Option([latest.family, latest.style].filter(Boolean).join(' · '), latest.font))
         }
@@ -3137,6 +3305,14 @@ function reviewTypeDraft() {
         }
       }
       if (fields.baseline.value === base.baseline.d) fields.baseline.value = latest.baseline.d
+    }
+    if (fields.font.value===latest.font && !fields.font_file.files.length) {
+      const merged={...latest.axes}
+      for (const key of typeDraft.axisTouched) {
+        if (Object.hasOwn(typeDraft.axisValues,key)) merged[key]=typeDraft.axisValues[key]
+        else delete merged[key]
+      }
+      typeDraft.axisValues=merged
     }
     typeDraft.base = {...latest}
   }
@@ -3210,7 +3386,7 @@ async function saveTypography(event) {
   const font = fields.font.value, file = fields.font_file.files[0]
   if (font ? !typeAvailableFonts().some(([id]) => id === font)
     : !file?.size || file.size > typeMaxFontBytes || !/\.(ttf|otf)$/i.test(file.name)) {
-    showTypeError(font ? 'Choose a font still embedded in this project.' : 'Choose a static TrueType font file of at most 4 MiB.')
+    showTypeError(font ? 'Choose a font still embedded in this project.' : 'Choose a TrueType font file of at most 4 MiB.')
     const input = font ? fields.font : fields.font_file
     input.focus()
     return
@@ -3221,6 +3397,9 @@ async function saveTypography(event) {
   try {
     if (font) values.font = font
     else values.font_data = await embeddedFontData(file)
+    const axes=fontAxisSettings(typeFontAxes(font,draft),draft.axisValues)
+    if (font && font===draft.base.font ? draft.axisTouched.size && !sameFontAxes(axes,draft.base.axes) : Object.keys(axes).length)
+      values.axes=axes
     if (draft.revision !== doc.revision) return
     const id = draft.id ?? uniqueLayerId('text')
     const fields = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== draft.base[key]))
@@ -3263,12 +3442,36 @@ function setupType() {
   for (const dialog of [$('#type-editor'), $('#type-outline')]) {
     dialog.addEventListener('cancel', event => { if (typeWorking) event.preventDefault() })
     dialog.addEventListener('close', () => {
-      if (dialog.id === 'type-editor') typeDraft = null
-      else typeOutlineTarget = null
+      if (dialog.id === 'type-editor') {
+        typeDraft?.fontInspection?.abort()
+        typeDraft = null
+      } else typeOutlineTarget = null
       if (typeOpener?.isConnected && !$('#inspector').contains(document.activeElement)) typeOpener.focus({preventScroll: true})
     })
   }
-  $('#type-font').addEventListener('change', () => { showTypeError(''); syncTypeDialog() })
+  $('#type-font').addEventListener('change', event => {
+    if (!typeDraft) return
+    showTypeError('')
+    if (!event.target.value) {inspectTypeFontFile();return}
+    $('#type-font-file').value=''
+    setTypeFontFile(undefined)
+    if (event.target.value===typeDraft.base.font) typeDraft.axisValues={...typeDraft.base.axes}
+    syncTypeDialog()
+  })
+  $('#type-font-file').addEventListener('change',inspectTypeFontFile)
+  $('#type-axes').addEventListener('input',event=>{
+    const input=event.target, tag=input.dataset.axisNumber ?? input.dataset.axisSlider
+    if (!typeDraft || !tag) return
+    typeDraft.axisTouched.add(tag)
+    typeDraft.axisValues[tag]=input.value===''?'':input.valueAsNumber
+    syncTypeDialog()
+  })
+  $('#type-axes-reset').addEventListener('click',()=>{
+    if (!typeDraft) return
+    for (const axis of typeFontAxes($('#type-font').value,typeDraft)) typeDraft.axisTouched.add(axis.tag)
+    typeDraft.axisValues={}
+    syncTypeDialog()
+  })
   const form = $('#type-form')
   form.addEventListener('submit', saveTypography)
   form.addEventListener('keydown', event => {
@@ -20834,6 +21037,7 @@ function cliCommands(cli, filePath, shell) {
     commandFor('canvas', 'scan-fonts', 'fonts', '--sample', 'Liris 123'),
     commandFor('canvas', 'inspect-font', 'your-font.ttf', '--sample', 'Liris 123'),
     commandFor('canvas', 'preview-font', 'your-font.ttf', 'sample.svg', '--sample', 'Liris 123'),
+    commandFor('canvas', 'preview-font', 'variable.ttf', 'instance.svg', '--axes', '{"wght":600}'),
     command('add-text', uniqueLayerId('text'), '--text', 'Sample text', '--font-file', 'your-font.ttf',
       '--x', String(board.x + 12), '--y', String(board.y + 12), '--if-revision', String(doc.revision)),
   ] : []
@@ -21139,7 +21343,7 @@ async function setup() {
     const defaultShell = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(cli) ? 'powershell' : 'posix'
     guide.innerHTML = `<div class="between"><h2 id="guide-heading">CLI setup</h2>${button('close', 'x', 'Close')}</div>
       ${mode === 'video' && doc.timeline ? '<p>Animation and numbered sequence examples use an inclusive zero-based range. The sequence writes to a new directory.</p>' : ''}
-      ${supportsType() ? '<p>Replace <code>your-font.ttf</code> with a static TrueType font you have permission to embed.</p>' : ''}
+      ${supportsType() ? '<p>Replace <code>your-font.ttf</code> with a supported TrueType font you have permission to embed.</p>' : ''}
       ${mode === 'audio' ? '<p>Use a WAV, Broadcast Wave, AIFF, AIFF-C or FLAC source. FLAC supports mono or stereo PCM16/24 at 44.1 or 48 kHz. Positions use zero-based sample frames. Bounce writes a stereo mix as WAV, AIFF or FLAC.</p>' : ''}
       ${mode === 'photo' ? '<p>Use your JPEG or PNG filename in place of <code>source.jpg</code>. Import creates a project. Place adds a raster layer at the active artboard origin. JPEG orientation is applied and metadata is omitted. CMYK, YCCK and embedded color profiles are unsupported. Export PNG, JPEG or layered ORA.</p>' : ''}
       ${mode === 'sculpt' ? '<p>Import opens an OBJ in a new project. Place adds one mesh to this project. Export writes a triangulated OBJ to a new file.</p>' : ''}

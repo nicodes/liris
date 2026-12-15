@@ -9701,3 +9701,111 @@ fn studio_font_tools_use_guarded_bounded_uploads_without_saving_fonts() {
     assert_eq!(fs::read(&studio.project).unwrap(), original);
     assert_eq!(studio.get("/projects").json().as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn studio_variable_font_preview_and_edits_match_the_cli() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let font = support::synthetic_font::synthetic_variable_ttf();
+    fs::write(workspace.0.join("variable.ttf"), &font).unwrap();
+    let upload = |path: &str, axes: &str| {
+        studio.raw(&format!(
+        "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nX-Liris-Sample: AB\r\n{axes}Content-Type: application/octet-stream\r\nContent-Length: {1}\r\n\r\n",
+        studio.authority,font.len()
+    ),&font)
+    };
+    let axis = "X-Liris-Axes: %7B%22wdth%22%3A150%7D\r\n";
+    let varied = upload("/preview-font.svg", axis);
+    varied.assert_status(200);
+    assert_ne!(varied.body, upload("/preview-font.svg", "").body);
+    let cli = workspace
+        .liris()
+        .args([
+            "canvas",
+            "preview-font",
+            "variable.ttf",
+            "-",
+            "--sample",
+            "AB",
+            "--axes",
+            r#"{"wdth":150}"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, varied.body);
+    upload("/inspect-font", axis).assert_status(400);
+    upload("/preview-font.svg", &format!("{axis}{axis}")).assert_status(400);
+    upload("/preview-font.svg", "X-Liris-Axes: %zz\r\n").assert_status(400);
+    upload(
+        "/preview-font.svg",
+        "X-Liris-Axes: %7B%22wdth%22%3A100%2C%22wdth%22%3A150%7D\r\n",
+    )
+    .assert_status(400);
+    upload(
+        "/preview-font.svg",
+        "X-Liris-Axes: %7B%22wdth%22%3A200%7D\r\n",
+    )
+    .assert_status(422);
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_text","id":"label","text":"AB","x":2,"y":3,"size":20,
+                    "font_data":STANDARD.encode(&font),"axes":{"wdth":150}}
+            ]}),
+        )
+        .assert_status(200);
+    let state = || studio.get("/state").json();
+    let original = state();
+    let layer = &original["layers"][0];
+    assert_eq!(layer["typography"]["axes"]["wdth"].as_f64(), Some(150.0));
+    assert_eq!(layer["typography"]["available_axes"][0]["tag"], "wdth");
+    let inspect = workspace
+        .liris()
+        .args(["canvas", "inspect", "main.json", "label"])
+        .output()
+        .unwrap();
+    assert!(inspect.status.success());
+    let json: Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(json["d"], layer["d"]);
+    assert_eq!(json["typography"], layer["typography"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"set_text","id":"label","axes":{}}
+            ]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_text","id":"label","text":"A"},
+                {"op":"set_text","id":"label","axes":{"wght":700}}
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(state(), original);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_text","id":"label","axes":{}}
+            ]}),
+        )
+        .assert_status(200);
+    assert_ne!(state()["layers"][0]["d"], layer["d"]);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(state()["layers"][0]["typography"], layer["typography"]);
+}
