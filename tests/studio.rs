@@ -2,7 +2,7 @@ mod support;
 
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpStream},
     path::PathBuf,
     process::{self, Child, Command, Stdio},
@@ -128,24 +128,7 @@ impl Studio {
         stream.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
         stream.write_all(head.as_bytes()).unwrap();
         stream.write_all(body).unwrap();
-        let mut response = Vec::new();
-        stream.read_to_end(&mut response).unwrap();
-        let end = response
-            .windows(4)
-            .position(|window| window == b"\r\n\r\n")
-            .unwrap();
-        let headers = std::str::from_utf8(&response[..end]).unwrap().to_owned();
-        let status = headers
-            .split_ascii_whitespace()
-            .nth(1)
-            .unwrap()
-            .parse()
-            .unwrap();
-        Reply {
-            status,
-            headers,
-            body: response[end + 4..].to_vec(),
-        }
+        Reply::read(BufReader::new(stream)).expect("read complete Studio HTTP response")
     }
 
     fn get(&self, path: &str) -> Reply {
@@ -188,6 +171,74 @@ impl Studio {
 }
 
 impl Reply {
+    fn read(mut reader: impl BufRead) -> io::Result<Self> {
+        let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+        let mut headers = String::new();
+        let mut line = String::new();
+        loop {
+            if reader.read_line(&mut line)? == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "incomplete HTTP headers",
+                ));
+            }
+            if line == "\r\n" {
+                break;
+            }
+            if !line.ends_with("\r\n") {
+                return Err(invalid("missing CRLF in HTTP headers"));
+            }
+            headers.push_str(&line);
+            line.clear();
+        }
+        let mut lines = headers.lines();
+        let status = lines
+            .next()
+            .and_then(|line| line.split_ascii_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .ok_or_else(|| invalid("invalid HTTP status line"))?;
+        let mut length = None;
+        for line in lines {
+            let (name, value) = line
+                .split_once(':')
+                .ok_or_else(|| invalid("invalid HTTP header"))?;
+            if name.eq_ignore_ascii_case("transfer-encoding") {
+                return Err(invalid("unexpected HTTP Transfer-Encoding from Studio"));
+            }
+            if name.eq_ignore_ascii_case("content-length") {
+                if length.is_some() {
+                    return Err(invalid("duplicate HTTP Content-Length"));
+                }
+                length = Some(
+                    value
+                        .trim()
+                        .parse::<u64>()
+                        .map_err(|_| invalid("invalid HTTP Content-Length"))?,
+                );
+            }
+        }
+        let length = match status {
+            204 | 304 => 0,
+            _ => length.ok_or_else(|| invalid("missing HTTP Content-Length"))?,
+        };
+        // Early rejection can leave bytes unread on the server, causing a TCP
+        // reset after the response. Content-Length marks the message boundary.
+        let mut body = Vec::new();
+        reader.take(length).read_to_end(&mut body)?;
+        if body.len() as u64 != length {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "incomplete HTTP body",
+            ));
+        }
+        headers.truncate(headers.len() - 2);
+        Ok(Self {
+            status,
+            headers,
+            body,
+        })
+    }
+
     fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or_else(|error| {
             panic!("{error}: {}", String::from_utf8_lossy(&self.body));
@@ -206,6 +257,41 @@ impl Reply {
     fn text(&self) -> &str {
         std::str::from_utf8(&self.body).unwrap()
     }
+}
+
+#[test]
+fn response_reader_requires_complete_http_framing_before_reset() {
+    struct Reset;
+    impl Read for Reset {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::ConnectionReset.into())
+        }
+    }
+
+    let read = |bytes: &[u8]| Reply::read(BufReader::new(bytes.chain(Reset)));
+    let complete = read(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 3\r\n\r\nbad").unwrap();
+    assert_eq!(complete.status, 400);
+    assert_eq!(complete.body, b"bad");
+    assert_eq!(
+        read(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 4\r\n\r\nbad")
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::ConnectionReset
+    );
+    assert_eq!(
+        Reply::read(&b"HTTP/1.1 400 Bad Request\r\nContent-Length: 4\r\n\r\nbad"[..])
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    assert!(
+        read(b"HTTP/1.1 304 Not Modified\r\nETag: \"same\"\r\n\r\n")
+            .unwrap()
+            .body
+            .is_empty()
+    );
 }
 
 #[test]
