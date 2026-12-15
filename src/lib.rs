@@ -104,8 +104,9 @@ use raster::{
 };
 pub use raster::{
     JPEG_IMPORT_MAX_BYTES, PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS, PHOTO_MAX_FILTERS,
-    PHOTO_MAX_NAME_CHARS, PHOTO_MAX_PHOTOS, PNG_IMPORT_MAX_BYTES, PhotoQuery, SEQUENCE_MAX_BYTES,
-    SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
+    PHOTO_MAX_NAME_CHARS, PHOTO_MAX_PHOTOS, PNG_IMPORT_MAX_BYTES, PhotoDevelopmentEdit,
+    PhotoExportFormat, PhotoQuery, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS,
+    SEQUENCE_MIN_FRAMES,
 };
 pub use sculpt::{
     GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
@@ -155,6 +156,7 @@ pub struct Document {
     sculpt: Option<Sculpt>,
     mesh_assets: MeshPool,
     font_assets: FontPool,
+    raw_assets: raster::RawPool,
     font_collections: Vec<FontCollection>,
     photo_library: raster::PhotoLibrary,
 }
@@ -198,6 +200,8 @@ struct DocumentData {
     mesh_assets: Vec<MeshRecord>,
     #[serde(default)]
     font_assets: Vec<FontRecord>,
+    #[serde(default, deserialize_with = "raster::deserialize_raw_records")]
+    raw_assets: Vec<raster::RawRecord>,
     #[serde(default, deserialize_with = "typography::deserialize_collections")]
     font_collections: Vec<FontCollection>,
     #[serde(default)]
@@ -212,13 +216,19 @@ impl TryFrom<DocumentData> for Document {
         let audio_assets = WavePool::from_records(std::mem::take(&mut data.audio_assets))?;
         let mesh_assets = MeshPool::from_records(std::mem::take(&mut data.mesh_assets))?;
         let font_assets = FontPool::from_records(std::mem::take(&mut data.font_assets))?;
-        data.with_assets(
+        let raw_assets = raster::RawPool::from_records(std::mem::take(&mut data.raw_assets))?;
+        let document = data.with_assets(
             &assets,
             &audio_assets,
             &mesh_assets,
             &font_assets,
+            &raw_assets,
             &mut LayoutValidation::default(),
-        )
+        )?;
+        if document.raw_assets.len() != raw_assets.len() {
+            return Err("document contains unreferenced DNG source records".into());
+        }
+        Ok(document)
     }
 }
 
@@ -229,12 +239,14 @@ impl DocumentData {
         audio_assets: &WavePool,
         mesh_assets: &MeshPool,
         font_assets: &FontPool,
+        raw_assets: &raster::RawPool,
         typography: &mut LayoutValidation,
     ) -> Result<Document, String> {
         if !self.assets.is_empty()
             || !self.audio_assets.is_empty()
             || !self.mesh_assets.is_empty()
             || !self.font_assets.is_empty()
+            || !self.raw_assets.is_empty()
         {
             return Err("project snapshots must use the shared asset stores".into());
         }
@@ -247,6 +259,7 @@ impl DocumentData {
         sculpt::texture::validate_composites(data.sculpt.as_ref(), &assets)?;
         let font_assets = font_assets.referenced_by(&data.layers, &data.font_collections)?;
         typography.validate(&mut data.layers, &font_assets)?;
+        let raw_assets = raw_assets.referenced_by(&data.photo_library)?;
         let mut document = Document {
             width: data.width,
             height: data.height,
@@ -268,6 +281,7 @@ impl DocumentData {
             sculpt: data.sculpt,
             mesh_assets,
             font_assets,
+            raw_assets,
             font_collections: data.font_collections,
             photo_library: data.photo_library,
         };
@@ -319,6 +333,8 @@ struct DocumentView<'a> {
     mesh_assets: Option<&'a MeshPool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     font_assets: Option<&'a FontPool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raw_assets: Option<&'a raster::RawPool>,
     #[serde(skip_serializing_if = "<[FontCollection]>::is_empty")]
     font_collections: &'a [FontCollection],
     #[serde(skip_serializing_if = "raster::PhotoLibrary::is_empty")]
@@ -915,6 +931,7 @@ enum Change {
     Repair(RepairStroke),
     AddPhoto(raster::AddPhoto),
     SetPhoto(raster::SetPhoto),
+    DevelopPhoto(PhotoDevelopmentEdit),
     RemovePhoto {
         id: String,
     },
@@ -1146,6 +1163,7 @@ impl Change {
             | Self::AddText(_)
             | Self::AddPhoto(_)
             | Self::SetPhoto(_)
+            | Self::DevelopPhoto(_)
             | Self::RemovePhoto { .. }
             | Self::PlacePhoto(_)
             | Self::AddAlbum { .. }
@@ -1299,6 +1317,7 @@ impl Document {
             sculpt: None,
             mesh_assets: Vec::new(),
             font_assets: Vec::new(),
+            raw_assets: Vec::new(),
             font_collections: Vec::new(),
             photo_library: raster::PhotoLibrary::default(),
         })
@@ -1437,6 +1456,9 @@ impl Document {
             candidate.sculpt.as_ref(),
             &candidate.photo_library,
         )?;
+        candidate.raw_assets = candidate
+            .raw_assets
+            .referenced_by(&candidate.photo_library)?;
         candidate.audio_assets = candidate
             .audio_assets
             .referenced_by(candidate.audio.as_ref())?;
@@ -1488,6 +1510,7 @@ impl Document {
                 .then_some(&self.mesh_assets),
             font_assets: (include_assets && !self.font_assets.is_empty())
                 .then_some(&self.font_assets),
+            raw_assets: (include_assets && !self.raw_assets.is_empty()).then_some(&self.raw_assets),
             font_collections: &self.font_collections,
             photo_library: &self.photo_library,
         }
@@ -2133,6 +2156,7 @@ impl Document {
             Change::ApplyMask { id } => self.apply_raster_mask(&id, processed_pixels)?,
             Change::AddPhoto(args) => self.add_photo(args, photo_work, processed_pixels)?,
             Change::SetPhoto(args) => self.set_photo(args)?,
+            Change::DevelopPhoto(args) => self.develop_photo(args, processed_pixels)?,
             Change::RemovePhoto { id } => self.remove_photo(&id)?,
             Change::PlacePhoto(args) => self.place_photo(args)?,
             Change::AddAlbum { id, name } => self.add_photo_album(id, name)?,
@@ -2309,6 +2333,7 @@ impl Document {
             .referenced_by(&self.layers, &self.font_collections)?;
         self.assets
             .referenced_by(&self.layers, self.sculpt.as_ref(), &self.photo_library)?;
+        self.raw_assets.referenced_by(&self.photo_library)?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }

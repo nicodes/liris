@@ -10187,3 +10187,166 @@ fn studio_photo_queries_share_native_filters_and_asset_placement() {
         .assert_status(200);
     assert_eq!(state()["photo_library"], initial["photo_library"]);
 }
+
+#[test]
+fn studio_photo_development_preview_and_export_share_cli_without_writing() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let original_raw = STANDARD.encode(support::tiny_linear_dng());
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_photo","id":"frame","name":"Frame.png",
+                 "image_data":STANDARD.encode(support::photo_png([118,118,118,128]))},
+                {"op":"add_photo","id":"raw","name":"Raw.dng","image_data":original_raw}
+            ]}),
+        )
+        .assert_status(200);
+    let state = studio.get("/state");
+    let state_json = state.json();
+    assert!(!state.text().contains(&original_raw));
+    let raw_digest = state_json["photo_library"]["photos"][1]["raw_asset"]
+        .as_str()
+        .unwrap();
+    studio
+        .get(&format!("/assets/{raw_digest}.png"))
+        .assert_status(404);
+    let path = &studio.project;
+    let saved = fs::read(path).unwrap();
+    let preview = studio.post(
+        "/preview-development",
+        json!({"revision":1,"id":"frame","exposure":1.0}),
+    );
+    preview.assert_status(200);
+    assert!(preview.headers.contains("content-type: image/png"));
+    let cli = workspace
+        .liris()
+        .args([
+            "photo",
+            "preview-development",
+            "main.json",
+            "frame",
+            "-",
+            "--exposure",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, preview.body);
+    let mut png = png::Decoder::new(std::io::Cursor::new(&preview.body))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; png.output_buffer_size().unwrap()];
+    png.next_frame(&mut pixels).unwrap();
+    assert_eq!(&pixels[..4], &[162, 162, 162, 128]);
+
+    for malformed in [
+        json!({"revision":1,"id":"frame","exposure":null}),
+        json!({"revision":1,"id":"frame","temperature":5200.5}),
+        json!({"revision":1,"id":"frame","tint":0,"unknown":1}),
+    ] {
+        studio
+            .post("/preview-development", malformed)
+            .assert_status(400);
+    }
+    studio
+        .post(
+            "/preview-development",
+            json!({"revision":0,"id":"frame","exposure":1}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/preview-development",
+            json!({"revision":1,"id":"frame","exposure":6}),
+        )
+        .assert_status(422);
+    studio
+        .post("/export-photo", json!({"revision":0,"id":"frame"}))
+        .assert_status(409);
+    studio
+        .post(
+            "/export-photo",
+            json!({"revision":1,"id":"frame","format":null}),
+        )
+        .assert_status(400);
+    studio
+        .post(
+            "/export-photo",
+            json!({"revision":1,"id":"frame","quality":null}),
+        )
+        .assert_status(400);
+    studio
+        .post(
+            "/export-photo",
+            json!({"revision":1,"id":"frame","quality":80}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(path).unwrap(), saved);
+
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{
+                "op":"develop_photo","id":"frame","exposure":1.0
+            }]}),
+        )
+        .assert_status(200);
+    let exported = studio.post("/export-photo", json!({"revision":2,"id":"frame"}));
+    exported.assert_status(200);
+    assert_eq!(exported.body, preview.body);
+    let jpeg = studio.post(
+        "/export-photo",
+        json!({"revision":2,"id":"frame","format":"jpeg","quality":80}),
+    );
+    jpeg.assert_status(200);
+    assert!(jpeg.headers.contains("content-type: image/jpeg"));
+    assert!(jpeg.headers.contains("-photo.jpg"));
+    let cli = workspace
+        .liris()
+        .args([
+            "photo",
+            "export-photo",
+            "main.json",
+            "frame",
+            "-",
+            "--format",
+            "jpeg",
+            "--quality",
+            "80",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(cli.stdout, jpeg.body);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[
+                {"op":"place_photo","id":"frame","layer":"copy"},
+                {"op":"adjust","id":"copy","adjustment":{"kind":"invert"}}
+            ]}),
+        )
+        .assert_status(200);
+    let current = studio.post("/export-photo", json!({"revision":3,"id":"frame"}));
+    current.assert_status(200);
+    assert_eq!(current.body, exported.body);
+    let current_jpeg = studio.post(
+        "/export-photo",
+        json!({"revision":3,"id":"frame","format":"jpeg","quality":80}),
+    );
+    current_jpeg.assert_status(200);
+    assert_eq!(current_jpeg.body, jpeg.body);
+}

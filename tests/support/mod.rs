@@ -335,3 +335,64 @@ pub fn heal_png(with_blemish: bool) -> Vec<u8> {
     writer.finish().unwrap();
     bytes
 }
+
+pub fn tiny_linear_dng() -> Vec<u8> {
+    let words = |values: &[u16]| {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let longs = |values: &[u32]| {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let fields = [
+        (256u16, 3u16, 1u32, words(&[2])),
+        (257, 3, 1, words(&[2])),
+        (258, 3, 3, words(&[16; 3])),
+        (259, 3, 1, words(&[1])),
+        (262, 3, 1, words(&[34892])),
+        (273, 4, 1, longs(&[0])),
+        (277, 3, 1, words(&[3])),
+        (278, 4, 1, longs(&[2])),
+        (279, 4, 1, longs(&[24])),
+        (50706, 1, 4, vec![1, 4, 0, 0]),
+        (50714, 3, 3, words(&[100; 3])),
+        (50717, 3, 3, words(&[10100; 3])),
+        (
+            50721,
+            10,
+            9,
+            longs(&[1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1]),
+        ),
+        (50728, 5, 3, longs(&[1; 6])),
+    ];
+    let mut bytes = b"II".to_vec();
+    bytes.extend(words(&[42]));
+    bytes.extend(longs(&[8]));
+    bytes.extend(words(&[fields.len() as u16]));
+    bytes.resize(14 + fields.len() * 12, 0);
+    let mut strip_offset = 0;
+    for (index, (tag, kind, count, data)) in fields.into_iter().enumerate() {
+        let entry = 10 + index * 12;
+        bytes[entry..entry + 4].copy_from_slice(&words(&[tag, kind]));
+        bytes[entry + 4..entry + 8].copy_from_slice(&longs(&[count]));
+        if tag == 273 {
+            strip_offset = entry + 8;
+        }
+        if data.len() <= 4 {
+            bytes[entry + 8..entry + 8 + data.len()].copy_from_slice(&data);
+        } else {
+            let offset = bytes.len() as u32;
+            bytes[entry + 8..entry + 12].copy_from_slice(&longs(&[offset]));
+            bytes.extend(data);
+        }
+    }
+    let pixels = bytes.len() as u32;
+    bytes[strip_offset..strip_offset + 4].copy_from_slice(&longs(&[pixels]));
+    bytes.extend(words(&[1900; 12]));
+    bytes
+}

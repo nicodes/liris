@@ -18075,3 +18075,132 @@ fn photo_library_cli_imports_filters_and_places_originals_atomically() {
     );
     assert_eq!(list()["photos"][2]["name"], "stdin-frame");
 }
+
+#[test]
+fn photo_development_cli_preserves_dng_and_exports_preview_pixels_without_mutating() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    let dng = support::tiny_linear_dng();
+    fs::write(workspace.0.join("raw.dng"), &dng).unwrap();
+    fs::write(
+        workspace.0.join("srgb.png"),
+        support::photo_png([118, 118, 118, 255]),
+    )
+    .unwrap();
+    photo(&["add-photos", PROJECT, "raw", "raw.dng", "srgb", "srgb.png"]);
+    let initial = photo(&["photos", PROJECT]);
+    let raw = &initial["photos"][0];
+    let original_png = raw["asset"].as_str().unwrap();
+    assert_eq!(raw["width"], 2);
+    assert_eq!(raw["height"], 2);
+    assert!(raw["raw_asset"].as_str().is_some());
+    assert!(raw.get("source_asset").is_none());
+    assert!(!initial.to_string().contains(&STANDARD.encode(&dng)));
+    let path = workspace.0.join(PROJECT);
+    let saved_data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let asset = &saved_data["raw_assets"][0];
+    assert_eq!(asset["asset"], raw["raw_asset"]);
+    assert_eq!(
+        STANDARD.decode(asset["dng"].as_str().unwrap()).unwrap(),
+        dng
+    );
+
+    let read = |args: &[&str]| {
+        let output = workspace.workspace_command("photo", args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let source = read(&["export-photo", PROJECT, "raw", "-"]);
+    assert_eq!(decode_rgba_png(&source).2[..4], [118, 118, 118, 255]);
+    let saved = fs::read(&path).unwrap();
+    let preview = read(&[
+        "preview-development",
+        PROJECT,
+        "raw",
+        "-",
+        "--exposure",
+        "1",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(decode_rgba_png(&preview).2[..4], [162, 162, 162, 255]);
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "preview-development",
+            PROJECT,
+            "raw",
+            "stale.png",
+            "--reset",
+            "--if-revision",
+            "0",
+        ],
+    );
+    assert!(!workspace.0.join("stale.png").exists());
+
+    photo(&["place-photo", PROJECT, "raw", "before"]);
+    photo(&["develop", PROJECT, "raw", "--exposure", "1"]);
+    assert_eq!(read(&["export-photo", PROJECT, "raw", "-"]), preview);
+    let catalog = photo(&["photos", PROJECT]);
+    let developed = &catalog["photos"][0];
+    assert_eq!(developed["source_asset"], original_png);
+    assert_eq!(developed["raw_asset"], raw["raw_asset"]);
+    assert_eq!(developed["development"]["temperature"], 6500);
+    assert_eq!(developed["development"]["exposure"].as_f64(), Some(1.0));
+    photo(&["place-photo", PROJECT, "raw", "after"]);
+    assert_eq!(
+        photo(&["inspect", PROJECT, "before"])["raster"]["asset"],
+        original_png
+    );
+    assert_eq!(
+        photo(&["inspect", PROJECT, "after"])["raster"]["asset"],
+        developed["asset"]
+    );
+
+    photo(&[
+        "export-photo",
+        PROJECT,
+        "raw",
+        "print.JPG",
+        "--quality",
+        "75",
+    ]);
+    let jpeg = fs::read(workspace.0.join("print.JPG")).unwrap();
+    assert!(jpeg.starts_with(b"\xff\xd8\xff"));
+    assert_eq!(
+        read(&[
+            "export-photo",
+            PROJECT,
+            "raw",
+            "-",
+            "--format",
+            "jpeg",
+            "--quality",
+            "75"
+        ]),
+        jpeg
+    );
+    workspace.workspace_fails("photo", &["export-photo", PROJECT, "raw", "print.JPG"]);
+    workspace.workspace_fails(
+        "photo",
+        &["export-photo", PROJECT, "raw", "bad.png", "--quality", "75"],
+    );
+    workspace.workspace_fails(
+        "photo",
+        &["develop", PROJECT, "raw", "--reset", "--exposure", "1"],
+    );
+    photo(&["develop", PROJECT, "raw", "--reset"]);
+    assert_eq!(read(&["export-photo", PROJECT, "raw", "-"]), source);
+    let reset = photo(&["photos", PROJECT]);
+    assert!(reset["photos"][0].get("development").is_none());
+    assert!(reset["photos"][0].get("source_asset").is_none());
+    photo(&["undo", PROJECT]);
+    assert_eq!(read(&["export-photo", PROJECT, "raw", "-"]), preview);
+}

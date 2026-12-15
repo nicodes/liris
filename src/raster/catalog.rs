@@ -11,6 +11,11 @@ use super::{
     validate_dimensions,
 };
 
+mod development;
+use super::dng;
+use development::Development;
+pub use development::{PhotoDevelopmentEdit, PhotoExportFormat};
+
 pub const PHOTO_MAX_PHOTOS: usize = 128;
 pub const PHOTO_MAX_ALBUMS: usize = 64;
 pub const PHOTO_MAX_FILTERS: usize = 64;
@@ -143,11 +148,35 @@ struct Photo {
     id: String,
     name: String,
     asset: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    source_asset: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    raw_asset: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    development: Option<Development>,
     width: u32,
     height: u32,
     rating: u8,
     flag: Flag,
     label: Label,
+}
+
+impl Photo {
+    fn source_digest(&self) -> &str {
+        self.source_asset.as_deref().unwrap_or(&self.asset)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -353,6 +382,22 @@ impl PhotoLibrary {
             if !valid_digest(&photo.asset) {
                 return Err("invalid photo asset digest".into());
             }
+            if photo
+                .raw_asset
+                .as_deref()
+                .is_some_and(|raw| !valid_digest(raw))
+                || photo.source_asset.as_deref().is_some_and(|source| {
+                    !valid_digest(source) || source == photo.asset || photo.development.is_none()
+                })
+            {
+                return Err("invalid retained photo source metadata".into());
+            }
+            if let Some(development) = photo.development {
+                development.validate()?;
+                if development == Development::NEUTRAL {
+                    return Err("neutral photo development must be omitted".into());
+                }
+            }
         }
         for album in &self.albums {
             let mut unique = HashSet::new();
@@ -382,9 +427,17 @@ impl PhotoLibrary {
     }
 
     pub(super) fn assets(&self) -> impl Iterator<Item = (&str, u32, u32)> {
+        self.photos.iter().flat_map(|photo| {
+            std::iter::once(photo.asset.as_str())
+                .chain(photo.source_asset.as_deref())
+                .map(|asset| (asset, photo.width, photo.height))
+        })
+    }
+
+    pub(super) fn raw_assets(&self) -> impl Iterator<Item = (&str, u32, u32)> {
         self.photos
             .iter()
-            .map(|photo| (photo.asset.as_str(), photo.width, photo.height))
+            .filter_map(|photo| Some((photo.raw_asset.as_deref()?, photo.width, photo.height)))
     }
 
     fn photo_index(&self, id: &str) -> Result<usize, String> {
@@ -490,7 +543,7 @@ impl Document {
         )?;
         let bytes = work.decode(&args.image_data)?;
         let mut account = |width, height| {
-            let total = *processed_pixels + u64::from(width) * u64::from(height);
+            let total = processed_pixels.saturating_add(u64::from(width) * u64::from(height));
             if total > MAX_RASTER_EDIT_PIXELS {
                 return Err(format!(
                     "photo import exceeds the {MAX_RASTER_EDIT_PIXELS} pixel batch limit"
@@ -499,6 +552,7 @@ impl Document {
             *processed_pixels = total;
             Ok(())
         };
+        let mut raw_asset = None;
         let image = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             normalized_png_checked(&bytes, account)?
         } else if bytes.starts_with(b"\xff\xd8") {
@@ -510,14 +564,34 @@ impl Document {
                 work.jpeg_scan_pixels = total;
                 account(width, height)
             })?
+        } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+            let (width, height) = dng::inspect(&bytes)?;
+            account(width, height)?;
+            let controls = Development::NEUTRAL;
+            let rgba = dng::develop(
+                &bytes,
+                controls.exposure,
+                controls.temperature,
+                controls.tint,
+            )?;
+            let image = super::encode_image(width, height, rgba)?;
+            let raw = digest(&bytes);
+            self.raw_assets.insert(raw.clone(), bytes, (width, height));
+            raw_asset = Some(raw);
+            image
         } else {
-            return Err("photo library imports require PNG or JPEG image bytes".into());
+            return Err(
+                "photo library imports require PNG, JPEG or supported DNG image bytes".into(),
+            );
         };
         let asset = digest(&image.png);
         library.photos.push(Photo {
             id: args.id,
             name: args.name,
             asset: asset.clone(),
+            source_asset: None,
+            raw_asset,
+            development: None,
             width: image.width,
             height: image.height,
             rating: 0,

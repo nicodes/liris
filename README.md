@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c3b8a5f613831340ce939fb1a7ebd7e2f1ab5c551de3ad398f451c0c4ca4d381 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: df3f9ab670f406c7ed02905d7e33e996a5937cad626206c8754fd3ddd2e5a179 -->
 
 # Liris
 
@@ -560,7 +560,7 @@ Liris embeds each distinct normalized PNG once across the project and its histor
 
 ## Organize photos before placing them
 
-Open **Photo library** in Photo to add PNG or JPEG images to a project. Choose a thumbnail to rate it, flag it as a pick or a reject, or assign a color label. Albums hold the images you choose. Saved filters find matching images each time you use them.
+Open **Photo library** in Photo to add PNG, JPEG or supported DNG images to a project. Choose a thumbnail to rate it, flag it as a pick or a reject, or assign a color label. Albums hold the images you choose. Saved filters find matching images each time you use them.
 
 ```sh
 liris photo new shoot.json --width 960 --height 540
@@ -576,11 +576,29 @@ liris photo place-photo shoot.json wide landscape --x 0 --y 0
 liris photo render shoot.json landscape.png
 ```
 
-`add-photos` takes pairs of IDs and files in one undoable change. Use `add-photo PROJECT ID FILE` for one image. Pass `-` to read from standard input and `--name` for a custom display name. Only the image pixels and library details travel with the project. Keep the source files for the original encoding and metadata. Adding a photo leaves the canvas untouched. Placing it adds an editable image layer. Changes to that layer leave the library image intact.
+`add-photos` takes pairs of IDs and files in one undoable change. Use `add-photo PROJECT ID FILE` for one image. Pass `-` to read from standard input and `--name` for a custom display name. For JPEG and PNG, the project stores normalized pixels and library details. Keep the source files for the original encoding and metadata. For DNG, the project also embeds the original file, including any private metadata. Undo history can retain a removed image. Adding a photo leaves the canvas untouched. Placing it adds an editable image layer. Changes to that layer leave the library image intact.
 
 Combine `--search`, `--album`, `--rating`, `--flag` and `--label` on `photos` or `save-filter`. Search matches part of a name regardless of case. Choose `--rating-op at-least`, `at-most` or `exactly`. Ratings run from 1 to 5. A rating of 0 clears a photo’s rating and disables the rating constraint in a query. Flags are `pick`, `reject` and `none`. Labels are `red`, `yellow`, `green`, `blue`, `purple` and `none`. To reuse a saved query, pass `--filter ID` alone.
 
 `exclude-photo` removes one membership. `remove-photo` takes the photo out of the library and its albums without changing existing layers. To remove an album referenced by a saved filter, use `remove-filter` first. Projects support up to 128 library photos, 64 albums and 64 saved filters, subject to the shared image limits and 32 MiB project size including undo history.
+
+## Develop and export a library photo
+
+In **Photo library**, choose a photo and select **Develop**. Preview exposure and white balance, compare with the original, then save the settings. You can also use the CLI on the same project.
+
+```sh
+liris photo preview-development shoot.json wide draft.png --exposure 0.75 --temperature 5500 --tint 15
+liris photo develop shoot.json wide --exposure 0.75 --temperature 5500 --tint 15
+liris photo export-photo shoot.json wide developed.jpg --quality 94
+liris photo export-photo shoot.json wide developed.png
+liris photo develop shoot.json wide --reset
+```
+
+Each edit starts from the source. Unspecified settings keep their previous values. Exposure runs from −5 to 5 stops, temperature from 2000 to 50000 K and tint from −150 to 150. The neutral settings are 0, 6500 and 0. Higher temperatures warm the image. Positive tint adds magenta. Use `--reset` by itself to return to the original. Previously placed layers keep their pixels. Place the photo again to use its new appearance.
+
+Preview writes a PNG without saving edits. Export uses the saved appearance at the library image’s own dimensions, independent of the canvas. Give a new path or use `-` for standard output. Choose `--format png` or `--format jpeg` when streaming. JPEG uses a white background and accepts quality 1 through 100.
+
+DNG support covers small, single-image classic TIFF files with uncompressed 16-bit strips, 2 × 2 RGB Bayer patterns or three-channel linear RGB, a single camera matrix and as-shot neutral values. Both byte orders are supported. Development uses bilinear interpolation for Bayer data and a linear exposure adjustment before conversion to sRGB. Temperature and tint are relative adjustments. Previews, placed pixels and exports are 8-bit. Compressed or tiled DNG, embedded preview directories, rotated or cropped data, dual profiles and other camera RAW formats are unsupported. The original bytes and previews share the project's size limit.
 
 ## Exchange layered images with OpenRaster
 

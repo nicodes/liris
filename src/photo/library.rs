@@ -13,13 +13,13 @@ pub(crate) const LABELS: &[&str] = &["red", "yellow", "green", "blue", "purple",
 
 pub(crate) fn help() -> Value {
     json!({
-        "scope":"The photo library stores normalized PNG or JPEG imports separately from the layer stack. Place-photo creates a layer from the original asset. Photo edits on layers preserve the library original.",
+        "scope":"The photo library stores normalized PNG, JPEG or DNG imports separately from the layer stack. Place-photo creates a layer from the original asset. Photo edits on layers preserve the library original.",
         "limits":{
             "maximum_photos":liris::PHOTO_MAX_PHOTOS,"maximum_albums":liris::PHOTO_MAX_ALBUMS,
             "maximum_saved_filters":liris::PHOTO_MAX_FILTERS,"maximum_name_characters":liris::PHOTO_MAX_NAME_CHARS,
             "maximum_import_bytes_per_cli_batch":PHOTO_IMPORT_MAX_BATCH_BYTES
         },
-        "imports":"Add-photo accepts a file or stdin. Add-photos takes ID and file pairs and commits all imports together. Default display names are leaf filenames, or the ID for stdin. Batch image_data uses standard padded base64.",
+        "imports":"Add-photo accepts a file or stdin. Add-photos takes ID and file pairs and commits all imports together. Default display names are leaf filenames, or the ID for stdin. Batch image_data uses standard padded base64. DNG imports embed the original bytes including metadata.",
         "rating":{"minimum":0,"maximum":5,"zero":"unrated; disables the rating constraint in a query","comparison":RATING_OPS,"default_comparison":"at-least"},
         "flags":FLAGS,
         "labels":LABELS,

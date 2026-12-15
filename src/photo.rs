@@ -1,3 +1,4 @@
+pub(crate) mod development;
 pub(crate) mod library;
 
 use std::{
@@ -24,6 +25,9 @@ pub(super) const VERBS: &[&str] = &[
     "set-photo",
     "remove-photo",
     "place-photo",
+    "develop",
+    "preview-development",
+    "export-photo",
     "add-album",
     "set-album",
     "remove-album",

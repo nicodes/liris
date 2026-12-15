@@ -631,7 +631,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" data-action="fit" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}
+  </footer>${arrangeDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -6444,7 +6444,7 @@ function chooseTimelineZip(opener) {
 function hasMediaImportDrafts() {
   return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
-    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || photoLibrarySession?.draft || videoTrackSession?.revision!==undefined || fontCollectionSession?.revision!==undefined || sculptDraft || slideOutline?.text.trim())
+    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || photoLibrarySession?.draft || photoDevelopSession && pendingPhotoDevelopment(photoDevelopSession) || videoTrackSession?.revision!==undefined || fontCollectionSession?.revision!==undefined || sculptDraft || slideOutline?.text.trim())
 }
 
 function warnTimelineImportDrafts() {
@@ -12335,16 +12335,330 @@ const libraryFilter=id=>photoLibraryState().filters.find(filter=>filter.id===id)
 const libraryAsset=asset=>/^[a-f0-9]{64}$/.test(asset)?`${projectPrefix}/assets/${asset}.png`:''
 const libraryOptionMarkup=items=>items.map(([id,label])=>`<option value="${escape(id)}">${escape(label)}</option>`).join('')
 
+const photoDevelopFields={exposure:['Exposure (EV)',-5,5,.05,0],temperature:['Temperature (K)',2000,50000,50,6500],tint:['Tint',-150,150,1,0]}
+let photoDevelopSession, photoLibraryDownload
+
+function photoDevelopDialog() {
+  return `<dialog id="photo-develop-dialog" aria-labelledby="photo-develop-heading">
+    <header class="photo-library-heading"><div><h2 id="photo-develop-heading">Develop photo</h2><p id="photo-develop-name" class="muted"></p></div>
+      <button type="button" id="photo-develop-cancel">Close</button></header>
+    <div class="photo-develop-body">
+      <div class="photo-develop-visual">
+        <div class="photo-develop-frame"><img id="photo-develop-image" alt=""></div>
+        <div class="photo-library-actions">
+          <button type="button" id="photo-develop-original" aria-pressed="false">Compare original</button>
+          <button type="button" id="photo-develop-retry" hidden>Retry preview</button>
+        </div>
+      </div>
+      <form id="photo-develop-form">
+        ${Object.entries(photoDevelopFields).map(([key,[name,min,max,step,base]])=>`<div class="photo-develop-control">
+          <label for="photo-develop-${key}">${name}</label>
+          <input type="number" id="photo-develop-${key}" data-develop-field="${key}" min="${min}" max="${max}" step="${key==='temperature'?1:'any'}" value="${base}">
+          <input type="range" id="photo-develop-${key}-slider" data-develop-field="${key}" aria-label="${name} slider" min="${min}" max="${max}" step="${step}" value="${base}">
+        </div>`).join('')}
+        <button type="button" id="photo-develop-reset">Reset adjustments</button>
+        <p class="muted">Adjustments use the library original. Changes apply to future placements.</p>
+      </form>
+    </div>
+    <footer class="photo-develop-footer">
+      <p id="photo-develop-status" role="status" hidden></p>
+      <div class="photo-library-actions">
+        <button type="submit" form="photo-develop-form" id="photo-develop-apply" class="cta">Apply adjustments</button>
+        <button type="button" id="photo-develop-review" hidden>Review latest</button>
+        <button type="button" id="photo-develop-discard" hidden>Discard draft</button>
+      </div>
+    </footer>
+  </dialog>`
+}
+
+function savedPhotoDevelopment(photo) {
+  return Object.fromEntries(Object.entries(photoDevelopFields).map(([key,def])=>[key,photo?.development?.[key] ?? def[4]]))
+}
+
+function pendingPhotoDevelopment(session) {
+  return session.reset || Object.keys(session.patch).length>0
+}
+
+function photoDevelopValues(session,photo) {
+  return {...savedPhotoDevelopment(session.reset?null:photo),...session.patch}
+}
+
+function photoDevelopPatch(session) {
+  if (session.reset) return {reset:true}
+  const patch={}
+  for (const [key,value] of Object.entries(session.patch)) {
+    const [,min,max]=photoDevelopFields[key]
+    if (!Number.isFinite(value) || value<min || value>max || key==='temperature' && !Number.isInteger(value)) return null
+    patch[key]=value
+  }
+  return patch
+}
+
+function clearPhotoDevelopPreview(session) {
+  clearTimeout(session.timer)
+  session.preview?.controller.abort()
+  session.preview=undefined
+  if (session.result?.url) URL.revokeObjectURL(session.result.url)
+  session.result=undefined
+}
+
+function syncPhotoDevelop() {
+  const session=photoDevelopSession
+  if (!session) return
+  const photo=libraryPhoto(session.id), dirty=pendingPhotoDevelopment(session), stale=session.revision!==doc.revision
+  const values=photoDevelopValues(session,photo)
+  const blocked=session.applying || !photo || mode!=='photo' || stale
+  const patch=photoDevelopPatch(session)
+  $('#photo-develop-name').textContent=photo?photo.name:'Unavailable photo'
+  for (const [key,value] of Object.entries(values)) {
+    const input=$('#photo-develop-'+key), slider=$('#photo-develop-'+key+'-slider')
+    const text=Number.isFinite(value)?String(value):''
+    if (input.value!==text && input!==document.activeElement) input.value=text
+    if (Number.isFinite(value) && slider!==document.activeElement && Number(slider.value)!==value) slider.value=value
+    input.disabled=slider.disabled=blocked
+  }
+  const toggle=$('#photo-develop-original')
+  toggle.disabled=!photo
+  toggle.textContent=session.original?'Show adjustments':'Compare original'
+  toggle.setAttribute('aria-pressed',String(session.original))
+  const image=$('#photo-develop-image')
+  const preview=session.result?.revision===doc.revision && session.result.key===JSON.stringify(patch)?session.result.url:''
+  const url=session.original?libraryAsset(photo?.source_asset ?? photo?.asset):preview || libraryAsset(photo?.asset)
+  image.hidden=!url
+  if (url && image.getAttribute('src')!==url) image.src=url
+  else if (!url) image.removeAttribute('src')
+  image.alt=photo?`${photo.name}, ${session.original?'original':preview?'preview':'saved development'}`:''
+  $('#photo-develop-apply').disabled=blocked || !dirty || !patch || !preview || Boolean(session.preview)
+  $('#photo-develop-reset').disabled=blocked || (!dirty&&!photo?.development)
+  $('#photo-develop-cancel').disabled=session.applying
+  $('#photo-develop-cancel').textContent=dirty?'Cancel':'Close'
+  $('#photo-develop-retry').hidden=!session.error || stale || !dirty || !patch
+  $('#photo-develop-retry').disabled=blocked || Boolean(session.preview)
+  $('#photo-develop-review').hidden=!stale || !photo
+  $('#photo-develop-review').disabled=session.applying
+  $('#photo-develop-discard').hidden=!dirty
+  $('#photo-develop-discard').disabled=session.applying
+  const status=$('#photo-develop-status')
+  const saved=savedPhotoDevelopment(photo)
+  status.textContent=!photo?'This photo was removed. Close or discard the draft.'
+    : stale?`The photo changed. Saved settings are ${saved.exposure} EV, ${saved.temperature} K and tint ${saved.tint}. Review to keep only your changes.`
+      : !patch?'Enter values within the ranges shown. Temperature must be a whole number.'
+        : session.error || (session.preview?'Preparing preview…':session.message)
+  status.hidden=!status.textContent
+}
+
+async function postPhotoLibraryImage(path,payload,signal,mime) {
+  let response
+  for (const delay of [0,180,360,720,1200]) {
+    if (delay) await waitForRenderRetry(signal,delay)
+    signal.throwIfAborted()
+    response=await fetch(projectPrefix+path,{method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+    if (response.status!==503 || delay===1200) break
+    await response.body?.cancel()
+  }
+  if (!response.ok) await jsonReply(response)
+  if (response.headers.get('Content-Type')?.split(';')[0]!==mime) throw Error('Studio returned an unexpected image format.')
+  const blob=await response.blob()
+  const bytes=new Uint8Array(await blob.slice(0,8).arrayBuffer())
+  const valid=mime==='image/png' ? bytes.length===8 && [137,80,78,71,13,10,26,10].every((value,index)=>bytes[index]===value)
+    : bytes[0]===255 && bytes[1]===216 && bytes[2]===255
+  if (!valid) throw Error('Studio returned an unreadable image.')
+  return {blob,response}
+}
+
+function schedulePhotoDevelopPreview(delay=270) {
+  const session=photoDevelopSession
+  clearPhotoDevelopPreview(session)
+  session.error=''
+  const patch=photoDevelopPatch(session)
+  if (!patch || !pendingPhotoDevelopment(session) || session.revision!==doc.revision || !libraryPhoto(session.id)) {
+    syncPhotoDevelop()
+    return
+  }
+  const preview=session.preview={controller:new AbortController(),key:JSON.stringify(patch),revision:session.revision}
+  syncPhotoDevelop()
+  session.timer=setTimeout(async()=>{
+    try {
+      const {blob}=await postPhotoLibraryImage('/preview-development',{revision:preview.revision,id:session.id,...patch},preview.controller.signal,'image/png')
+      if (photoDevelopSession!==session || session.preview!==preview || doc.revision!==preview.revision || preview.controller.signal.aborted) return
+      session.result={revision:preview.revision,key:preview.key,url:URL.createObjectURL(blob)}
+    } catch(error) {
+      if (photoDevelopSession===session && session.preview===preview && !preview.controller.signal.aborted) session.error=error.message || 'Could not preview these settings.'
+    } finally {
+      if (photoDevelopSession===session && session.preview===preview) {
+        session.preview=undefined
+        syncPhotoDevelop()
+      }
+    }
+  },delay)
+}
+
+function photoDevelopmentChanged() {
+  const session=photoDevelopSession
+  if (!session) return
+  if (session.revision!==doc.revision) {
+    clearPhotoDevelopPreview(session)
+    if (!pendingPhotoDevelopment(session) && !session.applying) session.revision=doc.revision
+  }
+  syncPhotoDevelop()
+}
+
+function openPhotoDevelop() {
+  const library=photoLibrarySession, photo=libraryPhoto(library?.photo)
+  if (mode!=='photo' || !photo || library.draft || library.saving || busy || photoDevelopSession) return
+  photoDevelopSession={id:photo.id,revision:doc.revision,patch:{},message:'',error:'',original:false}
+  syncPhotoDevelop()
+  $('#photo-develop-dialog').showModal()
+  $('#photo-develop-exposure').focus()
+}
+
+async function applyPhotoDevelopment(event) {
+  event.preventDefault()
+  const session=photoDevelopSession, patch=session&&photoDevelopPatch(session)
+  if (!session || !patch || busy || session.applying || session.revision!==doc.revision || !libraryPhoto(session.id) ||
+    session.preview || session.result?.revision!==doc.revision || session.result?.key!==JSON.stringify(patch)) return
+  session.applying=true
+  session.message='Saving adjustments…'
+  syncPhotoDevelop()
+  try {
+    const saved=await apply([{op:'develop_photo',id:session.id,...patch}],session.revision,error=>{session.error=error})
+    if (saved && photoDevelopSession===session) {
+      session.patch={}
+      session.reset=false
+      session.revision=doc.revision
+      session.original=false
+      session.message='Adjustments saved.'
+      session.error=''
+      clearPhotoDevelopPreview(session)
+    }
+  } finally {
+    session.applying=false
+    syncPhotoDevelop()
+  }
+}
+
+function setupPhotoDevelopment() {
+  const dialog=$('#photo-develop-dialog'),form=$('#photo-develop-form')
+  $('#photo-library-develop').addEventListener('click',openPhotoDevelop)
+  form.addEventListener('input',event=>{
+    const session=photoDevelopSession, key=event.target.dataset.developField
+    if (!session || !key || session.revision!==doc.revision) return
+    if (session.reset) {
+      // A manual change following reset keeps the other settings at their defaults.
+      session.patch=savedPhotoDevelopment(null)
+      session.reset=false
+    }
+    session.patch[key]=event.target.valueAsNumber
+    session.original=false
+    session.message=''
+    schedulePhotoDevelopPreview()
+  })
+  form.addEventListener('submit',applyPhotoDevelopment)
+  $('#photo-develop-reset').addEventListener('click',()=>{
+    photoDevelopSession.patch={}
+    photoDevelopSession.reset=true
+    photoDevelopSession.original=false
+    schedulePhotoDevelopPreview()
+  })
+  $('#photo-develop-original').addEventListener('click',()=>{
+    photoDevelopSession.original=!photoDevelopSession.original
+    syncPhotoDevelop()
+  })
+  $('#photo-develop-retry').addEventListener('click',()=>schedulePhotoDevelopPreview(0))
+  $('#photo-develop-review').addEventListener('click',()=>{
+    photoDevelopSession.revision=doc.revision
+    photoDevelopSession.message='Latest settings reviewed.'
+    schedulePhotoDevelopPreview(0)
+  })
+  $('#photo-develop-discard').addEventListener('click',()=>{
+    const session=photoDevelopSession
+    session.patch={}
+    session.reset=false
+    session.original=false
+    session.revision=doc.revision
+    session.message=''
+    schedulePhotoDevelopPreview()
+  })
+  const close=()=>{
+    if (photoDevelopSession?.applying || photoDevelopSession && pendingPhotoDevelopment(photoDevelopSession)
+      && !window.confirm('Discard unsaved photo adjustments?')) return
+    dialog.close()
+  }
+  $('#photo-develop-cancel').addEventListener('click',close)
+  dialog.addEventListener('cancel',event=>{event.preventDefault();close()})
+  dialog.addEventListener('close',()=>{
+    if (photoDevelopSession) clearPhotoDevelopPreview(photoDevelopSession)
+    photoDevelopSession=undefined
+    $('#photo-develop-image').removeAttribute('src')
+    $('#photo-library-develop:enabled')?.focus({preventScroll:true})
+  })
+  window.addEventListener('beforeunload',event=>{
+    if (!photoDevelopSession || !pendingPhotoDevelopment(photoDevelopSession)) return
+    event.preventDefault()
+    event.returnValue=''
+  })
+}
+
+async function exportLibraryPhoto() {
+  const session=photoLibrarySession, photo=libraryPhoto(session?.photo)
+  if (!photo || mode!=='photo' || photoLibraryDownload || session.draft || session.saving || busy) return
+  const format=$('#photo-library-download-format').value, quality=$('#photo-library-download-quality').valueAsNumber
+  if (format==='jpeg' && (!Number.isInteger(quality)||quality<1||quality>100)) {
+    session.message='Enter a JPEG quality from 1 to 100.'
+    syncPhotoLibrary()
+    return
+  }
+  const revision=doc.revision, controller=new AbortController()
+  const job=photoLibraryDownload={controller,session,id:photo.id,revision}
+  const current=()=>photoLibraryDownload===job && photoLibrarySession===session && session.photo===photo.id && mode==='photo' && !controller.signal.aborted
+  session.message='Preparing download…'
+  syncPhotoLibrary()
+  try {
+    const {blob,response}=await postPhotoLibraryImage('/export-photo',{revision,id:photo.id,format,...(format==='jpeg'?{quality}:{})},
+      controller.signal,format==='jpeg'?'image/jpeg':'image/png')
+    if (!current()) return
+    const latest=await readState(stateTag)
+    if (!current()) return
+    if (latest && latest.next.revision>doc.revision) acceptState(latest)
+    if (!current() || doc.revision!==revision || latest && latest.next.revision!==revision) {
+      if (photoLibrarySession===session) session.message='The project changed. Download the current saved photo again.'
+      return
+    }
+    const extension=format==='jpeg'?'jpg':'png'
+    const filename=response.headers.get('Content-Disposition')?.match(/^attachment; filename="([a-z0-9._-]+)"$/i)?.[1]
+      ?? ((photo.name.replace(/\.[^.]+$/,'').replace(/[^a-z0-9_-]+/gi,'-').slice(0,100)||'photo')+'.'+extension)
+    saveDownload(blob,filename)
+    session.message='Photo downloaded.'
+  } catch(error) {
+    if (current()) session.message=error.message || 'Could not download this photo.'
+  } finally {
+    if (photoLibraryDownload===job) photoLibraryDownload=undefined
+    if (photoLibrarySession===session) syncPhotoLibrary()
+  }
+}
+
+async function photoLibraryFileType(file) {
+  const bytes=new Uint8Array(await file.slice(0,8).arrayBuffer())
+  const little=bytes[0]===0x49 && bytes[1]===0x49 && (bytes[2]===42||bytes[2]===43) && bytes[3]===0
+  const big=bytes[0]===0x4d && bytes[1]===0x4d && bytes[2]===0 && (bytes[3]===42||bytes[3]===43)
+  if (little || big || /\.dng$/i.test(file.name)) return 'raw'
+  if (bytes[0]===255 && bytes[1]===216 && bytes[2]===255 || /\.(jpe?g|png)$/i.test(file.name)
+    || [137,80,78,71,13,10,26,10].every((value,index)=>bytes[index]===value)) return 'raster'
+  return ''
+}
+
 function photoLibraryDialog() {
   return `<dialog id="photo-library-dialog" aria-labelledby="photo-library-heading">
     <header class="photo-library-heading">
       <div><h2 id="photo-library-heading">Photo library</h2><p id="photo-library-count" class="muted"></p></div>
       <div class="photo-library-actions"><button type="button" id="photo-library-choose" class="cta">Add photos…</button>
         <button type="button" id="photo-library-close">Close</button></div>
-      <input type="file" id="photo-library-files" accept=".png,.jpg,.jpeg,image/png,image/jpeg" multiple hidden>
+      <input type="file" id="photo-library-files" accept=".png,.jpg,.jpeg,.dng,.tif,.tiff,image/png,image/jpeg,image/tiff,image/x-adobe-dng" multiple hidden>
     </header>
     <div id="photo-library-upload" hidden>
       <p id="photo-library-upload-count"></p><button type="button" id="photo-library-import" class="cta">Import photos</button>
+      <label id="photo-library-raw-warning" hidden><input type="checkbox" id="photo-library-raw-consent">
+        <span>Embed the original DNG files, including any camera and location metadata. Only some DNG files are supported.</span></label>
     </div>
     <div class="photo-library-query">
       <label>Search photos<input id="photo-library-search" type="search" maxlength="320" placeholder="Name or extension"></label>
@@ -12375,9 +12689,18 @@ function photoLibraryDialog() {
             <label>Color label<select id="photo-library-photo-label" name="label">${libraryOptionMarkup(Object.entries(libraryLabels))}</select></label>
           </div>
           <div class="photo-library-actions"><button type="submit" id="photo-library-save" class="cta">Save photo</button>
+            <button type="button" id="photo-library-develop">Develop…</button>
             <button type="button" id="photo-library-place">Place on canvas</button><button type="button" id="photo-library-remove">Remove</button></div>
           <p class="muted">Placing makes an editable copy and keeps the library original.</p>
         </form>
+        <details id="photo-library-export">
+          <summary>Download saved photo</summary>
+          <div class="photo-library-download-fields">
+            <label>Format<select id="photo-library-download-format"><option value="png">PNG</option><option value="jpeg">JPEG</option></select></label>
+            <label id="photo-library-download-quality-label" hidden>JPEG quality<input id="photo-library-download-quality" type="number" min="1" max="100" step="1" value="90"></label>
+          </div>
+          <button type="button" id="photo-library-download">Download</button>
+        </details>
         <details id="photo-library-albums">
           <summary>Manage albums</summary>
           <label>Album<select id="photo-library-album-target"></select></label>
@@ -12429,10 +12752,11 @@ function libraryResult(session) {
 function libraryPhotoCard(photo,selected,disabled) {
   const asset=libraryAsset(photo.asset)
   return `<button type="button" class="photo-library-card" data-library-photo="${escape(photo.id)}" aria-pressed="${selected}"
-    aria-label="${escape(photo.name + ' · ' + libraryRatings[photo.rating][1] + ' · ' + libraryFlags[photo.flag] + ' · ' + libraryLabels[photo.label])}"
+    aria-label="${escape(photo.name + ' · ' + libraryRatings[photo.rating][1] + ' · ' + libraryFlags[photo.flag] + ' · ' + libraryLabels[photo.label] + (photo.raw_asset?' · DNG original':''))}"
     ${disabled&&!selected?'disabled':''}>
     <span class="photo-library-thumb">${asset?`<img src="${asset}" alt="" loading="lazy" decoding="async">`:''}
-      ${photo.flag!=='none'?`<small>${libraryFlags[photo.flag]}</small>`:''}</span>
+      ${photo.flag!=='none'?`<small>${libraryFlags[photo.flag]}</small>`:''}
+      ${photo.raw_asset?'<small class="photo-library-raw-badge">DNG</small>':''}</span>
     <strong title="${escape(photo.name)}">${escape(photo.name)}</strong>
     <span class="photo-library-card-meta"><span aria-hidden="true">${'★'.repeat(photo.rating)}${'☆'.repeat(5-photo.rating)}</span>
       ${photo.label!=='none'?`<i data-library-color="${escape(photo.label)}" aria-hidden="true"></i>`:''}</span>
@@ -12444,17 +12768,22 @@ function syncPhotoLibrary() {
   if (!session) return
   const {photos,albums,filters}=photoLibraryState(), {draft}=session
   const shown=libraryResult(session), stale=draft && draft.revision!==doc.revision
-  const allBlocked=session.saving || mode!=='photo'
+  const allBlocked=session.saving || Boolean(session.fileCheck) || mode!=='photo'
   const pendingPhoto=draft?.kind==='photo', pendingAlbum=draft?.kind==='album', pendingFilter=draft?.kind==='filter'
   const blocked=allBlocked || Boolean(stale)
   const missing=Boolean((pendingPhoto&&!libraryPhoto(draft.id)) || (pendingAlbum&&draft.id&&!libraryAlbum(draft.id))
     || (pendingFilter&&draft.query.album&&!libraryAlbum(draft.query.album)))
   if (!draft && !shown.some(photo=>photo.id===session.photo)) session.photo=shown[0]?.id ?? ''
+  if (photoLibraryDownload?.session===session && session.photo!==photoLibraryDownload.id) {
+    photoLibraryDownload.controller.abort()
+    photoLibraryDownload=undefined
+    session.message=''
+  }
   const photo=libraryPhoto(session.photo), album=libraryAlbum(session.albumTarget)
   const gallery=$('#photo-library-gallery'), cardId=document.activeElement?.dataset.libraryPhoto
   const visible=shown.slice(0,session.limit)
   const cards=visible.map(item=>libraryPhotoCard(item,item.id===session.photo,Boolean(draft)||allBlocked)).join('')
-  const markup=cards || `<p class="photo-library-empty">${session.read?'Filtering photos…':photos.length?'No photos match these filters.':'Add JPEG or PNG files to start this library.'}</p>`
+  const markup=cards || `<p class="photo-library-empty">${session.read?'Filtering photos…':photos.length?'No photos match these filters.':'Add JPEG, PNG, or supported DNG files to start this library.'}</p>`
   if (session.markup!==markup) {
     session.markup=gallery.innerHTML=markup
     if (cardId) gallery.querySelector(`[data-library-photo="${CSS.escape(cardId)}"]`)?.focus({preventScroll:true})
@@ -12466,7 +12795,11 @@ function syncPhotoLibrary() {
   const additionalFiles=draft?.kind==='files'?draft.files.length-1:0
   $('#photo-library-upload-count').textContent=draft?.kind==='files'
     ? `${draft.files[0].name}${additionalFiles?` and ${additionalFiles} more`:''} ready to import` : ''
-  $('#photo-library-import').disabled=blocked
+  const raw=draft?.kind==='files' && draft.raw
+  $('#photo-library-raw-warning').hidden=!raw
+  $('#photo-library-raw-consent').checked=Boolean(raw && draft.consent)
+  $('#photo-library-raw-consent').disabled=blocked
+  $('#photo-library-import').disabled=blocked || Boolean(raw&&!draft.consent)
   libraryOptions($('#photo-library-album'),[['','All albums'],...albums.map(item=>[item.id,item.name])],session.query.album ?? '')
   libraryOptions($('#photo-library-filter'),[['','Custom filters'],...filters.map(item=>[item.id,item.name])],session.filter)
   for (const control of $('#photo-library-dialog').querySelectorAll('.photo-library-query:not(#photo-library-meta .photo-library-query) :is(input,select)'))
@@ -12480,7 +12813,13 @@ function syncPhotoLibrary() {
     input.disabled=blocked || !photo || Boolean(draft&&!pendingPhoto)
   }
   $('#photo-library-save').disabled=blocked || !photo || !pendingPhoto
-  $('#photo-library-place').disabled=$('#photo-library-remove').disabled=allBlocked || !photo || Boolean(draft)
+  $('#photo-library-place').disabled=$('#photo-library-remove').disabled=$('#photo-library-develop').disabled=
+    allBlocked || !photo || Boolean(draft)
+  $('#photo-library-export').hidden=!photo
+  const exporting=photoLibraryDownload?.session===session, jpeg=$('#photo-library-download-format').value==='jpeg'
+  $('#photo-library-download').disabled=allBlocked || !photo || Boolean(draft || exporting)
+  $('#photo-library-download-quality-label').hidden=!jpeg
+  $('#photo-library-download-format').disabled=$('#photo-library-download-quality').disabled=Boolean(exporting)
   libraryOptions($('#photo-library-album-target'),[['','New album'],...albums.map(item=>[item.id,`${item.name} · ${item.photos.length}`])],album?.id ?? '')
   $('#photo-library-album-target').disabled=allBlocked || Boolean(draft)
   const albumName=$('#photo-library-album-name')
@@ -12616,7 +12955,7 @@ async function commitPhotoLibrary(action) {
   let change
   const collectionAction=['save-album','save-filter'].includes(action)
   if (action==='import') {
-    if (draft?.kind!=='files' || photos.length+draft.files.length>128) return
+    if (draft?.kind!=='files' || draft.raw && !draft.consent || photos.length+draft.files.length>128) return
   } else if (action==='save-photo' && draft?.kind==='photo' && libraryPhoto(draft.id)) {
     if (draft.fields.name!==undefined && !validLibraryName(draft.fields.name.trim(),true)) {
       session.message='Use a photo name of 1–160 printable characters, without slashes.'
@@ -12695,27 +13034,54 @@ function setupPhotoLibrary() {
     files.value=''
     files.click()
   })
-  files.addEventListener('change',()=>{
+  files.addEventListener('change',async()=>{
     const session=photoLibrarySession, selected=[...files.files]
+    files.value=''
     if (!session || !selected.length) return
     const revision=session.chooserRevision ?? doc.revision
     session.chooserRevision=undefined
     if (session.draft?.kind==='files') session.draft=undefined
+    const check=session.fileCheck={}
     if (selected.length+photoLibraryState().photos.length>128 || selected.reduce((sum,file)=>sum+file.size,0)>libraryBatchBytes) {
       session.message='Choose at most 16 MiB per batch and keep the library within 128 photos.'
-    } else if (selected.some(file=>!file.size || !/\.(png|jpe?g)$/i.test(file.name) || !validLibraryName(file.name,true))) {
-      session.message='Choose nonempty PNG or JPEG files with printable names of at most 160 characters.'
+    } else if (selected.some(file=>!file.size || !validLibraryName(file.name,true))) {
+      session.message='Choose nonempty files with printable names of at most 160 characters.'
     } else {
-      session.draft={kind:'files',files:selected,revision}
-      session.message=''
+      session.message='Checking selected files…'
+      syncPhotoLibrary()
+      try {
+        const kinds=await Promise.all(selected.map(photoLibraryFileType))
+        if (photoLibrarySession!==session || session.fileCheck!==check) return
+        if (kinds.includes('')) session.message='Choose PNG, JPEG, or supported DNG files.'
+        else {
+          session.draft={kind:'files',files:selected,revision,raw:kinds.includes('raw'),consent:false}
+          session.message=''
+        }
+      } catch(error) {
+        if (photoLibrarySession!==session || session.fileCheck!==check) return
+        session.message=error.message || 'Could not read the selected files.'
+      }
     }
-    files.value=''
+    if (session.fileCheck===check) session.fileCheck=undefined
     syncPhotoLibrary()
   })
+  $('#photo-library-raw-consent').addEventListener('change',event=>{
+    const draft=photoLibrarySession?.draft
+    if (draft?.kind==='files' && draft.raw) draft.consent=event.target.checked
+    syncPhotoLibrary()
+  })
+  $('#photo-library-download-format').addEventListener('change',syncPhotoLibrary)
+  $('#photo-library-download').addEventListener('click',exportLibraryPhoto)
+  setupPhotoDevelopment()
   $('#photo-library-gallery').addEventListener('click',event=>{
     const card=event.target.closest('[data-library-photo]')
     const session=photoLibrarySession
     if (!card || session.draft || session.saving) return
+    if (session.photo!==card.dataset.libraryPhoto && photoLibraryDownload?.session===session) {
+      photoLibraryDownload.controller.abort()
+      photoLibraryDownload=undefined
+      session.message=''
+    }
     session.photo=card.dataset.libraryPhoto
     syncPhotoLibrary()
   })
@@ -12773,6 +13139,8 @@ function setupPhotoLibrary() {
   dialog.addEventListener('cancel',event=>{event.preventDefault();close()})
   dialog.addEventListener('close',()=>{
     if (photoLibrarySession) clearPhotoLibraryRead(photoLibrarySession)
+    photoLibraryDownload?.controller.abort()
+    photoLibraryDownload=undefined
     photoLibrarySession=undefined
     if (mode==='photo') $('#photo-library-open').focus({preventScroll:true})
   })
@@ -21654,6 +22022,7 @@ function update(next) {
   }
   doc = next
   photoLibraryChanged()
+  photoDevelopmentChanged()
   syncVideoTracks()
   syncPrototypePreview()
   if (midiImport) syncMidiImport()
@@ -22391,7 +22760,10 @@ function cliCommands(cli, filePath, shell) {
       commandFor('photo', 'import', 'new-import.json', 'source.jpg'),
       command('photos','--rating','3','--rating-op','at-least','--if-revision',String(doc.revision)),
       command('add-photo',makeLibraryId('photo-',photoLibraryState().photos)(),'source.jpg','--if-revision',String(doc.revision)),
-      ...(photoLibraryState().photos[0] ? [command('place-photo',photoLibraryState().photos[0].id,uniqueLayerId('image'),
+      ...(photoLibraryState().photos[0] ? [
+        command('preview-development',photoLibraryState().photos[0].id,'preview.png','--exposure','0.5','--if-revision',String(doc.revision)),
+        command('export-photo',photoLibraryState().photos[0].id,'saved-photo.jpg','--quality','90','--if-revision',String(doc.revision)),
+        command('place-photo',photoLibraryState().photos[0].id,uniqueLayerId('image'),
         '--x',String(x),'--y',String(y),'--if-revision',String(doc.revision))] : []),
       command('add-layer', uniqueLayerId('image'), '--board', activeBoard().id, '--background', 'transparent'),
       commandFor('photo', 'import', 'new-layered-photo.json', 'source.ora'),

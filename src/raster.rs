@@ -34,11 +34,15 @@ pub use catalog::{
     PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS, PHOTO_MAX_FILTERS, PHOTO_MAX_NAME_CHARS,
     PHOTO_MAX_PHOTOS, PhotoQuery,
 };
+pub use catalog::{PhotoDevelopmentEdit, PhotoExportFormat};
 mod clone_stamp;
 pub(crate) use brush::{
     MaskDeposit, Stroke, TextureChannelStroke, TextureMaskStroke, TextureStroke,
 };
 pub(crate) use clone_stamp::{CloneStroke, SampleMode};
+mod dng;
+mod raw_pool;
+pub(crate) use raw_pool::{RawPool, RawRecord, deserialize_raw_records};
 mod jpeg;
 mod sequence;
 pub(crate) use adjust::Adjustment;

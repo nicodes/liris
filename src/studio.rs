@@ -415,6 +415,14 @@ pub(super) fn help() -> Value {
         "bounce":"GET [PROJECT_PREFIX]/bounce.wav?revision=N",
         "scope":crate::audio::sequence_help()
     });
+    help["photo_development"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-development",
+        "export":"POST [PROJECT_PREFIX]/export-photo",
+        "preview_example":{"revision":3,"id":"frame","exposure":1.25},
+        "export_example":{"revision":3,"id":"frame","format":"jpeg","quality":85},
+        "maximum_request_json_bytes":PHOTO_LIST_LIMIT,
+        "scope":crate::photo::development::help()
+    });
     help["photo_library"] = json!({
         "query":"POST [PROJECT_PREFIX]/photos",
         "edit":"POST [PROJECT_PREFIX]/apply",
@@ -1937,6 +1945,57 @@ impl Studio {
                 .map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, preview))
             }
+            Post::PreviewDevelopment(project) => {
+                let request: PhotoDevelopmentRequest =
+                    decode(&body, "Invalid photo development preview")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let bytes = snapshot
+                    .document
+                    .preview_development(request.into_edit()?)
+                    .map_err(render_error)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                Ok(response(StatusCode::OK, PNG, body))
+            }
+            Post::ExportPhoto(project) => {
+                let request: PhotoExportRequest = decode(&body, "Invalid photo export request")?;
+                let (info, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let (media, suffix) = match request.format {
+                    liris::PhotoExportFormat::Png => (PNG, "-photo.png"),
+                    liris::PhotoExportFormat::Jpeg => (JPEG, "-photo.jpg"),
+                };
+                let bytes = snapshot
+                    .document
+                    .export_photo(&request.id, request.format, request.quality)
+                    .map_err(render_error)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                attachment(media, body, &export_filename(&info.filename, None, suffix))
+            }
             Post::Photos(project) => {
                 let request: PhotoList =
                     decode(&body, "Expected revision and one of query or filter")?;
@@ -2088,6 +2147,69 @@ struct PrototypeRequest {
     clicks: Vec<String>,
 }
 
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct PhotoDevelopmentRequest {
+    #[serde(skip_serializing)]
+    revision: u64,
+    id: String,
+    #[serde(
+        default,
+        deserialize_with = "present_photo_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    exposure: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present_photo_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    temperature: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "present_photo_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    tint: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present_photo_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    reset: Option<bool>,
+}
+
+impl PhotoDevelopmentRequest {
+    fn into_edit(self) -> ApiResult<liris::PhotoDevelopmentEdit> {
+        serde_json::to_value(self)
+            .and_then(serde_json::from_value)
+            .map_err(ApiError::invalid)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhotoExportRequest {
+    revision: u64,
+    id: String,
+    #[serde(default = "default_photo_format")]
+    format: liris::PhotoExportFormat,
+    #[serde(default, deserialize_with = "present_photo_value")]
+    quality: Option<u8>,
+}
+
+fn default_photo_format() -> liris::PhotoExportFormat {
+    liris::PhotoExportFormat::Png
+}
+
+fn present_photo_value<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PhotoList {
@@ -2142,6 +2264,8 @@ enum Post {
     PreviewEdit(Option<String>),
     Prototype(Option<String>),
     Photos(Option<String>),
+    PreviewDevelopment(Option<String>),
+    ExportPhoto(Option<String>),
     PreviewColors(Option<String>),
     PreviewOutline(Option<String>),
     ImportAudio(AudioFormat),
@@ -2306,6 +2430,19 @@ impl Post {
                         ));
                     }
                     return Ok(Self::PreviewOutline(id.map(str::to_owned)));
+                }
+                if matches!(operation, "preview-development" | "export-photo") {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Photo development and export take JSON options",
+                        ));
+                    }
+                    let id = id.map(str::to_owned);
+                    return Ok(if operation == "preview-development" {
+                        Self::PreviewDevelopment(id)
+                    } else {
+                        Self::ExportPhoto(id)
+                    });
                 }
                 if operation == "photos" {
                     if query.is_some() {
@@ -3864,10 +4001,10 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             crate::video::sequence::UPLOAD_MAX_BYTES,
             "Expected PNG sequence JSON of at most 24 MiB",
         ),
-        Post::Photos(..) => (
+        Post::Photos(..) | Post::PreviewDevelopment(..) | Post::ExportPhoto(..) => (
             JSON,
             PHOTO_LIST_LIMIT,
-            "Expected photo query JSON of at most 8 KiB",
+            "Expected photo request JSON of at most 8 KiB",
         ),
         Post::PreviewOutline(..)
         | Post::PreviewColors(..)

@@ -442,6 +442,42 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Exports the committed library photo without replacing an existing file.
+    pub fn write_photo(
+        &self,
+        path: &Path,
+        id: &str,
+        format: crate::PhotoExportFormat,
+        quality: Option<u8>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_photo(id, format, quality)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a preview of photo development without editing the project or replacing an existing file.
+    pub fn write_photo_development(
+        &self,
+        path: &Path,
+        edit: crate::PhotoDevelopmentEdit,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .preview_development(edit)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes an APNG without replacing an existing file. Zero plays loops indefinitely.
     pub fn write_apng(
         &self,
@@ -1002,6 +1038,8 @@ struct StoredProjectData {
     mesh_assets: Vec<MeshRecord>,
     #[serde(default)]
     font_assets: Vec<FontRecord>,
+    #[serde(default, deserialize_with = "crate::raster::deserialize_raw_records")]
+    raw_assets: Vec<crate::raster::RawRecord>,
 }
 
 #[derive(Serialize)]
@@ -1019,6 +1057,8 @@ struct StoredProjectView<'a> {
     mesh_assets: &'a MeshPool,
     #[serde(skip_serializing_if = "FontPool::is_empty")]
     font_assets: &'a FontPool,
+    #[serde(skip_serializing_if = "crate::raster::RawPool::is_empty")]
+    raw_assets: &'a crate::raster::RawPool,
 }
 
 impl StoredProjectData {
@@ -1033,6 +1073,8 @@ impl StoredProjectData {
             MeshPool::from_records(self.mesh_assets).map_err(ProjectError::InvalidDocument)?;
         let font_assets =
             FontPool::from_records(self.font_assets).map_err(ProjectError::InvalidDocument)?;
+        let raw_assets = crate::raster::RawPool::from_records(self.raw_assets)
+            .map_err(ProjectError::InvalidDocument)?;
         let mut typography = LayoutValidation::default();
         let mut load_document = |document: DocumentData| {
             document
@@ -1041,11 +1083,12 @@ impl StoredProjectData {
                     &audio_assets,
                     &mesh_assets,
                     &font_assets,
+                    &raw_assets,
                     &mut typography,
                 )
                 .map_err(ProjectError::InvalidDocument)
         };
-        Ok(StoredProject {
+        let project = StoredProject {
             format: self.format,
             revision: self.revision,
             document: load_document(self.document)?,
@@ -1059,7 +1102,13 @@ impl StoredProjectData {
                 .into_iter()
                 .map(load_document)
                 .collect::<Result<_, _>>()?,
-        })
+        };
+        if project.collect_raw_assets().len() != raw_assets.len() {
+            return Err(ProjectError::InvalidDocument(
+                "project contains unreferenced DNG source records".into(),
+            ));
+        }
+        Ok(project)
     }
 }
 
@@ -1359,12 +1408,21 @@ impl StoredProject {
         assets
     }
 
+    fn collect_raw_assets(&self) -> crate::raster::RawPool {
+        let mut assets = self.document.raw_assets.clone();
+        for snapshot in self.past.iter().chain(&self.future) {
+            assets.merge(&snapshot.raw_assets);
+        }
+        assets
+    }
+
     fn view<'a>(
         &'a self,
         assets: &'a Assets,
         audio_assets: &'a WavePool,
         mesh_assets: &'a MeshPool,
         font_assets: &'a FontPool,
+        raw_assets: &'a crate::raster::RawPool,
     ) -> StoredProjectView<'a> {
         StoredProjectView {
             format: self.format,
@@ -1384,6 +1442,7 @@ impl StoredProject {
             audio_assets,
             mesh_assets,
             font_assets,
+            raw_assets,
         }
     }
 
@@ -1400,6 +1459,7 @@ impl StoredProject {
                 &WavePool::default(),
                 &MeshPool::default(),
                 &FontPool::default(),
+                &crate::raster::RawPool::default(),
             ),
         )
         .map_err(ProjectError::InvalidProject)?;
@@ -1408,8 +1468,10 @@ impl StoredProject {
             let audio_assets = self.collect_audio_assets();
             let mesh_assets = self.collect_mesh_assets();
             let font_assets = self.collect_font_assets();
+            let raw_assets = self.collect_raw_assets();
             if assets.within_limits()
                 && font_assets.within_limits()
+                && raw_assets.within_limits()
                 && self.document.typography_work()
                     + self
                         .past
@@ -1423,6 +1485,7 @@ impl StoredProject {
                     + audio_assets.field_bytes()
                     + mesh_assets.field_bytes()
                     + font_assets.field_bytes()
+                    + raw_assets.field_bytes()
                     <= limit
             {
                 return serde_json::to_vec(&self.view(
@@ -1430,6 +1493,7 @@ impl StoredProject {
                     &audio_assets,
                     &mesh_assets,
                     &font_assets,
+                    &raw_assets,
                 ))
                 .map_err(ProjectError::InvalidProject);
             }
@@ -1456,6 +1520,7 @@ impl Serialize for StoredProject {
             &self.collect_audio_assets(),
             &self.collect_mesh_assets(),
             &self.collect_font_assets(),
+            &self.collect_raw_assets(),
         )
         .serialize(serializer)
     }
@@ -3485,6 +3550,7 @@ mod tests {
             &WavePool::default(),
             &MeshPool::default(),
             &FontPool::default(),
+            &crate::raster::RawPool::default(),
         ))
         .unwrap();
         assert_eq!(
@@ -3533,6 +3599,7 @@ mod tests {
             &WavePool::default(),
             &MeshPool::default(),
             &FontPool::default(),
+            &crate::raster::RawPool::default(),
         ))
         .unwrap();
         assert_eq!(

@@ -860,6 +860,27 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SOURCE.svg or - for stdin",
             "drawing.json drawing.svg".into(),
         ),
+        "develop" | "preview-development" => (
+            if verb == "develop" {
+                vec![argument("id","photo-id",true)]
+            } else {
+                vec![argument("id","photo-id",true),argument("output","png-file-or-stdout",true)]
+            },
+            photo::development::options(),
+            if verb == "develop" {
+                "ID ([--exposure N] [--temperature K] [--tint N] | --reset)"
+            } else {
+                "ID OUTPUT|- ([--exposure N] [--temperature K] [--tint N] | --reset)"
+            },
+            if verb == "develop" {"shoot.json frame --exposure 1.25"} else {"shoot.json frame preview.png --temperature 7200"}.into(),
+        ),
+        "export-photo" => (
+            vec![argument("id","photo-id",true),argument("output","png-jpeg-file-or-stdout",true)],
+            vec![json!({"name":"--format","type":"enum","values":["png","jpeg"],"required":false}),
+                 json!({"name":"--quality","type":"integer","minimum":1,"maximum":100,"required":false,"scope":"JPEG"})],
+            "ID OUTPUT|- [--format png|jpeg] [--quality N]",
+            "shoot.json frame developed.jpg --quality 85".into(),
+        ),
         "photos" => (
             vec![],
             {
@@ -871,7 +892,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "shoot.json --search sunset --rating 4 --flag pick".into(),
         ),
         "add-photo" | "add-photos" => (
-            vec![argument("id","photo-id",true),argument("source",if verb=="add-photo" {"png-jpeg-file-or-stdin"} else {"png-jpeg-file"},true)],
+            vec![argument("id","photo-id",true),argument("source",if verb=="add-photo" {"png-jpeg-dng-file-or-stdin"} else {"png-jpeg-dng-file"},true)],
             if verb=="add-photo" { vec![option("name","string",false)] } else { vec![] },
             if verb=="add-photo" {"ID FILE|- [--name NAME]"} else {"ID FILE [ID FILE ...]"},
             if verb=="add-photo" {"shoot.json frame Sunset.jpg"} else {"shoot.json first Sunset.jpg second Dusk.png"}.into(),
@@ -1979,6 +2000,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ]);
             }
         }
+        "develop" | "preview-development" | "export-photo" => {
+            let development = photo::development::help();
+            if verb == "develop" {
+                description["batch_example"] = json!([development["batch_examples"]["develop"]]);
+            }
+            description["photo_development"] = development;
+        }
         "photos" | "add-photo" | "add-photos" | "set-photo" | "remove-photo" | "place-photo"
         | "add-album" | "set-album" | "remove-album" | "include-photo" | "exclude-photo"
         | "save-filter" | "remove-filter" => {
@@ -1994,6 +2022,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 description["repeatable"] = json!(["id", "source"]);
             }
             description["photo_library"] = library;
+            if matches!(verb, "add-photo" | "add-photos") {
+                description["photo_development"] = photo::development::help();
+            }
         }
         "add-layer" => {
             description["behavior"] = json!(photo::RASTER_LAYER_DEFAULTS);
@@ -2882,6 +2913,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "set_photo",
                 "remove_photo",
                 "place_photo",
+                "develop_photo",
                 "add_album",
                 "set_album",
                 "remove_album",
@@ -3243,6 +3275,7 @@ fn help(workspace: Workspace) -> Value {
         help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
         if workspace == Workspace::Photo {
             help["photo_library"] = photo::library::help();
+            help["photo_development"] = photo::development::help();
             help["image_options"] = json!(
                 "Import opens a new project from PNG, JPEG or OpenRaster. Place adds an embedded PNG or JPEG. Export writes SVG or layered OpenRaster. Use describe import and describe export for formats and scope."
             );
@@ -3491,6 +3524,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             | "remove-filter",
             _,
         ) => return photo::library::steps(op, a),
+        ("develop", _) => return Ok(vec![photo::development::change(a)?]),
         ("add-layer", [id, flags @ ..]) => return Ok(vec![photo::add_layer(id, flags)?]),
         ("add-mask" | "set-mask" | "remove-mask" | "apply-mask", [id, flags @ ..]) => {
             photo::mask_edit(op, id, flags)?
@@ -4009,6 +4043,10 @@ fn run() -> Result<Option<Value>> {
         (arrange_cli::option_start(&input)..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
+    } else if matches!(op.as_str(), "preview-development" | "export-photo") {
+        (2..input.len()).find(|&i| input[i] == "--if-revision")
+    } else if op == "develop" {
+        (1..input.len()).find(|&i| input[i] == "--if-revision")
     } else if matches!(op.as_str(), "photos" | "add-photos") {
         (0..input.len())
             .step_by(2)
@@ -4191,6 +4229,8 @@ fn run() -> Result<Option<Value>> {
                 | "read-pivot"
                 | "font-collections"
                 | "photos"
+                | "preview-development"
+                | "export-photo"
                 | "export-chart"
                 | "preview-outline"
                 | "preview"
@@ -4287,6 +4327,8 @@ fn run() -> Result<Option<Value>> {
                 }
                 "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
                 "slides" => docs_cli::slides(&snapshot, args).map(Some),
+                "preview-development" => photo::development::preview(&snapshot, args),
+                "export-photo" => photo::development::export(&snapshot, args),
                 "photos" => photo::library::read(&snapshot, args).map(Some),
                 "font-collections" => fonts_cli::collections(&snapshot, args).map(Some),
                 "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),
